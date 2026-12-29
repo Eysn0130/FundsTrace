@@ -1,4 +1,5 @@
 """Replay production row permutations in both arms without caching facts or edits."""
+
 import argparse
 import base64
 from hashlib import sha256
@@ -9,7 +10,7 @@ from pathlib import Path
 import tempfile
 import zlib
 
-from PIL import Image,ImageChops
+from PIL import Image, ImageChops
 from playwright.sync_api import sync_playwright
 
 from lab import HERE, serve
@@ -19,71 +20,73 @@ from workbench import mount
 class Permutations:
     """Test-only order control. The server recomputes every row in each arm."""
 
-    def __init__(self,original,reverse):
-        self.original=original
-        self.reverse=reverse
-        self.selected=None
-        self.order={}
-        self.digests={}
+    def __init__(self, original, reverse):
+        self.original = original
+        self.reverse = reverse
+        self.selected = None
+        self.order = {}
+        self.digests = {}
 
-    def arm(self,phase,candidate):
+    def arm(self, phase, candidate):
         assert self.selected is None
-        self.selected=phase,candidate
+        self.selected = phase, candidate
 
-    def __call__(self,*args,**kwargs):
-        value=self.original(*args,**kwargs)
+    def __call__(self, *args, **kwargs):
+        value = self.original(*args, **kwargs)
         if not self.selected:
             return value
-        phase,candidate=self.selected
-        self.selected=None
+        phase, candidate = self.selected
+        self.selected = None
         assert not kwargs.get('delta')
-        for name,key in [('nodes',lambda x:x['account']),('edges',lambda x:(x['source'],x['target']))]:
-            items=value[name]
-            identity=phase,name
+        for name, key in [('nodes', lambda x: x['account']), ('edges', lambda x: (x['source'], x['target']))]:
+            items = value[name]
+            identity = phase, name
             if not candidate:
-                if phase=='opening' or self.reverse:
-                    items.sort(key=key,reverse=phase=='add')
-                self.order[identity]={key(item):i for i,item in enumerate(items)}
-            order=self.order[identity]
-            assert len(order)==len(items)
+                if phase == 'opening' or self.reverse:
+                    items.sort(key=key, reverse=phase == 'add')
+                self.order[identity] = {key(item): i for i, item in enumerate(items)}
+            order = self.order[identity]
+            assert len(order) == len(items)
             if candidate:
-                items.sort(key=lambda item:order[key(item)])
-            assert all(order[key(item)]==i for i,item in enumerate(items))
-        facts=dict(value,tracked_ids=sorted(value['tracked_ids']))
-        digest=sha256(json.dumps(facts,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+                items.sort(key=lambda item: order[key(item)])
+            assert all(order[key(item)] == i for i, item in enumerate(items))
+        facts = dict(value, tracked_ids=sorted(value['tracked_ids']))
+        digest = sha256(json.dumps(facts, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         if not candidate:
-            self.digests[phase]=digest
-        assert digest==self.digests[phase],('nonidentical projection',phase)
+            self.digests[phase] = digest
+        assert digest == self.digests[phase], ('nonidentical projection', phase)
         return value
 
 
-def snapshot(page,surface=False):
-    visual=page.evaluate((HERE/'pixels.js').read_text())
-    image=Image.open(io.BytesIO(base64.b64decode(visual.pop('png').split(',',1)[1]))).convert('RGBA')
-    model=page.evaluate('sceneDigest()')
-    order=page.evaluate("""()=>({
+def snapshot(page, surface=False):
+    visual = page.evaluate((HERE / 'pixels.js').read_text())
+    image = Image.open(io.BytesIO(base64.b64decode(visual.pop('png').split(',', 1)[1]))).convert('RGBA')
+    model = page.evaluate('sceneDigest()')
+    order = page.evaluate("""()=>({
       nodes:state.graph.getNodes().map(item=>item.getModel().id),
       incident:state.graph.getNodes().map(item=>item.getEdges().map(e=>edgeKey(e.getModel()))),
       paint:state.graph.get('edgeGroup').get('children').map(c=>edgeKey(c.get('item').getModel())),
       edges:state.graph.getEdges().map(item=>edgeKey(item.getModel()))
     })""")
-    drawing=None
+    drawing = None
     if surface:
-        raw=page.evaluate((HERE/'surface.js').read_text())
-        drawing=zlib.compress(raw.encode(),level=1)
-    return visual,image,model,order,page.evaluate("sceneDigest(true)"),drawing
+        raw = page.evaluate((HERE / 'surface.js').read_text())
+        drawing = zlib.compress(raw.encode(), level=1)
+    return visual, image, model, order, page.evaluate("sceneDigest(true)"), drawing
 
 
-def run_arm(browser,args,url,controller,candidate):
-    page=browser.new_page(viewport={'width':1600,'height':1000},device_scale_factor=args.dpr)
+def run_arm(browser, args, url, controller, candidate):
+    page = browser.new_page(viewport={'width': 1600, 'height': 1000}, device_scale_factor=args.dpr)
     page.set_default_timeout(120000)
-    errors=[]
-    page.on('pageerror',lambda error:errors.append(str(error)))
-    for file in ['probe.js','check.js','gesture.js']:
-        page.add_init_script(path=HERE/file)
-    controller.arm('opening',candidate)
-    page.goto(url+('/lab/' if candidate else '/'))
-    page.wait_for_function('n=>state.lastGraph?.nodes.length===n && !state.firstScreen && !layoutJob',arg=args.n)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    for file in ['probe.js', 'check.js', 'gesture.js']:
+        page.add_init_script(path=HERE / file)
+    controller.arm('opening', candidate)
+    page.goto(url + ('/lab/' if candidate else '/'))
+    page.wait_for_function(
+        'n=>state.lastGraph?.nodes.length===n && !state.firstScreen && !layoutJob', arg=args.n
+    )
     if candidate:
         page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
     else:
@@ -91,14 +94,15 @@ def run_arm(browser,args,url,controller,candidate):
     assert controller.selected is None
     page.evaluate('()=>{gestures.layout(false);lab.camera();}')
     page.wait_for_timeout(350)
-    page.evaluate('n=>auditCanvas(n,false)',args.n)
-    samples={'opening':snapshot(page,args.surface)}
-    for phase,added in [('add',True),('remove',False)]:
-        controller.arm(phase,candidate)
+    page.evaluate('n=>auditCanvas(n,false)', args.n)
+    samples = {'opening': snapshot(page, args.surface)}
+    for phase, added in [('add', True), ('remove', False)]:
+        controller.arm(phase, candidate)
         if args.move:
             # Inject only a scheduled position change at the point of
             # publication, independent of payment data and row identity.
-            target=page.evaluate("""([id,sign])=>{
+            target = page.evaluate(
+                """([id,sign])=>{
               const render=window.renderGraph,old=state.graph.findById(id).getModel();
               const point={x:old.x+sign*51,y:old.y-sign*37};
               window.renderGraph=function(...args){
@@ -107,112 +111,155 @@ def run_arm(browser,args,url,controller,candidate):
                 return render.apply(this,args);
               };
               return {id,...point};
-            }""",['A199' if args.n>=201 else 'A3',1 if added else -1])
-        receipt=page.evaluate('([id,a])=>FundsCanvasEditor.membership.set([id],a)',[args.n+1,added])
+            }""",
+                ['A199' if args.n >= 201 else 'A3', 1 if added else -1],
+            )
+        receipt = page.evaluate('([id,a])=>FundsCanvasEditor.membership.set([id],a)', [args.n + 1, added])
         assert receipt['ok'] and controller.selected is None
-        page.wait_for_function('([id,a])=>lab.settled(id,a)',arg=[args.n+1,added])
+        page.wait_for_function('([id,a])=>lab.settled(id,a)', arg=[args.n + 1, added])
         page.evaluate('()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
         if args.move:
-            assert page.evaluate("""({id,x,y})=>{
+            assert page.evaluate(
+                """({id,x,y})=>{
               const item=state.graph.findById(id),m=item.getModel();
               return m.x===x && m.y===y && item.getEdges().length===2;
-            }""",target),target
+            }""",
+                target,
+            ), target
         if args.reuse and candidate:
-            print(phase,'refresh',page.evaluate('canvasDelta.reuse'),flush=True)
-        samples[phase]=snapshot(page,args.surface)
-        page.evaluate('([n,a])=>auditCanvas(n,a)',[args.n,added])
+            print(phase, 'refresh', page.evaluate('canvasDelta.reuse'), flush=True)
+        samples[phase] = snapshot(page, args.surface)
+        page.evaluate('([n,a])=>auditCanvas(n,a)', [args.n, added])
     if args.roam:
-        for i in [4,args.n//2,args.n-1,0]:
-            account='A'+str(i)
-            page.evaluate('''id=>{
+        for i in [4, args.n // 2, args.n - 1, 0]:
+            account = 'A' + str(i)
+            page.evaluate(
+                '''id=>{
               const g=state.graph;
               g.focusItem(g.findById(id),false);
               applyGraphViewport(true);
               g.paint();
-            }''',account)
-            page.evaluate('()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))')
-            assert page.evaluate('id=>gestures.pickNode(id)',account),account
-            samples['focus '+account]=snapshot(page)
+            }''',
+                account,
+            )
+            page.evaluate(
+                '()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(true))))'
+            )
+            assert page.evaluate('id=>gestures.pickNode(id)', account), account
+            samples['focus ' + account] = snapshot(page)
     if candidate:
-        stats=page.evaluate('canvasDelta')
-        assert stats['patches']==2 and not stats['fallbacks'],stats
-        if args.reuse and args.n<8000:
-            assert stats.get('reuse',{}).get('partial'),stats
-    assert not errors,errors
+        stats = page.evaluate('canvasDelta')
+        assert stats['patches'] == 2 and not stats['fallbacks'], stats
+        if args.reuse and args.n < 8000:
+            assert stats.get('reuse', {}).get('partial'), stats
+    assert not errors, errors
     page.close()
     return samples
 
 
-def compare(phase,base,candidate):
-    a,p,m,order,before,raw_before=base
-    b,q,n,current,after,raw_after=candidate
-    drawn=[]
-    if raw_before!=raw_after:
-        left=json.loads(zlib.decompress(raw_before))
-        right=json.loads(zlib.decompress(raw_after))
-        for kind,prev,updated in zip(['node','edge'],left,right,strict=True):
-            for x,y in zip(prev,updated,strict=True):
-                if x==y:
+def compare(phase, base, candidate):
+    a, p, m, order, before, raw_before = base
+    b, q, n, current, after, raw_after = candidate
+    drawn = []
+    if raw_before != raw_after:
+        left = json.loads(zlib.decompress(raw_before))
+        right = json.loads(zlib.decompress(raw_after))
+        for kind, prev, updated in zip(['node', 'edge'], left, right, strict=True):
+            for x, y in zip(prev, updated, strict=True):
+                if x == y:
                     continue
-                changed=[k for k in sorted(x.keys()|y.keys()) if k not in x or k not in y or x[k]!=y[k]]
-                if len(drawn)<3:
-                    key=changed[0]
-                    print(phase,kind,x['id'],changed,str([x.get(key),y.get(key)])[:650],flush=True)
+                changed = [k for k in sorted(x.keys() | y.keys()) if k not in x or k not in y or x[k] != y[k]]
+                if len(drawn) < 3:
+                    key = changed[0]
+                    print(phase, kind, x['id'], changed, str([x.get(key), y.get(key)])[:650], flush=True)
                 drawn.append(x['id'])
-    if before!=after:
-        names=['key','x','y','size','type','label','fundsLabel','controls','lane','curve','style','labelStyle']
-        for kind,left,right in zip(['node','edge'],json.loads(before),json.loads(after),strict=True):
-            diffs=[(x[0],{name:[u,v] for name,u,v in zip(names,x,y,strict=True) if u!=v})
-                   for x,y in zip(left,right,strict=True) if x!=y]
+    if before != after:
+        names = [
+            'key',
+            'x',
+            'y',
+            'size',
+            'type',
+            'label',
+            'fundsLabel',
+            'controls',
+            'lane',
+            'curve',
+            'style',
+            'labelStyle',
+        ]
+        for kind, left, right in zip(['node', 'edge'], json.loads(before), json.loads(after), strict=True):
+            diffs = [
+                (x[0], {name: [u, v] for name, u, v in zip(names, x, y, strict=True) if u != v})
+                for x, y in zip(left, right, strict=True)
+                if x != y
+            ]
             if diffs:
-                print(phase,kind,'model differences',len(diffs),str(diffs[:3])[:1400],flush=True)
-    diff=ImageChops.difference(p,q)
-    changed=sum(count for count,pixel in diff.getcolors(1<<24) if any(pixel))
-    mismatched=[k for k in a if a[k]!=b[k]]
-    models=[k for k in m if m[k]!=n[k]]
-    permutations={k:sum(i!=j for i,j in zip(order[k],current[k],strict=True)) for k in order}
-    print(json.dumps(dict(phase=phase,pixels=changed,bounds=diff.getbbox(alpha_only=False),
-                          fields=mismatched,modelFields=models,reordered=permutations,
-                          differentDrawables=len(drawn) if raw_before else None,
-                          crossings=a['crossings'],candidateCrossings=b['crossings'])),flush=True)
+                print(phase, kind, 'model differences', len(diffs), str(diffs[:3])[:1400], flush=True)
+    diff = ImageChops.difference(p, q)
+    changed = sum(count for count, pixel in diff.getcolors(1 << 24) if any(pixel))
+    mismatched = [k for k in a if a[k] != b[k]]
+    models = [k for k in m if m[k] != n[k]]
+    permutations = {k: sum(i != j for i, j in zip(order[k], current[k], strict=True)) for k in order}
+    print(
+        json.dumps(
+            dict(
+                phase=phase,
+                pixels=changed,
+                bounds=diff.getbbox(alpha_only=False),
+                fields=mismatched,
+                modelFields=models,
+                reordered=permutations,
+                differentDrawables=len(drawn) if raw_before else None,
+                crossings=a['crossings'],
+                candidateCrossings=b['crossings'],
+            )
+        ),
+        flush=True,
+    )
     return not drawn and not changed and not mismatched and not models and not any(permutations.values())
 
 
 def run(args):
     from app import main
-    mount(main.app,reuse=args.reuse)
-    server,thread,url,_=serve(args.n,args.wasm)
-    original=main._graph
-    controller=Permutations(original,args.reverse)
-    main._graph=controller
+
+    mount(main.app, reuse=args.reuse)
+    server, thread, url, _ = serve(args.n, args.wasm)
+    original = main._graph
+    controller = Permutations(original, args.reverse)
+    main._graph = controller
     try:
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(executable_path=args.browser)
-            base=run_arm(browser,args,url,controller,False)
-            candidate=run_arm(browser,args,url,controller,True)
+            browser = pw.chromium.launch(executable_path=args.browser)
+            base = run_arm(browser, args, url, controller, False)
+            candidate = run_arm(browser, args, url, controller, True)
             browser.close()
-        results=[compare(phase,base[phase],candidate[phase]) for phase in base]
-        assert all(results),'preserve the differential above'
+        results = [compare(phase, base[phase], candidate[phase]) for phase in base]
+        assert all(results), 'preserve the differential above'
     finally:
-        server.should_exit=True
+        server.should_exit = True
         thread.join(15)
-        main._graph=original
+        main._graph = original
 
 
-if __name__=='__main__':
-    cli=argparse.ArgumentParser()
-    cli.add_argument('--n',type=int,default=7999)
-    cli.add_argument('--dpr',type=int,default=1,choices=[1,2])
-    cli.add_argument('--reverse',action='store_true')
-    cli.add_argument('--move',action='store_true',help='change an unrelated endpoint at publication')
-    cli.add_argument('--surface',action='store_true',help='compare every drawing including offscreen labels')
-    cli.add_argument('--roam',action='store_true',help='also navigate to four regions after the inverse edit')
-    cli.add_argument('--reuse',action='store_true',help='research incremental label and node refresh')
-    cli.add_argument('--wasm',type=Path,required=True)
-    cli.add_argument('--browser',default='/usr/bin/chromium')
-    args=cli.parse_args()
-    if not 104<=args.n<=8001:
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser()
+    cli.add_argument('--n', type=int, default=7999)
+    cli.add_argument('--dpr', type=int, default=1, choices=[1, 2])
+    cli.add_argument('--reverse', action='store_true')
+    cli.add_argument('--move', action='store_true', help='change an unrelated endpoint at publication')
+    cli.add_argument(
+        '--surface', action='store_true', help='compare every drawing including offscreen labels'
+    )
+    cli.add_argument(
+        '--roam', action='store_true', help='also navigate to four regions after the inverse edit'
+    )
+    cli.add_argument('--reuse', action='store_true', help='research incremental label and node refresh')
+    cli.add_argument('--wasm', type=Path, required=True)
+    cli.add_argument('--browser', default='/usr/bin/chromium')
+    args = cli.parse_args()
+    if not 104 <= args.n <= 8001:
         cli.error('This full-projection control requires 104 to 8001 accounts.')
     with tempfile.TemporaryDirectory(prefix='canvas-replay-') as tmp:
-        os.environ['FUND_DATA_DIR']=tmp
+        os.environ['FUND_DATA_DIR'] = tmp
         run(args)

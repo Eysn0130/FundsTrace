@@ -62,3 +62,29 @@ Times in ms. GET starts at the graph request. Edit starts at the checkbox change
 | 8001 | 6 | 6 | 6 | 6 | 6 | 0 | 0 |
 
 Models, camera and measured clarity agreed in 18/18 comparisons. The ordinary-order bitmap test failed in 3/6 pairs at 7999. At that size the candidate had a lower rendering median and higher indexing median. At 8000 the candidate had a slower median addition and faster removal. At 8001 both candidate medians were slower. None of the worst frame gaps constitute smooth interaction. CPU and OS scheduling were uncontrolled.
+
+## Repeated interaction on 8000 accounts
+
+Two fresh Chromium processes ran sequentially, each with the complete served page, a manual layout and trusted browser input. The production arm used the unmodified app. The candidate used the M11 adapter, no optional small-scene refresh and the V3 Wasm. This trial exercised gestures after the add, undo, redo and remove warmup. The placement command was inactive. Each cycle used space-drag pan, selection and a node drag, with alternating direction. Every cycle required an actual camera change and a distinct new node position with selection retained. The final target was pickable. There was no concurrent benchmark or second test browser. Other ordinary development activity continued.
+
+Triples show median / p95 / maximum in ms, with 1800 trusted events and 1800 paired two-frame samples per arm. Input measures event time to the capturing handler. Two frames measures through a nested animation-frame callback. Neither metric certifies physical display presentation.
+
+| Arm | Frame samples | Frame gap | Input | Two frames | Peak RSS MiB |
+|---|---|---|---|---|---|
+| Base | 3144 | 20.7 / 91.4 / 510.5 | 9.3 / 94.3 / 547.4 | 60.5 / 196.2 / 705.7 | 1463.3 |
+| Rust | 3160 | 21.5 / 95.0 / 508.7 | 9.6 / 93.0 / 487.0 | 63.3 / 204.9 / 548.2 | 1471.1 |
+
+The production JS heap before and after 100 cycles, collected via CDP, was 117906260 and 115049692 bytes. The candidate used 118153872 and 116535440 bytes. The candidate index Wasm memory stayed at 2490368 bytes. This excludes the separate label planner. The two arms respectively held a constant 6701 and 6710 DOM nodes and 893 and 894 listeners at the two collected endpoints. Both histories went from 3 entries and 10626 bytes to 40 entries and 51702 bytes. Peak RSS is a 100 ms sample of the private Chromium descendants summed across processes. There is no evidence of lower interactive latency across these metrics or of improved peak RSS. The endpoint checks cannot rule out a slow leak.
+
+## Matched movement and regional redraw
+
+The 144-account V4 control ran one addition and removal per arm with `--served --motion --stable-wire --capture`. It used the M11 iterator and no optional refresh. The checked-in motion driver revisits the A0 node, then the A0 → A1 label, then moves outside the graph. The last stage is measured before the forced full redraw. Each arm received asynchronous trusted input during the edit. The two arms need not have processed the same number of pointer moves.
+
+| Action | Live differing pixels | After leaving | After equal visits | Whole-canvas difference | Base changed on full draw | Candidate changed on full draw |
+|---|---|---|---|---|---|---|
+| Add | 258 | 258 | 0 | 0 | 189 | 189 |
+| Remove | 0 | 0 | 0 | 0 | 185 | 185 |
+
+Models differed in the first two states on both edits. After the prescribed visits they agreed, including the selected preset. Both arms' own regional paints differed from their whole-canvas repaints, despite equal measured paths, label bounds and hit owners. The application rewrites an edge's base style in response to hover. It is insufficient to sample only the currently hovered item. The comparator now keeps these stages separate and returns a failure even for a same-arm repaint difference. This is a failed control.
+
+On the V5 72-account dense placement fixture, 13 moved labels left 40 texts, zero tiny labels, zero text or body overlaps, no missing items and 40/40 successful label-center picks. The single remaining sampled stroke intersection was A9 → A10 / A20 → A21, down from ten before the explicit action and two after V4. This result covers that camera only.

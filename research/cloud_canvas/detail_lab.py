@@ -1,4 +1,5 @@
 """Synthetic observation membership, races, rival and original-row checks."""
+
 import argparse
 import json
 import os
@@ -15,67 +16,87 @@ from lab import HERE, serve
 
 def fixture(url):
     from app import db
-    sys.path.insert(0, str(HERE.parents[1]/'tests'))
+
+    sys.path.insert(0, str(HERE.parents[1] / 'tests'))
     from test_event_graph import imported, pair, track
+
     with httpx.Client(base_url=url, timeout=90) as client:
-        rows=imported(client,1,pair('SYN-RIVAL','37.41'))
-        anchor=next(x['id'] for x in rows if x['raw_self_account']=='SYN-A')
-        changed=imported(client,1,pair('SYN-OTHER-ONE',day='02')+
-                         pair('SYN-OTHER-TWO',day='03')+pair('SYN-RIVAL','38.42',day='04')[:1])
-        rival=next(x['id'] for x in changed if x['amount']=='38.42')
-        track(client,1,rows)
+        rows = imported(client, 1, pair('SYN-RIVAL', '37.41'))
+        anchor = next(x['id'] for x in rows if x['raw_self_account'] == 'SYN-A')
+        changed = imported(
+            client,
+            1,
+            pair('SYN-OTHER-ONE', day='02')
+            + pair('SYN-OTHER-TWO', day='03')
+            + pair('SYN-RIVAL', '38.42', day='04')[:1],
+        )
+        rival = next(x['id'] for x in changed if x['amount'] == '38.42')
+        track(client, 1, rows)
     # Disjoint source ranges. None participate in identity decisions.
-    for i,count in enumerate([499,500,501,501]):
-        db.x("""insert into flows(id,case_id,trade_no,trade_time,payer_account,payee_account,
+    for i, count in enumerate([499, 500, 501, 501]):
+        db.x(
+            """insert into flows(id,case_id,trade_no,trade_time,payer_account,payee_account,
                self_account,amount,balance,currency,summary)
                select ?+i,1,'LAB-'||(?+i),timestamp '2026-08-01'+i*interval 1 second,
                ?,case when ? then 'Peer'||i else 'Target' end,?,case when i=1 then
                9999999999999999.99 else 0.01 end,null,case when i%2=0 then 'CNY' else 'EUR' end,
                'Observation '||(?+i) from range(1,?) t(i)""",
-             [10000+i*1000,10000+i*1000,'Root'+str(i),i==3,'Root'+str(i),10000+i*1000,count+1])
+            [
+                10000 + i * 1000,
+                10000 + i * 1000,
+                'Root' + str(i),
+                i == 3,
+                'Root' + str(i),
+                10000 + i * 1000,
+                count + 1,
+            ],
+        )
     db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,id,0 from flows where id>10000")
     db.x("insert into cases(name) values ('Second synthetic case')")
     return str(anchor), str(rival)
 
 
 def open_edge(page, source, target='Target'):
-    page.evaluate("""async ([source,target])=>{
+    page.evaluate(
+        """async ([source,target])=>{
       const item=state.graphView.edgeItems.get(edgeKey({source,target}));
       if (!item) throw Error('missing edge '+source+' '+target);
       await showEdgeDrawer(item.getModel(),item);
-    }""",[source,target])
+    }""",
+        [source, target],
+    )
 
 
 def pages(page, i, count, mode):
-    expected={str(10000+i*1000+j) for j in range(1,count+1)}
-    seen=set()
-    elapsed=[]
-    for num in range(1,(count+49)//50+1):
-        start=time.monotonic()
-        ok=page.evaluate('([p,m])=>ledgerLab.current.read(p,m)',[num,mode])
-        assert ok,page.locator('#labLedger p').inner_text()
-        rows=page.evaluate('ledgerLab.current.rows')
-        assert len(rows)==min(50,count-(num-1)*50)
-        selector='#edgeTbody tr[data-flow-id]' if mode=='events' and i!=3 else '#labLedger tbody tr'
-        assert page.locator(selector).count()==len(rows)
+    expected = {str(10000 + i * 1000 + j) for j in range(1, count + 1)}
+    seen = set()
+    elapsed = []
+    for num in range(1, (count + 49) // 50 + 1):
+        start = time.monotonic()
+        ok = page.evaluate('([p,m])=>ledgerLab.current.read(p,m)', [num, mode])
+        assert ok, page.locator('#labLedger p').inner_text()
+        rows = page.evaluate('ledgerLab.current.rows')
+        assert len(rows) == min(50, count - (num - 1) * 50)
+        selector = '#edgeTbody tr[data-flow-id]' if mode == 'events' and i != 3 else '#labLedger tbody tr'
+        assert page.locator(selector).count() == len(rows)
         for row in rows:
-            key=str(row['id'])
+            key = str(row['id'])
             assert key in expected and key not in seen
             seen.add(key)
-            offset=int(key)-10000-i*1000
-            assert row['payer_account']=='Root'+str(i)
-            assert row['payee_account']==('Peer'+str(offset) if i==3 else 'Target')
-            assert row['amount']==('9999999999999999.99' if offset==1 else '0.01')
-            assert row['currency']==('EUR' if offset%2 else 'CNY')
-            assert row['balance'] is None and row['summary']=='Observation '+key
-            assert list(map(str,row['observation_ids']))==[key]
-        elapsed.append(round((time.monotonic()-start)*1000,1))
-    assert seen==expected
-    print(json.dumps(dict(kind=mode,count=count,fan=i==3,ms=elapsed)),flush=True)
+            offset = int(key) - 10000 - i * 1000
+            assert row['payer_account'] == 'Root' + str(i)
+            assert row['payee_account'] == ('Peer' + str(offset) if i == 3 else 'Target')
+            assert row['amount'] == ('9999999999999999.99' if offset == 1 else '0.01')
+            assert row['currency'] == ('EUR' if offset % 2 else 'CNY')
+            assert row['balance'] is None and row['summary'] == 'Observation ' + key
+            assert list(map(str, row['observation_ids'])) == [key]
+        elapsed.append(round((time.monotonic() - start) * 1000, 1))
+    assert seen == expected
+    print(json.dumps(dict(kind=mode, count=count, fan=i == 3, ms=elapsed)), flush=True)
 
 
 def races(page):
-    result=page.evaluate("""async () => {
+    result = page.evaluate("""async () => {
       const pager=ledgerLab.current, real=window.fetch;
       // Delay a genuine response after the network returns, even if aborted.
       let release,arrived;
@@ -95,90 +116,100 @@ def races(page):
         return [prior,newest,pager.page,ledgerLab.stats.stale,ledgerLab.stats.aborted];
       } finally {window.fetch=real;release();}
     }""")
-    assert result[:3]==[False,True,2] and min(result[3:])>=1,result
-    print('out of order',result,flush=True)
-    result=page.evaluate("""async () => {
+    assert result[:3] == [False, True, 2] and min(result[3:]) >= 1, result
+    print('out of order', result, flush=True)
+    result = page.evaluate("""async () => {
       const p=ledgerLab.current;
       const pending=p.read(3);
       closeDrawer();
       return [await pending,document.querySelector('#labLedger')===null,ledgerLab.current===null];
     }""")
-    assert result==[False,True,True],result
+    assert result == [False, True, True], result
 
 
-def originals(page,anchor,rival):
-    endpoints=page.evaluate('id=>{const e=state.lastGraph.edges.find(e=>e.ids.map(String).includes(id));return [e.source,e.target]}',anchor)
-    open_edge(page,*endpoints)
+def originals(page, anchor, rival):
+    endpoints = page.evaluate(
+        'id=>{const e=state.lastGraph.edges.find(e=>e.ids.map(String).includes(id));return [e.source,e.target]}',
+        anchor,
+    )
+    open_edge(page, *endpoints)
     assert page.evaluate("ledgerLab.current.read(1,'observations')")
     assert anchor in page.evaluate('ledgerLab.current.members')
     page.locator(f'#labLedger tr[data-flow="{anchor}"] button').click()
     page.wait_for_function("state.ctx?.phase==='ready'")
-    data=page.evaluate("""() => {
+    data = page.evaluate("""() => {
       const {rows,review}=state.ctx.data;
       return [review.pair.status,review.pair.candidate_ids.map(String),rows.map(r=>String(r.id)),
         review.directional_funds.forward.totals[0]];
     }""")
-    assert data[0]=='conflict' and rival in data[1] and rival in data[2] and data[3]['amount'] is None,data
-    for key,amount in [(anchor,'37.41'),(rival,'38.42')]:
-        button=page.locator(f'.ctx-record[data-id="{key}"],.ctx-peer-record[data-id="{key}"]').first
-        with page.expect_response(lambda r:f'/record/{key}?' in r.url and 'check_only=true' not in r.url) as response:
+    assert data[0] == 'conflict' and rival in data[1] and rival in data[2] and data[3]['amount'] is None, data
+    for key, amount in [(anchor, '37.41'), (rival, '38.42')]:
+        button = page.locator(f'.ctx-record[data-id="{key}"],.ctx-peer-record[data-id="{key}"]').first
+        with page.expect_response(
+            lambda r: f'/record/{key}?' in r.url and 'check_only=true' not in r.url
+        ) as response:
             button.click()
-        record=response.value.json()
-        original=record['originals'][0]
-        fields={cell['header']:cell['value'] for cell in original['cells']}
-        assert fields['交易金额']==amount and fields['付款账号']=='SYN-A' and fields['收款账号']=='SYN-B',fields
-        assert original['source_row']==(2 if key==anchor else 6),original['source_row']
-        page.wait_for_function("a=>document.querySelector('#ctxDetailContent').innerText.includes(a)",arg=amount)
+        record = response.value.json()
+        original = record['originals'][0]
+        fields = {cell['header']: cell['value'] for cell in original['cells']}
+        assert (
+            fields['交易金额'] == amount and fields['付款账号'] == 'SYN-A' and fields['收款账号'] == 'SYN-B'
+        ), fields
+        assert original['source_row'] == (2 if key == anchor else 6), original['source_row']
+        page.wait_for_function(
+            "a=>document.querySelector('#ctxDetailContent').innerText.includes(a)", arg=amount
+        )
         page.click('#ctxDetailBack')
     page.click('#ctxClose')
-    print('original rows, exact amounts, conflicting rival and unknown bound verified',flush=True)
+    print('original rows, exact amounts, conflicting rival and unknown bound verified', flush=True)
 
 
 def run(args):
     from app import main
     from workbench import mount
+
     mount(main.app)
-    server,thread,url,_=serve(0,args.wasm)
+    server, thread, url, _ = serve(0, args.wasm)
     try:
-        anchor,rival=fixture(url)
+        anchor, rival = fixture(url)
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(executable_path=args.browser)
-            page=browser.new_page(viewport={'width':1600,'height':1000})
-            errors=[]
-            page.on('pageerror',lambda e:errors.append(str(e)))
+            browser = pw.chromium.launch(executable_path=args.browser)
+            page = browser.new_page(viewport={'width': 1600, 'height': 1000})
+            errors = []
+            page.on('pageerror', lambda e: errors.append(str(e)))
             page.set_default_timeout(60000)
             page.goto(url)
             page.wait_for_function('state.lastGraph?.edges.length>=504 && !state.firstScreen && !layoutJob')
-            open_edge(page,'Root2')
-            assert page.evaluate('[edgeWorkspace.rows.length,edgeWorkspace.total]')==[500,501]
-            page.goto(url+'/lab/')
+            open_edge(page, 'Root2')
+            assert page.evaluate('[edgeWorkspace.rows.length,edgeWorkspace.total]') == [500, 501]
+            page.goto(url + '/lab/')
             page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
-            open_edge(page,'Root2')
-            print(page.locator('#labLedger p').inner_text(),flush=True)
-            assert page.locator('#edgeTbody tr[data-flow-id]').count()==50
+            open_edge(page, 'Root2')
+            print(page.locator('#labLedger p').inner_text(), flush=True)
+            assert page.locator('#edgeTbody tr[data-flow-id]').count() == 50
             races(page)
-            originals(page,anchor,rival)
-            for i,count in enumerate([] if args.faults_only else [499,500,501,501]):
-                if i==3:
+            originals(page, anchor, rival)
+            for i, count in enumerate([] if args.faults_only else [499, 500, 501, 501]):
+                if i == 3:
                     page.evaluate("showNodeDrawer('Root3')")
                 else:
-                    open_edge(page,'Root'+str(i))
-                for mode in ['observations','events']:
-                    pages(page,i,count,mode)
-            page.add_script_tag(path=HERE/'faults.js')
-            print(page.evaluate("detailFailures()"),flush=True)
-            assert not errors,errors
+                    open_edge(page, 'Root' + str(i))
+                for mode in ['observations', 'events']:
+                    pages(page, i, count, mode)
+            page.add_script_tag(path=HERE / 'faults.js')
+            print(page.evaluate("detailFailures()"), flush=True)
+            assert not errors, errors
             browser.close()
     finally:
-        server.should_exit=True
+        server.should_exit = True
         thread.join(15)
 
 
-if __name__=='__main__':
-    parser=argparse.ArgumentParser()
-    parser.add_argument('--faults-only',action='store_true')
-    parser.add_argument('--browser',default='/usr/bin/chromium')
-    parser.add_argument('--wasm',type=Path,required=True)
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--faults-only', action='store_true')
+    parser.add_argument('--browser', default='/usr/bin/chromium')
+    parser.add_argument('--wasm', type=Path, required=True)
     with tempfile.TemporaryDirectory(prefix='canvas-detail-') as folder:
-        os.environ['FUND_DATA_DIR']=folder
+        os.environ['FUND_DATA_DIR'] = folder
         run(parser.parse_args())

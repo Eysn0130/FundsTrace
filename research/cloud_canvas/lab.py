@@ -1,4 +1,5 @@
 """Run from the repository root with PYTHONPATH=. and python -B."""
+
 import argparse
 import json
 import os
@@ -17,26 +18,33 @@ HERE = Path(__file__).resolve().parent
 
 def seed(n):
     from app import db
+
     # A ring of accounts with one extra, initially unchecked payment on the
     # first directed pair. The separate fixture formula is checked after reads.
-    db.x("""insert into flows(id,case_id,trade_no,trade_time,payer_account,
+    db.x(
+        """insert into flows(id,case_id,trade_no,trade_time,payer_account,
             payee_account,self_account,amount,currency,summary)
         select i,1,'LAB-'||i,timestamp '2026-01-01' + i * interval 1 second,
         'A'||((i-1)%?), 'A'||(i%?), 'A'||((i-1)%?),
         case when i=? then 0.03 when i=2 then 9999999999999999.99 else 10.01 end,
         case when i=2 then 'EUR' else 'CNY' end, 'synthetic-'||i
-        from range(1,?) t(i)""", [n,n,n,n+1,n+2])
-    db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,i,0 from range(1,?) t(i)", [n+1])
+        from range(1,?) t(i)""",
+        [n, n, n, n + 1, n + 2],
+    )
+    db.x("insert into tracked_flows(case_id,flow_id,canvas_id) select 1,i,0 from range(1,?) t(i)", [n + 1])
 
 
 def serve(n, wasm, ordered=False, stable_wire=False):
     from app import main, graph_transfer
+
     app = main.app
     if wasm:
         from fastapi.responses import FileResponse
+
         @app.get('/lab/delta.wasm')
         def module():
-            return FileResponse(wasm,media_type='application/wasm')
+            return FileResponse(wasm, media_type='application/wasm')
+
     if n:
         seed(n)
     spans = []
@@ -45,20 +53,25 @@ def serve(n, wasm, ordered=False, stable_wire=False):
     # For exact visual comparisons only, give the opening graph a repeatable
     # first native G6 item. Later timed queries retain the server's wire order.
     opening = ordered or stable_wire
+
     def trace(module, key):
         original = getattr(module, key)
+
         def measured_call(*args, **kwargs):
             nonlocal opening
             start = time.perf_counter()
             value = original(*args, **kwargs)
             if opening and key == "_graph":
                 value["nodes"].sort(key=lambda row: row["account"])
-                value["edges"].sort(key=lambda row: (row["source"],row["target"]))
+                value["edges"].sort(key=lambda row: (row["source"], row["target"]))
                 opening = stable_wire
-            spans.append(dict(path=key, end=1000*(time.perf_counter()-start),
-                              delta=bool(kwargs.get("delta"))))
+            spans.append(
+                dict(path=key, end=1000 * (time.perf_counter() - start), delta=bool(kwargs.get("delta")))
+            )
             return value
+
         setattr(module, key, measured_call)
+
     trace(main, "_graph")
     trace(graph_transfer, "changes")
     trace(graph_transfer, "encode")
@@ -68,25 +81,27 @@ def serve(n, wasm, ordered=False, stable_wire=False):
         if scope['type'] != 'http':
             return await app(scope, receive, send)
         record = dict(path=scope['path'], size=0)
+
         async def relay(message):
             if message['type'] == 'http.response.start':
-                record.update(status=message['status'], headers=(time.perf_counter()-start)*1000)
+                record.update(status=message['status'], headers=(time.perf_counter() - start) * 1000)
             if message['type'] == 'http.response.body':
                 record['size'] += len(message.get('body', b''))
                 if not message.get('more_body'):
-                    record['end'] = (time.perf_counter()-start)*1000
+                    record['end'] = (time.perf_counter() - start) * 1000
                     spans.append(record)
             await send(message)
+
         await app(scope, receive, relay)
 
     sock = socket.socket()
     sock.bind(('127.0.0.1', 0))
     server = uvicorn.Server(uvicorn.Config(measured, log_level='error', loop='asyncio'))
-    thread = threading.Thread(target=server.run, kwargs={'sockets':[sock]}, daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
     thread.start()
     while not server.started:
         assert thread.is_alive()
-        time.sleep(.02)
+        time.sleep(0.02)
     return server, thread, 'http://127.0.0.1:%d' % sock.getsockname()[1], spans
 
 
@@ -109,7 +124,7 @@ class Peak:
                 except psutil.Error:
                     pass
             self.peak = max(self.peak, rss)
-            self.stop.wait(.1)
+            self.stop.wait(0.1)
 
     def __enter__(self):
         self.thread.start()
@@ -124,23 +139,30 @@ def run(args):
     if args.served:
         from app.main import app
         from workbench import mount
-        mount(app,reuse=args.reuse)
-    server, thread, url, spans = serve(args.n,args.wasm,args.ordered,args.stable_wire)
+
+        mount(app, reuse=args.reuse)
+    server, thread, url, spans = serve(args.n, args.wasm, args.ordered, args.stable_wire)
     if args.served:
-        url+='/lab/'
+        url += '/lab/'
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=args.browser, args=['--enable-precise-memory-info'])
-            page = browser.new_page(viewport={'width':1600, 'height':1000})
+            page = browser.new_page(viewport={'width': 1600, 'height': 1000})
             page.set_default_timeout(90000)
-            errors=[]
+            errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
-            page.on('console', lambda m: print(m.type,m.text[:300],flush=True) if m.type=='error' else None)
-            page.on('response', lambda r: print(r.status,r.url,flush=True) if r.status>=400 else None)
-            page.add_init_script(path=HERE/'probe.js')
-            page.add_init_script(path=HERE/'check.js')
+            page.on(
+                'console', lambda m: print(m.type, m.text[:300], flush=True) if m.type == 'error' else None
+            )
+            page.on('response', lambda r: print(r.status, r.url, flush=True) if r.status >= 400 else None)
+            page.add_init_script(path=HERE / 'probe.js')
+            page.add_init_script(path=HERE / 'check.js')
             page.goto(url)
-            page.wait_for_function('state.lastGraph?.nodes.length === '+str(args.n)+' && !state.graphLoading && !state.firstScreen && !layoutJob')
+            page.wait_for_function(
+                'state.lastGraph?.nodes.length === '
+                + str(args.n)
+                + ' && !state.graphLoading && !state.firstScreen && !layoutJob'
+            )
             if args.served:
                 page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
                 assert page.evaluate("!!lab.reference && !!ledgerLab && !!canvasCamera && !!canvasExact")
@@ -157,18 +179,19 @@ def run(args):
             page.wait_for_timeout(300)
             if args.wasm and not args.served:
                 page.evaluate("() => { lab.reference = FundsGraphView.createIndex; }")
-                page.add_script_tag(path=HERE/'adapter.js')
+                page.add_script_tag(path=HERE / 'adapter.js')
                 page.evaluate("installCanvasDelta('/lab/delta.wasm')")
-            motion=None
+            motion = None
             if args.motion:
                 from motion import Motion
-                motion=Motion(page)
-            print(page.evaluate("lab.install()"),flush=True)
+
+                motion = Motion(page)
+            print(page.evaluate("lab.install()"), flush=True)
             page.evaluate('auditCanvas(%d,false)' % args.n)
-            for i in range(2*args.rounds):
-                included = i%2 == 0
+            for i in range(2 * args.rounds):
+                included = i % 2 == 0
                 page.click('#btnFlowOverview')
-                box = page.locator(f'#flowTbody .flow-ck[data-id="{args.n+1}"]')
+                box = page.locator(f'#flowTbody .flow-ck[data-id="{args.n + 1}"]')
                 box.wait_for()
                 assert box.is_checked() != included
                 spans.clear()
@@ -180,40 +203,51 @@ def run(args):
                     box.click()
                     page.click('#btnCloseFlowOverview')
                     if motion:
-                        sample=motion.drive(args.n+1,included)
+                        sample = motion.drive(args.n + 1, included)
                     else:
-                        page.wait_for_function('([id,target])=>lab.settled(id,target)',arg=[args.n+1,included])
+                        page.wait_for_function(
+                            '([id,target])=>lab.settled(id,target)', arg=[args.n + 1, included]
+                        )
                         sample = page.evaluate('lab.end()')
                 sample["peakRss"] = peak.peak
                 if args.wasm:
-                    sample['rust']=page.evaluate('canvasDelta')
+                    sample['rust'] = page.evaluate('canvasDelta')
                     if args.served:
-                        sample['served']=page.evaluate('canvasExact')
-                    if args.reuse and args.n<8000:
-                        assert sample['rust'].get('reuse',{}).get('partial'),sample['rust']
-                    if args.n<8000:
-                        assert sample['rust'].get('fullDraws')==i+1,sample['rust']
-                    assert sample['rust']['patches']==i+1 and not sample['rust']['fallbacks'], sample
+                        sample['served'] = page.evaluate('canvasExact')
+                    if args.reuse and args.n < 8000:
+                        assert sample['rust'].get('reuse', {}).get('partial'), sample['rust']
+                    if args.n < 8000:
+                        assert sample['rust'].get('fullDraws') == i + 1, sample['rust']
+                    assert sample['rust']['patches'] == i + 1 and not sample['rust']['fallbacks'], sample
                 requests = list(spans)
-                if args.capture and i<2:
-                    path=Path(args.capture+str(i)+'.json')
+                if args.capture and i < 2:
+                    path = Path(args.capture + str(i) + '.json')
                     assert path.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
                     path.write_text(page.evaluate('sceneDigest(true)'))
-                    path.with_suffix(".visual").write_text(json.dumps(page.evaluate((HERE/"pixels.js").read_text())))
+                    path.with_suffix(".visual").write_text(
+                        json.dumps(page.evaluate((HERE / "pixels.js").read_text()))
+                    )
                     page.locator('#graphContainer').screenshot(path=path.with_suffix('.png'))
                 sample.update(page.evaluate('sceneDigest()'))
                 sample.update(page.evaluate('clarity()'))
                 if motion:
-                    sample['motion']['hover']=page.evaluate('[state.graphView.hoveredAccount,state.graphView.hoveredEdge]')
-                    sample['neutral']=motion.neutral()
-                    if args.capture and i<2:
+                    sample['motion']['hover'] = page.evaluate(
+                        '[state.graphView.hoveredAccount,state.graphView.hoveredEdge]'
+                    )
+                    sample['neutral'] = motion.neutral()
+                    if args.capture and i < 2:
                         path.with_suffix('.neutral').write_text(page.evaluate('sceneDigest(true)'))
-                    sample['matched']=motion.matched()
-                    if args.capture and i<2:
+                        path.with_suffix('.outside').write_text(
+                            json.dumps(page.evaluate((HERE / 'pixels.js').read_text()))
+                        )
+                    sample['matched'] = motion.matched()
+                    if args.capture and i < 2:
                         path.with_suffix('.matched').write_text(page.evaluate('sceneDigest(true)'))
-                        path.with_suffix('.visits').write_text(json.dumps(page.evaluate((HERE/'pixels.js').read_text())))
-                sample.update(page.evaluate('([n,add])=>auditCanvas(n,add)',[args.n,included]))
-                if args.capture and i<2:
+                        path.with_suffix('.visits').write_text(
+                            json.dumps(page.evaluate((HERE / 'pixels.js').read_text()))
+                        )
+                sample.update(page.evaluate('([n,add])=>auditCanvas(n,add)', [args.n, included]))
+                if args.capture and i < 2:
                     # Force a clean whole-canvas draw only after measuring the
                     # original live frame. Preserve both even if they disagree.
                     page.evaluate("""()=>{
@@ -221,10 +255,12 @@ def run(args):
                       c._clearFrame();c._drawAll();
                     }""")
                     if motion:
-                        sample['matched']['repaint']=page.evaluate('async()=>(await sceneDigest()).bitmap')
-                    path.with_suffix(".repaint").write_text(json.dumps(page.evaluate((HERE/"pixels.js").read_text())))
-                print(json.dumps(dict(n=args.n,add=included,server=requests,**sample)),flush=True)
-            assert not errors,errors
+                        sample['matched']['repaint'] = page.evaluate('async()=>(await sceneDigest()).bitmap')
+                    path.with_suffix(".repaint").write_text(
+                        json.dumps(page.evaluate((HERE / "pixels.js").read_text()))
+                    )
+                print(json.dumps(dict(n=args.n, add=included, server=requests, **sample)), flush=True)
+            assert not errors, errors
             browser.close()
     finally:
         server.should_exit = True
@@ -233,17 +269,21 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--n',type=int,default=8000)
-    parser.add_argument('--browser',default='/usr/bin/chromium')
-    parser.add_argument('--rounds',type=int,default=1)
-    parser.add_argument('--grid',action='store_true')
-    parser.add_argument('--reuse',action='store_true',help='research incremental label and node refresh')
-    parser.add_argument('--wasm',type=Path)
+    parser.add_argument('--n', type=int, default=8000)
+    parser.add_argument('--browser', default='/usr/bin/chromium')
+    parser.add_argument('--rounds', type=int, default=1)
+    parser.add_argument('--grid', action='store_true')
+    parser.add_argument('--reuse', action='store_true', help='research incremental label and node refresh')
+    parser.add_argument('--wasm', type=Path)
     parser.add_argument('--capture')
-    parser.add_argument('--motion',action='store_true',help='move a trusted pointer during each edit')
-    parser.add_argument('--ordered',action='store_true')
-    parser.add_argument('--stable-wire',action='store_true',help='order every server projection for a separate visual control')
-    parser.add_argument('--served',action='store_true',help='exercise the complete loopback candidate')
+    parser.add_argument('--motion', action='store_true', help='move a trusted pointer during each edit')
+    parser.add_argument('--ordered', action='store_true')
+    parser.add_argument(
+        '--stable-wire',
+        action='store_true',
+        help='order every server projection for a separate visual control',
+    )
+    parser.add_argument('--served', action='store_true', help='exercise the complete loopback candidate')
     args = parser.parse_args()
     if args.served and not args.wasm:
         parser.error('--served requires --wasm')

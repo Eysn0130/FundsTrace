@@ -14,7 +14,7 @@ export PIP_CACHE_DIR="$RUN/pip"
 export R=research/cloud_canvas
 python3.11 -m venv "$RUN/venv"
 source "$RUN/venv/bin/activate"
-python -m pip install -r requirements.txt playwright psutil httpx pytest
+python -m pip install -r requirements.txt playwright psutil httpx pytest pillow
 cargo build --manifest-path "$R/Cargo.toml" --locked --release --target wasm32-unknown-unknown
 export W="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/canvas_delta.wasm"
 python -B "$R/workbench.py" --wasm "$W" --n 8000
@@ -30,6 +30,8 @@ Run these from the same shell. Pass `--browser /path/to/chromium` where needed. 
 cargo test --manifest-path "$R/Cargo.toml" --locked
 cargo clippy --manifest-path "$R/Cargo.toml" --all-targets -- -D warnings
 node "$R/adapter_test.mjs" "$W"
+node "$R/publication_test.mjs" "$W"
+node "$R/camera_test.mjs"
 node "$R/geometry_test.mjs" "$W"
 python -B "$R/matrix.py" --wasm "$W" --rounds 5 --served
 # Use the printed temporary directory for the summary.
@@ -37,6 +39,7 @@ python -B "$R/summarize.py" "$MATRIX_DIR"
 python -B "$R/detail_lab.py" --wasm "$W"
 python -B "$R/source_lab.py" --wasm "$W"
 python -B "$R/source_lab.py" --wasm "$W" --fan
+python -B "$R/source_lab.py" --wasm "$W" --events 513
 python -B "$R/precision_lab.py" --wasm "$W"
 python -B "$R/precision_lab.py" --n 8000 --wasm "$W"
 python -B "$R/topology.py" --wasm "$W"
@@ -78,6 +81,22 @@ python -B "$R/visual_diff.py" "$RUN/reference" "$RUN/candidate"
 ```
 
 The capture also repeats the live draw after a forced full repaint. Add `--stable-wire` to both capture commands to order all server projections for the separate crossing and painter order control. Leave this off for timings. The comparator returns a failure on any pixel, modeled property, measured label or sampled hit discrepancy. Keep that evidence. For the separate Electron check, supply an official checksum-verified Linux Electron 44.7.2 executable to `runtime.py --electron "$ELECTRON" --wasm "$W"`. This runs a disposable BrowserWindow on a private Xvfb display (requires xvfb-run and xauth) with only the loopback app and no desktop integration.
+
+## Retained refresh and detailed diagnostics
+
+The workbench's optional `--reuse` flag applies only to supported, noncompact, unchanged topology. The original renderer still owns uncertain, selected, filtered or modal transitions. It performs a complete viewport rebuild and paint. Inspect `canvasDelta.reuse` after each edit for the actual decision, invalidations and the number of accounts delegated to G6. See [diagnostic evidence and limitations](DIAGNOSTICS.md). Keep activation separate from the production baseline.
+
+```bash
+python -B "$R/coverage_lab.py" --wasm "$W" --n 72 --dense
+python -B "$R/coverage_lab.py" --wasm "$W" --n 8000 --dense
+python -B "$R/coverage_lab.py" --wasm "$W" --n 7999 --reuse
+python -B "$R/replay_lab.py" --wasm "$W" --n 7999 --reverse --surface --roam --reuse
+python -B "$R/replay_lab.py" --wasm "$W" --n 8000 --reverse --move --surface --roam
+python -B "$R/matrix.py" --wasm "$W" --served --reuse --rounds 5
+python -B "$R/runtime_matrix.py" --electron "$ELECTRON" --wasm "$W" --reuse --rounds 3
+```
+
+In `replay_lab.py`, `--surface` checks all drawing shapes, including offscreen coordinates, styles, transforms, arrowheads and text bounds on the opening and both edits. `--roam` then checks another four cameras. `--move` additionally shifts an unrelated endpoint at publication to test the ordering of dependent route updates. The separate coverage sweep uses actual G6 shape commands and independently subdivides curves to find viewport crossings. Its checks for omitted or invisible elements, label placement and unambiguous hit owners are separate from its reported overlaps, tiny type and boundary clipping.
 
 ## Read and render boundaries
 

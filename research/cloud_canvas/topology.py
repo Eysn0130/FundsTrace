@@ -1,4 +1,5 @@
 """Exercise endpoint churn, mixed currencies and corrupt frame recovery."""
+
 import argparse
 import os
 from pathlib import Path
@@ -10,7 +11,8 @@ from lab import HERE, serve
 
 
 def check(page, n, selected):
-    result=page.evaluate("""async ([n,wanted])=>{
+    result = page.evaluate(
+        """async ([n,wanted])=>{
       const require=(x,m)=>{if (!x) throw Error(m);};
       const actual=state.lastGraph, g=state.graph, idx=state.graphView.fullIndex;
       const full=await api('/api/graph?case_id=1&canvas_id=0');
@@ -69,47 +71,62 @@ def check(page, n, selected):
         require(unknown && unknown.total==null,'unknown made certain');
       }
       return {selection:wanted,nodes:idx.nodeIds.size,edges:idx.edgeKeys.size,stats:canvasDelta};
-    }""",[n,sorted(selected)])
-    print(result,flush=True)
+    }""",
+        [n, sorted(selected)],
+    )
+    print(result, flush=True)
 
 
 def run(args):
-    from app import db,main
+    from app import db, main
     from workbench import mount
+
     mount(main.app)
-    server,thread,url,_=serve(args.n,args.wasm,True)
-    n=args.n
+    server, thread, url, _ = serve(args.n, args.wasm, True)
+    n = args.n
     try:
-        for i,(source,target,value,currency) in enumerate([
-            ('A1','A0','0.02','CNY'),('A0','X=>%',None,''),('A0','A1','0.07','USD')],2):
-            db.x("""insert into flows(id,case_id,trade_no,trade_time,payer_account,
+        for i, (source, target, value, currency) in enumerate(
+            [('A1', 'A0', '0.02', 'CNY'), ('A0', 'X=>%', None, ''), ('A0', 'A1', '0.07', 'USD')], 2
+        ):
+            db.x(
+                """insert into flows(id,case_id,trade_no,trade_time,payer_account,
                    payee_account,self_account,amount,currency,summary)
                    values (?,1,?,timestamp '2026-06-01',?,?,?,?,?,'topology')""",
-                 [n+i,'SYN-'+str(i),source,target,source,value,currency])
+                [n + i, 'SYN-' + str(i), source, target, source, value, currency],
+            )
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(executable_path=args.browser)
-            page=browser.new_page(viewport={'width':1600,'height':1000})
-            errors=[]
-            page.on('pageerror',lambda error:errors.append(str(error)))
+            browser = pw.chromium.launch(executable_path=args.browser)
+            page = browser.new_page(viewport={'width': 1600, 'height': 1000})
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
             page.set_default_timeout(90000)
-            page.add_init_script(path=HERE/'probe.js')
-            page.goto(url+'/lab/')
-            page.wait_for_function('n=>state.lastGraph?.nodes.length===n && !state.firstScreen && !layoutJob',arg=n)
+            page.add_init_script(path=HERE / 'probe.js')
+            page.goto(url + '/lab/')
+            page.wait_for_function(
+                'n=>state.lastGraph?.nodes.length===n && !state.firstScreen && !layoutJob', arg=n
+            )
             page.wait_for_function("document.documentElement.dataset.canvasLab==='ready'")
             page.evaluate('()=>{window.referenceIndex=lab.reference;}')
-            selected=set()
-            check(page,n,selected)
-            for offset in (4,2,3,2,3,4):
-                key=n+offset
-                included=key not in selected
-                result=page.evaluate('([id,add])=>FundsCanvasEditor.membership.set([id],add)',[key,included])
-                assert result['ok'],result
+            selected = set()
+            check(page, n, selected)
+            for offset in (4, 2, 3, 2, 3, 4):
+                key = n + offset
+                included = key not in selected
+                result = page.evaluate(
+                    '([id,add])=>FundsCanvasEditor.membership.set([id],add)', [key, included]
+                )
+                assert result['ok'], result
                 selected.symmetric_difference_update({key})
-                check(page,n,selected)
-            if n>=8000:
-                faults=['edge']+(['node','base','case','canvas','analysis','resolution','size'] if args.extended else [])
+                check(page, n, selected)
+            if n >= 8000:
+                faults = ['edge'] + (
+                    ['node', 'base', 'case', 'canvas', 'analysis', 'resolution', 'size']
+                    if args.extended
+                    else []
+                )
                 for fault in faults:
-                    recovery=page.evaluate("""async fault=>{
+                    recovery = page.evaluate(
+                        """async fault=>{
                       const original=window.fetch;
                       const paths=[];
                       if (!graphFrames.has(state.lastGraph)) await loadGraph(false,caseContext());
@@ -141,23 +158,25 @@ def run(args):
                         await loadGraph(false,caseContext());
                         return paths;
                       } finally {window.fetch=original;}
-                    }""",fault)
-                    assert recovery==[True,False],(fault,recovery)
-                    print('recovered',fault,recovery,flush=True)
-                    check(page,n,selected)
-            assert not errors,errors
+                    }""",
+                        fault,
+                    )
+                    assert recovery == [True, False], (fault, recovery)
+                    print('recovered', fault, recovery, flush=True)
+                    check(page, n, selected)
+            assert not errors, errors
             browser.close()
     finally:
-        server.should_exit=True
+        server.should_exit = True
         thread.join(15)
 
 
-if __name__=='__main__':
-    cli=argparse.ArgumentParser()
-    cli.add_argument('--wasm',type=Path,required=True)
-    cli.add_argument('--n',type=int,default=8002)
-    cli.add_argument('--extended',action='store_true')
-    cli.add_argument('--browser',default='/usr/bin/chromium')
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser()
+    cli.add_argument('--wasm', type=Path, required=True)
+    cli.add_argument('--n', type=int, default=8002)
+    cli.add_argument('--extended', action='store_true')
+    cli.add_argument('--browser', default='/usr/bin/chromium')
     with tempfile.TemporaryDirectory(prefix='canvas-topology-') as folder:
-        os.environ['FUND_DATA_DIR']=folder
+        os.environ['FUND_DATA_DIR'] = folder
         run(cli.parse_args())
