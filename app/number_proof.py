@@ -12,7 +12,9 @@ The numbers alone speak, never a remark or a name: rows that write the number, a
 same amount the other way within ``mirror_pairs.TOLERANCE`` and name the writing book. A pair is ``open`` unless one of its
 rows is one transfer with a third row, and ``free`` where each row is also the other's only one in the whole case: nor is
 there a second payment, or a second receipt, in either book that may be meant (it names the other book, a number the case
-does not know, or nobody), whatever its cell leaves open of its time. The book is proved (``RULE``) where no open pair stands in another book and its free pairs lie on at least ``DAYS`` days, with
+does not know, or nobody), whatever its cell leaves open of its time, nor a sign that the writing book holds the other half
+in a sum (``mirror_sums``). The book is proved (``RULE``) where no open pair stands in another book and its free pairs lie
+on at least ``DAYS`` days, with
 at least ``AMOUNTS`` amounts, from at least ``BOOKS`` books that write the number. The limits
 were fixed before they were tried on a case they were not found on; do not tune them.
 
@@ -30,7 +32,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from . import account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs
+from . import account_keys, counterparty, db, mirror_cards, mirror_doubts, mirror_pairs, mirror_sums
 
 # The reason of a proof by payments alone, and the rule code of the pairs folded by it.
 RULE, CODE = "one_book_only", "number"
@@ -131,6 +133,7 @@ class Case:
         self.pairs = defaultdict(list)
         if wanted != []:
             self._read(wanted)
+            self._without_sums(classes)
         self.whose = self._whose([[classes.rep(one) for one in pair] for pair in same])
 
     def _whose(self, same):
@@ -302,6 +305,17 @@ class Case:
                 or apart(two["payer_name" if row["paying"] else "payee_name"], one))
             self.pairs[row["number"]].append((Pair(row["writer"], row["other"], row["own"], row["clock"].date(), row["amount"],
                                                    row["book"], row["paying"], still, free, free and not row["crowded"], unsaid, by_model), against))
+
+    def _without_sums(self, classes):
+        """A row that writes the number may be a payment to a third party while the book paid this one in a sum: not free."""
+        writers = {pair.writer for met in self.pairs.values() for pair, _ in met if pair.free}
+        if not writers:
+            return
+        decided = ({one for one, other in self.settled.items() if other is not None} if self.settled is not None else
+                   {row["flow_id"] for row in db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id<>peer_id", [self.case_id])})
+        signs = mirror_sums.signs(self.case_id, writers, classes or mirror_pairs._Classes(self.case_id), decided - writers, self.known)
+        for number, met in self.pairs.items():
+            self.pairs[number] = [(pair._replace(free=False, alone=False), against) if pair.writer in signs else (pair, against) for pair, against in met]
 
     def _somebody_else(self, number, book):
         """Whether a row of the case writes the number with the name of plainly another person than any the book has."""

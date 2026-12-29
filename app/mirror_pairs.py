@@ -123,7 +123,8 @@ from .table_import import _ISO_CURRENCIES
 # v64: a pair of one day that only one of the two rows ties to the other's book is asked about, also where the other writes
 # only a day, no number, or one nothing explains (mirror_cards._same_day); before, both counted without a word.
 # v67: two equal transfers whose receipts a clock off by a fixed time places beside each other's payments are not told apart
-# by the two minutes; the pair waits (_steady). v65 and v66 belong to other changes.
+# by the two minutes; the pair waits (_steady). Nor does a payment prove a number where its book may hold the true one in a
+# sum (mirror_sums). v65 and v66 belong to other changes.
 POLICY = "ledger-mirror-pairs-v67"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
