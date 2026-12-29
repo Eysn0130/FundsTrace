@@ -2576,12 +2576,17 @@ def _ends(row):
 
 def _not_passed_on(case_id, found):
     """``found`` (pairs of rows of two own numbers on one side) without those that are two payments because the money went
-    from the one number to the other: one of the two rows names the other's own number, or a row of that amount on the other
-    side does, less than a day away. What comes to one account of a holder and goes on to the next in one second leaves two
-    receipts alike in all but that (ruling of 2026-12-29)."""
-    owns = sorted({row[side] for row in found for side in ("own", "own2")})
+    from the one number to the other: one of the two rows is that transfer. It names the other's own number beside a row that
+    names somebody else; where one of the two names nobody, the other book states the transfer too, for that amount on the
+    other side, less than a day away. (Where one book under two numbers names one of them, the other shows nobody there: an
+    account is never its own party.) What comes to one account of a holder and goes on to the next in one second leaves two
+    receipts alike in all but that (ruling of 2026-12-29). Two rows that both name one party, be it one of the two numbers,
+    are prints of one payment as far as that tells."""
+    found = [row for row in found if row["peer"] == row["peer2"] or not row["peer"] or not row["peer2"]
+             or row["peer"] != row["own2"] and row["peer2"] != row["own"]]
+    owns = sorted({row[side] for row in found if not row["peer"] or not row["peer2"] for side in ("own", "own2")})
     if not owns:
-        return []
+        return found
     dealt = defaultdict(list)
     for row in db.q_raw(f"""select distinct self_account own,case when payer_account=self_account then payee_account else payer_account end peer,
                 payer_account=self_account paid,amount,coalesce(trade_time_utc,trade_time) moment
@@ -2591,9 +2596,14 @@ def _not_passed_on(case_id, found):
               and payer_account<>payee_account""", [case_id, owns, owns]):
         dealt[row["own"], row["peer"], row["paid"], row["amount"]].append(row["moment"])
     day = datetime.timedelta(days=1)
-    return [row for row in found if row["peer"] != row["own2"] and row["peer2"] != row["own"] and not any(
-        abs(at - row[moment]) < day for own, peer in ((row["own"], row["own2"]), (row["own2"], row["own"]))
-        for at in dealt.get((own, peer, not row["paid"], row["amount"]), ()) for moment in ("moment", "moment2"))]
+
+    def passed(row, own, peer, moment, other, others):
+        """Whether the row of ``own`` is the transfer with ``other``, as the other book states it."""
+        return (row[peer] == row[other] and not row[others] or not row[peer] and row[others] not in ("", row[own])) and any(
+            abs(at - row[moment]) < day for at in dealt.get((row[other], row[own], not row["paid"], row["amount"]), ()))
+
+    return [row for row in found if not passed(row, "own", "peer", "moment", "own2", "peer2")
+            and not passed(row, "own2", "peer2", "moment2", "own", "peer")]
 
 
 def _copied_rows(case_id, bank):
@@ -2681,8 +2691,8 @@ def _settled_books(case_id):
 
 
 def _one_number_under_two(case_id, bank):
-    """``(pairs, rows)``: rows of two tables that bear one transaction number, amount, side and currency under two own
-    numbers however unlike, less than a day apart, where that number stands under no third (then it may be a batch), and
+    """``(pairs, rows)``: rows of two tables, or of two times, that bear one transaction number, amount, side and currency
+    under two own numbers however unlike, less than a day apart, where that number stands under no third (then it may be a batch), and
     neither the holders, the counterparties nor two balances tell them apart. Where their times differ, the number has to be
     one the bank issued on both (``_BankNumbers``). Two rows are enough: nothing is joined, each counts and is asked (2026-12-29)."""
     from . import account_identity
@@ -2713,7 +2723,7 @@ def _one_number_under_two(case_id, bank):
 
 
 # Rows of two own numbers are asked about by their balances alone where the two write so many alike, each less than a day apart.
-RUN_BALANCES = 2
+RUN_BALANCES = 3
 
 
 class _Stated(NamedTuple):
@@ -2744,7 +2754,7 @@ def _run_alike(case_id, bank, asked):
     pair = f"""select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number,b.number number2,a.peer,a.called,b.peer peer2,
                    b.called called2,a.paid,a.amount,a.balance,a.moment,b.moment moment2
             from shared join legs a using ({{keys}}) join legs b using ({{keys}})
-            where a.own<b.own and (a.currency=b.currency or a.currency='' or b.currency='') and {{near}} and a.peer<>b.own and b.peer<>a.own
+            where a.own<b.own and (a.currency=b.currency or a.currency='' or b.currency='') and {{near}}
             qualify count(distinct {{told}}) over (partition by a.own,b.own)>={{least}}"""
     settled = _settled_books(case_id)
     by_balance = db.q_raw(base + f""", shared as (
@@ -2797,7 +2807,8 @@ def _run_alike(case_id, bank, asked):
 
 def _of_two_tables(case_id, found, numbered=True):
     """``(pairs, rows)`` of the rows ``found`` that bear one transaction number under two own numbers (``numbered``: of two
-    tables), or run alike: of holders that may be one, each beside one row of each further number."""
+    tables, or at two times; the rows of one second in one table are ``_two_numbers``'), or run alike: of holders that may
+    be one, each beside one row of each further number."""
     from . import account_identity
     found = [row for row in found if (not numbered or import_posting_overlap.stated_trade_no({"trade_no": row["number"]}))
              and not account_identity._holder_conflict({row["holder"], row["holder2"]})]
@@ -2811,7 +2822,7 @@ def _of_two_tables(case_id, found, numbered=True):
         ends = (one, row["own2"]), (other, row["own"])
         if (met.isdisjoint(ends) and confirmed.isdisjoint(pair) and all(
                 rows.get(flow_id) and all(item["kind"] and not item["verified"] for item in rows[flow_id]) for flow_id in pair)
-                and (not numbered or table[one].isdisjoint(table[other]))):
+                and (not numbered or table[one].isdisjoint(table[other]) or row.get("moment") != row.get("moment2"))):
             met.update(ends)
             pairs.add((min(pair), max(pair)))
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}

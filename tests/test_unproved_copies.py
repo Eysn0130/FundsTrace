@@ -171,6 +171,39 @@ def test_money_that_goes_on_to_the_holders_next_account_is_two_payments_nobody_a
     assert counted(case) == said
 
 
+@pytest.mark.parametrize("files", [2, 1], ids=["two files", "one table"])
+def test_rows_of_one_book_that_name_the_holders_other_number_are_asked(client, make_case, files):
+    """Cash of the same amount with the holder's other card, on some rows or on all: no money went on, each row is printed
+    twice. The import shows nobody where a row names the account itself."""
+    case, couples, texts = make_case("own card"), [], [{}, {}]
+    for index, (named, balance, numbers, late) in enumerate(product(("some", "beside each", "all"), ("moving", "none"), ("issued", "none"), (0, 4))):
+        if (balance, numbers, late) == ("none", "none", 4):
+            continue  # the named limit
+        one, other, rows = account(index), twin(index), []
+        for turn in range(9):
+            at, amount = DAY + timedelta(days=2 * turn, seconds=11 * turn), 1000 + 37 * turn + index
+            number = "" if numbers == "none" else str(615_000_000_000_000_000 + 7_919_000_033 * (100 * index + turn))
+            rows.append(payment(at, amount, 90000 - turn, number, other if named == "all" else PEER, "借"))
+            if named == "beside each" or named == "some" and turn % 3 == 0:
+                rows.append(payment(at + timedelta(hours=1), amount, 91000 - turn, number and str(int(number) + 53_000_017), other, "贷"))
+        again = [{**row, "at": row["at"] + timedelta(seconds=late)} for row in rows]
+        texts[0][one] = HEAD + lines(one, rows, balance) + (lines(other, again, balance) if files == 1 else "")
+        texts[1][other] = HEAD + lines(other, again, balance)
+        couples.append(((named, balance, numbers, late), one, other, len(rows)))
+    brought(client, case, *texts[:files])
+    asked, count = questions(case), counted(case)
+    assert not [(form, count[one], count[other]) for form, one, other, rows in couples
+                if asked.count(tuple(sorted((one, other)))) != rows or count[one][0] != rows or count[other][0] != rows]
+
+
+@pytest.mark.parametrize("late", [timedelta(seconds=41), None], ids=["41 s", "day"])
+def test_one_number_of_the_banks_own_under_two_own_numbers_of_one_table_is_asked(client, make_case, late):
+    case, rows = make_case("one table"), book(5, [DAY + timedelta(hours=9 * turn, seconds=7 * turn) for turn in range(5)])
+    other = [{**row, "at": f"{row['at']:%Y-%m-%d}" if late is None else row["at"] + late} for row in rows]
+    brought(client, case, {account(0): HEAD + lines(account(0), rows, "none") + lines(twin(0), other, "none")})
+    assert len(questions(case)) == 5
+
+
 def two_books(rows, clock, numbers):
     """The rows of one book as two files print them, and the heading of the second."""
     head = HEAD.replace("交易时间", "记账时间") if clock == "booked" else HEAD
