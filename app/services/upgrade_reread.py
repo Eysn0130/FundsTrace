@@ -362,8 +362,8 @@ from .cases import ServiceError
 #      An original whose columns change by this waits for the user, its earlier reading still counted.
 #  88  table-structure-reading-v26: where only the balances tell how the rows of a ledger moved, and a column nobody has
 #      read writes a direction on every row that says the opposite (付 on each payment whose balance rises), the balance
-#      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a file that writes only D, no J, no
-#      C and no balance. The original waits for the user, its earlier reading still counted.
+#      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a table that writes only D, or only
+#      J, and whose own balances prove no direction. A heading printed again in English no longer loses the other party. The original waits for the user, its earlier reading still counted.
 REREAD_GENERATION = 88
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

@@ -282,7 +282,7 @@ def test_a_second_heading_row_hides_no_pair(client, make_case, second):
     book = io.BytesIO()
     sheets.save(book)
     summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
-    totals = summary["currency_direction_totals"].get("CNY", {})
+    totals = (summary.get("currency_direction_totals") or {}).get("CNY", {})
     # The lone D of the second sheet waits; the pair of the first is read, or waits below a heading nobody knows.
     assert (totals.get("in", "0.00"), totals.get("out", "0.00")) in (("40.00", "60.00"), ("0.00", "0.00")), totals
 
@@ -368,7 +368,7 @@ def _two_sheets(client, make_case, first):
     sheets.save(book)
     summary = preview(client, make_case(), book.getvalue(), "letters.xlsx")["table_summary"]
     assert summary["reason_counts"]["missing_direction"] >= 3
-    return summary["currency_direction_totals"].get("CNY", {})
+    return (summary.get("currency_direction_totals") or {}).get("CNY", {})
 
 
 # --- one letter alone is proved by the balances of its own table and by nothing else ----------------------

@@ -14261,6 +14261,54 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE, *, checking_roles=F
     return bool(old_time & new_time and old_money & new_money)
 
 
+# What a column's heading in English must say to stand for the Chinese one above it; other fields decide no payment.
+_ENGLISH_PARTY = r"part(?:y|ies)|counter|other|opp|payee|payer|peer|benef|remit"
+_IN_ENGLISH = {**dict.fromkeys(("counter_account", "counter_card"), rf"(?=.*(?:{_ENGLISH_PARTY}))(?=.*(?:acc|a/c|card|iban|no\b|number))"),
+               "counter_name": rf"(?=.*(?:{_ENGLISH_PARTY}))(?!.*(?:acc(?!ount name)|a/c|card|bank))", "self_name": r"(?=.*(?:name|holder))(?!.*bank)",
+               **dict.fromkeys(("self_account", "self_card"), r"(?=.*(?:acc|a/c|card))(?!.*name)"),
+               "balance": r"(?=.*bal)", "direction": r"(?=.*(?:d/?[cj]\b|debit|credit|dr\b|cr\b|direction|flag|sign|type|in/out))", "currency": r"(?=.*(?:cur|ccy))"}
+
+
+def _in_other_words(former, headers, held, found, rows, header_row):
+    """What a heading in Latin letters below one in Chinese words is: "same" columns, said in other words, of which the
+    rules read fewer (Party account below 对方账号), so that what the first proved still holds; "other" where it leaves
+    a column unread that the first one read and the columns are not shown to be the same; None: nothing is lost."""
+    texts = [_text(cell) for cell in headers]
+    if any(re.search(r"[\u4e00-\u9fff]", text) for text in texts) or not any(re.search(r"[\u4e00-\u9fff]", _text(cell)) for cell in former):
+        return None
+    bound = lambda candidates: {field: {item["index"] for item in items if isinstance(item, dict) and item.get("index") is not None}
+                                for field, items in candidates.items()}
+    above, below = bound(held), bound(found)
+    read = set().union(*below.values())
+    lost = {field: columns - read for field, columns in above.items() if field in _IN_ENGLISH and columns - read and any(
+        column < len(texts) and texts[column] for column in columns - read)}
+    if not lost:
+        return None
+    if len(texts) > len(former) and any(texts[len(former):]) or any(below[field] != above[field] for field in above.keys() & below.keys() if below[field]) or any(
+            _HEADING_UNIT.search(text) for text in texts) or any(
+            texts[column] and not re.match(_IN_ENGLISH[field], texts[column], re.I) for field, columns in lost.items() for column in columns):
+        return "other"
+
+    def kind(text):
+        digits = sum(map(str.isdigit, text))
+        return ("time" if _time(text) is not None and digits < 20 and re.search(r"[-/:年]", text) else
+                "sum" if re.fullmatch(r"[-+]?[\d,]{1,15}\.\d{1,2}", text) else "number" if digits >= 6 and digits * 2 > len(text) else "word")
+
+    def most(column, lines):
+        kinds = Counter(kind(text) for row in lines if row and column < len(row) and (text := _text(row[column])) and not _no_entry(text))
+        return kinds.most_common(1)[0][0] if kinds and kinds.most_common(1)[0][1] * 5 >= kinds.total() * 4 else None
+
+    before, after = [row for row in rows[max(header_row - 200, 0):header_row - 1] if row != former], rows[header_row:header_row + 200]
+    wanted = {"counter_account": "number", "counter_card": "number", "self_account": "number", "self_card": "number",
+              "counter_name": "word", "self_name": "word", "balance": "sum"}
+    for field, columns in lost.items():
+        for column in columns:
+            there = most(column, after)
+            if there != (most(column, before) or wanted.get(field)) or field in wanted and there != wanted[field]:
+                return "other"
+    return "same"
+
+
 def _overlapping_header(row, candidates, profile):
     """Opted-in profiles protect schemas reusing party coordinates.
 
@@ -18243,6 +18291,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and _payer_role_columns(headers)):
                     raise TableImportError(f"原表第 {index} 行同时登记付款账号和卡号，当前版式尚未核准双列职责，请用原件重新预览")
                 region_mode, region_mapping = sections.get(index, (mode, mapping))
+                held = candidates, labels, actual_mode, current_mapping, region_error, active_reference_policy
                 candidates, labels, actual_mode, current_mapping, region_error, active_reference_policy = _region(
                     headers, region_mode, region_mapping, strict=False, reference_policy=reference_policy,
                     voucher_reference=voucher_reference, profile=profile,
@@ -18253,6 +18302,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          product_accounts.setdefault(sheet["path"], {})) if structure else None)
                 candidates = _stated_units(candidates, sheet["path"], index, headers, raw_rows, profile, unit_words)
                 candidates = _hundredth_clocks(candidates, raw_rows, index)
+                reworded = (_in_other_words(former, headers, held[0], candidates, raw_rows, index)
+                            if structure and index not in sections and index not in stated_headers and table_structure_reading.clocks_and_parties() else None)
+                if reworded == "same":
+                    candidates, labels, actual_mode, current_mapping, region_error, active_reference_policy = held
                 # A page may print again both rows of a header or the lower one alone: a foreign flag before it goes on.
                 again = _printed_header(former) == _printed_header(headers) or flag_header == _printed_header(row)
                 foreign_flags = again and foreign_flags or bool(sign_reading) and _flags_name_foreign(
@@ -18314,6 +18367,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
                 second_parts, second_heads, printed_again = look_below(index, candidates, own_segments)
+                if reworded == "other":
+                    second_parts = {line: index for line in range(index + 1, 1 + next((
+                        line - 1 for line in range(index + 1, len(raw_rows) + 1) if line in sections or line in stated_headers
+                        or raw_rows[line - 1] and _later_header(raw_rows[line - 1], candidates, profile)), len(raw_rows)))
+                        if any(_time(_value(raw_rows[line - 1] or [], item)) is not None for item in candidates.get("trade_time", ()))}
                 # Missing in a historical receipt is not proof of an identical heading.
                 document.setdefault("region_columns", {})[str(index)] = (
                     "same_as_first" if labels == document["columns"] else labels)
