@@ -25,17 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M87 Recompute clock, coverage and refusal costs independently
-Verified parent 33fa9c1fbe58eb130f390ce82dc2a49dac9fa890.
-V8 316fc84f224d33fc8edf84c03d3f2379a5d0fad9, host 33fa9c1f.
-24 Python controls and prior source check passed. No inference claim.
-M81 first four positions sealed. serial_b active, direct_b next.
-Peer 917a0b98c8a0cfa7ab36283dd93e8ee51b03490e, all six peer denials
-remain binding. Preserve prior Git 401, review misses, mixed denials,
-timeouts and prefix refusals. Recheck both serial results, publish
-the complete six-position comparison. Use the first idle interval
-for V8 release builds. Pilot then published fresh commitment before
-collection. Continue V6, V7 and V8. CPU only. Zero adoption authority.
+### M88 Close the M22 six-position 2+1 comparison
+Verified parent 2b97111114ddeb29fab5846faf4e889fa36a19ca.
+Paired native legs overlapped. Both answer stages matched in all
+six, all unresolved. Original serial reads passed twice. Four checks
+and full reprojection passed. First direct 1224 memory limit events.
+See RESULTS.md. V8 316fc84f224d33fc8edf84c03d3f2379a5d0fad9, first
+clean build tested, second active. Confirm both and publish identity.
+Peer 794c68d6b35bbc239f5a1b55781a86bdb334de7f unchanged handoff.
+Next pilot, publish fresh commitment before collection, then V6 V7 V8.
+Keep past Git 401, review and session misses, timeouts, withdrawals
+and mixed and stream denials. No GPU or financial qualification.
 
 ## Permanent priority · ordinary Windows laptops
 

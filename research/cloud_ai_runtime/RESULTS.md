@@ -333,3 +333,58 @@ wall was 148.531 s, CPU 377.182 s and peak tree 10,003,488 KiB.
 No survivor, memory limit event or adoption. Three withdrawal
 and retry controls passed. This experiment is independent of the
 1,800-second investigations and supplies no new proposal authority.
+
+## M88 · One development disagreement through both DSH stages
+
+[Commands](RUN.md#m22-original-disagreement--controlled-21-readback)
+and [six-arm evidence](evidence/ft25_development_chain.json),
+SHA-256 `b759c80976221439e47cc48bbfb19936443db3d8d024ebcd28112d99b6f7ee3f`.
+This is the original 752-byte synthetic disagreement on M22. All
+six blind answers and all six source-backed answers matched independent
+readback. Every formal disposition stayed **unresolved**. No adoption
+or measured financial write. One question in two orders of execution
+does not establish a tail estimate or general improvement.
+
+| Position | Wall s | d1 / d3 native s | Overlap s | Blind s | Investigation s | Remaining s |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct A | 148.195 | 1.837 / 7.413 | 0 | 15.454 | 89.774 | 1,656.68 |
+| Serial A | 138.416 | 1.828 / 7.739 | 0 | 34.679 | 82.114 | 1,665.96 |
+| Paired A | 137.585 | 4.270 / 12.044 | 4.269 | 32.991 | 83.260 | 1,666.83 |
+| Paired B | 136.687 | 3.448 / 10.192 | 3.448 | 34.218 | 83.713 | 1,667.58 |
+| Serial B | 156.464 | 2.391 / 7.830 | 0 | 38.507 | 95.839 | 1,647.22 |
+| Direct B | 138.557 | 2.122 / 8.330 | 0 | 15.485 | 81.992 | 1,665.71 |
+
+The [direct adapter](flow.py) loads Qwen before starting its blind
+clock. Supervised blind calls include lazy startup. Use full wall for
+the primary comparison. Serial pair receipts took 17.242 / 18.416 s,
+paired 16.909 / 14.485 s including launches. Their native legs did
+overlap and each took longer with two threads. Queue times for those
+four pairs were all below 0.06 ms.
+
+| Two repeats | Consistent finals per wall min | CPU s per consistent final | Qwen prefill / decode s | Peak tree KiB |
+|---|---:|---:|---:|---:|
+| Direct | 0.41848 | 460.38 | 162.355 / 36.418 | 9,904,372 |
+| Serial | 0.40695 | 481.81 | 176.103 / 35.888 | 9,932,816 |
+| Paired | 0.43752 | 443.04 | 158.762 / 36.046 | 9,924,460 |
+
+The paired final rate was 4.5% above direct here. The spread between
+the direct controls and the 17.341 s difference in total Qwen prefill
+between serial and paired warrant caution. Retain the serial fallback.
+The first direct control recorded 1,224 cgroup memory maximum events.
+Other arms recorded zero. No OOMs, survivors or timeouts.
+
+* Identical d1 and d3 responses, probability digests, confidence and
+  choices against both first direct and historical direct. The judges
+  disagreed every time, using 201 and 404 input tokens and no output
+  tokens. No cross-contract threshold transfer.
+* One tool-free blind pass, one original source delivery and a final
+  call with tools withdrawn per position. Every position used 2,072
+  Qwen prompt tokens, 71 generated and zero cached. All rendered
+  prompts, ID-mapped requests, ordered evidence and answer digests
+  matched. All later raw Qwen response digests and the second
+  investigation request digest differed against first direct.
+* All three original rivals and source locations remained present.
+  Scale two, 24,689 CNY and 12,345 EUR **minor units**. Independent
+  readback took 0.578 to 1.227 ms. Both serial positions also passed
+  the unmodified earlier reader. Four observer controls and exact
+  reproduction of the six-arm projection passed.
