@@ -2995,6 +2995,10 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         if (not fields and reading and base in table_structure_reading.SUMMARY_NAMES
                 and table_structure_reading.summary_names()):
             fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
+        remark = (not fields and reading and table_structure_reading.remark_columns()
+                  and table_structure_reading.remark_heading(base) and table_structure_reading.remark_heading(_norm(_text(header))))
+        if remark:
+            fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
         if not fields and profile in ROLE_PROFILES and (field := identity_field(base)):
             fields = [field]
             basis = "role_qualified_header"
@@ -3002,7 +3006,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         if payer_role:
             fields, basis = ["payer_account"], "role_qualified_header"
         for field in fields:
-            found.setdefault(field, []).append({**({"own_mixed": True} if own_mixed else {}),
+            found.setdefault(field, []).append({**({"own_mixed": True} if own_mixed else {}), **({"remark": True} if remark else {}),
                                                 "index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": basis, **({"same_entry_after": field == "balance" and base in _AFTER_HEADERS,
                                   "same_entry_before": field == "balance_before" and base in _BEFORE_HEADERS}
                                  if profile in CONTRACT_PROFILES else {}),
@@ -9380,10 +9384,26 @@ def _flag_mark(row, candidates):
 
 def _sign_words(row, candidates):
     """The summary and type cells the amount-sign reading takes its words from."""
-    cells = ((_norm(item.get("source_name", "")), _text(_value(row, item)))
-             for field in ("summary", "channel") for item in candidates.get(field, ()))
+    cells = [(_norm(item.get("source_name", "")), text) for field in ("summary", "channel") for item in candidates.get(field, ())
+             if _told_by_remark(item, text := _text(_value(row, item)))]
+    if _remarks_disagree(row, candidates):
+        cells = [cell for cell in cells if not table_amount_sign.reversal(cell[1])]
     return "；".join(text for heading, cell in cells
                     if (text := table_amount_sign.kind_text(cell) if heading in table_amount_sign.KIND_HEADINGS else cell))
+
+
+def _told_by_remark(item, text):
+    """Whether a text cell speaks of its posting. A remark column read for its reversals alone (remark_columns) says
+    nothing else: no way, no hold, no refund."""
+    return not item.get("remark") or table_amount_sign.reversal(text) or table_amount_sign.offset(text)
+
+
+def _remarks_disagree(row, candidates):
+    """Whether one remark of the row says 冲正 and another that it is none (未冲正, 非冲正): neither settles it."""
+    if not table_structure_reading.remark_columns():
+        return False
+    cells = [_text(_value(row, item)) for item in candidates.get("summary", ())]
+    return len(cells) > 1 and any(map(table_amount_sign.reversal, cells)) and any(map(table_amount_sign.denies_reversal, cells))
 
 
 _NUMBER_FIELDS = frozenset(("payer_account", "payee_account", "self_account", "self_card", "counter_account", "counter_card"))
@@ -11769,7 +11789,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 continue
             # Any other column of the source's own (处理进度) reports of the outcome only a failure written there.
             text = _text(row[index]) if index < len(row) else ""
-            if text and (table_status.told_failure(heading, text)
+            if text and table_structure_reading.remark_columns() and (told := table_status.plain_word(heading, text)):
+                cells.append((heading, text, told))
+                status_places.append((index, heading))
+            elif text and (table_status.told_failure(heading, text)
                          or table_structure_reading.clocks_and_parties() and table_status.record_letter(heading, text)):
                 cells.append((heading, text, "other"))
                 status_places.append((index, heading))
@@ -11778,7 +11801,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             success = None  # A balance column not read (欠款余额) may show that the row moved money: it is asked about.
         status_reading = table_status.status(cells, receipt=amount_sign.get("receipt", False))
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
-                                for item in candidates.get(field, ()) if _text(_value(row, item)))
+                                for item in candidates.get(field, ()) if not item.get("remark") and _text(_value(row, item)))
         action_reading = table_status.action(action_text)
         # A word for a hold, or a status that cannot be read, leaves a doubt
         # (user ruling of 2026-12-24): the row counts, unless the balances
@@ -12641,6 +12664,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes.update(_asked_currency(row, candidates))
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
+    if amount_sign is not None and not reversal_role and _remarks_disagree(row, candidates):
+        reversal_role = {"role": None, "why": table_amount_sign.REMARKS_DISAGREE}
+    if amount_sign is not None and not reversal_role and any(
+            table_amount_sign.charge_of_reversal(_text(_value(row, item))) for field in ("summary", "channel") for item in candidates.get(field, ())):
+        reversal_role = {"role": None, "why": table_amount_sign.OF_THE_REVERSAL}
     if reversal_role and reversal_role.get("why"):
         # A row counted by its flag, which may be money back: it has a dot and no reversal role.
         notes[table_amount_sign.SUSPECT_FIELD] = ""
@@ -12882,6 +12910,33 @@ def _names_the_direction(heading, profile):
     headers = ["账号", "交易日期", "交易金额", heading, "对方账号"]
     rows = [headers, *(["6200000000000001", "2024-01-02", "5.00", letter, "6200000000000002"] for letter in "DJDJ")]
     return any(item.get("index") == 3 for item in _candidates(headers, profile, region_rows=(rows, 1)).get("direction", ()))
+
+
+def _silent_notes(raw_rows, header, candidates, headers, cache, path, current, at_row):
+    """{row: why it is asked about} from the columns that tell of a cancellation or an original in a way no rule
+    settles (table_amount_sign.silent_notes), over the timed rows below this heading and its reprints."""
+    names = [_norm(_text(heading)) for heading in headers]
+    kinds = {index: kind for index, name in enumerate(names) if (kind := table_amount_sign.silent_heading(name))}
+    key = path, tuple(names)
+    if not kinds or not table_structure_reading.remark_columns():
+        return {}
+    if key not in cache:
+        cache[key], rows = {}, defaultdict(list)
+        numbers = [item["index"] for item in candidates.get("trade_no", ()) if "index" in item]
+        for number, cells in enumerate(raw_rows[header:], header + 1):
+            cells = current if number == at_row else cells
+            if not cells:
+                continue
+            if any(_norm(_text(cell)) == names[index] and at != index for index in kinds for at, cell in enumerate(cells)):
+                break  # Another heading moves the column.
+            if any(_time(_value(cells, item)) is not None for item in candidates.get("trade_time", ())):
+                own = next((text for index in numbers if index < len(cells) and (text := _text(cells[index]))), "")
+                for index in kinds:
+                    rows[index].append((number, _text(cells[index]) if index < len(cells) else "", own))
+        for index, kind in kinds.items():
+            for number, why in table_amount_sign.silent_notes(kind, _text(headers[index]), rows[index]).items():
+                cache[key].setdefault(number, why)
+    return cache[key]
 
 
 def _flags_all(told, raw_rows, header, candidates, headers, cache, path, current, *, whole=False):
@@ -13358,7 +13413,7 @@ def _posting_kind_columns(headers):
 def _reversal_mark_columns(headers, _cache={}):
     """Columns whose heading marks a reversal (是否冲正), for the D6 pairs."""
     names = tuple(_text(value) for value in headers)
-    key = names, table_structure_reading.exported_codes()
+    key = names, table_structure_reading.exported_codes(), table_structure_reading.clocks_and_parties()
     if key not in _cache:
         if len(_cache) > 256:
             _cache.clear()
@@ -13425,7 +13480,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "any_interest": table_amount_sign.names_interest(text, book.get("type")),
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
         "retail": "零售交易" in (book.get("type") or "") and table_amount_sign.spending(book.get("type")) == "spend",
-        "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
+        "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "kind_states_way": table_structure_reading.remark_columns() is False or table_amount_sign.kind_states_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
@@ -17936,7 +17991,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
-    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin = [], set(), set(), {}, {}, {}, {}, {}, {}
+    sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin, silent_notes = [], set(), set(), {}, {}, {}, {}, {}, {}, {}
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, seen_parties, first_headers = {}, {}, {}
 
@@ -18902,7 +18957,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
-                                 "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
+                                 "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)) or (
+                                     {"role": None, "why": why} if (why := _silent_notes(
+                                         raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
+                                         candidates, headers, silent_notes, sheet["path"], row, index).get(index)) else None),
                                  "mark": next(filter(None, (table_amount_sign.marked(_norm(headers[column]), _text(row[column]))
                                                             for column in _reversal_mark_columns(headers) if column < len(row))),
                                               _flag_mark(row, row_money_candidates))}

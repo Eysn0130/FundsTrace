@@ -193,6 +193,7 @@ TYPED_REASON = "交易类型整格写明冻结、解冻、预授权或额度调�
 CONFLICTING_REASON = "交易状态一列写成功、一列写失败，余额未能核对本行是否动账，已照常计入"
 UNKNOWN_REASON = "交易状态的写法不能认定成功或失败，已照常计入"
 UNREAD_WORD_REASON = "原第 {word} 行另有一列写有撤销字样，与原第 {other} 行同户同额、收付相反；原表没有写明哪一笔被撤销，两行已照常计入"
+LOST_REMARK_REASON = "本行在表头名称不明的一列里写有冲正或撤销字样，该列在上一段表头下是摘要或冲正标志；看不出本行是否已被撤销，已照常计入"
 CONFLICTING_STANDING = "同一行的状态列一列写成功、一列写失败，前后余额显示本行没有动账，按失败不计入"
 REFUSED_REASON = "本列问是否成功，本行写 2 或 02，即未成功，余额也没有显示动账，不计入"
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
@@ -250,6 +251,19 @@ def told_failure(heading, text):
     if _unsure(heading):
         return status([(_unsure(heading), text, "state")]) != "counted"
     return bool(len(text) <= 5 or _HAN.search(text) or _english(text)) and _told(_heading(heading), text)
+
+
+_WORDS_ONLY = {"记录状态": "交易状态", "交易记录状态": "交易状态", "success_flag": "是否成功", "txn_status": "交易状态", "trans_status": "交易状态",
+               "trade_status": "交易状态", "result": "交易结果"}
+
+
+def plain_word(heading, text):
+    """The kind of a cell that says in words, under a heading taken for no status before (记录状态, success_flag,
+    txn_status, result), that its transaction failed or was withdrawn: "state". A code there says nothing by itself."""
+    name = _WORDS_ONLY.get(unicodedata.normalize("NFKC", heading or "").strip().lower().replace(" ", "_"))
+    if name and not _CODE.fullmatch(text.strip()) or name == "是否成功" and _plain(text) in YES | NO:
+        return "state" if status([(name, text, "state")]) == "not_happened" else None
+    return None
 
 
 def record_letter(heading, text):

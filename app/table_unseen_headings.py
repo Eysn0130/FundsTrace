@@ -602,7 +602,7 @@ class Unsaid:
     payers and payees that does not say whose it is."""
 
     def __init__(self, parser):
-        self.parser, self.regions, self.places, self.numbers = parser, {}, {}, set()
+        self.parser, self.regions, self.places, self.numbers, self.remarks = parser, {}, {}, set(), {}
 
     def region(self, path, header_row, headers, candidates, rows):
         """The columns of this table no rule reads, and which of them may tell of the outcome."""
@@ -610,21 +610,26 @@ class Unsaid:
         if (path, header_row) in self.places:
             return self.places[path, header_row]
         key = path, tuple(map(parser._text, headers))  # The next page repeats its heading.
+        kinds = set(parser._posting_kind_columns(headers))
+        # A repeated heading may lose the name of a remark: under a word nobody knows its cells still tell of a reversal.
+        former = self.remarks.get(path, frozenset())
+        self.remarks[path] = former | kinds | {*parser._reversal_mark_columns(headers)} | {
+            item["index"] for field in ("summary", "remarks") for item in candidates.get(field, ()) if "index" in item}
         found = self.places[path, header_row] = self.regions.get(key)
         if found is None:
-            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "rows": [],
+            found = self.places[path, header_row] = self.regions[key] = {"path": path, "header": header_row, "left": {}, "codes": {}, "words": [], "rows": [], "lost": (), "told": [],
                                          "ended": 0, "first": None}
             if header_row is None or not candidates.get("trade_time"):
                 return found
             placed = {item[name] for items in candidates.values() for item in items for name in ("index", "row_count") if name in item}
             stated = {index: parser.table_status.outcome_heading(heading) for index, heading in parser._status_columns(headers)[0]}
             placed |= {index for index, kind in stated.items() if kind == "state"}  # 应答 and 处理说明 tell of failures alone.
-            kinds = set(parser._posting_kind_columns(headers))
             placed |= {*parser._reversal_mark_columns(headers)}
             asked = {index for index, *_rest in parser._open_parties(candidates)}
             open_columns = [index for index in range(len(headers)) if index not in placed]
             if not open_columns:
                 return found
+            found["lost"] = former.intersection(open_columns)
             payments = [row for row in rows if row and len(row) == len(headers) and any(
                 parser._posted_day(parser._value(row, item)) is not None for item in candidates["trade_time"])]
             for index in open_columns:
@@ -666,6 +671,8 @@ class Unsaid:
             told = next(((index, text) for index in region["words"] if index < len(row) and _taken_back(text := self.parser._text(row[index]).strip())), None)
             region["rows"].append((record, own, "out" if payer == own else "in", str(abs(result["amount"])), result.get("currency"),
                                    payee if payer == own else payer, (result.get("payee_name") if payer == own else result.get("payer_name")) or "", told))
+            if told and told[0] in region["lost"]:
+                region["told"].append((record, told))
 
     def damaged(self, path, row, candidates):
         """The cells of this row whose account number a spreadsheet cut (6.20099E+18), each number once a table."""
@@ -697,6 +704,9 @@ class Unsaid:
                 for asks, beside in ((record, other), (other, record)):
                     write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
                         word=record["source_row"], other=beside["source_row"]), field="status"))
+            for record, (index, text) in region["told"]:
+                cell = {"role": "status", "column": index + 1, "heading": region["left"].get(index, "")[:40], "raw": text[:80]}
+                write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON, field="status"))
 
 
 def _taken_back(text):
