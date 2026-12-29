@@ -220,6 +220,14 @@ def test_only_this_payment_is_read_as_the_account(client, make_case):
     assert ends[300] != ends[70]
 
 
+def test_a_later_book_of_the_tables_account_takes_back_what_the_card_alone_settled(client, make_case):
+    """Nobody is asked while the table's account has no book. Then its book comes with the same receipt: either may be meant."""
+    cid = _case(client, make_case, _book(A, CA, PAID), _book(B, CB, GOT), _holders((ELSEWHERE, CB, "合成乙")))
+    assert _state(client, cid) == (["card"], 1, 0)
+    accepted(client, cid, [_book(ELSEWHERE, "", GOT)], scope_bank=None)
+    assert _state(client, cid) == ([], 3, 1)
+
+
 def _answer(client, cid, verdict):
     [group] = db.q_raw("select group_key from mirror_groups where case_id=?", [cid])
     members = [row["flow_id"] for row in db.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])]
@@ -667,8 +675,9 @@ def _plain(cid, client, name, rows):
     """(account, card printed, clock, flag, counterparty, its name, amount, own name) a row, with business of its own before."""
     lines = ["交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,交易流水号"]
     for at, (own, card, clock, flag, peer, peer_name, amount, own_name) in enumerate(rows):
-        lines += [f"2041-02-15 10:00:00,{own},{card},{own_name},{SHOP},,进,1.00,CNY,SYF{name}{at}",
-                  f"2041-03-15 {clock},{own},{card},{own_name},{peer},{peer_name},{flag},{amount}.00,CNY,SYN{name}{at}"]
+        always, here = card if isinstance(card, tuple) else (card, card)  # What the book prints, and what this very row does.
+        lines += [f"2041-02-15 10:00:00,{own},{always},{own_name},{SHOP},,进,1.00,CNY,SYF{name}{at}",
+                  f"2041-03-15 {clock},{own},{here},{own_name},{peer},{peer_name},{flag},{amount}.00,CNY,SYN{name}{at}"]
     register(client, cid, (f"{name}.csv", "\n".join([*lines, ""]).encode()), timeout=200)
 
 
@@ -698,7 +707,8 @@ def _judge(cid, amount, verdict, scope, two=(1, 2)):
 
 
 def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(client, make_case):
-    """1 pays, 2 has the receipt, the user says they are one. Then 3's book comes, with the same receipt."""
+    """1 pays, 2 has the receipt, the user says they are one. Then 3's book comes, with the same receipt. The receipt's own row
+    prints no card: else the card alone settles it before anybody is asked (v73)."""
     own = lambda at, which: f"70000003{at:04d}000{which}"
     card = lambda at, which: f"62220003{at:04d}000{which}"
     first, late, holders, wanted = [], [], [], {}
@@ -708,7 +718,7 @@ def test_a_later_book_reopens_the_answer_only_where_the_number_may_be_its_own(cl
         fill = lambda value: value(at) if callable(value) else value
         holders.extend((own(at, account), card(at, number), holder) for account, number, holder in tied)
         first.extend([(own(at, 1), card(at, 1), "10:00:00", "出", fill(peer), name, amount, ""),
-                      (own(at, 2), card(at, 2), "10:00:05", "进", own(at, 1), "", amount, name)])
+                      (own(at, 2), (card(at, 2), ""), "10:00:05", "进", own(at, 1), "", amount, name)])
         late.append((own(at, 3), "", clock, "进", fill(late_peer) if late_peer else own(at, 1), "", amount, late_name))
         late.extend((own(at, 1), card(at, 1), "10:00:18", "出", fill(peer) if peer else own(at, 3), "", amount, "") for peer in more)
         wanted[amount] = says, reopens
@@ -974,7 +984,7 @@ def test_the_card_a_book_prints_settles_whose_the_number_is_beside_one_bank_numb
                                     "listed for another book", "a third row bears the number", "the minute alone"])
 def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client, make_case, change):
     clock, more, accounts = "10:00:00", [], [(MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")]
-    batch = []
+    batch, got = [], {}  # ``got``: where the receipt's own row prints the card, that alone settles it, whatever the number (v73, below).
     if change == "printed for two books":
         more = [_book(D, CB)]
     elif change == "registered to another book":
@@ -983,17 +993,28 @@ def test_a_printed_card_settles_nothing_where_something_speaks_against_it(client
         accounts[0] = (MAIN, CB, "合成戊己")
     elif change.startswith("numbers whole batches"):
         batch = [("2041-03-18 10:00:00", "出", B if "account" in change else CB, amount, {"交易流水号": "SYNBATCH1"}) for amount in ("11.00", "12.00")]
+        got = {"交易卡号": ""}
     elif change == "a third row bears the number":
+        got = {"交易卡号": ""}
         more = [_book(D, "", ("2041-03-19 10:00:00", "出", SHOP, "5.00", {"交易流水号": "SYNSAME1"}))]
     elif change == "the minute alone":
-        clock = "2041-03-15 10:00"
-    cid = _case(client, make_case, _numbered(A, CA, "出", CB, "", clock, "SYNSAME1", *batch), _numbered(B, CB, "进", CA, "", clock),
-                *more, _holders(*accounts))
+        clock, got = "2041-03-15 10:00", {"交易卡号": ""}
+    cid = _case(client, make_case, _numbered(A, CA, "出", CB, "", clock, "SYNSAME1", *batch),
+                _book(B, CB, (clock, "进", CA, "300.00", {"交易流水号": "SYNSAME1", **got})), *more, _holders(*accounts))
     if change == "listed for another book":
         assert _state(client, cid) == (["card"], 1, 0)
         register(client, cid, _sheet(D, CB))
     rules, _, waiting = _state(client, cid)
     assert (rules, waiting) == ([], 1)
+
+
+def test_where_the_number_proves_nothing_two_rows_that_print_each_others_cards_are_one(client, make_case):
+    """A third book writes the bank number too, days later. The two rows need it not: each writes the card the other's very row
+    prints, and that nobody knows the payer's holder is no contradiction (v73)."""
+    cid = _case(client, make_case, _numbered(A, CA, "出", CB), _numbered(B, CB, "进", CA),
+                _book(D, "", ("2041-03-19 10:00:00", "出", SHOP, "5.00", {"交易流水号": "SYNSAME1"})),
+                _holders((MAIN, CB, "合成乙"), (MAIN2, CA, "合成甲"), (B, "", "合成乙")))
+    assert _state(client, cid) == (["card"], 2, 0)
 
 
 @pytest.mark.parametrize("change", ["a fee bears the number", "sent back by the balances", "the receipt names its own account",
