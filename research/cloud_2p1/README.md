@@ -14,7 +14,7 @@ The denominator counts the original questions before rules run. One question may
 | Same payment | 2/12 | 2/12 | 2 → 2 | 2/2 |
 | Fund tracing | 5/15 | 5/15 | 5 → 5 | 5/5 |
 
-The eligible counts are the positive keys under the stated synthetic contracts. The research verifier retained each prior verified position. It accepted **zero incorrect mappings, false folds, wrong amounts or unsupported rival exclusions** on these positions. An abstention earns no completion credit. The result makes no safety claim for other files, unseen models or untested product paths.
+The eligible counts are the positive keys under the stated synthetic contracts. The research verifier retained each prior verified position. The change in automatic completions is zero in each domain. It accepted **zero incorrect mappings, false folds, wrong amounts or unsupported rival exclusions** on these positions. An abstention earns no completion credit. The result makes no safety claim for other files, unseen models or untested product paths.
 
 | Still open in the application | Improve with existing evidence | Indeterminate under the contract | Untested at this entry |
 | --- | ---: | ---: | ---: |
@@ -36,7 +36,7 @@ The [direction generator](holdout.py) constructs movements before introducing a 
 | Issuer triples | 0/32 | 16/32 | 16 intact triples stayed separate and 16 had damaged evidence |
 | Three-debit windows | 13/32 | 16/32 | 3 supported only a subset and 16 lacked a manifest member |
 
-All 96 issuer postings were accounted for. Both credits survived each payer withdrawal, then the second withdrawal left the book empty. Four damaged controls had a blank currency cell. The application recorded CNY under the [import contract](../../docs/money-contract.md), including two files with separate USD rows. None of those defaults supplied a missing issuer fact. The invented issuer repeats the event number under two prefixes. This property must be independently established before applying any similar rule elsewhere.
+All 96 issuer postings were accounted for. No extra proof entered application totals through the research journal. Both credits survived each payer withdrawal, then the second withdrawal left the book empty. Four damaged controls had a blank currency cell. The application recorded CNY under the [import contract](../../docs/money-contract.md), including two files with separate USD rows. None of those defaults supplied a missing issuer fact. The invented issuer repeats the event number under two prefixes. This property must be independently established before applying any similar rule elsewhere.
 
 The three subset results covered two, two and one of the three debits. The verifier checks those bounds against every feasible allocation including omitted competitors. A complete mixed interval can legitimately draw no debit. Six complete three-debit ranges had revalidated rule receipts, all three positions and no open graph question. In the separate two-book check, the scoped event folded 0.05 once while the principal reader still reported unknown account identity. A payment link alone cannot establish the holder.
 
@@ -65,6 +65,8 @@ The code was measured at `c1d18b6d4723b60c0820d646943b5da8767b585c`. The [first 
 
 Two import tests failed in an earlier concurrent run that was interrupted before its traceback. Both passed individually and in order during the full isolated 199-case rerun. The original cause remains unconfirmed. The application groups emitted the existing Starlette test-client deprecation warning. Earlier partial and overlapping runs receive no extra credit.
 
-The static audit regenerated every score. A separate comparison started from the published receipt and fresh stores. Its final status will be recorded here after all stages finish.
+**Full replay passed.** The static audit regenerated every score. A separately started `python -B -m research.cloud_2p1.verify --check` used fresh stores and no prior stages. It reproduced all 223,562 bytes. The verified payload digest is `0597711031a61658e5908ceb2291157b24c8a211877e395ec6a9677570d4d645`.
+
+Both executions completed the runtime check and all 19 stages. Eighteen raw outputs also matched byte for byte. The payment lifecycle received 22 new service-assigned source IDs. All 96 occurrences pointed to the corresponding fresh originals. Every other field matched. Only the reviewed canonical receipt is published. A fresh run checks all links and calculates its own result.
 
 The 11 commits after `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3` through `3130f1a27ec6371ccc3d827d14c996c3d9bab79a` and the [five-file recovery save](https://github.com/Eysn0130/FundsTrace/commit/8d1ee49208b4b719e9ddddd4c76a126869fb8af9) are in this branch's history. All changes stay under `research/cloud_2p1/`. No production change, deployment or model admission is included. A separately authorized assessment would need independent ground truth, a calibrated unit, real single and 2+1 responses on the same original questions, desktop readback and a separate technical review. Those steps were outside this cloud investigation.
