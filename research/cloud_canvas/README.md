@@ -251,6 +251,8 @@ The check requires the selected item, drag and pan displacement, anchored zoom d
 
 [The repeated paging comparison](PAGING.md) uses a single synthetic case with a mixed account, a many-entry edge, a high fan-out account and two direction-unknown originals. Both arms walk the same corrected drawer. Use `--all-pages` to include every page in every round. The report checks both arm schedules and shows whole-profile and active-period memory separately. `--strict` returns nonzero for a changed wire or paint order even when the bitmap matches.
 
+[The natural results](BOUNDARY.md) separate membership and original checks from time, memory and visual differences at 7999, 8000 and 8001 accounts. [The order controls](ORDER.md) isolate G6 traversal, model changes and repaint behavior. [The direct pan tests](PAN.md) use Space and the original canvas to reach clipped or covered captions. [The account checks](ACCOUNT.md) compare the two native discovery sizes.
+
 ## One-sided payments and unknown direction
 
 In the candidate, open a node and choose 来源观察. A payment on a single account can appear on that account without a connecting relationship. A payment with no stated direction stays unknown. The pager checks the native tracked account read against the graph, then verifies the complete observation set in batches of 50. A pending or rejected read has no source actions.

@@ -201,3 +201,9 @@ Account and direct pan pilots are running. Next run the hover control and the 79
 [Five complete contract comparisons](ACCOUNT.md) passed on 499, 500 and 501 entries at 600 accounts and on 501 entries at 7999 and 8000 accounts. The five accounts in each 501 run gave the same 1506 ordered rows and metadata from 35 reads at size 50 and eight reads at size 500. Both unknown observations retained empty endpoints. The native route refused 501 as a request size. The browser still uses 50.
 
 Direct pan pilots are active. Next check them and the additional 8001 contract, crossed order and hover tests. After the unchanged browser comparisons, evaluate an optional 500-row initial scan with cancellation, history and equal-work browser comparisons. Keep all visible pages at 50 and retain the existing source checks.
+
+## M85 · 2026-12-30 UTC · direct camera controls
+
+[Two direct-pan pilots](PAN.md) reached every expected target with the original controls and zero translation error. Both renderers verified 52 observation appearances at 80 accounts and 1022 at 600. The strict tests retained four and 55 issues. At 600 three fan captions still touched other text. Edge model differences persisted on return. One paired bitmap differed on return from a read. Read-pass gesture p95 was 2243.7 ms on full JS and 2767.7 ms on Rust.
+
+The hover tests have started. The 8001 account probe, large drawing controls and crossed full walks follow in the same serial queue. Next verify those outputs before running the original camera and header controls, edit, offline, interaction, duration and regression suites. The initial account scan remains unchanged.
