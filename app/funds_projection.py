@@ -565,6 +565,15 @@ def ledger_page(source_sql, params, page_size, offset, *, payload=None, observat
         on m.case_id=s.case_id and m.flow_id=s.id and m.status='confirmed'""", unique=True)
     facts = cte(_FACT_RECORDS, include_ids=not observations, unique=True)
     asked = financial.condition if financial else None
+    # CASE is evaluated after aggregation. Pass at most the threshold
+    # plus one witness of overflow to list(), even for a million records.
+    # Count listed records before applying the financial filter. Above
+    # the threshold the original, complete selection supplies the sums.
+    ids = "null"
+    if financial is not None and _COUNTED_BY_IDS >= 0:
+        ids = f"""(select case when count(*)<={_COUNTED_BY_IDS}
+                    then coalesce(list(id){" filter(where _page_counted)" if asked else ""},[]) end
+                  from (select * from _funds_page_source limit {_COUNTED_BY_IDS + 1}))"""
     columns = "case_id,id,trade_time,trade_time_utc,amount,currency,balance" + (f",coalesce(({asked}),false) _page_counted" if asked else "")
     query = f"""with _funds_page_source as materialized (
         select {columns} from ({source_sql}) flows
@@ -580,8 +589,7 @@ def ledger_page(source_sql, params, page_size, offset, *, payload=None, observat
     )
     select (select count(*) from _funds_page_source)-{hidden} total,
         (select count(distinct coalesce(currency,'')) from _funds_page_source) currencies,
-        (select case when count(*)<={_COUNTED_BY_IDS} then coalesce(list(id){" filter(where _page_counted)" if asked else ""},[]) end
-            from _funds_page_source) ids,
+        {ids} ids,
         (select count(*) from (select distinct case_id from _funds_page_source)) cases,
         (select list(f order by k._page_position) from _funds_page_facts f join _funds_page_keys k using (case_id,id)) facts"""
     with db.read_lock():
