@@ -116,6 +116,8 @@ GUARANTOR = "6229990000000{:03d}".format
     # A short, a masked number of somebody else and a phone on one proved row each.
     *(((0, 1, 2), {"cell": lambda at, party, other=other: other if at == 0 else account(party)}) for other in (
         "80012345", "622200******9999", "13800138000")),
+    # Where no book proves the row, the number changes with each payment, whoever it names.
+    ((0, 1, 2), {"cell": lambda at, party: account(party) if party < 3 else f"62299900{at:08d}"}),
     # A mask names nobody, even one that fits.
     ((0, 1, 2), {"named": lambda at, party: f"合*{party}" if party < 3 else f"合成{party}"}),
     # The rows name people by masks that fit no holder of the collecting accounts.
@@ -125,7 +127,7 @@ GUARANTOR = "6229990000000{:03d}".format
     ((0, 1, 2), {"holder": "合成甲", "named": lambda at, party: "合成甲" if party < 3 else f"合成{party}"}),
     ((0, 1, 2), {"named": lambda at, party: "" if party < 3 else f"合成{party}"}),
 ], ids=["no book", "two parties", "two parties, four rows", "own guarantors", "one guarantor", "collecting", "own number", "masked", "rival",
-        "short number of another", "masked number of another", "phone", "fitting masks", "masked names", "one payee", "own holder", "rows without a name"])
+        "short number of another", "masked number of another", "phone", "another number each time", "fitting masks", "masked names", "one payee", "own holder", "rows without a name"])
 def test_what_the_second_books_do_not_prove_is_not_asked(client, make_case, books, options):
     assert asked(client, make_case(), MADE, books, **options)[1] == {}
 
@@ -166,6 +168,41 @@ def test_another_account_column_that_is_not_settled_leaves_the_question_to_the_u
     assert (list(questions) == ["C4"]) is asks and (asks or questions == {})
 
 
+@pytest.mark.parametrize("numbers,names,proved,refused", [
+    # (numbers written, whom the rows name): four new numbers beside a returning name, three only.
+    ("abcde", "11111", "", True), ("abcd", "1111", "", False),
+    # One number that comes back among ten says nothing of an account; one among nine may be a second account.
+    ("abcdefghijka", "111111111111", "", True), ("abcdefghija", "11111111111", "", False), ("abcdea", "111111", "", False),
+    # Rows a second book proves, and names under a mask or not written, are left out.
+    ("abcde", "11111", "12", False), ("abcde", "*****", "", False), ("abcde", "     ", "", False)])
+def test_a_number_that_changes_with_each_payment_is_told_from_an_account(numbers, names, proved, refused):
+    region = evidence_import.region("t", 1, {1: "本方账号", 2: "收货人账户", 3: "对方户名"},
+                                    [(at, {1: OWN, 2: account(ord(one) - 90), 3: {"1": "合成甲", "*": "合*甲", " ": ""}[name]})
+                                     for at, (one, name) in enumerate(zip(numbers, names), 1)], decided={1: "self_account", 3: "counter_name"})
+    assert import_party_proof.another_each_time(region, 2, {int(row) for row in proved}) is refused
+
+
+def test_a_payment_printed_twice_is_one_and_brings_no_number_back():
+    """Five payments to one person, each under a new number, the whole list printed twice: still another number each time."""
+    made = [(at, account(at), f"SYNB{at}") for at in range(5)] * 2
+    region = evidence_import.region("t", 1, {1: "本方账号", 2: "收货人账户", 3: "对方户名", 4: "交易流水号"},
+                                    [(at, {1: OWN, 2: number, 3: "合成甲", 4: serial}) for at, (_, number, serial) in enumerate(made, 1)],
+                                    decided={1: "self_account", 3: "counter_name", 4: "trade_no"})
+    assert import_party_proof.another_each_time(region, 2)
+    # Another payment under each number is a return of it.
+    apart = region._replace(cells={**region.cells, 4: tuple(f"SYNC{at}" for at in range(10))})
+    assert not import_party_proof.another_each_time(apart, 2)
+
+
+def test_a_card_the_case_joins_with_the_rows_own_account_is_the_rows_own(client, make_case):
+    """The holder's own card on the rows no book proves. Unless the case knows whose it is, nothing tells it from an account."""
+    card, own = "6217000020000009", lambda at, party: account(party) if party < 3 else "6217000020000009"
+    case = make_case()
+    assert asked(client, case, MADE, (0, 1, 2), cell=own, named=lambda at, party: f"合成{min(party, 3)}")[1]
+    db.q("insert into resolution_subject_aliases(case_id,raw_account,account) values (?,?,?)", [int(case), card, OWN])
+    assert not asked(client, case, MADE, (), cell=own, named=lambda at, party: f"合成{min(party, 3)}")[1]
+
+
 def test_the_rival_is_looked_for_again_before_an_answer_is_used():
     """An answer given before the rule existed, or before a neighbouring column lost its meaning, is refused by the proof."""
     def region(**decided):
@@ -185,18 +222,82 @@ def test_a_heading_that_names_a_name_is_never_asked_as_a_number(heading, named):
 
 
 @pytest.mark.parametrize("heading,speaks", [
-    ("资金去向号码", True), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
+    ("资金去向号码", False), ("交易伙伴账号", True), ("PEER_ACCT", True), ("字段7", False), ("账号二", False), ("A", False), ("", False),
     ("担保人账号", False), ("代收账号", False), ("子账户号码", False), ("手续费账号", False), ("原账号", False), ("本方备用账号", False),
     *((word, False) for word in ("保人账号", "旧账号", "增信方账号", "换卡前卡号", "副卡卡号", "附属卡号", "中介账号", "居间人账号", "通道账号", "上手账号",
-                                "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号"))])
+                                "第三方账号", "控制人账号", "配偶账号", "垫款人账号", "退款账号", "冲正账号", "银行账号", "交易账号", "开户账号", "登记卡号", "对应账号", "相关账号", "参考账号", "目标账号",
+                                "对应客户账号", "实际使用账号", "linked_account", "target_acct")),
+    *((word, True) for word in ("交易对象账号", "另一方账号", "other_party_acct", "other_side_acct", "OTHER SIDE ACCOUNT NO")),
+    # One side of the payment alone: the holder's own account on every second row.
+    *((word, False) for word in ("对应收款账号", "对应付款卡号", "钱款去处账号", "付给谁的账号", "转入账号", "转出卡号", "汇往账号", "来源账号", "beneficiary_acct", "payer_account", "to_account")),
+    *((word, True) for word in ("收付对象账号", "收付款对象卡号", "对方收款账号")),
+    # Both sides, or the opposite one, in other words: asked where the import's rule does not read them.
+    *((word, True) for word in ("对应往来账号", "转给或转自的账号", "汇往或汇自账号", "款项来去账号", "transferor_or_transferee_acct", "payee_or_payer_acct",
+                                "彼端卡号", "far_end_account", "remote_acct_no", "对面账号", "opposite_acct", "相对账号", "对应往来方账号")),
+    # A number that is not said to be an account's or a card's.
+    *((word, False) for word in ("对方编号", "对方户号", "对方代码", "对方标识号", "对方账户类型")),
+    *((word, True) for word in ("counterpart_account", "contra_party_account", "counterpartyAccountNo", "对端账号", "往来单位账号", "对方IBAN", "相對方賬號")),
+    # A word beside the two that turns the meaning, or that nobody has read.
+    *((word, False) for word in ("非对方账号", "对方客户经理账号", "对方卡号后四位", "对方账号数量", "对方账号归属人", "对方账号户名", "对方账号备注", "对方登录账号", "对方证券账号",
+                                "对方行账号", "对方内部账号", "对方客户号/账号", "对手基金账号", "counterparty_id_account", "non_counterparty_account", "counterparty_acct_balance")),
+    *((word, True) for word in ("对方银行账号", "交易对方银行卡号", "counterparty bank account no", "对方账号/卡号", "对方账/卡号", "往来客户的账号")),
+    # The account must be the last noun, one alone, and the own side not named beside it.
+    *((word, False) for word in ("对方账户交易号", "对方账号交易号码", "对方账户和交易号码", "Counterparty account transaction no", "counterparty account bank no", "Counterparty bank no / account",
+                                "对方账号银行", "对方账号的银行", "客户账号/对方账号", "账号或对方账号", "客户及对方账号", "付款账号或对方账号", "客户对方账号", "Account and counterparty account",
+                                "对方账号/客户账号", "对方账号及账号", "对方行号/账号", "对方账号/交易单位")),
+    *((word, True) for word in ("对方卡/账号", "对方账号或卡号", "对方账号号码", "账号（对方）", "account of the other party", "Counterparty Account Number", "对方账户", "交易对手账号", "对方单位银行账户",
+                                "counterparty account / card no", "对方 账号")),
+    # What the money does or an account is for, and the bookkeeping entry against it.
+    *((word, False) for word in ("划转账号", "周转账号", "货款账号", "专用账号", "交割账号", "渠道账号", "集团账号", "拆借賬號", "contra_account", "transfer_account", "cash_account", "offset account")),
+    *((word, True) for word in ("contra_party_account", "transfer_counterparty_account", "交易相对人账号")),
+    *((word, False) for word in ("相关人账号", "涉案人账号", "对应方账号", "目标对象账号", "涉及单位账号", "操作员账号", "本次账号", "对应账户方账号", "銀行賬號", "交易賬號",
+                                "單位賬號", "经办人账号", "項目標識", "项目标识", "栏目标识", "对应的账号", "所对应账号", "目标卡", "對應賬號", "相關帳號", "secondary_acct", "corresponding_acct", "擔保人賬號"))])
 def test_a_heading_that_says_nothing_or_names_another_holder_is_never_asked(heading, speaks):
     assert import_party_proof.heading_speaks(heading) is speaks
+
+
+IN_BOTH_WRITINGS = """
+上级/上級 下级/下級 专户/專戶 专用/專用 业务/業務 个人/個人 中转/中轉 中间/中間 主体/主體 亲属/親屬 人员/人員 人方者员户的所卡次相与和之其此/人方者員戶的所卡次相與和之其此 介绍/介紹 付给/付給 代办/代辦 代号/代號 代码/代碼 企业/企業
+保证/保證 储蓄/儲蓄 入账/入賬 关系/關係 关联/關聯 内容/內容 内部/內部 冲抵/衝抵 冲正/衝正 冻结/凍結 出账/出賬 分户/分戶 划拨/划撥 划转/划轉 到账/到賬 协查/協查 单位/單位 卡号/卡號 历史/歷史 去处/去處 参考/參考 变更/變更
+号户/號戶 号码/號碼 周转/週轉 回单/回單 垫付/墊付 垫款/墊款 处理/處理 备付/備付 备用/備用 委托/委託 实控/實控 实际/實際 客户/客戶 对公/對公 对冲/對衝 对应/對應 对私/對私 对象/對象 对账/對賬 居间/居間 序号/序號 开户/開戶
+归属/歸屬 归集/歸集 当前/當前 往来/往來 往账/往賬 总行/總行 户号/戶號 所属/所屬 手续费/手續費 打给/打給 扣账/扣賬 扩展/擴展 投资/投資 担保/擔保 挂失/掛失 挂接/掛接 挂账/掛賬 换卡/換卡 换号/換號 授权/授權 推荐/推薦 提现/提現
+撤销/撤銷 收费/收費 收钱/收錢 数据/數據 明细/明細 最终/最終 有关/有關 本笔/本筆 机构/機構 来处/來處 来往/來往 来源/來源 来自/來自 来账/來賬 来路/來路 查询/查詢 标识/標識 栏目/欄目 核对/核對 汇入/匯入 汇出/匯出 汇划/匯划
+汇往/匯往 汇给/匯給 汇自/匯自 汇至/匯至 注销/註銷 流转/流轉 消费/消費 理财/理財 登记/登記 监管/監管 目标/目標 相关/相關 相对/相對 相应/相應 真实/真實 签约/簽約 经办/經辦 经手/經手 经由/經由 绑定/綁定 结息/結息 结算/結算
+结转/結轉 统筹/統籌 编号/編號 编码/編碼 缴费/繳費 联动/聯動 联系/聯繫 联行/聯行 虚拟/虛擬 融资/融資 补充/補充 补卡/補卡 计息/計息 记录/記錄 记账/記賬 该笔/該筆 调拨/調撥 账帐/賬帳 账帐卡/賬帳卡 货款/貨款 质押/質押 贷款/貸款
+贸易/貿易 费用/費用 资管/資管 资金/資金 轧差/軋差 转入/轉入 转出/轉出 转到/轉到 转存/轉存 转往/轉往 转给/轉給 转自/轉自 转至/轉至 转账/轉賬 辅助/輔助 过桥/過橋 过渡/過渡 还款/還款 进账/進賬 银行/銀行 附属/附屬 限额/限額
+集团/集團 项目/項目 预留/預留
+"""
+
+
+def test_every_word_of_the_lists_says_the_same_in_traditional_writing():
+    for pair in IN_BOTH_WRITINGS.split():
+        simple, traditional = pair.split("/")
+        for form, other in (("{}", "{}"), ("{}账号", "{}賬號"), ("{}账号", "{}帳號"), ("{}户", "{}戶")):
+            assert import_party_proof.heading_speaks(form.format(simple)) == import_party_proof.heading_speaks(other.format(traditional)), pair
+
+
+@pytest.mark.parametrize("heading", [
+    "貨款賬號", "劃轉賬號", "週轉賬號", "結轉賬號", "專用賬號", "專戶", "調撥賬號", "轉賬賬號", "總行賬號", "貿易賬號", "繳費賬號", "貸款賬號",
+    "相对应账号", "与之对应账号", "與其對應賬號", "ben_acct", "rcv_acct", "pay_acct", "out_acct", "in_acct", "nostro", "vostro_acct", "被查账号", "查控账号", "交易方账号"])
+def test_a_purpose_one_side_or_a_bare_relation_is_asked_in_no_writing(heading):
+    assert not import_party_proof.heading_speaks(heading)
+
+
+@pytest.mark.parametrize("heading", ["往来方账号", "另一方账号", "other_side_acct"])
+def test_a_heading_that_says_both_may_be_asked(heading):
+    assert import_party_proof.heading_speaks(heading) and heading_meaning.asks(heading_meaning.PARTY_ACCOUNT, heading, "several")
 
 
 @pytest.mark.parametrize("heading", ["资金去向号码", "收款人账号"])
 def test_a_heading_that_names_one_side_of_a_payment_is_left_to_the_user(client, make_case, heading):
     """On half of the rows the payer, or the payee, is the book itself. No model is asked, whatever the books say."""
     assert asked(client, make_case(), MADE, (0, 1, 2), heading=heading)[1] == {}
+
+
+def test_a_payee_with_two_accounts_that_come_back_is_still_asked(client, make_case):
+    """Payee 3 is paid on two accounts in turn, payee 4 on one."""
+    cell = lambda at, party: account(30 + at % 2) if party == 3 else account(party)
+    assert asked(client, make_case(), payments(2, 2, 2, 4, 3), (0, 1, 2), cell=cell)[1]
 
 
 @pytest.mark.parametrize("own,books,asks", [("合成甲", (0, 1, 2), True), ("", (0, 1, 2), False), ("", (0, 1, 2, 3), True)])
@@ -270,8 +371,8 @@ def test_another_column_is_adopted_after_the_party(client, make_case, answers):
     case = make_case()
     for party in (0, 1, 2):
         book(client, case, MADE, party)
-    # A heading that says 账号 is no rival by rule; 号码 alone keeps the open column one.
-    raw = table(MADE, heading="交易伙伴号码", more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
+    # The party stays open under a heading neither read by rule nor known as an identity; 交易对象卡号 is read by rule now.
+    raw = table(MADE, heading="Carrier Acc. No.", more=lambda at, party: ("柜面", "网银")[at % 2]).decode().replace("备查号码", "柜台通道信息").encode()
     view = preview(client, case, raw, filename="own.csv")
     assert import_queue.settle(client.app, 10)
     first = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["admission"] == "auto"]

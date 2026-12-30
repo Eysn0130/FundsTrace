@@ -306,6 +306,7 @@ def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_block
     _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted, with_balance, accepted, heading, role)
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("heading,role", [("交易摘要信息", "summary"), ("辅助通道信息", "channel")])
 @pytest.mark.parametrize("posted", [False, True])
 @pytest.mark.parametrize("with_balance", [False, True])
