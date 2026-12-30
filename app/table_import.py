@@ -8028,8 +8028,10 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
                 own = account["candidates"]["self_account"]
                 account = {**account, "candidates": {**account["candidates"], "self_account": [{**item, "unsaid_label": worded[1]} for item in own]}}
             elif (isinstance(account, dict) and entries > 1 and current and not strict and table_structure_reading.clocks_and_parties()
-                    and _account_digits(account) != _account_digits(current) and _balance_goes_on(paid, row, candidates)):
+                    and _account_digits(account) != _account_digits(current) and _balance_goes_on(paid, row, candidates)
+                    and any(_money(_value(paid, item), item)[0] for item in candidates.get("balance", ()))):
                 # The line says another account, the balance says the same one: the line counts, and is asked about once.
+                # From 0.00 every new account starts, so there the balance contradicts nothing (ruling of 2026-12-30).
                 account = {**account, "candidates": {**account["candidates"], "self_account": [
                     {**item, "unsaid_label": _BALANCE_RUNS_ON} for item in account["candidates"].get("self_account", ())]}}
             if account is not _GOES_ON:

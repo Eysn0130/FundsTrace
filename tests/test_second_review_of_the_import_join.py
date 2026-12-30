@@ -131,7 +131,8 @@ def test_an_account_opened_where_the_one_above_ends_at_nothing_is_its_own(label,
     owns, ways, asked = read([[f"账号：{OWN}"], ["交易时间", "交易金额", "收付标志", "对方账号", "账户余额"], paid(1, 100, "收", 100), paid(2, 100, "付", 0),
                               *between, paid(3, 4000, "收", 4000), paid(4, 50, "付", 3950), paid(5, 60, "付", 3890)])
     assert owns == [OWN] * 2 + [NEXT] * 3 and ways == "ioioo"
-    assert [reason for _, reason in asked] == [table_import.RUNS_ON_REASON if label == "账号" else table_import.UNSAID_LABEL_REASON]
+    # From 0.00 every new account starts: the balance contradicts a line that says 账号 in nothing.
+    assert [reason for _, reason in asked] == ([] if label == "账号" else [table_import.UNSAID_LABEL_REASON])
 
 
 @pytest.mark.parametrize("title, asks", [
