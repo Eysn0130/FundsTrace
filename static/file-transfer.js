@@ -10,7 +10,10 @@
   const encoder = new TextEncoder();
   const limit = 80 * 1024 * 1024;
   const opticalLimit = 15 * 1024 * 1024;
+  // Internal restore records are bounded independently of optical volumes.
   const partSize = 8 * 1024 * 1024;
+  const archive = page.dataset?.archive==='ft8';
+  const volumes = archive ? window.FundsOpticalVolumes : null;
   const acceptName = name => name && name.trim() === name && !name.startsWith('.') &&
     !name.includes('..') && encoder.encode(name).length <= 120 &&
     !/[\p{C}\p{Zl}\p{Zp}<>:"/\\|?*]/u.test(name) &&
@@ -195,6 +198,7 @@
     el('Notice').toggleAttribute('data-privacy',route==='online' || route==='offline');
     const batches = selection ? Math.ceil(selection.size/(32*1024*1024)) : 1;
     el('Notice').textContent = route==='failed' ? reason : route==='checking' ? '正在检查连接' :
+      manual && archive ? '压缩后按实际大小分片，每片最多 15 MiB。请勿让他人扫码。' :
       manual ? '离线共 '+Math.ceil(selection.size/partSize)+' 片。请按手机提示手动切换，避免他人扫码。' :
       route==='online' ? (selection?.size > opticalLimit ? '共 '+batches+' 批，经循迹中转。'+(batches>1?'手机确认后自动换码，请持续对准。':'')+'请勿分享领取码。' : '文件经循迹中转，请勿分享领取码') :
       '请留意周围，避免他人扫码';
@@ -322,6 +326,8 @@
   }
   function release(job) {
     job.cancelRead?.();
+    job.cancelPacking?.();
+    job.volumes=null;
     discardPrevious(job);
     discardNext(job);
     clearTimeout(job.poll);
@@ -578,7 +584,8 @@
     return !data.dual && (data.rows===undefined || data.rows===data.side) &&
       [33,41,57,73,161,173].includes(data.side) && data.cells?.length===data.side*data.side;
   }
-  function validPlan(data,layout) {
+  function validPlan(data,layout,job,index) {
+    if(job?.volumes ? !volumes.matches(job,index,data) : data.volume!==undefined)return false;
     if (layout===1) {
       const side=data.fastGrid===true ? 173 : 73;
       if (data.tiles || data.dual || (data.fastGrid && data.fastGrid!==true) ||
@@ -750,7 +757,7 @@
       if (data.op === 'error') return fail(job,'无法生成接收码，请重新选择文件。');
       if (data.op === 'plan') {
         if (job.total) return;
-        if (!validPlan(data,job.layout))
+        if (!validPlan(data,job.layout,job,job.part))
           return fail(job,'接收码生成失败，请重试。');
         if (job.guard) job.guard.since=performance.now();
         Object.assign(job,{wire:data.wire,total:data.screens,rapid:!!data.rankCode,tiles:!!data.tiles,dual:!!data.dual});
@@ -844,11 +851,16 @@
         }
         done=true;
         clearTimeout(timer);
-        if(job.cancelRead===cancel) job.cancelRead=null;
+        job.readers.delete(cancel);
+        if(!job.readers.size)job.cancelRead=null;
         if(err)reject(err); else resolve(buffer);
       }
       const cancel=()=>finish(Error('读取已终止'));
-      job.cancelRead=cancel;
+      // Packing can have more than one isolated File.slice read in flight.
+      // Retire all readers on rebind and scrub any late byte buffers.
+      if(!job.readers)job.readers=new Set();
+      job.readers.add(cancel);
+      job.cancelRead=()=>{for(const abort of job.readers)abort();};
       timer=setTimeout(cancel,ms);
       try { blob.arrayBuffer().then(bytes=>finish(null,bytes),cancel); }
       catch { cancel(); }
@@ -859,7 +871,7 @@
     job.parts=Math.ceil(bytes.byteLength/partSize);
     job.partIds=Array.from({length:job.parts},()=>crypto.getRandomValues(new Uint8Array(8)));
     job.title=encoder.encode(name);
-    el('Notice').textContent='共 '+job.parts+' 片 · 正在准备第 1 片，请留意手机提示';
+    el('Notice').textContent=job.archive ? '正在校验文件…' : '共 '+job.parts+' 片 · 正在准备第 1 片，请留意手机提示';
     const session=hex(crypto.getRandomValues(new Uint8Array(8)));
     // Keep the snapshot hash and two bounded slice lanes in flight. Verify
     // the first independent File read while the remaining hashes complete.
@@ -900,6 +912,29 @@
         for(const h of parts)h?.fill(0);
       }
     }
+    if(job.archive){
+      if(!volumes){first.slice.fill(0);throw Error('请更新桌面端。');}
+      // 0.2.1 loads the FT8 planner before this controller. A declared
+      // archive host must never silently fall back after a planning error.
+      let staged=first;
+      first=null;
+      try{
+        el('Notice').textContent='正在压缩…';
+        const plan=await volumes.plan(job,async i=>{
+          const initial=staged;staged=null;
+          return partPayload(job,i,null,initial);
+        },()=>live(job),(done,total)=>{
+          if(live(job))el('Notice').textContent='正在压缩 '+Math.floor(100*done/total)+'%';
+        },blob=>readSource(job,blob,15000));
+        if(!live(job))return;
+        job.volumes=plan.volumes;
+        job.parts=plan.volumes.length;
+        job.encodedSize=plan.total;
+        job.partIds=job.volumes.map(()=>crypto.getRandomValues(new Uint8Array(8)));
+        el('Notice').textContent='压缩后 '+fmt(plan.total)+' · 共 '+job.parts+' 片';
+        return playPart(job,1);
+      }finally{staged?.slice.fill(0);}
+    }
     return playPart(job,1,first);
   }
   async function playPart(job,index,initial) {
@@ -929,12 +964,17 @@
     stopFrames(job);
     job.part=index;
     el('Screen').setAttribute('data-preparing','');
-    el('Batch').textContent='正在准备第 '+index+' / '+job.parts+' 片';
+    el('Batch').textContent=job.volumes&&job.parts===1?'正在生成动态码…':'正在准备第 '+index+' / '+job.parts+' 片';
     el('Code').width=el('Code').height=1;
     const payload=await partPayload(job,index,null,initial);
     if (payload && live(job)) startWorker(job,payload);
   }
   async function partPayload(job,index,pending,initial) {
+    if(job.volumes){
+      const ready=await volumes.payload(job,index,()=>live(job)&&(!pending||job.nextPart===pending),
+        blob=>readSource(job,blob,15000));
+      return {...ready,profile:computer?.bytes.slice()};
+    }
     const offset=(index-1)*partSize;
     const source=job.source;
     const size=Math.min(partSize,source.size-offset);
@@ -975,7 +1015,7 @@
       worker.onmessage=({data})=>{
         if(!current())return;
         if(!data)return abort();
-        if(data.op==='plan' && data.adaptive && validPlan(data,job.layout) && !next.total) {
+        if(data.op==='plan' && data.adaptive && validPlan(data,job.layout,job,index) && !next.total) {
           next.total=data.screens;
           next.rapid=!!data.rankCode;
           next.layout=job.layout;
@@ -1029,10 +1069,13 @@
     el('Screen').removeAttribute('data-preparing');
     el('Screen').setAttribute('data-part',String(job.part));
     el('Batch').hidden=false;
-    el('Batch').textContent='第 '+job.part+' / '+job.parts+' 片 · '+(last
+    const one=job.volumes && job.parts===1;
+    el('Batch').textContent=one ? fmt(job.encodedSize)+' · 持续对准，手机保存成功后点「传输完成」' :
+      '第 '+job.part+' / '+job.parts+' 片 · '+(last
       ? '请确认手机已合并文件，再点「传输完成」'
       : '手机提示本片接收成功后，再点「下一片」');
-    el('PrevPart').hidden=el('NextPart').hidden=false;
+    el('PrevPart').hidden=!!one;
+    el('NextPart').hidden=false;
     el('NextPart').textContent=last?'传输完成':'下一片';
     const unlock=()=>{
       if (!live(job)) return;
@@ -1054,7 +1097,7 @@
       let done=false;
       try {
         done=await window.FundsFeedbackDialogs.confirm({
-          title:'手机已合并文件吗？',message:'请先在手机上确认能看到完整文件。电脑只会记录本次手动完成。',
+          title:job.volumes&&job.parts===1?'手机已保存文件吗？':'手机已合并文件吗？',message:'请先在手机上确认能看到完整文件。电脑只会记录本次手动完成。',
           accept:'手动完成'
         });
       } finally {
@@ -1071,13 +1114,13 @@
     if (!visible || phase !== 'review' || !selection || el('Now').disabled || task) return;
     if (route==='failed') return probe();
     const {file,name,size} = selection;
-    const job=task={layout:1,online:route==='online' && navigator.onLine!==false};
+    const job=task={layout:1,archive,online:route==='online' && navigator.onLine!==false};
     ++revision;
     display('preparing');
     el('Notice').textContent='正在准备文件…';
     try {
       let bytes=await readSource(job,file,45000);
-      if (!live(job)) return;
+      if (!live(job)){new Uint8Array(bytes).fill(0);return;}
       if (bytes.byteLength !== size) return fail(job,'文件已更改，请重新选择。');
       if (navigator.onLine===false) job.online=false;
       if (job.online) {

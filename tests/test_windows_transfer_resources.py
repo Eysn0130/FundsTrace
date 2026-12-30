@@ -107,7 +107,7 @@ def test_reviewed_registry_controls_every_skill_in_the_selected_revision(candida
 
 # Include the shipped transfer files in all four absence and substitution cases.
 TRANSFER = {"static/" + name for name in builder.STATIC_NAMES if
-            name.startswith(("transfer-", "file-transfer.", "fast-", "rank.", "rank-", "ft", "zstd-", "transform."))}
+            name.startswith(("transfer-", "file-transfer.", "optical-volumes.", "fast-", "rank.", "rank-", "ft", "zstd-", "transform."))}
 
 
 @pytest.mark.parametrize("name", sorted(GENERATED | VENDOR | {SKILL} | TRANSFER))

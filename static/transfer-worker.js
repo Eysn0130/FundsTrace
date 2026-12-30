@@ -1,6 +1,6 @@
 'use strict';
 // Keep the original file and the encoder private to this short-lived worker.
-// Only module colours and counters are returned to the visible page.
+// Local record packing transfers only the chosen encoding to the owning job.
 let opticalJob, moduleState, dataFirst = false, tricolor = false, stable = false, mono = false;
 const encoder = new TextEncoder();
 async function engine() {
@@ -95,8 +95,74 @@ async function csvCandidate(data) {
   }catch{postMessage({op:'noCandidate'});}
   finally{if(bytes instanceof Uint8Array)bytes.fill(0);self.close();}
 }
+// An archive record remains bounded by the existing decoder limit. The
+// user-facing volume limit is applied only once all records have a codec.
+let volumeCodec
+async function packRecord(data){
+  const bytes=new Uint8Array(data.bytes)
+  let rust,wire
+  try{
+    const title=encoder.encode(data.name)
+    if(!Number.isInteger(data.index)||data.index<1||data.index>10||!data.name.endsWith('.part'+data.index)||
+       !/^FTB4-[0-9a-f]{16}-[0-9a-f]{64}-[0-9a-f]{8}\.part([1-9]|10)$/.test(data.name)||
+       bytes.length<35||bytes.length>8388761||title.length>120)throw Error()
+    if(!self.FTFastSend)importScripts('/static/fast-prism.js','/static/transform.js','/static/fast-send.js')
+    if(!volumeCodec)volumeCodec=compressor()
+    rust=await engine()
+    const crc=self.FTPrism.crc32(bytes)
+    copyTo(rust,rust.name(),title)
+    copyTo(rust,rust.input(),bytes)
+    if(!rust.prepare_mode(bytes.length,title.length,0,3))throw Error()
+    const ptr=rust.prepared_wire(),n=rust.wire_len()
+    if(!ptr||n<=0||n>bytes.length||ptr+n>rust.memory.buffer.byteLength)throw Error()
+    wire=new Uint8Array(rust.memory.buffer,ptr,n).slice()
+    let type=n===bytes.length?0:1
+    const codec=await volumeCodec
+    if(codec){
+      // Compare final bytes inside the common archive. A per-record
+      // screen tie does not imply a tie at a volume boundary.
+      function prefer(buf,tag){
+        if(buf&&buf.length<wire.length){
+          wire.fill(0);wire=buf;type=tag
+        }else if(buf)buf.fill(0)
+      }
+      const alt=self.FTFastSend.encodeZstd(codec,bytes,6)
+      if(alt){
+        copyTo(rust,rust.input(),alt)
+        if(rust.grid_zstd(alt.length)===1)prefer(alt,2)
+        else alt.fill(0)
+      }
+      if(self.FTTransform.version===3){
+        const csv=await self.FTFastSend.prepareCSV(bytes,codec,true,crc)
+        prefer(csv,3)
+      }
+    }
+    const record=new Uint8Array(13+wire.length),v=new DataView(record.buffer)
+    v.setUint32(0,wire.length);v.setUint32(4,bytes.length)
+    v.setUint32(8,parseInt(crc,16));record[12]=type;record.set(wire,13)
+    postMessage({op:'record',index:data.index,record:record.buffer},[record.buffer])
+  }finally{
+    bytes.fill(0);wire?.fill(0);rust?.clear()
+  }
+}
+async function startVolume(data){
+  const input=new Uint8Array(data.bytes),header=data.volumeHeader,id=data.frameId
+  try{
+    if(data.layout!==1||!data.fastGrid||!data.adaptive||!(id instanceof Uint8Array)||id.length!==8||
+       !(header instanceof Uint8Array)||header.length!==120||header[0]!==70||header[1]!==84||header[2]!==56||
+       !input.length||input.length>15*1024*1024)throw Error()
+    const full=new Uint8Array(await crypto.subtle.digest('SHA-256',input))
+    if(!full.every((n,i)=>n===header[i+88]))throw Error()
+    importScripts('/static/fast-prism.js','/static/fast-pipe.js','/static/rank.js','/static/fast-grid.js','/static/fast-send.js')
+    opticalJob=await self.FTFastSend.makeVolume(input,id,header,data.profile)
+    postMessage(opticalJob.plan)
+  }finally{input.fill(0)}
+}
+
 self.onmessage = async ({data}) => {
   try {
+    if(data.op==='packRecord')return await packRecord(data)
+    if(data.op==='start' && data.volumeHeader!==undefined)return await startVolume(data)
     if(data.op==='csvCandidate')return await csvCandidate(data);
     if(data.op==='frame' && opticalJob){
       const {side,rows,cells}=opticalJob.draw(data.order)

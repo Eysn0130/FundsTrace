@@ -1,4 +1,4 @@
-// FTQ1 / FTQ2. Bounded systematic binary erasure code. One instance, one owner.
+// FTQ1 / FTQ2 / FTQ3. Bounded systematic binary erasure code. One instance, one owner.
 // The row generator is only a reproducible packet schedule, never a secret.
 #![no_std]
 #![allow(static_mut_refs)]
@@ -15,28 +15,58 @@ const WORDS: usize = if SQUARE { 1024 / 8 } else { 1728 / 8 };
 const MASK: usize = LIMIT / 64;
 type Block = [u64; WORDS];
 type Coeff = [u64; MASK];
+#[cfg(feature = "volume")]
+mod volume;
+#[cfg(not(feature = "volume"))]
 static mut DATA: [Block; LIMIT] = [[0; WORDS]; LIMIT];
-static mut BASIS: [Coeff; LIMIT] = [[0; MASK]; LIMIT];
+#[cfg(not(feature = "volume"))]
+static mut PRIMARY: Window = Window::EMPTY;
 static mut BUF: [u64; CLASSIC] = [0; CLASSIC];
-// Before the first repair packet, the basis consists solely of unit
-// vectors. A systematic insertion then needs no scan or backward pass.
-static mut REPAIRS: bool = false;
-// An occupied row contains its own pivot and no other occupied pivot.
-// MIXED is conservative: a clear bit means a unit vector for its lifetime.
-static mut OCCUPIED: Coeff = [0; MASK];
-static mut MIXED: Coeff = [0; MASK];
-static mut K: usize = 0;
-static mut COUNT: usize = 0;
-static mut S: u32 = 0;
+// One bounded reduced basis per window. A clear mixed bit denotes a unit
+// vector. Multiple windows never alias one another or share a pivot.
+#[derive(Clone, Copy)]
+struct Window {
+    k: usize,
+    count: usize,
+    seed: u32,
+    repairs: bool,
+    occupied: Coeff,
+    mixed: Coeff,
+    basis: [Coeff; LIMIT],
+}
+impl Window {
+    const EMPTY: Self = Self {
+        k: 0,
+        count: 0,
+        seed: 0,
+        repairs: false,
+        occupied: [0; MASK],
+        mixed: [0; MASK],
+        basis: [[0; MASK]; LIMIT],
+    };
+    fn clear(&mut self) {
+        self.basis[..self.k].fill([0; MASK]);
+        self.occupied.fill(0);
+        self.mixed.fill(0);
+        self.k = 0;
+        self.count = 0;
+        self.seed = 0;
+        self.repairs = false;
+    }
+}
 // The combined receiver is a single-owner arena. Protocol selection is
 // explicit, never inferred from the payload size. In-flight bases cannot
 // be reinterpreted. Returning the arena requires a complete reset first.
+#[cfg(not(feature = "volume"))]
 const FTQ1: u32 = 0x46545131;
+#[cfg(not(feature = "volume"))]
 const FTQ2: u32 = 0x46545132;
 const CLASSIC: usize = 1728 / 8;
 const TILE: usize = 1024 / 8;
 const _: () = assert!(CLASSIC % 8 == 0 && TILE % 8 == 0 && LIMIT * WORDS >= 1152 * CLASSIC);
+#[cfg(not(feature = "volume"))]
 static mut ACTIVE: u32 = if SQUARE { FTQ2 } else { FTQ1 };
+#[cfg(not(feature = "volume"))]
 #[no_mangle]
 pub fn abi() -> u32 {
     // WASM is synchronous and not shared between agents.
@@ -45,13 +75,14 @@ pub fn abi() -> u32 {
 #[cfg(feature = "square")]
 #[no_mangle]
 pub unsafe fn select_wire(request: u32) -> u32 {
-    if K != 0 || COUNT != 0 || !matches!(request, FTQ1 | FTQ2) {
+    if PRIMARY.k != 0 || PRIMARY.count != 0 || !matches!(request, FTQ1 | FTQ2) {
         return 0;
     }
     ACTIVE = request;
     request
 }
 
+#[cfg(not(feature = "volume"))]
 #[inline(always)]
 unsafe fn max_k() -> usize {
     if SQUARE && ACTIVE == FTQ2 {
@@ -60,6 +91,7 @@ unsafe fn max_k() -> usize {
         1152
     }
 }
+#[cfg(not(feature = "volume"))]
 #[inline(always)]
 unsafe fn clear_rows() {
     let width = if SQUARE && ACTIVE == FTQ2 {
@@ -67,32 +99,28 @@ unsafe fn clear_rows() {
     } else {
         CLASSIC
     };
-    DATA.as_flattened_mut()[..K * width].fill(0);
+    DATA.as_flattened_mut()[..PRIMARY.k * width].fill(0);
 }
 #[no_mangle]
 pub fn packet() -> *mut u8 {
     core::ptr::addr_of_mut!(BUF).cast()
 }
+#[cfg(not(feature = "volume"))]
 #[no_mangle]
 pub fn data() -> *mut u8 {
     core::ptr::addr_of_mut!(DATA).cast()
 }
+#[cfg(not(feature = "volume"))]
 #[no_mangle]
 pub unsafe fn reset(k: usize, seed: u32) -> usize {
     clear_rows();
-    BASIS[..K].fill([0; MASK]);
-    REPAIRS = false;
-    OCCUPIED.fill(0);
-    MIXED.fill(0);
+    PRIMARY.clear();
     BUF.fill(0);
-    COUNT = 0;
-    K = 0;
-    S = 0;
     if k == 0 || k > max_k() {
         return 0;
     }
-    K = k;
-    S = seed;
+    PRIMARY.k = k;
+    PRIMARY.seed = seed;
     k
 }
 #[inline(always)]
@@ -101,20 +129,22 @@ fn mix(mut n: u32) -> u32 {
     n = (n ^ (n >> 15)).wrapping_mul(0x846ca68b);
     n ^ (n >> 16)
 }
-unsafe fn coefficients(index: usize) -> Coeff {
+fn coefficients(state: &Window, index: usize) -> Coeff {
     let mut out = [0; MASK];
-    if index < K {
+    if index < state.k {
         out[index >> 6] |= 1 << (index & 63)
     } else {
-        let mut n = S.wrapping_add((index as u32).wrapping_mul(0xc2b2ae35));
-        for x in &mut out[..K.div_ceil(64)] {
+        let mut n = state
+            .seed
+            .wrapping_add((index as u32).wrapping_mul(0xc2b2ae35));
+        for x in &mut out[..state.k.div_ceil(64)] {
             n = n.wrapping_add(0x9e3779b9);
             let a = mix(n);
             n = n.wrapping_add(0x9e3779b9);
             *x = a as u64 | ((mix(n) as u64) << 32);
         }
-        if K & 63 != 0 {
-            out[K >> 6] &= (1u64 << (K & 63)) - 1;
+        if state.k & 63 != 0 {
+            out[state.k >> 6] &= (1u64 << (state.k & 63)) - 1;
         }
         if out.iter().all(|&a| a == 0) {
             out[0] = 1
@@ -146,31 +176,40 @@ struct Batch {
     len: usize,
 }
 // All rows are typed as u64 arrays. as_chunks_mut returns only complete
-// rows, and reset caps K for the selected profile. The remaining words
+// rows, and reset caps state.k for the selected profile. The remaining words
 // in a wider arena are never exposed or indexed. BUF and DATA are
 // separate statics. Neither escapes to or calls JS during an operation.
+#[cfg(not(feature = "volume"))]
 #[no_mangle]
 pub unsafe fn encode(id: usize) -> usize {
     if SQUARE && ACTIVE == FTQ2 {
         encode_inner::<TILE>(
+            &PRIMARY,
             id,
             DATA.as_flattened().as_chunks().0,
             (&mut BUF[..TILE]).try_into().unwrap(),
         )
     } else {
-        encode_inner::<CLASSIC>(id, DATA.as_flattened().as_chunks().0, &mut BUF)
+        encode_inner::<CLASSIC>(&PRIMARY, id, DATA.as_flattened().as_chunks().0, &mut BUF)
     }
 }
+#[cfg(not(feature = "volume"))]
 #[no_mangle]
 pub unsafe fn push(id: usize) -> i32 {
     if SQUARE && ACTIVE == FTQ2 {
         push_inner::<TILE>(
+            &mut PRIMARY,
             id,
             DATA.as_flattened_mut().as_chunks_mut().0,
             (&mut BUF[..TILE]).try_into().unwrap(),
         )
     } else {
-        push_inner::<CLASSIC>(id, DATA.as_flattened_mut().as_chunks_mut().0, &mut BUF)
+        push_inner::<CLASSIC>(
+            &mut PRIMARY,
+            id,
+            DATA.as_flattened_mut().as_chunks_mut().0,
+            &mut BUF,
+        )
     }
 }
 impl Batch {
@@ -204,18 +243,23 @@ impl Batch {
     }
 }
 
-unsafe fn encode_inner<const W: usize>(id: usize, data: &[[u64; W]], buf: &mut [u64; W]) -> usize {
-    if K == 0 || id >= 32768 {
+fn encode_inner<const W: usize>(
+    state: &Window,
+    id: usize,
+    data: &[[u64; W]],
+    buf: &mut [u64; W],
+) -> usize {
+    if state.k == 0 || id >= 32768 {
         return 0;
     }
-    if id < K {
+    if id < state.k {
         *buf = data[id];
         return W * 8;
     }
-    let m = coefficients(id);
+    let m = coefficients(state, id);
     buf.fill(0);
     let mut batch = Batch::default();
-    for i in 0..K {
+    for i in 0..state.k {
         if bit(&m, i) {
             batch.add(i, data, buf)
         }
@@ -225,60 +269,65 @@ unsafe fn encode_inner<const W: usize>(id: usize, data: &[[u64; W]], buf: &mut [
 }
 // Keep a reduced basis so reaching full rank never causes a large final solve.
 // On a dependent row, reject a nonzero residual before publishing any output.
-unsafe fn push_inner<const W: usize>(id: usize, data: &mut [[u64; W]], buf: &mut [u64; W]) -> i32 {
-    if K == 0 || id >= 32768 || COUNT >= K {
+fn push_inner<const W: usize>(
+    state: &mut Window,
+    id: usize,
+    data: &mut [[u64; W]],
+    buf: &mut [u64; W],
+) -> i32 {
+    if state.k == 0 || id >= 32768 || state.count >= state.k {
         return -1;
     }
-    if id < K && !REPAIRS {
-        if bit(&BASIS[id], id) {
+    if id < state.k && !state.repairs {
+        if bit(&state.basis[id], id) {
             // Preserve the same dependent-row residual as a general reduction.
             xor(buf, &data[id]);
             return if buf.iter().any(|&x| x != 0) {
                 -1
             } else {
-                COUNT as i32
+                state.count as i32
             };
         }
         data[id] = *buf;
-        BASIS[id] = coefficients(id);
-        OCCUPIED[id >> 6] |= 1 << (id & 63);
-        COUNT += 1;
-        return COUNT as i32;
+        state.basis[id] = coefficients(state, id);
+        state.occupied[id >> 6] |= 1 << (id & 63);
+        state.count += 1;
+        return state.count as i32;
     }
     let mut batch = Batch::default();
-    let mut m = coefficients(id);
+    let mut m = coefficients(state, id);
     // Forward cancellation never touches another occupied column.
     // XOR of all selected right-hand sides is therefore independent
     // of reduction order and leaves even a dependent packet residue
     // identical to a scalar walk.
     // A reduced basis cannot introduce a new occupied pivot. Visit
     // only selected rows and remove all unit pivots one word at a time.
-    let words = K.div_ceil(64);
+    let words = state.k.div_ceil(64);
     for word in 0..words {
-        let mut selected = m[word] & OCCUPIED[word];
+        let mut selected = m[word] & state.occupied[word];
         while selected != 0 {
             let i = word * 64 + selected.trailing_zeros() as usize;
             selected &= selected - 1;
-            if bit(&MIXED, i) {
-                xor(&mut m, &BASIS[i]);
+            if bit(&state.mixed, i) {
+                xor(&mut m, &state.basis[i]);
             }
             batch.add(i, data, buf);
         }
-        m[word] &= !OCCUPIED[word];
+        m[word] &= !state.occupied[word];
     }
     batch.flush(data, buf);
-    let mut pivot = K;
+    let mut pivot = state.k;
     for word in 0..words {
         if m[word] != 0 {
             pivot = word * 64 + m[word].trailing_zeros() as usize;
             break;
         }
     }
-    if pivot == K {
+    if pivot == state.k {
         return if buf.iter().any(|&x| x != 0) {
             -1
         } else {
-            COUNT as i32
+            state.count as i32
         };
     }
     // Batch four independent destinations. The new pivot row cannot
@@ -287,14 +336,14 @@ unsafe fn push_inner<const W: usize>(id: usize, data: &mut [[u64; W]], buf: &mut
     let mut targets = [0usize; 4];
     let mut used = 0;
     // Unit rows never contain another pivot. Non-unit pivots remain
-    // in MIXED even if subsequent elimination turns them into unit rows.
+    // in the mixed set even if subsequent elimination turns them into unit rows.
     for word in 0..pivot.div_ceil(64) {
-        let mut rows = MIXED[word];
+        let mut rows = state.mixed[word];
         while rows != 0 {
             let i = word * 64 + rows.trailing_zeros() as usize;
             rows &= rows - 1;
-            if i < pivot && bit(&BASIS[i], pivot) {
-                xor(&mut BASIS[i], &m);
+            if i < pivot && bit(&state.basis[i], pivot) {
+                xor(&mut state.basis[i], &m);
                 targets[used] = i;
                 used += 1;
                 if used == 4 {
@@ -316,15 +365,15 @@ unsafe fn push_inner<const W: usize>(id: usize, data: &mut [[u64; W]], buf: &mut
     for &i in &targets[..used] {
         xor(&mut data[i], buf)
     }
-    OCCUPIED[pivot >> 6] |= 1 << (pivot & 63);
+    state.occupied[pivot >> 6] |= 1 << (pivot & 63);
     if m.iter().map(|x| x.count_ones()).sum::<u32>() > 1 {
-        MIXED[pivot >> 6] |= 1 << (pivot & 63);
+        state.mixed[pivot >> 6] |= 1 << (pivot & 63);
     }
-    REPAIRS = true;
+    state.repairs = true;
     data[pivot] = *buf;
-    BASIS[pivot] = m;
-    COUNT += 1;
-    COUNT as i32
+    state.basis[pivot] = m;
+    state.count += 1;
+    state.count as i32
 }
 
 // Only called from a private same-session receiver while an FTQ1 or FTQ2 accelerator
@@ -421,24 +470,24 @@ pub unsafe fn resume_basis(k: usize, seed: u32, expected: usize, width: usize) -
     // is bounded by LIMIT and the compile-time block dimensions.
     if k == 0
         || k > max_k()
-        || K != k
-        || S != seed
-        || COUNT != 0
+        || PRIMARY.k != k
+        || PRIMARY.seed != seed
+        || PRIMARY.count != 0
         || expected == 0
         || expected >= k
         || width != k.div_ceil(32)
     {
         return 0;
     }
-    let restored = resume_rows(&DATA[..k], &mut BASIS[..k], expected, width);
+    let restored = resume_rows(&DATA[..k], &mut PRIMARY.basis[..k], expected, width);
     clear_rows();
     if let Some((occupied, mixed)) = restored {
-        OCCUPIED = occupied;
-        MIXED = mixed;
-        REPAIRS = mixed.iter().any(|&x| x != 0);
-        COUNT = expected;
+        PRIMARY.occupied = occupied;
+        PRIMARY.mixed = mixed;
+        PRIMARY.repairs = mixed.iter().any(|&x| x != 0);
+        PRIMARY.count = expected;
         return 0x4652_0000 | (expected as u32);
     }
-    BASIS[..k].fill([0; MASK]);
+    PRIMARY.basis[..k].fill([0; MASK]);
     0
 }

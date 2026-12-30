@@ -227,14 +227,16 @@
     const source=bytesOf(wire),tag=profile==null?null:bytesOf(profile)
     if(!source||(profile!=null&&(!tag||tag.length!==34)))throw invalid()
     const label=tag&&tag.slice()
-    if(options.rankFormat!==undefined && (options.rankFormat!==2||!options.equation))throw invalid()
+    if(options.rankFormat!==undefined && (![2,3].includes(options.rankFormat)||typeof options.equation!=='function'))throw invalid()
     const base=prism.sender({id,bytes,wire:source,crc:checksum,name})
     // FTQ1 uses a fixed-size systematic source block followed by whole-part
     // repair rows. Vary lane assignment over the 32768-slot wrap.
     if(options.equation){
       const format=options.rankFormat||1,block=format===2?1024:prism.BLOCK
-      const {count,dataCount:k}=prism.plan(source.length,format)
-      if(k>(format===2?1984:1152)||source.length<32768)throw invalid()
+      const {count,dataCount:k}=prism.plan(source.length,format===3?1:format)
+      if(format===3){
+        if(bytes!==source.length||name.length!==160||!name.startsWith('RlQ4'))throw invalid()
+      }else if(k>(format===2?1984:1152)||source.length<32768)throw invalid()
       const header=base.frame(0),start=25+header[24]
       const slots=n=>{
         validOrder(n)

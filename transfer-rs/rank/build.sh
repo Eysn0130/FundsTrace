@@ -13,3 +13,7 @@ compile -C target-feature=+simd128 -o rank-vector.wasm
 cap=2686976
 compile --cfg 'feature="square"' -o ../../static/rank-square.wasm
 compile --cfg 'feature="square"' -C target-feature=+simd128 -o rank-square-vector.wasm
+
+# FTQ3 uses a single 15 MiB payload arena, at most eight bounded matrices.
+cap=17825792
+compile --cfg 'feature="volume"' -o ../../static/rank-volume.wasm

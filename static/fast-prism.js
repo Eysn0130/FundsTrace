@@ -269,7 +269,7 @@ const FTPrism=(()=>{
     if(!(raw instanceof Uint8Array)||raw.length<HEADER+6||raw.length>MAX_PACKET||
        raw[0]!==70||raw[1]!==84)return null
     const fast=allowFast===true&&raw[2]===82
-    const rank=allowFast===true&&raw[2]===81&&(raw[3]===1||raw[3]===2)
+    const rank=allowFast===true&&raw[2]===81&&(raw[3]===1||raw[3]===2||raw[3]===3)
     const square=rank&&raw[3]===2
     if(!rank&&!fast&&(raw[2]!==70||raw[3]!==51))return null
     const v=new DataView(raw.buffer,raw.byteOffset,raw.byteLength)
@@ -281,7 +281,9 @@ const FTPrism=(()=>{
     const tagged=(raw[18]&128)!==0
     const row=raw[3]-GROUP
     const index=fast?layout.count+field*FAST_ROWS+row:field
-    if(rank && (wireBytes<32768||layout.dataCount>(square?1984:1152)))return null
+    const volume=rank&&raw[3]===3
+    if(volume&&(wireBytes!==bytes||nameLen!==120||raw[25]!==70||raw[26]!==84||raw[27]!==56))return null
+    if(rank && !volume && (wireBytes<32768||layout.dataCount>(square?1984:1152)))return null
     const pos=rank?{length:square?1024:BLOCK}:fast?repairPosition(layout,field,row):position(layout,field)
     const nameEnd=HEADER+nameLen,start=nameEnd+(tagged?PROFILE:0)
     if(!pos||raw.length!==start+pos.length+4||
@@ -291,7 +293,7 @@ const FTPrism=(()=>{
       ...(tagged ? {profile:encodeName(raw.subarray(nameEnd,start)).slice(0,46).replace(/\+/g,'-').replace(/\//g,'_')} : {}),
       data:new Uint8Array(raw.subarray(start,-4)),count:layout.count}
     if(rank)packet.rankCode=true
-    if(square)packet.rankFormat=2
+    if(square||volume)packet.rankFormat=volume?3:2
     if(fast){
       packet.fastRepair=true
       fastPackets.set(packet,index)

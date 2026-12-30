@@ -201,5 +201,26 @@
       return image
     },1)
   }
+async function makeVolume(wire,frameId,header,profile){
+    const prism=root.FTPrism,ft=root.FTPipe,id=hex(frameId)
+    const [rank,grid]=await Promise.all([
+      binary('rank-volume.wasm').then(m=>WebAssembly.instantiate(m,{})),
+      binary('ftgrid.wasm').then(m=>root.FTGrid.init(m))
+    ])
+    const equation=root.FTRank.volume.encoder(wire,id,rank)
+    const tx=ft.sender({id,bytes:wire.length,wire,crc:prism.crc32(wire),
+      name:prism.encodeName(header),profile,capacity:ft.CAPACITY,equation,rankFormat:3})
+    const draw=order=>{
+      const image=grid.encode(tx.frame(order))
+      if(image.side!==173||image.cells.length!==173*173)throw Error('Invalid optical matrix')
+      return {side:173,cells:image.cells}
+    }
+    const first=draw(0)
+    return {plan:{op:'plan',adaptive:true,fastGrid:true,rankCode:true,volume:header[3],codec:'ft8',wire:wire.length,
+      count:tx.count,screens:Math.max(2,tx.screens),firstScreens:tx.firstScreens,side:173},
+      draw:order=>order===0&&first.cells.length?first:draw(order)}
+  }
   root.FTFastSend={make,prepareCSV}
+  // Archive extensions share the exact same codec and palette.
+  Object.assign(root.FTFastSend,{makeVolume,encodeZstd})
 })(self)

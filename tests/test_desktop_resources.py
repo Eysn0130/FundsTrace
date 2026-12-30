@@ -244,9 +244,9 @@ def test_license_resources_preserve_both_languages_and_historical_notices(tmp_pa
 
 
 def test_transfer_encoder_and_notices_ship_with_the_workbench():
-    files = {'file-transfer.js', 'file-transfer.css', 'transfer-art.svg',
+    files = {'file-transfer.js', 'file-transfer.css', 'optical-volumes.js', 'transfer-art.svg',
              'transfer-worker.js', 'transfer-engine.wasm', 'zstd-encoder.wasm', 'fast-grid.js', 'fast-prism.js', 'fast-pipe.js', 'fast-send.js', 'transform.js', 'ftgrid.wasm', 'ftbands.wasm', 'fast-bands.js', 'fttiles.wasm', 'fast-tiles.js', 'ftxform.wasm', 'rank.js', 'rank.wasm',
-             'rank-square.wasm', 'ftsq.wasm'}
+             'rank-square.wasm', 'rank-volume.wasm', 'ftsq.wasm'}
     assert files <= set(builder.STATIC_NAMES)
     for filename in files:
         packed = builder.ROOT / 'static' / filename

@@ -15,6 +15,7 @@
    return platform==='android'||platform==='devtools'||platform==='windows'||
      platform==='mac'||platform==='ohos'||platform==='ohos_pc'
  }
+ let portableWindow
  function family(BLOCK,MAX,format,abi,name,vectorName){
  const matches=f=>format===2?f.rankFormat===2:f.rankFormat===undefined
  const invalid=()=>Error('文件纠错包无效，请重新接收本片。')
@@ -136,10 +137,10 @@
    x=Math.imul(x^(x>>>15),0x846ca68b)
    return x^(x>>>16)
  }
- function portable(k,id){
+ function portable(k,id,storage,saltOverride){
    const words=BLOCK/4,w=Math.ceil(k/32),basis=new Uint32Array(w*k)
-   const data=new Uint32Array(k*words),row=new Uint32Array(w),buf=new Uint32Array(words)
-   const src=new Uint8Array(buf.buffer),wire=new Uint8Array(data.buffer),salt=seed(id)
+   const data=storage?new Uint32Array(storage.buffer,storage.byteOffset,k*words):new Uint32Array(k*words),row=new Uint32Array(w),buf=new Uint32Array(words)
+   const src=new Uint8Array(buf.buffer),wire=storage||new Uint8Array(data.buffer),salt=saltOverride===undefined?seed(id):saltOverride
    const occupied=new Uint32Array(w),mixed=new Uint32Array(w)
    let rank=0,repair=false
    // The reduced basis has no other occupied pivot in any row. Batch
@@ -288,9 +289,174 @@
      return {received:Math.floor(wireBytes*count/k),acceptedPackets:count,wire}
    }}
  }
+ if(format===1)portableWindow=portable
  return {preload,applicable,encoder,receiver}
  }
  const classic=family(1728,1152,1,0x46545131,'vendor/rank.wasm','vendor/rank-vector.wasm')
  const square=family(1024,1984,2,0x46545132,'vendor/rank-square.wasm','vendor/rank-square-vector.wasm')
- return {...classic,square,fullVectorPlatform,receiver:first=>(first?.rankFormat===2?square:classic).receiver(first)}
+// FTQ3. One bounded scalar arena per active volume. The JS fallback
+ // follows the same rotating schedule and never allocates a k*k matrix.
+ function volumeFamily(){
+   const unit=1728,cap=15*1024*1024,max=Math.ceil(cap/unit)
+   const valid=n=>Number.isSafeInteger(n)&&n>0&&n<=cap
+   const bad=()=>Error('压缩传输片校验失败，请重扫本片。')
+   const seed=id=>{
+     if(typeof id!=='string'||!/^[0-9a-f]{16}$/.test(id))throw bad()
+     return (parseInt(id.slice(0,8),16)^parseInt(id.slice(8),16))>>>0
+   }
+   function bind(module){
+     const e=(module.instance||module).exports,a=e.data(),b=e.packet(),buffer=e.memory.buffer
+     if(e.abi()!==0x46545133||!a||!b||a+max*unit>buffer.byteLength||b+unit>buffer.byteLength||
+        !(b+unit<=a||a+max*unit<=b)||e.reset(max+1,1)!==0)throw bad()
+     const data=new Uint8Array(buffer,a,max*unit),buf=new Uint8Array(buffer,b,unit)
+     if(e.reset(1,9)!==1)throw bad()
+     buf[0]=78;buf[unit-1]=83
+     if(e.push(0)!==1||data[0]!==78||data[unit-1]!==83||e.encode(0)!==unit||
+        e.reset(0,0)!==0||data[0]||buf[unit-1]||buffer!==e.memory.buffer)throw bad()
+     return {data,buf,e}
+   }
+   function encoder(wire,id,module){
+     if(!(wire instanceof Uint8Array)||!valid(wire.length))throw bad()
+     const {data,buf,e}=bind(module),k=Math.ceil(wire.length/unit)
+     if(e.reset(k,seed(id))!==k)throw bad()
+     data.set(wire)
+     return i=>{
+       if(!Number.isInteger(i)||i<0||i>=32768||e.encode(i)!==unit)throw bad()
+       return buf
+     }
+   }
+   function local(k,id){
+     const groups=Math.ceil(k/1152),q=Math.floor(k/groups),more=k%groups
+     const data=new Uint8Array(k*unit),salt=seed(id)
+     const states=Array.from({length:groups},(_,g)=>{
+       const start=g*q+Math.min(g,more),length=q+Number(g<more)
+       const engine=portableWindow(length,id,data.subarray(start*unit,(start+length)*unit),
+         salt^Math.imul(g+1,0x9e3779b9))
+       return {engine,length,count:0}
+     })
+     let count=0
+     function mix(x){
+       x=Math.imul(x^(x>>>16),0x7feb352d)
+       x=Math.imul(x^(x>>>15),0x846ca68b)
+       return (x^(x>>>16))>>>0
+     }
+     return {data,reset(){for(const w of states)w.engine.clear()},push(i,p){
+       const round=Math.floor(i/(3*groups)),lane=i%3
+       const tail=round===Math.floor(k/(3*groups))&&k%(3*groups)!==0
+       const phase=mix(round>>>1)%groups+(1-groups%2)*(round%2)
+       const g=tail?i%groups:(Math.floor(i/3)+lane+phase)%groups
+       const index=tail?Math.floor(i/groups):round*3+lane,w=states[g]
+       if(w.count===w.length)return count
+       const n=w.engine.push(index,p)
+       if(n<0)throw bad()
+       count+=n-w.count;w.count=n
+       return count
+     }}
+   }
+   let idle=null,loading=null,busy=false,epoch=0,timer
+   function release(){
+     epoch++
+     clearTimeout(timer)
+     idle=null
+   }
+   function park(m){
+     idle=m
+     clearTimeout(timer)
+     timer=setTimeout(release,30000)
+     if(timer?.unref)timer.unref()
+   }
+   function preload(){
+     if(idle||busy||loading||typeof WXWebAssembly==='undefined')return loading
+     // A late completion can only populate an empty idle slot. It cannot
+     // replace an active owner or trigger more parallel allocations.
+     const turn=epoch,host=WXWebAssembly
+     const current=()=>turn===epoch&&!busy&&typeof WXWebAssembly!=='undefined'&&host===WXWebAssembly
+     loading=Promise.resolve().then(()=>current()?host.instantiate('vendor/rank-volume.wasm',{}):null)
+       .then(obj=>{if(obj&&current())park(bind(obj))}).catch(()=>{}).then(()=>{loading=null})
+     return loading
+   }
+   function receiver(first){
+     const {wireBytes,id,bytes,checksum,name,profile}=first
+     if(first.rankFormat!==3||!first.rankCode||!valid(wireBytes)||wireBytes!==bytes||
+        typeof name!=='string'||!name.startsWith('RlQ4')||name.length!==160)throw bad()
+     const k=Math.ceil(wireBytes/unit),salt=seed(id),seen=new Uint8Array(32768),turn=epoch
+     let count=0,unique=0,closed=false,ready=false,core=null
+     // The first few systematic symbols can arrive before WXWebAssembly
+     // resolves. Their rank is known exactly. Keep at most 32 owned copies
+     // and import only at a packet boundary, with no callback into the page.
+     // Joining mid-cycle can start with repair rows. Until the engine is
+     // ready, only distinct systematic rows certify a lower bound on rank.
+     // A bounded queue avoids allocating an entire second JS arena simply
+     // because the first exposure wasn't systematic.
+     const early=[]
+     function select(){
+       if(k>32&&turn===epoch&&idle&&!busy){
+         clearTimeout(timer)
+         const m=idle;idle=null
+         if(m.e.reset(k,salt)===k&&m.data.buffer===m.e.memory.buffer){
+           busy=true
+           core={rust:true,data:m.data,push(i,p){m.buf.set(p);return m.e.push(i)},
+             reset(){
+               busy=false
+               try{if(m.e.reset(0,0)===0&&turn===epoch&&m.data.buffer===m.e.memory.buffer)park(m)}catch{}
+             }}
+         }
+       }
+       if(!core){if(k>32&&turn===epoch&&loading)release();core=local(k,id)}
+       let proven=0
+       for(const row of early){
+         const n=core.push(row.i,row.p)
+         if(!Number.isInteger(n)||n<proven||n>proven+1)throw bad()
+         proven=n
+         row.p.fill(0)
+       }
+       if(proven<count)throw bad()
+       count=proven
+       early.length=0
+     }
+     function clear(){
+       if(closed)return
+       closed=true
+       for(const row of early)row.p.fill(0)
+       early.length=0
+       const held=core;core=null
+       if(!held&&k>32&&turn===epoch&&loading)release()
+       if(held)held.reset()
+     }
+     if(k>32)preload()
+     return {clear,required:k,get unique(){return unique},get engine(){return core?.rust?'rust':'js'},
+       accept(f){
+         if(closed||ready||!f||f.version!==3||!f.rankCode||f.rankFormat!==3||f.wireBytes!==wireBytes||
+            f.bytes!==bytes||f.id!==id||f.checksum!==checksum||f.name!==name||f.profile!==profile||
+            !(f.data instanceof Uint8Array)||f.data.length!==unit||
+            !Number.isSafeInteger(f.index)||f.index<0||f.index>=32768)throw bad()
+         const i=f.index
+         const waiting=!core&&k>32&&turn===epoch&&loading&&!idle
+         if(!core&&early.length&&!waiting)select()
+         if(!seen[i]){
+           if(waiting&&early.length<32){
+             early.push({i,p:new Uint8Array(f.data)})
+             if(i<k)count++
+           }else{
+             if(!core)select()
+             const n=core.push(i,f.data)
+             if(!Number.isInteger(n)||n<count||n>count+1||n>k)throw bad()
+             count=n
+           }
+           seen[i]=1;unique++
+         }
+         if(count===k){
+           if(core.data.subarray(wireBytes,k*unit).some(x=>x!==0))throw bad()
+           ready=true
+           // Ownership passes to the verifier until releaseWire(), avoiding
+           // a second 15 MiB allocation at the end of an exposure.
+           return {wire:core.data.subarray(0,wireBytes),received:wireBytes,acceptedPackets:k,releaseWire:clear}
+         }
+         return {wire:null,received:Math.floor(wireBytes*count/k),acceptedPackets:count}
+       }}
+   }
+   return {encoder,receiver,preload,release}
+ }
+ const volume=volumeFamily()
+ return {...classic,square,volume,fullVectorPlatform,receiver:first=>(first?.rankFormat===3?volume:first?.rankFormat===2?square:classic).receiver(first)}
 })

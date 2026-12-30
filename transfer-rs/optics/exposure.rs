@@ -1,4 +1,4 @@
-// One preceding, partially verified FTQ1 exposure only. This cache contains
+// One preceding, partially verified 173-cell exposure only. This cache contains
 // rectified module colours, not a camera frame. It never advances the decoder
 // by itself and cannot be used to sign off a layer from a different ordinal.
 static mut PREVIOUS: [[i16; 3]; N * N] = [[0; 3]; N * N];
@@ -28,7 +28,7 @@ fn ftq_anchor(a: &[u8], lane: usize) -> bool {
         && n <= 1911
         && slot == (u16::from_be_bytes([a[30], a[31]]) & 32767)
         && a[..4] == *b"FTP1"
-        && a[12..16] == *b"FTQ\x01"
+        && (a[12..16] == *b"FTQ\x01" || (a[12..16] == *b"FTQ\x03" && label == 120 && a[37..40]==*b"FT8"))
         && (u16::from_be_bytes([a[6], a[7]]) as u32)
             == ((u32::from_be_bytes([a[8], a[9], a[10], a[11]]) & 32767) * 3 + lane as u32) & 32767
         && crc(&a[12..8 + n]) == u32::from_be_bytes([a[8 + n], a[9 + n], a[10 + n], a[11 + n]])
