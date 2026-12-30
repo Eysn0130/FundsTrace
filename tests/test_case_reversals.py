@@ -958,11 +958,13 @@ def test_a_minus_beside_the_flag_of_the_payment_is_read_as_its_file_writes_it(cl
     back = _row("01-10 10:06:00", "出", "-300.00", left, B, word, number)
     after = [_row("01-15 10:00:00", "出", "33.00", "", C, "转账", "N5"), _row("01-16 10:00:00", "出", "34.00", "", C, "转账", "N6")]
     seen = []
-    for files in ({"w": [*BEFORE, paid, back, *after]}, {"a": [*BEFORE, paid], "b": [back, *after]}):
+    for files in ({"w": [*BEFORE, paid, back, *after]}, {"a": [*BEFORE, paid], "b": [back, *after]}, {"b": [back, *after], "a": [*BEFORE, paid]}):
         cid = make_case(f"负号 {word} {'-'.join(files)}")
         _load(client, cid, **files)
         seen.append(sum(flow[2] == "300.00" for flow in _money_flows(client, cid)))
-    assert seen[0] == seen[1] and (word == "冲正" or seen[0] == counted), why
+    assert len(set(seen)) == 1, why
+    if word == "冲账" or left or number == paid[-1]:
+        assert seen == [counted] * 3, why
 
 
 @pytest.mark.parametrize("number", ["SYN0000003", "SYN0000007", ""])
@@ -1044,3 +1046,18 @@ def test_only_a_row_that_says_the_reversal_alone_is_no_late_print(client, make_c
     seen = {word: (sum(flow[0] == own and flow[2] == "100.00" for flow in flows), asked.get(own, 0)) for own, word in owns.items()}
     assert seen == SAID
     assert asked.get(early) == 1
+
+
+@pytest.mark.parametrize("order", ["ab", "ba"])
+def test_an_all_zero_statement_cannot_identify_one_of_two_possible_originals(client, make_case, order):
+    from app import account_identity
+    cid, own, serial = make_case("Synthetic two originals"), "6200990900000000013", "310020260109900001234"
+    files = {"a": [_row("01-08 10:00:08", "出", "100.00", "0.00", B, "", serial, own),
+                   _row("01-10 10:05:09", "出", "100.00", "0.00", B, "", serial, own)],
+             "b": [_row("01-10 10:09:41", "出", "100.00", "100.00", B, "冲正", serial, own)]}
+    _load(client, cid, **{name: files[name] for name in order})
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120) and account_identity.unread(int(cid)) is None
+    assert not db.q_raw("select flow_id from case_reversals where case_id=? and paired", [cid])
+    assert db.q_raw("select count(*) n from same_side_group_pairs where case_id=? and judged is null", [cid]) == [{"n": 1}]
+    assert sum(flow[2] == "100.00" for flow in _money_flows(client, cid)) == 3
