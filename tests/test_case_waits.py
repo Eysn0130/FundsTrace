@@ -3,6 +3,7 @@
 ``fixtures/data-0.1.17.zip`` is the data folder the released 0.1.17 left (scripts/package_format_compat.py): one case with
 an account under two names, the user's marks on both, a photo, a canvas and tracked records. Synthetic data only.
 """
+from datetime import timedelta
 from pathlib import Path
 import json
 import pickle
@@ -573,6 +574,43 @@ def test_a_large_case_opens_while_it_is_derived(client, database, monkeypatch, h
     after = answers(client, {**first, **beside, **others})
     assert {status for status, _ in after.values()} == {200}
     assert after["stats"][1]["analysis_revision"] != before["stats"][1]["analysis_revision"] and after["stats"] != before["stats"]
+
+
+@pytest.mark.parametrize("read", ["before", "now", "refused"])
+def test_the_list_counts_a_settled_case_with_a_question_beside_a_large_derivation(client, database, make_case, monkeypatch, held, read):
+    """The kept counts wait for nobody. What only the questions tell is not called confirmed until they can be read."""
+    from test_near_times import DAY, account, book, brought
+    from test_unproved_copies import HEAD, lines, questions, twin
+    monkeypatch.setattr(imports, "recover_interrupted", lambda: None)
+    cid, asked = released(database, monkeypatch), make_case("SYN question")
+    rows = book(1, [DAY + timedelta(hours=9 * turn, seconds=7 * turn) for turn in range(3)])
+    brought(client, asked, *({own: HEAD + lines(own, [{**row, "number": ""} for row in rows], "none")} for own in (account(1), twin(1))))
+    assert questions(asked)
+
+    def listed():
+        [(status, body)] = answers(client, {"cases": "/api/v1/cases?with_counts=true"}).values()
+        assert status == 200
+        return {int(item["id"]): item for item in body["items"]}
+    before = listed()
+    assert before[asked]["certainty"]["state"] == "settled" and before[asked]["certainty"]["open"]["cnt"] > 0
+    monkeypatch.setattr(upgrade_reread, "LARGE_WRITE_BYTES", 5120)
+    there, go = held(mirror_pairs, "rebuild")
+    worker = deriving(cid)
+    assert there.wait(60) and database._active_headroom is not None
+    if read != "before":
+        cases._COUNTS[str(database.DB_PATH), asked][3].clear()
+
+    def refused(_):
+        raise foreground.KeptWaiting(False)
+    with monkeypatch.context() as beside:
+        if read != "now":
+            beside.setattr(cases, "_case_counts", refused)
+        during = listed()
+    assert during.keys() == before.keys() and during[cid] == before[cid]
+    assert during[asked] == (before[asked] if read != "refused" else {**before[asked], "certainty": {"state": "pending", "confirmed": None, "open": None}})
+    go.set()
+    worker.join(60)
+    assert listed()[asked] == before[asked]
 
 
 def test_what_was_kept_is_dropped_with_the_commit(client, database, monkeypatch, held):
