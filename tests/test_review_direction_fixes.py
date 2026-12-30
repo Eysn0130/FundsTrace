@@ -1124,20 +1124,23 @@ def test_a_source_read_by_the_amount_sign_reading_and_its_export_imported_again(
 
 @pytest.mark.parametrize("words", ["冲正手续费", "冲正费", "手续费冲正", "撤销汇款手续费", "撤销转账手续费", "POS撤销手续费",
                                    "抹账手续费", "退汇手续费"])
-def test_final_a_reversal_naming_a_charge_takes_back_the_row_before_it(client, make_case, words):
+def test_final_a_reversal_naming_a_charge_takes_back_the_row_before_it_or_asks(client, make_case, words):
     """1.00 借 (1000), 5.00 贷 (1005) and 5.00 借 with a reversal word beside a
     charge (back to 1000): the row says it is a reversal, and the one row of
-    its amount before it is its original: 1.00 (user, 2026-12-24). 退汇手续费
-    says none: both count, 1 + 5 + 5 = 11.00, and nothing is dotted."""
+    its amount before it is its original: 1.00 (user, 2026-12-24). 冲正手续费
+    may as well be what the bank charges for a reversal: both count, and it
+    asks (ruling of 2026-12-29). 退汇手续费 says no reversal: both count,
+    1 + 5 + 5 = 11.00, and nothing is dotted."""
     from app import table_amount_sign
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
     rows = [["2030-07-06 09:00:00", A, B, "1.00", "出", "1000.00", "CNY", "SYN-F0", "转账"],
             ["2030-07-06 10:00:00", A, B, "5.00", "进", "1005.00", "CNY", "SYN-F1", "手续费"],
             ["2030-07-06 11:00:00", A, B, "5.00", "出", "1000.00", "CNY", "SYN-F2", words]]
     for carrier, case_id, view in _carriers(client, make_case, f"Charge {words}", headers, rows):
-        said = words != "退汇手续费"
+        said, asks = words in ("冲正费", "手续费冲正"), words != "退汇手续费"
         assert _totals(_stats(client, case_id)) == {"CNY": "1.00" if said else "11.00"}, carrier
         records = _records(client, case_id, view)
         assert (records[3]["reason_code"] == "reversal_pair") is said, carrier
-        assert table_amount_sign.reversal_marks(records[4]["details"]) == (("reversal", 3, True) if said else (None, None, False)), carrier
-        assert _dotted(client, case_id)[0] == 0, carrier
+        if said or not asks:
+            assert table_amount_sign.reversal_marks(records[4]["details"]) == (("reversal", 3, True) if said else (None, None, False)), carrier
+        assert _dotted(client, case_id)[0] == (0 if said or not asks else 1), carrier

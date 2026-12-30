@@ -17,6 +17,8 @@ from test_folder_evidence import complete
 from test_import_column_apply import active_sources
 from test_import_column_decision import repreview
 
+pytestmark = pytest.mark.usefixtures("remark_headings_left_open")
+
 
 def _ledger(heading="业务附言", texts=("货款", "代发工资", "  水电费  ", "交通费")):
     header = f"交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,交易币种,余额,{heading}\n"
