@@ -68,7 +68,8 @@ BATCH_STEP_LIMIT = 10
 # v39: an equal amount or sum is proven only where the balances show that the whole of it came from the anchor.
 # v41: the same rules in train 4, whose trials also bore v40.
 # v42: a receipt that is the first record of its ledger states by its own balance what was there before it.
-TRACE_POLICY = "trace-window-v42"
+# v44: a posting two joined exports print is read once there, and a ledger not read to its next balance proves nothing.
+TRACE_POLICY = "trace-window-v44"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
