@@ -89,7 +89,8 @@ from .services.import_posting_overlap import vector_relation
 # v35 (the same day): all of them together.
 # v37 (the same day): the same rules in train 4, whose trials also bore v36.
 # v38 (the same day): one second or balance beside two counterparties is asked (``_two_named``).
-# v40 (2026-12-30; v39 stands on another branch): one answer is stored for each pair it was shown with (``_together``).
+# v39 (the same day): the rows a page prints again are one question (``_of_one_page``).
+# v40 (2026-12-30): one answer is stored for each pair it was shown with (``_together``).
 POLICY = "same-side-pending-v40"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
@@ -1937,8 +1938,10 @@ def _shared_numbers(case_id):
     rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
     files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}
     confirmed = _confirmed(case_id, list(rows))
-    # But for the rows of one account on two cards: the file itself leaves open whether they are one.
-    printed = {(row["asked"], row["id"]) for row in found if row["number"] == import_posting_overlap.SAME_FILE}
+    # But for the rows of one account on two cards, and those printed again under a repeated header: the file itself leaves
+    # open whether they are one.
+    printed = {(row["asked"], row["id"]) for row in found if row["number"] == import_posting_overlap.SAME_FILE
+               or row["number"].startswith(import_posting_overlap.SAME_PAGE)}
     printed |= {(right, left) for left, right in printed}
     pairs = {(left, right) for left, right in pairs if left in files and right in files
              and ((left, right) in printed or not files[left] & files[right]) and not {left, right} & set(confirmed)}
@@ -3556,9 +3559,36 @@ def _alike_by_kind(case_id, groups, pairs, cliques=()):
     return whole
 
 
+def _of_one_page(case_id, groups, pairs, cliques=()):
+    """``{(member digest, header row): the asked pairs one answer decides}`` for the rows one page prints again from the end of the
+    page before (``import_reprints.page_heads``), of the pages ``pairs`` stand on."""
+    mark = f"$.{import_posting_overlap.NUMBER_QUESTION}"
+    found = defaultdict(set)
+    for row in db.q_raw(f"""
+            with marked as (select fs.flow_id,unnest(string_split(json_extract_string(r.details_json,?),' ')) said from import_records r
+              join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+              join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+              where r.case_id=? and r.disposition in ('imported','duplicate') and contains(r.details_json,':{import_posting_overlap.SAME_PAGE}')),
+            named as (select distinct flow_id asked,split_part(said,':',1) sha,try_cast(split_part(said,':',2) as bigint) source_row,split_part(said,':',3) page
+              from marked where starts_with(split_part(said,':',3),'{import_posting_overlap.SAME_PAGE}'))
+            select distinct n.asked,n.sha,n.page,fs.flow_id from named n
+            join import_members m on m.case_id=? and m.sha256=n.sha
+            join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path and r.source_row=n.source_row
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active""", [mark, case_id, case_id]):
+        if row["asked"] != row["flow_id"]:
+            found[row["sha"], row["page"]].add(frozenset((row["asked"], row["flow_id"])))
+    found = {page: alike for page, alike in found.items() if not alike.isdisjoint(pairs)}
+    asked = {frozenset(pair) for group in groups if found and len(group["members"]) <= GROUP_LIMIT for pair in combinations(sorted(group["members"]), 2)
+             if _pair_relation(group, *pair) is not None and not any(pair[0] in flows and pair[1] in flows for _, _, flows in cliques)}
+    return {page: alike & asked for page, alike in found.items()}
+
+
 def _one_answer(case_id, groups, pairs, cliques):
-    """The sets of asked pairs that one answer each decides: by one table (``_alike_listed``), by two files (``_alike_by_kind``)."""
-    return [*_alike_listed(case_id, groups, pairs, cliques).values(), *_alike_by_kind(case_id, groups, pairs, cliques).values()] if pairs else []
+    """The sets of asked pairs that one answer each decides: by one table (``_alike_listed``), by two files (``_alike_by_kind``),
+    by one page (``_of_one_page``)."""
+    return [*_alike_listed(case_id, groups, pairs, cliques).values(), *_alike_by_kind(case_id, groups, pairs, cliques).values(),
+            *_of_one_page(case_id, groups, pairs, cliques).values()] if pairs else []
 
 
 def _together(case_id, groups, rows, classes, apart, standing, cliques, pairs):

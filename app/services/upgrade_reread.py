@@ -371,7 +371,9 @@ from .cases import ServiceError
 #      (89 to 95 were trials.)
 #  96  Days and times are stored as an import reads them (882). Four silent import faults (907): a row wider than its
 #      heading, one that only names a balance, and own accounts stated above the table.
-#      (97 and 98 stand on other branches.)
+#  98  posting-identity-v22: the rows a page prints again under its repeated header, right after they stood at the end of
+#      the page before, count once where the running balance proves it, and are one question for the page where it
+#      does not. Formerly they counted twice, without a question where no balance is written. (97 stands on other branches.)
 #  99  More headings and clocks of unknown banks are read, and debts by the way their balances move (911, 921, 922). A party
 #      printed outside its own column is one only under a heading that names a party, else a note on the payment (937). The
 #      columns and rows nobody read are noted on the payments beside them, so an exported case keeps them (940).
@@ -381,7 +383,7 @@ REREAD_GENERATION = 99
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {99: "e775592417cf7ef61038c9e96ce6591e"}
+READINGS_PINNED = {99: "a8cf4d3708c135d3104d8d951fb2821d"}
 
 
 def readings_digest():
@@ -2056,6 +2058,10 @@ def _reread_pass(case_id, gives_way, left):
                     lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
                         where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
                           and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
+                    from .import_posting_overlap import PAGE_ANSWER_REASON
+                    # An answer that stands although the original speaks against it.
+                    lost += db.q_raw("""select count(*) n from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
+                        and contains(details_json->>'reason',?)""", [case_id, new_ids, PAGE_ANSWER_REASON])[0]["n"]
             except BaseException as error:
                 _release(error)
                 raise
