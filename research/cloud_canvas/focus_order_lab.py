@@ -76,7 +76,63 @@ def complete_rows(pages, kind, expected, complete):
     return parts
 
 
-def inspect(page, args, fixture, orders, label, replay, base, url):
+def paint_visits(page, args, account, donors, arm):
+    """Separate camera-only run. Never substitute redraws for a live frame."""
+    source = (HERE / 'paint_order.js').read_text()
+    coords = page.evaluate("()=>pagingProbe.focus('fan')")
+    samples = {}
+    for selected in [False, True]:
+        name = 'fan selected' if selected else 'fan'
+        if selected:
+            x, y = (coords['client'][key] for key in ['x', 'y'])
+            page.mouse.move(x, y)
+            idle(page)
+            page.mouse.click(x, y)
+            idle(page)
+            assert page.evaluate(
+                "id=>state.graphSelection.ids.size===1 && state.graphSelection.ids.has(id)", account
+            )
+        sample = samples[name] = capture(page, selected, args)
+        assert not sample.pop('pages', [])
+        assert (name in donors) == (arm != 'JSA')
+        payload = page.evaluate(source, donors.get(name))
+        actual = payload['actual']
+        reference = donors.setdefault(name, actual)
+        moved = []
+        for src, dst in zip(actual, reference, strict=True):
+            assert set(src) == set(dst) and len(set(src)) == len(src) == len(dst)
+            moved.append(sum(x != y for x, y in zip(src, dst, strict=True)))
+        assert len(moved) == 2
+        frames = {
+            k: base64.b64decode(png.split(',', 1)[1], validate=True) for k, png in payload['frames'].items()
+        }
+        after = capture(page, True, args)
+        assert frames['restored'] == after['png'] or pixels(frames['restored'], after['png']) == 0
+        for field in ('incident', 'focused', 'current', 'dense', 'local', 'view', 'posture', 'clarity'):
+            assert equal(sample[field], after[field]), ('redraw changed state', field)
+        assert set(sample['muted']) == set(after['muted'])
+        assert not (set(fields(sample['scene'], after['scene'])) - {'bitmap'})
+        for field in ('model', 'surface'):
+            assert not changed(sample[field], after[field], field, set(), set(), args.n)
+        deltas = draw_changes(sample['png'], frames)
+        emit(control=arm, visit=name, traversed=list(map(len, actual)), moved=moved, vsNative=deltas)
+        assert not deltas['restored'], 'irreversible redraw'
+        if not moved[0]:
+            assert not deltas['nodes']
+        if not moved[1]:
+            assert not deltas['edges']
+        sample['paint'] = frames
+        sample['traversal'] = actual
+    return samples
+
+
+def draw_changes(live, frames):
+    expected = {'native', 'edges', 'nodes', 'both', 'reverse', 'restored'}
+    assert frames.keys() == expected
+    return {k: pixels(frames['native'], v) for k, v in dict(frames, live=live).items() if k != 'native'}
+
+
+def inspect(page, args, fixture, orders, label, replay, base, url, donors=None):
     accounts, records, peers, number = fixture
     page.set_default_timeout(180000)
     errors = []
@@ -115,6 +171,8 @@ def inspect(page, args, fixture, orders, label, replay, base, url):
     reads = {}
     samples = {}
     events = []
+    if donors is not None:
+        samples = paint_visits(page, args, accounts['fan'], donors, ('JS' if base else 'Rust') + label)
     for walk in range(1, 1 + args.rounds):
         for kind in ['mixed', 'edge', 'fan', 'unknown']:
             selected = {k: r for k, r in records.items() if kind in r['who']}
@@ -288,6 +346,13 @@ def compare(label, left, right):
                     )
             if detail:
                 delta[kind] = detail
+        assert ('paint' in x) == ('paint' in y)
+        if 'paint' in x:
+            if x['traversal'] != y['traversal']:
+                delta['traversal'] = True
+            diffs = {k: pixels(v, y['paint'][k]) for k, v in x['paint'].items()}
+            if any(diffs.values()):
+                delta['fullDraws'] = diffs
         count = pixels(x['png'], y['png'])
         assert bool(count) == (x['scene']['bitmap'] != y['scene']['bitmap'])
         if count:
@@ -315,7 +380,14 @@ def run(args):
     try:
         fixture = prepare(url, args.n, args.size)
         main._graph = orders = Permutations(original, False)
-        emit(accounts=args.n, size=args.size, rounds=args.rounds, allPages=args.all_pages)
+        donors = {} if args.paint_order else None
+        emit(
+            accounts=args.n,
+            size=args.size,
+            rounds=args.rounds,
+            allPages=args.all_pages,
+            paintOrder=args.paint_order,
+        )
         pairs = {}
         with sync_playwright() as pw:
             for base, label, replay in [
@@ -328,7 +400,7 @@ def run(args):
                 try:
                     page = browser.new_page(viewport={'width': 1600, 'height': 1000})
                     pairs[('JS' if base else 'Rust') + label] = inspect(
-                        page, args, fixture, orders, label, replay, base, url
+                        page, args, fixture, orders, label, replay, base, url, donors
                     )
                 finally:
                     browser.close()
@@ -343,6 +415,14 @@ def run(args):
         ]:
             key = a + '-' + b
             results[key] = compare(key, pairs[a], pairs[b])
+        if donors is not None:
+            assert set(donors) == {'fan', 'fan selected'}
+            results['liveVsFull'] = [
+                arm + ' ' + name
+                for arm, (_, _, samples) in pairs.items()
+                for name, entry in samples.items()
+                if pixels(entry['png'], entry['paint']['native'])
+            ]
         emit(differences=results)
         assert not results['JSA-RustA'] and not results['JSB-RustB'], 'unequal matched-order output'
         if args.strict and any(results.values()):
@@ -360,12 +440,18 @@ if __name__ == '__main__':
     cli.add_argument('--browser', default='/usr/bin/chromium')
     cli.add_argument('--n', type=int, default=1001)
     cli.add_argument('--size', type=int, default=501)
-    cli.add_argument('--rounds', type=int, default=2)
+    cli.add_argument('--rounds', type=int)
     cli.add_argument('--strict', action='store_true')
     cli.add_argument('--all-pages', action='store_true')
+    cli.add_argument(
+        '--paint-order', action='store_true', help='Separate fan camera test without a drawer walk'
+    )
     args = cli.parse_args()
-    if not 5 <= args.size <= 1000 or args.n < args.size + 16 or args.rounds < 1:
+    if args.paint_order and (args.all_pages or args.rounds is not None):
+        cli.error('Use --paint-order separately, without --rounds or --all-pages')
+    if not 5 <= args.size <= 1000 or args.n < args.size + 16 or (args.rounds is not None and args.rounds < 1):
         cli.error('Use size 5..1000, at least size+16 accounts and positive rounds')
+    args.rounds = 0 if args.paint_order else (args.rounds or 2)
     with tempfile.TemporaryDirectory(prefix='canvas-order-') as root:
         os.environ['FUND_DATA_DIR'] = root
         run(args)

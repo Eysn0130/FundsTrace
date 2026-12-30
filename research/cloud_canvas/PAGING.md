@@ -209,3 +209,13 @@ The same trusted visit checks still validate identity, direction, exact amounts,
 The first ten walks on each arm completed the same 35110 row appearances and 20 unknown originals as the 7999 profiles. Each opening used one streamed graph reply. Both membership changes reused 7999 node and 8000 relationship rows in each arm. The mixed Enter p95 reached 18794.7 ms for full JS and 18446.3 ms for Rust. Later pages had p95 values of 2194.2 and 2685.8 ms. Observed active combined peaks were 1774.78 and 1806.59 MiB. These are part of the two-block series.
 
 All 40 camera pairs differed on both sorted model digests as well as on projection and draw order. All ten fan images differed. Those 170 fields account for the complete list. The extra replay now also checks whether differing items coincide with the first G6 item or a change in passive state at the initial and observed cameras. The compact scene creates a native item before using its factory for subsequent eligible items. The observer compares item identity across order changes without forcing promotion. Coincidence alone cannot establish the cause.
+
+### Separate drawing-order control
+
+```bash
+python -B "$R/focus_order_lab.py" --wasm "$W" --n 8000 --size 501 --paint-order --strict
+```
+
+This separate run uses the four real projection and renderer combinations and the same withdrawal and restoration. It visits the fan before and after a trusted selection. It does no page walk and supplies no interaction latency. The test stores each untouched live frame in memory before invoking the renderer again. It observes the temporary group traversal inside the application's viewport helper. This sequence can differ from the persistent scene order because a reading window can bring local directions to the front.
+
+For each camera the first JS run supplies the reference traversal by item identity. The test requires identical membership. G6 draws the same items repeatedly on the original canvas with its full draw routine. The passes use native order, reference edges alone, reference nodes alone, both reference orders, reversed native edges and native order again. No input occurs during the interventions. The original arrays must be restored by identity and sequence. Models, measured shapes, label and camera checks, centered picks, passive state and selection must be intact on return. The two native full draws must agree. A live discrepancy stays a separate failure even when both full draws match. The experiment has no effect on the timed runs or on the other order test.

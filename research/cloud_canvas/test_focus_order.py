@@ -8,7 +8,7 @@ import zlib
 
 from PIL import Image
 
-from focus_order_lab import MODEL, changed, complete_rows, describe, item_sets, pixels
+from focus_order_lab import MODEL, changed, complete_rows, describe, draw_changes, item_sets, pixels
 
 
 def surface(*edges):
@@ -117,6 +117,17 @@ class FocusTest(unittest.TestCase):
         self.assertEqual(out['current'], dict(first=0, passive=0))
         with self.assertRaises(AssertionError):
             item_sets(a, dict(b, current=record('b', ['c', 'c'])), 3)
+
+    def test_never_substitute_the_restored_draw_for_a_live_failure(self):
+        clean = picture((1, 2, 3, 255))
+        live = picture((1, 2, 4, 255))
+        frames = dict(native=clean, edges=live, nodes=clean, both=live, reverse=live, restored=clean)
+        self.assertEqual(
+            draw_changes(live, frames), dict(edges=1, nodes=0, both=1, reverse=1, restored=0, live=1)
+        )
+        del frames['restored']
+        with self.assertRaises(AssertionError):
+            draw_changes(live, frames)
 
     def test_count_colour_only_and_alpha_only_changes(self):
         a = picture((6, 2, 1, 255))

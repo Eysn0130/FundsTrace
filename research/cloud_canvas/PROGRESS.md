@@ -145,3 +145,9 @@ The owned checkout matched the remote at `05b3a32c40607a6fd7dd55bc47e8daafcc59a1
 [The interrupted 8000 series](BOUNDARY.md#interrupted-8000-series) preserves the first pair, the entire second Rust profile and all 23 saved visits of the reverse full JS profile. The full protocol refused the incomplete log. The per-profile checks and independent table verification passed. The two Rust profiles also differed on 170 fields against each other, including all ten fan images. No causal attribution yet.
 
 A separate fresh service is running both 8000 blocks from the beginning to keep a single authority and complete browser histories. Its results stay separate. The 8001 run follows serially. Next verify both strict reports, then cross the two real projection orders on both renderers and continue the independent source, clarity, input, edit, memory and regression trials.
+
+## M77 · 2026-12-30 UTC · isolating the drawing sequence
+
+[The new drawing test](PAGING.md#separate-drawing-order-control) compares the untouched live fan camera with full G6 draws that independently vary edge and node traversal. The same-order model and source comparisons stay separate. Ten field and pixel tests plus five projection tests passed. Syntax, formatting and the conflicting-option check passed. The live G6 test is still pending. No evidence from a controlled repaint replaces the natural frame.
+
+Reading the previous 7999 log reproduced all six published tables exactly. The separate fresh two-block 8000 run is active and the 8001 run follows in the same serial queue. Next check these profiles and their strict comparisons. Then run the crossed-order and camera-only diagnostics and continue the independent account, direct pan, accessibility, edit, memory and regression checks.
