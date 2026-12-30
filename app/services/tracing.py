@@ -1457,7 +1457,7 @@ def mark_stale(case_id, batch_id=None, import_id=None, accounts=()):
 
 # A refresh commits this many steps at a time and lets other writers in between (Mid 1 of the review of 2a9c0a7).
 REFRESH_CHUNK = 5
-# Seconds between two looks whether an import is still being written.
+# Seconds between two looks whether the user still imports.
 GIVE_WAY_EVERY = 0.2
 # A refresh whose case changes under it starts over at most this often; then it waits for the next opening.
 REFRESH_ATTEMPTS = 3
@@ -1571,12 +1571,13 @@ def _refreshing():
 def _redrawing(case_id, end=None):
     """One transaction of a refresh, or none once ``end`` is set.
 
-    It begins once no import is being written: the two would share the memory, and an import that runs out of
-    it is rolled back. A request does not wait for that: its case keeps waiting, and the page asks again. What an
-    answer reaches (``following``) is decided at once: the writers' lock is in hand, and the import waits for it."""
+    It begins once the user does not import (``foreground.imports``). Beside the writing the two would share the memory,
+    and an import that runs out of it is rolled back; beside the reading this would take the lock again before the
+    import got it, chunk after chunk. A request does not wait for that: its case keeps waiting, and the page asks again.
+    What an answer reaches (``following``) is decided at once: the writers' lock is in hand, and the import waits for it."""
     from app import foreground
     from . import upgrade_reread
-    while foreground.importing() and not db._lock._is_owned():
+    while foreground.imports() and not db._lock._is_owned():
         if foreground.answering() or (end or _ending).wait(GIVE_WAY_EVERY):
             raise _Ending
     # Asked with the writers' lock in hand: the program may have ended while another writer was waited for.
@@ -1619,7 +1620,8 @@ def refresh(case_id, wait=None, *, end=None):
     With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2).
     ``end``: what stops it (``begin``), by default the present one."""
     from app import foreground
-    if foreground.answering() and foreground.importing():
+    if foreground.answering() and foreground.imports():
+        refresh_later(case_id)  # after the import, also when the page asks no more
         return False  # the one under way may hold the case for the whole import (``_redrawing``)
     end, lock = end or _ending, _case_lock(case_id)
     with _refreshing():
