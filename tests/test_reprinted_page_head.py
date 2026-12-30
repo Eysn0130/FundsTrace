@@ -156,17 +156,19 @@ def test_the_most_rows_that_stand_at_both_ends():
     assert [import_reprints._overlap(*map(list, pair)) for pair in (("abcab", "abd"), ("aaa", "aa"), ("ab", "ba"), ("abc", "xbc"), ("a", "a"), ("ab", "babab"))] == [2, 2, 1, 0, 1, 1]
 
 
-def test_an_answer_given_before_the_update_stays_and_is_to_be_confirmed(client, make_case, monkeypatch):
+@pytest.mark.parametrize("pages,row,before", [(2, 0, (10, 2)), (3, 1, (12, 6))], ids=["two pages", "the first and the third page of three"])
+def test_an_answer_given_before_the_update_stays_and_is_to_be_confirmed(client, make_case, monkeypatch, pages, row, before):
     """The earlier version asked about every row; the user called one of the two reprinted rows a payment of its own."""
     case, own = make_case("answered"), account(1)
-    pages = forms()["two rows"][:2]
+    rows = statement(0)
+    pages = ([rows[:5], rows[3:]] if pages == 2 else [rows[:5], rows[3:5], rows[3:]]), "moving"
     with monkeypatch.context() as earlier:
         earlier.setattr(import_reprints, "page_heads", lambda *_: ({}, {}))
         earlier.setattr(overlap, "POSTING_IDENTITY_VERSION", 20)
         earlier.setattr(overlap, "POSTING_IDENTITY_READING", f"posting-identity-v20+{overlap.SOURCE_REFERENCE_POLICY}")
         brought(client, case, {own: printed(own, *pages)})
-    assert state(case, {"it": own}) == {"it": (10, 2)}
-    assert answer(client, case, "separate", own, own)[0] == 200 and state(case, {"it": own}) == {"it": (10, 1)}
+    assert state(case, {"it": own}) == {"it": before}
+    assert answer(client, case, "separate", own, own, row)[0] == 200 and state(case, {"it": own}) == {"it": (before[0], before[1] - 1)}
     db.x("update case_rereads set generation=1 where case_id=?", [case])
     assert upgrade_reread.run_pending()["reread"] == 1
     account_identity.ensure_all()

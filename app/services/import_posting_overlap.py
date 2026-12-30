@@ -3330,8 +3330,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         twice = import_reprints.same_tables(plan, unbound, sheets_of)
         reprinted, page_questions = import_reprints.page_heads(plan, unbound, sheets_of, twice)
         # An answer of the user's is not taken back: both count as answered, and the row says what speaks against it.
-        kept_apart = import_reprints.told_two(case, plan, {(pos, kept) for pos, (kept, _) in reprinted.items()})
-        for pos, kept in kept_apart:
+        # A row that three pages print is told of the second's; the answer may name the first's.
+        printed_before = set()
+        for pos in reprinted:
+            kept = pos
+            while kept in reprinted:
+                kept = reprinted[kept][0]
+                printed_before.add((pos, kept))
+        for pos in {pos for pos, _ in import_reprints.told_two(case, plan, printed_before)}:
             del reprinted[pos]
             details = plan["records"][pos - 1]["details"]
             if PAGE_ANSWER_REASON not in details.get("reason", ""):
