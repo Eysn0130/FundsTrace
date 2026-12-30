@@ -121,3 +121,28 @@ controls cover source and dependency closure, test counts, build
 steps and unequal binaries. No model request is issued by these tests.
 Use [pin_build.py](pin_build.py) to produce two independent offline
 releases at the source revision, keeping the earlier binaries untouched.
+
+## V12 verified build
+
+Two independent offline builds at `f0557f4ccf3d0f6e6c0df5d6c7eec0dd009e1d1a`
+produced a 1,427,456-byte Linux x86-64 executable. Both files and
+the separately staged copy matched SHA-256
+`1bf2b16b20d875155fd216cbea7f3458e5ba03f661074d845c9bf99ae7d1f8fa`.
+The build step took 44.05 and 40.08 seconds in the two roots. Format,
+tests and strict Clippy also passed independently. The
+[release receipt](../evidence/ft25_pin_build.json) specifies
+the source graph, lock, registry digests, target, Rust and Cargo
+1.91.1, tool and linker identities, remapped virtual paths, flags,
+commands, times and test counts. Timings vary between builds.
+Check the binary identity separately from the receipt digest.
+There is no inference credit for this check.
+
+```sh
+revision=f0557f4ccf3d0f6e6c0df5d6c7eec0dd009e1d1a
+input="$P/evidence/ft25_pin_build.json"
+pin=8639464581606d3a91bab5e9013bf38c73cbcbcdce3415932da544fa67f70e3c
+python3 -B "$P/ft25/pin_build.py" verify "$revision" "$input" "$pin"
+```
+
+Append `"$R" first` only with the original paired build roots and
+staged executable to verify their actual local contents.

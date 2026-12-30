@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M120 Verify V12 release identities
+Verified parent f0557f4ccf3d0f6e6c0df5d6c7eec0dd009e1d1a.
+Source f0557f4ccf3d0f6e6c0df5d6c7eec0dd009e1d1a. Lock 5a3a143d,
+43 source inputs, 24 archives, both clean releases and staged copy
+match 1bf2b16b20d875155fd216cbea7f3458e5ba03f661074d845c9bf99ae7d1f8fa.
+Receipt 86394645. Five Rust checks, strict Clippy and format passed
+in each root. No model run. Earlier M22, V10 and V11 records retained.
+No active jobs. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. Next freeze
+the V12 host and check placement, refusal, original processes and
+guarded mounts. Verify the input commitment before any measurement.
+See ft25/PINNING.md. Consolidated CPU readback follows.
+
 ### M119 Bind immutable placement to V9 worker groups at launch
 Verified parent ba283b246f08f07edf4e00a65da0aec3fb5f139e.
 Plan ba283b246f08f07edf4e00a65da0aec3fb5f139e bfcbef57, V9 814799d6.
