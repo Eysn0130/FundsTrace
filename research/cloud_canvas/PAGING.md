@@ -284,3 +284,16 @@ python -B "$R/ledger_access_lab.py" --wasm "$W" --n 600 --size 501 --header-cont
 ```
 
 This separate experiment alternates suppressed and real inputs in one camera. For each of Enter and click, it checks a suppressed input at home, a move, a suppressed input while moved and a return. It checks actual exposure of the two initially blocked targets and the DOM state. It counts canvas calls and compares all nine live images with both the initial and preceding image. Only after the final return does it compare the saved images to repeated raw and viewport draws. The command retains a failure if any signature changes, even for just one input. This test is untimed.
+
+The command at 600 and repeats at 7999, 8000 and 8001 exercised all eight trusted inputs per size. Every real move cleared the two overlays and exposed both blocked centers. Every return restored both obstructions. All four suppressed inputs per size kept the previous pixels. The suppressed steps recorded no calls to the monitored draw, paint, clear or resize methods. Raw and viewport references agreed on these centered cameras.
+
+At each large size **the first real move changed only the bitmap**. It stayed changed for the remaining six inputs, including the two returns. No measured control action called the full draw or changed the canvas size. The display at 600 stayed unchanged across all inputs but still differed from its own full draw by 19 pixels. The strict exit here concerns within-sequence changes. Distances to the controlled redraws are separate evidence. This sequence checks whether direct input is exposed, without visiting articles or changing membership during the sequence.
+
+The three call-count columns follow the four unsuppressed actions in order, Enter to move and return, then pointer to move and return. Paint and scheduled draw counts agreed. The remaining differences are pixels. One isolated browser per size cannot estimate recurrence or attribute the change to a specific invalidation path.
+
+| N | Paint calls | Regional draws | Rectangle clears | First move Δ | Initial vs full | Final vs full | Exit |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 600 | 1 / 1 / 1 / 1 | 1 / 1 / 1 / 1 | 0 / 0 / 0 / 0 | 0 | 19 | 19 | 0 |
+| 7999 | 2 / 2 / 2 / 2 | 2 / 2 / 2 / 2 | 1 / 0 / 0 / 0 | 5526 | 19 | 5545 | 1 |
+| 8000 | 2 / 2 / 2 / 2 | 2 / 2 / 1 / 2 | 1 / 1 / 1 / 1 | 6336 | 19 | 6355 | 1 |
+| 8001 | 2 / 2 / 2 / 2 | 2 / 2 / 2 / 1 | 1 / 1 / 1 / 1 | 5750 | 19 | 5769 | 1 |

@@ -273,3 +273,9 @@ The remaining opening exchanges are running. Next verify them and run the new he
 At 7999 [both exchanges](ORDER.md#opening-identities-on-either-side-of-8000) left all model fields equal. At 8001 the first positions reproduced the four model differences at 8000. The later slots changed only the global G6 order at all three sizes. All 32 additional live images differed from their own full draws even with no between-order image differences. All four strict failures remain.
 
 The single-projection header checks are active. Next validate every control and move separately, then run frozen V6 edit timings with four blocks and five additions and removals per profile. Keep natural orders, same-order controls, motion, offline, duration and source experiments separate.
+
+## M97 · 2026-12-30 UTC · one projection per header test
+
+[Each single-projection header sequence](PAGING.md#testing-movement-on-one-projection) exposed the two blocked centers and restored the original obstruction twice. All 16 suppressed inputs left the previous pixels unchanged. At 600 the moves also left them unchanged. The first moves at 7999, 8000 and 8001 changed only the bitmap, by 5526, 6336 and 5750 pixels respectively. Each change persisted through all remaining inputs. All three strict failures remain. No article verification is claimed for this observer.
+
+The serial V6 edit matrix started with the natural 320-edit series. Next audit its stages, usability, scene, control and memory evidence, then the stable-order, full-index and motion series. Additional gesture, runtime, duration, offline, viewport, discovery and regression tests remain.
