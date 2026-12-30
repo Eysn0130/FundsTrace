@@ -195,3 +195,9 @@ At 1001 relationships both [two-walk equal-order comparisons](ORDER.md#first-equ
 The new [post-close test](ORDER.md#isolating-the-hover-repaint) switches the existing hover script on each renderer after obtaining a common order. Its first unit test reused a dictionary after consuming its draw count and failed with a missing key. The observer now checks its complete input without mutation. The two new tests, eleven focus tests and five projection tests passed. The test-only data URI uses a generated in-memory PNG. No picture or raw data is included.
 
 Account and direct pan pilots are running. Next run the hover control and the 7999, 8000 and 8001 traversal and full-page tests in separate browsers, keeping strict failures and remaining V6 work independent.
+
+## M84 · 2026-12-30 UTC · exact-account feasibility
+
+[Five complete contract comparisons](ACCOUNT.md) passed on 499, 500 and 501 entries at 600 accounts and on 501 entries at 7999 and 8000 accounts. The five accounts in each 501 run gave the same 1506 ordered rows and metadata from 35 reads at size 50 and eight reads at size 500. Both unknown observations retained empty endpoints. The native route refused 501 as a request size. The browser still uses 50.
+
+Direct pan pilots are active. Next check them and the additional 8001 contract, crossed order and hover tests. After the unchanged browser comparisons, evaluate an optional 500-row initial scan with cancellation, history and equal-work browser comparisons. Keep all visible pages at 50 and retain the existing source checks.
