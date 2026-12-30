@@ -25,18 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M125 Recheck CPU time charges with integer arithmetic
-Verified parent 3d5fc8c6327fb70c7972a8d4c538d1be6e6befb4.
-M124 snapshot reader plus ft25/cpu_charge.py. All 42 visits and
-21 pooled results match. Four controls on Python 3.11 and 3.12,
-output 9aa92599. First wrapper failure retained, then one synthetic
-rounding failure, 17430.367 vs 17430.366 ms. Reproduced separately.
-Subsequent 53 + 381 Python passes. Rust 145 passes across 13 crates,
-format and strict Clippy passed. No frozen edit or trial rerun.
-Keep M22 partial sealed and V10 failures. See RUN.md.
-Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. No active jobs.
-Next verify both public reader builds, rerun the independent
-Python suites, check full scope and publish CPU choices and limits.
+### M126 Verify the M22 CLI and mixed results from published receipts
+Verified parent 7b81affe770e048cdc234831e329e640cc1f5494.
+New ft25/cpu_foreground.py reads the M22 and M74 evidence.
+Rebuilt 234 request digests for 78 turns. Both mixed orders retained
+22/24 correct per mode. One client stamp preceded post-flush.
+First envelope mapping and Python 3.11 raw sums differed. See RUN.md.
+Full readback 86f9e7bc on both interpreters. Seven focused controls
+and 53 + 388 Python suite passes. No new inference. Preserve M22
+partial, V10 failures and earlier rounding assertion.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab selected no candidate.
+No jobs active. Next publish the CPU handoff with measured choices,
+full branch scope, bounded rollback and remaining physical gates.
 
 ## Permanent priority · ordinary Windows laptops
 

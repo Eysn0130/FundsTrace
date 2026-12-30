@@ -758,3 +758,60 @@ At one nanosecond either side the two legacy calculations agree.
 The actual failed run did not retain nanosecond inputs. The synthetic
 boundary demonstrates a mechanism, without inferring those lost digits.
 Keep the historical assertion and results intact.
+
+## Public foreground and mixed-queue check
+
+The [additional reader](ft25/cpu_foreground.py) requires the same
+local history as the CPU snapshot check. Run at the repository root.
+It verifies the desktop manifest by its historical digest without
+opening an application, model, runtime installation or private trace.
+The source commits, measured executable digest and three exact
+archives are pinned in the reader.
+
+```sh
+set -eo pipefail
+P=research/cloud_ai_runtime
+python3 -BEs "$P/ft25/test_cpu_foreground.py"
+python3 -BEs "$P/ft25/cpu_foreground.py" | sha256sum
+```
+
+Expected stdout SHA-256 with newline is
+`86f9e7bc7354f670c04b3358a3f0846005ae8bcdd5b48873446f9ebfc9e1c1d3`
+on Python 3.11.18 and 3.12.14. The projection omits process and
+session identifiers, original text, local directories and raw frames.
+
+* [CLI series](RESULTS.md#m22-cli-series--two-orders-full-history)
+  covers 78 turns. Reconstruct each original CLI body, submitted
+  request, effective request and before/after history from the public
+  generator and verified answers. All 234 request digests match.
+  The first reconstruction used the host's envelope order and plain
+  user text. It matched the histories but none of the three request
+  forms. The staged provider file `openai-completions.js` had SHA-256
+  `528d9347477e0362545abf35a84a59bb8f5e74d3627011564f77b67f28c12a1c`.
+  It serializes user text as parts here. The host removes messages,
+  normalizes them and appends them again before dispatch. The reader
+  follows those boundaries. All 20 scoped continuations recorded hits.
+  All transitions and the other two modes recorded none.
+* The CLI clock precedes the host's post-flush stamp by 68,954 ns
+  on one of 52 streamed turns. The sender stamps after flushing
+  the pipe. Keep the two clocks and the original ordering checks.
+  Subtracting them does not measure one-way delivery latency.
+* [Mixed series](RESULTS.md#m22-mixed-series--both-orders) checks
+  the original two complete records against the four-arm projection.
+  The reverse visits preserve the same assignments, queue order,
+  reported index share, verified outputs and one wrong pair each.
+  Each comparison to first serial has four changed raw chat replies.
+  Both modes retain 22 correct of 24 offered. The projection cannot
+  establish process identity or native overlap again from the shorter
+  reverse records alone. Use the original closure and its checks.
+* Python 3.11 initially refused the CLI summary. Five unrounded
+  native duration sums differed from Python 3.12 by less than one
+  nanosecond each. The new reader sums the original integer microseconds
+  and checks exact decimal representation. It keeps the frozen summary,
+  calculator and all counts. For example, buffered prefill totals
+  629,774,551 microseconds. No timing tolerance was added.
+
+The projection recomputes cost per correct synthetic result and
+nearest ranks. It shows maxima and a null P95 below 20 observations
+while retaining the historical reader's own summary check. No
+inference, new clock measurement or financial decision occurs.
