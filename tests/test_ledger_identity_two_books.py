@@ -239,8 +239,15 @@ def test_a_step_through_a_number_whose_rows_count_under_another_reads_its_whole_
         balance += 20000 + less
         second.append((at, party, side, much, balance, *rest))
         if n == 20:
-            second += [(at + timedelta(minutes=10), payer, "贷", amount, balance + amount, "SYN-IN", "赵六"),
-                       (at + timedelta(minutes=20), to_both, "借", amount, balance, "SYN-ON-1", "孙八")]
+            # One payment out is the receipt's by the balances where nothing else is there: all of it leaves before and is
+            # back after. Two equal ones need the older money, and then neither is known to be the receipt's.
+            held = balance if onward else Decimal(0)
+            if not onward:
+                second.append((at + timedelta(minutes=5), "6217000000000555", "借", balance, held, "SYN-AWAY", "吴十"))
+            second += [(at + timedelta(minutes=10), payer, "贷", amount, held + amount, "SYN-IN", "赵六"),
+                       (at + timedelta(minutes=20), to_both, "借", amount, held, "SYN-ON-1", "孙八")]
+            if not onward:
+                second.append((at + timedelta(minutes=25), "6217000000000555", "贷", balance, balance, "SYN-BACK", "吴十"))
             if onward:
                 second.append((at + timedelta(minutes=30), to_one, "借", amount, balance - amount, "SYN-ON-2", "周九"))
                 less = -amount
