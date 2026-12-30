@@ -237,3 +237,124 @@ def test_no_other_row_of_a_table_with_its_totals_moves(client, database, make_ca
             assert {at: item for at, item in after.items() if at != row} == {at: item for at, item in before.items() if at != row}
         _told(client, database, case, row, None)
     assert _journal(database, case) == before and _asks(before)
+
+
+NINE = ("交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易流水号", "摘要", "余额", "交易状态")
+REVERSED = _lines(NINE, ("2030-03-01 10:00:00", OWN, PEER, "进", "1000.00", "N0", "转账", "1000.00", "成功"),
+                  ("2030-03-04 09:10:11", OWN, PEER, "出", "100.00", "N1", "消费", "900.00", "成功"),
+                  ("2030-03-04 09:12:11", OWN, PEER, "出", "-100.00", "N1", "冲正", "1000.00", "成功"),
+                  ("2030-03-09 10:00:00", OWN, PEER, "出", "30.00", "N9", "消费", "970.00", "成功"))
+SUMMED = _lines(NINE, ("2030-03-01 10:00:00", OWN, "", "出", "60.00", "", "消费", "", "成功"),
+                ("2030-03-02 10:00:00", OWN, "", "出", "40.00", "", "消费", "", "成功"),
+                ("2030-03-03 00:00:00", OWN, "", "出", "100.00", "", "合计", "", "成功"))
+
+
+def _earlier(database, case, row, value):
+    """The answer as an earlier version left it, before the original was read as it is now; then a new reading."""
+    [held] = database.q_raw("""select s.import_id,s.request_json from import_sessions s join import_source_operations o
+        on o.case_id=s.case_id and o.source_id=s.import_id and o.active where s.case_id=?""", [int(case)])
+    request = {**json.loads(held["request_json"]), "_row_directions_v1": [
+        {"member_path": "table.csv", "source_row": row, "field": "status", "value": value, "at": "2030-01-01T00:00:00"}]}
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), held["import_id"]])
+    upgrade_reread.run_pending()
+
+
+@pytest.mark.parametrize("row,other", [(3, 4), (4, 3)])
+def test_a_counted_row_later_read_as_half_of_a_reversal_counts_with_the_other_half_and_asks(client, database, make_case, monkeypatch, row, other):
+    case, _ = _import(client, make_case, REVERSED)
+    before = _journal(database, case)
+    assert {before[at][1] for at in (row, other)} == {sign.PAIRED}
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    _earlier(database, case, row, "counted")
+    after = _journal(database, case)
+    assert [after[at][:2] + (after[at][3],) for at in (3, 4)] == [("imported", "transaction_valid", Decimal(100))] * 2
+    assert (after[3][4], after[4][4]) == (OWN, PEER)   # What the bank took back came in again.
+    assert {at: item for at, item in after.items() if at not in (3, 4)} == {at: item for at, item in before.items() if at not in (3, 4)}
+    choice = _review(client, database, case)[row]["row_status"]
+    assert (choice["value"], choice["candidates"]) == (None, sorted(sign.PAIR_ANSWERS)) and f"第 {other} 行" in choice["reason"] and "冲正" in choice["against"]
+    assert [item["state"] for item in source_ledger.open_questions(int(case))] == ["counted"]
+
+    _told(client, database, case, row, "both_counted")
+    settled, shown = _journal(database, case), _review(client, database, case)
+    assert [settled[at][0] for at in (3, 4)] == ["imported"] * 2 and source_ledger.open_questions(int(case)) == []
+    assert shown[row]["row_status"]["value"] == "both_counted" and shown[other]["row_status"]["value"] == "counted"
+    _told(client, database, case, row, "neither_counted")
+    assert {_journal(database, case)[at][:2] for at in (3, 4)} <= {("non_transaction", sign.PAIRED), ("non_transaction", table_status.LEFT_OUT)}
+
+
+def test_a_counted_row_later_read_as_a_total_counts_and_asks_until_said_again(client, database, make_case, monkeypatch):
+    case, _ = _import(client, make_case, SUMMED)
+    before = _journal(database, case)
+    assert before[4][1] == "total_line"
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    _earlier(database, case, 4, "counted")
+    choice = _review(client, database, case)[4]["row_status"]
+    assert _journal(database, case)[4][3] == 100 and choice["value"] is None and "合计行" in choice["reason"]
+    _told(client, database, case, 4, "counted")
+    choice = _review(client, database, case)[4]["row_status"]
+    assert _journal(database, case)[4][3] == 100 and choice["value"] == "counted" and "合计行" in choice["against"]
+    assert source_ledger.open_questions(int(case)) == []
+    _told(client, database, case, 4, "not_counted")
+    after = _journal(database, case)
+    assert after[4][0] == "non_transaction" and after[4][3] is None and {at: after[at] for at in (2, 3)} == {at: before[at] for at in (2, 3)}
+
+
+def test_a_total_that_fits_nothing_asks_and_takes_both_answers(client, database, make_case):
+    case, _ = _import(client, make_case, SUMMED.replace("40.00,,消费,,成功", "40.00,,消费,,失败").replace("100.00,,合计", "90.00,,合计"))
+    before = _journal(database, case)
+    assert before[4][1] == "total_line_pending" and _asks(before) == [4]
+    for value, state in (("not_counted", "non_transaction"), ("counted", "imported")):
+        _told(client, database, case, 4, value)
+        after = _journal(database, case)
+        assert after[4][0] == state and {at: item for at, item in after.items() if at != 4} == {at: item for at, item in before.items() if at != 4}
+        assert _review(client, database, case)[4]["row_status"]["value"] == value and source_ledger.open_questions(int(case)) == []
+    _told(client, database, case, 4, None)
+    assert _journal(database, case) == before
+
+
+def test_a_waiting_row_is_listed_with_its_amount_until_it_is_answered(client, database, make_case):
+    case, _ = _import(client, make_case, CARRIED)
+    [row] = _asks(_journal(database, case))
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["undecided_rows"] == [{"currency": "CNY", "count": 1, "amount": "1000.00"}]
+    page = client.get(f"/api/v1/cases/{case}/row-directions").json()
+    [item] = page["items"]
+    assert (item["source_row"], item["amount"], item["direction"]) == (row, "1000.00", None)
+    assert item["row_status"]["candidates"] == ["counted", "not_counted"] and item["row_status"]["value"] is None
+    assert "是否计入未定的原行金额 1000.00 CNY（1 条）" in source_ledger.question_export_note(int(case))
+    _told(client, database, case, row, "counted")
+    assert "undecided_rows" not in client.get(f"/api/v1/cases/{case}/stats").json()
+
+
+def _names_row_three(monkeypatch, amount):
+    put = sign.question
+    monkeypatch.setattr(sign, "question", lambda candidates, cells, reason, field="direction", **more: put(
+        *((sign.PAIR_ANSWERS, cells, reason, field) if (named := field == "status" and any(cell.get("raw") == amount for cell in cells))
+          else (candidates, cells, reason, field)), **({**more, "other": 3} if named else more)))
+
+
+def test_an_answer_for_two_rows_replaces_what_was_said_of_the_second(client, database, make_case, monkeypatch):
+    _names_row_three(monkeypatch, "100.00")
+    case, _ = _import(client, make_case, _ledger(("交易状态", "交易结果"), (PEER, "出", "100.00", "成功", "失败"), (PEER, "出", "70.00", "成功", "失败"),
+                                                 (PEER, "出", "5.00", "成功", "成功")))
+    before = _journal(database, case)
+    said = lambda: {at: item["row_status"]["value"] for at, item in _review(client, database, case).items() if item.get("row_status")}
+    _told(client, database, case, 3, "not_counted")
+    _told(client, database, case, 2, "both_counted")
+    assert said() == {2: "both_counted", 3: "counted"} and [_journal(database, case)[at][0] for at in (2, 3)] == ["imported"] * 2
+    # Said at the second row, it changes the one answer for both.
+    _told(client, database, case, 3, "not_counted")
+    assert said() == {2: "other_not_counted", 3: "not_counted"} and [_journal(database, case)[at][0] for at in (2, 3)] == ["imported", "non_transaction"]
+    _told(client, database, case, 2, None)
+    assert _journal(database, case) == before
+
+
+def test_both_are_not_said_to_count_where_the_second_cannot(client, database, make_case, monkeypatch):
+    _names_row_three(monkeypatch, "100.00")
+    head = ("交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "交易状态")
+    case, _ = _import(client, make_case, _lines(head, ("2030-03-04 09:10:11", OWN, PEER, "出", "100.00", "CNY", "9"),
+                                                ("2030-13-45 09:10:11", OWN, PEER, "出", "70.00", "CNY", "成功")))
+    before = _journal(database, case)
+    said = _say(client, database, case, 2, "both_counted")
+    assert said.status_code == 200 and waited(database, said.json()["import_id"])["error_code"] == "answer_pair_unread"
+    assert "另一行另有内容读不出" in client.get(f"/api/v1/cases/{case}/imports/{said.json()['import_id']}").json()["error"]
+    assert _journal(database, case) == before

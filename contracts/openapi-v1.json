@@ -12870,6 +12870,16 @@
             "title": "Record No",
             "type": "integer"
           },
+          "row_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowStatusChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_id": {
             "title": "Source Id",
             "type": "string"
@@ -12912,7 +12922,7 @@
       },
       "RowDirectionPage": {
         "additionalProperties": false,
-        "description": "The rows whose direction their original leaves open, the ones the user answered among them.",
+        "description": "The rows whose direction their original leaves open, or whether they count, the ones the user answered among them.",
         "properties": {
           "case_id": {
             "pattern": "^[1-9][0-9]*$",

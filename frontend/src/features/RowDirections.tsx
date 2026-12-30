@@ -88,7 +88,7 @@ export function RowStatusSelect({ choice, place, disabled, onChange }: { choice:
   </select>{choice.against && <small>{choice.against}</small>}</>;
 }
 
-/** Every row of the case whose direction its original leaves open, the answered ones included. */
+/** Every row of the case whose direction its original leaves open, or whether it counts, the answered ones included. */
 export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }: {
   client: FundsCaseClientV1; scopeSignal: AbortSignal; onSettled: () => void; onClose: () => void;
 }) {
@@ -108,15 +108,16 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
   // Answered rows move behind those that wait: what follows them is then this same page, read again.
   const answered = useRef(false);
   const next = () => { if (answered.current) setReload(value => value + 1); else setPage(page + 1); answered.current = false; };
-  async function choose(row: RowDirectionPage['items'][number], direction: RowWay) {
+  async function choose(row: RowDirectionPage['items'][number], direction: RowWay, status?: RowStatus) {
     const controller = writing.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
     setBusy(`${row.source_id}:${row.record_no}`); setError('');
     try {
-      const job = await settleRowDirection(client, row.source_id, row, direction, controller.signal);
+      const job = row.row_status ? await settleRowStatus(client, row.source_id, row, status ?? null, controller.signal)
+        : await settleRowDirection(client, row.source_id, row, direction, controller.signal);
       // The other rows of that file now belong to the import that replaced it; every row keeps its place in the list.
       setData(current => current && { ...current, items: current.items.map(item => item.source_id !== row.source_id ? item
-        : { ...item, source_id: job.import_id, direction: item.record_no === row.record_no ? direction : item.direction }) });
-      if (row.direction === null) answered.current = true;
+        : { ...item, source_id: job.import_id, ...(item.record_no !== row.record_no ? {} : row.row_status ? { row_status: { ...row.row_status, value: status ?? null } } : { direction }) }) });
+      if (row.row_status ? row.row_status.value === null : row.direction === null) answered.current = true;
       onSettled();
     } catch (reason) {
       if (!controller.signal.aborted) { setError((reason as Error).message); setReload(value => value + 1); }
@@ -125,10 +126,10 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
   const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
   return <Modal title="收付待定" className="modal row-directions-dialog" onClose={onClose} busy={!!busy}>
     {error && <div role="alert" className="error-banner">{error}{!data && <button onClick={() => setReload(value => value + 1)}>重新加载</button>}</div>}
-    <div className="table-scroll" role="region" tabIndex={0} aria-label="收付方向待定的原行" aria-busy={!data || !!busy}>
+    <div className="table-scroll" role="region" tabIndex={0} aria-label="收付待定的原行" aria-busy={!data || !!busy}>
       <table className="flow-table"><thead><tr>
         <th scope="col">来源</th><th scope="col">交易时间</th><th scope="col">摘要</th><th scope="col">原因</th>
-        <th scope="col" className="align-right">金额</th><th scope="col">收付方向</th>
+        <th scope="col" className="align-right">金额</th><th scope="col">处理</th>
       </tr></thead><tbody>
         {data?.items.map(row => <tr key={`${row.filename}:${row.member_path}:${row.record_no}`}>
           <td title={row.filename}>{row.filename} · 原始第 {row.source_row} 行</td>
@@ -136,8 +137,10 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
           <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
           <td>{row.note}</td>
           <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '金额待定' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
-          <td><RowDirectionSelect value={row.direction} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerRowDirections}
-            onChange={direction => void choose(row, direction)} /></td>
+          <td>{row.row_status ? <RowStatusSelect choice={{ ...row.row_status, reason: null }} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerImport}
+            onChange={status => void choose(row, null, status)} />
+            : <RowDirectionSelect value={row.direction} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerRowDirections}
+            onChange={direction => void choose(row, direction)} />}</td>
         </tr>)}
       </tbody></table>
       {!data && !error && <div role="status" className="empty-state"><span className="loading-mark" />正在读取来源记录…</div>}

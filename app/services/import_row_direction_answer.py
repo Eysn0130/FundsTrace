@@ -321,10 +321,12 @@ PAGE_SIZE = 50
 
 
 def listed(case_id, page=1):
-    """One page of the case's rows whose direction the original leaves open: those that wait, then those answered."""
+    """One page of the case's rows whose direction the original leaves open, or whether they count (``row_status``): those
+    that wait, then those given a direction."""
     with db.read_lock():
         items = [*({**row, "direction": None} for row in source_ledger.open_rows(case_id)), *source_ledger.answered_rows(case_id)]
     fields = ("source_id", "record_no", "member_path", "source_row", "filename", "trade_time", "amount", "currency", "summary",
               "note", "direction")
     return {"case_id": str(case_id), "page": page, "page_size": PAGE_SIZE, "total": len(items),
-            "items": [{key: item[key] for key in fields} for item in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]}
+            "items": [{**{key: item[key] for key in fields}, **({"row_status": {
+                "value": None, "candidates": item["candidates"], "reason": item["note"]}} if item.get("field") == "status" else {})} for item in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]}

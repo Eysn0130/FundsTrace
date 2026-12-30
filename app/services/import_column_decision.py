@@ -93,12 +93,13 @@ def region_readings(request):
         found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers if "direction" in item}
         found["table_accounts"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ACCOUNT}
         found["row_counts"] = counts = {}
-        for item in sorted((item for item in answers if item.get("field") == STATUS), key=lambda item: item["at"]):
+        for item in sorted((item for item in answers if item.get("field") == STATUS), key=lambda item: (item["at"], "other" in item)):
             # The last word holds where one row was answered at itself and at the row that names it.
             path, row, value = item["member_path"], item["source_row"], item["value"]
             counts[path, row] = "not_counted" if value in ("not_counted", "neither_counted") else "counted", None
             if "other" in item:
                 counts[path, item["other"]] = "counted" if value == "both_counted" else "not_counted", row
+        found["confirmed_counts"] = {(item["member_path"], item["source_row"]) for item in answers if item.get("confirmed")}
     return found or None
 
 

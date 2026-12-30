@@ -55,7 +55,7 @@ _COUNTS = {}
 
 
 def undecided_rows(case_id):
-    """The case's original rows that count nowhere because their direction is open: how many and what amount, by currency."""
+    """The case's original rows that count nowhere because their direction, or whether they count, is open: how many and what amount, by currency."""
     from app import source_ledger
     return source_ledger.open_row_totals(source_ledger.open_rows(case_id))
 
