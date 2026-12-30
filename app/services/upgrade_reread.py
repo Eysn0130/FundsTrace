@@ -371,13 +371,16 @@ from .cases import ServiceError
 #      (89 to 95 were trials.)
 #  96  Days and times are stored as an import reads them (882). Four silent import faults (907): a row wider than its
 #      heading, one that only names a balance, and own accounts stated above the table.
-REREAD_GENERATION = 96
+#  102 posting-identity-v23: a balance that stays the same while money moves is no balance beside another file's: it reads
+#      like an empty column. Formerly every payment of the two files counted twice without a question.
+#      (97 to 101 stand on other branches.)
+REREAD_GENERATION = 102
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {96: "e775592417cf7ef61038c9e96ce6591e"}
+READINGS_PINNED = {102: "ff07ec2084870104ef99e1273332b976"}
 
 
 def readings_digest():

@@ -88,7 +88,8 @@ from .services.import_posting_overlap import vector_relation
 # v34 (the same day): numbers under headings of unlike kinds show no two payments (``_two_of_a_kind``).
 # v35 (the same day): all of them together.
 # v37 (the same day): the same rules in train 4, whose trials also bore v36.
-POLICY = "same-side-pending-v37"
+# v43 (2026-12-30): a balance that never moves tells no two payments apart (``_beside_a_still_balance``). v38 to v42 stand on other branches.
+POLICY = "same-side-pending-v43"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -2515,6 +2516,8 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
     from . import near_times
     once, asked, found = near_times.compared(case_id, bank)
     torn, torn_rows = _number_or_party(case_id)
+    stood, stood_rows = _beside_a_still_balance(case_id, bank)
+    torn, torn_rows = torn | stood, {**stood_rows, **torn_rows}
     asked, found = asked | torn - once, {**torn_rows, **found}
     if not found:
         return set(), set(), {}
@@ -2538,6 +2541,43 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
         joined.union(left, right)
         (full if pair in once else partial).add(pair)
     return full, partial, {flow_id: found[flow_id] for pair in full | partial for flow_id in pair}
+
+
+def _beside_a_still_balance(case_id, bank):
+    """``(pairs, rows)``: rows of two files of one own account, time, side, amount and currency whose balances differ, one of
+    them the balance its file prints after every payment (``import_reprints.still_flows``). It tells nothing, so nothing
+    keeps the rows apart unless the bank issued each its own number. Each counts, and is asked. A row may write its day alone."""
+    from .services import import_reprints
+    found = db.q_raw(f"""
+            with legs as materialized (
+              select id,self_account own,coalesce(currency,'') currency,amount,balance,payer_account=self_account paid,
+                     trim(coalesce(trade_no,'')) number,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment
+              from {_spelled(case_id, _book(case_id))} where case_id=? and amount<>0 and balance is not null and trade_time is not null
+                and coalesce(self_account,'')<>'' and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            ), met as (
+              select a.id one,b.id other from legs a join legs b using (own,currency,amount,paid,utc,moment) where a.id<b.id and a.balance<>b.balance
+              union select a.id,b.id from legs a join legs b using (own,currency,amount,paid) where not a.utc and not b.utc
+                and a.moment=date_trunc('day',a.moment) and b.moment<>a.moment and date_trunc('day',b.moment)=a.moment and a.balance<>b.balance)
+            select m.one,m.other,a.own,a.number,b.number number2,a.moment,b.moment moment2
+            from met m join legs a on a.id=m.one join legs b on b.id=m.other order by a.moment<>b.moment,m.one,m.other""", [case_id, case_id])
+    still = import_reprints.still_flows(case_id, sorted({row[side] for row in found for side in ("one", "other")})) if found else set()
+    found = [row for row in found if row["one"] in still or row["other"] in still]
+    if not found:
+        return set(), {}
+    stated_no = lambda number: import_posting_overlap.stated_trade_no({"trade_no": number}) or ""
+    bank.read({row["own"] for row in found})
+    flows = sorted({row[side] for row in found for side in ("one", "other")})
+    rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
+    pairs = set()
+    for row in found:
+        one, other = pair = row["one"], row["other"]
+        numbers = stated_no(row["number"]).lstrip("0"), stated_no(row["number2"]).lstrip("0")
+        if (all(numbers) and numbers[0] != numbers[1] and bank.issued(row["own"], row["number"], row["moment"]) and bank.issued(row["own"], row["number2"], row["moment2"])
+                or not confirmed.isdisjoint(pair) or not all(rows.get(flow_id) and all(item["kind"] and not item["verified"] for item in rows[flow_id]) for flow_id in pair)
+                or not _files(rows, [one]).isdisjoint(_files(rows, [other]))):
+            continue
+        pairs.add((min(pair), max(pair)))
+    return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
 def _number_or_party(case_id):

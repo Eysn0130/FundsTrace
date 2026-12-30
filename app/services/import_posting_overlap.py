@@ -1227,7 +1227,9 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v20 (2026-12-28; v19 was a candidate that did not join): two rows of one number, moment, amount and balance are two
 # postings where the balance the next moment goes on from needs both, as after a payment, its return and the payment again
 # (import_reprints._times).
-POSTING_IDENTITY_VERSION = 20
+# v23 (2026-12-30; v21 and v22 stand on other branches): a balance that never moves reads like a blank cell beside another
+# file's (import_reprints.still_flows).
+POSTING_IDENTITY_VERSION = 23
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -3423,8 +3425,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
     replays_here = set()
-    similar = import_reprints.candidates(case, incoming, history, replays_here)
-    by_position = {row["_source_row"]: row for row in rows}
+    by_position = import_reprints.by_position(plan, rows)
+    similar = import_reprints.candidates(case, incoming, history, replays_here, by_position.still, excluded)
     # As this upload writes them: a row may take the facts of the posting it prints below.
     written_here = {pos: stated_trade_no(row) for pos, row in by_position.items()}
 

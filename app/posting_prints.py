@@ -401,8 +401,19 @@ def joined(rows):
             values = {row[field] for row in others if row[field] not in empty}
             if len(values) == 1:
                 [said[field]] = values
+    if said.get("still") and (told := {row["balance"] for row in others if row["balance"] is not None and not row.get("still")}):
+        said["balance"], said["still"] = told.pop() if len(told) == 1 else None, False
     said["texts"] = tuple(text or next(filter(None, (row["texts"][at] for row in others)), "") for at, text in enumerate(first["texts"]))
     return said
+
+
+def balances(one, other):
+    """The balances two rows write. One that differs from the other's is blank where it stands still (``still``: its file
+    prints one balance after every payment of the account): it was never the balance after the payment."""
+    left, right = one["balance"], other["balance"]
+    if None in (left, right) or left == right:
+        return left, right
+    return None if one.get("still") else left, None if other.get("still") else right
 
 
 def named_apart(one, other):
@@ -423,7 +434,7 @@ def agree_all(row, rows):
         return agree(row, rows[0])
     every = [joined(rows), *rows]
     if any(row["digits"] and one["digits"] and row["digits"] != one["digits"]
-           or None not in (row["balance"], one["balance"]) and row["balance"] != one["balance"] for one in every):
+           or None not in (stated := balances(row, one)) and stated[0] != stated[1] for one in every):
         return None
     reasons = [agree(row, one) for one in every]
     for proof in ("posting", "number", "balance"):
@@ -470,18 +481,18 @@ def agree(one, other):
     def apart(left, right):
         return bool(left and right and left != right)
 
-    balances = one["balance"], other["balance"]
-    if apart(one["digits"], other["digits"]) or None not in balances and balances[0] != balances[1]:
+    held = balances(one, other)
+    if apart(one["digits"], other["digits"]) or None not in held and held[0] != held[1]:
         return None
     number = one["number"] and one["number"] == other["number"]
-    balance = None not in balances and one["moves"]
+    balance = None not in held and one["moves"]
     if number and balance:
         return "posting"
     named = apart(one["name"], other["name"]) and not _masked(one["name"], other["name"])
     if apart(one["account"], other["account"]) or not (one["account"] and other["account"]) and named:
         return None
     # An account paid out ends at zero after any payment: that balance alone names none.
-    if number or balance and balances[0]:
+    if number or balance and held[0]:
         return "number" if number else "balance"
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
     if one["number"] or other["number"] or named:
