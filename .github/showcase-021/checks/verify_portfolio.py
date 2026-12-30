@@ -16,8 +16,8 @@ from verify_network import HUB, NEXT, SOURCE, check, parse, verify
 
 
 DIGESTS = {
-    "analysis.docx": "ea20a3f2db260548d62e1ddfc16ed45ff9265dc687f8c41108f1aba9779f999d",
-    "concentration.pptx": "21348d03a6e4444750947fa7387ad0fb9709b25a076237d1b2aa151b74e056e6",
+    "analysis.docx": "dff43c53b139159db65f0d4c1a946c3e38efdd027fea28438edc4173f7688c00",
+    "concentration.pptx": "0c63446154bb3ccf6ce9859df2e537f0354b36bbb3f85ba6fc4556fe4f8db65a",
     "connections.canvas": "94ae3e36a502edbdbbd9b1c0aaf5b8efc49fa080879819610219714e33b1cafb",
     "transfers.xlsx": "69b2ae735c42254371eeddefdadf85e9cedc7b2fad42756ab0e83de879cf9894",
 }
@@ -142,6 +142,63 @@ def workbook(path: Path, names, payments) -> None:
         expect(home, "C" + str(16 + i), Decimal(cents) / 100)
 
 
+def documents(names, payments):
+    with ZipFile(ROOT / "analysis.docx") as archive:
+        report = body_text(archive, "word/document.xml")
+        tree = ET.fromstring(archive.read("word/document.xml"))
+        def cell_text(cell):
+            return " ".join("".join(t.text or "" for t in cell.findall(".//{*}t")).split())
+
+        rows = [
+            [[cell_text(cell) for cell in row.findall("./{*}tc")] for row in tbl.findall("./{*}tr")]
+            for tbl in tree.findall(".//{*}tbl")
+        ]
+        check(list(map(len, rows)) == [4, 3, 6, 7, 7, 5, 11, 4, 13, 15], "Report tables")
+    with ZipFile(ROOT / "concentration.pptx") as archive:
+        slides = [body_text(archive, f"ppt/slides/slide{i}.xml") for i in range(1, 11)]
+        check(len(ET.fromstring(archive.read("ppt/presentation.xml")).findall(
+            "./{*}sldIdLst/{*}sldId")) == len(slides), "Slide count")
+
+    for ix, key in enumerate((HUB, NEXT)):
+        expected = []
+        for p in payments:
+            if key in (p.payer, p.payee):
+                incoming = p.payee == key
+                expected.append([str(p.row), p.time.strftime("%m-%d %H:%M:%S"),
+                                 names[p.payer if incoming else p.payee],
+                                 money(p.cents) if incoming else "—",
+                                 "—" if incoming else money(p.cents)])
+        check(rows[ix + 8][1:-1] == expected, "Statement appendix")
+
+    cutoff = next(p for p in payments if p.row == 443)
+    after = [p for p in payments if p.payer == NEXT and p.time > cutoff.time]
+    sums, counts = Counter(), Counter()
+    for p in after:
+        sums[p.payee] += p.cents
+        counts[p.payee] += 1
+    for i, (key, cents) in enumerate(sums.most_common(), 1):
+        original = "、".join(str(p.row) for p in after if p.payee == key)
+        percent = f"{number(Decimal(cents) * 100 / sums.total())}%"
+        wanted = [names[key], key, str(counts[key]), money(cents), percent, original]
+        check(rows[6][i] == wanted and all(s in slides[8] for s in wanted), "Recipient ranking")
+    for i, length in enumerate((7, 8, 11), 1):
+        subtotal = sum(p.cents for p in after[:length])
+        p = after[length - 1]
+        delta = subtotal - cutoff.cents
+        diff = ("+" if delta >= 0 else "−") + money(abs(delta))
+        check(rows[7][i][1:] == [money(p.cents), money(subtotal), diff, str(p.row)], "Cumulative table")
+        check(money(subtotal) in slides[7] and diff[1:] in slides[7], "Step chart")
+    for i, facts in enumerate((
+        ["77.16%", "1,099,814.29", "1,065"], ["1,151,792.30", "703,937.11", "96.54%"],
+        ["3,271,667.47", "934,795.94", "10,882,740.85"], ["420,928.79", "1,846,298.13", "1,425,369.34"],
+        ["25.35%", "361,279.92", "443"], ["50,918.16", "47,418.68", "98,336.84"],
+        ["57,870.23", "52,988.33", "110,858.56", "11,801.89"], ["96,572.04", "536"],
+        ["58.65%", "306,487.27", "522,597.86"], [cutoff.ref, "77.16%", "58.65%"],
+    )):
+        check(all(s in slides[i] for s in ["合成数据", "S-1024.csv", *facts]), f"Slide {i + 1}")
+    return report, " ".join(slides)
+
+
 def main():
     data = SOURCE.read_bytes()
     verify(data)
@@ -149,10 +206,7 @@ def main():
     for file, digest in DIGESTS.items():
         check(sha256((ROOT / file).read_bytes()).hexdigest() == digest, file)
     workbook(ROOT / "transfers.xlsx", names, payments)
-    with ZipFile(ROOT / "analysis.docx") as archive:
-        report = body_text(archive, "word/document.xml")
-    with ZipFile(ROOT / "concentration.pptx") as archive:
-        deck = " ".join(body_text(archive, f"ppt/slides/slide{i}.xml") for i in range(1, 5))
+    report, deck = documents(names, payments)
     raw = (ROOT / "connections.canvas").read_text(encoding="utf-8")
     board = loads(raw)
     nodes = {v["id"]: v for v in board["nodes"]}
@@ -172,7 +226,7 @@ def main():
         check(all(str(p.row) in nodes[key]["text"] for p in matches), "Row number")
     for value in ("77.16%", "1,846,298.13", "1,425,369.34", "361,279.92", "50,918.16", "522,597.86"):
         check(all(value in t for t in (report, deck, raw)), f"Text in three formats · {value}")
-    print("Four files verified · 7,519 formula results · 10 payment arrows · 6 reference links")
+    print("10 report tables · 10 slides · 7,519 formula results · 10 payment arrows · 6 reference links")
 
 
 if __name__ == "__main__":
