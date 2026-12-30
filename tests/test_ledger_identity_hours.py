@@ -51,8 +51,8 @@ def test_two_accounts_a_script_runs_alike_are_asked(client, make_case, paid, she
     assert undecided_count(case) == ROWS and "same" not in _verdicts(case).values()
 
 
-@pytest.mark.parametrize("sheet", [True, False], ids=["one sheet", "two files"])
-@pytest.mark.parametrize("paid,numbered", [(4, ()), (1, (5, 9))], ids=["four payees", "numbers the bank issued"])
+@pytest.mark.parametrize("paid,numbered,sheet", [(4, (), True), (4, (), False), (1, (5, 9), False)],
+                         ids=["four payees-one sheet", "four payees-two files", "numbers the bank issued-two files"])
 def test_a_book_the_holder_uses_still_counts_once(client, make_case, paid, numbered, sheet):
     rows = _run(paid, numbered=numbered)
     case = make_case()
@@ -60,6 +60,16 @@ def test_a_book_the_holder_uses_still_counts_once(client, make_case, paid, numbe
         register(client, case, file)
     _settled(client, case, rows)
     assert undecided_count(case) == 0
+
+
+def test_numbers_of_the_bank_in_one_sheet_prove_no_book_that_pays_one_party(client, make_case):
+    """In one sheet a number repeated is no proof by itself, and one payee is too few for a book (2026-12-29)."""
+    rows = _run(1, numbered=(5, 9))
+    case = make_case()
+    [file] = _files(rows, True)
+    register(client, case, file)
+    _settled(client, case, rows * 2)
+    assert undecided_count(case) == ROWS
 
 
 @pytest.mark.parametrize("order", list(permutations(range(3))))

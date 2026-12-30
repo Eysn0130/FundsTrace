@@ -731,7 +731,7 @@ def ledger_evidence(case_id, flow_ids):
 
 
 
-def closed_rows(case_id, account, currency, start, end, *, after=True, opening=None, once=False):
+def closed_rows(case_id, account, currency, start, end, *, after=True, opening=None):
     """The records of one own ledger from ``start`` to ``end`` in posting order when it is closed and gapless
     there, else None (P0-M; T-A).
 
@@ -745,42 +745,56 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
     pending row, a segment start or end inside the interval, or records of
     several members that no single segment orders is not closed (a break
     before the earlier neighbour only starts the segment). The rows come
-    with the earlier neighbour first; read-only.
+    with the earlier neighbour first; read-only. A posting two joined exports print is read once (``_read_once``).
 
     ``opening``: a record (or records, one of them) that needs no earlier neighbour where the ledger has none. Its written balance less its amount
     is what the account held before it, whatever came earlier. It must be the first in posting order, with its way stated
     by its original and its balance an ordinary one, since no row before it confirms either (as ``closed_from``).
-    There the posting numbers the source prints order the rows as well (``_numbered``).
-
-    ``once``: a payment that two of the account's numbers list, or two rows judged one, stands there by the row kept for
-    it; read with every print, no such book is closed."""
-    found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None, once=once)
+    There the posting numbers the source prints order the rows as well (``_numbered``)."""
+    found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None)
     if found is None:
         return None
+    found = _read_once(case_id, found)
     if opening is not None:
         earlier = sum(row["trade_time"] < start for row in found.values())
         later = sum(row["trade_time"] > end for row in found.values())
         if max(earlier, later) > NEIGHBOUR_TIES or after and not later:
             return None
         if not earlier:
-            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, account, currency, found, once)) if found else None
+            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, account, currency, found)) if found else None
             return rows if rows and _opens(case_id, rows[0], opening) else None
     return _closed(found, ledger_evidence(case_id, found))
+
+
+def _read_once(case_id, rows):
+    """The records without those that repeat another of them: two exports proved one ledger each print a posting, and the
+    join says which record repeats which. Two records not joined stay two, one held for a judgment too."""
+    from . import db
+    if not rows:
+        return rows
+    again = {row["flow_id"] for row in db.q_raw("""select flow_id from standing_ledger_leg_folds where case_id=? and held is null
+        and leg<>flow_id and flow_id in (select unnest(?::bigint[])) and leg in (select unnest(?::bigint[]))""",
+        [case_id, list(rows), list(rows)])}
+    return {key: row for key, row in rows.items() if key not in again} if again else rows
 
 
 # What comes after the rows that posting numbers order is read this far: their numbers and the next printed balance.
 NUMBERED_REACH = 500
 
 
-def _numbered(case_id, account, currency, found, once=False):
+def _numbered(case_id, account, currency, found):
     """The first records of a ledger in the order of the posting numbers their source prints, where every balance follows
     from the one before, else None. Balances of so short a book may close both ways (0, 100, 0 as well as 100, 0, 100), so
     they prove no order (``analyse``); beside numbers without a gap they show that no row is missing. The next balance the
     ledger prints must follow from the last of them, and no number may come twice on one day: else it is no one counter."""
     from . import db, event_resolution, scoped_flows
     later = db.q_raw(f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time
-        from {scoped_flows.of(case_id, [account])} where self_account=? and currency=? and trade_time>?{_kept_alone(case_id) if once else ""}
-        order by trade_time,id limit ?""", [account, currency, max(row["trade_time"] for row in found.values()), NUMBERED_REACH])
+        from {scoped_flows.of(case_id, [account])} where self_account=? and currency=? and trade_time>?
+        order by trade_time,id limit ?""", [account, currency, max(row["trade_time"] for row in found.values()), NUMBERED_REACH + 1])
+    # Not read to the end of the ledger: the last moment read may be cut, and what comes after it is not known.
+    if cut := len(later) > NUMBERED_REACH:
+        later = [row for row in later if row["trade_time"] < later[-1]["trade_time"]]
+    later = list(_read_once(case_id, {int(row["id"]): row for row in later}).values())
     notes = event_resolution.ledger_metadata(case_id, [*found, *(int(row["id"]) for row in later)])
     read = [notes.get(str(key)) or {} for key in found]
     if not all(note.get("posting_order") and note.get("order_scopes") and note.get("order_basis") != BASIS
@@ -804,12 +818,13 @@ def _numbered(case_id, account, currency, found, once=False):
             if number in numbers:
                 return None
             numbers.add(number)
-    return rows if _leads_on(Decimal(rows[-1]["balance"]), later) else None
+    return rows if _leads_on(Decimal(rows[-1]["balance"]), later, cut) else None
 
 
-def _leads_on(balance, later):
+def _leads_on(balance, later, cut):
     """Whether the next moment that prints a balance follows from this one, every row of it and of those before it moved
-    in some order. Rows none of which prints a balance contradict nothing; a moment of too many rows is not read."""
+    in some order. A ledger that ends without printing one contradicts nothing. Where the reading stops before
+    (``cut``, a moment of too many rows, too many values possible), a later balance may contradict it: no proof."""
     from itertools import groupby
     held = {balance}
     for _, rows in groupby(later, key=lambda row: row["trade_time"]):
@@ -825,8 +840,8 @@ def _leads_on(balance, later):
         if printed:
             return bool(held)
         if len(held) > 64:
-            return True
-    return True
+            return False
+    return not cut
 
 
 def _opens(case_id, row, opening):
@@ -850,12 +865,7 @@ def _parties_written(case_id, flow_id):
 NEIGHBOUR_TIES = 64
 
 
-def _kept_alone(case_id):
-    """Of the prints of one payment under two of the account's numbers, only the row kept for it."""
-    return f" and id not in (select flow_id from same_side_folds where case_id={int(case_id)} and flow_id<>kept_id)"
-
-
-def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True, once=False):
+def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True):
     """{flow_id: row} of closed_rows' interval with every record at the nearest earlier (and later) time, or
     None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
     ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
@@ -868,7 +878,7 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     sides = [(1, "<", start, "desc")] + ([(2, ">", end, "asc")] if after else [])
     found = db.q_raw(f"""with ledger as materialized (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time from {scoped_flows.of(case_id, [account])}
-            where self_account=? and currency=? and trade_time is not null{_kept_alone(case_id) if once else ""})
+            where self_account=? and currency=? and trade_time is not null)
         select *,0 _side from ledger where trade_time between ? and ?""" + "".join(
         f" union all (select *,{side} from ledger where trade_time {comparison} ? order by trade_time {order} limit ?)"
         for side, comparison, _, order in sides),
