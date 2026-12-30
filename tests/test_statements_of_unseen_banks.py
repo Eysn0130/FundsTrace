@@ -1220,3 +1220,35 @@ def test_a_company_s_cash_book_counts_its_debit_side_as_money_in(upload):
     # A bank's own statement of the same company: its debit side is money out.
     counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", heads=("借方金额", "贷方金额"))
     assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
+
+
+@pytest.mark.parametrize("zone,utc", [("+08:00", "2025-03-01 01:30:05"), ("+0800", "2025-03-01 01:30:05"), ("Z", "2025-03-01 09:30:05"),
+                                      ("+00:00", "2025-03-01 09:30:05"), ("", None)])
+def test_a_time_with_its_offset_keeps_its_clock_and_is_booked(upload, zone, utc):
+    """Cut down to its day beside a clock in UTC, such a row failed the check of what was written: no row of the file was booked."""
+    head, *rows = two_ways("摘要", "货款")
+    clocks = ["2025-03-01 09:30:05" + zone, *(f"{row[0]} 10:00:0{at}" for at, row in enumerate(rows[1:]))]
+    counted, held, _records = upload(["交易时间", *head[1:]], *([clock, *row[1:]] for clock, row in zip(clocks, rows)))
+    assert held == {} and len(counted) == len(rows)
+    assert (str(counted[1]["trade_time"]), str(counted[1].get("trade_time_utc"))) == ("2025-03-01 09:30:05", str(utc))
+
+
+@pytest.mark.parametrize("second,waits", [("12:34", False), ("12:34:00", False), ("12:35", True), ("", False)])
+def test_two_clock_columns_that_contradict_each_other_still_wait(upload, second, waits):
+    """Two columns read as clocks beside a day: the one is not taken in place of the other without a word."""
+    head, *rows = two_ways("摘要", "货款")
+    counted, held, _records = upload(["date", "交易时刻", "time of day", *head[1:]],
+                                     *([row[0], "12:34", second if at == 0 else "12:34:00", *row[1:]] for at, row in enumerate(rows)))
+    assert held == ({1: "conflicting_time"} if waits else {}) and len(counted) == len(rows) - waits
+
+
+@pytest.mark.parametrize("book,free,read", [((900, 1100, 1090), (400, 600, 590), "900.00"), ((900, 1100, 1090), (7, 7, 7), "900.00"),
+                                            ((5000, 5000, 4000), (900, 1100, 1090), None), ((5000, 3000, 4000), (7, 9, 7), None)])
+def test_the_book_balance_beside_an_available_one_is_read_only_where_it_runs(upload, book, free, read):
+    """Payments of 100.00 out, 200.00 in and 10.00 out: the balance of the books moves by them, or is left alone."""
+    head = ["交易日期", "支出金额", "收入金额", "账面余额", "可用余额", "对方户名", "对方账号", "摘要"]
+    moved = [("100.00", ""), ("", "200.00"), ("10.00", "")]
+    rows = [[f"2025-03-0{at + 1}", *moved[at], f"{book[at]}.00", f"{free[at]}.00", "合成乙", PARTY, "货款"] for at in range(3)]
+    counted, held, _records = upload(head, *rows)
+    assert not held and len(counted) == 3
+    assert (None if counted[1]["balance"] is None else format(counted[1]["balance"], ".2f")) == read
