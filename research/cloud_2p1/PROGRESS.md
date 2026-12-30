@@ -1204,3 +1204,11 @@ Next publish a separately named custody check with explicit failure status. Rech
 Verified 19797af0d7ac80b3cc122f48369337fb6b718c88. opening_history --bind confirmed the original missing symbol, the unchanged plan and absence of original publication or scoring artifacts. It reproduced the aggregate recorded before this reader existed. The independent binding 5c52f9e421ddd3ee3e456b703b87303ba006ca303799c37b3b34d420c96f4d4e covers eighty exact stage receipts, source order, starts, exits, worker log digests and completions. No reference reading, installation in a registered module or change of scorer. opening_matrix_checks accepted the intact public pilot subset and refused 24 adverse matrices.
 
 Next verify the commitment on the remote, then check the literal application histories independently with opening_history --report. All correctness fields against the unopened reference must remain unmeasured.
+
+### Literal opening readback · 2026-12-30 07:08 UTC
+
+Verified 0bcf4573d23aee507a4908c3adad8ea7127732c6. opening_history --report verified all original v1 stages and twenty unique cases without opening the reference. See OPENING_INCIDENT.md and opening_literal.json (00912211be91bc626511dce351d9d329b2444872c970e1a6204a2f804a52fccf). Six observed actions, 186 movements, fourteen holds, six withdrawals and twenty final empty states. All truth-dependent metrics remain null. First failure retained. No additional comparison credit.
+
+Next verify that public aggregate again after publication. A separate dual-currency boundary test will target simultaneous opening conflicts at exactly twenty steps and five distinct amounts. This was outside the earlier single-conflict application study. Use separate signed books, stores, enrollment and an end-to-end open reporting exercise before any new unseen draw. Keep the original data and publisher closed.
+
+First staging attempt preceded creation of the incident note and failed before saving. Added the intended note and repeated the scope and content review.
