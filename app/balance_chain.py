@@ -790,7 +790,10 @@ def _numbered(case_id, account, currency, found):
     from . import db, event_resolution, scoped_flows
     later = db.q_raw(f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time
         from {scoped_flows.of(case_id, [account])} where self_account=? and currency=? and trade_time>?
-        order by trade_time,id limit ?""", [account, currency, max(row["trade_time"] for row in found.values()), NUMBERED_REACH])
+        order by trade_time,id limit ?""", [account, currency, max(row["trade_time"] for row in found.values()), NUMBERED_REACH + 1])
+    # Not read to the end of the ledger: the last moment read may be cut, and what comes after it is not known.
+    if cut := len(later) > NUMBERED_REACH:
+        later = [row for row in later if row["trade_time"] < later[-1]["trade_time"]]
     later = list(_read_once(case_id, {int(row["id"]): row for row in later}).values())
     notes = event_resolution.ledger_metadata(case_id, [*found, *(int(row["id"]) for row in later)])
     read = [notes.get(str(key)) or {} for key in found]
@@ -815,12 +818,13 @@ def _numbered(case_id, account, currency, found):
             if number in numbers:
                 return None
             numbers.add(number)
-    return rows if _leads_on(Decimal(rows[-1]["balance"]), later) else None
+    return rows if _leads_on(Decimal(rows[-1]["balance"]), later, cut) else None
 
 
-def _leads_on(balance, later):
+def _leads_on(balance, later, cut):
     """Whether the next moment that prints a balance follows from this one, every row of it and of those before it moved
-    in some order. Rows none of which prints a balance contradict nothing; a moment of too many rows is not read."""
+    in some order. A ledger that ends without printing one contradicts nothing. Where the reading stops before
+    (``cut``, a moment of too many rows, too many values possible), a later balance may contradict it: no proof."""
     from itertools import groupby
     held = {balance}
     for _, rows in groupby(later, key=lambda row: row["trade_time"]):
@@ -836,8 +840,8 @@ def _leads_on(balance, later):
         if printed:
             return bool(held)
         if len(held) > 64:
-            return True
-    return True
+            return False
+    return not cut
 
 
 def _opens(case_id, row, opening):
