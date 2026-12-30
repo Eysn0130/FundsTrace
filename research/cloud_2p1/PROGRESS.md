@@ -1150,3 +1150,11 @@ Verified 861289a894be523748c308902f7e25f4579e3d52. issuer_deadline passed after 
 opening_spec returned 30086f8393ed524c10df2f5df16c7536196fb2f710c56995dc3486ad4f34c229. Three open draws of twenty positions matched all dispositions, with 12 opening proofs, six stock paths and 42 holds. All eight existing short controls retained their refusals. Tests accepted three exact 20-step variants and rejected 18 adverse changes. No application credit in this step.
 
 Next develop the separately scoped automatic application path and verify transactional, stale and cold behavior on fresh open pilots. Keep unintended activation and reuse out of every path.
+
+### Public opening application pilot · 2026-12-30 06:42 UTC
+
+Verified 3e7f16751e239f8b88f1f96650c6509fbd928d23. The first public development attempt stopped at full_region after the automatic repreview, before financial commit. Its initial guard expected unmapped roles even after a successful rule assignment. Kept the original source version (5e056921e08889a1c93b808bc13fe6a6efd9b8350511b5c1b64e436984725991), error, upload and application. A distinct cold inspection verified eight unchanged physical columns, the same proof, exactly the new direction role and no posted entries or active source. No retry or financial credit.
+
+The new scoped adapter requires the exact initial and post-decision roles separately, a changed live preview revision and the prior revision's invalidation. All other columns and every cell must still match. opening_practice --run used six different public synthetic cases. Four single-use processes passed apply, cold, retire and empty with six of six receipts each. opening_public.json d64dfc6be5020cf13538458de22747681d0e8a7d9aa5d6db4323ccc22bb6a98e records two additional automatic imports, one existing import, 88 movements, two holds and one cancelled offer. Withdrawal succeeded three times, with all six finally empty. Includes mapping rollback, stale and altered capability checks, transaction replay, withdrawal rollback and cold source checks. No model inference or new default.
+
+The public runtime report is unchanged at a5d63090eb386d0d200c2c5dca77a1b52eea9815. Next verify the pilot readback, challenge the financial reader with mutations and register the unseen synthetic study only after its evaluation code is pinned. Keep the original scores closed.
