@@ -25,17 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M116 Freeze the isolated V11 session host and reader
-Verified parent 77126b8dfea9daee4d9038e5132be3864630f922.
-Release 786145af, executable 46adc937, build proof 90a83ec4,
-M113 plan d6d777fb, M22 4cc957b0. 19 Python controls passed.
-The draft reader now uses the original page object and binding
-import. No positions started. Preserve V10 setup failures and M22
-sealed partial. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. No active job.
-Next verify both weight files, paired build, CLI and all mounts
-with ground_box and qcpu_probe at this commit. Then run all eight
-ground_cohort positions in order, no replacement or interim scoring.
-See ft25/GROUNDED.md. V12 placement follows.
+### M117 Preserve both V11 orders and the grounded latency regression
+Verified parent e9dfdfb6f4ea7ea66d4c7f4beec4955b82a4ad09.
+Host e9dfdfb6f4ea7ea66d4c7f4beec4955b82a4ad09, Rust 46adc937, receipt 7a44431c.
+All 8 sealed visits matched M84, 80/80 correct, 16 citations, 96 chats,
+16 embedding batches and no cache hits. 19 controls passed. No OOM,
+timeout or survivors. Resident 1.6874 correct turns/min, stock 1.6268,
+flash 1.5559 and read 1.4099. Read recorded 3192 maximum events.
+Keep resident for this case. Retain V10 failures and M22 sealed partial.
+No active job. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. See ft25/GROUNDED.md.
+Next register the V12 same-width CPU placement test on the independent
+first judges. Audit V9 inputs, mask inheritance and predeclared trigger
+before running. Then verify the consolidated CPU handoff and limits.
 
 ## Permanent priority · ordinary Windows laptops
 
