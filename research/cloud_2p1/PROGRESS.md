@@ -1238,3 +1238,9 @@ Verify dual_public --verify after publication. Only then run --report, publish t
 Verified 8c45c1350873a85ce2bbfacbdbe0976eac7bed70. dual_public --verify reproduced the exact public observation digest before --report read the signed journal. One retained action and one additional action, both correct, 44 movements, two required holds, two withdrawals, four empty final cases. No measured wrong column, amount, movement, adoption, missed eligible decision or baseline error. Public metrics e566f2dc8314ebf8f693ffc082e3a5a2c35aedb7d391c6122ef125d36f506a4b. This is eligibility for the new challenge only.
 
 Verify dual_public --check and the full remote population, then prepare the new separate simultaneous-conflict books once. Verify the new plan remotely before any application.
+
+### Dual-currency independent enrollment · 2026-12-30 07:19 UTC
+
+Verified d6e56cf9679f8f2d49d669df7a7285bbbd599386. dual_public --check reproduced the exact aggregate e566f2dc8314ebf8f693ffc082e3a5a2c35aedb7d391c6122ef125d36f506a4b. The dual_new --prepare gate reverified this before any new draw. Twelve shuffled books with disjoint source years, both simultaneous opening conflicts, both field positions, both orders, prior decisions and six incompatible cases. Matched all 29 pinned inputs including the three prior public publications. New commitment 52be32d889cc16939b2b83b9a65c28373874cdd3cd694b6ee554c7618ef9f762. No use of previous unpublished references.
+
+Run the untouched dual_new application stages in order on the same registered store. Save the cold state before retiring anything. Bind and publish the complete observation inventory before verifying and comparing to the signed journal. Never rerun a started stage.
