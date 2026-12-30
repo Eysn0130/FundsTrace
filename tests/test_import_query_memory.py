@@ -35,12 +35,16 @@ def wide_case(request, database, make_case):
         c.execute("insert into flow_sources select ?,'SYN-wide',i,1000000+i,'imported' from range(1,?) t(i)", [case, RECORDS + 1])
         c.execute("""insert into flows(id,case_id,self_account,payer_account,payee_account,amount,currency,trade_no,trade_time)
             select 1000000+i,?,'SYN-A','SYN-A','SYN-B',1,'CNY','SYN'||i,timestamp '2024-01-01' from range(1,?) t(i)""", [case, RECORDS + 1])
+        if "heading" in request.node.name:  # Every record names the cell of its number, the second one that of a voucher.
+            c.execute("""update import_records set details_json=json_merge_patch(details_json,json_object('source_field_evidence',json_array(
+                json_object('field','amount','column','SYN','raw','1'),
+                json_object('field','trade_no','role',case when record_no=2 then 'independent_voucher_reference' else 'source_transaction_id' end,'column','SYN','raw','SYN'||record_no))))""")
     database.con().execute("checkpoint")
     return case
 
 
 def _ask(name, case, asked):
-    from app import balance_chain, event_resolution, evidence_resolution, mirror_pairs, table_import
+    from app import balance_chain, event_resolution, evidence_resolution, mirror_pairs, mirror_same_number, table_import
     from app.services import import_posting_overlap, import_reprints
     if name == "original rows":
         assert mirror_pairs._pair_sources(case, asked) == {
@@ -57,6 +61,8 @@ def _ask(name, case, asked):
         priors = {i: {"self_account": "SYN-A", "payer_account": "SYN-A", "payee_account": "SYN-B"} for i in asked}
         assert {i: [place for place, _ in found] for i, found in import_reprints._stating(case, priors, priors, ()).items()} == {
             i: [("SYN-wide", i - 1_000_000)] for i in asked}
+    elif name == "the heading of a number":
+        assert mirror_same_number.bank_given(case, {i: f"SYN{i - 1_000_000}" for i in asked}) == asked - {1_000_002}
     elif name == "trial tables":
         plan = {"profile": table_import.TRIAL_MEMBER_ARCHIVE_PROFILE, "rows": [{}], "members": [{"member_path": "table.csv", "sha256": "SYN-other"}]}
         assert evidence_resolution.trial_occurrence_links(case, plan) == {}
@@ -65,7 +71,7 @@ def _ask(name, case, asked):
 
 
 @pytest.mark.parametrize("name", ["original rows", "declared references", "off the balance chain", "written ways",
-                                  "stated by a reprint", "stated by each row", "trial tables", "repeated numbers"])
+                                  "stated by a reprint", "stated by each row", "trial tables", "repeated numbers", "the heading of a number"])
 def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
     asked = {1_000_000 + i for i in (*range(1, 40), RECORDS // 2, RECORDS)}
     database.con().execute("set memory_limit='64MiB'")
