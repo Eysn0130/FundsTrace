@@ -249,10 +249,19 @@ def _figures(case_id, rows, classes):
     prints = {other: key for key in rows for other in classes.of(key)}
     if not prints:
         return
-    for found in db.q_raw("""select s.flow_id,json_extract_string(r.details_json,?) figures from flow_sources s
-            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-            where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and contains(r.details_json,?)""",
-                          ["$." + printed_figures.FIELD, case_id, sorted(prints), f'"{printed_figures.FIELD}"']):
+    # A single source can contain the whole case. Filter to the requested
+    # journal positions before extracting any of its fee and rate evidence.
+    for found in db.q_raw(f"""with picked as materialized (
+            select flow_id,source_id,source_row from flow_sources
+            where case_id=? and flow_id in (select unnest(?::bigint[]))),
+        noted as materialized (
+            select source_id,record_no,json_extract_string(details_json,'$.{printed_figures.FIELD}') figures
+            from import_records where case_id=?
+              and (source_id,record_no) in (select source_id,source_row from picked)
+              and contains(details_json,'"{printed_figures.FIELD}"'))
+        select s.flow_id,n.figures from picked s join noted n
+            on n.source_id=s.source_id and n.record_no=s.source_row
+            order by s.flow_id,s.source_id,s.source_row""", [case_id, sorted(prints), case_id]):
         for entry in printed_figures.read(found["figures"]) or ():
             row = rows[prints[found["flow_id"]]]
             (row.fees if entry["kind"] == printed_figures.FEE else row.rates).add(printed_figures.figure(entry["raw"]))
