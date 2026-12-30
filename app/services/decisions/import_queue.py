@@ -545,7 +545,9 @@ def plan(case_id, import_id, preview, *, layout=None):
                     if cell["column"] in seen:
                         seen[cell["column"]].add(row, cell["value"])
             if last is not None and last > header:
-                wanted[member, header] = last, {n: uses for n, (_named, uses) in possible.items()}
+                # The other open columns only for the rows a remembered suggestion shows of them.
+                wanted[member, header] = last, {**{n: () for n in headings if n not in scope["decided"]},
+                                                **{n: uses for n, (_named, uses) in possible.items()}}
             opened.append((member, header, prefix, columns, scope, headings, possible, seen, all_status_held))
     whole = import_options.survey(session, wanted, lambda: _live(case_id, import_id, revision))
     if not _live(case_id, import_id, revision):
@@ -555,6 +557,8 @@ def plan(case_id, import_id, preview, *, layout=None):
         read = whole.get((member, header))
         spread = _spread(session, regions[(member, header)], profile, columns, scope, read, possible,
                          (reserved.get((member, header), {}), fixed.get((member, header), {}))) if read else {}
+        # Rows only, never what they hold.
+        scope["shown_rows"] = {n: column.first_rows for n, column in (read or {}).items()}
         for n, (named, uses) in possible.items():
             position, key, column = prefix + f"c{n}", (member, header, f"C{n}"), (read or seen)[n]
             choices = tuple(field for field in uses if column.allows(field, whole=read is not None)
@@ -632,6 +636,7 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{column}", (member, header, f"C{column}"), columns, {
             **scope, "sample_rows": sample, "first": len(sample), "readings": readings, "decided": set(decided), "unread": {},
             "region_fields": (PARTY_FIELD,), "fields": (PARTY_FIELD,),
+            "shown_rows": {column: import_options.first_rows(region.rows, region.cells[column])},
             "second_book": {name: check.facts[0].numbers[name] for name in ("rows", "parties", "silent")}}, {item.column: item.heading or "" for item in columns}))
     return asks
 
@@ -1326,6 +1331,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
+            **_shown_rows(scope, column),
             **material(decision),
             "basis": "model_header_choice",
             "proof": decision.payload.get("proof", {"kind": "none"}),
@@ -1521,6 +1527,12 @@ def _field_shape(field, column, region, profile):
     return "fits"
 
 
+def _shown_rows(scope, column):
+    """Where the values the user sees beside a suggestion stand in the original (import_shown_values)."""
+    rows = scope.get("shown_rows", {}).get(column)
+    return {"shown_rows": rows} if rows else {}
+
+
 def _stage(case_id, import_id, revision, position, staged):
     with db.transaction() as con:
         con.execute("delete from import_column_decisions where import_id=? and preview_revision<>?",
@@ -1568,6 +1580,7 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
                                               "region_last_row", "preview_revision")},
         "field": field, "column": column, "heading_sha256": rows[0]["heading_sha256"], "header_sha256": header,
         "basis": REMEMBERED, "proof": {"kind": "none"}, "admission": "confirm_required",
+        **_shown_rows(scope, column),
         "first": [], "review": None, "material_sha256": header, "material_counts": {},
         "runtime_revision": None, "gate": {}})
     return column

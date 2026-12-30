@@ -29,7 +29,7 @@ export function sourceIssueMessage(code) {
   return '原批次或预览已变化，请刷新导入记录后重新核对。';
 }
 const revisionFor = item => readyRevision(item.preview) ?? item.resume?.request?.ready_revision;
-const clearedColumns = { columnHistory: false, columnDecisions: undefined, columnQuestions: undefined, columnsPending: 0,
+const clearedColumns = { columnHistory: false, columnDecisions: undefined, columnValues: undefined, columnQuestions: undefined, columnsPending: 0,
   columnError: '', checkedColumns: [], autoHeld: false, autoSubmit: false };
 
 export function hasFixedPdfLayout(preview) {
@@ -136,6 +136,36 @@ export function createImportWorkflow(options) {
       mapping: {}, dirty: false, referenceReview: undefined,
       error: sourceIssueMessage(failure?.code) });
   }
+  // What the original writes in the suggested columns, for the user to see before confirming.
+  // Only what is not read yet is asked for. A column the answer leaves out (the import is running,
+  // a large file) and a failed read are asked again, at growing distances and not forever.
+  async function readColumnValues(item, watch, valid) {
+    const unread = () => (item.columnDecisions ?? []).filter(row => row.status === 'suggested' && !item.columnValues?.[row.position])
+      .map(row => row.position).slice(0, 16);
+    if (!options.client.columnValues || watch.readingValues || !unread().length) return;
+    watch.readingValues = true;
+    watch.failedReads = 0;
+    try {
+      while (valid() && unread().length && watch.failedReads < 10) {
+        const asked = unread(), revision = revisionFor(item);
+        let read = [];
+        try {
+          const response = await options.client.columnValues(item.importId, revision, asked, lifetime.signal);
+          if (response.revision === revision) read = response.columns.filter(column => asked.includes(column.position));
+        } catch (failure) {
+          // The suggestion stays with its heading. A preview that is gone is the progress read's to say.
+          if (failure.name === 'AbortError' || obsolete(failure)) return;
+        }
+        if (!valid()) return;
+        if (read.length) {
+          watch.failedReads = 0;
+          update(item, { columnValues: { ...item.columnValues, ...Object.fromEntries(read.map(column => [column.position, column.values])) } });
+        } else await pause(lifetime.signal, Math.min(60_000, (options.valueRetryMs ?? 2_000) * 2 ** watch.failedReads++));
+      }
+    } catch {
+      // Closed while waiting.
+    } finally { watch.readingValues = false; }
+  }
   async function watchColumns(item, retry) {
     const revision = revisionFor(item), importId = item.importId;
     if (!options.client.columnDecisions || !revision || options.surface === 'legacy') return;
@@ -143,6 +173,7 @@ export function createImportWorkflow(options) {
     columnWatches.set(item, watch);
     const valid = () => alive() && items.includes(item) && columnWatches.get(item) === watch &&
       item.importId === importId && revisionFor(item) === revision && !item.dirty && !item.job?.withdrawn && item.phase !== 'failed';
+    watch.valid = valid;
     const deadline = performance.now() + (options.columnWaitMs ?? COLUMN_WAIT_MS);
     if (retry) {
       update(item, { columnError: '', columnsPending: (item.columnsPending ?? 0) + 1,
@@ -206,6 +237,7 @@ export function createImportWorkflow(options) {
         const unpublished = !!asked && response.planned === false && !waitingForPlan;
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
+        void readColumnValues(item, watch, valid);
         if (item.autoSubmit || watch.assessed) void drain();
         if (unpublished || !pending && !waitingForPlan) return;
       }
@@ -238,11 +270,11 @@ export function createImportWorkflow(options) {
     }
     publish();
   }
-  async function pause(signal) {
+  async function pause(signal, milliseconds = 300) {
     if (signal.aborted) return;
     await new Promise(resolve => {
       const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
-      const timer = setTimeout(finish, 300);
+      const timer = setTimeout(finish, milliseconds);
       signal.addEventListener('abort', finish, { once: true });
     });
   }
@@ -318,6 +350,9 @@ export function createImportWorkflow(options) {
             if (!retired) Object.assign(item, clearedColumns);
           }
           update(item, { phase: 'done' }); task(item);
+          // Values left out while the import ran can be read now.
+          const watch = columnWatches.get(item);
+          if (watch?.valid) { watch.failedReads = 0; void readColumnValues(item, watch, watch.valid); }
           void readCommittedColumns(item, token);
           if (!item.notified) {
             item.notified = true;

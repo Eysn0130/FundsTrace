@@ -80,6 +80,35 @@ test('past the wait the rules\' result goes in and an answer that comes later is
   } finally { flow.dispose(); }
 });
 
+test('values left out while the import ran are read once it is done, also after every attempt before failed', async () => {
+  let stage = 'importing', reads = 0;
+  const offered = suggestion('direction');
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, columnWaitMs: 0, valueRetryMs: 0,
+    client: {
+      preview: async () => preview('first', { column_questions: 1 }),
+      commit: async importId => ({ case_id: '1', import_id: importId, started: true }),
+      job: async importId => ({ case_id: '1', import_id: importId, stage, result: stage === 'done' ? { ok: 1 } : null }),
+      columnDecisions: async () => ({ revision, pending: 0, decisions: [offered] }),
+      columnValues: async () => { reads++; return { revision, columns: stage === 'done'
+        ? [{ position: offered.position, values: [{ source_row: 2, value: 'SYN', excerpt: false }] }] : [] }; },
+    },
+  });
+  try {
+    const running = flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => reads === 10);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(reads).toBe(10);
+    void flow.commit('1');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    stage = 'done';
+    await until(() => flow.snapshot().items[0].columnValues);
+    expect(flow.snapshot().items[0].columnValues[offered.position][0].value).toBe('SYN');
+    expect(reads).toBe(11);
+    await running;
+  } finally { flow.dispose(); }
+});
+
 test('the user may import at once while the answers are awaited; it is submitted once', async () => {
   const { flow, calls } = harness({
     previews: { first: preview('first', { column_questions: 1 }) }, answers: [{ pending: 1, decisions: [] }, { pending: 0, decisions: [] }],
