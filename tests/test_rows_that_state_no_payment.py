@@ -576,3 +576,23 @@ def test_every_amount_cut_before_an_account_waits(book):
     for some in (rows, rows[:1]):
         counted, waits, _ = book(some, head=head)
         assert not counted and {code for code, _ in waits.values()} == {"row_width"}
+
+
+def test_a_balance_word_beside_a_kind_of_posting_in_one_cell(book):
+    """The balance word wins where nothing else stands there; what is unclear counts and asks (ruling of 2026-12-29)."""
+    for word in ("转账余额结转", "承前存款", "账户存款余额", "活期存款余额", "旧账转入余额"):
+        counted, waits, _ = book([line(1, "5000.00", "5000.00", word), *ROWS, line(9, "5310.00", "5310.00", word)])
+        assert sorted(counted) == [3, 4, 5] and sorted(waits) == [2, 6] and word in waits[2][1], word
+        # A real movement stays one, whatever the cell says.
+        counted, waits, records = book([*ROWS, line(9, "60.00", "5370.00", word)])
+        assert sorted(counted) == [2, 3, 4, 5] and not waits and not asked(records), word
+    counted, waits, records = book([line(1, "5000.00", "5000.00", "账户存款"), *ROWS, line(9, "5310.00", "5310.00", "账户存款")])
+    assert not waits and asked(records) == {2: "status", 6: "status"}
+    # Other words beside it: the first row of a book may be a payment, one that leaves the balance as it was is none.
+    counted, waits, records = book([line(1, "5000.00", "5000.00", "3月货款余额"), *ROWS, line(9, "5310.00", "5310.00", "3月货款余额")])
+    assert sorted(waits) == [6] and asked(records) == {2: "status"}
+    # The deposit that opens an account, a payment out of 余额宝 and a named payer say what they are.
+    for first in (line(1, "5000.00", "5000.00", "开户存款"), line(1, "5000.00", "5000.00", "余额宝转入"), line(1, "5000.00", "5000.00", "存款"),
+                  paid(1, "5000.00", "进", "5000.00", "转账余额结转")):
+        counted, waits, records = book([first, *ROWS])
+        assert len(counted) == 4 and not waits and not asked(records), first

@@ -3455,12 +3455,13 @@ def _party(fact):
     return fact["counter"] or fact["counter_name"] or None
 
 
-def _before(fact, ledgers, excluded=()):
-    """The payments a row may undo, the nearest first: of its book and amount, moved the other way, at most a week before."""
+def _before(fact, ledgers, excluded=(), within=ADJACENT_DAYS):
+    """The payments a row may undo, the nearest first: of its book and amount, moved the other way, at most a week before
+    (``within`` days; None: however long)."""
     went = ledgers.went(fact) or ledgers.way(fact)
     rows = ledgers.rows[_book(fact)]
     for other in reversed(rows[:bisect_right(rows, ledgers.moment(fact), key=ledgers.moment)]):
-        if _days(other, fact) > ADJACENT_DAYS:
+        if within is not None and _days(other, fact) > within:
             return
         if (went and other is not fact and other["amount"] == fact["amount"] and not other.get("reversal")
                 and (other["path"], other["row"]) not in excluded and _pairable(other) and ledgers.way(other) == _turned(went)
@@ -3472,16 +3473,33 @@ def _before(fact, ledgers, excluded=()):
 _GIVES_BACK = re.compile("[退还還返补補]")
 
 
+def _bare(text):
+    return re.sub(r"[\W_]", "", _one_spelling(text)).casefold()
+
+
 def _settle_sentences(facts, ledgers, taken):
-    """{(path, row): its partner's row} of the rows whose text only speaks of a reversal and that stand directly after a
-    payment of the day to the same party with the balance back where it was: that payment came back (ruling of 2026-12-29)."""
+    """{(path, row): its partner's row} of the rows whose text only speaks of a reversal and whose payment is proved
+    (ruling of 2026-12-29). It went to the same party, the balance is back where it was before it, and
+    the text names its number; or begins with the bank's word and goes on with nothing but the text of that payment
+    (冲正-酒店房费 after 酒店房费); or the row stands directly after it on its day and gives nothing back by its words."""
     found, taken = {}, set(taken)
     for fact in sorted((fact for fact in facts if fact.get("mentions") and not _says(fact) and not fact.get("label") and _pairable(fact)
                         and (fact["path"], fact["row"]) in ledgers.line), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))):
-        other = None if (fact["path"], fact["row"]) in taken or _GIVES_BACK.search(fact["mentions"]) else next(_before(fact, ledgers, taken), None)
-        if (other and ledgers.place(fact) - ledgers.place(other) == 1 and other["time"][:10] == fact["time"][:10] and _one_party(other, fact)
-                and ledgers.balance(other) is not None and ledgers.returned(other, fact)
-                and not any(min(other["row"], fact["row"]) < row < max(other["row"], fact["row"]) for row in ledgers.loose.get(fact["path"], ()))):
+        if (fact["path"], fact["row"]) in taken:
+            continue
+        said, number = fact["mentions"], original_number(fact["mentions"])
+        head = _BANKS_WORD.match(said)
+        rest = _bare(said[head.end():]) if head else ""
+
+        def proved(other):
+            if ledgers.balance(other) is None or not ledgers.returned(other, fact) or not _one_party(other, fact):
+                return False
+            if number:
+                return _issued(other) == number
+            return bool(rest) and rest in map(_bare, other.get("said") or ()) or (
+                ledgers.place(fact) - ledgers.place(other) == 1 and other["time"][:10] == fact["time"][:10] and not _GIVES_BACK.search(said)
+                and not any(min(other["row"], fact["row"]) < row < max(other["row"], fact["row"]) for row in ledgers.loose.get(fact["path"], ())))
+        if other := next(filter(proved, _before(fact, ledgers, taken, None if number or rest else ADJACENT_DAYS)), None):
             fact["reversal"] = True
             pair = {(fact["path"], fact["row"]): other["row"], (fact["path"], other["row"]): fact["row"]}
             found.update(pair)

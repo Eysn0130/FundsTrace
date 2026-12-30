@@ -5240,6 +5240,17 @@ def _explained_beside(row, candidates, balance, ledger, rows):
     return back and bool(later) and balance in later[min(later)] and (not earlier or balance - total in earlier[max(earlier)])
 
 
+def _telling_cells(row, headers, candidates):
+    """The cells that say what a row is: its kind, its summary, its remark."""
+    return [text for at in _telling_columns(tuple(map(_text, headers)), tuple(
+        item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None)) if (text := _text(_value(row, {"index": at})))]
+
+
+@functools.lru_cache(256)
+def _telling_columns(names, summaries):
+    return sorted({*_posting_kind_columns(names), *summaries, *(at for at, name in enumerate(names) if table_row_doubts.TELLING_HEADING.search(name))})
+
+
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(), others=lambda: ()):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
 
@@ -5273,15 +5284,19 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     and abs(above - balance) == abs(_movement(previous, candidates)[0]))
     older = below if newest_first else previous
     before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
-    says = [_text(_value(row, {"index": at})) for at in {*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
-                                                         *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))}]
+    says = _telling_cells(row, headers, candidates)
     posting = any(map(table_row_doubts.names_posting, says))
     if kind is None:
-        if balance is None or abs(balance) != amount or before != balance:
+        if balance is None or abs(balance) != amount or before != balance and before is not None:
             return None
+        mixed = {table_row_doubts.mixed_line(said): said for said in says}
+        if "balance" in mixed and (before is not None or (below is None if newest_first else first)):
+            return f"本行写「{mixed['balance']}」，金额等于余额，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+        if before is None:
+            return table_row_doubts.LIKE_OPENING_REASON if "unclear" in mixed and (below is None if newest_first else first) else None
         if said := next(filter(table_row_doubts.ends_in_balance, says), None):
             return f"本行写「{said}」，金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
-        return None if posting or _explained_beside(row, candidates, balance, ledger, others()) else table_row_doubts.LIKE_BALANCE_REASON
+        return None if "unclear" not in mixed and (posting or _explained_beside(row, candidates, balance, ledger, others())) else table_row_doubts.LIKE_BALANCE_REASON
     if posting and kind == "carried" and table_row_doubts.names_balance(text):
         return None  # 消费 paid from the 余额.
     heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"
@@ -5715,6 +5730,7 @@ _SERVICE_LINE = re.compile(
     r"(?P<phone>\+?[\d(][\d()\-–—]*(?: [\d(][\d()\-–—]{1,3}(?!\d))*)")
 # Page marks (F75): a page number has one to four digits.
 _PAGE_MARK = re.compile(r"第\s*\d{1,4}\s*页|共\s*\d{1,4}\s*页|过次页|承前页")
+_PAGE_GOES_ON = re.compile("续表|接上页|续上页|转下页")
 _PAGE_NUMBER = re.compile(r"[\s—\-–_]*\d{1,4}[\s—\-–_]*")
 
 
@@ -5732,14 +5748,16 @@ def _neutral_cell(text):
     """Whether a written cell states nothing about an account (F75): wholly page marks, a remark or service lines.
 
     A cell opening with 备注 is neutral, and so is a bare page number (- 3 -).
-    Otherwise page marks (第 N 页, 共 N 页, 过次页, 承前页) and service lines
-    (lead words, a service label and its phone) removed must leave only blanks
+    Otherwise page marks (第 N 页, 共 N 页, 过次页, 承前页, and since reading 25
+    续表, 接上页, 续上页, 转下页) and service lines (lead words, a service label and its phone) removed must leave only blanks
     and punctuation: 合成乙 对账单 第 2 页 and 合成乙 客服电话 95599 are not.
     """
     text = unicodedata.normalize("NFKC", text)
     if text.lstrip().startswith("备注") or _PAGE_NUMBER.fullmatch(text):
         return True
     rest = _PAGE_MARK.sub("", _without_service_lines(text))
+    if table_structure_reading.clocks_and_parties():
+        rest = _PAGE_GOES_ON.sub("", rest)
     return rest != text and all(char.isspace() or unicodedata.category(char).startswith("P") for char in rest)
 
 
@@ -13949,6 +13967,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
         "adjusts": table_amount_sign.adjusts(text), "label": next((label for field in ("summary", "channel") for item in candidates.get(field, ()) if (
             label := table_amount_sign.label_of_two(_norm(item.get("source_name", "")), _text(_value(row, item))))), ""),
+        "said": tuple(said for field in ("summary", "channel") for item in candidates.get(field, ()) if (said := _text(_value(row, item))))
+        if table_structure_reading.reversal_words() else (),
         "mentions": next((said for field in ("summary", "channel") for item in candidates.get(field, ()) if table_amount_sign.speaks_of_a_reversal(
             _norm(item.get("source_name", "")), said := _text(_value(row, item)))), ""),
         "original_number": table_amount_sign.original_number(text),
@@ -20016,12 +20036,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         # A table without a balance column has nothing else to tell it by (账户余额, 可用余额, Bal.).
                         word = next((("balance", at, said) for at in last_entry["words"][1][0]
                                      if (said := _text(_value(row, {"index": at}))) and table_row_doubts.names_balance(said)), word)
-                    if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
+                    if (word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1]))
+                            or any(map(table_row_doubts.mixed_line, _telling_cells(row, headers, candidates)))):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
                                               islice(raw_rows, index, None), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
                                               lambda: raw_rows[max(index - 1 - _DAY_ROWS, header_no):index + _DAY_ROWS])
-                if doubt == table_row_doubts.LIKE_BALANCE_REASON:
+                if doubt in (table_row_doubts.LIKE_BALANCE_REASON, table_row_doubts.LIKE_OPENING_REASON):
                     parsed_details.setdefault(table_amount_sign.QUESTION, table_amount_sign.question(
                         {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status"))
                     doubt = None
