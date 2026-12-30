@@ -936,6 +936,24 @@ def _block_currency_read():
     return unit_statement_reading.version() >= 4
 
 
+_SIGN_CODES = {"JP¥": "JPY", "US$": "USD", "HK$": "HKD", "NT$": "TWD", "MOP$": "MOP", "C$": "CAD", "A$": "AUD", "S$": "SGD", "€": "EUR", "£": "GBP"}
+
+
+def currencies_in_heading(text):
+    """The currencies a heading names anywhere (划转金额折人民币, 余额(US$), 本币金额), "" for one without a code; 元 alone names none."""
+    text = _simplified(unicodedata.normalize("NFKC", text))
+    if re.search(r"人民币|本位?币|RMB|CNY|(?<!JP)¥", text, re.I):
+        text = re.sub(r"人民币元?|本位?币|RMB|CNY|(?<!JP)¥", " ", text, flags=re.I)
+        found = {"CNY"}
+    else:
+        found = set()
+    signs = [*_FOREIGN_CURRENCY_SYMBOLS, *_foreign_currency_names(), "$"]
+    words = "|".join(map(re.escape, sorted({name for name in signs if len(name) > 1 or name in {"€", "£", "$"}}, key=len, reverse=True)))
+    for sign in re.findall(rf"{_foreign_currency_code()}|{words}", text):
+        found |= {_SIGN_CODES.get(sign, "")} if sign in _SIGN_CODES or sign == "$" else _currency_codes(sign) or {""}
+    return found
+
+
 def _currency_codes(text):
     """The currencies a text's words name, "" for a foreign one without one code (外币, 840, $, 多币种)."""
     codes = set()
@@ -3613,6 +3631,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         table_unseen_headings.read_plain(sys.modules[__name__], headers, profile, found, region_rows, dated)
         if region_rows is not None:
             table_unseen_headings.read_net(headers, sys.modules[__name__], found, dated)
+            table_unseen_headings.read_moving(headers, sys.modules[__name__], found, region_rows)
             table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
@@ -4379,6 +4398,12 @@ def other_sum(heading):
     return bool(_SUM_WORD.search(name)) and not _NOT_THE_SUM.search(name)
 
 
+def unnamed_sum(heading):
+    """Whether a heading leaves open that it names the sum of a payment: no fee, principal, units, total or limit."""
+    name, factor, unit = _header_parts(heading)
+    return bool(name) and unit == "元/默认基础单位" and factor == 1 and not _OTHER_ITEM["amount"].search(name)
+
+
 def _late_headings(headers, profile, found):
     """The headings read only where nothing else of the region names their item (F83, F93).
 
@@ -5106,7 +5131,7 @@ def _open_header(rows, profile, *, wordless=False):
         candidates = _candidates(row, profile, region_rows=(rows, index + 1) if table_structure_reading.clocks_and_parties() else None)
         paid = [item for field in _POSTED_MONEY for item in candidates.get(field, ())]
         timed = candidates.get("trade_time", ())
-        if timed and paid and paid[0].get("basis") == table_unseen_headings.NET_BASIS:
+        if timed and paid and paid[0].get("basis") in {table_unseen_headings.NET_BASIS, table_unseen_headings.MOVES_BASIS}:
             return index  # The figures name the sum that no heading names.
         if other or bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):
             continue
@@ -14982,6 +15007,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "kind_states_way": table_structure_reading.remark_columns() is False or table_amount_sign.kind_states_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
+        # The heading of a sum that the balance alone names (table_unseen_headings.read_moving).
+        "moved_by": next((item["heading"] for item in candidates.get("amount", ()) if item.get("basis") == table_unseen_headings.MOVES_BASIS), None),
         # What says that the balance is no money held on this account (owed_tables).
         "titled": book.get("titled"), "side": book.get("side"), "credit": book.get("credit"), "wages": owed_tables.wages(text),
         "bank": book.get("bank"), "money": book.get("money"), "owed": book.get("owed"), "due": owed_tables.due(text or book.get("words")), "collected": owed_tables.collected(text or book.get("words")), "received": owed_tables.received(text or book.get("words")), "drawn": owed_tables.drawn(text or book.get("words")),
