@@ -19,10 +19,11 @@ from . import account_identity, account_keys, counterparty, db, foreground, mirr
 BACK_REACH = timedelta(days=31)
 
 
-def doubted(case_id, groups, classes, numbers=None):
+def doubted(case_id, groups, classes, numbers=None, given=frozenset()):
     """The payer record IDs of the groups [(payer row, payee row)] these rows speak against. A group is one pair, or
     pairs whose receipts could be exchanged: what speaks against one of them speaks against all. ``numbers``: those read
-    as one book (``mirror_relations.one_book``), as the rows given here are."""
+    as one book (``mirror_relations.one_book``), as the rows given here are. ``given``: payer records of pairs under a number that
+    a bank gave one transfer only; where the books begin and end says nothing against these."""
     pairs = [pair for group in groups for pair in group]
     if not pairs:
         return set()
@@ -34,7 +35,8 @@ def doubted(case_id, groups, classes, numbers=None):
         around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
                           (min(clocks), max(clocks))) for pair in group)
         if any(one.third_book() or one.out_of_step() or one.older_return() or one.paid_again()
-               or one.other_card() or one.beside_ends(extents) for one in around):
+               or one.other_card()
+               or one.payer["id"] not in given and one.beside_ends(extents) for one in around):
             found.update(payer["id"] for payer, _ in group)
     return found
 

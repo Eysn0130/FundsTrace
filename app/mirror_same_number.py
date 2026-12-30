@@ -10,11 +10,12 @@ other, which may be two of one batch. Such pairs are left to the other rules. Re
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
-from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
+from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
 
 
 def pairs(case_id, rows, dated, classes, open_to, told, references):
@@ -59,6 +60,31 @@ def _one_book(row, numbers):
     first = lambda number: numbers.get(number, number)
     return {**row, "book": row.get("book") or row["self_account"], "written": [tuple(map(first, ends)) for ends in row.get("written", ())],
             **{end: first(row[end]) for end in ("self_account", "payer_account", "payee_account")}}
+
+
+def bank_given(case_id, numbers):
+    """The records of ``numbers`` {record: its serial} whose serial the original writes under a heading of the bank's own number of the
+    transaction. The field also takes the number of a voucher or an order, where a table has no other or its row leaves that blank: such
+    a number supports, but one voucher may cover several payments. So the cell that holds the number is asked for its heading."""
+    if not numbers:
+        return set()
+    places = db.q_raw("""select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs
+        join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(numbers)])
+    if not places:
+        return set()
+    # Only the notes of the rows asked about are looked into, and each once: a condition on what a note says would read it again.
+    noted = db.noted_sql(case_id, {row["source_id"] for row in places},
+                         "json_extract_string(details_json,['$.source_field_evidence_limited','$.trade_no_basis','$.source_field_evidence']) said",
+                         f"""disposition in ('imported','duplicate') and record_no in ({",".join(map(str, sorted({int(row["source_row"]) for row in places})))})""")
+    said = {(row["source_id"], row["record_no"]): row["said"] for row in db.q_raw(f"select source_id,record_no,said from ({noted})")}
+    cells = {}
+    for row in places:
+        limited, basis, evidence = said.get((row["source_id"], row["source_row"])) or (True, None, None)
+        if limited is None and basis in (None, "source_transaction_id"):
+            cells.setdefault(row["flow_id"], []).append(json.loads(evidence or "[]"))
+    return {flow_id for flow_id, found in cells.items()
+            if any(account_identity._transaction_serial(one, (numbers[flow_id] or "").strip()) for one in found)}
 
 
 def _number(row, dated):
