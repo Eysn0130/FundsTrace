@@ -25,6 +25,21 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M104 Verify all independent V9 offers and preserve proposal failures
+Verified parent a5d63090eb386d0d200c2c5dca77a1b52eea9815.
+M22 4cc957b0, V9 95bf5ac6. Receipt af5ec938. All 336 offers,
+35 comparisons exact, 30 focused checks. Monitoring connection
+lost once. Same job survived, no retry. Each profile 12/48
+both correct, 0/24 mandatory holds right together. Four wrong
+proposals at 0.75, none proposed at higher cut. Three D3
+workers gained 4.76% pooled here but lost on development.
+No change to defaults, thresholds or authority. M22 partial
+still unopened. See ft25/LANES.md. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab
+confirms DSH_RUNTIME.md f64d5297 and no qualifying treatment.
+Keep separate peer payment timeouts and earlier failures. No
+live collector. Next register V10 Qwen CPU recovery on the
+unchanged M88 disagreement, then build an isolated adapter.
+
 ### M103 Freeze the V9 independent series before collection
 Verified parent 3f0116d96e55b7a6051391c7894c63cc5dc9a56d.
 Committed source audit 6b39c4a1. M22 4cc957b0, V9 95bf5ac6.

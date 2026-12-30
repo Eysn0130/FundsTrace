@@ -476,3 +476,123 @@ before exposure. Verify the published file against the independent
 private copy and the pinned sources using `check` above. No results
 were collected at registration. Only this new source draw is eligible.
 No earlier incomplete trial may contribute a result.
+
+## V9 separate fresh results · three owners per wave
+
+**Keep serial as the reference.** The [complete projection](../evidence/ft25_lanes_fresh.json)
+contains 336 offers and 672 typed native calls. Every profile reproduced
+the serial responses, including the failures on required abstentions.
+Three D3 processes improved correct pairs per minute in both orders
+on this draw. Two D3 processes lost in both. Neither result establishes
+a reliable desktop setting across both studies.
+
+The collection used the [independent commitment](../evidence/ft25_lanes_fresh_frozen.json)
+at M103. All 14 positions closed before reveal. The last stamp was
+`e39208c16d63b5fe259b65b92b9a7f4566a68a897d83938b6569d9a5b11bb393`.
+The monitoring connection broke during the fourth position. After
+reconnection the original job was still running, the third stamp matched
+and the checkout was unchanged. No replacement, retry or tuning. The
+series had 34 native launches, zero denials, timeouts, pressure events,
+OOMs or surviving processes. The interrupted M22 campaign remains
+unopened. Its different denominator is unchanged.
+
+### Correctness and abstentions
+
+Each row below aggregates both orders on the same 12 original questions
+and 12 reversals, 48 offers per profile. D1 got 16 right, D3 got 12
+right and both were right on 12. **None of the 24 mandatory abstentions
+got two correct replies.** D1 changed choice on two reversal comparisons
+and D3 on none. All 35 runtime comparisons preserved complete responses,
+probabilities, confidence, tokens, gates and routes. The two cuts gave
+different results on the same answers.
+
+| Existing cut | Disagree | Weak | Correct proposals | Incorrect proposals | Incorrect on mandatory holds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.75 | 20 | 20 | 4 | 4 | 4 |
+| 0.9204599109258311 | 20 | 28 | 0 | 0 | 0 |
+
+The last column is a subset of incorrect proposals. No threshold was
+changed. The lower cut yielded 0.267 correct proposals per minute
+serial and 0.280 with three D3 processes, with an equal rate of wrong
+proposals. All eight offers remain proposals. Formal adoptions and
+settlements in this experiment were zero. Business verification,
+financial writes and cost per settlement remain unmeasured.
+
+The independent source audit reconciled 52 original transaction rows
+before collection and at reveal, including every rival. Count them
+once regardless of reversals, repeats or controller count. All units
+here use scale two. The CNY sum exceeds signed 64-bit range.
+
+| Currency | Originals | Minor units |
+| --- | ---: | ---: |
+| CNY | 20 | 13000000000014965339 |
+| EUR | 5 | 2000000000008414044 |
+| GBP | 17 | 5000000000056156002 |
+| JPY | 4 | 1000000000000019179 |
+| USD | 6 | 5000000000004809405 |
+
+### Service costs and fairness
+
+| Profile | Both correct/min forward / reverse | Pooled | Charged s | CPU s/correct | Peak tree / anonymous GiB | Host verified P50 / P95 / max s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| serial | 0.816 / 0.789 | 0.802 | 897.473 | 271.393 | 4.577 / 1.150 | 37.049 / 59.682 / 61.862 |
+| paired13 | 0.781 / 0.696 | 0.736 | 978.229 | 257.573 | 4.573 / 1.149 | 38.671 / 69.448 / 74.234 |
+| barrier | 0.826 / 0.764 | 0.794 | 906.929 | 242.350 | 4.575 / 1.149 | 37.084 / 60.403 / 66.592 |
+| ahead | 0.736 / 0.754 | 0.745 | 966.775 | 248.970 | 4.576 / 1.149 | 41.898 / 66.137 / 68.379 |
+| unit | 0.482 / 0.461 | 0.471 | 1529.220 | 174.947 | 4.573 / 1.149 | 61.099 / 110.768 / 126.575 |
+| two | 0.676 / 0.604 | 0.638 | 1128.212 | 219.016 | 7.271 / 1.455 | 57.080 / 83.269 / 97.852 |
+| three | 0.846 / 0.835 | 0.840 | 856.674 | 215.662 | 9.967 / 1.761 | 46.136 / 57.615 / 58.119 |
+
+Charges cover preparation, all positions, cleanup and independent
+readback. The source denominator is small. The two visits repeat
+the same questions. Compared with serial, three D3 workers raised
+correct throughput by 3.70% forward and 5.81% in reverse, 4.76%
+pooled. CPU seconds per correct pair fell by 20.54% and verified
+P95 fell by 3.46%, while median latency rose by 24.53%. Peak sampled
+tree RSS rose by 117.75% and anonymous RSS by 53.11%. Shared file
+pages can be counted repeatedly. At the minimum only 157 MiB was
+left above the reservation including the 2 GiB guard. Do not infer
+enough room for a busy 16 GiB desktop.
+
+| Profile | First native start P50 / P95 / max s | First judge P50 / P95 s | Cold verified P50 / max s | Warm verified P50 / P95 s | Multi-owner overlap s | Most places overtaken |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| serial | 17.101 / 38.743 / 45.599 | 21.471 / 43.463 | 43.664 / 61.862 | 36.945 / 59.064 | 0 | 0 |
+| paired13 | 18.420 / 45.324 / 52.218 | 33.413 / 62.235 | 41.713 / 74.234 | 38.186 / 66.101 | 0 | 0 |
+| barrier | 16.662 / 39.742 / 43.026 | 27.867 / 51.718 | 38.287 / 57.616 | 35.314 / 60.403 | 0 | 0 |
+| ahead | 10.612 / 35.277 / 37.459 | 22.639 / 53.928 | 42.358 / 60.092 | 41.254 / 66.137 | 292.271 | 0 |
+| unit | 10.071 / 28.351 / 33.249 | 21.308 / 43.094 | 60.243 / 89.902 | 61.099 / 110.768 | 361.523 | 0 |
+| two | 0.004 / 30.637 / 33.447 | 24.656 / 52.155 | 52.240 / 83.269 | 57.080 / 81.438 | 841.825 | 1 |
+| three | 0.002 / 5.501 / 5.501 | 20.961 / 32.907 | 42.414 / 57.433 | 46.136 / 57.615 | 739.638 | 2 |
+
+Measure from wave arrival. Each profile had six cold offers and
+42 warm offers. Leave OS page caching uncontrolled. The original
+internal queue P50 / P95 was 17.099 / 38.742 s serial and 18.418 /
+45.323 s paired. The widest controller reached four simultaneous
+calls. Native D3 P95 rose from 16.450 s serial to 57.607 s there.
+Rapid dispatch does not guarantee rapid per-request service.
+All owners finished within the original 180 s. Each profile consumed
+19,788 D1 and 35,136 D3 input tokens, zero output tokens. No cache
+permission or measured hit count. These are first-judge times only.
+
+The development and fresh studies differ in question mix, token
+counts and wave width. Do not pool them or attribute the reversal
+to placement alone. Further placement tests require an independent
+design with width and inputs held fixed.
+
+### Recheck the fresh projection
+
+Run from the dedicated checkout root with `P=research/cloud_ai_runtime`.
+The verifier checks the published positions and the exact commitment
+at collection revision `a5d63090eb386d0d200c2c5dca77a1b52eea9815`.
+No model, unpublished label or mounted worker is needed.
+
+```sh
+python3 -B "$P/ft25/lane_verify.py" "$P/evidence/ft25_lanes_fresh.json" \
+  af5ec938b3b4f6d8d6f1afd8b7bd553217dcf0f937c877256ea2bbfb46b33293 \
+  "$P/evidence/ft25_lanes_fresh_frozen.json" \
+  6b39c4a12390c6f87fccfbad6ae90729a387d19e8f785cdad5d78cff4076b05e \
+  a5d63090eb386d0d200c2c5dca77a1b52eea9815
+```
+
+The verified summary including newline hashes to
+`f2c3a4dd6fc85912b48af7d04aefc79b9ebffacfd48405502972c473cd1ab946`.
