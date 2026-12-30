@@ -37,8 +37,26 @@ def test_the_number_above_goes_first(heading, above):
     assert read(heading, above=above) == (8, {OWN}, [])
 
 
-def test_a_number_in_the_name_of_the_file_goes_first_too():
-    assert read("相关账号", name=f"{OWN}.csv")[:2] == (8, {OWN})
+@pytest.mark.parametrize("name", [
+    OWN, f"虚构甲{OWN}流水", "流水_4200002026050112", "2026050100001234569", "流水20260501123456789012", "流水1777600000123456", "1920384756102938475",
+    "导出_000000012345", "客户号88012345678901", "协查函2026050100123456789号", "对方6000990000000000500", "620099******0019"])
+def test_another_number_in_the_name_of_the_file_leaves_the_column_and_asks_once(name):
+    """An order, a batch, a download or a time stands there as an account does: it takes no payment from the column."""
+    count, owns, asked = read("相关账号", name=f"{name}.csv")
+    assert (count, owns, [question["reason"] for question in asked]) == (8, {SECOND}, [table_import.UNSAID_OWN_REASON])
+
+
+def test_the_same_number_in_the_name_of_the_file_asks_nothing():
+    for name in (SECOND, "622800******0777"):
+        assert read("相关账号", name=f"{name}.csv") == (8, {SECOND}, [])
+
+
+@pytest.mark.parametrize("above", [
+    [["对方户名", "虚构乙", "账号", "6200990000000000500"]], [["收款人：虚构乙", "账号：6200990000000000500"]], [["对方户名：虚构乙 账号：6200990000000000500"]],
+    [["收款人：虚构乙"], ["账号：6200990000000000500"]], [["对方信息"], ["户名：虚构乙", "账号：6200990000000000500"]]])
+def test_a_number_behind_the_name_of_the_other_party_takes_no_payment_from_the_column(above):
+    count, owns, asked = read("相关账号", above=above)
+    assert (count, owns, [question["reason"] for question in asked]) == (8, {SECOND}, [table_import.UNSAID_OWN_REASON])
 
 
 @pytest.mark.parametrize("heading", UNSAID)

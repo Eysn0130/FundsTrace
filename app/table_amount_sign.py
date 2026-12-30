@@ -5868,8 +5868,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 outcomes[key] = (*outcomes[key][:3], False, f"{TURNED_DOUBT_REASON}。{likely[key]}")
         for key in against_flag.keys() & outcomes.keys():
             if outcomes[key][:3] == ("direction", by_key[key]["flag"], "explicit_direction") and not any(outcomes[key][4:]):
-                whole, beside = against_flag[key]
-                outcomes[key] = (*outcomes[key][:3], True, f"{ROWS_DOUBT_REASON if whole else ROW_DOUBT_REASON}。{beside}")
+                whole, doubt = against_flag[key]
+                outcomes[key] = (*outcomes[key][:3], True, f"{ROWS_DOUBT_REASON if whole else ROW_DOUBT_REASON}。{doubt}")
     # A row that writes no direction and that its neighbours in print do not read: the ledger rebuilt from its
     # balances may still have one place for it, as where rows of one moment are printed the other way round. What
     # an unknown code means is asked of the file. Any other question may have moved either way.

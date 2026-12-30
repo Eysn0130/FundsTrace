@@ -3448,32 +3448,35 @@ def _own_by_balance(headers, found, region_rows):
     if not (numbers and all(_party_number(key[0]) and alone.get(key) and all(alone[key]) for key in numbers)):
         return
     keys = {table_structure_reading.number_key(key[0]) for key in numbers}
-    stated = _own_stated_beside(found, region_rows)
+    stated, named = _own_stated_beside(found, region_rows)
+    printed = bool(stated)
+    stated = stated or named
     # 6200****0019 above is the number it leaves room for; one cut short or split otherwise is none that can be compared.
     keys_above = {key for key in keys if any(re.fullmatch(re.sub(r"(?:\\\*)+", r"\\d+", re.escape(number)), key) for number in stated)}
     stated = stated - {number for number in stated if "*" in number and keys_above} | keys_above
-    if len(keys) == 1 and stated and not keys & stated:
+    if len(keys) == 1 and printed and not keys & stated:
         return  # The number the statement prints as its own goes before one that a single running balance allows as well.
+        # One in a name does not: an order, a batch, a download or a time is written there too. The column counts and is asked about.
     found["self_account"] = [item]
     if stated and not stated <= keys or len(keys) == 1 and not stated:
         found["trade_time"][0]["own_pair"] = "unsaid"  # Counts, and asks once whose the number is.
 
 
 def _own_stated_beside(found, region_rows):
-    """The own numbers written outside the rows of payments: above the heading or on a line between the rows, else a line
-    of a name and a number, else in the name of the sheet or the file."""
+    """(own numbers written outside the rows of payments: above the heading or on a line between the rows, else on a line of
+    a name and a number; else those in the name of the sheet or the file)."""
     rows, first = region_rows[:2]
     paid = lambda row: bool(row) and any(_time(_value(row, item)) is not None for item in found["trade_time"])
-    lines = [row for row in rows[:first - 1] if not paid(row)], [row for row, _words in _region_rows(rows, first) if row and not paid(row)]
+    lines = table_structure_reading.without_other_party([row for row in rows[:first - 1] if not paid(row)], _text), [row for row, _words in _region_rows(rows, first) if row and not paid(row)]
     if stated := set().union(*(table_structure_reading.stated_own_numbers(some, _text) for some in lines)):
-        return stated
+        return stated, set()
     if stated := {table_structure_reading.number_key(cell["value"]) for some in lines
                   if (found_above := table_structure_reading.own_account(some, _text)) and found_above["status"] != "one" for cell in found_above["cells"]}:
-        return stated
-    if pair := table_unseen_headings.holder_and_number(rows[:first - 1], _text):
-        return {table_structure_reading.number_key(pair[1]["value"])}
+        return stated, set()
+    if pair := table_unseen_headings.holder_and_number(lines[0], _text):
+        return {table_structure_reading.number_key(pair[1]["value"])}, set()
     names = [region_rows[2]] if len(region_rows) > 2 else []
-    return {number["value"] for name in (*names, table_structure_reading.source_name())
+    return set(), {number["value"] for name in (*names, table_structure_reading.source_name())
             for number in table_structure_reading.named_accounts(name) if not number["doubtful"]}
 
 
@@ -6102,11 +6105,41 @@ def _book_key(own_account, region_header, row, candidates):
     return _text(own_account["cell"]["value"]) if own_account else "", tuple(region_header or ()), _own_ledger(row, candidates)
 
 
-def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=()):
+_DAY_ROWS = 200  # rows either way among which the payment that explains a balance is looked for
+
+
+def _explained_beside(row, candidates, balance, ledger, rows):
+    """Whether an opposite payment of the same amount, book and day leads to the balance of ``row`` or on from it: a file
+    without clocks may print the payments of a day in another order than they were made (in, in, out for in, out, in).
+    The balances of the next day must run on from this row, and all payments of the day lead to it from the day before:
+    else the day ended elsewhere, and the row may be a line."""
+    def clocked(line):
+        return bool(set(re.findall(r"\d{1,2}:\d{2}(?::\d{2})?", " ".join(map(str, _entry_clock(line, candidates))))) - {"00:00", "0:00", "00:00:00", "0:00:00"})
+    moved, day, balances, back, later = _movement(row, candidates)[0], str(_row_time(row, candidates))[:10], candidates["balance"][0], False, {}
+    earlier, total = {}, Decimal(0)
+    if clocked(row):
+        return False
+    for other in rows:
+        if (when := _row_time(other, candidates)) is None or _own_ledger(other, candidates) != ledger:
+            continue
+        came, left = _movement(other, candidates)[0], _money(_value(other, balances), balances)[0]
+        if str(when)[:10] == day:
+            if clocked(other):
+                return False
+            back, total = back or came == -moved and left == balance - moved, total + came
+        elif str(when)[:10] > day and came and left is not None:
+            later.setdefault(str(when)[:10], []).append(left - came)
+        elif came and left is not None:
+            earlier.setdefault(str(when)[:10], []).append(left)
+    return back and bool(later) and balance in later[min(later)] and (not earlier or balance - total in earlier[max(earlier)])
+
+
+def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(), others=lambda: ()):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
 
-    ``word`` None: the row says nothing of the kind, and its amount is its balance. It is no payment where the row
-    before has that balance already and nobody is named: whatever moves money moves the balance.
+    ``word`` None: the row says nothing of the kind, and its amount is its balance. Where the row before has that
+    balance already and nobody is named it may be a balance line, but figures alone leave no row out: it counts and asks
+    (LIKE_BALANCE_REASON), unless it names a kind of posting or a payment of the day explains its balance (``others``).
 
     ``previous`` is the last transaction row above it in the same book, ``first`` whether the book has none so far.
     A balance word counts only where the balance of a real neighbour moves by exactly the amount of the row. A zero
@@ -6134,9 +6167,17 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     and abs(above - balance) == abs(_movement(previous, candidates)[0]))
     older = below if newest_first else previous
     before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
+    says = [_text(_value(row, {"index": at})) for at in {*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
+                                                         *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))}]
+    posting = any(map(table_row_doubts.names_posting, says))
     if kind is None:
-        return ("本行的金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
-                if balance is not None and abs(balance) == amount and before == balance else None)
+        if balance is None or abs(balance) != amount or before != balance:
+            return None
+        if said := next(filter(table_row_doubts.ends_in_balance, says), None):
+            return f"本行写「{said}」，金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+        return None if posting or _explained_beside(row, candidates, balance, ledger, others()) else table_row_doubts.LIKE_BALANCE_REASON
+    if posting and kind == "carried" and table_row_doubts.names_balance(text):
+        return None  # 消费 paid from the 余额.
     heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"
     if kind == "carried":
         if balance is None or abs(balance) != amount:
@@ -7889,7 +7930,7 @@ _LABELLED_OTHERWISE = re.compile(r"^\s*((?:本方|银行|客户|查询)?(?:[账�
 
 
 # Words of an account in a label nobody listed (账户代码, 存折号, 卡片编号); 对账单编号 and 记账号 number something else.
-_ACCOUNT_IN_LABEL = re.compile(r"[账帐卡折]")
+_ACCOUNT_IN_LABEL = re.compile(r"[账帐卡折]|(?<![a-z])(?:account|acct|a/c|card)", re.I)
 _NOT_OF_AN_ACCOUNT = re.compile(r"对[账帐]|[账帐][单期页簿目龄]|[记入到挂过销报][账帐]|发卡|卡种|折[扣算合旧]|[账帐]务")
 _LABEL_AND_NUMBER = re.compile(r"\s*([^\d:：]{2,20}?)\s*(?:[:：为是]|[【\[(（〔])?\s*(\d[\d \-]{6,28}\d)\s*[】\])）〕]?\s*")
 
@@ -7928,8 +7969,17 @@ def _labelled_in_other_words(block, digits):
     return [*block[:at], (block[at][0], texts), *block[at + 1:]], label
 
 
+_BALANCE_RUNS_ON = "balance"
+
+
 def _of_an_unsaid_label(account):
     return bool(account) and any("unsaid_label" in item for item in account["candidates"].get("self_account", ()))
+
+
+def _of_a_name(account):
+    """The own number of an account that stands only in the name of the file or the sheet, else None."""
+    return next((item["source_component"] for item in account["candidates"].get("self_account", ())
+                 if item.get("basis") == table_structure_reading.NAMED_ACCOUNT_BASIS), None) if account else None
 
 
 def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(), strict=False, included=None):
@@ -7969,8 +8019,11 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         entries += 1
         if block:
             worded = None
-            if (not strict and entries > 1 and table_structure_reading.clocks_and_parties() and not says(block) and not _balance_goes_on(paid, row, candidates)
-                    and (worded := _labelled_in_other_words(block, _account_digits(current)))):
+            if (not strict and entries > 1 and table_structure_reading.clocks_and_parties() and not says(block)
+                    and (worded := _labelled_in_other_words(block, _account_digits(current)))
+                    # A word for an account begins one wherever the balance stands: two that meet at 0.00 join by chance (ruling of
+                    # 2026-12-30). A word nobody knows does where the balance does not run on across it.
+                    and (_ACCOUNT_IN_LABEL.search(worded[1]) and not _NOT_OF_AN_ACCOUNT.search(worded[1]) or not _balance_goes_on(paid, row, candidates))):
                 block = worded[0]
             labelled += entries > 1 and says(block)
             numbered += entries > 1 and names(block)
@@ -7986,6 +8039,13 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
             if worded and isinstance(account, dict):
                 own = account["candidates"]["self_account"]
                 account = {**account, "candidates": {**account["candidates"], "self_account": [{**item, "unsaid_label": worded[1]} for item in own]}}
+            elif (isinstance(account, dict) and entries > 1 and current and not strict and table_structure_reading.clocks_and_parties()
+                    and _account_digits(account) != _account_digits(current) and _balance_goes_on(paid, row, candidates)
+                    and any(_money(_value(paid, item), item)[0] for item in candidates.get("balance", ()))):
+                # The line says another account, the balance says the same one: the line counts, and is asked about once.
+                # From 0.00 every new account starts, so there the balance contradicts nothing (ruling of 2026-12-30).
+                account = {**account, "candidates": {**account["candidates"], "self_account": [
+                    {**item, "unsaid_label": _BALANCE_RUNS_ON} for item in account["candidates"].get("self_account", ())]}}
             if account is not _GOES_ON:
                 current = found[number] = account
                 known = _known_names(account)
@@ -13038,7 +13098,8 @@ def _certain_times(row, candidates):
                 if (day := _time(packed[1])) is not None and (clock or not _writes_a_day(packed[2])):
                     item = {**item, "source_component": day.date().isoformat() + (f" {clock.isoformat()}" if clock else "")}
             elif (day := _DAY_THEN.fullmatch(text) or clocks and re.fullmatch(rf"({_WHOLE_DAY})(?:[ T]+|(?<=日)){_UNREAD_CLOCK.pattern}", text)) and _time(text) is None and _time(day[1]) is not None and not (
-                    table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
+                    # A clock with its offset (10:00:20+08:00) is read with it further on.
+                    table_time_formats.source_time_value(text)["offset"] is not None or table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
     written = [(_norm(item.get("source_name", "")) in _CLOCK_HEADERS, _time(value).date()) for item in kept["trade_time"]
@@ -15161,6 +15222,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
 OWN_PAIR_REASON = "本表一列里几个号码轮流出现，余额跨这些号码连续变动：像是同一户的账户和它的卡，也可能是往来对方的号码；各行已照这些都是本方的计入，全表只问这一次"
 UNSAID_LABEL_REASON = "表内两笔之间有一行写着一个号码，它的说明不是程序认识的本方账号写法；以下各行已照这个号码是本方账号计入，全表只问这一次"
 UNSAID_OWN_REASON = "这一列的列名没有说明号码是谁的，只有余额在各号码下连续变动；表上方没有写明本方账号，或写明的是另一个号码。各行已照这一列是本方账号计入，全表只问这一次"
+RUNS_ON_REASON = "表内两笔之间有一行写明另一个账号，而余额跨过这一行仍连续变动：两者互相矛盾。以下各行已照新写明的账号是本方账号计入，全表只问这一次"
+NAMED_OWN_REASON = "本方账号只写在文件名或工作表名里，表内没有写明；名称里的号码也可能是单号、批次号或往来对方的账号。各行已照这个号码是本方账号计入，全文件只问这一次"
 OTHER_ACCOUNT_REASON = "表上方写有账号，而本表像是往来账或明细账：看不出这是该账号自己的流水，还是与该账号的户主往来的账；各行已照该账号是本方账号计入，全表只问这一次"
 COLUMN_OF_OTHERS_REASON = "用户指明这些号码不是本方的；本方账号未知，未计入资金统计"
 DEALINGS_REASON = "用户指明表上方的账号不是本方的，本表是与其户主往来的账；本方账号未知，未计入资金统计"
@@ -19773,6 +19836,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     asked_states = set()  # Members whose unexplained status codes were asked about.
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     open_accounts = defaultdict(list)  # (member, header row) of a ledger that may print another party's account above it: its rows
+    named_owns, stated_owns, told_names = {}, set(), {}  # {table: its own number that only a name holds}, the own numbers written inside the file, {number of a name: the user's word}
     named_others = Counter()  # by the same table: its rows that name another account beside the one above, which is the holder's then
     asked_currencies = set()  # (member, a currency written so that nobody can read it): asked about
     original_pairs, account_currencies, product_accounts = {}, {}, {}
@@ -20286,7 +20350,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     lambda waits: any(map(table_second_part.contradicted, parts(waits))))
 
         for index, row in enumerate(raw_rows, start=1):
-            one_code = counts = stands = counted_total = None
+            one_code = counts = stands = counted_total = like_balance = None
             interpreted = summable = False
             above, above_row = above_row, row
             if not index % 1024:
@@ -21369,13 +21433,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     counter_column = headers.index("交易对手账卡号") + 1
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "reason": f"R{index}C{agent_column} 与 R{index}C{counter_column} 的收付端点未能同时核准，保留原行待核。"}
-                if (result is not None and result.get("self_account") and _table_account(sheet["path"], document["header_rows"]) == "dealings"
+                if (in_name := _of_a_name(own_account)) and document["header_rows"] and table_structure_reading.clocks_and_parties():
+                    named_owns[(sheet["path"], document["header_rows"][-1])] = in_name
+                    if said := _table_account(sheet["path"], document["header_rows"]):
+                        told_names[in_name] = said
+                if (result is not None and result.get("self_account") and (_table_account(sheet["path"], document["header_rows"])
+                                                                                     or told_names.get(_of_a_name(own_account))) == "dealings"
+                        # What the user says of the number in a name says nothing of one a line between the rows states.
+                        and (_of_a_name(own_account) or (sheet["path"], *document["header_rows"][-1:]) not in named_owns)
                         # Asked of a line between the rows, the answer is of the rows below that line.
                         and (_of_an_unsaid_label(own_account) or not any(map(_of_an_unsaid_label, (own_segments or {}).values())))
                         and (any("own_pair" in item for item in candidates.get("trade_time", ())) or not any(
                             item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())))):
                     result, disposition, reason = None, "unresolved", "missing_identity"
-                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": COLUMN_OF_OTHERS_REASON if _of_an_unsaid_label(own_account) or any("own_pair" in item for item in candidates.get("trade_time", ())) else DEALINGS_REASON}
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": COLUMN_OF_OTHERS_REASON if _of_an_unsaid_label(own_account) or _of_a_name(own_account) or any("own_pair" in item for item in candidates.get("trade_time", ())) else DEALINGS_REASON}
                 if result is not None and (conflict := withdrawal_conflicts.get(index)):
                     header, column, note_row, note_column = conflict
                     if header != document["header_rows"][-1] or actual_mode != "B":
@@ -21524,7 +21595,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
                                               islice(raw_rows, index, None), region_header, last_entry.get("order"),
-                                              own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else ())
+                                              own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
+                                              lambda: raw_rows[max(index - 1 - _DAY_ROWS, header_no):index + _DAY_ROWS])
+                    if like_balance := doubt == table_row_doubts.LIKE_BALANCE_REASON:
+                        # Only its figures liken it to a balance: it counts, and asks until the user has said so.
+                        if not counts:
+                            parsed_details.setdefault(table_amount_sign.QUESTION, table_amount_sign.question(
+                                {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status"))
+                        doubt = None
                     if doubt:
                         doubt_question = table_amount_sign.question(
                             {"counted", "not_counted"}, _question_cells(row, candidates, ()),
@@ -21540,7 +21618,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                             "override": sign_override, "role": sign_role}
                             found = (None, *counted_total[:2], {"reason": counted_total[2]}) if counted_total else read_row(money_row)[0]
                         # Counted either way, it stands in the currency and amount it is booked in.
-                        stands, doubtful = (result, disposition, reason) if found[1] == "accepted" else found[:3], bool(one_code or found[3].get(OPEN_STATUS) or json.loads(
+                        stands, doubtful = (result, disposition, reason) if found[1] == "accepted" else found[:3], bool(one_code or like_balance or found[3].get(OPEN_STATUS) or json.loads(
                             found[3].get(table_amount_sign.QUESTION) or "{}").get("field") == "status")
                         if counts == "counted" and disposition == "accepted" and found[3].get(OPEN_STATUS):
                             asked_states.add(sheet["path"])   # The one question of its member is answered.
@@ -21799,19 +21877,26 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (disposition == "accepted" and table_amount_sign.QUESTION not in details
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
+            if disposition == "accepted" and result is not None and result.get("self_account") and not _of_a_name(own_account):
+                stated_owns.add(table_structure_reading.number_key(result["self_account"]))
             whose, pair = None, next((item["own_pair"] for item in candidates.get("trade_time", ()) if "own_pair" in item), None)
             if pair is None and _of_an_unsaid_label(own_account):
-                pair = "label"
-            if reason == "missing_identity" and _table_account(sheet["path"], document["header_rows"]) == "dealings":
+                pair = "runs_on" if any(item.get("unsaid_label") == _BALANCE_RUNS_ON for item in own_account["candidates"]["self_account"]) else "label"
+            if pair is None and table_structure_reading.clocks_and_parties() and (in_name := _of_a_name(own_account)):
+                pair = "named"
+            if reason == "missing_identity" and (_table_account(sheet["path"], document["header_rows"])
+                                                 or told_names.get(_of_a_name(own_account))) == "dealings":
                 details["reason"] = COLUMN_OF_OTHERS_REASON if pair else DEALINGS_REASON
             if (disposition == "accepted" and sign_book and result.get("self_account")
                     and (pair or owed_tables.another_account(sign_book))
                     and not _table_account(sheet["path"], document["header_rows"])
                     and (pair or not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())))):
                 account_table = sheet["path"], *document["header_rows"][-1:]
+                if pair == "named":
+                    named_owns[account_table] = in_name
                 named_others[account_table] += (not pair and bool(result.get("payer_account") and result.get("payee_account")))
                 whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
-                    {"statement", "dealings"}, _question_cells(row, candidates), {True: OWN_PAIR_REASON, "unsaid": UNSAID_OWN_REASON, "label": UNSAID_LABEL_REASON}.get(pair, OTHER_ACCOUNT_REASON), field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
+                    {"statement", "dealings"}, _question_cells(row, candidates), {True: OWN_PAIR_REASON, "unsaid": UNSAID_OWN_REASON, "label": UNSAID_LABEL_REASON, "named": NAMED_OWN_REASON, "runs_on": RUNS_ON_REASON}.get(pair, OTHER_ACCOUNT_REASON), field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
             if unsaid and disposition == "accepted" and result is not None and table_amount_sign.PARTY_FIELD not in details and (
                     cut := unsaid.damaged(sheet["path"], row, row_candidates)):
                 details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
@@ -22226,13 +22311,21 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     record["details"] = details_pool.pack(details) if details_pool is not None else details
             details = {**found[0]["details"], table_amount_sign.QUESTION: found[1]}
             found[0]["details"] = details_pool.pack(details) if details_pool is not None else details
+    names_asked = set(told_names)
     for account_table, asking in open_accounts.items():
+        # The number of a name asks once for the file, and not at all where a table of the file writes it as its own.
+        # A question of another kind in the same table stays.
+        if (in_name := named_owns.get(account_table)) and any(whose and json.loads(whose)["reason"] != NAMED_OWN_REASON for _, whose in asking):
+            asking = [(record, whose if whose and json.loads(whose)["reason"] != NAMED_OWN_REASON else "") for record, whose in asking]
+        elif in_name and (in_name in stated_owns or in_name in names_asked):
+            continue
         if named_others[account_table] * 2 >= len(asking):
             continue
         # Once a table, at the first row that asks nothing else; where each row asks, once one of them is answered. A row
         # that names the row asking for its direction is open by that, and names this one when the answer has it read again.
         if found := next(((record, whose) for record, whose in asking if whose and record["disposition"] == "accepted"
                           and table_amount_sign.QUESTION not in record["details"]), None):
+            names_asked |= {in_name} - {None}
             for record, _ in asking:
                 if record["disposition"] == "accepted" and (record is found[0] or table_amount_sign.QUESTION not in record["details"]):
                     details = {**record["details"], table_amount_sign.QUESTION: found[1]} if record is found[0] else {

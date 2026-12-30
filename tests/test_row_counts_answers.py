@@ -456,3 +456,18 @@ def test_both_are_not_said_to_count_where_the_second_cannot(client, database, ma
     assert said.status_code == 200 and waited(database, said.json()["import_id"])["error_code"] == "answer_pair_unread"
     assert "另一行另有内容读不出" in client.get(f"/api/v1/cases/{case}/imports/{said.json()['import_id']}").json()["error"]
     assert _journal(database, case) == before
+
+
+def test_a_counted_row_that_only_looks_like_a_balance_takes_both_answers(client, database, make_case):
+    case, _ = _import(client, make_case, CASES["status, a row like a balance"][0])
+    before = _journal(database, case)
+    [row] = _asks(before)
+    assert before[row][0] == "imported" and _review(client, database, case)[row]["row_status"]["value"] is None
+    for value in ("counted", "not_counted"):
+        _told(client, database, case, row, value)
+        after = _journal(database, case)
+        assert after[row][0] == ("imported" if value == "counted" else "non_transaction") and sign.QUESTION not in after[row][2]
+        assert sign.ANSWER_AGAINST not in after[row][2] and source_ledger.open_questions(int(case)) == []
+        assert {at: item for at, item in after.items() if at != row} == {at: item for at, item in before.items() if at != row}
+    _told(client, database, case, row, None)
+    assert _journal(database, case) == before
