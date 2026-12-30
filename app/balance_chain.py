@@ -850,7 +850,7 @@ def _opens(case_id, row, opening):
     """Whether a ledger's first record says by itself what the account held before it, none of it owed. Its way is stated
     by a flag or column, or by the payer, the payee and the own account written side by side."""
     moves, key = _moves(row), int(row["id"])
-    return (key in ({int(opening)} if isinstance(opening, int) else set(opening)) and row["balance"] is not None and len(moves) == 1
+    return (key in ({int(opening)} if isinstance(opening, (int, str)) else set(opening)) and row["balance"] is not None and len(moves) == 1
             and Decimal(row["balance"]) - moves[0] >= 0
             and (key in _written_ways(case_id, [key])[0] or _parties_written(case_id, key)) and not off_chain(case_id, [key]))
 

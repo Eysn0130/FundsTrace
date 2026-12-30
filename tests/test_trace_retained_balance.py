@@ -45,6 +45,13 @@ def _step(client, cid, anchor):
     return step
 
 
+def _kept(client, cid, anchor):
+    """The step without what the balances prove of the payments after the next one (``test_trace_later_shares``)."""
+    step = _step(client, cid, anchor)
+    assert ("proof" in step) == ("row_ids" in step) == (step.get("conditional_range") is True)
+    return {key: value for key, value in step.items() if key not in {"conditional_range", "row_ids", "proof", "used_up", "left_out"}}
+
+
 def test_it_names_the_next_debit_and_follows_imports_and_withdrawals(client, make_case):
     cid = make_case("SYN retained")
     anchor = _start(client, cid)
@@ -54,7 +61,7 @@ def test_it_names_the_next_debit_and_follows_imports_and_withdrawals(client, mak
     def retained():
         assert graph(client, cid)["trace_pending"] == []
         assert graph(client, cid)["tracked_ids"] == [int(anchor)]
-        assert _step(client, cid, anchor) == _UNTIL
+        assert _kept(client, cid, anchor) == _UNTIL
     retained()
     _reopen()
     retained()
@@ -77,23 +84,21 @@ def test_the_record_after_the_next_debit_is_part_of_the_proof(client, make_case)
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     anchor = rows_by(client, cid)[B, A, "100.00"]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor) == _UNTIL
+    assert _kept(client, cid, anchor) == _UNTIL
     batch = imported(client, cid, statement(A, ("2026-05-22 12:00:00", E, "出", "2.00")), "late.csv")
     assert _step(client, cid, anchor)["rule"] == "window_empty"
     assert [item["reason"] for item in graph(client, cid)["trace_pending"]] == ["window_empty"]
     client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _step(client, cid, anchor) == _UNTIL
+    assert _kept(client, cid, anchor) == _UNTIL
     assert not graph(client, cid)["trace_pending"]
 
 
-@pytest.mark.parametrize("change", ["gap", "no_later_record", "overdraft", "no_balance", "day_only"])
+@pytest.mark.parametrize("change", ["gap", "overdraft", "no_balance", "day_only"])
 def test_an_open_ledger_stays_undecided(client, make_case, change):
     cid = make_case("SYN not retained")
     rows = list(_ROWS)
     if change == "gap":
         rows[2] = (*rows[2][:4], "249.01")
-    elif change == "no_later_record":
-        rows.pop()
     elif change == "overdraft":
         rows = [(*row[:4], balance) for row, balance in zip(rows, ("-1.00", "99.00", "149.00", "29.00", "28.00"), strict=True)]
     elif change == "no_balance":
@@ -106,18 +111,26 @@ def test_an_open_ledger_stays_undecided(client, make_case, change):
     assert "until" not in step and step["rule"] != "retained_until"
 
 
+def test_a_ledger_that_ends_with_the_next_debit_shows_it_still_there(client, make_case):
+    """The balance runs on from the receipt to that payment. What the file does not reach any more changes none of it."""
+    cid = make_case("SYN ends with it")
+    anchor = _start(client, cid, _ROWS[:-1])
+    trace(client, cid, anchor)
+    assert _kept(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
+
+
 def test_a_ledger_that_begins_with_the_inflow_shows_it_still_there(client, make_case):
     """199.00 after 100.00 came in, and never less until the next payment: what came before the file does not matter."""
     cid = make_case("SYN begins with it")
     anchor = _start(client, cid, _ROWS[1:])
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
+    assert _kept(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
     # A record from years before that does not lead to its 99.00 reaches the step, though no day of it is near.
     early = statement(A, ("2024-01-02 09:00:00", E, "进", "5.00")).decode().splitlines()
     batch = imported(client, cid, f"{early[0]},余额\n{early[1]},5.00\n".encode(), "early.csv")["result"]["batch_id"]
     assert _step(client, cid, anchor)["rule"] == "window_empty" and graph(client, cid)["trace_pending"]
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
-    assert _step(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
+    assert _kept(client, cid, anchor) == _UNTIL and not graph(client, cid)["trace_pending"]
 
 
 @pytest.mark.parametrize("first", [True, False])
@@ -153,14 +166,14 @@ def test_waiting_rows_block_only_when_they_could_cancel_out(client, make_case, r
     cid = make_case("SYN waiting rows")
     anchor = _start(client, cid)
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor) == _UNTIL
+    assert _kept(client, cid, anchor) == _UNTIL
     batch = imported(client, cid, _waiting(*rows, own=own), "waiting.csv")
     assert db.q_raw("""select count(*) n from import_records where case_id=? and disposition in ('unresolved','review')""",
                     [cid]) == [{"n": len(rows)}]
     assert (_step(client, cid, anchor)["rule"] == "window_empty") is blocked
     assert bool(graph(client, cid)["trace_pending"]) is blocked
     client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _step(client, cid, anchor) == _UNTIL
+    assert _kept(client, cid, anchor) == _UNTIL
 
 
 CARD = "6217000010000009"
@@ -189,7 +202,7 @@ def test_a_transfer_to_the_accounts_own_card_is_still_a_debit(client, make_case,
     trace(client, cid, anchor)
     step = _step(client, cid, anchor)
     if after:  # 199.00, 249.00, then 59.00: all of it was there until the move.
-        assert step == {**_UNTIL, "until": "2026-05-19 10:30:00"}
+        assert _kept(client, cid, anchor) == {**_UNTIL, "until": "2026-05-19 10:30:00"}
     else:  # 190.00 left out of 199.00, as in any debit of another amount: how much of the 100.00 went is not told.
         assert step["rule"] == "no_exact_amount"
         assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "no_exact_amount"}]
@@ -215,7 +228,7 @@ def test_a_move_inside_the_account_that_states_no_way_refuses(client, make_case,
         assert _step(client, cid, anchor)["rule"] == "window_empty"
         assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "window_empty"}]
     else:
-        assert _step(client, cid, anchor) == _UNTIL
+        assert _kept(client, cid, anchor) == _UNTIL
 
 
 @pytest.mark.parametrize("clock,proven", [("2026-05-19 09:30:00", False), ("2026-05-19", False), ("2026-05-17 09:30:00", True)])
@@ -259,7 +272,7 @@ def test_a_transfer_to_the_own_card_at_the_time_of_the_next_debit_does_not_depen
     anchor = _start(client, cid, [*_ROWS[:3], *tied, ("12:00:00", E, "出", "1.00", "125.00")])
     imported(client, cid, _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00"))), "card.csv")
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor) == _UNTIL
+    assert _kept(client, cid, anchor) == _UNTIL
 
 
 @pytest.mark.parametrize("raw", [A, " ".join(A[i:i + 4] for i in range(0, len(A), 4))], ids=["plain", "spaced"])
@@ -270,7 +283,7 @@ def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_sp
     client.post("/api/main-accounts", json={"case_id": cid, "account": raw}).raise_for_status()
     [row] = db.q_raw("select id from effective_flows where case_id=? and payer_account=? and amount=100", [cid, B])
     trace(client, cid, row["id"])
-    assert _step(client, cid, row["id"]) == _UNTIL
+    assert _kept(client, cid, row["id"]) == _UNTIL
     clock, payee, amount = shown
     imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 {clock},{A},{payee},{amount}\n".encode(), "two.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
@@ -282,7 +295,7 @@ def test_a_payment_in_a_table_with_no_own_column_refuses_however_the_own_file_sp
         # The table of payers and payees prints the next debit itself: one payment (the ruling of 2026-12-24).
         printed = {row["id"] for row in db.q_raw("select id from flows where case_id=? and amount=120", [cid])}
         assert len(printed) == 2 and {row["flow_id"] for row in db.q_raw("select flow_id from same_side_folds where case_id=?", [cid])} == printed
-        assert _step(client, cid, row["id"]) == _UNTIL
+        assert _kept(client, cid, row["id"]) == _UNTIL
     else:
         assert _step(client, cid, row["id"])["rule"] == "window_empty"
 
@@ -296,7 +309,7 @@ def test_the_next_debit_in_a_table_with_no_own_column_is_that_debit_however_the_
     [row] = db.q_raw("select id from effective_flows where case_id=? and payer_account=? and amount=100", [cid, B])
     imported(client, cid, f"交易时间,付款账号,收款账号,交易金额\n2026-05-19 11:00:00,{A},{D},120.00\n".encode(), "two.csv")
     trace(client, cid, row["id"])
-    assert _step(client, cid, row["id"]) == _UNTIL
+    assert _kept(client, cid, row["id"]) == _UNTIL
     assert db.q_raw("select count(*) n,count(distinct kept_id) kept from same_side_folds where case_id=?", [cid]) == [{"n": 2, "kept": 1}]
 
 
@@ -308,7 +321,7 @@ def test_untimed_rows_are_the_accounts_under_any_number_it_is_known_by(client, m
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     anchor = rows_by(client, cid)[B, A, "100.00"]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor) == _UNTIL
+    assert _kept(client, cid, anchor) == _UNTIL
     waiting = statement(own, ("", counter, "进", "80.00"), ("", counter, "出", "80.00")).split(b"\n", 1)[1]
     imported(client, cid, statement(D, ("2025-01-02 09:00:00", E, "出", "9.00")) + waiting, "untimed.csv")
     assert (_step(client, cid, anchor)["rule"] == "window_empty") is blocked
@@ -489,7 +502,7 @@ def test_the_answer_is_named_kept_in_a_package_and_open_to_the_user(client, make
     imported(client, cid, _waiting(("2026-08-01 10:30:00", "4.00", "CNY"), ("2026-08-01 10:40:00", "4.00", "CNY")), "later.csv")
     restored = restored_from(client, cid)
     moved = rows_by(client, restored)[B, A, "100.00"]
-    assert _step(client, cid, anchor) == _step(client, restored, moved) == _UNTIL
+    assert _kept(client, cid, anchor) == _kept(client, restored, moved) == _UNTIL
     assert not graph(client, restored)["trace_pending"]
     # The user may still say where the money went; the answer is kept as theirs.
     chosen = rows_by(client, cid)[A, D, "120.00"]

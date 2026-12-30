@@ -414,8 +414,16 @@ def test_disjoint_printed_blocks_with_a_closed_clock_chain(client, make_case, lo
     assert not runtime.seen
 
 
-@pytest.mark.parametrize("damage", ["prior", "next", "overlap", "unobserved",
-                                    "prior_currency", "next_currency", "overdraft"])
+@pytest.mark.parametrize("damage", ["overlap", "overdraft"])
+def test_printed_blocks_whose_balances_leave_one_order_are_followed(client, make_case, damage):
+    """The payment states the receipt's own time, or an older debt was paid off just before the receipt. The balances run
+    0.00, 100.03, 80.02 in one order only, and nothing was in the account before: the 20.01 is the receipt's either way."""
+    cid, anchor, debit = _two_reverse_blocks(client, make_case, damage)
+    assert trace(client, cid, anchor)["picked_ids"] == [debit]
+    assert graph(client, cid)["trace_pending"] == []
+
+
+@pytest.mark.parametrize("damage", ["prior", "next", "unobserved", "prior_currency", "next_currency"])
 def test_disjoint_printed_blocks_require_both_neighbours_and_clear_times(client, make_case, damage):
     cid, anchor, _ = _two_reverse_blocks(client, make_case, damage)
     assert trace(client, cid, anchor)["picked_ids"] == []
@@ -822,7 +830,8 @@ def test_unproved_route_uses_physical_duplicate_and_empty_headings(client, make_
 
 @pytest.mark.parametrize("clock,proved", [
     ("20260102113422", True), ("2026-06-01 11:34:22", True), ("2026-05-01 10:30:00", False),
-    ("2026-05-02 23:00:00", False), ("", False), ("not-a-date", False)])
+    # Later than every payment of the window, by its clock and by where the file prints it: it hides none of them.
+    ("2026-05-02 23:00:00", True), ("", False), ("not-a-date", False)])
 def test_only_an_independently_dated_gap_outside_the_full_window_can_be_excluded(
         client, make_case, clock, proved):
     cid = make_case("SYN independent unresolved source clock")
@@ -1009,8 +1018,12 @@ def test_zero_entry_cannot_end_the_competition_interval(client, make_case):
                  ("2026-05-01 11:00:00", D, "出", "30.02"),
                  ("2026-05-02 12:00:00", B, "进", "0.00"),
                  ("2026-05-20 12:00:00", B, "进", "10.00"))
-    raw += f"2026-05-10 10:30:00,,合成甲,{B},合成乙,出,12.00,CNY,0.00,转账\n".encode()
+    # They take each other back: A's closed balances would show one alone. In a file of their own nothing but the clock
+    # says that they come after the payments.
+    alone = raw.splitlines(keepends=True)[0] + "".join(
+        f"2026-05-10 10:30:00,,合成甲,{B},合成乙,{side},12.00,CNY,0.00,转账\n" for side in "出进").encode()
     imported(client, cid, raw, "zero-marker.csv")
+    imported(client, cid, alone, "unposted.csv")
     assert db.q_raw("select count(*) n from effective_visible_flows where case_id=? and amount=0", [cid]) == [{"n": 1}], db.q_raw(
         "select source_row,disposition,reason_code from import_records where case_id=?", [cid])
     assert not db.q_raw("select 1 from effective_flows where case_id=? and amount=0", [cid])

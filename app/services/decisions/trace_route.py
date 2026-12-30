@@ -5,6 +5,7 @@ outflows or a conditional range. The product rereads the bound originals
 and computes all feasible shares before publishing, never using FIFO or
 a counterparty-column receipt as a destination.
 """
+from decimal import Decimal
 from functools import cache
 from hashlib import sha256
 import json
@@ -138,7 +139,7 @@ def revoke(case_id, canvas_id, tickets):
 
 
 def _originals(case_id, revision, rows):
-    """A repeated full book can corroborate a window, never fill a gap in another one."""
+    """A repeated full book can corroborate a window. Files that each hold a part of it are read together (`_parts`)."""
     ids = [row["id"] for row in rows]
     books, facts = {}, {}
     by_id, layouts = {row["id"]: row for row in rows}, {}
@@ -156,8 +157,10 @@ def _originals(case_id, revision, rows):
         if key in book or facts.setdefault(key, fact) != fact:
             return
         book[key] = loc
-    if not books or any(len(book) != len(ids) for book in books.values()):
+    if not books:
         return
+    if any(len(book) != len(ids) for book in books.values()):
+        return _parts(case_id, revision, rows, list(books.values()))
     if len(books) == 1:
         return _book(case_id, revision, rows, next(iter(books.values())))
     # Only registrations already linked to these exact observations.
@@ -191,6 +194,36 @@ def _originals(case_id, revision, rows):
                  and (named.heading, named.value) == (other.asked[key].heading, other.asked[key].value)}
     return base._replace(digest=sha256(card_queue._json(sorted(digests)).encode()).hexdigest(), peers=peers,
                          told={key: value for key, value in told.items() if not peers.get(key)}, asked=asked)
+
+
+def _parts(case_id, revision, rows, books):
+    """The window of a ledger that several files print in parts: each row checked in every file that holds it.
+
+    A file does not say that it goes on where another ended. Only the balances do, and `_assess` asks them: no source
+    numbers the rows of two files, so the order is that of the whole ledger rebuilt from its balances (`_rebuilt`).
+    No model is asked about such a window (``material``)."""
+    ids = [row["id"] for row in rows]
+    if set().union(*books) != set(ids):
+        return
+    verdicts, digests, cited, peers, told = {}, [], [], {}, {}
+    for book in books:
+        part = _book(case_id, revision, [row for row in rows if row["id"] in book], book, credit=ids[0])
+        if not part:
+            return
+        for key, verdict in part.verdicts.items():
+            kept = verdicts.setdefault(key, verdict)
+            if (kept["evidence_status"], kept["reason"]) != (verdict["evidence_status"], verdict["reason"]):
+                return
+        # As between whole copies: a party one file writes counts, and two that write different ones leave it open.
+        for key, reason in part.peers.items():
+            peers[key] = peers.get(key) or reason
+        for key, party in part.told.items():
+            if told.setdefault(key, party)[0] != party[0]:
+                peers[key] = UNREAD
+        digests.append(part.digest)
+        cited.extend(part.cited)
+    return _Window(rows, None, sha256(card_queue._json([ids, sorted(digests)]).encode()).hexdigest(), verdicts,
+                   tuple(cited), peers, {key: party for key, party in told.items() if not peers.get(key)}, {})
 
 
 def _turned_posting(row, loc, booked, line, columns):
@@ -672,9 +705,11 @@ def _recorded_elsewhere(case_id, ids):
                                   for key in (close + "_account", "raw_" + close + "_account")))}
 
 
-def _book(case_id, revision, rows, locators):
-    """Read every posting from the same physical area and verify its registered cells."""
+def _book(case_id, revision, rows, locators, credit=None):
+    """Read every posting from the same physical area and verify its registered cells. ``credit``: the inflow, where
+    another file may hold it (`_parts`)."""
     ids = [row["id"] for row in rows]
+    credit = ids[0] if credit is None else credit
     first = locators[ids[0]]
     source = first["source_id"]
     cells = {}
@@ -694,9 +729,9 @@ def _book(case_id, revision, rows, locators):
         own = rows[0]["raw_self_account"] if two_ended else None
         shared = {row["id"]: own for row in rows if own and row["raw_self_account"] == own
                   and row["raw_payer_account"] != row["raw_payee_account"]
-                  and own == row["raw_payee_account" if row["id"] == ids[0] else "raw_payer_account"]}
+                  and own == row["raw_payee_account" if row["id"] == credit else "raw_payer_account"]}
         verdicts = trace_review._member_verdicts(case_id, source, entries, revision,
-                                                dict.fromkeys(ids, ids[0]), shared, original_cells=cells)
+                                                dict.fromkeys(ids, credit), shared, original_cells=cells)
     except ServiceError as exc:
         if exc.status in (404, 409):
             return
@@ -722,7 +757,7 @@ def _book(case_id, revision, rows, locators):
 
     @cache
     def own_numbers():
-        return counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=ids[0]))
+        return counterparty_numbers.own_numbers(case_id, SimpleNamespace(id=credit))
 
     for row, loc in entries:
         turned = loc.get("turned")
@@ -731,7 +766,7 @@ def _book(case_id, revision, rows, locators):
         except ValueError:
             return
         observed = raw["row"]
-        if (raw["kind"] != "financial" or raw["direction"] != ("in" if row["id"] == ids[0] else "out")
+        if (raw["kind"] != "financial" or raw["direction"] != ("in" if row["id"] == credit else "out")
                 or observed["currency"] != row["currency"] or transaction_time.basis(observed) != transaction_time.basis(row)
                 or transaction_time.clock(observed) != transaction_time.clock(row)
                 or any(observed[key] != row["raw_" + key] for key in ("self_account", "payer_account", "payee_account"))
@@ -771,7 +806,7 @@ def _book(case_id, revision, rows, locators):
             if row["id"] not in shared:
                 return
             citation = verdicts[row["id"]].get("citation")
-            peer = "payer_account" if row["id"] == ids[0] else "payee_account"
+            peer = "payer_account" if row["id"] == credit else "payee_account"
             if not citation or (citation["header_row"], citation["column"]) != (two_ended[0], two_ended[1][peer]):
                 return
             for field in ("payer_account", "payee_account", "self_account"):
@@ -797,7 +832,7 @@ def _book(case_id, revision, rows, locators):
                 return
             if own_only and field == "amount" and format(value, ".2f") != raw["signed_amount"]:
                 return
-        incoming = row["id"] == ids[0]
+        incoming = row["id"] == credit
         if (verdicts[row["id"]]["evidence_status"] != "supported"
                 or not row["payer_account" if incoming else "payee_account"]):
             peers[row["id"]] = _open_peer(row, header, line, own_numbers, incoming=incoming)
@@ -834,6 +869,8 @@ def _read(case_id, anchor_id, revision):
         anchor = db.q_raw("select * from effective_visible_flows_among(?,[?::bigint])", [case_id, own["id"]])
     [anchor] = anchor
     decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target")
+    if past := decision.get("_from"):
+        return _read(case_id, int(past["id"]), revision)
     if (decision["status"] != "pending" or decision["rule"] not in _PENDING
             or not decision["candidates"] or decision.get("_currency_break")):
         return
@@ -841,9 +878,10 @@ def _read(case_id, anchor_id, revision):
     found = {row["id"]: row for row in db.q_raw("select * from effective_visible_flows_among(?,?)", [case_id, ids])}
     if len(found) != len(ids):
         return
-    rows = [anchor, *(found[key] for key in ids)]
-    if any(row["balance"] is None or row["balance"] < 0 or row["self_account"] != anchor["self_account"]
-           or row["currency"] != anchor["currency"] for row in rows):
+    rows = _to_overdraft([anchor, *(found[key] for key in ids)])
+    ids = [int(row["id"]) for row in rows[1:]]
+    if any(row["balance"] is None or row["self_account"] != anchor["self_account"]
+           or row["currency"] != anchor["currency"] for row in rows) or any(row["balance"] < 0 for row in rows[:-1]):
         return
     # The amount rule may already have deferred before checking the other
     # books. A competing posting even after the last listed debit could be
@@ -853,6 +891,18 @@ def _read(case_id, anchor_id, revision):
     if ledger_navigation._other_ledgers_between(case_id, account, anchor, start, end, [anchor["id"], *ids]):
         return
     return _originals(case_id, revision, rows)
+
+
+def _to_overdraft(rows):
+    """The receipt and its payments up to the first one that takes the account below zero: all the account held went into
+    it, so nothing of the receipt is left for the payments of a later time. One of the same time leaves them all."""
+    place = next((place for place, row in enumerate(rows) if place and row["balance"] is not None and row["balance"] < 0), None)
+    if place is None:
+        return rows
+    spent, clock = rows[place], transaction_time.clock
+    if clock(spent) is None or any(clock(row) is None or clock(row).replace(second=0) <= clock(spent) for row in rows[place + 1:]):
+        return rows
+    return rows[:place + 1]
 
 
 def _next_credit(case_id, account, rows):
@@ -1032,8 +1082,11 @@ def _rebuilt(case_id, rows, interval):
     prior = [ledger.proofs[ids[0]].prior] if near == "before" else []
     keys = {*prior, *ids, *span.keys, *(row_id for row_id, clock in clocks.items() if spent < clock[0] <= high)}
     beside = [row for row in records if row["id"] in keys]
-    if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(
-            row["balance"] is None or min(row["balance"], *(row["balance"] - move for move in balance_chain._moves(row))) < 0 for row in beside):
+    if len(beside) != len(keys) or ledger_navigation.told_by_balances(case_id, account, beside) or any(row["balance"] is None for row in beside):
+        return
+    # The account may owe before the row that comes before the receipt, and after the last payment. Never between them.
+    held = {row["id"]: row["balance"] for row in beside}
+    if min(held[ids[0]] - rows[0]["amount"], *(held[row_id] for row_id in (*prior, *order[:-1]))) < 0:
         return
     followers = [row_id for row_id in keys - {*prior, *ids} if ledger.proofs[row_id].prior == order[-1]]
     if (principal_ledger.source_currency_gaps(case_id, account, keys) or balance_chain.off_chain(case_id, keys)
@@ -1070,6 +1123,26 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     if interval["reasons"] == ["unresolved_source_records"] and _outside_window(case_id, account, rows):
         interval.update(status="ready", reasons=[],
                         competition=ledger_navigation.group_competition(case_id, account, rows))
+    # A receipt into an account that owed money covers the debt first. Only what then stood above zero can go on, and
+    # only where the row before the receipt prints that debt itself (checked with the closed rows below).
+    owed = (Decimal(anchor["amount"]) - Decimal(anchor["balance"])
+            if anchor["balance"] is not None and 0 < anchor["balance"] < anchor["amount"] else 0)
+    if owed:
+        covered = principal_ledger.units(owed)
+        anchor = {**anchor, "amount": anchor["amount"] - owed}
+        rows = [anchor, *outgoing]
+        interval = {**interval, "rows": [{**row, "amount": row["amount"] - covered} if row["id"] == str(anchor["id"]) else row
+                                         for row in interval["rows"]]}
+    # The last payment may take the account below zero (`_to_overdraft`): what the account held went into it, the rest is credit.
+    over = -Decimal(outgoing[-1]["balance"]) if outgoing[-1]["balance"] is not None and outgoing[-1]["balance"] < 0 else 0
+    if over:
+        last, credit = {**outgoing[-1], "amount": outgoing[-1]["amount"] - over, "balance": Decimal(0)}, principal_ledger.units(over)
+        if last["amount"] <= 0:
+            return None, "支出前账上已无余额"
+        outgoing = [*outgoing[:-1], last]
+        rows = [anchor, *outgoing]
+        interval = {**interval, "rows": [{**row, "amount": row["amount"] - credit, "balance": last["balance"]}
+                                         if row["id"] == str(last["id"]) else row for row in interval["rows"]]}
     # _originals verified each source-ledger sign independently of the
     # counterparty column. Without a named party use only those directions.
     directions = ({row["id"]: "out" if index else "in" for index, row in enumerate(rows)}
@@ -1098,11 +1171,16 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     if None in times:
         return None, "部分原行缺少记账时刻"
     if not reason:
-        closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
+        closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False,
+                                           opening=anchor["id"])
         if (not closed or [str(row["id"]) for row in closed[-len(ids):]] != order
                 or ledger_navigation.told_by_balances(case_id, account, closed)) and (
-                share_only or not _closed_blocks(case_id, rows)):
+                share_only or owed or over or not _closed_blocks(case_id, rows)):
             reason = "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+        elif owed and (len(closed) == len(ids) or closed[-len(ids) - 1]["balance"] != -owed):
+            reason = "入账前的欠款没有印在原件上"
+    if reason and owed:
+        return None, reason
     if reason:
         # The source's own numbering does not carry it: ask the balances of the whole ledger.
         if not (rebuilt := _rebuilt(case_id, rows, interval)):
@@ -1118,8 +1196,8 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     result = principal.allocate_ledger(principal_ledger.units(group["opening_balance"]), entries, {ids[0]}, ids[1:])
     if result["status"] != "ok":
         return None, "按账面余额未能核出每笔出账的可行份额"
-    forced = all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
-    # The whole credit in one larger debit: only a balance spent to zero leaves a single share.
+    forced = not over and all(t["min"] == t["max"] == t["amount"] > 0 for t in result["targets"])
+    # The whole credit in one larger debit: only a balance spent to zero, or below it, leaves a single share.
     cleared = not forced and len(outgoing) == 1 and all(
         t["min"] == t["max"] == entries[0]["amount"] for t in result["targets"])
     settled = forced or cleared
@@ -1136,15 +1214,20 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     certain = joint["min"] if principal_ledger.units(joint["min"]) else None
     grade = ledger_navigation.BALANCE_PROVEN if settled else ledger_navigation.BALANCE_PARTIAL if certain else "balance_range"
     sentence = (group["judgment"] if forced
-                else f"原有 {group['opening_balance']} 加本笔 {principal_ledger.money(entries[0]['amount'])}，由这笔支出全部付出，余额归零。"
+                else f"原有 {group['opening_balance']} 加本笔 {principal_ledger.money(entries[0]['amount'])}，由这笔支出全部付出，余额归零{f'，其余 {principal_ledger.money(credit)} 为透支' if over else ''}。"
                 if cleared
                 else "入账前已有余额，按账面只能核算本笔对各项支出的份额。" if certain
                 else "原有余额足够支付，本笔可能参与了支出，但没有可确定的最低份额。")
+    if owed:
+        debt, left = (principal_ledger.money(principal_ledger.units(value)) for value in (owed, anchor["amount"]))
+        sentence = f"入账前账上欠 {debt}，本笔先抵欠款，余下 {left} 继续追踪。" + sentence
+    if over and not cleared:
+        sentence += f"最后一笔支出使账户透支 {principal_ledger.money(credit)}，透支部分不来自本笔。"
     if open_peer and not settled:
         sentence += _OPEN_PEER[open_peer]
     elif open_peer:
         grade = "balance_range"
-        sentence = "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
+        sentence = (sentence[:sentence.index("。") + 1] if owed else "") + "账面可算出本笔在各项支出中的金额，" + _OPEN_PEER[open_peer]
     elif unnamed:
         sentence += "".join(told[key][1] for key in unnamed if key in told)
         sentence += "" if all(key in told for key in unnamed) else "其余原件未写对方账号。" if any(
@@ -1152,20 +1235,28 @@ def _assess(case_id, rows, verdicts, peers=None, told=()):
     return {"result": "destination" if settled and not open_peer else "range", "row_ids": ids[1:],
             **({"unnamed": [str(key) for key in unnamed]} if unnamed else {}),
             **({"open_peer": open_peer} if open_peer else {}),
+            **({"overdrawn": True} if over else {}),
             # The rows whose party an unread column wrote, with its number: what the case knows of it bears on the step.
             **({"told": written} if not open_peer and (written := {
                 str(key): told[key][0][0] or "" for key in unnamed if key in told}) else {}),
             "proof": {"grade": grade, "score": ledger_navigation.GRADE_SCORES.get(grade, 0), "certain": certain,
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_cleared" if cleared else "balance_range",
-                      "lower": joint["min"], "upper": joint["max"], "total": group["observed_out"],
+                      "lower": joint["min"], "upper": joint["max"],
+                      "total": principal_ledger.money(principal_ledger.units(sum(row["amount"] for row in outgoing) + over)) if over else group["observed_out"],
                       "currency": group["currency"], "allocations": ranges}}, None
 
 
 def rule_result(case_id, window):
     """A unique destination needs its ends proved, or originals which name no one there. A bound alone draws no row."""
     with ledger_navigation.one_reading():
-        return _proof(case_id, window) or _proof(case_id, window, share_only=True)
+        result = _proof(case_id, window) or _proof(case_id, window, share_only=True)
+        anchor, *paid = window.rows
+        if result and result["result"] == "destination" and ledger_navigation.may_be_returned(case_id, anchor["self_account"], paid):
+            return None
+        if result and (note := ledger_navigation.return_note(case_id, anchor["self_account"], paid)):
+            result["proof"]["sentence"] += note
+        return result
 
 
 def settled_range(receipt):
