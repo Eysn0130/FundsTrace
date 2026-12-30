@@ -124,7 +124,13 @@ def _facts(row):
             raise IntegrityError("explicit time metadata disagrees")
         extra = [utc.isoformat(timespec="microseconds"), row["trade_time_original"], row["trade_time_offset"]]
     elif row.get("trade_time_original") or row.get("trade_time_offset"):
-        raise IntegrityError("partial explicit time metadata")
+        # Read into China's time (transaction_time.in_china): the original text has to say that very moment.
+        from .table_time_formats import source_time_value
+        evidence = source_time_value(row.get("trade_time_original") or "")
+        if (evidence["basis"] != "explicit_offset" or evidence["offset"] != row.get("trade_time_offset")
+                or transaction_time.in_china(evidence["utc"]) != timestamp):
+            raise IntegrityError("explicit time metadata disagrees")
+        extra = [row["trade_time_original"], row["trade_time_offset"]]
     texts = [_text(row[field]) for field in _TEXT_FIELDS]
     facts = _hash([*extra, timestamp.isoformat(timespec="microseconds"), *texts,
                    _money(row["amount"]), _money(row.get("balance"), nullable=True)])

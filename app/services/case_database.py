@@ -31,7 +31,7 @@ from pathlib import Path
 
 import duckdb
 
-from .. import counterparty, counterparty_copies, db, duckdb_engine, funds_projection, source_ledger, table_import, table_time_formats, time_precision
+from .. import counterparty, counterparty_copies, db, duckdb_engine, funds_projection, source_ledger, table_import, table_time_formats, time_precision, transaction_time
 from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
@@ -49,8 +49,8 @@ _SIDES_SQL = f"""select id,{_NAME_ONLY['payer']},{_NAME_ONLY['payee']},self_acco
     """select case_id,id,payer_account,payee_account,payer_account payer,payee_account payee,self_account,payer_name,payee_name,own_transfer
     from effective_flows where case_id={case}""") + ")"
 _CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
-_WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
-    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,summary,channel,trade_no,trade_time from flows where case_id={case}"""
+_WRITTEN_SQL = f"""select id,coalesce(trade_time,trade_time_utc) "time",{transaction_time.sql_instant()} utc_time,amount,balance,currency,self_account own_account,
+    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,summary,channel,trade_no,trade_time from flows where case_id={{case}}"""
 # Reuse the product's per-observation fact partition: only records in an event, a fold or a pending link come out of
 # it, every other one is a payment of its own.
 _FACTS_SQL = funds_projection.cte("select case_id,id,amount,currency,balance from flows where case_id={case}", unique=True, totals=True) + (

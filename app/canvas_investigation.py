@@ -240,7 +240,7 @@ def _load(body, *, drawing=False):
                      or drawing and not all(_ends(row)) and accounts.intersection(_nodes(row))]
     absolute = any(value is not None and value.tzinfo is not None for value in (body.start, body.end))
     comparable_scope = [row for row in graphable if getattr(body, "currency", None) is None or row["currency"] == body.currency]
-    if absolute and not any(row.get("trade_time_utc") is not None for row in comparable_scope):
+    if absolute and not any(transaction_time.instant(row) is not None for row in comparable_scope):
         raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有显式时区依据，无法与UTC窗口比较；请按来源壁钟核对"})
     scope_rows, scope_funds = funds_projection.from_rows(body.case_id, graphable)
     canonical = graphable
@@ -292,7 +292,7 @@ def _load(body, *, drawing=False):
         "tracked_effective_count": len(rows), "scope_raw_count": len(graphable),
         "scope_count": funds_projection.payments(scope_rows), "selected_count": funds_projection.payments(selected),
         # Each original observation without a zone, not each folded fact, stays out of a UTC window.
-        "time_incomparable_count": sum(row.get("trade_time_utc") is None and row["trade_time"] is not None for row in graphable) if absolute else 0,
+        "time_incomparable_count": sum(transaction_time.instant(row) is None and row["trade_time"] is not None for row in graphable) if absolute else 0,
         "mirror_duplicate_count": len(graphable) - len(scope_rows),
         "missing_time_count": sum(row["trade_time"] is None for row in scope_rows),
         "excluded_undated_count": sum(row["trade_time"] is None for row in scope_rows) if not body.include_undated else 0,

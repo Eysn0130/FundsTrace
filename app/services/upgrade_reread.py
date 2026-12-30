@@ -371,13 +371,17 @@ from .cases import ServiceError
 #      (89 to 95 were trials.)
 #  96  Days and times are stored as an import reads them (882). Four silent import faults (907): a row wider than its
 #      heading, one that only names a balance, and own accounts stated above the table.
-REREAD_GENERATION = 96
+#      (97 to 100 belong to changes that join elsewhere, or were trials.)
+#  101 table-structure-reading-v27: a time with an offset (+08:00, Z) is read into China's time, in which a time without one is
+#      written, so that both print one payment; formerly they counted twice. ` +08:00`, +08 and 2025/03/01 before an offset are
+#      read with their clock.
+REREAD_GENERATION = 101
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {96: "e775592417cf7ef61038c9e96ce6591e"}
+READINGS_PINNED = {101: "1d397c264a212541783577c35a256fed"}
 
 
 def readings_digest():
@@ -712,6 +716,8 @@ def _restored(case_id, row):
 _FACT_COLUMNS = ("trade_no", "trade_time", "payer_account", "payer_bank", "payee_account", "payee_bank", "amount",
                  "balance", "currency", "trade_time_utc", "trade_time_offset", "self_account")
 _DISPLAY_COLUMNS = ("trade_time_original", "payer_name", "payee_name", "self_name", "summary", "channel")
+# A time with an offset is compared as China's time, in which it is read since generation 101: the same moment is no change.
+_ONE_CLOCK = {"trade_time": "coalesce(trade_time_utc+interval 8 hour,trade_time) trade_time", "trade_time_utc": "cast(null as timestamp) trade_time_utc"}
 _PAIR_COLUMNS = ("amount", "currency", "payer_account", "payee_account", "trade_time", "trade_time_utc", "balance")
 # Original-row identity: original digest, member, member digest, physical row.
 _KEY = ("original", "member_path", "member", "source_row")
@@ -814,7 +820,7 @@ def _capture(name, case_id, side, pair):
             select case_id, source_id, source_row, flow_id from flow_sources
             where case_id=? and disposition in ('imported','duplicate') and source_id in {here}),
         facts_here as materialized (
-            select id,case_id,{','.join((*_FACT_COLUMNS, *_DISPLAY_COLUMNS))}
+            select id,case_id,{','.join(_ONE_CLOCK.get(column, column) for column in (*_FACT_COLUMNS, *_DISPLAY_COLUMNS))}
             from flows where case_id=? and id in (select flow_id from links)),
         counted_here as materialized (
             select id,case_id from source_effective_flows

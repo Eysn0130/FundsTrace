@@ -118,13 +118,12 @@ def test_bank_detail_members_respelled_in_one_zip_are_one_payment_and_restore(cl
 
 
 def _reading(row, text):
-    """``row`` as the time text ``text`` states it, wall clock, instant and offset alike."""
+    """``row`` as the time text ``text`` states it, in China's time."""
     from app import transaction_time
     from app.table_time_formats import source_time_value
     evidence = source_time_value(text)
     return {**row, "trade_time_original": text, "trade_time_offset": evidence["offset"],
-            "trade_time": transaction_time.parsed(evidence["wall_clock"]),
-            "trade_time_utc": dt.datetime.fromisoformat(evidence["utc"].removesuffix("Z"))}
+            "trade_time": transaction_time.in_china(evidence["utc"])}
 
 
 @pytest.mark.parametrize("change,accepted", [

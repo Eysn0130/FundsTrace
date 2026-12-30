@@ -39,7 +39,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 流水页默认 `granularity=events`；确认事件行不选用某一方的账簿余额，`balance:null`，并提供 `observation_count`。`observation_ids` 只包含当前查询选择内的原观察，事件行的上图/移出以此集合操作；过滤为单侧时不能扩大到未选择的对向分录。历史缺失金额保持 `amount:null`，不能补零。`granularity=observations` 返回原始观察。既有来源详情会列出确认事件涉及的原观察 ID、原金额、本方原余额与本方账号，不能把这些余额相加为事件余额。`analysis_revision` 绑定资金投影和来源状态。
 
-**筛选、排序与缺值。** `sort` 取 `time_desc`（默认）、`time_asc`、`amount_desc`、`amount_asc`。各种排序都以流水 ID 收尾，修订不变时翻页不漏不重；翻页途中 `analysis_revision` 变化须从第一页重读。带时区的记录先于无时区记录，两种时钟不互相比较。缺时间或缺金额的记录在相应排序中升降序都排最后；设了时间条件就不含缺时间的记录，设了金额条件就不含缺金额的记录。上下限都含等号，只写日期的 `time_to` 含当天全天，只能证明到日期的记录按该日期选入。时间条件与旧 `/api/flows` 同一规则：不带偏移比来源壁钟，带偏移只比 UTC，范围内没有带时区记录时返回 422 `time_basis_incomparable`。`currency` 按登记值精确匹配，`__none__` 表示未标注币种，省略或传空即不筛。按金额排序而所选范围有多个币种时须指定币种，否则 422 `currency_required`，不跨币种比较。金额格式或区间有误为 422 `invalid_amount_range`，时间有误为 `invalid_time_range`。
+**筛选、排序与缺值。** `sort` 取 `time_desc`（默认）、`time_asc`、`amount_desc`、`amount_asc`。各种排序都以流水 ID 收尾，修订不变时翻页不漏不重；翻页途中 `analysis_revision` 变化须从第一页重读。带时区的记录先于无时区记录，两种时钟不互相比较。缺时间或缺金额的记录在相应排序中升降序都排最后；设了时间条件就不含缺时间的记录，设了金额条件就不含缺金额的记录。上下限都含等号，只写日期的 `time_to` 含当天全天，只能证明到日期的记录按该日期选入。时间条件与旧 `/api/flows` 同一规则：`trade_time` 是北京时间（来源写了别的偏移时已换算，见 [money-contract](money-contract.md)；早先读入、`trade_time_utc` 有值的记录仍是来源壁钟）。不带偏移的边界比 `trade_time`，带偏移的只比来源写了偏移的记录，范围内没有这样的记录时返回 422 `time_basis_incomparable`。`currency` 按登记值精确匹配，`__none__` 表示未标注币种，省略或传空即不筛。按金额排序而所选范围有多个币种时须指定币种，否则 422 `currency_required`，不跨币种比较。金额格式或区间有误为 422 `invalid_amount_range`，时间有误为 `invalid_time_range`。
 
 `cnt` 与 `amount_totals` 是筛选范围内按当前认定计的笔数和分币种金额，口径同案件统计。`total` 是列出的行数，可以大于 `cnt`：已认定同笔的两行都列出但只计一次；资金影响未确定的来源记账行也列出，但不计入 `cnt` 和金额。这类来源记账行同样参与筛选、排序和多币种判断，因此案件统计只有一个币种时，按金额排序仍可能要求指定币种。筛选先于折计，只选中同笔一侧时按一笔计。某币种有金额未知的记录时该币种合计为 `null`，不补零。
 

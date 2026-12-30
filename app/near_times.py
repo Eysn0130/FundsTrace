@@ -17,6 +17,8 @@ bank's own in common
 Neither tells, the counterparties may be one           both count, and are asked, a quarter of an hour apart at most
                                                        and where the files overlap
 One second, which one of the two writes more finely    as two rows of one second: one payment, but for what differs
+One written clock, beside which one of them puts an    one payment where the balance proves it; else both count, and
+offset other than China's (``_labelled``)              are asked, however far apart the offset sets them
 =====================================================  ================================================================
 
 Rows of two files meet one to one, those that write most alike first. What one file lists several times within minutes are
@@ -35,7 +37,7 @@ from heapq import merge
 from itertools import combinations, islice
 from typing import NamedTuple
 
-from . import account_identity, db, table_amount_sign as sign
+from . import account_identity, db, table_amount_sign as sign, transaction_time
 from .services import import_posting_overlap
 
 # Rows that share a number or a balance are compared so far apart: clocks that differ stay within a day.
@@ -85,7 +87,7 @@ def _legs(case_id):
                      coalesce(balance::varchar,'') held,trade_time_utc is not null utc,coalesce(trade_time_utc,trade_time) moment,trim(coalesce(trade_no,'')) number,
                      coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other,
                      coalesce(trim(case when payer_account=self_account then payee_name else payer_name end),'') called,
-                     trim(coalesce(summary,'')) summary
+                     trim(coalesce(summary,'')) summary,trade_time_utc,trade_time_original,trade_time_offset
               from {_spelled(case_id, _book(case_id))} where case_id=? and coalesce(self_account,'')<>'' and amount<>0
                 and trade_time is not null and self_account in (payer_account,payee_account)
                 and coalesce(payer_account,'')<>coalesce(payee_account,'')
@@ -112,6 +114,13 @@ def _second(row):
 def _finer(one, other):
     """Whether the two write one second, one of them with a fraction and the other without."""
     return _second(one) == _second(other) and (one["moment"].microsecond == 0) != (other["moment"].microsecond == 0)
+
+
+def _labelled(one, other):
+    """Whether the two write one clock, and an offset beside it sets them apart: an export that puts Z or another offset on
+    local time (ruling of 2026-12-30)."""
+    ours, theirs = one.get("label"), other.get("label")
+    return one["moment"] != other["moment"] and (ours is not None and ours in (other["moment"], theirs) or theirs is not None and theirs == one["moment"])
 
 
 def _dated(row):
@@ -310,6 +319,8 @@ def _tell(one, other, books, files):
         # A number that is a counter's or a batch's outweighs neither another balance nor another counterparty.
         return None
     kind = NUMBER if real else BALANCE if even else TIME
+    if _labelled(one, other):
+        return kind, even and not books.came_back(one, other)
     if _finer(one, other) and not apart:
         # As two rows of one second: what only one of them writes, or both write otherwise, is asked.
         return kind, party == "same" and (kind != TIME or not (
@@ -346,8 +357,17 @@ def _matched(slot, books):
                     weighed += 1
                     if (told := _tell(row, later, books, files)) and told[0] != TIME:
                         found[row["id"], later["id"]] = row, later, told
-    rank = {BOTH: 0, NUMBER: 1, BALANCE: 2}
-    for entry in sorted(found.values(), key=lambda entry: (rank[entry[2][0]], not entry[2][1], entry[1]["moment"] - entry[0]["moment"],
+    clocks = defaultdict(list)
+    if any(row["label"] is not None for row in slot.rows):
+        for row in slot.rows:
+            for clock in {row["moment"], row["label"]} - {None}:
+                clocks[clock].append(row)
+    for listed in clocks.values():
+        for row, later in islice(combinations(listed, 2), WEIGHED * WEIGHED):
+            if _labelled(row, later) and slot.loose(row, later) and not _taken_back(slot, books, row, later) and (told := _tell(row, later, books, files)):
+                found[row["id"], later["id"]] = row, later, told
+    rank = {BOTH: 0, NUMBER: 1, BALANCE: 2, TIME: 3}
+    for entry in sorted(found.values(), key=lambda entry: (entry[2][0] != BOTH and not _labelled(*entry[:2]), rank[entry[2][0]], not entry[2][1], entry[1]["moment"] - entry[0]["moment"],
                                                            entry[0]["moment"], entry[0]["id"], entry[1]["id"])):
         take(*entry)
 
@@ -473,7 +493,7 @@ def pairs(case_id, bank=None):
     listed = defaultdict(list)
     for row in legs:
         # Told below, for the rows that are left: until then a number that differs makes no twin.
-        row["counter"] = False
+        row["counter"], row["label"] = False, transaction_time.labelled(row)
         listed[row["own"], row["currency"], row["paid"], row["amount"], row["utc"]].append(row)
     slots = [slot for rows in listed.values() if (slot := _Slot(rows, files)).open()]
     if not slots:

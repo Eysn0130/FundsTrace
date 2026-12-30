@@ -41,7 +41,7 @@ from . import balance_chain, table_financial, table_contracts, table_time_format
 from . import table_amount_sign, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, table_quotes, table_row_doubts, table_structure_reading
-from . import feedback_limits, long_number_reading
+from . import feedback_limits, long_number_reading, transaction_time
 from . import unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement, table_unseen_headings
@@ -12073,10 +12073,12 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
                 parsed = dt.datetime.combine(parsed.date(), clocks[0])
             elif parsed.time() != clocks[0]:
                 issues.append("conflicting_time")
+        instant = zoned["utc"] if any(item.get("zoned_time") for item in candidates.get("trade_time", [])) and zoned["basis"] == "explicit_offset" else None
+        if instant and table_structure_reading.one_clock():
+            parsed, instant = transaction_time.in_china(zoned["utc"]), None
         times.append(parsed)
         kinds.append(only_date and not clocks)
-        instants.append(zoned["utc"] if any(item.get("zoned_time") for item in candidates.get("trade_time", []))
-                        and zoned["basis"] == "explicit_offset" else None)
+        instants.append(instant)
     if not times:
         issues.append("invalid_time" if present else "missing_time")
     elif any(instants):
@@ -12100,7 +12102,9 @@ def _zoned_fields(row, time_candidates, financial):
             return {}, "conflicting_time"
         value = explicit[0]
         original = _text(_value(row, zoned[0][0]))
-        return {"trade_time_utc": dt.datetime.fromisoformat(value["utc"].replace("Z", "+00:00")).replace(tzinfo=None),
+        # Read into China's time, the row has one clock with every other: its time says it, the original text stands beside it.
+        return {"trade_time_utc": None if table_structure_reading.one_clock()
+                else dt.datetime.fromisoformat(value["utc"].replace("Z", "+00:00")).replace(tzinfo=None),
                 "trade_time_original": original, "trade_time_offset": value["offset"]}, None
     return {}, None
 

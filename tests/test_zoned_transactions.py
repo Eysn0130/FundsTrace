@@ -32,6 +32,7 @@ def imported(client, make_case, mixed=False):
     return cid, view
 
 
+@pytest.mark.usefixtures("former_clock_reading")
 def test_zoned_flows_graph_source_export_and_reopen(client, make_case):
     cid, view = imported(client, make_case)
     def check(case):
@@ -60,6 +61,7 @@ def test_zoned_flows_graph_source_export_and_reopen(client, make_case):
     assert [row["raw"] for row in evidence] == list(TIMES)
 
 
+@pytest.mark.usefixtures("former_clock_reading")
 def test_mixed_wall_date_filter_and_absolute_window(client, make_case):
     cid, _ = imported(client, make_case, True)
     page = client.get(f"/api/v1/cases/{cid}/flows").json()
@@ -178,6 +180,7 @@ def test_old_midnight_interpretation_replays_while_new_profile_rejects_conflict(
     assert stats["flows"] == 1 and stats["amount_total"] == "10.00"
 
 
+@pytest.mark.usefixtures("former_clock_reading")
 @pytest.mark.parametrize("other,confirmed", [(TIMES[1], 1), ("2026-04-06T01:02:03.456789Z", 0),
                                             ("2026-04-06 01:02:03.456789", 0)])
 def test_strong_event_reference_compares_instants_and_keeps_balances(client, make_case, monkeypatch, other, confirmed):
@@ -287,6 +290,7 @@ assert.equal(context.edgeLabel(data.known),'¥9.06\n3笔');
     assert event_resolution.summary(restored.json()["case_id"])["confirmed_events"] == confirmed
 
 
+@pytest.mark.usefixtures("former_clock_reading")
 @pytest.mark.parametrize("chained", [False, True])
 def test_context_uses_utc_ties_and_does_not_order_mixed_ledger(client, make_case, chained):
     from test_principal_book_model import book_row, import_books

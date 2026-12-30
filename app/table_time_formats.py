@@ -80,13 +80,27 @@ def validate(value, spec, date_only=False, *, precise=False):
 READINGS_OFF = contextvars.ContextVar("funds_trace_cell_readings_off", default=False)
 
 
-def source_time_value(raw, *, compact_offset=None):
+# A moment with its offset as exports write it: 2025/3/1 9:00:20 +08:00, 2025-03-01T09:00Z, 2025-03-01 09:00:20+08.
+_ZONED = re.compile(r"(\d{4})([-/])(\d{1,2})\2(\d{1,2})[T ] *(\d{1,2}):(\d{2})(?::(\d{2})(\.\d{1,6})?)? *(Z|[+-]\d{2}(?::?\d{2})?)")
+
+
+def source_time_value(raw, *, compact_offset=None, spelled=None):
     """Describe explicit source offsets without projecting into naive ledgers.
 
     An offset written without its colon (+0800) is the same offset, recorded as
     +08:00 (maintainer list F10). ``compact_offset=False`` is the reading
-    before that, which time evidence recorded earlier keeps.
+    before that, which time evidence recorded earlier keeps. ``spelled`` reads the other
+    spellings of ``_ZONED`` as well (2026-12-30); a replay of an earlier reading does not.
     """
+    if spelled is None:
+        from . import table_structure_reading
+        spelled = not READINGS_OFF.get() and (table_structure_reading.one_clock() or not table_structure_reading.replaying())
+    if spelled and (match := _ZONED.fullmatch(raw)):
+        year, _, month, day, hour, minute, second, fraction, offset = match.groups()
+        plain = (f"{year}-{month:0>2}-{day:0>2}{'T' if 'T' in raw else ' '}{hour:0>2}:{minute}:{second or '00'}{fraction or ''}"
+                 f"{offset if len(offset) != 3 else offset + ':00'}")
+        if plain != raw:
+            return source_time_value(plain, compact_offset=True, spelled=False)
     result = {"wall_clock": raw, "offset": None, "utc": None, "basis": "source_wall_clock"}
     if compact_offset is None:
         compact_offset = not READINGS_OFF.get()
@@ -228,7 +242,7 @@ def validate_source_time_evidence(raw):
                     or item["role"] not in {"transaction", "posting", "receipt", "settlement", "unspecified"} or not isinstance(item["column"], str)
                     or type(item["column_index"]) is not int or item["column_index"] < 1 or not isinstance(item["raw"], str)
                     or not any(all(item[key] == expected for key, expected in reading.items()) for reading in (
-                        source_time_value(item["raw"]), source_time_value(item["raw"], compact_offset=False)))):
+                        source_time_value(item["raw"]), source_time_value(item["raw"], compact_offset=False), source_time_value(item["raw"], spelled=False)))):
                 return False
         return True
     except (TypeError, ValueError, KeyError):

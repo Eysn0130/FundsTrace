@@ -1100,7 +1100,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
             time_clause, time_params, time_basis = transaction_time.window(view.start, view.end, "f")
         except ValueError:
             raise HTTPException(422, "时间窗口的边界须使用相同时间依据") from None
-        if time_basis == "utc" and not db.q_raw("select 1 from (" + source + ") s where trade_time_utc is not null limit 1", params):
+        if time_basis == "utc" and not db.q_raw("select 1 from (" + source + ") s where trade_time_offset is not null limit 1", params):
             from . import source_ledger
             ledger_rows = source_ledger.selected_rows(case_id, canvas_id=canvas_id)
             if view.scope == "visible":
@@ -1109,7 +1109,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
                 ledger_rows = [row for row in ledger_rows
                     if all(not row[side] or row[side] in accounts for side in ("payer_account", "payee_account"))
                     and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs)]
-            if not any(row["trade_time_utc"] is not None for row in ledger_rows):
+            if not any(row["trade_time_offset"] is not None for row in ledger_rows):
                 raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
         clauses, clause_params = ([time_clause], list(time_params)) if time_clause else ([], [])
         if view.until is not None:
@@ -3537,10 +3537,9 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             pending["实体ID"] = pending["账号"]
             pending["显示标识"] = pending["账号"].map(lambda key: registry.get(key, {}).get("display_account", key))
             pending["账号"] = pending["账号"].map(lambda key: registry.get(key, {}).get("account_number", key))
-    if any(row.get("trade_time_utc") is not None for row in rows):
+    if any(row.get("trade_time_offset") is not None for row in rows):
         rows = [{**row, **transaction_time.public(row)} for row in rows]
-        cols.update(trade_time_wall="来源壁钟", trade_time_original="来源时间原文", trade_time_offset="来源偏移",
-                    trade_time_utc="UTC瞬间", trade_time_basis="时间依据")
+        cols.update(transaction_time.columns(rows))
     # Excel's datetime representation/readers round to milliseconds. Preserve
     # the original timestamp as text, just as exact money and IDs below. A day
     # whose time is unknown stands alone: as text it still sorts before the
@@ -3571,7 +3570,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                                "摘要": row["summary"], "收付方向": "待定，未计入资金统计", "说明": row["note"]}
                               for row in snapshot["open_rows"]]).pipe(w.add, "收付待定")
             originals = snapshot["observations"]
-            if any(row.get("trade_time_utc") is not None for row in originals):
+            if any(row.get("trade_time_offset") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
             originals = transaction_time.written_times(originals)
             original_cols = {"id": "原流水ID", "trade_time": "交易时间", "raw_self_account": "本方账号",
@@ -3581,9 +3580,8 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 originals = [{**row, "source_direction": row.get("source_ledger", {}).get("source_direction", "")} for row in originals]
                 original_cols.update(source_counter_account="来源对方账号", source_counter_name="来源对方户名",
                                      source_counter_bank="来源对方开户行", source_direction="来源标注方向")
-            if any(row.get("trade_time_utc") is not None for row in originals):
-                original_cols.update(trade_time_wall="来源壁钟", trade_time_original="来源时间原文", trade_time_offset="来源偏移",
-                                     trade_time_utc="UTC瞬间", trade_time_basis="时间依据")
+            if any(row.get("trade_time_offset") is not None for row in originals):
+                original_cols.update(transaction_time.columns(originals))
             original = pd.DataFrame(originals)
             for key in ("amount", "balance"):
                 original[key] = original[key].map(lambda value: money_string(value) if value is not None and not pd.isna(value) else None)

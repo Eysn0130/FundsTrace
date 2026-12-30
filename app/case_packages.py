@@ -209,7 +209,7 @@ def export_package(case_id):
             return con.sql(query, params=params)
 
         case_name = require_case(case_id)["name"]
-        has_zoned = bool(con.execute("select 1 from flows where case_id=? and trade_time_utc is not null limit 1", [case_id]).fetchone())
+        has_zoned = bool(con.execute("select 1 from flows where case_id=? and (trade_time_utc is not null or trade_time_offset is not null) limit 1", [case_id]).fetchone())
         buf = io.BytesIO()
         cancellation_profiles = sorted(feedback_import.CANCELLATION_PROFILES)
         cancellation_supported = ",".join("?" for _ in cancellation_profiles)

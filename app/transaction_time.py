@@ -1,11 +1,15 @@
-"""Source wall clocks and explicit UTC instants are separate time domains.
+"""Every payment's time is China's: a time written without an offset is taken so, and one with an offset is read into it
+at import (``in_china``, ruling of 2026-12-30). ``trade_time`` holds that clock, the original text and its offset stand
+beside it, and ``trade_time_utc`` is blank.
 
-Naive historical values are never assigned a zone. Stable display order across
-domains is not evidence of chronology.
+Rows imported before keep the clock their source writes and the instant in ``trade_time_utc``, and stay a time domain of
+their own until their original is read again: stable display order across the two is not evidence of chronology.
 """
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 import re
 
+# A time without an offset is China's time, and one with an offset is read into it (ruling of 2026-12-30).
+CHINA = timedelta(hours=8)
 FIELDS = ("trade_time_utc", "trade_time_original", "trade_time_offset")
 
 
@@ -20,6 +24,41 @@ def display_record(records):
 def parsed(value):
     return datetime.fromisoformat(value) if isinstance(value, str) else value
 
+
+
+def in_china(utc):
+    """The clock in China at an instant written as UTC (2026-01-02T03:04:05.000000Z)."""
+    return datetime.fromisoformat(utc.removesuffix("Z")) + CHINA
+
+
+def labelled(row):
+    """The clock a row writes beside an offset that is not China's, or None: exports often put a wrong offset on local time."""
+    text = row.get("trade_time_original")
+    if row.get("trade_time_utc") is not None or not text or row.get("trade_time_offset") in (None, "", "+08:00"):
+        return None
+    from .table_time_formats import source_time_value
+    return datetime.fromisoformat(source_time_value(text)["wall_clock"])
+
+
+def instant(row):
+    """The moment in UTC of a row whose source writes an offset, or None."""
+    if row.get("trade_time_utc") is not None:
+        return parsed(row["trade_time_utc"]).replace(tzinfo=None)
+    stamp = parsed(row.get("trade_time_wall") or row.get("trade_time")) if row.get("trade_time_offset") else None
+    return stamp - CHINA if stamp is not None else None
+
+
+def columns(rows):
+    """The headings under which a workbook states the time an original writes beside an offset, where one of ``rows`` does."""
+    if any(row.get("trade_time_utc") is not None for row in rows):
+        return {"trade_time_wall": "来源壁钟", "trade_time_original": "来源时间原文", "trade_time_offset": "来源偏移",
+                "trade_time_utc": "UTC瞬间", "trade_time_basis": "时间依据"}
+    return {"trade_time_wall": "北京时间", "trade_time_original": "来源时间原文", "trade_time_offset": "来源偏移"}
+
+
+def sql_instant(alias=""):
+    p = alias + "." if alias else ""
+    return f"coalesce({p}trade_time_utc,case when {p}trade_time_offset is not null then {p}trade_time-interval 8 hour end)"
 
 
 def bound(value):
@@ -111,10 +150,10 @@ def written_times(value):
 
 
 def public(row):
+    utc = parsed(row.get("trade_time_utc"))
     return {"trade_time": row.get("trade_time_original") or text(row.get("trade_time")),
             "trade_time_wall": text(row.get("trade_time_wall", row.get("trade_time"))),
-            "trade_time_utc": (text(row["trade_time_utc"]).replace(" ", "T").removesuffix("Z") + "Z")
-                if row.get("trade_time_utc") is not None else None,
+            "trade_time_utc": text(utc.replace(tzinfo=None)).replace(" ", "T") + "Z" if utc is not None else None,
             "trade_time_original": row.get("trade_time_original"),
             "trade_time_offset": row.get("trade_time_offset"), "trade_time_basis": basis(row)}
 
@@ -153,14 +192,14 @@ def sql_bounds(alias="", low="tmin", high="tmax"):
 
 
 def window(start=None, end=None, alias=""):
-    """Bare bounds select source wall clocks; offset bounds select UTC only."""
+    """Bare bounds select the clock of ``trade_time``; offset bounds select the rows whose source writes an offset."""
     bounds = [bound(value) for value in (start, end) if value is not None and value != ""]
     aware = {value.tzinfo is not None for value in bounds}
     if len(aware) > 1:
         raise ValueError("时间边界须同为来源壁钟，或同带显式偏移")
     absolute = aware == {True}
     p = alias + "." if alias else ""
-    column = p + ("trade_time_utc" if absolute else "trade_time")
+    column = sql_instant(alias) if absolute else p + "trade_time"
     clauses, params = [], []
     for value, op in ((start, ">="), (end, "<=")):
         if value is None or value == "":
@@ -179,7 +218,7 @@ def window(start=None, end=None, alias=""):
 def matches(row, start, end):
     bounds = [value for value in (start, end) if value is not None]
     absolute = bool(bounds and bounds[0].tzinfo is not None)
-    value = parsed(row.get("trade_time_utc") if absolute else row.get("trade_time"))
+    value = instant(row) if absolute else parsed(row.get("trade_time"))
     if value is None:
         return False
     if absolute:
@@ -197,15 +236,17 @@ def point_basis(point):
 
 def not_after(row, point):
     """Whether a dated record of the point's basis is not later than the point."""
+    if point.tzinfo is not None:
+        return (at := instant(row)) is not None and at <= utc_bound(point)
     if basis(row) != point_basis(point):
         return False
-    return clock(row) <= (utc_bound(point) if point.tzinfo is not None else point)
+    return clock(row) <= point
 
 
 def sql_not_after(point, alias=""):
     p = alias + "." if alias else ""
     if point.tzinfo is not None:
-        return f"{p}trade_time_utc<=?", [utc_bound(point)]
+        return f"{sql_instant(alias)}<=?", [utc_bound(point)]
     return f"({p}trade_time_utc is null and {p}trade_time<=?)", [point]
 
 

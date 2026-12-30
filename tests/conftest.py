@@ -95,6 +95,13 @@ def remark_headings_left_open(monkeypatch):
 
 
 @pytest.fixture
+def former_clock_reading(monkeypatch):
+    """Rows of a case brought in before times with an offset were read into China's time (2026-12-30): two clocks."""
+    from app import table_structure_reading
+    monkeypatch.setattr(table_structure_reading, "one_clock", lambda: False)
+
+
+@pytest.fixture
 def former_amount_sign_reading(monkeypatch):
     """Import tables as releases before 2026-12-04 did: a negative is a no-money
     source observation. Old cases keep such observations (they are not

@@ -93,7 +93,7 @@ def _among(source, params, flow_ids):
 def _selected(case_id, *, canvas_id=None, start=None, end=None, include_undated=True, currency=None, flow_ids=None):
     source, params = records(case_id, canvas_id)
     clause, bounds, basis = transaction_time.window(start, end, "f")
-    if basis == "utc" and not db.q_raw(f"select 1 from ({source}) f where f.trade_time_utc is not null limit 1", params):
+    if basis == "utc" and not db.q_raw(f"select 1 from ({source}) f where f.trade_time_offset is not null limit 1", params):
         raise ValueError("time_basis_incomparable")  # no record of the selection has a stated zone to compare
     condition, bounds = within([clause] if clause else [], bounds, include_undated)
     source, params = f"select f.* from ({source}) f where true{condition}", [*params, *bounds]
