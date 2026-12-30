@@ -244,7 +244,7 @@ def _booked(plan):
     (_head("动账日期", 交易日期="记账日"), "2026-09-09")])
 def test_what_the_earlier_reading_booked_is_booked_alike(head, beside):
     earlier, now = _read(head, lambda i: (beside,), version=12), _read(head, lambda i: (beside,))
-    assert len(earlier["rows"]) == 40 and _booked(now) == _booked(earlier) and now["mapping"] == earlier["mapping"]
+    assert len(earlier["rows"]) == 40 and _booked(now) == _booked(earlier) and now["mapping"] == {**earlier["mapping"], "balance": "结余"}  # 结余 is read since v25.
 
 
 @pytest.mark.parametrize("head, more", [
@@ -433,7 +433,7 @@ def test_a_heading_that_names_the_balance_is_read_without_a_question(name):
 
 
 def test_the_balance_now_and_a_serial_number_that_may_count_rows_are_left_to_a_question():
-    for name in ("当前余额", "当前账面余额", "账面余额"):
+    for name in ("当前余额", "当前账面余额"):
         assert not any(row["balance"] for row in _read(_head(结余=name))["rows"])
     for name in ("流水序号", "交易流水序号", "业务流水", "系统流水", "核心流水", "业务流水号"):
         assert not any(row["trade_no"] for row in _read(_head(name, 凭证号="柜员"), lambda i: (f"8{i * 37:06d}",))["rows"])

@@ -476,7 +476,8 @@ def test_a_heading_is_read_whole():
     for heading in ("交易状态(中文)", "状态(成功/失败/处理中)", "交易状态(S-成功;F-失败)", "交易状态【必填】", "交易状态(成功/失败/已撤销)", "交易状态(0成功1失败2冲正)",
                     "状态(成功/失败/冲正/退款)", "处理结果(成功/失败/待审核)", "交易状态(0表示成功，1表示失败)", "交易状态(1-成功)",
                     "交易状态(1-成功;2-失败;3-可疑)", "交易状态(成功/失败/已退汇)", "交易状态(见附注)", "状态(有效/无效)", "交易状态<成功/失败>", "交易状态(成功/失败/冻结)"):
-        assert [_read(heading, value) for value in ("失败", "已撤销", "处理中", "F")] == [FAILED, FAILED, ASKED, ASKED], heading
+        assert [_read(heading, value) for value in ("失败", "已撤销", "处理中", "F")] == [
+            FAILED, FAILED, ASKED, FAILED if "F-失败" in heading else ASKED], heading  # A heading that explains F says what F means.
     for heading in ("状态(账户)", "返回码(短信)", "交易状态(冲正)"):
         assert _read(heading, "失败") == COUNTED, heading
 

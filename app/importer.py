@@ -114,7 +114,8 @@ NEAR_SYNONYMS = {
     "trade_time": ["业务日期时间", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间",
                    "动账日期", "动账时间", "动账日"],
     "amount": ["账面数额", "交易数额", "发生数额", "本次数额", "本笔数额", "本次金额", "本笔金额", "本笔交易金额",
-               "本笔交易数额", "本次交易数额", "动账金额", "收支金额"],
+               "本笔交易数额", "本次交易数额", "动账金额", "收支金额", "打印交易金额"],
+    "direction": ["收款付款标志"],
     "income_amt": ["存入数额", "转入数额", "收入数额", "入账数额", "贷方数额", "存入额", "收入额", "转入额"],
     "expense_amt": ["取出数额", "转出数额", "支出数额", "出账数额", "借方数额", "取出额", "支取数额", "支取额", "支出额", "转出额"],
 }
@@ -123,7 +124,26 @@ NEAR_SYNONYMS = {
 # “业务流水、系统流水”一类可能只是逐行编的号，读作流水号会把两份导出里的同一笔算成两笔；“当前余额、账面余额”可能是导出当日的余额。
 # 这些仍须询问，不在此列。
 PLAIN_SYNONYMS = {
-    "balance": ["本次余额", "结存余额"],
+    "balance": ["本次余额", "结存余额", "交易后金额"],
+}
+
+# 同样只在本表区没有该项的其他列名时才读（table-structure-reading-v25）：没见过的银行也会用的直白写法。
+# 收入、支出两列须成对；“本期”两列、账面余额、业务编号和往来户名另须整列单元格相符（unseen_headings）。
+UNSEEN_SYNONYMS = {
+    "expense_amt": ["付出金额", "付方金额", "付出", "支取", "支取金额", "提取", "提取金额", "本期支出", "支出金額", "支取金額", "提取金額", "付出金額", "paid out", "withdrawals"],
+    "income_amt": ["收方金额", "收方金額", "存入", "存入金额", "存入金額", "收入金額", "本期收入", "paid in", "deposits"],
+    "amount": ["业务金额", "業務金額", "交易金額", "發生金額", "金額"],
+    "balance": ["结存", "結存", "账户结余", "帐户结余", "賬戶結餘", "账面余额", "帐面余额", "賬面餘額", "结余", "結餘", "餘額", "账户余額", "期后余额"],
+    "balance_before": ["期前余额"],
+    "counter_name": ["往来户名", "往来名称", "对方单位名称", "对方单位", "对方单位户名", "對方戶名", "對方名稱", "other party", "other party name"],
+    "counter_account": ["往来账号", "往来帐号", "往来账户", "對方賬號", "對方帳號", "other account", "other account number", "other party account"],
+    "self_account": ["所属账号", "所属帐号", "所屬賬號"],
+    "self_card": ["所属卡号"],
+    "self_name": ["所属户名", "所屬戶名"],
+    "trade_time": ["工作时间"],
+    "direction": ["增减标志", "增减标识", "增减标记", "增减方向", "增减", "增/减"],
+    "summary": ["details", "transaction details", "交易详情", "交易詳情", "交易說明"],
+    "trade_no": ["核心流水", "核心流水号", "业务编号", "業務編號"],
 }
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
@@ -916,7 +936,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v18", "table-structure-reading-v19",
                                             "table-structure-reading-v20", "table-structure-reading-v21",
                                             "table-structure-reading-v22", "table-structure-reading-v23",
-                                            "table-structure-reading-v24", "table-structure-reading-v25"}),
+                                            "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -933,7 +953,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v17+unmapped-source-reference-v5",
                                                   "posting-identity-v18+unmapped-source-reference-v5",
                                                   "posting-identity-v19+unmapped-source-reference-v5",
-                                                  "posting-identity-v20+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v20+unmapped-source-reference-v5",
+                                                  "posting-identity-v21+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",

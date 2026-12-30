@@ -806,3 +806,11 @@ def test_goods_named_once_ask_nothing(client, make_case):
     headers, rows = _each_row(_rows(moves, HELD, signed=True), BANK, ["日期", "摘要", "金额", "余额"])
     _, waits, _, records, _ = _read(client, make_case, [], headers, rows)
     assert waits == [] and _says_money(records)
+
+
+@pytest.mark.parametrize("named,asks", [(range(1, 11), 0), ((1, 2, 4, 5, 6, 7, 9), 0), ((), 1), ((3,), 1)])
+def test_a_ledger_whose_rows_name_the_other_account_does_not_ask_whose_stands_above(client, make_case, named, asks):
+    headers, rows = _split(PLAIN, received="贷方")
+    rows = [[*row, f"60008800000000000{number + 10}" if number in named else "", f"虚构{number}公司"] for number, row in enumerate(rows, 1)]
+    _, waits, _, records, _ = _read(client, make_case, [["供应商往来明细账"], [f"开户银行：中国银行  账号：{OWN}"]], [*headers, "对方账号", "对方户名"], rows)
+    assert waits == [] and [*_fields(records).values()].count("account") == asks

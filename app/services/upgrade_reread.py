@@ -374,15 +374,38 @@ from .cases import ServiceError
 #  97  amount-sign-reading-v30: a table whose balance is a debt or whose title names a ledger between two companies waits
 #      with one question; formerly every payment of it was counted the other way round. A card's table that names itself
 #      and whose rows prove it (消费 raises the balance, 还款 lowers it) is read as a card's. No other table changes.
+#  98  The same reading, more places that name a foreign currency: a small table between the payments, a cell beside the
+#      table, small letters (usd), the name of the sheet or the file, and a title against a column that writes CNY. The
+#      payments are asked about; formerly they counted in CNY. A currency behind every payment under no heading is its own.
+#      A unit beside the table and not in its headings: 单位 | 万元 in two cells or two lines is the unit of its sums;
+#      万元 alone, 交易明细（万元） and a file named so are asked about. Formerly these payments counted as plain yuan.
+#      A payment sheet that names no unit beside one of its workbook that names 万元 counts as written and is asked about once.
+#      A heading that says by its own words that it holds the other party's account (对方银行账号, 往来单位卡号, 收入时付款人账号/
+#      支出时收款人账号) is read as that account, in a CSV as in a workbook; formerly the column was left open.
+#      A heading that names no account (往来单位代码, 对方号码) stays open whatever its values look like, and so does 收付方账号, with a suggestion where the values speak for the other party.
+#      table-structure-reading-v26: where only the balances tell how the rows of a ledger moved, and a column nobody has
+#      read writes a direction on every row that says the opposite (付 on each payment whose balance rises), the balance
+#      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a table that writes only D, or only
+#      J, and whose balances disagree; where they show nothing a D counts, as beside its J elsewhere in the file or as debit, and the table asks once. A heading printed again in English no longer loses the other party. The original waits for the user, its earlier reading still counted.
+#      The same reading: a table that writes no direction, and whose balances fit as well when each stands before its payment
+#      (all on one day without clocks), counts as before and asks one question for the table. Formerly it asked nothing.
+#      The same reading: a line that names another account in any words makes the rows below wait, an account's own block
+#      between the payments no longer does where every row names its account, and one full 账号 under two 主账号 in two files
+#      is one account. In payroll, fee and shop lists the numbers of the persons listed are no own accounts until the user
+#      says so, and a list of days and figures below the payments waits; formerly both counted.
+#      A 冲正标志 written as 1 pairs only with its one proven partner, else its row counts and asks; headings the administrator's
+#      templates define are read (借款金额 beside 贷款金额, 往来标志, 交易币种代码, 当前余额); a column whose numbers change while one balance
+#      runs on across them is not the own account, but a few numbers that come back are (an account and its card), asked about once; an order number is not the bank's number of a payment.
+#      Nor does an order or voucher number (订单号, 凭证号) make two rows one: without a balance that tells, both count and ask.
 #  99  A row that reads like a balance and waits (结转, 余额, 合计) asks whether it counts, so that one answer takes it in.
-#      Whatever the user says of a row this way holds against every later reading. (98 is another request's.)
+#      Whatever the user says of a row this way holds against every later reading.
 REREAD_GENERATION = 99
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {99: "c82548209c10b1a14b5f124a219dd0ec"}
+READINGS_PINNED = {99: "91c9abb0536cb851c0e0299b23ed2980"}
 
 
 def readings_digest():

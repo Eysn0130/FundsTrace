@@ -294,6 +294,13 @@ def held(rows, moved):
     return bool(rows[0].get("money") == "deposit" or rows[0].get("money") and not contradicted(rows, moved) or fell[True] >= 2 and fell[True] > 3 * fell[False] or sum(moved.get(fact["row"], 0) > 0 and bool(fact.get("received") or fact.get("earned")) for fact in rows) >= 2)
 
 
+def names_debt(rows, movements):
+    """Whether the title of the table or the words of its rows speak of a debt or of dealings with another party."""
+    moved = _moved(rows, movements)
+    return bool(rows[0].get("titled") in {PARTY, CARD, SHOPS} or rows[0].get("owed") or rows[0].get("balance_kind") in {"owed", "unclear"}
+                or contradicted(rows, moved) or classed(rows, moved) or traded(rows, moved))
+
+
 def classed(rows, moved):
     """Whether the bank's own class of a posting, in its own column, shows a card's debt: the account is written as a
     card, three purchases or more raise the balance, one in ten at most lowers it, and a repayment lowers it as well,
@@ -676,23 +683,28 @@ def counted(reason, rows):
     return COUNTED.get(reason) if all(_written(fact) or fact["flag"] and fact.get("ledger_side") for fact in rows) else None
 
 
-def follow(rows, moved, answers):
-    """({row: its way}, whether the balance is owed, or None where the answers settle nothing for the others).
-
-    One answered row says what a rise of the balance means, or a plus where the table writes both signs; answers that
-    disagree speak for their own rows alone."""
+def changes(rows, moved):
+    """{row: whether it raised what the table counts} of the rows that show it: an answer about one of them tells the others."""
     both = {fact["sign"] for fact in rows} >= {"+", "-"}
 
     def change(fact):
-        """Whether the row raised what the table counts, or None."""
         if fact["row"] in moved:
             return moved[fact["row"]] > 0
         if fact.get("ledger_side") and _way(fact):
             return _way(fact) == "in"
         return fact["sign"] == "+" if both and fact["sign"] in {"+", "-"} else None
+    return {fact["row"]: rose for fact in rows if (rose := change(fact)) is not None}
+
+
+def follow(rows, moved, answers):
+    """({row: its way}, whether the balance is owed, or None where the answers settle nothing for the others).
+
+    One answered row says what a rise of the balance means, or a plus where the table writes both signs; answers that
+    disagree speak for their own rows alone."""
+    rises = changes(rows, moved)
     said = {(way == "in") == rose for fact in rows if (way := answers.get((fact["path"], fact["row"])))
-            and (rose := change(fact)) is not None}
+            and (rose := rises.get(fact["row"])) is not None}
     if len(said) != 1:
         return {}, None
     [held] = said
-    return {fact["row"]: "in" if rose == held else "out" for fact in rows if (rose := change(fact)) is not None}, not held
+    return {row: "in" if rose == held else "out" for row, rose in rises.items()}, not held
