@@ -273,6 +273,9 @@ def test_a_counted_row_later_read_as_half_of_a_reversal_counts_with_the_other_ha
     choice = _review(client, database, case)[row]["row_status"]
     assert (choice["value"], choice["candidates"]) == (None, sorted(sign.PAIR_ANSWERS)) and f"第 {other} 行" in choice["reason"] and "冲正" in choice["against"]
     assert [item["state"] for item in source_ledger.open_questions(int(case))] == ["counted"]
+    restored = _restore(client, _package(client, case))
+    assert restored.status_code == 200, restored.text
+    assert {at: item[:4] for at, item in _journal(database, restored.json()["case_id"]).items()} == {at: item[:4] for at, item in after.items()}
 
     _told(client, database, case, row, "both_counted")
     settled, shown = _journal(database, case), _review(client, database, case)
