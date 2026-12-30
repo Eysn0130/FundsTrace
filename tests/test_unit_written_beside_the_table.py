@@ -415,3 +415,22 @@ def test_what_is_known_beside_a_unit_asks_nothing(line):
     for unit, amount in (("元", "12.50"), ("万元", "125000.00")):
         plan = _plan([[text.format(f"单位：{unit}") for text in line]])
         assert [str(row["amount"]) for row in plan["rows"]] == [amount] * 6 and not _asked_units(plan)
+
+
+@pytest.mark.parametrize("line, amount", [("单位；万元", "125000.00"), ("单位;千元", "12500.00"), ("单位；元", "12.50")])
+def test_a_semicolon_behind_unit_is_a_misprinted_colon(line, amount):
+    plan = _plan([[line]])
+    assert [str(row["amount"]) for row in plan["rows"]] == [amount] * 6 and not _asked_units(plan)
+
+
+@pytest.mark.parametrize("line, asks", [
+    ("合计：75.00万元", True), ("合计 6 笔 75.00 万元", True), ("收入合计 75 千元", True), ("期末余额：175.00万元", True),
+    ("合计：75.00元", False), ("合计：0.0075万元", False), ("合计：75.00", False), ("授信额度：75.00万元", False)])
+def test_a_total_in_another_unit_that_is_the_plain_sum_asks_once(line, asks):
+    """Payments that add up to 75.00 beside 合计：75.00万元 are written in 万元 too, though no line says so."""
+    for place in ("above", "below"):
+        plan = _plan(**{place: [[line]]})
+        assert [str(row["amount"]) for row in plan["rows"]] == ["12.50"] * 6, line
+        assert len(_asked_units(plan)) == asks, (line, place)
+    said = _plan([["单位：万元"], ["合计：75.00万元"]])
+    assert [str(row["amount"]) for row in said["rows"]] == ["125000.00"] * 6 and not _asked_units(said)

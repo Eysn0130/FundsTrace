@@ -19568,6 +19568,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # 单位：万元 各数另行放大: the unit counts, and what nobody here can read beside it is asked about once.
     unread_units = {sheet["path"]: found for sheet in sheets if (found := unit_captions.unread_lines(sheet["rows"]))
                     } if table_structure_reading.active() and table_structure_reading.clocks_and_parties() else {}
+    # 合计：4,290.22 万元 below payments that add up to 4,290.22: they are counted in 万元 too, or the total is misprinted.
+    totals_apart = {sheet["path"]: found for sheet in sheets if (found := unit_captions.total_in_another_unit(sheet["rows"]))
+                    } if table_structure_reading.active() and table_structure_reading.clocks_and_parties() else {}
     from .sheet_statements import PAYMENT, Section
     from .source_posting_scope import PostingEvidence
     posting_evidence = PostingEvidence(posting_selection) if ordinary_source_posting else None
@@ -21535,6 +21538,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     {"元", unread[1]}, _question_cells(row, row_candidates),
                     f"第 {unread[0]} 行写明单位是{unread[1]}，旁边还写着「{unread[2][:40]}」，程序不能确定这是否改变金额，已按{unread[1]}计入，请核对", field="unit")
                 del unread_units[sheet["path"]]
+            if (disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_units and result is not None
+                    and (total := totals_apart.get(sheet["path"])) and any(
+                        _text(cell).replace(",", "").lstrip("¥￥+-") in {str(result["amount"]), f"{result['amount']:f}".rstrip("0").rstrip(".")} for cell in row)):
+                details[table_amount_sign.QUESTION] = table_amount_sign.question(
+                    {"元", total[1]}, _question_cells(row, row_candidates),
+                    f"第 {total[0]} 行写着「{total[2][:40]}」，数目与表内金额直接相加的结果相同，金额可能都以{total[1]}为单位；各行已按元计入，请核对", field="unit")
+                del totals_apart[sheet["path"]]
             if (disposition == "accepted" and table_amount_sign.QUESTION not in details
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
