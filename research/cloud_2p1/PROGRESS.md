@@ -1198,3 +1198,9 @@ Verified d7b2fb673b54d5aa9fc01a1d96f081abdbdd7d06. opening_trial --run empty exi
 opening_trial --observe then exited 1. The registered opening_audit module contains the individual check but lacks the census function that opening_trial.rebuild calls. The assembly error was missed by the individual reader tests. Preserved the exact frozen source, first traceback and store. The independent inspection reconfirmed all eighty existing stage records, the twenty empty events and no observation, score or reference lookup by the publisher. Canonical combined stage SHA-256 81a761e370422cd1446558e9ecaa9aec3d6cf2ed86533cd969ff937793c7dc60. Keep the reference closed. Empty stores alone cannot establish correct dispositions.
 
 Next publish a separately named custody check with explicit failure status. Recheck the ungraded histories without another upload or an edit to the registered scorer. Exercise complete report publication on public fixtures before any separate follow-up.
+
+### Independent opening custody · 2026-12-30 07:07 UTC
+
+Verified 19797af0d7ac80b3cc122f48369337fb6b718c88. opening_history --bind confirmed the original missing symbol, the unchanged plan and absence of original publication or scoring artifacts. It reproduced the aggregate recorded before this reader existed. The independent binding 5c52f9e421ddd3ee3e456b703b87303ba006ca303799c37b3b34d420c96f4d4e covers eighty exact stage receipts, source order, starts, exits, worker log digests and completions. No reference reading, installation in a registered module or change of scorer. opening_matrix_checks accepted the intact public pilot subset and refused 24 adverse matrices.
+
+Next verify the commitment on the remote, then check the literal application histories independently with opening_history --report. All correctness fields against the unopened reference must remain unmeasured.
