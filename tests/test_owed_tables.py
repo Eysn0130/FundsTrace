@@ -226,12 +226,14 @@ def test_titles():
            "城南花园项目部银行存款明细账", "銀行存款明細賬", "银 行 存 款 明 细 账", "银行存款 明细账", "编制单位：合成贸易有限公司 2025年度银行存款总账"]
     assert [owed_tables.title([text]) for text in own] == [owed_tables.OWN] * len(own)
     either = ["中国银行存款明细账", "建设银行存款明细账", "合成贸易有限公司招商银行存款总账", "杭州银行存款账", "某某银行存款明细账", "HSBC银行存款明细账", "临溪银行股份有限公司银行存款账", "西部银行存款总账",
-              "日本银行存款明细账", "银行存款-招商银行 明细账", "银行存款（招商银行）明细账", "银行存款三栏明细账", "银行存款多栏账", "银行存款台账",
+              "日本银行存款明细账", "临溪农商行股份有限公司银行存款明细账", "临溪县信用合作联社银行存款明细账", "临溪村镇有限责任公司银行存款明细账", "财务公司银行存款明细账",
+              "临溪集团财务有限公司银行存款明细账", "临溪信托有限公司银行存款总账", "临溪证券股份有限公司银行存款账", "临溪支付有限公司银行存款明细账", "银行存款-招商银行 明细账", "银行存款（招商银行）明细账", "银行存款三栏明细账", "银行存款多栏账", "银行存款台账",
               "银行存款明细表", "招商银行银行存款明细账", "中国银行虚构支行银行存款明细账", "合成贸易有限公司临溪银行存款明细账", "银行存款", "本单位银行存款明细"]
     assert [owed_tables.title([text]) for text in either] == [owed_tables.BOOK] * len(either)
     assert not any(owed_tables.names_bank([text]) for text in (*own, *either))
     assert owed_tables.title(["张三银行存款明细账", "户名：张三"]) == owed_tables.OWN and owed_tables.title(["张三银行存款明细账"]) == owed_tables.BOOK
     assert owed_tables.title(["临溪银行存款明细账", "单位名称：临溪银行"]) == owed_tables.BOOK
+    assert owed_tables.title(["临溪农商行股份有限公司银行存款明细账", "单位名称：临溪农商行股份有限公司"]) == owed_tables.BOOK
     assert owed_tables.title(["付款方式：银行存款"]) is None and owed_tables.title(["银行存款对账单"]) is None
     bank = ["对公账户明细账", "招商银行银行存款账户明细账", "银行存款对账单", "分户账"]
     assert not {owed_tables.title([text]) for text in bank} & {owed_tables.OWN, owed_tables.DIARY, owed_tables.BOOK}
@@ -243,7 +245,7 @@ SIDES = ("借方", "贷方")
 
 @pytest.mark.parametrize("title,own", [
     ("本单位银行存款明细账", True), ("人民币银行存款明细账", True), ("工程项目银行存款明细账", True), ("2025年度银行存款明细账", True),
-    ("建设银行存款明细账", False), ("某某银行存款明细账", False), ("银行存款-招商银行 明细账", False), ("银行存款台账", False), ("中国银行存款明细账", False), ("银行存款", False), ("本单位银行存款明细", False)])
+    ("建设银行存款明细账", False), ("某某银行存款明细账", False), ("临溪农商行股份有限公司银行存款明细账", False), ("银行存款-招商银行 明细账", False), ("银行存款台账", False), ("中国银行存款明细账", False), ("银行存款", False), ("本单位银行存款明细", False)])
 def test_the_words_before_a_companys_bank_ledger_never_turn_it_in_silence(client, make_case, title, own):
     """借 is money received in a company's ledger, where nothing before 银行存款 can be a bank's name; anything else leaves it open, and
     the word 银行存款 alone never shows that a bank printed the table."""

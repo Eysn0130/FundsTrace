@@ -79,11 +79,13 @@ _OLD_FORMS = str.maketrans("銀賬帳細總記類臺戶單", "银账账细总记
 _SPACED = re.compile(r"(?<![一-龥])(?:[一-龥] ){3,}[一-龥](?![一-龥])")
 _NAMED_HOLDER = re.compile(r"(?:单位|户名|名称|公司|企业)[:：]\s*([^\s:：]{2,})")
 _NO_BANKS_NAME = re.compile(
-    r"(?:(?!银行)[一-龥()·])*(?:公司|集团|项目部?)|[本我](?:单位|司|部|校|院|厂|店|年度?|月|期)|单位|编制|名称|科目|工厂|门店|学校|医院|食堂|工会"
+    r"[一-龥()·]*(?:公司|集团|项目部?)|[本我](?:单位|司|部|校|院|厂|店|年度?|月|期)|单位|编制|名称|科目|工厂|门店|学校|医院|食堂|工会"
     r"|财务[部处科室]?|会计[部处科室]?|出纳|工程部?|销售部|采购部|办公室|总部|本部|基建[部处科]?|后勤[部处科]?"
     r"|人民币|美元|美金|港[币元]|欧元|日元|英镑|澳元|加元|外币|本币|(?<![a-z])(?:rmb|cny|usd|hkd|eur|jpy|gbp|aud|cad|sgd)(?![a-z])"
     r"|\d+(?:年度|月份|[年月日/.~至到-]|\s|(?=[\s/.~至到-]))|第?[一二三四1-4]季度|[上下]半年|全年|年度|月[份度]"
     r"|(?:基本|一般|专用)(?:存款)?(?:账?户)?|专户|募集资金|专项资金|的|[\s/.~至到_:,、()\[\]《》【】—-]", re.I)
+# A firm that keeps accounts for others may print such a title over a customer's statement.
+_INSTITUTION = re.compile(r"银行|商行|农商|农信|农合|信用|联社|合作社|储蓄|邮政|邮储|村镇|财务(?:有限|股份|责任)*公司|金融|信托|证券|期货|基金|保险|支付|结算|清算|小额贷款|小贷|bank", re.I)
 _OWN_BOOK = re.compile(rf"(?:银行|存款|现金|出纳)日记{_ACCOUNT}"
                        r"|科目.{0,14}银行存款|(?<!\d)1002\d{0,8}[\s\-_:.]*银行存款")
 _ANY_BOOK = re.compile(rf"(?:明细|总|台|流水|辅助(?:明细|核算)?){_ACCOUNT}(?![户号卡单])|资金日报|科目明细")
@@ -140,10 +142,12 @@ def _names_deposit(text):
 
 def _own_deposit(texts):
     """Whether a title names a ledger of 银行存款 and nothing before it can be a bank's name."""
-    holders = {name for text in texts for name in _NAMED_HOLDER.findall(_spelled(text)) if "银行" not in name}
+    holders = {name for text in texts for name in _NAMED_HOLDER.findall(_spelled(text)) if not _INSTITUTION.search(name)}
     for text in map(_spelled, texts):
         for found in _DEPOSIT_BOOK.finditer(text):
             before = text[:found.start()]
+            if _INSTITUTION.search(before):
+                continue
             for name in sorted(holders, key=len, reverse=True):
                 before = before.replace(name, "")
             if not _NO_BANKS_NAME.sub("", before):
