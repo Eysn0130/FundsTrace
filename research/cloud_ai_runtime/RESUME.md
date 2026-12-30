@@ -25,17 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M115 Verify two independent V11 builds
-Verified parent 786145afd3ca60c922df7f85e515acc7521ee564.
-Source 786145afd3ca60c922df7f85e515acc7521ee564, lock 29c508c9.
-39 inputs and 24 archives. Both fresh builds, 11 tests per root,
-strict Clippy, format and separately staged copy agree. Binary
-46adc9373b18f37f5556b3f7e7a480f24bd22cb45f085adba6718159d2039451.
-Receipt 90a83ec4. No inference claim. V10 first failures and M22
-partial retained. No active job. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
-Next bind and validate the original M84 session host including page
-and scope checks. Verify isolation before all eight V11 positions.
-See ft25/GROUNDED.md. Then V12 placement.
+### M116 Freeze the isolated V11 session host and reader
+Verified parent 77126b8dfea9daee4d9038e5132be3864630f922.
+Release 786145af, executable 46adc937, build proof 90a83ec4,
+M113 plan d6d777fb, M22 4cc957b0. 19 Python controls passed.
+The draft reader now uses the original page object and binding
+import. No positions started. Preserve V10 setup failures and M22
+sealed partial. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. No active job.
+Next verify both weight files, paired build, CLI and all mounts
+with ground_box and qcpu_probe at this commit. Then run all eight
+ground_cohort positions in order, no replacement or interim scoring.
+See ft25/GROUNDED.md. V12 placement follows.
 
 ## Permanent priority · ordinary Windows laptops
 

@@ -142,3 +142,34 @@ python3 -B "$P/ft25/ground_build.py" verify "$revision" "$input" "$pin"
 
 Append `"$R" first` only with the original paired build roots and
 staged executable to verify their actual local contents.
+
+## Isolated operator
+
+[ground_box.py](ground_box.py) binds the registration, paired build,
+V10.1 result, original M22 sources, host entry points and 36 additional
+public dependencies for offline verification. Guests receive fresh
+process and network namespaces, the selected read-only launch files
+and a private output directory. Neither the comparison report nor
+another visit is mounted. The CLI and Skill run through their original
+nested sandboxes. Only the host has the application and lookup grants.
+
+[ground_live.py](ground_live.py) invokes the existing M22 controller
+for every embedding call and all resident chat. In the other three
+paths the Rust controller owns the chat tickets. The host owns the
+native process and transports exactly the issued request. The same
+persistent CLI and original host perform tool delivery, full-history
+checks, readback and final revocation in all four paths. The source
+of the 240 s deadline is the host's original turn entry. Preparation,
+verification, load and tool time consume it. An outer guardian only
+contains failed guests and gives no turn extra time.
+
+[ground_observe.py](ground_observe.py) replays the private receipts
+after the chain closes. It rejoins issued requests with callbacks,
+recomputes retrieval from the original embedding replies, checks the
+original page by byte range and verifies every return and teardown.
+[ground_verify.py](ground_verify.py) recalculates the public summaries
+and comparisons. A failed pair keeps its ten offers and entire measured
+cost. The two-session answers and the original prompts stay private.
+The hashes, aggregate costs and synthetic role numbers are publishable.
+No host-local process IDs, session keys or source text are required
+for the public readback.
