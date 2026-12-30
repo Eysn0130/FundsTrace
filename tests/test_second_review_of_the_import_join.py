@@ -1,0 +1,96 @@
+"""Three points of the second review of the joined import rules (2026-12-30); every table is made up."""
+import csv
+import io
+import json
+
+import pytest
+
+from app import table_amount_sign, table_import
+
+OWN, NEXT = "6200990000000000019", "6228000000000000777"
+
+
+def read(lines):
+    out = io.StringIO()
+    csv.writer(out).writerows(lines)
+    plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    asked = [(record["source_row"], json.loads(record["details"][table_amount_sign.QUESTION])["reason"]) for record in plan["records"]
+             if table_amount_sign.QUESTION in record["details"]]
+    owns, ways = [], ""
+    for row in plan["rows"]:
+        side = "payee" if (row["payee_account"] or "").startswith("62") else "payer"
+        owns.append(row[side + "_account"])
+        ways += "i" if side == "payee" else "o"
+    return owns, ways, asked
+
+
+def two_statements(line, goes_on=False):
+    balance, lines = 5000, [[f"账号：{OWN}"], ["交易时间", "交易金额", "收付标志", "对方账号", "账户余额"]]
+    for at in range(8):
+        if at == 4:
+            lines.append(line)
+            balance = balance if goes_on else 777000
+        balance += 100 + at if at % 3 else -(100 + at)
+        lines.append([f"2026-05-{at + 1:02d} 08:01:02", 100 + at, "收" if at % 3 else "付", f"60009900000000005{at:02d}", balance])
+    return read(lines)
+
+
+@pytest.mark.parametrize("line", [
+    *([f"{label}：{NEXT}"] for label in ("账户代码", "账户编码", "账户ID", "账号编号", "存折号", "卡片编号", "账户标识", "一本通")),
+    ["账户代码", NEXT], [f"账户代码（{NEXT}）"], ["户名：虚构乙", f"存折号：{NEXT}"]])
+def test_a_line_with_a_number_begins_the_next_account_whatever_its_label_is(line):
+    owns, _, asked = two_statements(line)
+    assert owns == [OWN] * 4 + [NEXT] * 4 and asked == [(8, table_import.UNSAID_LABEL_REASON)]
+
+
+@pytest.mark.parametrize("label", ["流水号", "网点编号", "客户号", "合同号", "对账单编号", "开户行行号", "账户代码"])
+def test_a_number_of_something_else_or_the_same_account_begins_nothing(label):
+    owns, _, asked = two_statements([f"{label}：{OWN if label == '账户代码' else NEXT}"])
+    assert owns == [OWN] * 8 and not asked
+
+
+def test_a_line_the_balance_runs_across_begins_nothing_unless_it_says_account():
+    assert two_statements([f"账户代码：{NEXT}"], goes_on=True)[0] == [OWN] * 8
+    owns, _, asked = two_statements([f"账号：{NEXT}"], goes_on=True)
+    assert owns == [OWN] * 4 + [NEXT] * 4 and not asked
+
+
+@pytest.mark.parametrize("heading", ["交易方向(D:借|C:贷)", "借贷标志(D:借|C:贷)", "借贷标志(D借C贷)", "交易方向（D-借/C-贷）", "收支方向【借D贷C】"])
+@pytest.mark.parametrize("above, balance", [(True, True), (True, False), (False, True), (False, False)])
+def test_a_heading_that_explains_its_codes_is_the_direction_in_every_layout(heading, above, balance):
+    held, lines = 5000, [[f"账号：{OWN}"]] if above else []
+    lines.append([*([] if above else ["本方账号"]), "交易时间", "交易金额", heading, "对方账号", *(["账户余额"] if balance else [])])
+    for at in range(6):
+        held += -(100 + at) if at % 3 == 1 else 100 + at
+        lines.append([*([] if above else [OWN]), f"2026-05-{at + 1:02d} 08:01:02", 100 + at, "D" if at % 3 == 1 else "C",
+                      f"60009900000000005{at:02d}", *([held] if balance else [])])
+    assert read(lines) == ([OWN] * 6, "ioiioi", [])
+
+
+@pytest.mark.parametrize("heading", ["交易方向(D:贷|C:借)", "交易方向(1:借|0:贷)"])
+def test_an_explanation_that_says_something_else_is_not_read_as_the_usual_one(heading):
+    lines = [[f"账号：{OWN}"], ["交易时间", "交易金额", heading, "对方账号"]]
+    lines += [[f"2026-05-0{at + 1} 08:01:02", 100 + at, "DC"[at % 2], f"6000990000000000{at}"] for at in range(4)]
+    assert not read(lines)[0]
+
+
+@pytest.mark.parametrize("letter", [None, "I", "O", "X"])
+@pytest.mark.parametrize("minus_raises", [True, False])
+def test_a_card_whose_balance_has_no_known_place_counts_and_asks_for_the_table(letter, minus_raises):
+    """One day without clocks: the balance may stand before or after its payment, and the two readings are opposite."""
+    held, lines = 5000, [["信用卡账户交易明细"], [f"卡号：{OWN}"], ["交易日期", *(["借贷标志"] if letter else []), "交易金额", "账户余额", "对方账号"]]
+    for at, amount in enumerate((-100, 100, -50, -50, -100, 100)):
+        lines.append(["2026-05-01", *([letter] if letter else []), amount, held, f"60009900000000005{at:02d}"])
+        held += -amount if minus_raises else amount
+    owns, _, asked = read(lines)
+    assert len(owns) >= 5
+    assert sum(reason.startswith(table_amount_sign.EITHER_WAY_REASON) for _, reason in asked) == 1
+
+
+def test_a_card_whose_days_show_the_order_asks_nothing():
+    held, lines = 5000, [["信用卡账户交易明细"], [f"卡号：{OWN}"], ["交易日期", "交易金额", "账户余额", "对方账号"]]
+    for at, amount in enumerate((-120, 300, -55, -70, -130, 90)):
+        held += amount
+        lines.append([f"2026-05-0{at + 1}", amount, held, f"60009900000000005{at:02d}"])
+    owns, _, asked = read(lines)
+    assert len(owns) == 6 and not asked
