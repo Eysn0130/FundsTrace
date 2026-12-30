@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M101 Freeze the V9 development series before collection
+Verified parent c9a77a419ae8b395e7a9265ab248d7a99411489a.
+Commitment 254a62be, M22 4cc957b0, V9 95bf5ac6, verified launcher
+at parent. All 30 checks passed, 23 source identities, 14 positions,
+336 offers. Peer 2a8ecb858a3f9a96bbb68c0a0d3f52ea7d4b0238.
+No collector at save. Next verify remote and run the development
+series once with this checkout per ft25/LANES.md. On reconnect
+check jobs and lane_panel.py boundary first. Do not change the
+checkout, restart an active arm or open any answers before closure.
+Preserve every incomplete arm and old failures. M22 partial remains
+unopened. After development verification freeze separate fresh set.
+
 ### M100 Verify all seven V9 native process controls
 Verified parent c0570cab84e6aa47149753e0da32feb35a90807b.
 M99 host, Rust 95bf5ac6. Receipt f7fd69a7. All seven denials, 14

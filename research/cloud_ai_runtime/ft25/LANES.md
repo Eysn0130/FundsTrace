@@ -346,3 +346,16 @@ python3 -B "$P/ft25/lane_controls.py" verify "$P/evidence/ft25_lanes_controls.js
 Keep this control package separate from throughput and financial
 readback. The private process and permission identifiers stay in
 the closed measurements.
+
+## V9 development commitment
+
+[Commitment](../evidence/ft25_lanes_development_frozen.json) SHA-256
+`254a62be7c922d61971e2a2da147e3747c63f980b06088bd21024f737e63f50d`.
+The operator ran at
+`c9a77a419ae8b395e7a9265ab248d7a99411489a`.
+Use the subsequent commit containing this commitment as the trial
+checkout. All 14 positions, 336 offers and 35 comparisons are bound
+before exposure. Verify the published file against the independent
+private copy and the pinned sources using `check` above. No results
+were collected at registration. Only the original development inputs are eligible.
+No earlier incomplete trial may contribute a result.
