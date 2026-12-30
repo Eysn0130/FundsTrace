@@ -3,6 +3,7 @@ company and the other the shop, so both count and are asked, one question for th
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
+from itertools import product
 
 import pytest
 
@@ -172,3 +173,23 @@ def test_an_answer_decides_the_pairs_it_was_shown_with_and_a_file_that_names_nob
     assert now() == (17, 1)
     assert answer(client, case, "open", OWN, OWN, 1) == (200, 4, None) and now() == (21, 5)
     assert answer(client, case, "separate", OWN, OWN, 4) == (200, 5, None) and now() == (21, 0)
+
+
+@pytest.mark.parametrize("mark", ["\\N", "NULL", "-", "无"])
+def test_a_cell_that_stands_for_no_party_meets_the_named_one_as_a_blank(client, make_case, mark):
+    """Two exports, one of which writes a mark where nobody is named: one payment each, whichever of them prints a balance."""
+    case, files, owns = make_case("marks"), ({}, {}), []
+    for index, (balance, cells) in enumerate(product(((True, True), (True, False), (False, True), (False, False)), ("both", "name", "account"))):
+        own = account(index)
+        owns.append(own)
+        for turn, texts in enumerate(files):
+            held, written = Decimal(90000 + 500 * index), ["本方账号,本方户名,交易时间,支出金额,收入金额,账户余额,对方户名,对方账号,摘要"]
+            for at in range(6):
+                held -= (amount := Decimal(100 + 7 * at + 100 * index) + Decimal("0.13"))
+                name, number = f"虚构乙{at}", f"60009900000000{at:05}"
+                if turn and at in (1, 4):
+                    name, number = mark if cells != "account" else name, mark if cells != "name" else number
+                written.append(",".join([own, "虚构甲", f"{DAY + timedelta(days=at, seconds=7 * at)}", f"{amount}", "", str(held) if balance[turn] else "", name, number, "x"]))
+            texts[own] = "\n".join(written) + "\n"
+    brought(client, case, *files)
+    assert state(case, {own: own for own in owns}) == {own: (6, 0) for own in owns}
