@@ -267,3 +267,9 @@ The header comparison now reports changed field names and checks again two frame
 [Ten input-only checks](PAGING.md#header-input-without-moving-the-controls) passed at 600, 7999 and 8000. Moving controls failed on the first activation in both large reruns. Only the bitmap differed and the difference persisted through two more frames. Geometry, publication, models, camera, labels and G6 picks remained stable. The test for the new single-projection observer rejects even a transient difference. Both unit tests and the invalid-option check passed.
 
 The remaining opening exchanges are running. Next verify them and run the new header cycle separately before the frozen V6 series. Preserve the original activation failures. The edit, motion, offline, duration, discovery and guarded viewport experiments remain separate.
+
+## M96 · 2026-12-30 UTC · opening exchanges across the boundary
+
+At 7999 [both exchanges](ORDER.md#opening-identities-on-either-side-of-8000) left all model fields equal. At 8001 the first positions reproduced the four model differences at 8000. The later slots changed only the global G6 order at all three sizes. All 32 additional live images differed from their own full draws even with no between-order image differences. All four strict failures remain.
+
+The single-projection header checks are active. Next validate every control and move separately, then run frozen V6 edit timings with four blocks and five additions and removals per profile. Keep natural orders, same-order controls, motion, offline, duration and source experiments separate.

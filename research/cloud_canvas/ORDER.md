@@ -214,3 +214,18 @@ MN / ME counts differing node and edge models at either camera. Focus Δ counts 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 8000 | first | yes | 2 / 2 | 0 / 0 | 0 / 0 | 19 / 7245 | 42533 / 54001 |
 | 8000 | later | yes | 0 / 0 | 0 / 0 | 0 / 0 | 19 / 7463 | 42520 / 54770 |
+
+### Opening identities on either side of 8000
+
+Repeat both `--swap` commands with `--n 7999` and then `--n 8001`. At 7999 the first-identity test found zero passive nodes and edges both initially and after editing. At opening the first identities differed in both groups. After the two edits the first identities agreed again, although the global G6 ordering differed. Neither exchange changed any model in the two measured views.
+
+At 8001 the first exchange reproduced the **same four model differences** as 8000, including field names, types and which identities had been passive. There were 8000 passive nodes and 8000 passive edges at opening and none when observed after editing. In each group the two first identities initially differed in passive status. The later exchange changed only the overall G6 order. The node and edge exchanges were made together. These results do not isolate either exchange on its own.
+
+All four strict runs failed. The visible traversal of one node and 502 or 572 edges was unchanged within each test. All equal-order camera pairs matched, and changing the renderer while holding the exchange fixed preserved every observed difference. The live images differed from their own full draws on all 32 frames. The four tests are independent. Fields and units are as above.
+
+| N | Opening exchange | G6 order Δ | MN / ME | Focus Δ | Live Δ | Live vs full | Reversed vs full |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 7999 | first | yes | 0 / 0 | 0 / 0 | 0 / 0 | 19 / 6063 | 28093 / 42502 |
+| 7999 | later | yes | 0 / 0 | 0 / 0 | 0 / 0 | 19 / 5993 | 28112 / 43777 |
+| 8001 | first | yes | 2 / 2 | 0 / 0 | 0 / 0 | 19 / 7322 | 42507 / 52882 |
+| 8001 | later | yes | 0 / 0 | 0 / 0 | 0 / 0 | 19 / 7305 | 42515 / 54981 |
