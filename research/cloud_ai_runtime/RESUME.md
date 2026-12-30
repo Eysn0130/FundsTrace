@@ -25,21 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M92 Commit the fresh M22 comparison before collection
-Verified parent ec3a143ae8828bcf798fc3af5ac8ed405f7fd63b.
-M22 45d5ddae4, original binary 4cc957b0. No job live at commit.
-New commitment evidence/frozen.json SHA-256
-4b1dae630f33cc236b03b61620ba60c7f5123db2bd778973516ba559fa7780f0
-matches the local spec. Ten blocks, 80 positions, 576 total offers.
-Peer 33d7c96e30e504655d13b05681f22133dc5c9e7c, replay unchanged.
-Next verify the remote SHA, run the registered holdout and inspect
-only counters, stamp digests and resources until closure. Retain
-every failed or partial position without replacement. Follow RUN.md
-M91 for the versioned reveal and child CPU readback. Preserve pilot
-first failure, outer CPU discrepancy and missed abstentions. Pilot
-tests needing temporary files passed inside isolated scratch.
-V9 development stays separate. After the panel run V6, V7, V8,
-then V9. No overlapping inference or changes to measured code.
+### M93 Preserve incomplete M22 campaign without reveal
+Verified parent 599ae56c694eb572662f23087a26cb4ed0ee5ad1.
+No live jobs. M92 599ae56c retained. Twelve sealed, one incomplete,
+67 unstarted. No failed marker. Stamps digest 1d7214ca, commitment
+4b1dae63. No timeout classification or outcome. No replacement,
+resume or reveal. See RESULTS.md M93 and ft25/panel_boundary.py.
+Three metadata tests passed. Peer 33d7c96e30e504655d13b05681f22133dc5c9e7c
+and public replay unchanged. V9 edits remain separate. Original copy
+saved in scratch. Offline 13 Rust and nine Python checks, formatting and
+Clippy passed on the idle host. Next review and pin V9 source, reproduce
+both clean builds, then run V6, V7, V8 and the separate registered V9.
+Preserve pilot reveal failure, outer CPU discrepancy, pressure, mixed
+replies, cuts, missed abstentions and earlier timeouts.
 
 ## Permanent priority · ordinary Windows laptops
 

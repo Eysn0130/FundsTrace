@@ -423,3 +423,37 @@ both judges and remained weak. The two proposals per mode agreed
 with source truth. Zero wrong proposals and zero formal adoptions.
 The misses remain in the denominator. Settlement cost is undefined.
 No change to defaults, calibration or adoption authority.
+
+## M93 · Fresh campaign stopped without reveal
+
+The original M22 commitment at
+[599ae56c694eb572662f23087a26cb4ed0ee5ad1](evidence/frozen.json)
+still matches both private copies. Collection started. On recovery,
+the collector and workers were absent. Thirteen ordered position
+directories existed. The first twelve had stamps. Position 13 had
+neither a completion stamp nor a failure marker. The remaining 67
+positions had no attempt. This establishes an **incomplete campaign**.
+The cause is unknown. There is no basis for a timeout, rejection,
+terminal correctness, financial action or speed claim. Preserve the
+full registered denominator of 80 positions and 576 offered pairs.
+
+[The original collector](holdout.py#L137) prohibits continuing at an
+existing directory without a stamp. No replacement, new reveal, early
+scoring, change to the commitment or rerun. The [pilot](#m91--m22-development-pilot)
+is separate. The future V9 queue trial has different inputs, a separate
+commitment and a different question. It cannot fill this gap.
+
+Use the read-only [boundary check](ft25/panel_boundary.py) with the
+original store. It uses only the public commitment, matching spec copies,
+directory and marker names and opaque stamp hashes. It never descends
+into a position. The digest of the concatenated ordered lowercase stamp
+SHA-256 strings without separators is
+`1d7214ca0639030d00a2630d94caeafa739bf4b7d1a9210dcde96c198110e7a2`.
+The final stamp digest is
+`69002570e587fdf9127334db0980d584fc3ac55dd6a962304b731e912e133921`.
+This is a metadata check only. Outcome remains null.
+
+```sh
+python3 -B "$P/ft25/test_panel_boundary.py"
+python3 -B "$P/ft25/panel_boundary.py" "$R"
+```
