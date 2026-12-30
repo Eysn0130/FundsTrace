@@ -13,6 +13,9 @@ from . import table_structure_reading
 BALANCE_LINE_REASON = "balance_line_pending"
 BALANCE_LINE_DEFAULT = "像结余行或结转行，不能证明是一笔交易，未计入资金统计，待核"
 
+# A row whose figures alone look like a balance and whose words don't say so: it counts and asks (ruling of 2026-12-29).
+LIKE_BALANCE_REASON = "本行的金额等于余额，余额与更早的一行相同，也没有写对方，可能是结余行，不是一笔交易；原表没有写明，已照常计入"
+
 _TRADITIONAL = str.maketrans("餘額結轉頁帳過賬終總計貸", "余额结转页账过账终总计贷")
 _PERIOD = r"(?:期初|期末|上期|本期|年初|年末|上年度?末?|本年度?末?|去年|月初|月末|上月|本月|季初|季末|上季|本季|日初|日末|日终|上日|本日|昨日|当日|上页|本页|前页|承前|承上|结转|开户)"
 # 余额 and 账户余额 alone say how a payment was made: they are no such words.
@@ -76,6 +79,25 @@ def _kind(text):
 
 
 _NAMES_BALANCE = re.compile(r"[\u4e00-\u9fff]{0,6}(?:余额|结余|结存)|[a-z.]{0,12}bal(?:ance|\.)?", re.I)
+
+
+_POSTING = re.compile("消费(?:撤[销消])?|购物|转[账帐支]|转出|汇款|汇[入出兑划]|退货|退款|退税|退回|撤[销消单]|冲[正销账帐]|抹[账帐]|工资|薪资|发薪|奖金|代[发扣付收]|[取存]现|[取存]款|支取"
+                      "|利息|结息|手续费|服务费|扣款|缴费|缴税|还款|贷款|放款|[收付]款|支付|提现|充值|红包|理财|赎回|申购|分红|税款|票据|保险|社保|公积金|报销|借款|货款|租金|[pP][oO][sS]")
+
+
+# Columns that say what a row is: its kind, its summary, its remark.
+TELLING_HEADING = re.compile("摘要|备注|備註|附言|用途|说明|說明|^(?:交易|业务)(?:类型|种类|类别|名称)$|remark|memo|narrative", re.I)
+
+
+def ends_in_balance(text):
+    """Whether a cell closes with the word for a balance (活期存款余额, 取款后余额, 费用结存): it names no posting."""
+    return bool(text) and table_structure_reading.plain(text).translate(_TRADITIONAL).endswith(("余额", "结余", "结存"))
+
+
+def names_posting(text):
+    """Whether a cell names a kind of posting (消费, 转账, 工资, 消费撤销/退货) and no balance."""
+    return bool(text) and len(text) <= 40 and line_kind(text) is None and not ends_in_balance(text) and all(
+        _POSTING.fullmatch(part) for part in re.split(r"[/、]", table_structure_reading.plain(text).translate(_TRADITIONAL)))
 
 
 def names_balance(text):

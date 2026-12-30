@@ -916,7 +916,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v18", "table-structure-reading-v19",
                                             "table-structure-reading-v20", "table-structure-reading-v21",
                                             "table-structure-reading-v22", "table-structure-reading-v23",
-                                            "table-structure-reading-v24", "table-structure-reading-v25"}),
+                                            "table-structure-reading-v24", "table-structure-reading-v25",
+                                            "table-structure-reading-v26"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -933,7 +934,11 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v17+unmapped-source-reference-v5",
                                                   "posting-identity-v18+unmapped-source-reference-v5",
                                                   "posting-identity-v19+unmapped-source-reference-v5",
-                                                  "posting-identity-v20+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v20+unmapped-source-reference-v5",
+                                                  "posting-identity-v21+unmapped-source-reference-v5",
+                                                  "posting-identity-v22+unmapped-source-reference-v5",
+                                                  "posting-identity-v23+unmapped-source-reference-v5",
+                                                  "posting-identity-v24+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",

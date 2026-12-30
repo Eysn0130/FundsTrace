@@ -5141,9 +5141,14 @@ def _balance_stands(row, candidates, beside):
     items = candidates.get("balance", ())
     if len(items) != 1 or not (written := _text(_value(row, items[0]))):
         return False
-    if not any(_text(_value(line, items[0])) == written for line in beside if line and items[0]["index"] < len(line)):
-        return False
-    return len(_line_figures(row, candidates)) == 1
+    if not table_structure_reading.ask_balance_lookalikes():
+        if not any(_text(_value(line, items[0])) == written for line in beside if line and items[0]["index"] < len(line)):
+            return False
+        return len(_line_figures(row, candidates)) == 1
+    # A blank separator or another spelling of a decimal changes no balance.
+    value = _money(_value(row, items[0]), items[0])[0]
+    return (value is not None and _movement(row, candidates)[0] in (value, -value)
+            and len(_line_figures(row, candidates)) == 1)
 
 
 def _stated_above(rows):
@@ -5172,16 +5177,170 @@ def _book_beside(rows, candidates, ledger, region_header):
     return None
 
 
+def _following_in_book(rows, index, candidates, ledger, region_header, cache):
+    """Look past interleaved accounts without rescanning a sheet for each anonymous row."""
+    if not any(ledger):
+        return islice(rows, index, None)
+    if cache.get("mapping") is not candidates:
+        cache.clear()
+        cache.update(mapping=candidates, through=index, positions=defaultdict(list))
+    positions = cache["positions"]
+    at = bisect_left(positions[ledger], index)
+    if at < len(positions[ledger]):
+        return (rows[positions[ledger][at]],)
+    for pos in range(max(index, cache["through"]), len(rows)):
+        cache["through"] = pos + 1
+        other = rows[pos]
+        if not any(_cell_present(cell) for cell in other or ()):
+            continue
+        if _row_time(other, candidates) is None or not _movement(other, candidates)[0]:
+            printed = [_text(cell) for cell in other]
+            if printed == region_header:
+                continue
+            # A different heading or an account line begins another scope.
+            if (sum(bool(value) and value == expected for value, expected in zip(printed, region_header or ())) >= 2
+                    or any(re.search(r"\d{8}", value) for value in printed)):
+                cache.clear()
+                break
+            continue
+        key = _own_ledger(other, candidates)
+        positions[key].append(pos)
+        if key == ledger:
+            return (other,)
+    return ()
+
+
 def _book_key(own_account, region_header, row, candidates):
     """What tells the book of a row: the account stated above it, its own cells, and the heading its cells stand under."""
     return _text(own_account["cell"]["value"]) if own_account else "", tuple(region_header or ()), _own_ledger(row, candidates)
 
 
+_DAY_ROWS = 200  # rows either way among which the payment that explains a balance is looked for
+
+
+def _explained_beside(row, candidates, balance, ledger, rows):
+    """Whether an opposite payment of the same amount, book and day leads to the balance of ``row`` or on from it: a file
+    without clocks may print the payments of a day in another order than they were made (in, in, out for in, out, in).
+    The balances of the next day must run on from this row, and all payments of the day lead to it from the day before:
+    else the day ended elsewhere, and the row may be a line."""
+    def clocked(line):
+        return bool(set(re.findall(r"\d{1,2}:\d{2}(?::\d{2})?", " ".join(map(str, _entry_clock(line, candidates))))) - {"00:00", "0:00", "00:00:00", "0:00:00"})
+    if clocked(row) or not rows:
+        return False
+    day, column = str(_row_time(row, candidates))[:10], candidates["balance"][0]
+    moved = _movement(row, candidates)[0]
+    days = defaultdict(list)
+    for other in rows:
+        if (when := _row_time(other, candidates)) is None or _own_ledger(other, candidates) != ledger:
+            continue
+        came, sides = _movement(other, candidates)
+        left = _money(_value(other, column), column)[0]
+        if not came or sides not in ({"in"}, {"out"}) or left is None:
+            return False
+        days[str(when)[:10]].append((when, clocked(other), left - came, left))
+
+    # An intermediate balance on a neighbouring day is not its opening or its close.
+    # With several movements, require an unambiguous clock order and a continuous chain.
+    def boundary(entries, first):
+        if len(entries) > 1:
+            if not all(timed for _, timed, *_ in entries) or len({at for at, *_ in entries}) != len(entries):
+                return None
+            entries = sorted(entries)
+            if any(a[3] != b[2] for a, b in zip(entries, entries[1:])):
+                return None
+        return entries[0][2] if first else entries[-1][3]
+
+    prior = max((key for key in days if key < day), default=None)
+    following = min((key for key in days if key > day), default=None)
+    if not following or boundary(days[following], True) != balance:
+        return False
+    today = days[day]
+    if any(timed for _, timed, *_ in today) or not any(
+            start == balance and end == balance - moved for _, _, start, end in today):
+        return False
+    opening = balance - sum((end - start for _, _, start, end in today), Decimal(0))
+    if prior and boundary(days[prior], False) != opening:
+        return False
+    # Every movement must fit one walk from the opening to the close. Net sums
+    # alone also fit an unrelated closed cycle at a completely different balance.
+    starts, ends, links = Counter(), Counter(), defaultdict(set)
+    for _, _, start, end in today:
+        starts[start] += 1
+        ends[end] += 1
+        links[start].add(end)
+        links[end].add(start)
+    if starts + Counter([balance]) != ends + Counter([opening]):
+        return False
+    seen, waiting = set(), [opening]
+    while waiting:
+        at = waiting.pop()
+        if at not in seen:
+            seen.add(at)
+            waiting.extend(links[at] - seen)
+    return len(seen) == len(links)
+
+
+
+def _settle_balance_questions(rows, headers, checks, records, start, pool):
+    """Only a complete day of usable postings can explain a repeated balance.
+
+    Work by table, ledger and currency. Once a source has released a needed row,
+    or the day exceeds the evidence limit, leave the question for review.
+    """
+    by_line = {records[i]["source_row"]: records[i] for i in range(start, len(records))}
+    for header, pending in checks.items():
+        stop = next((n - 1 for n in headers if n > header), len(rows))
+        candidates = pending[0][2]
+        wanted = {_own_ledger(rows[i - 1], candidates) for i, *_ in pending if rows[i - 1] is not None}
+        days = defaultdict(lambda: defaultdict(list))
+        for index in range(header + 1, stop + 1):
+            raw = rows[index - 1]
+            if raw is None:
+                break
+            if not raw or (ledger := _own_ledger(raw, candidates)) not in wanted:
+                continue
+            if (when := _row_time(raw, candidates)) is not None:
+                group = days[ledger][str(when)[:10]]
+                if len(group) <= _DAY_ROWS:
+                    group.append(index)
+        else:
+            ordered = {ledger: sorted(entries) for ledger, entries in days.items()}
+            for index, record, columns, reason in pending:
+                raw = rows[index - 1]
+                if columns != candidates or (when := _row_time(raw, columns)) is None:
+                    continue
+                key, day = _own_ledger(raw, columns), str(when)[:10]
+                if key not in ordered or day not in days[key]:
+                    continue
+                dates = ordered[key]
+                at = bisect_left(dates, day)
+                # A header may be a page break, not the start of the ledger.
+                # Without both boundaries in this part, keep the question open.
+                if len(headers) > 1 and (at == 0 or at + 1 == len(dates)):
+                    continue
+                group = [i for name in dates[max(0, at - 1):at + 2] for i in days[key][name]]
+                if len(group) > _DAY_ROWS or any(
+                        i not in by_line or by_line[i]["disposition"] != "accepted"
+                        or by_line[i]["details"].get(table_amount_sign.BALANCE_ASIDE_FIELD)
+                        or balance_chain.reversal_break(by_line[i]["details"])
+                        or (i != index and table_amount_sign.QUESTION in by_line[i]["details"])
+                        for i in group):
+                    continue
+                column = columns["balance"][0]
+                balance = _money(_value(raw, column), column)[0]
+                if _explained_beside(raw, columns, balance, key, [rows[i - 1] for i in group]):
+                    details = dict(record["details"])
+                    if details.get(table_amount_sign.QUESTION) == reason:
+                        del details[table_amount_sign.QUESTION]
+                        record["details"] = pool.pack(details) if pool is not None else details
+
+
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=()):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
 
-    ``word`` None: the row says nothing of the kind, and its amount is its balance. It is no payment where the row
-    before has that balance already and nobody is named: whatever moves money moves the balance.
+    ``word`` None: the row says nothing of the kind, and its amount is its balance. Where the row before has that
+    balance already and nobody is named it may be a balance line, but figures alone leave no row out: it counts and asks
+    (LIKE_BALANCE_REASON), unless it names a kind of posting. Check the day's other entries once their dispositions are known.
 
     ``previous`` is the last transaction row above it in the same book, ``first`` whether the book has none so far.
     A balance word counts only where the balance of a real neighbour moves by exactly the amount of the row. A zero
@@ -5209,9 +5368,31 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     and abs(above - balance) == abs(_movement(previous, candidates)[0]))
     older = below if newest_first else previous
     before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
-    if kind is None:
+    if kind is None and not table_structure_reading.ask_balance_lookalikes():
         return ("本行的金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
                 if balance is not None and abs(balance) == amount and before == balance else None)
+    says = [_text(_value(row, {"index": at})) for at in {*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
+                                                         *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))}]
+    posting = any(map(table_row_doubts.names_posting, says))
+    if kind is None:
+        if balance is None or abs(balance) != amount:
+            return None
+        if when and len(str(when)) == 10 and when in (above_time, below_time):
+            # Two indistinguishable anonymous credits leave only the extra one in doubt.
+            # With a named neighbour the anonymous one is the uncertain row in either order.
+            if not any(other and stamp == when and _own_ledger(other, candidates) == ledger
+                       and _money(_value(other, items[0]), items[0])[0] == balance
+                       and (other is previous or _names_party(other, candidates, column, own))
+                       for other, stamp in ((previous, above_time), (below, below_time))) and not (
+                           before == balance and (below_time if newest_first else above_time) != when):
+                return None
+        elif before != balance:
+            return None
+        if said := next(filter(table_row_doubts.ends_in_balance, says), None):
+            return f"本行写「{said}」，金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+        return None if posting else table_row_doubts.LIKE_BALANCE_REASON
+    if table_structure_reading.ask_balance_lookalikes() and posting and kind == "carried" and table_row_doubts.names_balance(text):
+        return None  # 消费 paid from the 余额.
     heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"
     if kind == "carried":
         if balance is None or abs(balance) != amount:
@@ -18679,7 +18860,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 segments, group_parts, row_groups, included)
             return waits, frozenset(line for line in waits.values() if isinstance(line, int)), again, beside
 
+        balance_checks, record_start = defaultdict(list), len(plan["records"])
         for index, row in enumerate(raw_rows, start=1):
+            balance_question = None
             one_code = None
             interpreted = summable = False
             above, above_row = above_row, row
@@ -19748,8 +19931,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      if (said := _text(_value(row, {"index": at}))) and table_row_doubts.names_balance(said)), word)
                     if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
-                                              islice(raw_rows, index, None), region_header, last_entry.get("order"),
+                                              _following_in_book(raw_rows, index, candidates, book[-1], region_header,
+                                                                 last_entry.setdefault("following", {}))
+                                              if not word and table_structure_reading.ask_balance_lookalikes()
+                                              else islice(raw_rows, index, None), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else ())
+                if doubt == table_row_doubts.LIKE_BALANCE_REASON:
+                    balance_question = table_amount_sign.question(
+                        {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status")
+                    doubt = None
                 if doubt:
                     # After the signs are read: the row's balance still serves the rows beside it.
                     result, disposition, reason, own_side = None, "unresolved", table_row_doubts.BALANCE_LINE_REASON, ""
@@ -19958,6 +20148,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 else:
                     asks_currency = sheet["path"], code
                 asked_currencies.add((sheet["path"], code))
+            # Currency is asked once per code. Removing its repeat must not remove this row's own doubt.
+            if balance_question and disposition == "accepted":
+                details.setdefault(table_amount_sign.QUESTION, balance_question)
             open_status = details.pop(OPEN_STATUS, None)
             if open_status and disposition == "accepted" and table_amount_sign.QUESTION not in details and sheet["path"] not in asked_states:
                 details[table_amount_sign.QUESTION] = open_status   # A row asks one thing; this waits for one that asks nothing.
@@ -20005,6 +20198,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                         line=line, typed=evidence[1])
             if index != named_only:  # What its words say of the currency still holds.
                 plan["records"].append(record)
+            if balance_question and details.get(table_amount_sign.QUESTION) == balance_question:
+                balance_checks[section].append((index, record, candidates, balance_question))
             if debt is not None:
                 open_debts[debt_table].append((record, debt))
             if repeats:
@@ -20166,6 +20361,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     titles[index] = list(row)
             member_count += index != named_only
         settle_titles()
+        if balance_checks:
+            _settle_balance_questions(raw_rows, document["header_rows"], balance_checks,
+                                      plan["records"], record_start, details_pool)
         if len(document["header_rows"]) > 1:
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
                 if pending.get("reason_code") == "query_name_unverified":

@@ -6,7 +6,7 @@ import time
 from openpyxl import Workbook
 import pytest
 
-from app import source_ledger, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
+from app import account_identity, source_ledger, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
 from app.services import cases
 from test_card_ledger_direction import _csv, _import
 from test_cross_source_support import register
@@ -259,17 +259,58 @@ def _posting(own, currency):
     return ["2026-01-06 10:00:02", own, "合成甲", OTHER, "合成乙", "进", "500.00", "550.00", currency, "SYN-L-20308920"]
 
 
+def _check_books(client, database, cid, order, *, full):
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(60) and account_identity.unread(int(cid)) is None
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    asked = database.q_raw("select count(*) n from same_side_group_pairs where case_id=? and judged is null", [cid])[0]["n"]
+    legacy = client.get("/api/stats", params={"case_id": cid}).raise_for_status().json()
+    assert (legacy["flows"], legacy["amount_totals"]) == (stats["flows"], stats["amount_totals"])
+    # Six receipts total 995.00 and ten payments total 335.00. Never sum through binary floats.
+    rows, amount = (16, "1330.00") if full else (1, "500.00")
+    confirmed, waiting = stats["certainty"]["confirmed"], stats["certainty"]["open"]
+    if order == "two":
+        assert (stats["flows"], asked) == ((16, 0) if full else (2, 1))
+        assert stats["amount_totals"] == [{"currency": "SYN-UNREAD", "amount": amount if full else "1000.00"}]
+        assert confirmed == {"cnt": 15 if full else 1, "amount_totals": [
+            {"currency": "SYN-UNREAD", "count": 15 if full else 1, "amount": "830.00" if full else "500.00"}]}
+        assert waiting == {"cnt": 1, "amount_totals": [{"currency": "SYN-UNREAD", "count": 1, "amount": "500.00"}]}
+    else:
+        assert (stats["flows"], asked) == (2 * rows, rows)
+        assert stats["amount_totals"] == [{"currency": code, "amount": amount} for code in ("CNY", "SYN-UNREAD")]
+        assert confirmed["cnt"] == 0 and all(item["amount"] == "0.00" for item in confirmed["amount_totals"])
+        assert waiting == {"cnt": 2 * rows, "amount_totals": [
+            {"currency": code, "amount": amount, "count": rows} for code in ("CNY", "SYN-UNREAD")]}
+
+
 @pytest.mark.parametrize("order", ["two", "two one", "one two"])
-def test_one_posting_under_two_numbers_counts_once_when_nobody_reads_its_currency(client, database, make_case, order):
+def test_one_posting_under_two_numbers_does_not_prove_a_book(client, database, make_case, order):
     """A sheet prints the posting under two numbers in an unread currency; another prints one of them in yuan."""
     cid = make_case("两号一笔")
     books = {"two": [_posting(OWN, "SYN-UNREAD"), _posting("6222000000000901", "SYN-UNREAD")], "one": [_posting(OWN, "CNY")]}
     for name in order.split():
         register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
-    stats = client.get("/api/stats", params={"case_id": cid}).json()
-    assert stats["flows"] == 1 and [total["amount"] for total in stats["amount_totals"]] == ["500.00"]
-    if "one" in order:
-        assert [total["currency"] for total in stats["amount_totals"]] == ["CNY"]
+    _check_books(client, database, cid, order, full=False)
+
+
+@pytest.mark.parametrize("order", ["two", "two one", "one two"])
+def test_a_book_under_two_numbers_counts_once_when_nobody_reads_its_currency(client, database, make_case, order):
+    """A sheet prints the posting under two numbers in an unread currency; another prints one of them in yuan. The sheet lists
+    enough of the book to prove that the numbers are one account's: a single row under two numbers proves nothing (2026-12-29)."""
+    cid = make_case("两号一笔")
+
+    def book(own, currency):
+        rows, held = [], 50
+        for n in range(16):
+            way, amount = ("进", 500) if n == 0 else ("出", 11 + 3 * n) if n % 3 else ("进", 90 + n)
+            held += amount if way == "进" else -amount
+            rows.append([f"2026-01-{6 + n // 3:02d} {8 + n % 3 * 4 + n % 2:02d}:{n:02d}:02", own, "合成甲", f"62220000000005{10 + n % 5}", "合成" + "乙丙丁戊己"[n % 5],
+                         way, f"{amount}.00", f"{held}.00", currency, f"SYN-L-{20308920 + 7919 * n}"])
+        return rows
+    books = {"two": [*book(OWN, "SYN-UNREAD"), *book("6222000000000901", "SYN-UNREAD")], "one": book(OWN, "CNY")}
+    for name in order.split():
+        register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
+    _check_books(client, database, cid, order, full=True)
 
 
 @pytest.mark.parametrize("order", ["ocd", "cod", "odc", "dco"])

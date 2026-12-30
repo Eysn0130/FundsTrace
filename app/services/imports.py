@@ -4027,12 +4027,16 @@ def _read_committed(session, request):
             run_mode = request["mode"] if not is_table or overrides else None
             run_mapping = (import_column_decision.mapping_without_frozen(request, request["mapping"])
                            if not is_table or overrides else None)
+            pending = _pending_readings(request) if is_table else []
             try:
-                if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
+                if pending:
+                    # The stored preview belongs to the former reading. Compare it with a
+                    # fresh current parse, even if that preview is still in memory.
+                    import_preview_cache.discard(import_id)
+                elif not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                     parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
             except (OSError, ValueError):
                 raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-            pending = _pending_readings(request) if is_table else []
 
             def former(**off):
                 source.seek(0)

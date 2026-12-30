@@ -29,6 +29,7 @@
 
 **已确认与待认定**（`app/confirmed_totals.py`，2026-12-29 裁定）。可能是同一笔的两条在认定以前各计一次，合计因此可能偏大。各处的合计都分成两部分，由同一个计算给出：`confirmed` 是无论怎样认定都成立的笔数和金额，`open` 是认定后可能去掉的部分，两者相加等于已计合计，一条也不去掉。
 
+- 同侧两份记录待认定，又有对方账簿记录可能对应其中一份时，三条记录最终可能只剩一笔。先核对完整账簿上可能替换的同侧记录，再算所选范围的已确认和待认定部分。已经明确认定为两笔的不能再列为可能同笔。此计算不改认定结果，不新增可操作的认定组。
 - 一对里总有一笔成立，留在已确认；只有可能去掉的那一笔待认定。几对共用一笔、或几组相互重叠的，按最少可能有几笔算，不重复扣；金额不同时先留小的，已确认只会偏低，不会偏高。
 - 转入、转出和每个币种分别算。一对的两条分在两个币种或两个方向的，各自待认定。
 - 一对里只有一条在所选范围内的，不影响这个范围的合计。账户页和画布的账户面板另写明有几笔可能与别的账户的同一笔（`questions_elsewhere`）。
@@ -81,6 +82,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 - 是不是同一笔，看两行都写了的格。一边空白、占位或当时没有认出的列不算不同，两边都写了且不同才算不同。流水号或交易后余额不同就是两笔。同一本方账号、同一流水号、同一时刻、同向、同额、同余额的就是同一笔，卡号、网点、交易类型、对方、摘要写得不同都不拦。两份文件各写的时刻不同时，银行逐笔编的同一流水号加同一余额、相差不到一天的，也是同一笔；只有其中一项相同的，两笔都计并待核（见下方英文判定表之后的 “Two files, two clocks”）。只差前导零的流水号不算不同，也不能单独作证。摘要、备注多由往来人员自填，不同不作为“不是同一笔”的依据，有流水号或余额能证明同一笔的，摘要不同也只计一笔。两行都没有流水号和余额、又都写了摘要而写得不同的，计两笔并待核：不是摘要证明了两笔，而是缺号、缺余额，又不是逐格相同，证明不了是同一笔。名称、开户行在流水号或余额相同时也是如此。
 - 账号是账本的身份。同一账号下多张卡、多个户名各列一遍的，是同一本账，只计一份。户名取案件登记的，没有登记的注明不一致。
 - 原件可能在任何位置把同一行再列一遍。同一账本内时刻、金额和交易后余额都相同、金额不为 0 的两行，按时间排出余额，只计一份能与前后余额接上、按列出的次数计接不上的，多出的行是重复。同一秒内另有反向金额、或银行在同一秒各行都印期末余额，使两种读法都接得上的，逐行计入。只有日期或只写到分的，前后余额都须接上，当天（当分）还不得有反向等额。余额恒定不动的账，余额不作依据。
+- 换页时，重复表头下面开头的几行与紧挨表头上面末尾的几行按同样次序逐格相同的（序号、页码列除外），是上一页的末尾重印一次（2026-12-29 协调者裁定，`posting-identity-v22`，`import_reprints.page_heads`）。这几行的交易后余额逐行接得上、合计又不为 0 的，只计一次，不看时间写到哪一级：再付一次，余额会再动一次；重印的行记为重复并写明是第几行。合计为 0 的，付款、退回又付款而说不清重印了几行的（只重印末行、后面另有退回和付款，余额也接得上），余额没写、恒定不动或接不上的，中间有没认出的行的，两边都计，列入待认定的部分；每一页只问一次，写明行数，一次答案用于这一页重印的几行，也可一次撤回。用户先前已认定其中某一行是另一笔的，更新后照用户的认定两边都计，那一行写明余额显示账户只变动过一次，并列入更新结果“原有认定需重新确认”的笔数。不是紧挨表头上面的末尾几行，不按此认。
 - 同一份文件内本来就重复出现的行按出现次数一一对应，另一份文件多出的次数另计。
 - 同一张表把几行写在同一户名的两个本方号码下的，时刻（到秒）、方向、金额、交易后余额、流水号五项全同，也不单凭这五项算一笔（2026-12-29 协调者裁定，取代 2026-12-24 的裁定）：银行一次批量给同一人的两个新账户各付同样的钱，两行就是这样，余额都等于这笔金额。照常计入并列入同侧待核。只有两个号码另有依据认作一本账的（账户表或表内写明是同一账户的卡号和账号，或整段流水按[一笔还是两笔](#一笔还是两笔)的标准认作一本），两边都写的行才只计一次。五项里有空缺、时刻不到秒、户名没写的，同样照常计入并待核。户名不同的不并，写着两个不同对方的是两笔，不问。用户已经答过的照答案。流水号按本表写的看：本表的行已并入另一份文件登记的那一笔、而那一份写的是别的流水号的，仍按本表自己的号认定，几份文件谁先导入结果相同。
 - 整张表逐格相同的只算一张，按解码后的内容认。只是部分行相同的两张工作表逐行比：有流水号或余额可证的折，两样都没有的，至少 20 个不同的秒逐行相同才按重复列出计一次。
@@ -101,7 +103,7 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | 9. As 7, but both rows write a summary and the summaries differ | two | yes |
 | 10. One row states a number or a balance, and the other states neither | two | yes |
 
-**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v29`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has its twin in the other file. They meet one to one, those that write most alike first. A row that says 冲正 and nothing else of it, or 冲账 with a minus and the payment's own number, is not compared with the payment it takes back, even where it repeats number and balance. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stays asked, and so does a pair where a second earlier row may be the payment.
+**Two files, two clocks** (`app/near_times.py`, `same-side-pending-v29`, rulings of 2026-12-29). One export may write when a payment was sent and another when it was booked, or one of them the minute as `:00`, or thousandths of a second. Rows of two files of one own account, direction, amount and currency at two different times are compared where neither has its twin in the other file. They meet one to one, those that write most alike first. A row that says 冲正 and nothing else of it, or 冲账 with a minus and the payment's own number, is not compared with the payment it takes back, even where it repeats number and balance. Nor is a row of either wording whose balance is the one that stood before the payment: that balance proves the taking back, and the reversal rules pair the two. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stays asked, and so does a pair where a second earlier row may be the payment.
 
 | What the two rows write | Payments | Question |
 | --- | --- | --- |
@@ -528,3 +530,8 @@ v27 对同一来源、成员和表头范围的流水号分本方账号、发号�
 表格 v54–v56、归档 v45–v47 继承上述双侧源过账规则，并恢复既已支持的 manifest／账户／子账户辅助证据：完整已知表头、请求目录和机构角色仍须通过原有绑定校验。新增未知辅助表族只保留原文，不提供机构权限。v31–v44 归档规则中被辅助表分类遮蔽的历史结果不自动重解释；旧会话、回执和案件包按其保存的版本恢复，新导入使用新版本。
 
 历史冲正证明没有来源记账快照字段时，已登记的历史来源快照仍可用于核对实际记录；必须核对完整字段及证明中的金额、余额、时间、币种、方向和本方标识。缺字段不豁免已改动的负额或零额记录。此核对不改写原始来源、历史处置或回执。
+
+
+### 重复页首的余额核对（posting-identity-v24）
+
+页首与上一页末尾逐行相同，还要核对相同时间内的全部收付和两侧余额。先付、退回、再付可能恰好产生相同的两行。后一笔余额必须有这两次付款才接得上时，两笔都保留。没有足够证据时不自动折计。

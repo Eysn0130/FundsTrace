@@ -224,6 +224,19 @@ def test_five_equal_facts_alone_never_lose_a_payment(client, make_case):
         said += [(one, (days, 0 if payer == "two" else days)), (other, (days, 0))]
     brought(client, case, couples)
     assert counted(case) == dict(said)
+    # Ten rows of 1507.00 resemble a balance but were not shown to be one.
+    # Five of the 28 candidate pairs have both rows subject to this question.
+    from test_confirmed_totals import shown
+    from app import source_ledger
+    stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+    assert (stats["flows"], stats["amount_totals"]) == (84, [{"currency": "CNY", "amount": "126642.00"}])
+    assert shown(stats["certainty"]) == (51, "76907.00", 33, "49735.00")
+    assert len(questions(case)) == 28
+    status = [row for row in source_ledger.open_questions(int(case)) if row["field"] == "status" and row["state"] == "counted"]
+    assert len(status) == 10
+    expected = db.q_raw("""select id from flows where case_id=? and amount=1507
+        qualify row_number() over (partition by self_account order by trade_time)>1""", [case])
+    assert {int(row["flow_id"]) for row in status} == {row["id"] for row in expected}
 
 
 def dealings(kind, count, index, number=lambda index, turn: 815_000_000_000_000_000 + 7_919_000_033 * (1000 * index + turn)):
