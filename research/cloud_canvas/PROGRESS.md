@@ -249,3 +249,9 @@ The three centered camera runs are underway. Next check direct access and pan re
 The four-arm [centered hover tests](ORDER.md#centered-fan-results) failed strictly at 7999, 8000 and 8001. The repaint changed 16750, 13777 and 12278 pixels respectively after closing the drawer. Both reference draws agreed in this camera. Across renderers, all 30 paired views at equal settings matched. The counterparty-visible regression at M90 remains.
 
 The 7999 access check started. Next review the caption and header trials, then the direct pan, remaining opening controls and frozen V6 suites. The separate viewport and discovery options will follow the frozen profiles.
+
+## M93 · 2026-12-30 UTC · access and placement
+
+At 7999 and 8000, the [caption chooser](PAGING.md#caption-access-at-the-transfer-boundary) reached all 22 affected targets per size and verified 1022 observation appearances and 24 original articles at each. The fan retained 18 clipped captions and two blocked centers at both sizes. From trusted chooser selection through the first observation page the 20 fan visits took 4638.1 and 4862.6 ms at p95. Both separate header experiments failed on rendering or geometry during an active move. The first failures remain unresolved.
+
+Three direct pan checks are running unchanged. Next identify which header fields changed, compare with an input-only control and run the remaining opening exchanges. Continue the frozen V6 comparison, duration and export suites before the two separate browser experiments.

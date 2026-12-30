@@ -219,3 +219,44 @@ python -B "$R/focus_order_lab.py" --wasm "$W" --n 8000 --size 501 --paint-order 
 This separate run uses the four real projection and renderer combinations and the same withdrawal and restoration. It visits the fan before and after a trusted selection. It does no page walk and supplies no interaction latency. The test stores each untouched live frame in memory before invoking the renderer again. It observes the temporary group traversal inside the application's viewport helper. This sequence can differ from the persistent scene order because a reading window can bring local directions to the front.
 
 For each camera the first JS run supplies the reference traversal by item identity. The test requires identical membership. G6 draws the same items repeatedly on the original canvas with its full draw routine. The passes use native order, reference edges alone, reference nodes alone, both reference orders, reversed native edges and native order again. No input occurs during the interventions. The original arrays must be restored by identity and sequence. Models, measured shapes, label and camera checks, centered picks, passive state and selection must be intact on return. The two native full draws must agree. A live discrepancy stays a separate failure even when both full draws match. The experiment has no effect on the timed runs or on the other order test.
+
+## Caption access at the transfer boundary
+
+```bash
+for n in 7999 8000
+do
+  python -B "$R/ledger_access_lab.py" --wasm "$W" --n "$n" --size 501 --rounds 20 --articles
+done
+```
+
+Both runs used the combined V6 candidate after removing and adding one payment. They alternated Enter and pointer activation of the chooser. Each size verified 54 caption appearances in four cameras, 22 affected targets, 1022 observation appearances at 50 per page and 24 original articles. The before and after publication, index, model, camera, membership and manual geometry checks agreed. G6 returned the expected tested centers, but two were blocked by browser controls on each fan. The original control-placement attempt found no safe space in either case. The chooser gave separate access with 15 px text and at least 7.33:1 contrast. All canvas failures remain.
+
+**Picking an affected caption in the chooser.** View names identify cameras. For example, the clipped target under “unknown” had 501 observations. Its timing does not measure the two unknown-direction records. The clipped target at the edge camera also had 501. Each of the 20 affected fan entries had one. Pick to rows starts at trusted chooser selection and ends after the first observation page plus two frames, including driver time and the switch from events where applicable. Later pages and underlying articles were verified separately. Times are median / nearest-rank p95 / worst in ms. Singletons are individual observations.
+
+| N | View | Visible | Clipped | Overlays | Blocked | Wrong G6 owner | Visits | Pick to rows ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 7999 | mixed | 8 | 0 | 0 | 0 | 0 | 0 | — |
+| 7999 | edge | 3 | 1 | 0 | 0 | 0 | 1 | 3072.5 / 3072.5 / 3072.5 |
+| 7999 | fan | 36 | 18 | 2 | 2 | 0 | 20 | 3386.0 / 4638.1 / 5042.5 |
+| 7999 | unknown | 7 | 1 | 0 | 0 | 0 | 1 | 28282.9 / 28282.9 / 28282.9 |
+| 8000 | mixed | 8 | 0 | 0 | 0 | 0 | 0 | — |
+| 8000 | edge | 3 | 1 | 0 | 0 | 0 | 1 | 5697.3 / 5697.3 / 5697.3 |
+| 8000 | fan | 36 | 18 | 2 | 2 | 0 | 20 | 3542.9 / 4862.6 / 5139.2 |
+| 8000 | unknown | 7 | 1 | 0 | 0 | 0 | 1 | 15838.6 / 15838.6 / 15838.6 |
+
+**Opening the chooser.** These are separate 20-open samples per camera, ending one frame after the list is observed ready. The queue and frame gaps are measured within this input. Gap p95 is across the largest gaps per opening. The isolated sampler covers the chooser series through list and close checks. Peak MiB gives sampled browser / runner / combined RSS, each at its own maximum. Max interval is the worst gap between memory samples in ms. Shorter peaks can be missed. These samples exclude the separate source visits above. [The full page profiles](BOUNDARY.md) measure memory on a separate direct graph path.
+
+| N | View | Opens | List ready ms | Queue p95 | Gap p95 | Max gap | Peak MiB | Samples | Max interval |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 7999 | mixed | 20 | 87.3 / 132.4 / 136.5 | 57.1 | 71.6 | 81.3 | 1730.8 / 472.9 / 2181.41 | 59 | 223.5 |
+| 7999 | edge | 20 | 89.4 / 128.3 / 132.3 | 35.5 | 74.4 | 77.3 | 1804.75 / 445.46 / 2242.43 | 61 | 220.2 |
+| 7999 | fan | 20 | 97.7 / 146.9 / 516.6 | 30.9 | 107.8 | 425.7 | 1230.36 / 438.17 / 1665.71 | 63 | 366.5 |
+| 7999 | unknown | 20 | 71.4 / 86.4 / 108.8 | 26.4 | 62.2 | 75.2 | 1236.83 / 470.63 / 1707.41 | 49 | 227.2 |
+| 8000 | mixed | 20 | 95.9 / 161.8 / 174.2 | 37.5 | 110.6 | 143.4 | 1226.78 / 431.26 / 1640.51 | 75 | 412 |
+| 8000 | edge | 20 | 99.7 / 221.2 / 233.6 | 36.5 | 132.1 | 156.1 | 1214.84 / 410.77 / 1625.32 | 67 | 254.8 |
+| 8000 | fan | 20 | 108.7 / 163.8 / 193.6 | 42.7 | 90.3 | 90.7 | 1106.14 / 427.24 / 1528.37 | 74 | 386.4 |
+| 8000 | unknown | 20 | 87.3 / 176.4 / 180.5 | 57.9 | 83.2 | 135 | 1123.53 / 485.14 / 1608.5 | 64 | 243.6 |
+
+### First header results at 7999 and 8000
+
+The same commands with `--header-controls` both exited 1 in the verification of an active move. The browser reported `rendering or geometry changed` before either series could report its total. Neither run reached direct pointer or original-article verification with the controls moved. This check includes pixels, model digests, camera, visible text, bounds, picks, order and legend text. It does not establish which field changed. The earlier 600-account result does not extend to these two runs.
