@@ -237,3 +237,9 @@ The [opening controls](ORDER.md#exchanging-only-two-items-at-opening) passed two
 At 1001 with a real pointer exit and a visible counterparty, the [four-arm comparison](ORDER.md#camera-with-a-local-counterparty) failed. A single extra hover draw introduced the same 7941 differing pixels against the viewport on both renderers. Both off arms matched the viewport. Repeating the raw draw alone would have missed this regression. All equal-setting pairs matched on all six views.
 
 The 8000 opening exchanges are active. Next check passive model state against both controls, finish the serial centered, direct access and pan tests, then evaluate a separate guarded viewport draw and retain the original as a control. The V6 edit, interaction, export, duration, discovery and regression checks remain independent.
+
+## M91 · 2026-12-30 UTC · opening identities at 8000
+
+[Changing only two opening positions per group](ORDER.md#exchanging-only-two-items-at-opening) altered selection fields on exactly the two first node and two first edge identities. At opening, each group had 7999 passive items per arm. The affected identities were the only passive-set differences. After editing there were no passive items in either group and the model differences remained. The later-slot exchange changed the global group order only. The two exchanges produced no between-order changes to focus, measured shapes or pixels. All 16 live frames differed from their own reference draws. Both strict failures remain.
+
+The three centered camera runs are underway. Next check direct access and pan results, then the corresponding opening exchanges at 7999 and 8001 and the frozen V6 edit and interaction suites. Keep the separate viewport option and discovery trial off those measurements.

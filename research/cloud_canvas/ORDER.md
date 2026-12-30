@@ -196,3 +196,16 @@ python -B "$R/focus_order_lab.py" --wasm "$W" --n 8000 --size 501 --paint-order 
 ```
 
 The common opening order places three synthetic background nodes and three consecutive directed ring links first. The second projection exchanges either positions 1 and 2 or positions 2 and 3 in both groups. The test checks the actual first G6 keys, unchanged membership and every row's position, and requires identical projections and order for the removal and restoration. The same two renderers cross both sequences and use the camera-only controls. The hypothesis is that changing the first native example affects local style fields even with a common order on both edits. The negative control leaves that example fixed.
+
+The unmodified G6 setup in `static/app.js` enables compact items only at or above 8000 accounts, subject to label, type and other eligibility checks. In `static/graph-scene.js`, `install` hands the first eligible item of each kind to the native controller. It uses that item as the example for subsequent passive items. The first positions in this test hold eligible background items.
+
+At 8000, exchanging the first positions changed exactly two node and two edge models in both fan views. In both groups, 7999 of 8000 items were passive at opening. The passive sets differed on exactly the two first identities. After preparation and the two membership edits both sets were empty in each group. The four changed models retained different selection presets. For the two nodes these were fill, shadow blur, shadow color and the text shape. For the two edges line width took the place of fill. Each field was present on just one side per identity and the direction reversed on the other identity. Neither edge participated in the active directions.
+
+Exchanging positions 2 and 3 instead changed G6 group order but left every checked model and shape identical. In both tests the visible traversal was unchanged, with one node and 572 edges. The same 80 directions were active after selection. Each pair of equal-order renderers agreed throughout. Across orders both renderers reproduced the same effects. Each strict command exited 1. Even when live pixels agreed between arms, **all 16 live frames differed from their own full draws**. The two commands have independent starting projections.
+
+MN / ME counts differing node and edge models at either camera. Focus Δ counts direction keys that differ between orders. Live Δ counts pixels that differ between orders. The last two columns compare each arm with its own full draw at native order. The numbers in each of the last four columns are before / after selection.
+
+| N | Opening exchange | G6 order Δ | MN / ME | Focus Δ | Live Δ | Live vs full | Reversed vs full |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 8000 | first | yes | 2 / 2 | 0 / 0 | 0 / 0 | 19 / 7245 | 42533 / 54001 |
+| 8000 | later | yes | 0 / 0 | 0 / 0 | 0 / 0 | 19 / 7463 | 42520 / 54770 |
