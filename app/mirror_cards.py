@@ -459,7 +459,7 @@ def _unknown(case_id, links, classes, settled, asked, groups):
     beside = lambda book, named, paying, outright: f"""select k.*,{outright} outright from said s join naming k
         on s.own=k.{book} and s.named=k.{named} and s.amount=k.amount and s.currency=k.currency and s.paying={paying}
         and s.clock between k.clock-{_AROUND} and k.clock+{_AROUND}"""
-    found = [row for row in db.q_raw(f"""with {_MOVES},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+    found = [row for row in db.q_raw(f"""with {_by_print(_MOVES, case_id)},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
                 {_UNKNOWN}, naming as materialized (select distinct {key} from unknown),
                 said as (select * from (select id,own,paying,amount,currency,clock,other named from moves where coalesce(other,'')<>''
                         and amount in (select amount from naming)
@@ -622,6 +622,26 @@ _DAY_MOVES = _MOVES.replace("f.trade_time_utc is null bare,", """f.trade_time_ut
             trim(case when f.self_account=f.payer_account then f.payee_name else f.payer_name end) said,""")
 
 
+def _by_print(moves, case_id):
+    """``moves`` (_MOVES or _DAY_MOVES), a row that names the book of a print counted in another book's record (same_side_folds) read as
+    naming the book of that record: whoever was told that two books print one payment is still asked about its other half, whichever print
+    counts. Not where the book named states another such row that day. For questions only: it proves nothing."""
+    folded = f"(select flow_id,kept_id from same_side_folds where case_id={int(case_id)} and flow_id<>kept_id)"
+    return moves.replace("moves as materialized (", "as_written as materialized (", 1) + f""",
+    printed as materialized (select p.own,p.paying,p.amount,p.currency,p.on_day,min(p.kept) kept from (
+            select coalesce(i.ledger,g.self_account) own,g.self_account=g.payer_account paying,g.amount,g.currency,g.trade_time::date on_day,
+                coalesce(j.ledger,k.self_account) kept
+            from {folded} s join flows g on g.case_id={int(case_id)} and g.id=s.flow_id join flows k on k.case_id=g.case_id and k.id=s.kept_id
+                left join standing_ledger_identities i on i.case_id=g.case_id and i.member=g.self_account
+                left join standing_ledger_identities j on j.case_id=g.case_id and j.member=k.self_account
+            where k.trade_time::date=g.trade_time::date) p
+        where p.own<>p.kept and not exists (select 1 from as_written w where w.own=p.own and w.paying=p.paying and w.amount=p.amount
+            and w.currency=p.currency and w.clock::date=p.on_day and w.id not in (select flow_id from {folded}))
+        group by all having min(p.kept)=max(p.kept)),
+    moves as materialized (select w.* replace(coalesce(p.kept,w.other) as other) from as_written w left join printed p on p.own=w.other
+        and p.paying<>w.paying and p.amount=w.amount and p.currency=w.currency and p.on_day=w.clock::date and p.kept<>w.own)"""
+
+
 def _same_day(case_id, links, classes, settled, asked, lots):
     """[(payment, receipt)] of one day, amount and currency in two books, of which one names the other's book, by a number
     of it or by its holder's exact name beside a number nothing explains, and the other says nobody the case explains:
@@ -630,7 +650,7 @@ def _same_day(case_id, links, classes, settled, asked, lots):
     nothing. ``settled``: the records decided; ``asked``: those that wait already."""
     tied, holders = links.pairs(), links.named()
     key = "amount,currency,on_day,paying"
-    found = db.q_raw(f"""with {_DAY_MOVES},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+    found = db.q_raw(f"""with {_by_print(_DAY_MOVES, case_id)},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             books as (select distinct own from moves), known as (select unnest(?::varchar[]) number),
             free as materialized (select id,own,coalesce(other,'') other,coalesce(number,'') number,said,{key} from moves
                 where not inside and sure is null and id not in (select unnest(?::bigint[]))),
