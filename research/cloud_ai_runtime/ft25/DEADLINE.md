@@ -240,3 +240,94 @@ copy. Confirm that the reported executable identity equals
 identity stays fixed. Later the launcher must separately verify both
 live roles on the same real paired supervisor. Use the actual
 collection checkout for the subsequent position and timing readback.
+
+## V8 measured deadline behavior
+
+The [published observation](../evidence/ft25_deadline.json) covers
+all 120 offers in all four positions at
+`86f0a500bfb04d3c8621361e52489d15859be593`.
+Use the same M22 executable and V8 release above. Both independent
+release copies and the staged monitor were compared before launch.
+The four positions shared a fixed checkout. Low-priority synthetic
+observer and repository checks overlapped collection. No other
+model trial or build was active.
+
+The first denial reached the host sooner in all 20 signal probes.
+P95 delay past the cutoff fell from 71.204 to 3.323 ms. P95 time
+from dispatch to confirmed worker removal **rose** from 121.570 to
+123.004 ms. Retain this observer as an optional way to withhold a
+late result. It gives no permission to admit the next job early.
+Keep the unmodified M22 path by default.
+
+| Ten cycles per position | Wall s | CPU s | Past cutoff P50 / max ms | Confirmed removal P50 / max ms |
+| --- | ---: | ---: | ---: | ---: |
+| Observe A | 268.231 | 667.271 | 63.672 / 71.204 | 114.057 / 121.570 |
+| Signal A | 269.188 | 655.726 | 0.271 / 3.138 | 100.836 / 136.600 |
+| Signal B | 246.718 | 620.818 | 1.200 / 3.333 | 103.304 / 123.004 |
+| Observe B | 269.767 | 658.020 | 55.717 / 74.841 | 106.146 / 125.019 |
+
+| P50 / P95 ms across both visits | Observe | Signal |
+| --- | ---: | ---: |
+| First denial after the 50 ms cutoff | 60.193 / 71.204 | 0.441 / 3.323 |
+| Dispatch to first denial | 110.193 / 121.204 | 50.441 / 53.323 |
+| Dispatch to native failure | 110.193 / 121.204 | 103.111 / 122.793 |
+| Dispatch to confirmed removal | 110.480 / 121.570 | 103.304 / 123.004 |
+| Dispatch to monitor release | 111.809 / 122.221 | 103.712 / 123.441 |
+| Setup through denial | 117.461 / 132.141 | 58.667 / 62.709 |
+| Setup through release | 119.078 / 133.045 | 112.005 / 130.212 |
+| Monitor setup across warm and short | 8.920 / 13.190 | 7.357 / 12.473 |
+| Cold checked pair | 14309.136 / 19327.087 | 13744.462 / 19115.939 |
+| Warm checked pair | 10103.612 / 15677.296 | 10137.489 / 15160.782 |
+| Cold queue | 0.044 / 0.124 | 0.046 / 0.096 |
+| Warm queue | 0.148 / 0.270 | 0.142 / 0.305 |
+| Cold D1 native | 3336.162 / 4476.079 | 3419.579 / 4658.363 |
+| Cold D3 native | 10561.219 / 15544.122 | 10081.614 / 15478.910 |
+| Warm D1 native | 3245.162 / 4566.702 | 3250.228 / 4609.450 |
+| Warm D3 native | 10100.824 / 15669.944 | 10134.780 / 15151.794 |
+| Warm native overlap | 3245.162 / 4566.702 | 3250.090 / 4609.288 |
+
+Each mode returned 20 native `timeout` failures with zero completed
+legs and 20 observer `expired` outcomes. No early, missing or wrong
+denial, accepted late answer, broken pipe, surviving process or
+pressure event was observed. The 20 observe probes used a native
+callback. In signal mode the observer expired independently on all
+20 and the host still drained every native failure. The largest
+signal-mode delay to confirmed removal reached 136.600 ms after
+dispatch. Monitor setup is outside the registered dispatch clock.
+Setup-inclusive denial uses each row's setup plus its denial before
+computing ranks. No new callback, deadline or retry is inferred.
+
+| Entire run per mode | Observe | Signal |
+| --- | ---: | ---: |
+| Correct healthy pairs / all offers | 40/60 | 40/60 |
+| Cold supervisors / worker starts | 20 / 40 | 20 / 40 |
+| Wall / CPU s | 537.998 / 1325.291 | 515.906 / 1276.544 |
+| Verification / load s across workers | 85.052 / 57.023 | 79.112 / 52.455 |
+| Correct pairs per wall minute | 4.461 | 4.652 |
+| CPU s per correct pair | 33.132 | 31.914 |
+| Peak tree KiB | 4698232 | 4698372 |
+
+All 80 healthy pairs matched the original M79 responses and the
+independent source check. Each mode used 8,040 D1 and 15,800 D3 input
+tokens on those completions, with zero generated tokens. The
+first-judge route was proposal in all 80. There was one repeated
+synthetic input, no authority to adopt it and no financial write
+measurement. The 40 deliberate timeouts count against total cost.
+Their native token totals are unknown. Unequal setup and service
+times and the warm median regression preclude attributing the wall
+difference to the monitor. Omit the extra observer to roll back.
+
+To verify the public file without any workers, use the repository
+root and `P=research/cloud_ai_runtime`.
+
+```sh
+python3 -B "$P/ft25/deadline_compare.py" verify "$P/evidence/ft25_deadline.json" \
+  86f0a500bfb04d3c8621361e52489d15859be593 \
+  588a28a63cac9b3e5b0dbbf93d1a5818ab200b4495a35c108d2c145d5f5ef45d \
+  3ffbff2209a7a1d741d2d1ce6bae3a61fc6e50f47f4b89b1cdbbcb24b5088de1 \
+  d9a2abebf6b6ea31d712561a81297d2423a982ea74d5cdb183531341c952da29
+```
+
+The output including newline has SHA-256
+`c4e8d8b4cd7bfd596eaa5ab8b55f903846007b8e844137bce99c4825525b9bf1`. The 24 focused
+schedule, host, observer and build checks passed.

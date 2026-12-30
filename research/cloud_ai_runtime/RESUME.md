@@ -25,17 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M97 Close V7 full-queue comparison
-Verified parent e2ecb95b68d978f1018e100de1b9b6a96e9d9ce3.
-V7 d1da9c4c binary 33bfaac8 with M22 4cc957b0. Receipt 531fec93.
-All 532 offers counted. Eager rejected 8/8 burst lookups. Bounded
-index submission delivered all eight correctly and kept all common
-bytes. Index P95 rose 156.566 to 157.657 s. See ft25/INTAKE.md.
-All 22 tests passed. Peer 3ae857afb8ba9647ba188a7b9e72a56849e4e99c.
-No live jobs. Next verify both V8 releases and run four fixed
-positions in ft25/DEADLINE.md before V9 host, controls and separate
-registered trials. Preserve the incomplete M22 series unopened,
-all earlier first failures, pressure, cuts and missed abstentions.
+### M98 Verify V8 notification and teardown in both orders
+Verified parent 86f0a500bfb04d3c8621361e52489d15859be593.
+Observer 316fc84f binary 588a28a6 on unchanged M22 4cc957b0,
+receipt d9a2abeb. Healthy 80/80 matched both frozen replies. All
+40 short offers timed out, no early denial. Past-cutoff P95 71.204
+to 3.323 ms, removal P95 121.570 to 123.004 ms. No early reuse.
+See ft25/DEADLINE.md. All 24 checks passed. Alias 5c68895f
+reproduced. Peer 2a8ecb858a3f9a96bbb68c0a0d3f52ea7d4b0238.
+No live jobs. Next add V9 host and readers, verify against M94/M95,
+run controls and register development then fresh independently.
+Keep M22 partial unopened and earlier failures and refusals intact.
 
 ## Permanent priority · ordinary Windows laptops
 

@@ -1100,3 +1100,26 @@ still hashes to
 at `3ae857afb8ba9647ba188a7b9e72a56849e4e99c`.
 Keep those failures separate from the historical timeout pair.
 No inspection of withheld inputs, additional replay or business score.
+
+### V8 timing scope and peer readback
+
+[The V8 observer](ft25/DEADLINE.md#v8-measured-deadline-behavior)
+separates a host denial from a native timeout and confirmed teardown.
+Its deliberate short probes do not exercise or modify the original
+1,800-second Harness deadline.
+
+The [peer's updated accounting note](https://github.com/Eysn0130/FundsTrace/blob/a117409a12b7f0dc945ee63a340073dfec6b577c/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md#financial-consistency-of-those-readbacks)
+remains at SHA-256
+`180f74926ae1a5b72ac16e3a9c862c87db0aca42c1fdb58d4cea6a1f1e8549a5`
+at `2a8ecb858a3f9a96bbb68c0a0d3f52ea7d4b0238`. The peer kept two strict payment
+refusals per arm and the original failed audit. No runtime timing
+resolves those refusals, establishes an adoption or measures a
+financial write. These are separate from the public development pair.
+
+The [FT-AUDIT readback](ft25/INTEROP.md#public-attempt-readback)
+against the pinned public inputs again matched every byte of
+`5c68895fa797bc659a4736a881c5fe27b2963646e99015ba681c9fbadf926b83`.
+The independent alias checks returned SHA-256
+`33f37cdea3caf074de89a98d023f42eb4cbb678f338508fe85d376208ab0840b`
+including newline. This recheck used existing evidence. Both
+producers' verification and error fields remain unchanged.
