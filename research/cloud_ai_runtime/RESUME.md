@@ -25,17 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M106 Bind single-use CPU review dispatch to the registered input
-Verified parent 6089528b49fbece749d031738150c9accdc32991.
-M105 plan 68a00f7c. Locked ft25/qcpu, lock da042798.
-Initial tests passed. First Clippy flagged a string comparison.
-Retained that diagnostic. Byte comparison now passes 18 Rust
-tests, format, strict Clippy and five build controls. No real
-V10 results, retries or issue of authority. No active jobs.
-Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. M22 partial sealed.
-Next run qcpu_build.py build in two clean roots, publish a
-verified release receipt, then bind the V10 host and inspect
-all mounts before the ordered study. See ft25/QWEN_CPU.md.
+### M107 Verify both isolated V10 build roots
+Verified parent fb432cdca4b878842e623d3c2d5ec50d2e370e25.
+Source fb432cdca4b878842e623d3c2d5ec50d2e370e25.
+Rust binary fcd6255e, receipt 0dc8b278. Same 1157272 bytes in
+both clean roots and staged copy. Eighteen release tests per
+root, format and strict Clippy passed. No V10 inference yet.
+No jobs. Preserve the prior Clippy diagnostic, wrong proposals
+and M22 partial unopened. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
+Next add the isolated host, readback and controls. Verify
+all eight launch environments and artifacts before starting
+the registered 16 positions. See ft25/QWEN_CPU.md.
 
 ## Permanent priority · ordinary Windows laptops
 

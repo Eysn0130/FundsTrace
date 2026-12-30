@@ -189,3 +189,28 @@ script="$P/ft25/qcpu_build.py"
 python3 -B "$script" inspect "$revision"
 python3 -B "$script" build "$revision" "$R" first
 ```
+
+## V10 verified build
+
+Two independent offline builds at `fb432cdca4b878842e623d3c2d5ec50d2e370e25`
+produced a 1,157,272-byte Linux x86-64 executable. Both files and
+the separately staged copy matched SHA-256
+`fcd6255e0d05991d6e1514d4d7a6d35bd54269c3d7690b3204bf6afdb4167871`.
+The build step took 43.366 and 37.089 seconds in the two roots. Format,
+tests and strict Clippy also passed independently. The
+[release receipt](../evidence/ft25_qcpu_build.json) specifies
+the source graph, lock, registry digests, target, Rust and Cargo
+1.91.1, tool and linker identities, remapped virtual paths, flags,
+commands, times and test counts. Timings vary between builds.
+Check the binary identity separately from the receipt digest.
+There is no inference credit for this check.
+
+```sh
+revision=fb432cdca4b878842e623d3c2d5ec50d2e370e25
+input="$P/evidence/ft25_qcpu_build.json"
+pin=0dc8b27849154642327781969eb08b374610e379dd40ccc6ea58adcecf6f6a3f
+python3 -B "$P/ft25/qcpu_build.py" verify "$revision" "$input" "$pin"
+```
+
+Append `"$R" first` only with the original paired build roots and
+staged executable to verify their actual local contents.
