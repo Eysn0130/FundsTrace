@@ -85,6 +85,10 @@ def test_the_sum_is_the_canvass_own_and_says_what_is_undecided(client, two):
     text = asker(two)(payer="林合成", payee="周测试")
     assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。已确认 2 笔 CNY 128,000.00，待认定 1 笔 CNY 8,000.00。")
     assert lines(text) == [("林合成", "周测试", "CNY", 3, 136000)]
+    # Asked both ways, each way has its own certain and open part.
+    assert first(asker(two)(party="林合成")).startswith(
+        "林合成 共 7 笔：付出 5 笔 CNY 184,000.00，收进 2 笔 CNY 3,500.00。付出中 CNY 已确认 4 笔 176,000.00，待认定 1 笔 8,000.00。")
+    assert "本方账户之间互转合计 CNY 139,000.00（4 笔，已确认 3 笔 131,000.00，待认定 1 笔 8,000.00）" in asker(two)()
     assert "反过来看，周测试 付给 林合成 CNY 3,000.00（1 笔）" in text
 
 

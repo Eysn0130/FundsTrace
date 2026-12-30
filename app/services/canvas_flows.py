@@ -1774,7 +1774,22 @@ class Flows:
             said += f"有 {fewer} 笔可能与另一币种的一笔是同一笔：各币种的金额已确认，总笔数中 {fewer} 笔待认定。"
         return said, True
 
-    def _lead(self, db, given, rows):
+    def _own_ways(self, db, given, rows):
+        """Asked about one own person: the lines by what they are to that person, or nothing."""
+        if given.get("party", OWN) in OWN_WORDS or {"payer", "payee"} & given.keys() or not any(one.kind == "内" for one in rows):
+            return {}
+        # A payment to another own account is money paid, not a thing between accounts.
+        mine, sides = set(), {"付出": [], "收进": [], "自己账户之间互转": []}
+        for side in ("payer", "payee"):
+            sql, values = _named(side, given["party"])
+            mine |= {row[0] for row in db.execute(_BASE + f"select distinct {side}_party from base where {side}_own and {sql}", values).fetchall()}
+        for one in rows:
+            paid, got = ({party.party for party in side} <= mine for side in (one.payers, one.payees))
+            if paid or got:
+                sides["自己账户之间互转" if paid and got else "付出" if paid else "收进"].append(one)
+        return sides if mine and sum(map(len, sides.values())) == len(rows) else {}
+
+    def _lead(self, db, given, where, params, rows):
         """The answer in one sentence: whose money went to whom, how many payments and how much."""
         def whole(some, counted=True):
             sums = {}
@@ -1795,20 +1810,18 @@ class Flows:
         for name, side, word in (("payer", "payers", "付出"), ("payee", "payees", "收进")):
             if name in given:
                 return f"{named(name, side)} {word}共 {count} 笔，合计 {whole(rows)}{inside}"
-        if own and given.get("party", OWN) not in OWN_WORDS:
-            # Of one own person asked about, a payment to another own account is money paid, not a thing between accounts.
-            sql, values = _named("payer", given["party"])
-            mine = {row[0] for row in db.execute(_BASE + f"select distinct payer_party from base where payer_own and {sql}", values).fetchall()}
-            sql, values = _named("payee", given["party"])
-            mine |= {row[0] for row in db.execute(_BASE + f"select distinct payee_party from base where payee_own and {sql}", values).fetchall()}
-            sides = {"付出": [], "收进": [], "自己账户之间互转": []}
-            for one in rows:
-                paid, got = ({party.party for party in side} <= mine for side in (one.payers, one.payees))
-                if paid or got:
-                    sides["自己账户之间互转" if paid and got else "付出" if paid else "收进"].append(one)
-            if mine and sum(map(len, sides.values())) == len(rows):
-                return f"{_text(given['party'])} 共 {count} 笔：" + "，".join(
-                    f"{word} {sum(one.count for one in some)} 笔 {whole(some, False)}" for word, some in sides.items() if some)
+        if sides := self._own_ways(db, given, rows):
+            ways = {end: word for word, some in sides.items() for one in some for end in one.ends}
+            parts = self._certain(db, where, params, None, ways.get, False)[1]
+
+            def split(word):
+                sums = {}
+                for one in sides[word]:
+                    sums.setdefault(one.currency, Sum(None, None, one.currency)).add(NOBODY, NOBODY, one)
+                return "、".join(f"{_text(currency or '未写')} {less[1:]}" for currency, one in sorted(sums.items()) if (less := _split(one, parts.get(word, {}))))
+            return f"{_text(given['party'])} 共 {count} 笔：" + "，".join(
+                f"{word} {sum(one.count for one in some)} 笔 {whole(some, False)}" for word, some in sides.items() if some) + "".join(
+                    f"。{word}中 {less}" for word in sides if (less := split(word)))
         kinds = {}
         for one in rows:
             kinds[one.kind] = kinds.get(one.kind, 0) + one.count
@@ -1830,9 +1843,9 @@ class Flows:
                 if one.kind in ("出", "入", "内"):
                     ways.setdefault(one.kind, {}).setdefault(one.currency, Sum(one.kind, None, one.currency)).add(NOBODY, NOBODY, one)
             kinds = {end: one.kind for one in whole for end in one.ends}
-            _, parts, moves = self._certain(db, where, params, None, kinds.get, False)
-            # What a direction in question leaves open is open in the sum of each way, not in that of both.
-            if by != "不分组" and len(rows) > 1 or given.get("party", OWN) in OWN_WORDS and any(kind == "direction" for kind, *_ in moves):
+            parts = self._certain(db, where, params, None, kinds.get, False)[1]
+            # What is open is told of each way. Of one own person the answer's first sentence does.
+            if by != "不分组" and len(rows) > 1 or any(parts.values()) and not self._own_ways(db, given, whole):
                 said = [f"{KINDS[kind]}合计 " + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}（{one.stated} 笔{_split(one, parts.get(kind, {}))}）"
                                                         for currency, one in ways[kind].items()) for kind in KINDS if kind in ways] + said
         conflicts = db.execute(_BASE + f"select count(*) from base where event_status='conflict' and {where}", params).fetchone()[0]
@@ -1846,7 +1859,7 @@ class Flows:
         table = _table(head, lines)
         if len(rows) > GROUP_ROWS:
             table += f"\n\n另有 {len(rows) - GROUP_ROWS} 组未列。"
-        return "\n\n".join([self._lead(db, given, whole) + "。" + clash + self._undecided(db, where, params, given)[0] + self._waits(db, given)
+        return "\n\n".join([self._lead(db, given, where, params, whole) + "。" + clash + self._undecided(db, where, params, given)[0] + self._waits(db, given)
                             + self._drawn(db, given, where, params)
                             + ("\n\n" if said else "") + "；".join(said) + ("。" if said else ""), table])
 
