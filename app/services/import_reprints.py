@@ -20,7 +20,7 @@ import datetime as dt
 import json
 import re
 
-from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
+from app import balance_chain, counterparty, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
 from . import import_posting_overlap as overlap
 
@@ -1135,8 +1135,10 @@ def _written(row, still=frozenset()):
     """What a row writes beside its own account, moment, amount and side (``posting_prints.agree``)."""
     other = "payee" if _own_side(row) == "payer" else "payer"
     balance, number = row.get("balance"), overlap._number_reading(overlap.stated_trade_no(row))
+    # A cell that stands for none (an exported null, 无, -) names nobody, as a blank one (counterparty.given).
+    account, name = row.get(other + "_account") or "", row.get(other + "_name") or ""
     return {"own": {own_of(row)}, "instruction": row.get("_instruction_fields", ()),
-            "number": number, "digits": overlap._merged(number), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
+            "number": number, "digits": overlap._merged(number), "account": account if counterparty.given(account) else "", "name": name if counterparty.given(name, name=True) else "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
