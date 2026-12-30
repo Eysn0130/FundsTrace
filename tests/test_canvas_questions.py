@@ -373,6 +373,22 @@ def test_the_judge_finds_the_known_mistakes():
     assert {"peer", "most", "nobody", "follow", "total", "number", "loan"} <= {name for name, wrong in found.items() if wrong}
 
 
+def _finished(reply):
+    """A cancellation can be logged before the final event arrives."""
+    if not isinstance(reply, dict) or reply.get("wait") != "idle":
+        return False
+    end = reply.get("end")
+    return isinstance(end, dict) and end.get("kind") == "completed"
+
+
+def test_an_interrupted_question_is_never_complete():
+    assert _finished({"wait": "idle", "end": {"kind": "completed"}})
+    for reply in (None, {}, {"wait": "idle"}, {"wait": "input-required"},
+                  {"wait": "idle", "end": {"kind": "aborted"}},
+                  {"wait": "timeout", "end": {"kind": "completed"}}):
+        assert not _finished(reply)
+
+
 @pytest.mark.skipif(not all(os.environ.get(key) for key in NEEDED), reason="Requires the local model and DSH runtime")
 def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     import uvicorn
@@ -427,7 +443,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
                        "timeoutMs": 900000, "questions": [
                            {"id": q[0], "text": q[1], "follow": q[3] if len(q) > 3 else []} for q in asked]}
             report = Path(os.environ.get("FT_QUESTIONS_REPORT") or tmp_path / "answers.jsonl")
-            with report.open("w") as written:
+            with report.open("w", encoding="utf-8") as written:
                 done = subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/canvas-questions.mjs"],
                                   input=json.dumps(payload), text=True, stdout=written, timeout=14400,
                                   env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": os.environ["TMPDIR"],
@@ -438,11 +454,13 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
             agent_model.close(client.app)
             runtime.close()
             del client.app.state.model_runtime
-    replies = {item["id"]: item for item in (json.loads(line) for line in report.read_text().splitlines() if line.startswith("{"))}
+    attempts = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines() if line.startswith("{")]
+    replies = {item["id"]: item for item in attempts}
+    assert len(replies) == len(attempts) == len(asked) and set(replies) == {item[0] for item in asked}
     wrong = {}
     for name, _, wanted, *_ in asked:
         reply = replies.get(name)
-        if not reply or (reply["end"] or {}).get("kind") != "completed":
+        if not _finished(reply):
             wrong[name] = "unfinished"
         elif lacking := judge(name, reply["answer"], wanted, rows):
             wrong[name] = lacking
