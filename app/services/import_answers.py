@@ -155,9 +155,9 @@ def write(case_id, source_id, request, places=()):
 def told(case_id, field):
     """The answers in force for ``field``: [{source_id, record_no, member_path, source_row, value, at}]."""
     from app.table_cancellation_links import active_support_sql
+    active = [row["source_id"] for row in db.q_raw(f"select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}", [case_id])]
+    said, contained = f"json_extract_string(details_json,'$.{FIELD}') said", f"contains(details_json,'\"{FIELD}\"')"
     return [{**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row")}, "value": item["value"], "at": item["at"]}
-            for row in db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,json_extract_string(r.details_json,'$.{FIELD}') said
-                from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-                where r.case_id=? and contains(r.details_json,'"{FIELD}"') and {active_support_sql('p')}
-                order by r.source_id,r.record_no""", [case_id])
+            for row in db.q_raw(f"""with noted as materialized ({db.noted_sql(case_id, active, said, contained)})
+                select * from noted order by source_id,record_no""")
             for item in json.loads(row["said"]) if item["field"] == field]

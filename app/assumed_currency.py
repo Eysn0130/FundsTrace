@@ -54,7 +54,6 @@ def _foreign(case_id):
 def _listed(case_id, book, standing):
     """``{flow: row}`` of the own numbers of which a foreign row meets one in CNY, each with ``files``: what each file
     that lists it states of the currency (True) or leaves open (False)."""
-    from .source_ledger import BLANK_CURRENCY
     rows = db.q_raw(f"""
         with rows as materialized (
           select id,self_account own,payer_account=self_account paid,amount,balance,trade_time_utc is not null utc,
@@ -68,20 +67,42 @@ def _listed(case_id, book, standing):
             and b.utc=s.utc and b.moment between s.moment-interval 1 day and s.moment+interval 1 day
             and (b.own=s.own or b.moment=s.moment and b.balance=s.balance)
         )
-        select f.* replace(r.own as self_account),r.own,r.paid,r.utc,r.moment,l.source_id,l.member_path,l.basis
+        select f.* replace(r.own as self_account),r.own,r.paid,r.utc,r.moment
         from rows r join {book} f on f.case_id=? and f.id=r.id
-        join (select fs.flow_id,fs.source_id,i.member_path,json_extract_string(i.details_json,'$.currency_basis') basis
-              from flow_sources fs join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-              join import_records i on i.case_id=fs.case_id and i.source_id=fs.source_id and i.record_no=fs.source_row
-              where fs.case_id=? and i.case_id=? and i.disposition in ('imported','duplicate')) l on l.flow_id=r.id
         where r.own in (select own from met) order by r.id""",
-                    [case_id, case_id, list(KNOWN_CURRENCIES), case_id, case_id, case_id])
-    found = {}
-    for row in rows:
-        file, basis = _file(row.pop("source_id"), row.pop("member_path")), row.pop("basis")
-        files = found.setdefault(row["id"], {**row, "files": {}})["files"]
-        files[file] = files.get(file, False) or basis not in BLANK_CURRENCY
-    return found
+                    [case_id, case_id, list(KNOWN_CURRENCIES), case_id])
+    files = defaultdict(dict)
+    for row in _places(case_id, [row["id"] for row in rows]):
+        file = _file(row["source_id"], row["member_path"])
+        files[row["flow_id"]][file] = files[row["flow_id"]].get(file, False) or not row["silent"]
+    return {row["id"]: {**row, "files": files[row["id"]]} for row in rows if row["id"] in files}
+
+
+def _sources(case_id, flow_ids):
+    return [row["source_id"] for row in db.q_raw("""select distinct s.source_id from flow_sources s
+        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+        where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])]
+
+
+def _places(case_id, flow_ids):
+    """Where the active files list these rows, and whether they leave the currency open there (``silent``)."""
+    from .source_ledger import BLANK_CURRENCY
+    if not (sources := _sources(case_id, flow_ids)):
+        return []
+    silent = "coalesce(list_contains($2::varchar[],json_extract_string(details_json,'$.currency_basis')),false) silent"
+    return db.q_raw(f"""with noted as materialized ({db.noted_sql(case_id, sources, silent, "disposition in ('imported','duplicate')")})
+        select s.flow_id,s.source_id,n.member_path,n.silent from flow_sources s
+        join noted n on n.source_id=s.source_id and n.record_no=s.source_row
+        where s.case_id=$1 and s.flow_id in (select unnest($3::bigint[])) order by s.flow_id,s.source_id,s.source_row""",
+                    [case_id, sorted(BLANK_CURRENCY), sorted(flow_ids)])
+
+
+def _unstated(case_id, flow_ids):
+    """Those of these rows of which no original states a currency."""
+    silent = {}
+    for row in _places(case_id, flow_ids):
+        silent[row["flow_id"]] = silent.get(row["flow_id"], True) and row["silent"]
+    return {flow_id for flow_id, found in silent.items() if found}
 
 
 def _file(source_id, path):
@@ -287,53 +308,62 @@ def take_back(case_id):
     db.x("update assumed_currencies set file=null where case_id=? and file is not null", [case_id])
 
 
-_UNSTATED = """select s.flow_id from flow_sources s
-    join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
-    join import_records i on i.case_id=s.case_id and i.source_id=s.source_id and i.record_no=s.source_row
-    where s.case_id=$1 and i.case_id=$1 and i.disposition in ('imported','duplicate')
-    group by 1 having bool_and(coalesce(json_extract_string(i.details_json,'$.currency_basis') in (select unnest($2::varchar[])),false))"""
-
-
-def lend(case_id):
-    """``{flow: currency}``: the rows without a currency read in the foreign one that the other party's book states, until
-    ``keep``. A row goes by the opposite row of its amount nearest to it, one that a book in CNY holds first of two as near.
-    With them go the other rows of the same file and account, whose balances run through all, unless some stand by CNY."""
-    from . import mirror_pairs
-    from .source_ledger import BLANK_CURRENCY
-    told = _told(case_id)
-    _write_lent(case_id, {flow_id: (currency, False, True) for flow_id, currency in told.items()})
-    if not told and not _foreign(case_id):
-        return {}
-    blank, foreign = sorted(BLANK_CURRENCY), list(KNOWN_CURRENCIES)
-    found = db.q_raw(f"""with rows as materialized (
-          -- A copy without a currency goes by the one it is compared in: it holds no payment for CNY against its own original.
+def _opposite(case_id, currencies, flow_ids=None):
+    """``{flow: currency}``: the currency of the opposite row nearest to each of ``flow_ids``; without them, of every row in
+    CNY that meets one in ``currencies`` at all, whichever is nearest. A copy without a currency goes by the one it is
+    compared in: it holds no payment for CNY against its own original."""
+    from . import mirror_pairs, mirror_unequal
+    chosen = ("r.currency='CNY' and r.id not in (select flow_id from assumed_currencies where case_id=$1) and $7::bigint[] is null"
+              if flow_ids is None else "r.id in (select unnest($7::bigint[]))")
+    return {row["id"]: row["currency"] for row in db.q_raw(f"""with rows as materialized (
           select id,self_account own,payer_account=self_account paid,amount,coalesce(case when f.currency='CNY' then (select a.currency
                      from assumed_currencies a where a.case_id=$1 and a.flow_id=f.id) end,f.currency,'') currency,trade_time_utc is not null utc,
                  coalesce(trade_time_utc,trade_time) moment,
                  coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other
           from {db.case_flows(case_id)} f where case_id=$1 and amount>0 and trade_time is not null and coalesce(self_account,'')<>''
             and payer_account is distinct from payee_account and self_account in (payer_account,payee_account)
-        ), unstated as materialized (
-          select r.* from rows r join ({_UNSTATED}) u on u.flow_id=r.id where r.currency='CNY'
-            and r.id not in (select flow_id from assumed_currencies where case_id=$1)
-        ), books as materialized (select distinct own from rows)
-        select u.id,s.currency from unstated u join rows s on s.amount=u.amount and s.paid<>u.paid and s.own<>u.own and s.utc=u.utc
-            and s.moment between u.moment-to_days($4) and u.moment+to_days($4)
-        where (s.currency='CNY' or s.currency in (select unnest($3::varchar[])))
-          and (u.other=s.own or u.other not in (select own from books)) and (s.other=u.own or s.other not in (select own from books))
-          and (u.other=s.own or s.other=u.own or s.moment between u.moment-interval 1 day and u.moment+interval 1 day)
-        qualify row_number() over (partition by u.id
-            order by u.other=s.own or s.other=u.own desc,abs(epoch_us(s.moment)-epoch_us(u.moment)),s.currency<>'CNY',s.currency,s.id)=1
-        order by u.id""", [case_id, blank, foreign, mirror_pairs.PENDING_DAYS.days])
-    lent, near = {row["id"]: row["currency"] for row in found if row["currency"] != "CNY"}, {row["id"]: row["currency"] for row in found}
+        ), unstated as materialized (select r.* from rows r where {chosen}
+        ), books as materialized (select distinct own from rows
+        ), stating as materialized (select * from rows s where s.currency in (select unnest($2::varchar[]))), met as (
+          select u.id,s.currency,s.id other_id,s.moment,u.moment own_moment,u.other=s.own or s.other=u.own named,true alike
+          from unstated u join stating s on s.amount=u.amount and s.paid<>u.paid and s.own<>u.own and s.utc=u.utc
+            and s.moment between u.moment-to_days($3) and u.moment+to_days($3)
+          where (u.other=s.own or u.other not in (select own from books)) and (s.other=u.own or s.other not in (select own from books))
+            and (u.other=s.own or s.other=u.own or s.moment between u.moment-interval 1 day and u.moment+interval 1 day)
+          -- One payment less a fee (mirror_unequal), where the two books name each other.
+          union all select u.id,s.currency,s.id,s.moment,u.moment,true,false from unstated u join stating s on s.own=u.other and s.other=u.own
+            and s.paid<>u.paid and s.utc=u.utc and s.moment between u.moment-to_days($4) and u.moment+to_days($4)
+          where (case when u.paid then u.amount-s.amount else s.amount-u.amount end) between 0.01 and greatest($5,$6*greatest(u.amount,s.amount))
+        )
+        select id,currency from met
+        qualify row_number() over (partition by id
+            order by alike desc,named desc,abs(epoch_us(moment)-epoch_us(own_moment)),currency<>'CNY',currency,other_id)=1
+        order by id""", [case_id, sorted(currencies), mirror_pairs.PENDING_DAYS.days, mirror_unequal.REACH_DAYS,
+                         mirror_unequal.SHORT_AMOUNT, mirror_unequal.SHORT_SHARE, None if flow_ids is None else sorted(flow_ids)])}
+
+
+def lend(case_id):
+    """``{flow: currency}``: the rows without a currency read in the foreign one that the other party's book states, until
+    ``keep``. A row goes by the opposite row of its amount nearest to it, one that a book in CNY holds first of two as near.
+    With them go the other rows of the same file and account, whose balances run through all, unless some stand by CNY."""
+    told = _told(case_id)
+    _write_lent(case_id, {flow_id: (currency, False, True) for flow_id, currency in told.items()})
+    if not told and not _foreign(case_id):
+        return {}
+    foreign = set(KNOWN_CURRENCIES) - {"CNY"}
+    # The notes of the originals are read for the rows that meet a foreign one alone, and for their files.
+    met = _unstated(case_id, _opposite(case_id, foreign))
+    books = _silent_books(case_id, met) if met else {}
+    held = {row["flow_id"] for row in db.q_raw("select flow_id from assumed_currencies where case_id=?", [case_id])}
+    silent = set().union(*books.values()) - held - told.keys()
+    near = _opposite(case_id, foreign | {"CNY"}, silent) if silent else {}
+    lent = {flow_id: near[flow_id] for flow_id in met if near.get(flow_id, "CNY") != "CNY"}
     if not lent:
         return told
-    books = _silent_books(case_id, lent)
     for flows in books.values():
         currencies = {near[flow_id] for flow_id in flows if flow_id in near}
-        if len(currencies) == 1:
+        if len(currencies) == 1 and not lent.keys().isdisjoint(flows):
             lent = dict.fromkeys(flows, *currencies) | lent
-    held = {row["flow_id"] for row in db.q_raw("select flow_id from assumed_currencies where case_id=?", [case_id])}
     lent = {flow_id: currency for flow_id, currency in lent.items() if flow_id not in held}
     lent |= told
     _write_lent(case_id, {flow_id: (currency, False, flow_id in told) for flow_id, currency in lent.items()})
@@ -342,16 +372,14 @@ def lend(case_id):
 
 def _silent_books(case_id, flow_ids):
     """``{(file, own number): the rows without a currency it lists}`` of the files that list one of ``flow_ids`` without one."""
-    from .source_ledger import BLANK_CURRENCY
-    books, wanted = defaultdict(set), set(flow_ids)
-    for row in db.q_raw(f"""with unstated as materialized ({_UNSTATED})
-            select s.flow_id,s.source_id,i.member_path,f.self_account own from unstated u
-            join flow_sources s on s.case_id=$1 and s.flow_id=u.flow_id join flows f on f.case_id=$1 and f.id=u.flow_id
-            join import_source_operations op on op.case_id=$1 and op.source_id=s.source_id and op.active
-            join import_records i on i.case_id=$1 and i.source_id=s.source_id and i.record_no=s.source_row
-            where s.source_id in (select source_id from flow_sources where case_id=$1 and flow_id in (select unnest($3::bigint[])))
-            """, [case_id, sorted(BLANK_CURRENCY), sorted(wanted)]):
-        books[_file(row["source_id"], row["member_path"]), row["own"]].add(row["flow_id"])
+    books, wanted, sources = defaultdict(set), set(flow_ids), set(_sources(case_id, flow_ids))
+    own = {row["id"]: row["own"] for row in db.q_raw("""select id,self_account own from flows where case_id=? and id in (
+        select flow_id from flow_sources where case_id=? and source_id in (select unnest(?::varchar[])))""", [case_id, case_id, sorted(sources)])}
+    places = _places(case_id, own)
+    stated = {row["flow_id"] for row in places if not row["silent"]}
+    for row in places:
+        if row["source_id"] in sources and row["flow_id"] not in stated:
+            books[_file(row["source_id"], row["member_path"]), own[row["flow_id"]]].add(row["flow_id"])
     return {book: flows for book, flows in sorted(books.items()) if not wanted.isdisjoint(flows)}
 
 
@@ -375,7 +403,8 @@ def keep(case_id, lent, joined, asked):
     kept = {flow_id: (lent[flow_id], False, True) for flow_id in told}
     for groups, one in ((asked, False), (joined, True)):
         for members in groups:
-            if not all(flow_id in lent for flow_id in members):
+            # A row the user said the currency of states it, for the other party's book too.
+            if not all(flow_id in lent and flow_id not in told for flow_id in members):
                 kept |= {copy: (lent[flow_id], one, copy in told) for flow_id in members if flow_id in lent
                          for copy in prints.get(flow_id, set()) | {flow_id} if copy in lent}
     _write_lent(case_id, kept)
@@ -384,7 +413,6 @@ def keep(case_id, lent, joined, asked):
 def doubt(case_id):
     """Note the rows of every file that is refuted: the others it lists of that account without a currency. What another
     question holds, or a row that states CNY is one payment with, is left out."""
-    from .source_ledger import BLANK_CURRENCY
     said = answers(case_id)
     proven = {row["flow_id"]: row["currency"] for row in db.q_raw("""select flow_id,currency from assumed_currencies where case_id=$1 and settled
         union all select flow_id,currency from lent_currencies where case_id=$1 and joined""", [case_id])}
@@ -396,9 +424,10 @@ def doubt(case_id):
         union select m.flow_id from mirror_group_members m join mirror_groups g on g.case_id=m.case_id and g.group_key=m.group_key
             where m.case_id=$1 and g.verdict is null""", [case_id])}
     # One payment with a row of another silent book proves nothing of the currency.
-    held |= {row["flow_id"] for row in db.q_raw(f"""with unstated as materialized ({_UNSTATED})
-        select flow_id from (select flow_id,case when flow_id=kept_id then peer_id else kept_id end other from mirror_pairs where case_id=$1)
-        where other not in (select flow_id from unstated)""", [case_id, sorted(BLANK_CURRENCY)])}
+    pairs = {row["flow_id"]: row["other"] for row in db.q_raw("""select flow_id,case when flow_id=kept_id then peer_id else kept_id end other
+        from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(set().union(*books.values()))])}
+    silent = _unstated(case_id, pairs.values())
+    held |= {flow_id for flow_id, other in pairs.items() if other not in silent}
     found = {}
     for (file, own), flows in books.items():
         if (file, own) in said:

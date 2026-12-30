@@ -6,7 +6,7 @@ from itertools import permutations
 
 import pytest
 
-from app import account_identity, analysis_snapshot, db, mirror_pairs, same_side_pairs, source_ledger
+from app import account_identity, analysis_snapshot, assumed_currency, db, mirror_pairs, mirror_unequal, same_side_pairs, source_ledger
 from test_near_times import DAY, account, zipped
 from test_unread_files import bring_in
 
@@ -466,3 +466,27 @@ def test_the_answer_reaches_rows_compared_with_another_payment_of_the_amount(cli
         client.post(f"/api/v1/cases/{case}/imports/{item['source_id']}/answers", json={"answers": [
             {"member_path": item["member_path"], "source_row": item["source_row"], "field": "currency", "value": value}]}).raise_for_status()
         assert two_books(case) == expected and len(source_ledger.open_questions(case)) == left
+
+
+def test_only_the_notes_of_the_files_concerned_are_read(client, make_case):
+    """The notes of a large case are several GB. A note that no query may touch is made one that none can read."""
+    case, says = int(make_case("notes")), ("number", "balance")
+    payer, payee, found = account(0), account(1), rows(6)
+    paid = [{**row, "peer": payee} for row in found]
+    jobs = brought(client, case, {payer: written(payer, paid[:2], "USD", says)}, {payer: written(payer, paid[:4], NONE, says)},
+                   {payee: mirrored(payee, payer, paid[1:], NONE, says)}, {account(2): written(account(2), rows(5, first=7300), NONE, says)})
+    before = assumed_currency.state(case)
+    db.x("update import_records set details_json='{' where case_id=? and source_id=?", [case, jobs[3]["import_id"]])
+    with db.case_transaction(case):
+        found, _ = same_side_pairs._in_assumed_currency(case)
+        assert len(found.once) == 2
+        assumed_currency.take_back(case)
+        lent = assumed_currency.lend(case)
+        assert lent and all(flow_id in lent for flow_id in (row["flow_id"] for row in before if row["lent"]))
+        assumed_currency._silent_books(case, lent)
+        rows_of = {row["id"]: row for row in db.q_raw("select id from flows where case_id=? and self_account=?", [case, payer])}
+
+        class Classes:
+            of = staticmethod(lambda flow_id: [flow_id])
+        mirror_unequal._figures(case, rows_of, Classes)
+    assert assumed_currency.answers(case) == {}
