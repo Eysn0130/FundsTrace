@@ -9,6 +9,7 @@ from test_mirror_recheck_fixes import track_all
 from test_near_times import DAY, brought
 
 PAYER, BOOK, COPY = "6228480000000000011", "6228480000000000029", "6217000000000000037"
+AGAIN = "6217000000000000045"
 UNKNOWN = "6228480000000000101"
 HEAD = "交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,借贷标志,交易金额,交易流水号,余额"
 
@@ -35,9 +36,9 @@ def _state(cid):
     return len(own.keys() - left), any(row["left_id"] in own for row in asked), [{own[flow_id] for flow_id in row["ids"]} for row in groups]
 
 
-def _answer_copies(client, cid, verdict):
+def _answer_copies(client, cid, verdict, own=(BOOK, COPY)):
     [pair] = [row for row in db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p join flows f on f.id=p.left_id
-        where p.case_id=? and f.amount=500""", [cid])]
+        where p.case_id=? and f.amount=500 and f.self_account in (?,?)""", [cid, *own])]
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
     answered = client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
         "group_key": pair["group_key"], "verdict": verdict, "analysis_revision": revision, "member_ids": [str(pair["left_id"]), str(pair["right_id"])]})
@@ -73,3 +74,26 @@ def test_a_payment_stays_asked_while_its_receipt_may_be_printed_twice(client, ma
             "member_ids": [str(paid), str(kept)], "verdict": "same", "analysis_revision": revision})
         assert answered.status_code == 200, answered.text
         assert _state(cid) == (1, False, [])
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["the other print first", "the other print last"])
+@pytest.mark.parametrize("clock,number,called,tables", [
+    (False, "1203", "丁某", 1), (False, "", "丁某", 2), (True, "", "", 1),
+], ids=["a day and a short number", "a day alone", "a clock and no name"])
+def test_a_payment_stays_asked_whichever_of_its_prints_is_kept(client, make_case, clock, number, called, tables, last):
+    """The payment stands in two books as well and the receipts name one of them: told that both print one payment, the
+    case keeps either, and the question about the transfer stays."""
+    cid = make_case()
+    files = _files(clock, number, called, tables)
+    other = {AGAIN: files[0][PAYER].replace(PAYER, AGAIN).replace("6217000000000000111", "6217000000000000444")}
+    brought(client, cid, *([*files, other] if last else [other, *files]))
+    assert _state(cid)[:2] == (4, True)
+    _answer_copies(client, cid, "same", (PAYER, AGAIN))
+    count, _, [books] = _state(cid)
+    assert count == 3 and books >= {BOOK, COPY} and books & {PAYER, AGAIN}
+    _answer_copies(client, cid, "same")
+    count, open_copies, [books] = _state(cid)
+    assert (count, open_copies) == (2, False) and books & {PAYER, AGAIN} and books & {BOOK, COPY}
+    _, reopened = export_import(client, cid)
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(60) and _state(reopened) == _state(cid)

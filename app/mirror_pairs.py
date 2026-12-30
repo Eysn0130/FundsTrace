@@ -146,7 +146,9 @@ from .table_import import _ISO_CURRENCIES
 # v79: v76 of the joined changes together with v77 and v78; no rule of its own.
 # v81: the same rules in train 4, whose trials also bore v80.
 # v84: a payment whose receipt may have a copy is asked about with both (mirror_cards._may_be_one). v82 and v83 were trials.
-POLICY = "ledger-mirror-pairs-v84"
+# v87: whoever is told that two books print one payment is still asked about its other half, whichever print is kept
+# (mirror_cards._by_print). v85 and v86 stand on other branches.
+POLICY = "ledger-mirror-pairs-v87"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
