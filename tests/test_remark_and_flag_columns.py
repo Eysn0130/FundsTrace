@@ -218,6 +218,29 @@ def test_the_charge_for_a_reversal_counts_and_is_asked_about(heading, words):
     assert counted == [1, 2, 3] and list(dots) == [3]
 
 
+@pytest.mark.parametrize("paid,words", [("手续费", "冲正手续费"), ("转账手续费", "撤销手续费"), ("手续费", "撤销汇款手续费"), ("查询费", "冲正查询费"),
+                                        ("手续费", "冲正业务收费"), ("手续费", "POS撤销手续费")])
+def test_a_charge_that_came_back_under_these_words_goes_out(paid, words):
+    """The payment is such a charge itself, and the balance is again what it was before it (user, 2026-12-24)."""
+    plan = _read({"摘要": ["工资", paid, words]}, base=RETURNED_LAST)
+    assert _counted(plan) == [1] and not _dots(plan)
+
+
+@pytest.mark.parametrize("paid,words,asks", [("货款", "冲正手续费", True), ("手续费及货款", "冲正手续费", True), ("查询费", "冲正手续费", True),
+                                             ("手续费", "退冲正手续费", True), ("手续费", "收取冲正手续费", True), ("手续费", "手续费", False), ("冲正手续费", "手续费", True)])
+def test_beside_another_payment_the_charge_for_a_reversal_still_counts(paid, words, asks):
+    plan = _read({"摘要": ["工资", paid, words]}, base=RETURNED_LAST)
+    assert _counted(plan) == [1, 2, 3] and bool(_dots(plan)) == asks
+
+
+@pytest.mark.parametrize("last", [("2026-05-03 09:00:00", "付", "100.00", "1100.00", "A3"), ("2026-05-20 09:00:00", "收", "100.00", "1300.00", "A3"),
+                                  ("2026-05-03 09:00:00", "收", "90.00", "1290.00", "A3"), ("2026-05-03 09:00:00", "收", "100.00", "", "A3")])
+def test_a_charge_that_did_not_come_back_by_the_balance_counts(last):
+    """Another charge the same way, one after more than a week, another sum, or no balance that says so."""
+    plan = _read({"摘要": ["工资", "手续费", "冲正手续费"]}, base=[*RETURNED_LAST[:2], last])
+    assert _counted(plan) == [1, 2, 3] and list(_dots(plan)) == [3]
+
+
 def _pair(heading, words):
     plan = _read({heading: ["工资", "货款", words]}, base=RETURNED_LAST)
     return _counted(plan), _dots(plan)
