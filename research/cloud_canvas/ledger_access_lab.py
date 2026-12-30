@@ -250,7 +250,10 @@ def run(args):
 
                     total, visited = check_header(page, args, records, edges, key)
                     after = full(page, records, nodes, edges, False)
-                    assert after['updates'] == before['updates'] + 2
+                    if args.header_input_only:
+                        assert before == after and total == visited == 0
+                    else:
+                        assert after['updates'] == before['updates'] + 2
                     assert all(
                         before[k] == after[k] for k in ('content', 'models', 'ids', 'nodes', 'edges', 'frame')
                     )
@@ -277,8 +280,15 @@ if __name__ == '__main__':
     parser.add_argument(
         '--header-controls', action='store_true', help='separate placement and direct input check'
     )
+    parser.add_argument(
+        '--header-input-only',
+        action='store_true',
+        help='In a separate header control, suppress moving the elements on trusted activation',
+    )
     parser.add_argument('--browser', default='/usr/bin/chromium')
     args = parser.parse_args()
+    if args.header_input_only and (not args.header_controls or args.articles or args.capture):
+        parser.error('Input-only requires --header-controls without article or capture options')
     if not 5 <= args.size <= 1000 or args.n < args.size + 16 or args.rounds < 1:
         parser.error('Use at least size+16 accounts, size 5..1000 and positive rounds')
     args.shots = Path(tempfile.mkdtemp(prefix='canvas-ledger-images-')) if args.capture else None

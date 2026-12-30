@@ -255,3 +255,9 @@ The 7999 access check started. Next review the caption and header trials, then t
 At 7999 and 8000, the [caption chooser](PAGING.md#caption-access-at-the-transfer-boundary) reached all 22 affected targets per size and verified 1022 observation appearances and 24 original articles at each. The fan retained 18 clipped captions and two blocked centers at both sizes. From trusted chooser selection through the first observation page the 20 fan visits took 4638.1 and 4862.6 ms at p95. Both separate header experiments failed on rendering or geometry during an active move. The first failures remain unresolved.
 
 Three direct pan checks are running unchanged. Next identify which header fields changed, compare with an input-only control and run the remaining opening exchanges. Continue the frozen V6 comparison, duration and export suites before the two separate browser experiments.
+
+## M94 · 2026-12-30 UTC · natural direct pans
+
+[The three large pan comparisons](PAN.md#natural-projections-at-7999-8000-and-8001) reached every target, with zero measured translation error on 528 gestures. All six read passes verified the 1022 expected row appearances. Three centered captions touched other text in every pass. Each size had 83 pixel mismatches across 96 paired views. Strict totals were 409, 514 and 514. The candidate had higher p95 input queue time in all six comparisons.
+
+The header comparison now reports changed field names and checks again two frames later without discarding the initial failure. A separate input-only control stops the trusted activation before the move. The difference test, invalid-flag check and two suppressed inputs at 600 passed. Next compare move and input-only checks at 7999 and 8000. Then check opening identities at 7999 and 8001, the frozen V6 edit and input suites, duration and offline work, separate interventions and regressions.

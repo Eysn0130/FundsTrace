@@ -4,7 +4,20 @@ from interaction_lab import idle
 from ledger_perf_lab import emit, measures
 from terminal_lab import check_original
 
-CHECK = """async ()=>{
+# Compare complete serialized values, but log only field names.
+DIFFERENCE = """(before,after)=>{
+  const a=JSON.parse(before),b=JSON.parse(after),changes=[];
+  for(const [i,kind] of ['view','scene'].entries()){
+    for(const key of new Set([...Object.keys(a[i]),...Object.keys(b[i])])){
+      if(JSON.stringify(a[i][key])!==JSON.stringify(b[i][key])) changes.push(kind+'.'+key);
+    }
+  }
+  if (a[2]!==b[2]) changes.push('legend');
+  if (!changes.length && before!==after) changes.push('serialization');
+  return changes;
+}"""
+
+CHECK = """async inputOnly=>{
   const g=state.graph,canvas=g.get('canvas'),el=canvas.get('el'),view=state.graphView;
   const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
   const toggle=document.getElementById('labHeaderToggle'),panel=document.getElementById('graphMinimapPanel');
@@ -17,6 +30,7 @@ CHECK = """async ()=>{
     return {facts:JSON.stringify([facts,await sceneDigest(),legend.textContent]),overlays,blocked};
   };
   const initial=await signature(),rect=el.getBoundingClientRect();
+  const compare=__COMPARE_FIELDS__;
   const require=(ok,m)=>{if(!ok)throw Error(m);};
   const positions=initial.blocked.map(([kind,key])=>{
     const item=(kind==='edge'?view.edgeItems:view.nodeItems).get(key);
@@ -28,11 +42,13 @@ CHECK = """async ()=>{
     require(document.elementFromPoint(cx,cy)!==el,'target was not blocked');
     return {edge:kind==='edge',key,x:cx,y:cy};
   });
-  let pending=null;
+  let pending=null,action=0;
   function arm(){
     pending=null;
     toggle.addEventListener('click',e=>{
       require(e.isTrusted,'trusted click required');
+      action++;
+      if(inputOnly){e.preventDefault();e.stopImmediatePropagation();}
       const start=e.timeStamp,begin=performance.now();
       pending=(async()=>{
         await frame();const first=performance.now();
@@ -53,7 +69,17 @@ CHECK = """async ()=>{
     require(pending,'missing input');
     const timing=await pending;
     const after=await signature();
-    require(after.facts===initial.facts && captionAudit.stable(),'rendering or geometry changed');
+    if (after.facts!==initial.facts){
+      // The first failed observation stays failed even if a later frame matches.
+      const fields=compare(initial.facts,after.facts);
+      let geometry=true;
+      try {captionAudit.stable();}catch {geometry=false;}
+      await frame();await frame();
+      const later=await signature();
+      throw Error('rendering or geometry changed '+JSON.stringify({action,active,inputOnly,fields,geometry,
+        later:compare(initial.facts,later.facts),since:compare(after.facts,later.facts)}));
+    }
+    require(captionAudit.stable(),'rendering or geometry changed');
     const focused=toggle===document.activeElement;
     const pressed=toggle.getAttribute('aria-pressed')==='true';
     require(focused && pressed===active,'header action '+JSON.stringify({focused,pressed,active,
@@ -97,7 +123,7 @@ CHECK = """async ()=>{
   }
   window.headerCheck={positions,arm,verify,home};
   return {targets:positions,overlays:initial.overlays.length};
-}"""
+}""".replace('__COMPARE_FIELDS__', DIFFERENCE)
 
 
 def move(page, active, i):
@@ -213,9 +239,14 @@ def run(page, args, records, edges, key):
     page.evaluate('captionAudit.inspect(true)')
     toggle = page.locator('#labHeaderToggle')
     toggle.wait_for()
-    data = page.evaluate(CHECK)
+    data = page.evaluate(CHECK, args.header_input_only)
     targets = data['targets']
     assert data['overlays'] and (targets or args.size == 51), data['overlays']
+    if args.header_input_only:
+        for i in range(args.rounds):
+            move(page, False, i)
+        emit(inputOnly=args.rounds, unchanged=True)
+        return 0, 0
     samples = []
     for i in range(args.rounds):
         sample = move(page, True, i)
