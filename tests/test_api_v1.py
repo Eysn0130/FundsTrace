@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -382,7 +383,7 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     root = Path(__file__).resolve().parents[1]
     forbidden_data = tmp_path / "inherited-runtime-must-stay-absent"
     env = {**os.environ, "FUND_DATA_DIR": str(forbidden_data)}
-    result = subprocess.run([str(root / ".venv/bin/python"), str(root / "scripts/export_api_contract.py"), "--check"],
+    result = subprocess.run([sys.executable, str(root / "scripts/export_api_contract.py"), "--check"],
                             cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not forbidden_data.exists()
