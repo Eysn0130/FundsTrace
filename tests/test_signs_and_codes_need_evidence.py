@@ -476,7 +476,7 @@ def test_a_few_rows_whose_balances_close_tell_what_two_codes_mean(codes, moves, 
     of one day, or of equal sums in turn, closes the other way round too where each balance stands before its payment:
     then 1 and 0 ask once as well (ruling of 2026-12-29), and nothing where only one order closes. Codes nobody has read
     ask once and count, about the order or whether the balance is money held."""
-    one_way = not day and moves in ((5, -3, -7, 9), (5, 5, -5, -5))
+    one_way = not day and moves != (5, -5, 5, -5)
     open_ = codes != ("1", "0") or not one_way
     expected = [("in" if move > 0 else "out", f"{abs(move)}.00", "CNY", None) for move in moves]
     found = read([*FLAGGED, "余额"], moved(*moves, codes=codes, day=day, up=up))

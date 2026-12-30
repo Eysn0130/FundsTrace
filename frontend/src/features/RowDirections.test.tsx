@@ -117,3 +117,20 @@ it('takes whose account stands above a table on the row that asks, and takes the
   fireEvent.change(given,{target:{value:''}});
   await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:3,field:'account',value:null}]},expect.any(AbortSignal)));
 });
+
+it('says the same for every account of the table that asks, and takes all of them back at once',async()=>{
+  const answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true})),replaced=vi.fn();
+  const own=client({answerImport,importReview:vi.fn(async(source:string)=>review(source,[record(3,'imported',{...open,accounts:3}),record(4,'imported',{direction:'in',answered:true,accounts:12}),record(5,'imported',open)]))});
+  render(<ImportReview client={own} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const asks=await screen.findByRole('combobox',{name:'原始第 3 行收付方向'}) as HTMLSelectElement;
+  const values=(row:number)=>[...(screen.getByRole('combobox',{name:`原始第 ${row} 行收付方向`}) as HTMLSelectElement).options].map(item=>item.value);
+  expect([values(3),values(4),values(5)]).toEqual([['','in','out','all:in','all:out'],['','in','out','all:','all:out'],['','in','out']]);
+  expect([...document.querySelectorAll('optgroup')].map(group=>group.label)).toEqual(['本表 3 个账号相同','本表 12 个账号相同']);
+  fireEvent.change(asks,{target:{value:'all:in'}});
+  await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:3,field:'direction',value:'in'}],accounts:3},expect.any(AbortSignal)));
+  await waitFor(()=>expect(replaced).toHaveBeenCalledOnce());
+  await waitFor(()=>expect(asks.disabled).toBe(false));
+  fireEvent.change(screen.getByRole('combobox',{name:'原始第 4 行收付方向'}),{target:{value:'all:'}});
+  await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:4,field:'direction',value:null}],accounts:12},expect.any(AbortSignal)));
+  expect(own.answerRowDirections).not.toHaveBeenCalled();
+});

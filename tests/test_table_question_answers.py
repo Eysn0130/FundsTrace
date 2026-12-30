@@ -247,3 +247,38 @@ def test_what_one_account_shows_proves_nothing_of_another(client, database, make
                      [*_debt(OWN, 3, "90000", owed=False, moves=paid), *_debt(other, 4, "9000")])
     asks = [row for row, item in sorted(_state(database, case).items()) if item[2]]
     assert len(asks) == 1 and asks[0] > len(paid) + 1
+
+
+def test_one_answer_settles_every_open_account_of_a_table_and_is_taken_back_in_one_step(client, database, make_case):
+    """Four accounts ask, a fifth shows wages; one of the four is answered by itself before and stays as it was said."""
+    owns = [OWN, *(f"62220000000000{number}0" for number in (31, 32, 33, 34))]
+    paid = [("工资", "8000.10"), ("转账", "-120.40"), ("工资", "8000.35"), ("转账", "-45.00"), ("工资", "8000.70")]
+    few = PLAIN[:4]
+    rows = [row for at, own in enumerate(owns) for row in _debt(own, at + 1, f"{9000 * (at + 1)}", owed=at < 4, moves=few if at < 4 else paid)]
+    *_, case = _read(client, make_case, [], ["账号", "交易时间", "摘要", "金额", "余额"], rows)
+    case = int(case)
+
+    def shown():
+        items = client.get(f"/api/v1/cases/{case}/imports/{source(database, case)}/review", params={"member_path": "table.csv"}).json()["items"]
+        return {item["source_row"]: (item["row_direction"]["direction"], item["row_direction"].get("accounts")) for item in items if "row_direction" in item}
+
+    def say(row, value, accounts, status=200):
+        said = client.post(f"/api/v1/cases/{case}/imports/{source(database, case)}/answers", json={
+            "answers": [{"member_path": "table.csv", "source_row": row, "field": "direction", "value": value}], "accounts": accounts})
+        assert said.status_code == status, said.text
+        if status == 200:
+            finished(client, database, case, said.json()["import_id"])
+    first = _ways(database, case)
+    asks = sorted(shown())
+    assert shown() == {row: (None, 4) for row in asks} and len(asks) == 4
+    settle(client, database, case, first[owns[0], "500.10"], row=asks[0])  # Held, as it was read.
+    before, truth = _ways(database, case), _truth(few)
+    assert {row: item for row, item in shown().items() if item[1]} == {row: (None, 3) for row in asks[1:]}
+    say(asks[1], truth["500.10"], 4, 409)  # The user saw another number of accounts.
+    say(asks[1], truth["500.10"], 3)
+    after = _ways(database, case)
+    assert all(way == truth[amount] for (own, amount), way in after.items() if own in owns[1:4])
+    assert {key: way for key, way in after.items() if key[0] in (owns[0], owns[4])} == {key: way for key, way in before.items() if key[0] in (owns[0], owns[4])}
+    assert {row: item for row, item in shown().items() if row in asks[1:]} == {row: (truth["500.10"], 3) for row in asks[1:]}
+    say(asks[2], None, 3)
+    assert _ways(database, case) == before and {row: item for row, item in shown().items() if item[1]} == {row: (None, 3) for row in asks[1:]}

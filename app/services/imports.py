@@ -32,7 +32,7 @@ import anyio
 
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import case_derivation, diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import table_amount_sign
+from app import owed_tables, table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
@@ -5944,10 +5944,15 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 when self_account=payee_account then 'in' end way from flows
                 where case_id=? and id in (select unnest(?::bigint[])) and payer_account is distinct from payee_account''',
                 [cid, [int(item['flow_id']) for item in items if item['flow_id'] is not None]])}
-            from . import import_answers
+            from . import import_answers, import_row_direction_answer
+            alike = {}
+            if any(owed_tables.asks_of_an_account(item['details'].get(table_import.table_amount_sign.QUESTION))
+                   or item['details'].get(table_import.table_amount_sign.ANSWER) for item in items):
+                alike = import_row_direction_answer.accounts_alike(cid, source_id, {member_path}, json.loads(session['request_json'] or '{}'))
             for item in items:
                 if (choice := table_import.table_amount_sign.choice(item['disposition'], item['details'], booked.get(item['flow_id']))) is not None:
-                    item['row_direction'] = choice
+                    accounts = len(alike.get((member_path, item['source_row']), ()))
+                    item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
                 if (whose := import_answers.account_choice(item['details'])) is not None:
                     item['table_account'] = whose
         summary = receipt.get('table_summary') or {}

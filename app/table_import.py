@@ -21553,6 +21553,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     cut := unsaid.damaged(sheet["path"], row, row_candidates)):
                 details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
                     {f"column_{cell['column']}" for cell in cut}, cut, table_amount_sign.DAMAGED_REASON, field="party")
+            if disposition == "accepted" and document["header_rows"] and owed_tables.asks_of_an_account(asked := details.get(table_amount_sign.QUESTION)):
+                details[table_amount_sign.QUESTION] = table_amount_sign.of_table(asked, document["header_rows"][-1])
             debt = None
             if (disposition == "accepted" and sign_book and sign_book["kind"] in {"owed", "unclear"} and not sign_card
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details

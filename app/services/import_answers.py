@@ -30,7 +30,7 @@ class Field(NamedTuple):
 FIELDS = {}   # {field: Field} beside those of READ_AGAIN
 
 
-def answer(case_id, source_id, items):
+def answer(case_id, source_id, items, accounts=None):
     """Store or take back answers of one field for rows of one import; one of READ_AGAIN starts the import that replaces it."""
     fields = {item["field"] for item in items}
     if len(fields) != 1 or len({(item["member_path"], item["source_row"]) for item in items}) != len(items):
@@ -39,9 +39,11 @@ def answer(case_id, source_id, items):
     if field not in READ_AGAIN and field not in FIELDS or any(item["value"] is not None and not (
             item["value"] in READ_AGAIN[field] if field in READ_AGAIN else FIELDS[field].valid(item["value"])) for item in items):
         raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
+    if accounts is not None and (field != DIRECTION or len(items) != 1):
+        raise ServiceError(422, "answer_invalid", "只有一行的收付方向可以同时回答本表其他账号")
     if field == DIRECTION:
         return import_row_direction_answer.answer(case_id, source_id, [
-            {"member_path": item["member_path"], "source_row": item["source_row"], "direction": item["value"]} for item in items])
+            {"member_path": item["member_path"], "source_row": item["source_row"], "direction": item["value"]} for item in items], accounts)
     if field == ACCOUNT:
         return _answer_account(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     with db.transaction():
