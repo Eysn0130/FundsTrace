@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M105 Register V10 Qwen recovery on the original M88 disagreement
+Verified parent 40d062ae0f9d5808e749d10ef1d92117db74fc92.
+Plan 68a00f7c. Eight Qwen profiles in both orders, M22 serial
+4cc957b0 first, same DSH and same complete 752 bytes. Three
+plan checks passed including original M18 and M88 identities.
+No V10 timing yet. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab
+keeps defaults. M104 verified, M22 partial sealed. Keep earlier
+wrong proposals. An offline handoff draft refused a missing
+future build then lacked the relay import root. Pinned public
+relay readback passed with an isolated explicit import path.
+No active job. Next implement the opt-in Rust child and tests,
+then verify two clean CPU builds. See ft25/QWEN_CPU.md.
+
 ### M104 Verify all independent V9 offers and preserve proposal failures
 Verified parent a5d63090eb386d0d200c2c5dca77a1b52eea9815.
 M22 4cc957b0, V9 95bf5ac6. Receipt af5ec938. All 336 offers,

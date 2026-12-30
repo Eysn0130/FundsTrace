@@ -194,3 +194,52 @@ No raw response matched the corresponding first stock response.
   to speculation. The 5.13 s stock wall spread, different answer on
   ub128 and one incorrect blind task on every launch rule out using
   this sweep for a default, tail estimate or financial recommendation.
+
+## Repeated foreign control and newer official release
+
+The [M18 receipt](evidence/duels.json) at
+`e97809e0baf98eef5c2a65e84658a13e00d571f9` closes the earlier
+single launches with an ordered comparison. These are official DSH
+calls to the same manifest Qwen model on four CPU threads. New
+processes, independent host clocks, one slot, RAM cache disabled.
+Each visit offered a blind task and a separate foreground task with
+one source tool. The first upstream delta may be a tool fragment.
+Tree wall includes setup and cleanup. Each pair of visits contributes
+four offers. The two samples per engine give no tail estimate.
+
+| Backend | Arm wall s in visit order | First foreground delta s | Correct / offered | Correct per minute | CPU s | Peak tree KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| b12548 | 76.381, 77.789 | 19.078, 18.255 | 2 / 4 | 0.7784 | 486.293 | 9,820,240 |
+| ik a542e96c | 61.187, 66.374 | 14.920, 14.903 | 2 / 4 | 0.9407 | 397.885 | 7,110,812 |
+
+Both implementations retained the same wrong blind answer and the
+correct tool-grounded answer twice. No settlement can be inferred.
+The full engine change includes server settings. RAM and CPU savings
+on two short visits do not qualify this worker as the official backend.
+Use fresh destinations after the [pinned setup](RUN.md#metered-cpu-runs).
+
+```sh
+set -eC
+for entry in a1:b12548 b1:ik b2:ik a2:b12548
+do
+  python3 -B "$P/isolate.py" "$R" "$R/dev/duel_${entry%:*}" duel "${entry#*:}"
+done
+python3 -B "$P/duel_report.py" "$R/dev" > "$R/duel.public"
+```
+
+The [separate same-family control](evidence/versions.json) at
+`448f682f21b6f254420fa87e084992c1e8f60f7d` also has real CPU data.
+The [version driver](RUN.md#setup) tried stock before v1.2.0
+(b13368), once per role. Both matched all eight original first-worker
+replies and both retained only two correct D1 and two correct D3 answers
+out of four each. Both matched the embedding ranks and vector digests
+at batch sizes one and six. Blind and foreground answers matched the
+same earlier controls. Qwen wall was 72.520 and 72.746 s respectively,
+D1 12.080 and 11.832 s, D3 38.710 and 37.794 s, embedding 6.380 and
+6.763 s. These are direct single-visit observations. Preserve both
+build identities. No confidence transfer, desktop substitution or
+speed ranking follows.
+
+[The V10 comparison](ft25/QWEN_CPU.md) tests a different workload.
+It includes both first workers, blind review, a second DSH inquiry
+and original-source readback. Keep its denominator separate.
