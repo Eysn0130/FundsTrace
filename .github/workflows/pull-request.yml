@@ -17,7 +17,11 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read  # Reads whether a train's run is under way.
     outputs:
+      lane: ${{ steps.lane.outputs.lane }}
       python: ${{ steps.plan.outputs.python }}
       react: ${{ steps.plan.outputs.react }}
       desktop: ${{ steps.plan.outputs.desktop }}
@@ -46,6 +50,17 @@ jobs:
           # a train branch never does, because its train will.
           FULL: ${{ github.base_ref == 'main' && (startsWith(github.head_ref, 'train/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
         run: python scripts/ci.py plan --base "$BASE_SHA" --head "$HEAD_SHA" --full "$FULL"
+      - name: Leave machines to a train that is running
+        id: lane
+        # GitHub has no order of precedence. While a train's run is unfinished, the parts of all other
+        # PRs wait in one line per part number. This only decides when they run: every part still runs.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/pull-request.yml/runs?event=pull_request&per_page=100
+        run: |
+          trains=$(gh api "$RUNS" --jq '[.workflow_runs[] | select(.status != "completed" and (.head_branch | startswith("train/")))] | length') || trains=0
+          if [ "$trains" -gt 0 ]; then lane=shared; else lane=own-$GITHUB_RUN_ID; fi
+          echo "lane=$lane" | tee -a "$GITHUB_OUTPUT"
 
   python:
     needs: plan
@@ -153,6 +168,9 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    concurrency:
+      group: own-checks-${{ needs.plan.outputs.lane }}-${{ matrix.part }}
+      queue: max  # Without it a second waiting part would cancel the first.
     runs-on: ubuntu-latest
     timeout-minutes: 170
     steps:

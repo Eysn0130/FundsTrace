@@ -92,6 +92,10 @@ jobs:
           - part: quotation marks
             files: tests/test_bare_quotation_marks.py
     name: imports (${{ matrix.part }})
+    # One line per part for all branches but trains, so that they leave machines to a train. Every part still runs.
+    concurrency:
+      group: native-imports-${{ startsWith(github.head_ref || github.ref_name, 'train/') && github.run_id || 'shared' }}-${{ matrix.part }}
+      queue: max  # Without it a second waiting part would cancel the first.
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

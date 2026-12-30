@@ -725,6 +725,22 @@ class AwaitTrainTests(unittest.TestCase):
         self.assertIn("if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'", workflow)
         self.assertIn("if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false'", workflow)
 
+    def test_parts_that_wait_for_a_train_are_never_dropped(self):
+        workflows = ROOT / ".github/workflows"
+        pull_request = (workflows / "pull-request.yml").read_text(encoding="utf-8")
+        python, affected = pull_request.split("\n  python:\n", 1)[1].split("\n  upgrade:\n", 1)[0].split("\n  affected:\n", 1)
+        self.assertNotIn("concurrency:", python)  # A train's own parts wait for nobody.
+        imports = (workflows / "native.yml").read_text(encoding="utf-8").split("\n  imports:\n", 1)[1].split("\n  package:\n", 1)[0]
+        for job in (affected, imports):
+            [group, queue] = re.search(r"\n    concurrency:\n      group: (.+)\n      (.+)\n    \S", job).groups()
+            # One line per part: with a common one, or without the queue, waiting parts would be cancelled.
+            self.assertTrue(group.endswith("-${{ matrix.part }}"), group)
+            self.assertTrue(queue.startswith("queue: max"), queue)
+            self.assertNotIn("cancel-in-progress", job)
+        self.assertIn("own-checks-${{ needs.plan.outputs.lane }}-", affected)
+        self.assertIn("else lane=own-$GITHUB_RUN_ID; fi", pull_request)
+        self.assertIn("startsWith(github.head_ref || github.ref_name, 'train/') && github.run_id || 'shared'", imports)
+
     def test_plan_rejects_a_full_flag_that_is_not_true_or_false(self):
         for value in ("", "True", "yes", "1"):
             with self.subTest(value=value), redirect_stderr(io.StringIO()):
