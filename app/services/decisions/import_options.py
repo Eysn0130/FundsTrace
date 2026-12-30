@@ -132,6 +132,7 @@ class Column:
         self.written = self._long = 0
         self.unread, self.untold, self.examples = Counter(), Counter(), {field: [] for field in fields}
         self.values = set()  # the first few different ones
+        self._first = {}  # the first few different texts and the row of each: what the user is shown of the column
         # A flag's first few values: the first two rows of each, every one followed by the postings beside it.
         self._places, self._before, self._open = {}, None, None
         self._numbers = table_import.RowNumbers() if "trade_no" in fields else None
@@ -140,6 +141,8 @@ class Column:
     def add(self, row, text, kind="text"):
         original = "" if text is None else str(text)
         text = original.strip()
+        if text and len(self._first) < EXAMPLES:
+            self._first.setdefault(text, row)
         before, self._before = self._before, row
         if self._open is not None:
             self._open.append(row)
@@ -178,6 +181,11 @@ class Column:
         """For each of the first different values of a column that may be a flag, in the order met: its first two
         rows, each followed by the postings before and after it."""
         return list(self._places.values())
+
+    @property
+    def first_rows(self):
+        """The rows on which its first different values stand."""
+        return list(self._first.values())
 
     @property
     def blank(self):
@@ -226,6 +234,14 @@ class Column:
         if not (bad := self.unread[field]) or field == "direction" and bad == self.written:
             return None
         return Unread(bad, self.written, tuple(self.examples[field]))
+
+
+def first_rows(rows, texts):
+    """The rows on which a column's first different values stand (`Column.first_rows`), of a region already read."""
+    column = Column(())
+    for row, text in zip(rows, texts):
+        column.add(row, text)
+    return column.first_rows
 
 
 def survey(session, wanted, live=lambda: True):

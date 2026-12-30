@@ -259,15 +259,20 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           other.member_path === document.member_path && other.header_row === document.header_row
             ? openParties(other).filter(row => row.header_row === document.header_row && row.column === index) : [])[0];
         const use = party && (explained.find(row => inRegion(document, row) && row.column === index)?.use ?? '');
+        // Several suggestions for one column share its values.
+        const original = (!item.columnHistory && suggestions.length && item.columnValues?.[suggestions[0].position]) || [];
         const needsReview = !deciding && (choose || cell?.state === 'undecided');
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
-            {(regions.length > documents.length || !!suggestions.length || !!query || !!cell) && <small>{location}</small>}</td>
+            {(regions.length > documents.length || !!suggestions.length || !!query || !!cell) && <small>{location}</small>}
+            {!!original.length &&
+              <ul className="ft-column-values" id={prefix + suggestions[0].position + '-values'}>{original.map(row =>
+                <li key={row.source_row}><span>第 {row.source_row} 行</span><ImportCellValue>{row.excerpt ? row.value + '…' : row.value}</ImportCellValue></li>)}</ul>}</td>
           <td>{suggestions.length ? suggestions.map(row => {
             if (item.columnHistory) return <span key={row.position}>{fieldNames[row.field]}</span>;
             const id = prefix + row.position;
             return <div className="ft-column-choice" key={id}>
-              <input id={id} type="checkbox" aria-describedby={deciding ? undefined : id + '-status'}
+              <input id={id} type="checkbox" aria-describedby={deciding ? undefined : `${id}-status${original.length ? ` ${prefix}${suggestions[0].position}-values` : ''}`}
                 checked={checked.includes(row.position)} disabled={!allowConfirm}
                 onChange={event => change(row, event.target.checked)} />
               <label htmlFor={id}>{fieldNames[row.field]}<span className="ft-sr-only">，{location}</span></label>

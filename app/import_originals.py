@@ -373,11 +373,14 @@ def _xlsx_shown_dates(archive, workbook):
     return shown
 
 
-def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES, shown_dates=False):
+def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES, shown_dates=False,
+               blank_shared_formulas=False):
     """Stream original XML scalars; never round-trip floats or execute formulas.
 
     The scalars are always the stored ones. With ``shown_dates`` the returned
-    kinds also carry ``shown``: for each date cell, how the sheet shows it."""
+    kinds also carry ``shown``: for each date cell, how the sheet shows it.
+    A formula whose text stands in another cell can't be read; with ``blank_shared_formulas``
+    it reads as empty instead of failing the row, for a caller that shows other cells."""
     def metadata(archive, name):
         if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
             raise ValueError('工作簿元数据超出来源阅览范围')
@@ -448,9 +451,9 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
                         kind = node.attrib.get('t')
                         kinds[number, column] = 'formula' if formula is not None else {'s': 'text', 'str': 'text', 'inlineStr': 'text', 'd': 'date', 'b': 'boolean', 'e': 'error'}.get(kind, 'number')
                         if formula is not None:
-                            if not formula.text:
+                            if not formula.text and not blank_shared_formulas:
                                 raise ValueError('共享公式原文暂无法读取')
-                            text = '=' + formula.text
+                            text = '=' + formula.text if formula.text else ''
                         elif kind == 'inlineStr':
                             inline = node.find('{*}is')
                             text = ''.join(n.text or '' for n in [*inline.findall('{*}t'), *inline.findall('{*}r/{*}t')]) if inline is not None else ''
@@ -566,7 +569,7 @@ def _scalar(value):
 
 
 def read_cells(source, suffix, member, document, evidence, positions, profile, *, for_layout=False,
-               physical_presence=False, shown_dates=False):
+               physical_presence=False, shown_dates=False, blank_shared_formulas=False):
     if not positions:
         return {}
     # A frozen v185 table may carry a physical scope from the old reference
@@ -592,7 +595,8 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             if match is None:
                 raise ValueError('工作表坐标未登记')
             if member['encoding'] == 'xlsx':
-                return _xlsx_rows(stream, int(match[1]), document.get('sheet', ''), wanted, shown_dates=shown_dates)
+                return _xlsx_rows(stream, int(match[1]), document.get('sheet', ''), wanted, shown_dates=shown_dates,
+                                  blank_shared_formulas=blank_shared_formulas)
             return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 

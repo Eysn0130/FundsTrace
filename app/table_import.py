@@ -6107,11 +6107,41 @@ def _book_key(own_account, region_header, row, candidates):
     return _text(own_account["cell"]["value"]) if own_account else "", tuple(region_header or ()), _own_ledger(row, candidates)
 
 
-def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=()):
+_DAY_ROWS = 200  # rows either way among which the payment that explains a balance is looked for
+
+
+def _explained_beside(row, candidates, balance, ledger, rows):
+    """Whether an opposite payment of the same amount, book and day leads to the balance of ``row`` or on from it: a file
+    without clocks may print the payments of a day in another order than they were made (in, in, out for in, out, in).
+    The balances of the next day must run on from this row, and all payments of the day lead to it from the day before:
+    else the day ended elsewhere, and the row may be a line."""
+    def clocked(line):
+        return bool(set(re.findall(r"\d{1,2}:\d{2}(?::\d{2})?", " ".join(map(str, _entry_clock(line, candidates))))) - {"00:00", "0:00", "00:00:00", "0:00:00"})
+    moved, day, balances, back, later = _movement(row, candidates)[0], str(_row_time(row, candidates))[:10], candidates["balance"][0], False, {}
+    earlier, total = {}, Decimal(0)
+    if clocked(row):
+        return False
+    for other in rows:
+        if (when := _row_time(other, candidates)) is None or _own_ledger(other, candidates) != ledger:
+            continue
+        came, left = _movement(other, candidates)[0], _money(_value(other, balances), balances)[0]
+        if str(when)[:10] == day:
+            if clocked(other):
+                return False
+            back, total = back or came == -moved and left == balance - moved, total + came
+        elif str(when)[:10] > day and came and left is not None:
+            later.setdefault(str(when)[:10], []).append(left - came)
+        elif came and left is not None:
+            earlier.setdefault(str(when)[:10], []).append(left)
+    return back and bool(later) and balance in later[min(later)] and (not earlier or balance - total in earlier[max(earlier)])
+
+
+def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(), others=lambda: ()):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
 
-    ``word`` None: the row says nothing of the kind, and its amount is its balance. It is no payment where the row
-    before has that balance already and nobody is named: whatever moves money moves the balance.
+    ``word`` None: the row says nothing of the kind, and its amount is its balance. Where the row before has that
+    balance already and nobody is named it may be a balance line, but figures alone leave no row out: it counts and asks
+    (LIKE_BALANCE_REASON), unless it names a kind of posting or a payment of the day explains its balance (``others``).
 
     ``previous`` is the last transaction row above it in the same book, ``first`` whether the book has none so far.
     A balance word counts only where the balance of a real neighbour moves by exactly the amount of the row. A zero
@@ -6139,9 +6169,17 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     and abs(above - balance) == abs(_movement(previous, candidates)[0]))
     older = below if newest_first else previous
     before = _money(_value(older, items[0]), items[0])[0] if older and len(items) == 1 else None
+    says = [_text(_value(row, {"index": at})) for at in {*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
+                                                         *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))}]
+    posting = any(map(table_row_doubts.names_posting, says))
     if kind is None:
-        return ("本行的金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
-                if balance is not None and abs(balance) == amount and before == balance else None)
+        if balance is None or abs(balance) != amount or before != balance:
+            return None
+        if said := next(filter(table_row_doubts.ends_in_balance, says), None):
+            return f"本行写「{said}」，金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+        return None if posting or _explained_beside(row, candidates, balance, ledger, others()) else table_row_doubts.LIKE_BALANCE_REASON
+    if posting and kind == "carried" and table_row_doubts.names_balance(text):
+        return None  # 消费 paid from the 余额.
     heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"
     if kind == "carried":
         if balance is None or abs(balance) != amount:
@@ -21374,7 +21412,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
                                               islice(raw_rows, index, None), region_header, last_entry.get("order"),
-                                              own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else ())
+                                              own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
+                                              lambda: raw_rows[max(index - 1 - _DAY_ROWS, header_no):index + _DAY_ROWS])
+                if doubt == table_row_doubts.LIKE_BALANCE_REASON:
+                    parsed_details.setdefault(table_amount_sign.QUESTION, table_amount_sign.question(
+                        {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status"))
+                    doubt = None
                 if doubt:
                     # After the signs are read: the row's balance still serves the rows beside it.
                     result, disposition, reason, own_side = None, "unresolved", table_row_doubts.BALANCE_LINE_REASON, ""

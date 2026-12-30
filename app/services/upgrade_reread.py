@@ -397,13 +397,17 @@ from .cases import ServiceError
 #      templates define are read (借款金额 beside 贷款金额, 往来标志, 交易币种代码, 当前余额); a column whose numbers change while one balance
 #      runs on across them is not the own account, but a few numbers that come back are (an account and its card), asked about once; an order number is not the bank's number of a payment.
 #      Nor does an order or voucher number (订单号, 凭证号) make two rows one: without a balance that tells, both count and ask.
-REREAD_GENERATION = 98
+#  98  posting-identity-v22: the rows a page prints again under its repeated header, right after they stood at the end of
+#      the page before, count once where the running balance proves it, and are one question for the page where it
+#      does not. Formerly they counted twice, without a question where no balance is written. (97 stands on other branches.)
+#  99  the readings of 98 of both branches together (938 and 952).
+REREAD_GENERATION = 99
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {98: "91c9abb0536cb851c0e0299b23ed2980"}
+READINGS_PINNED = {99: "1ca24389eaea46d55a057b3d6302760e"}
 
 
 def readings_digest():

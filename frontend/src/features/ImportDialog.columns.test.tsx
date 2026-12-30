@@ -42,6 +42,47 @@ function show(client: FundsCaseClientV1) {
 const row = (heading: string) => within(screen.getByLabelText('字段映射，可上下左右滚动')).getByText(heading).closest('tr')!;
 
 describe('columns the background models suggest', () => {
+  it('shows what the original writes in the column, and claims no check', async () => {
+    const client = clientFor([{ pending: 0, decisions: [decision('model_header_choice')] }]);
+    client.columnValues = vi.fn(async () => ({ revision, columns: [{ position, values: [
+      { source_row: 2, value: 'SYN-0001', excerpt: false }, { source_row: 5, value: 'SYN-LONG', excerpt: true }] }] }));
+    show(client);
+    await screen.findByText('SYN-0001', {}, { timeout: 2500 });
+    expect(client.columnValues).toHaveBeenCalledWith(preview.import_id, revision, [position], expect.any(AbortSignal));
+    expect(client.columnValues).toHaveBeenCalledTimes(1);
+    const cells = row(columns[1]);
+    expect(within(cells).getAllByRole('listitem').map(item => item.textContent)).toEqual(['第 2 行SYN-0001', '第 5 行SYN-LONG…']);
+    expect(within(cells).getByRole('checkbox', { description: /^建议 · 待确认 第 2 行 ?SYN-0001 ?第 5 行 ?SYN-LONG…$/ })).toBeTruthy();
+    expect(cells.textContent).not.toMatch(/已识别|已确认|已判|已核|核对/);
+    expect(client.commit).not.toHaveBeenCalled();
+  });
+
+  it('asks again for values a read failed on or left out, and never for those it has', async () => {
+    const other = `${revision.slice(0, 12)}:0:1:direction`;
+    const client = clientFor([{ pending: 0, decisions: [decision('model_header_choice'),
+      { ...decision('model_header_choice'), position: other, field: 'direction', column: 1 }] }]);
+    const read = (at: string, value: string) => ({ position: at, values: [{ source_row: 2, value, excerpt: false }] });
+    const answers = [() => { throw new Error('synthetic'); }, () => [], () => [read(position, 'SYN-0001')], () => [read(other, 'SYN-入')]];
+    let call = 0;
+    client.columnValues = vi.fn(async () => ({ revision, columns: answers[call++]!() }));
+    show(client);
+    await screen.findByText('SYN-0001', {}, { timeout: 12000 });
+    await waitFor(() => expect(client.columnValues).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(client.columnValues).mock.calls.map(args => args[2])).toEqual(
+      [[position, other], [position, other], [position, other], [other]]);
+  }, 20000);
+
+  it('keeps the suggestion where the values cannot be read', async () => {
+    const client = clientFor([{ pending: 0, decisions: [decision('model_header_choice')] }]);
+    client.columnValues = vi.fn(async () => { throw new Error('synthetic'); });
+    show(client);
+    await screen.findByText('建议 · 待确认', {}, { timeout: 2500 });
+    await waitFor(() => expect(client.columnValues).toHaveBeenCalled());
+    expect(within(row(columns[1])).queryByRole('list')).toBeNull();
+    expect(within(row(columns[1])).getByRole('checkbox', { description: '建议 · 待确认' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('breathes while they decide, shows the suggestion at its column to confirm, and confirms all in one repreview', async () => {
     const client = clientFor([{ pending: 1 }, { pending: 0, decisions: [decision('model_header_choice')] }]);
     show(client);
