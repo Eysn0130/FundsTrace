@@ -5,7 +5,7 @@ look like one. The rows around them tell: a third book writes a movement with on
 not have; the two books put what went to and fro between them in different orders; an earlier transfer back stands
 in one book only, so either row may be its return; the payment came back at once and was made again, or was made
 again to another number of the payee's; or the payer's book begins and the payee's ends right beside the pair, where
-neither can show the other half; or one of the two rows names a card that another book prints beside its own account.
+neither can show the other half; or one of the two rows names a card that a third book prints beside its own account.
 Such a pair waits for judgment. Read-only; no remark is read.
 """
 from __future__ import annotations
@@ -42,23 +42,40 @@ def doubted(case_id, groups, classes, numbers=None):
 
 
 def card_of_two_books(case_id, pairs, classes):
-    """The payer record IDs of the pairs one of whose rows names a card that a book besides the two prints beside its own
-    account. Whatever a list or the other row says, such a card is no single book's: that book's file may lack the row that
-    answers this one, and the row that stands there may answer another payment (v86). A card only the two books themselves
-    print is one of theirs."""
-    from . import mirror_cards, scoped_flows
+    """The payer record IDs of the pairs where one row names a card that a book besides the two prints beside its own account,
+    and the row it meets does not print that card itself (v86). Whatever a list says, such a card is no single book's: that
+    book's file may lack the row that answers this one, and the row that stands here may answer another payment. The met
+    row's own print, on any copy of it, is direct evidence, and so is a bank number that may prove a transfer."""
+    from . import mirror_cards, mirror_same_number, scoped_flows
     printed = classes.printed_cards
     if not printed:
         return set()
     book = lambda account: classes.one_book.get(account, account)
     ids = sorted({row["id"] for pair in pairs for row in pair})
-    numbers = {row["id"]: mirror_cards._whole(row["number"]) for row in db.q_raw(f"""select f.id,coalesce(nullif(e.endpoint_card,''),
-                nullif(e.endpoint_account,''),case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end) number
+    rows = {row["id"]: row for row in db.q_raw(f"""select f.id,f.self_account,f.payer_account,f.payee_account,f.amount,f.currency,f.trade_no,
+                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+                coalesce(nullif(e.endpoint_card,''),nullif(e.endpoint_account,''),
+                case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end) number
             from {scoped_flows.among(case_id, ids)} f left join (select * from resolved_endpoints
                 where case_id=? and flow_id in (select unnest(?::bigint[]))) e on e.flow_id=f.id
               and e.role=case when f.self_account=f.payer_account then 'payee' else 'payer' end where f.case_id=?""", [case_id, ids, case_id])}
-    return {payer["id"] for payer, payee in pairs if any(
-        printed.get(numbers.get(row["id"]), set()) - {book(payer["self_account"]), book(payee["self_account"])} for row in (payer, payee))}
+    found = []  # (pair, record met, card named)
+    for pair in pairs:
+        ends = {book(row["self_account"]) for row in pair}
+        for row, other in (pair, pair[::-1]):
+            card = mirror_cards._whole(rows[row["id"]]["number"]) if row["id"] in rows else None
+            if card and printed.get(card, set()) - ends:
+                found.append((pair, other["id"], card))
+    if not found:
+        return set()
+    copies = {met: classes.of(met) for _, met, _ in found}
+    shown = {(row["flow_id"], mirror_cards._whole(row["own_card"])) for row in db.q_raw("""select distinct flow_id,own_card from flow_source_cards
+        where case_id=? and own_card<>own_account and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted({one for of in copies.values() for one in of})])}
+    open_to = {payer["id"]: (payer, payee) for (payer, payee), met, card in found if not any((one, card) in shown for one in copies[met])}
+    read = [tuple({**rows[row["id"]], "written": [(rows[row["id"]]["payer_account"], rows[row["id"]]["payee_account"])],
+                   "self_account": book(row["self_account"]), "payer_account": book(payer["self_account"]), "payee_account": book(payee["self_account"])}
+                  for row in (payer, payee)) for payer, payee in open_to.values() if payer["id"] in rows and payee["id"] in rows]
+    return open_to.keys() - mirror_same_number.numbered(case_id, read, classes)
 
 
 def _extents(case_id, accounts, numbers=None):

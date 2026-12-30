@@ -54,6 +54,22 @@ def pairs(case_id, rows, dated, classes, open_to, told, references):
             and (not any(lacking) or pair[0]["id"] in whole)]
 
 
+def numbered(case_id, pairs, classes):
+    """The payer record IDs of the pairs of one amount, currency and second whose serial may prove a transfer, by all that
+    is said of the number itself: whole, no time, on no third record, and of books that number transfers and not their rows."""
+    if not pairs:
+        return set()
+    from . import mirror_cards
+    dated = mirror_cards._dated(case_id, [row for pair in pairs for row in pair])
+    found = [(payer, payee) for payer, payee in pairs if _relation(payer) == _relation(payee)
+             and mirror_pairs._clock(payer) == mirror_pairs._clock(payee) and dated.minute.isdisjoint((payer["id"], payee["id"]))
+             and (number := _number(payer, dated)) and number == _number(payee, dated) and not (_only_time(payer, dated) or _only_time(payee, dated))]
+    if not found:
+        return set()
+    alone, counting = _written_once(case_id, found, classes), _own_counts(case_id, found, classes)
+    return {payer["id"] for payer, payee in found if payer["id"] in alone and (payer["self_account"], payee["self_account"]) not in counting}
+
+
 def _one_book(row, numbers):
     """The row with every number of one ledger read as the first of them; ``book`` stays the one it was delivered under."""
     first = lambda number: numbers.get(number, number)

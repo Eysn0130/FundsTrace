@@ -1,8 +1,8 @@
-"""A card that several accounts print is no single one's, and a list explains a card no longer once the user told its match apart (v86).
+"""A list does not give a card to one account where another prints it, and explains it no longer once the user told its match apart (v86).
 Synthetic data only."""
 import pytest
 
-from app import analysis_snapshot, db, mirror_pairs
+from app import analysis_snapshot, db, mirror_doubts, mirror_pairs
 from test_folder_evidence import accepted
 from test_mirror_cards import A as TWO, B as ONE, CA, CB as CARD, D as FOUR, _book, _holders
 
@@ -46,16 +46,50 @@ def _restart(cid, policy=None):
     mirror_pairs.ensure(cid)
 
 
-@pytest.mark.parametrize("prints", ["", CARD], ids=["FOUR prints none", "FOUR prints it too"])
 @pytest.mark.parametrize("rows", LISTS)
-def test_a_payment_to_a_card_of_two_accounts_is_not_matched_to_one_of_them(client, make_case, rows, prints):
+def test_a_payment_to_a_card_another_account_prints_is_not_matched_by_a_list(client, make_case, rows):
     """TWO's payment reached ONE, whose file lacks it; FOUR's receipt half a minute later is of another payment, missing in
     TWO's file. Two transfers: both count, and where the card may be FOUR's they are asked about."""
-    cid = _case(client, make_case, LISTS[rows], (TWO, CA, PAID), (ONE, CARD), (FOUR, prints, ("10:00:30", "进", TWO, "f1")))
-    asked = [] if not prints and rows in ("no list", "ONE alone") else ["a1+f1"]
+    cid = _case(client, make_case, LISTS[rows], (TWO, CA, PAID), (ONE, CARD), (FOUR, "", ("10:00:30", "进", TWO, "f1")))
+    asked = [] if rows in ("no list", "ONE alone") else ["a1+f1"]
     assert _found(cid) == ([], asked)
     _restart(cid, "ledger-mirror-pairs-v81")
     assert _found(cid) == ([], asked)
+
+
+@pytest.mark.parametrize("clock", ["10:00:00", "10:00:02", "10:00:30"])
+def test_the_receipt_s_own_print_outweighs_the_other_account_s(client, make_case, clock):
+    """Two accounts under one card: the receipt's row prints it itself, so nobody needs a list to say whose it is."""
+    cid = _case(client, make_case, (), (TWO, CA, PAID), (ONE, CARD), (FOUR, CARD, (clock, "进", TWO, "f1")))
+    assert _found(cid) == (["a1+f1"], [])
+
+
+def test_another_row_s_print_does_not(client, make_case):
+    """FOUR prints the card on another day's row; the receipt's own row prints none."""
+    cid = _case(client, make_case, LISTS["both"], (TWO, CA, PAID), (ONE, CARD), (FOUR, "", ("10:00:30", "进", TWO, "f1")), (FOUR, CARD))
+    assert _found(cid) == ([], ["a1+f1"])
+
+
+NUMBER = "31415926535897932384"
+
+
+@pytest.mark.parametrize("prints", ["", CARD], ids=["FOUR prints none", "FOUR prints it"])
+@pytest.mark.parametrize("clock, number, third", [("10:00:00", NUMBER, False), ("10:00:02", NUMBER, False), ("10:00:00", NUMBER, True),
+                                                  ("10:00:00", "20410315100000", False)],
+                         ids=["one second", "two seconds apart", "on a third record", "only the time"])
+def test_a_bank_number_that_may_prove_the_transfer_folds_as_before(client, make_case, monkeypatch, prints, clock, number, third):
+    more = [("15:00:00", "出", "", number)] if third else []
+    cid = _case(client, make_case, LISTS["both"], (TWO, CA, (*PAID[:3], number)), (ONE, CARD, *more), (FOUR, prints, (clock, "进", TWO, number)))
+    now = _found(cid)
+    pair = f"{number}+{number}"
+    monkeypatch.setattr(mirror_doubts, "card_of_two_books", lambda *_: set())
+    db.x("update mirror_state set policy='ledger-mirror-pairs-v81' where case_id=?", [cid])
+    mirror_pairs.ensure(cid)
+    before = _found(cid)
+    if prints or clock == "10:00:00" and number == NUMBER and not third:
+        assert now == before == ([pair], [])
+    else:
+        assert now == ([], [pair])
 
 
 @pytest.mark.parametrize("rows", LISTS)

@@ -145,9 +145,10 @@ from .table_import import _ISO_CURRENCIES
 # v78: a receipt a little smaller, where both books name each other in full and no row says why, is asked too.
 # v79: v76 of the joined changes together with v77 and v78; no rule of its own.
 # v81: the same rules in train 4, whose trials also bore v80.
-# v86: a payment to a card that a third book prints beside its own account waits, whatever a list or the receipt's row says of the
-# card (mirror_doubts.card_of_two_books). Once the user tells a payment and the receipt of the account a list gives its card apart,
-# the list explains that card no longer for it (mirror_cards._released). v82 to v85 belong to other changes.
+# v86: a payment to a card that a third book prints beside its own account waits where only a list, or another row, gives the card
+# to the receipt's book: not the receipt's own row, and no bank number that may prove it (mirror_doubts.card_of_two_books).
+# Once the user tells a payment and the receipt of the account a list gives its card apart, the list explains that card no longer
+# for it (mirror_cards._released). v82 to v85 belong to other changes.
 POLICY = "ledger-mirror-pairs-v86"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
