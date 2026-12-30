@@ -25,17 +25,16 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M118 Lock V12 equal-width placement comparisons
-Verified parent 014f09d21cd5009f5f5d9a7b10fb8e859fb01db4.
-M117 014f09d21cd5009f5f5d9a7b10fb8e859fb01db4. First-judge sources V9
-814799d6 and M22 45d5ddae. Plan bfcbef57. Four controls passed.
-14 positions, 336 offers, 47 comparisons. Fresh only on the
-registered trigger. No switching in flight. V10 failures and M22
-partial preserved. No active jobs. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
-Next build the Rust placement controller around V9 lifecycle and
-test inheritance, restore and group checks. Verify two builds and
-the host, then freeze all requests before collection. See
-ft25/PINNING.md. Consolidated CPU readback follows.
+### M119 Bind immutable placement to V9 worker groups at launch
+Verified parent ba283b246f08f07edf4e00a65da0aec3fb5f139e.
+Plan ba283b246f08f07edf4e00a65da0aec3fb5f139e bfcbef57, V9 814799d6.
+Rust crate ft25-pin, lock 5a3a143d. Five Rust and five build checks,
+strict Clippy and format passed. Debug probe checked 15 inherited
+masks and 15 injected failures with restoration. No product request.
+No active jobs. Preserve M22 partial, V10 failures and V11 regressions.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. Next verify two independent
+builds, stage the new executable exclusively, then bind and exercise
+the host before the V12 development commitment. See ft25/PINNING.md.
 
 ## Permanent priority · ordinary Windows laptops
 

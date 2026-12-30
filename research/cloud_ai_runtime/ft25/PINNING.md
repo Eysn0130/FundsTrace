@@ -90,3 +90,34 @@ profiles in the same orders, three owners per wave. Never reuse an
 earlier trial as the new confirmation. Apply the same criteria to the
 independent set and require the same family. Retain serial as fallback.
 There is no default change. Roll back by omitting this experiment.
+
+## Isolated implementation
+
+[ft25-pin](pin/Cargo.toml) uses the existing topology reader and
+imports the V9 [process lifecycle](lanes/src/process.rs) directly.
+The original Rust controller still issues the two-copy tickets and
+joins the two roles. A placement is selected at controller startup.
+It enters the boot digest with the executable and random nonce. No
+request can supply or revise a placement.
+
+Only the launcher thread calls the Linux affinity setter, on itself.
+The original full mask is required before each creation and restored
+before admission or any dispatch. The worker process and its helper
+threads inherit the selected affinity. This includes the per-worker
+pipe threads created inside the launch closure. An independent host
+later checks the native process and adapter across every kernel task.
+The supervisor also checks the effective worker masks after attachment,
+at issue, callback and return. A changed roster during an observation,
+missing task, stale worker, unexpected topology or failed restoration
+is a refusal. These samples establish the observed masks at boundaries.
+They cannot establish uninterrupted placement between samples.
+
+The local development probe executed fifteen real thread creations
+and fifteen injected creation failures across the five policies.
+Each verified inheritance or refusal and the launcher's original mask
+on return. Five Rust tests cover frames, topology, allowed profiles,
+worker identity and the independent placement table. Five build
+controls cover source and dependency closure, test counts, build
+steps and unequal binaries. No model request is issued by these tests.
+Use [pin_build.py](pin_build.py) to produce two independent offline
+releases at the source revision, keeping the earlier binaries untouched.
