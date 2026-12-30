@@ -482,7 +482,7 @@ def test_database_messages_alone_never_authorize_a_mixed_hand_in(books, path):
     assert reply is None and provider.official_review_receipt is None
     # Given back once with the request to read an original first; without a reading nothing that follows is taken.
     assert seen[len(steps) + 1]["messages"][-1]["content"] == investigate.HANDED_BACK["read_first"]
-    assert len(seen) <= len(steps) + 3 and provider.last_review_stage in ("native_stream_rejected", "verdict_invalid")
+    assert len(seen) == len(steps) + 3 and provider.last_review_stage == "native_stream_rejected"
 
 
 @pytest.mark.parametrize("business", ["", "2026-01-01 12:34:00", "2026-01-01 12:34:17"])

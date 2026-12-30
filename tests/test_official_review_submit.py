@@ -262,7 +262,7 @@ def test_the_budget_turn_says_why_its_tools_were_withdrawn():
     assert provider.official_review_receipt["native_turns"][1]["withdrawn_because"] == "budget"
 
 
-def test_no_refusal_line_carries_any_value_the_model_sent():
+def test_no_refusal_line_carries_any_value_the_model_sent(database):
     # A synthetic long number in every kind of refused argument: a tool's enumerated target, a handle, a target
     # the domain refuses, and a final answer. Each refusal says which rule, never what was sent.
     from app.services.decisions import evidence_pair
@@ -452,14 +452,15 @@ def test_correction_starts_only_the_sse_envelope_before_the_new_answer(monkeypat
         assert headers.is_set() and ran == ["G1"]
 
 
-@pytest.mark.parametrize("then", [gate.says(GOOD), _mixed_turn(call_id="call_3"), calls(wire.SUBMIT, GOOD, "call_3")], ids=["text", "mixed", "alone"])
-def test_a_mixed_hand_in_before_any_original_is_given_back_and_never_accepted_without_a_reading(then):
+@pytest.mark.parametrize("then,requests", [(gate.says(GOOD), 4), (_mixed_turn(call_id="call_3"), 3), (calls(wire.SUBMIT, GOOD, "call_3"), 3)],
+                         ids=["text", "mixed", "alone"])
+def test_a_mixed_hand_in_before_any_original_is_given_back_and_never_accepted_without_a_reading(then, requests):
     tool, ran = _tool()  # its results cite no original cell
     answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), then, gate.says(GOOD)],
                                      (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
     assert answer is None and ran == ["G1"] and not provider.official_review_receipt
     assert seen[2]["messages"][-1]["content"] == investigate.HANDED_BACK["read_first"] and "SYN early text" not in repr(seen)
-    assert provider.last_review_stage in ("native_stream_rejected", "verdict_invalid") and len(seen) <= 4
+    assert provider.last_review_stage == "native_stream_rejected" and len(seen) == requests
 
 
 @pytest.mark.parametrize("last", [_mixed_turn(call_id="call_4"), calls(wire.SUBMIT, GOOD, "call_4")], ids=["mixed", "alone"])
