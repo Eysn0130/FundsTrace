@@ -1517,7 +1517,9 @@ def reread_case(case_id):
         # Parallel Parquet writers each retain input buffers. At 480k
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
-        with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
+        from .. import account_identity
+        with (account_identity.replacing_sources(case_id),
+              db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
@@ -2076,7 +2078,8 @@ def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from .. import account_identity
     from . import imports
-    with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
+    with (account_identity.replacing_sources(case_id), db.memory_headroom("upgrade_reread_revert", relieve=True),
+          _rolled_back_cleanly(), db.import_transaction()):
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:

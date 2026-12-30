@@ -2784,13 +2784,59 @@ def _queue(case_ids):
     global _worker
     with _guard:
         # A case that already waits is read once, whatever the number of writes since.
-        _pending.update(dict.fromkeys(case_ids))
-        if _pending and _worker is None:
-            _worker = threading.Thread(target=_work, name="ledger-identity", daemon=True)
-            _worker.start()
+        requested = dict.fromkeys(case_ids)
+        if _worker is None and (_pending or requested):
+            # _work takes _guard before reading the queue. A failed start
+            # must leave neither a joinable-looking worker nor an orphan
+            # request after the writer's own recovery read.
+            worker = threading.Thread(target=_work, name="ledger-identity", daemon=True)
+            worker.start()
+            _worker = worker
+        _pending.update(requested)
 
 
 _reporting = threading.local()
+
+
+@contextmanager
+def replacing_sources(case_id):
+    """Collect reads requested by a P5 write and start just one afterwards.
+
+    Invalidation stays in the transaction. A worker must not wait for
+    that writer to count records for its *own* memory reservation. Even
+    after rollback, let it inspect the resulting committed state.
+    """
+    from . import db
+    previous = getattr(_reporting, "replacement", None)
+    if previous is not None:
+        previous.setdefault(case_id, False)
+        yield
+        return
+    due = _reporting.replacement = {case_id: False}
+    try:
+        yield
+    finally:
+        _reporting.replacement = None
+        for case, requested in due.items():
+            if requested:
+                db.after_db_scope(_after_replacement, case)
+
+
+def _after_replacement(case_id):
+    try:
+        _queue([case_id])
+    except (RuntimeError, MemoryError):
+        # The write has ended. A worker which did not start must not
+        # turn a committed P5 change into a failed import or undo.
+        read_now(case_id)
+
+
+def _request_read(case_id):
+    due = getattr(_reporting, "replacement", None)
+    if due is not None and case_id in due:
+        due[case_id] = True
+    else:
+        _queue([case_id])
 
 
 @contextmanager
@@ -2843,7 +2889,7 @@ def read_later(case_id):
         if due is not None and case_id in due:
             due[case_id] = True
         else:
-            _queue([case_id])
+            _request_read(case_id)
 
 
 @contextmanager
@@ -2872,7 +2918,7 @@ def readings_changed(case_id):
     with _guard:
         _tried.discard(case_id)
     if enabled():
-        _queue([case_id])
+        _request_read(case_id)
     return True
 
 
@@ -3041,10 +3087,31 @@ def _outside_transaction():
 def wait_idle(timeout=None):
     """Wait for the worker to have read what waits; True when none is left running."""
     _outside_transaction()
-    worker = _worker
-    if worker is not None:
-        worker.join(timeout)
-    return _worker is None
+    # Publishing the worker and waiting for its exit share one deadline.
+    # A busy starter cannot be reported idle, even on a zero-time poll.
+    deadline = None if timeout is None else monotonic() + timeout
+
+    def remaining():
+        return None if deadline is None else max(0, deadline - monotonic())
+
+    def reserve():
+        return _guard.acquire(timeout=-1 if deadline is None else remaining())
+
+    if not reserve():
+        return False
+    try:
+        worker = _worker
+    finally:
+        _guard.release()
+    if worker is None:
+        return True
+    worker.join(remaining())
+    if not reserve():
+        return False
+    try:
+        return _worker is None
+    finally:
+        _guard.release()
 
 
 def stop(timeout=None):
