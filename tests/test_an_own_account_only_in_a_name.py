@@ -70,3 +70,9 @@ def test_the_answer_holds_for_every_table_that_takes_the_name():
     plan, owns, asked = read(f"{OWN}.xlsx", sheets, {place: "dealings"})
     assert owns == [NEXT] * 6 and not asked
     assert sum(record["details"].get("reason") == table_import.COLUMN_OF_OTHERS_REASON for record in plan["records"]) == 12
+
+
+def test_a_line_between_the_rows_still_asks_where_the_name_is_settled():
+    begun = [HEAD, *rows(), [f"账户代码：{NEXT}"], *([*line[:-1], line[-1] + 700000] for line in rows(11))]
+    _, owns, asked = read(f"{OWN}.xlsx", [("五月", begun), ("六月", [[f"账号：{OWN}"], HEAD, *rows(21)])])
+    assert sorted(owns) == [OWN] * 12 + [NEXT] * 6 and asked == [("account", table_import.UNSAID_LABEL_REASON)]

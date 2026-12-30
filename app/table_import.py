@@ -22144,7 +22144,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     names_asked = set(told_names)
     for account_table, asking in open_accounts.items():
         # The number of a name asks once for the file, and not at all where a table of the file writes it as its own.
-        if (in_name := named_owns.get(account_table)) and (in_name in stated_owns or in_name in names_asked):
+        # A question of another kind in the same table stays.
+        if (in_name := named_owns.get(account_table)) and any(whose and json.loads(whose)["reason"] != NAMED_OWN_REASON for _, whose in asking):
+            asking = [(record, whose if whose and json.loads(whose)["reason"] != NAMED_OWN_REASON else "") for record, whose in asking]
+        elif in_name and (in_name in stated_owns or in_name in names_asked):
             continue
         if named_others[account_table] * 2 >= len(asking):
             continue
