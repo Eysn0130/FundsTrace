@@ -242,7 +242,9 @@ def _results(facts, cited, held=False):
     # The two people the question names, and the way it asks about, come before all else.
     # So does the payment whose number it names. The whole case comes after what was named.
     apart = broad if any(one in fits for one in shown) else ()
-    shown.sort(key=lambda one: (one in off, one not in exact and bool(exact) and one not in numbered and one not in facts.documents, one not in facts.total, one not in numbered, one not in lead, one not in first and one not in facts.beside, one in apart))
+    # Asked one way, both ways of the same person come after that way.
+    both = canvas_asked.both_ways(facts)
+    shown.sort(key=lambda one: (one in off, one not in exact and bool(exact) and one not in numbered and one not in facts.documents, one not in facts.total, one not in numbered, one not in lead, one not in first and one not in facts.beside, one in apart, one in both))
     if exact:
         # The same payments a second time, only searched for with less of what was asked, add nothing.
         seen = {row for one in exact for row in _listed(one)}

@@ -260,7 +260,8 @@ def by_weekday(facts, sql):
 
 def rows(question, given):
     """The conditions, with a list as long as any other where the question does not say how many. More is never left out unsaid."""
-    if not question or "limit" not in given or given.get("original") or _COUNT.search(re.sub(r"\s", "", _even(question))):
+    # 6月15日到最后一天 ends with the books, and asks for no last one.
+    if not question or "limit" not in given or given.get("original") or _COUNT.search(re.sub(r"[到至]最[后末]一?天", "", re.sub(r"\s", "", _even(question)))):
         return given
     return {**given, "limit": max(given["limit"], LISTED)}
 
@@ -278,6 +279,25 @@ def _said(facts, one):
     """Whether the side of the case is on is the one the question says."""
     words = {"payer": canvas_limits._OUT, "payee": canvas_limits._IN}
     return all(name not in one.given or one.given[name] != "本方" or re.search(words[name], facts.question) for name in words)
+
+
+def both_ways(facts):
+    """What searches for all dealings of one person found, where one way is asked about and the same was searched that way."""
+    if len([1 for words in (canvas_limits._OUT, canvas_limits._IN) if re.search(words, facts.question)]) != 1:
+        return set()
+
+    def rest(one):
+        return {key: value for key, value in one.given.items() if key not in {*WHOLE, "payer", "payee", "party"}}, one.when, one.start, one.stop
+
+    found = set()
+    for wide in facts.searches:
+        person = wide.given.get("party")
+        if person in (None, "本方") or {"payer", "payee"} & wide.given.keys():
+            continue
+        if any("party" not in one.given and person in (one.given.get("payer"), one.given.get("payee")) and one.block != wide.block and rest(one) == rest(wide)
+               for one in facts.searches):
+            found.add(wide.block)
+    return found
 
 
 def none_that_day(facts):

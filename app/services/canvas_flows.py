@@ -6,7 +6,7 @@ from the ledger, never by the model: `canvas_answer` puts the answer together fr
 from collections import defaultdict
 from copy import copy
 from dataclasses import dataclass, field, replace
-from datetime import time
+from datetime import time, timedelta
 from decimal import Decimal, InvalidOperation
 import json
 import re
@@ -74,6 +74,7 @@ class Flow:
     amount: Decimal | None
     state: str = ""
     cells: tuple = ()  # As a line of any other table, with the place in the original.
+    hourless: bool = False  # Hours are asked for, and the original of this one states the day alone.
 
 
 @dataclass(frozen=True)
@@ -572,7 +573,7 @@ class _Leaders:
         return [reason for reason, on in (
             ("同名的不同账户", bool(self.within) or any(len(accounts) > 1 for accounts in self.people.values())), ("有多个户名的账户", any(one.several for one in every)),
             ("户名不全、分不清是谁的或互相冲突的流水", self.open), ("待核的流水", any(one.less for one in every)),
-            ("收付方向或币种待定的流水", self.waits or self.turned), ("金额没有读出的流水", self.unread)) if on]
+            ("收付方向、币种或所问条件待定的流水", self.waits or self.turned), ("金额没有读出的流水", self.unread)) if on]
 
 
 def _asks_most(question, names):
@@ -603,6 +604,10 @@ def _unseen(db, value):
     """Whether no record has it, in any name or number."""
     return not db.execute("select count(*) from ledger_rows where contains(lower(concat_ws(' ',own_name,own_account,own_card,"
                           "payer_name,payer_account,payee_name,payee_account,peer_name,peer_account)),lower(?))", [value]).fetchone()[0]
+
+
+# A day whose time of day the original leaves open is kept as its midnight, which is no hour (`_clockless`).
+_CLOCKED = "(flow_no not in (select flow_no from clockless)"
 
 
 def _where(given):
@@ -655,14 +660,14 @@ def _where(given):
         start, stop = clocks[0] or "00:00", clocks[1] or "23:59"
         # The last minute is meant whole.
         if start <= stop:
-            add("(strftime(\"time\",'%H:%M')>=? and strftime(\"time\",'%H:%M')<=?)", [start, stop], f"每天 {start} 至 {stop}")
+            add(_CLOCKED + " and strftime(\"time\",'%H:%M')>=? and strftime(\"time\",'%H:%M')<=?)", [start, stop], f"每天 {start} 至 {stop}")
         elif "when" not in given:
-            add("(strftime(\"time\",'%H:%M')>=? or strftime(\"time\",'%H:%M')<=?)", [start, stop], f"每天 {start} 至次日 {stop}")
+            add(_CLOCKED + " and (strftime(\"time\",'%H:%M')>=? or strftime(\"time\",'%H:%M')<=?))", [start, stop], f"每天 {start} 至次日 {stop}")
         else:
             # A night belongs to the day it begins on.
             parts.pop(), said.pop()
-            add(f"""(select {within('night')} from (select case when strftime("time",'%H:%M')>=? then "time"::date
-                    when strftime("time",'%H:%M')<=? then "time"::date - 1 end night))""", [], "")
+            add(f"""{_CLOCKED} and (select {within('night')} from (select case when strftime("time",'%H:%M')>=? then "time"::date
+                    when strftime("time",'%H:%M')<=? then "time"::date - 1 end night)))""", [], "")
             said[-1] = (time + (" 当晚" if weekly else " 每晚") + f" {start} 至次日 {stop}")
             params[-len(days):] = [*days, start, stop]
     same = given.get("at_least") is not None and given.get("at_least") == given.get("at_most")
@@ -993,6 +998,7 @@ class Flows:
     def _block(self, db, given):
         facts = self.facts
         scope(self.snap, facts)
+        _clockless(self.snap, given)
         self._read_ways(db)
         if self.export is not None:
             try:
@@ -1072,7 +1078,7 @@ class Flows:
         title = f"**{_text_long(said) or '本案全部往来'}**{span}"
         if given.get("by") == RETURNED:
             return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys(),
-                None if given.get("party", OWN) in OWN_WORDS else given["party"]), *notes]), []
+                None if given.get("party", OWN) in OWN_WORDS else given["party"]), *([waits] if (waits := self._waits(db, given)) else []), *notes]), []
         parts = [title, self._totals(db, given, where, params, notes)]
         self._most(db, given)
         if self.export is not None:
@@ -1082,7 +1088,8 @@ class Flows:
         if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(
                 # One account of a person is not all the person paid.
                 "select count(*) from ledger_rows where list_has_any([own_account,own_card,peer_account],?::varchar[])", [named]).fetchone()[0]:
-            fresh, unsure = {}, bool({*notes} - self.others) or self.unsure or self._undecided(db, where, params, given)[1]
+            fresh, unsure = {}, bool({*notes} - self.others) or self.unsure or {"payer", "payee"} & given.keys() and db.execute(
+                "select exists(select 1 from sided_rows where kind is null)").fetchone()[0] or self._undecided(db, where, params, given)[1]
             for one in self._between(db, where, params):
                 fresh.setdefault((one.payer, one.payee), []).append(None if unsure or one.amount is None else one)
             facts.paid.update(fresh)
@@ -1388,14 +1395,10 @@ class Flows:
         return f"本案出现过的对方有：{'、'.join(self.facts.parties)}。" if self.facts.parties else ""
 
     def _left_out(self, db, given, where, params):
-        """Records the conditions could not decide, so that leaving them out is said."""
+        """Records of a person that may not be the one asked for, so that leaving them out is said. What the original
+        does not state at all stands beside the sum itself (`_waits`)."""
         notes = self._apart(db, given)
         if "payer" in given or "payee" in given:
-            rest = {key: value for key, value in given.items() if key not in ("payer", "payee")}
-            sql, values, _ = _where(rest)
-            count = db.execute(_BASE + f"select count(*) from base where kind is null and {sql}", values).fetchone()[0]
-            if count:
-                notes.append(f"另有 {count} 条流水没有写明付款方和收款方，没有计入。")
             if mine := [name for name in ("payer", "payee") if given.get(name) in OWN_WORDS]:
                 # The own side is asked for, and a name without an account does not say that it is one.
                 sql, values, _ = _where({key: value for key, value in given.items() if key not in mine})
@@ -1408,27 +1411,6 @@ class Flows:
                 if sums:
                     notes.append(f"另有 {sum(one.count for one in sums.values())} 笔写着与本方相同或对得上的户名，没有写账号，分不清是不是本方账户，合计 "
                                  + "、".join(f"{_text(currency or '未写')} {_money(one.amount)}" for currency, one in sorted(sums.items())) + "，没有计入。")
-        if {"when", "clock_from", "clock_to"} & given.keys():
-            rest = {key: value for key, value in given.items() if not key.startswith(("when", "clock"))}
-            sql, values, _ = _where(rest)
-            count = db.execute(_BASE + f'select count(*) from base where "time" is null and {sql}', values).fetchone()[0]
-            if count:
-                notes.append(f"另有 {count} 条流水没有登记时间，没有计入。")
-        for column, names, words in (("amount", set(_AMOUNTS), "没有登记金额"), ("currency", {"currency"}, "没有写币种")):
-            if names & given.keys():
-                sql, values, _ = _where({key: value for key, value in given.items() if key not in names})
-                count = db.execute(_BASE + f"select count(*) from base where nullif(trim({column}::varchar),'') is null and {sql}", values).fetchone()[0]
-                if count:
-                    notes.append(f"另有 {count} 条流水{words}，没有计入。")
-        if {"clock_from", "clock_to"} & given.keys():
-            rest = {key: value for key, value in given.items() if not key.startswith("clock")}
-            sql, values, _ = _where(rest)
-            if self.snap.unread:
-                self.snap.clocks([row[0] for row in db.execute(_BASE + f"select flow_no from base where {sql}", values).fetchall()])
-            count = db.execute(_BASE + f"""select count(*) from base b where {sql} and not exists (select 1 from source_records s
-                where s.flow_no=b.flow_no and s.time_precision in ('minute','second','fraction'))""", values).fetchone()[0]
-            if count:
-                notes.append(f"另有 {count} 条流水原件没有写明时刻，按时刻筛选对它们不可靠。")
         return notes
 
     def _edges(self, db, where, params, labelled=None):
@@ -1516,7 +1498,8 @@ class Flows:
                     if currency in books and account in books[currency].people.get(name, ()):
                         books[currency].unread = books[currency].unread or less is None
                         books[currency].people[name][account].less = less or Decimal(0)
-            for kind, currency, amount, ends in [*moves, *(("direction", row["currency"], row["amount"], None) for row in self._waiting(db, free)[0])]:
+            for kind, currency, amount, ends in [*moves, *(("direction", row["currency"], row["amount"], None) for row in self._waiting(db, free)[0]),
+                                                *(("direction", one.currency, one.amount, None) for _, one in self._untold(db, free))]:
                 for unit, book in books.items():
                     if unit != currency and kind != "currency" and currency:
                         continue
@@ -1663,8 +1646,78 @@ class Flows:
         rest = {key: value for key, value in given.items() if key not in tells and not (key in ("payer", "payee", "party") and value in OWN_WORDS)}
         return [row for place, row in enumerate(rows) if place in left], _where(rest)[2]
 
+    def _untold(self, db, given):
+        """The payments that fit whatever their originals state of the conditions, and state nothing of the rest:
+        ``(what is not stated, its sum in one currency)``. They are in no count, no sum and no list."""
+        hours = {"clock_from", "clock_to"} & given.keys()
+        tests = []
+
+        def test(words, names, unknown, params=()):
+            tests.append((words, names, _where({key: given[key] for key in given if key in names})[:2], unknown, params))
+        if hours:
+            reach = {key: given[key] for key in ("when", "weekly") if key in given}
+            if reach and (given.get("clock_from") or "00:00") > (given.get("clock_to") or "23:59"):
+                # A night of that day may have been in its small hours, and those are the next day's.
+                spans = given["when"]
+                reach["when"] = [*spans, *((day + timedelta(1),) * 2 for day, _ in spans)] if given.get("weekly") else [(a, b + timedelta(1)) for a, b in spans]
+            day, params, _ = _where(reach)
+            test("时刻", {"when", "weekly", *hours}, f"flow_no in (select flow_no from clockless) and ({day})", params)
+        if "when" in given or hours:
+            test("时间", {"when", "weekly", *hours}, '"time" is null')
+        if names := {*_AMOUNTS} & given.keys():
+            test("金额", names, "amount is null")
+        if "currency" in given:
+            test("币种", {"currency"}, "nullif(trim(currency),'') is null")
+        if "summary" in given:
+            test("摘要", {"summary"}, "nullif(trim(summary),'') is null")
+        for name, words in (("payer", "付款方"), ("payee", "收款方"), ("party", "对方")):
+            if name in given and (name != "party" or given[name] not in OWN_WORDS):
+                test(words, {name}, "kind is null" if given[name] in OWN_WORDS else "payer_key is null or payee_key is null" if name == "party" else f"{name}_key is null")
+        if not tests:
+            return []
+        fixed, values, _ = _where({key: value for key, value in given.items() if not any(key in names for _, names, *_ in tests)})
+        # Each group of conditions once: hours and days may be unstated in two ways.
+        groups = {}
+        for words, names, held, unknown, params in tests:
+            groups.setdefault(frozenset(names), (held, []))[1].append((words, unknown, params))
+        columns, given_, reasons = [], [], []
+        for (held, more), ways in groups.values():
+            columns.append(f"coalesce(({held}),false)")
+            given_ += more
+            for words, unknown, params in ways:
+                columns.append(f"coalesce(({unknown}),false)")
+                given_ += params
+                reasons.append((len(columns) - 1, words))
+        place, sure, fits, told = 0, [], [], []
+        for (held, more), ways in groups.values():
+            sure.append(f"c[{place + 1}]")
+            fits.append("(" + " or ".join(f"c[{place + 1 + step}]" for step in range(len(ways) + 1)) + ")")
+            told += [f"case when not c[{place + 1}] and c[{place + 2 + step}] then '{ways[step][0]}' end" for step in range(len(ways))]
+            place += len(ways) + 1
+        # What another record of the same payment states is stated.
+        found = db.execute(_BASE + f""", seen as (select flow_no,coalesce(fact_key,'flow:'||flow_no) payment,[{','.join(columns)}] c from base where {fixed}),
+            judged as (select flow_no,payment,{' and '.join(sure)} sure,{' and '.join(fits)} fits,concat_ws('、',{','.join(told)}) told from seen)
+            select told,flow_no from judged where fits and not sure and payment not in (select payment from judged where sure or not fits)
+            order by all""", [*given_, *values]).fetchall()
+        sums, flows = {}, {}
+        for told, flow in found:
+            flows.setdefault(told, []).append(flow)
+        for told, some in flows.items():
+            for one, _, _ in self._edges(db, "flow_no in (select unnest(?::bigint[]))", [some]):
+                sums.setdefault((told, one.currency), Sum(None, None, one.currency)).add(NOBODY, NOBODY, one)
+        return [(told, one) for (told, _), one in sorted(sums.items(), key=lambda item: (item[0][0], item[0][1] or ""))]
+
     def _waits(self, db, given):
-        """Beside a sum, what counts in none because its direction is open."""
+        """Beside a sum, what counts in none because its direction is open, or because the original does not state what
+        was asked for."""
+        untold = {}
+        for words, one in self._untold(db, given):
+            untold.setdefault(words, []).append(one)
+        return self._directions(db, given) + "".join(
+            "另有 " + "、".join(f"{one.stated} 笔 {_text(one.currency or '未写币种')} {_money(one.amount)}" for one in some)
+            + f" 原件没有写明{words}，不能确定是否符合，没有计入。" for words, some in untold.items())
+
+    def _directions(self, db, given):
         rows, untold = self._waiting(db, given)
         sums = {}
         for row in rows:
@@ -1702,7 +1755,7 @@ class Flows:
         if back:
             moves += [one for one in self._certain(db, *back, None, lambda _: None, False)[2] if one[0] == "direction"]
         ways = {(payer, payee): way for (payer, payee, _), (way, _) in ends.items()}
-        said, waiting = [], self._waiting(db, given)[0]
+        said, waiting = [], self._waiting(db, given)[0] + [{"currency": one.currency or "", "amount": one.amount} for _, one in self._untold(db, given)]
         for (currency, way), group in leaders.items():
             if len(group) < 2 or None in group.values():
                 continue
@@ -1722,7 +1775,7 @@ class Flows:
                     open_ = parts.get((way, shown), {}).get(currency or "", (0, Decimal(0)))[1]
                     return f"{shown} 合计 {_money(group[shown])}" + ("" if open_ == 0 else f"（已确认 {_money(None if open_ is None else group[shown] - open_)}）")
                 said.append(f"{role}还不能确定（{_text(currency or '未写')}）：" + "，".join(map(figures, sorted(group, key=lambda shown: -group[shown])[:2]))
-                            + ("，另有收付方向或币种待定的流水" if None in more or any(map(Decimal, more)) else ""))
+                            + ("，另有收付方向、币种或所问条件待定的流水" if None in more or any(map(Decimal, more)) else ""))
                 continue
             said.append(f"{role}：{'、'.join(lead)}，{_text(currency or '未写')} {_money(best)}")
         return said
@@ -2098,12 +2151,13 @@ class Flows:
             stands = located(snap.case_id, [(row[10], row[11]) for row in rows])
             self.snap = snap
             alone = self._days_alone(snap.connection, [row[:2] for row in rows])
+        timed = bool(canvas_dates.hours(self.facts.question))
         self.facts.unshown, self.facts.cut = False, ""
         for flow, when, payer, payee, currency, amount, conflicted, pending, summary, trade, source, record, sheet, line in rows:
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             self.facts.flows[flow] = Flow(flow, str(when)[:10] if when else "", payer or "", payee or "", currency or "未写", amount,
                                           state, _cells(when, flow in alone, payer, payee, currency, amount, summary, state, trade, _linked(
-                                              stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)))
+                                              stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)), timed and flow in alone)
 
     def queried(self, snap, result, sql):
         """A free query answers with the records it names. Its other numbers carry the model's own labels and are not shown.
@@ -2137,6 +2191,22 @@ def _text_long(text):
     return text.replace("|", "¦").replace("\n", " ").replace("*", "＊")
 
 
+def _clockless(snap, given):
+    """The records whose original states a day alone, noted down before hours are asked for."""
+    if not {"when", "clock_from", "clock_to"} & given.keys() or "clockless" in snap.kept:
+        return
+    db = snap.connection
+    bare = dict(db.execute("""select flow_no,"time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+    if bare and snap.unread:
+        snap.clocks(sorted(bare))
+    told = {row[0] for row in db.execute("""select distinct flow_no from source_records
+        where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [[*bare]]).fetchall()}
+    told |= database.written_midnights(snap, {flow: when for flow, when in bare.items() if flow not in told})
+    db.execute("delete from clockless")
+    db.execute("insert into clockless select unnest(?::bigint[])", [sorted(bare.keys() - told)])
+    snap.kept["clockless"] = True
+
+
 def counted(db, given):
     where, params, _ = _where(given)
     return db.execute(_BASE + f"select count(distinct coalesce(fact_key,'flow:'||flow_no)) from base where {where}", params).fetchone()[0]
@@ -2145,6 +2215,7 @@ def counted(db, given):
 def times(snap, given):
     """When each payment was, one that two ledgers have told of once. An unknown time of day by its day alone, a midnight
     the original writes out as it stands (`case_database.written_midnights`)."""
+    _clockless(snap, given)
     where, params, _ = _where(given)
     rows = snap.connection.execute(_BASE + f"""select min("time"), min("time")=date_trunc('day',min("time"))
         and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0, list(flow_no) from base where {where}
@@ -2203,14 +2274,21 @@ def _cells(when, day_alone, payer, payee, currency, amount, summary, state, trad
 def listing(facts):
     """Records found by a free query only, as the program lists them."""
     found = sorted((f for f in facts.flows.values() if f.number not in facts.listed), key=lambda f: (f.day, f.number))
-    rows = found[:LIST_ROWS]
-    if not rows:
-        return ""
+    found, hourless = [one for one in found if not one.hourless], [one for one in found if one.hourless]
+    rows, beside = found[:LIST_ROWS], ""
+    if hourless:
+        sums = {}
+        for one in hourless:
+            sums.setdefault(one.currency, []).append(one.amount)
+        beside = "另有 " + "、".join(f"{len(some)} 笔 {_text(currency)} {_money(None if None in some else sum(some))}" for currency, some in sorted(sums.items())) \
+            + " 原件没有写明时刻，不能确定是否符合，没有列入。"
+    if not rows:  # Beside a result of the program's own they are named already.
+        return "" if facts.blocks or not beside else "**查到的流水**\n\n" + beside
     told, complete = "".join(facts.queries), facts.complete and canvas_free.UNSURE not in "".join(facts.queries)
     if facts.queries:
         told = "以下流水由模型自己写的查询得到" + (f"。{told}程序数过，{facts.beyond}" if complete else
                                           f"，程序没有核对这些条件是不是所问的，不能当作已经查全。{told}{'' if facts.complete else facts.beyond}")
     days = [one.day for one in found if one.day]
-    many = f"共 {len(found)} 笔" + (f"，时间 {min(days)} 至 {max(days)}" if days else "") + "。"
+    many = f"共 {len(found)} 笔" + (f"，时间 {min(days)} 至 {max(days)}" if days else "") + "。" + beside
     return "\n\n".join(filter(None, ["**查到的流水**", told, many, _table(LINE, [one.cells for one in rows])])) + (
         f"\n\n另有 {len(found) - len(rows)} 笔未列。" if len(found) > len(rows) else "")

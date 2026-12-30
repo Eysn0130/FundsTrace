@@ -138,6 +138,8 @@ def _one_night(match):
     return f"{month + '月' if month else ''}{day}日{clock}到次日" if following else match[0]
 
 
+# 周二三十元以上 is Tuesday and thirty: a number goes with its unit. 周一二三千元 may be read more than one way and stays unread.
+_DAY_AND_AMOUNT = re.compile(rf"({_WEEK}[一二三四五六日天])(?=[一二两三四五六七八九](?:[十百千万亿][零一二两三四五六七八九十百千万亿]*)?[多几]?(?:元|块|以上|以下|以内))")
 _DAY_AND_CLOCK = re.compile(rf"({_WEEK}[一二三四五六日天])(?=[一二两三四五六七八九十]+(?:(?:到|至|~|-|—+)[一二两三四五六七八九十]+)?[点时](?![间候]))")
 
 
@@ -146,7 +148,7 @@ _BARE_CLOCK = re.compile(r"(?<![\d:：.,月年日号笔点分一二两三四五�
 
 def clocked(text):
     """周二三到五点 is Tuesday from three to five o'clock, and neither Tuesday and Wednesday nor twenty-three o'clock."""
-    return _BARE_CLOCK.sub(r"\1点\2", _DAY_AND_CLOCK.sub(r"\1的", text))
+    return _BARE_CLOCK.sub(r"\1点\2", _DAY_AND_CLOCK.sub(r"\1的", _DAY_AND_AMOUNT.sub(r"\1的", text)))
 
 
 def hours(question):

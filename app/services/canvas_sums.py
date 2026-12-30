@@ -33,6 +33,8 @@ TABLES = {
     "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
     # Ends without an account in records of no one's ledger, by a name that may be the own side's: the account may be its or not.
     "own_alike": "create table own_alike (key varchar not null)",
+    # Records whose original states the day alone; filled when hours are first asked for (canvas_flows).
+    "clockless": "create table clockless (flow_no bigint not null)",
 }
 
 # Whether a side is the ledger's own account, and the name the record gives it: the holder's, where it is.
