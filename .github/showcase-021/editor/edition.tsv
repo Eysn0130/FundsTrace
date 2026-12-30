@@ -157,3 +157,9 @@ zh-TW title	資金資料分析與流向追蹤	查看帳戶間的交易	把明細
 zh-TW question	款項主要付給哪些帳戶？	收款人有哪些？	帳戶往來一覽	聚焦於金額集中的帳戶，承接前三戶的占比。
 zh-TW watch	看三輪問答 · 54 秒	觀看三輪收付分析 · 54 秒	問答示範	表明有三輪問答並保留片長，手機不必拆開數字與單位。
 zh-TW shareHook	誰收得最多？逐筆比較和依帳戶加總，答案可能不同。看循迹 FundsTrace 如何在 1,202 筆模擬交易中核對兩種排名。Agent 對話依腳本重播。	看看交易排名。	下載示範帳單。	先引出單筆與加總的差別，再交代模擬交易與對話重播。
+fr CSV GitHub	Relevé · 1 202 opérations	Relevé complet · 1 202 opérations	1 202 écritures	Le nom et le nombre restent lisibles d’un seul tenant sur un téléphone.
+fr selected GitHub	Extrait · 23 opérations	Deux comptes · 23 opérations	Les 23 lignes	Distinguer le fichier abrégé du relevé complet.
+pt-BR CSV GitHub	Extrato · 1.202 transações	Extrato completo · 1.202 transações	Baixar tudo	Nome e quantidade cabem juntos na menor largura testada.
+pt-BR selected GitHub	Recorte · 23 transações	Duas contas · 23 transações	Extrato menor	O rótulo identifica o recorte e o número de transações.
+pt-BR notes GitHub	Notas cronológicas	Notas sobre a sequência dos pagamentos	Ler mais	O tema continua visível sem uma linha extra.
+ru CSV GitHub	Все 1 202 операции	Вся выписка · 1 202 операции	Показать всё	Название указывает на полный набор операций, число и единица остаются на одной строке.

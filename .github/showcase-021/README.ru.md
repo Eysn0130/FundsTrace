@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="Окно FundsTrace целиком. Слева пять стрелок ведут к «Тинсю» и ещё пять идут от неё. Справа Agent показывает сумму и долю каждого получателя." width="1200"></picture></a></p>
 
-<p align="center"><sub>Интерфейс на китайском · Вымышленные операции · Диалог с Agent по сценарию<br><a href="assets/payments.webp?raw=1">Окно целиком</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">Смотреть анимацию</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Три вопроса Agent · 54 с</a> &nbsp;·&nbsp; <a href="film.ru.md#analysis">Описание сцен</a></sub></p>
+<p align="center"><sub>Интерфейс на китайском · Вымышленные операции · Диалог с Agent по сценарию<br><a href="assets/payments.webp?raw=1">Окно&nbsp;целиком</a> &ensp; <a href="assets/payments-motion.webp?raw=1">Смотреть&nbsp;анимацию</a> &ensp; <a href="assets/analysis.mp4?raw=1">Три&nbsp;вопроса&nbsp;Agent&nbsp;·&nbsp;54&nbsp;с</a> &ensp; <a href="film.ru.md#analysis">Описание&nbsp;сцен</a></sub></p>
 
 ## Куда уходят деньги
 
@@ -16,7 +16,7 @@
 
 <p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="Первый кадр фильма. Золотая полоса выделяет перевод на 361 279,92 юаня среди вымышленных операций." width="1200"></a></p>
 
-<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Смотреть ролик · 33 с</a> &nbsp;·&nbsp; <a href="film.ru.md#film">Описание сцен</a> &nbsp;·&nbsp; <a href="site/tracks/ru/panorama.vtt?raw=1">WebVTT</a><br>Ролик без звука сочетает 3D-анимацию и запись китайского интерфейса. Операции вымышлены, диалог с Agent идёт по сценарию. Четыре файла подготовлены заранее.</sub></p>
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Смотреть&nbsp;ролик&nbsp;·&nbsp;33&nbsp;с</a> &ensp; <a href="film.ru.md#film">Описание&nbsp;сцен</a> &ensp; <a href="site/tracks/ru/panorama.vtt?raw=1">WebVTT</a><br>Ролик без звука сочетает 3D-анимацию и запись китайского интерфейса. Операции вымышлены, диалог с Agent идёт по сценарию. Четыре файла подготовлены заранее.</sub></p>
 
 ## Задайте вопрос в панели Agent рядом с графом
 
@@ -26,13 +26,13 @@
 
 <p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="В центре графа «Шуантин». Слева к ней ведёт одна стрелка, от неё расходятся стрелки к девяти счетам. Справа видны три крупнейшие суммы и номера строк." width="1200"></picture></a></p>
 
-<p align="center"><sub>На первые три счёта поступило 306 487,27 юаня, или 58,65 % суммы последующих выплат. Связи выбраны вручную.<br><a href="assets/recipients.webp?raw=1">Кадр в полном размере</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">Смотреть анимацию</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Три вопроса Agent · 54 с</a></sub></p>
+<p align="center"><sub>На первые три счёта поступило 306 487,27 юаня, или 58,65 % суммы последующих выплат. Связи выбраны вручную.<br><a href="assets/recipients.webp?raw=1">Кадр&nbsp;в&nbsp;полном&nbsp;размере</a> &ensp; <a href="assets/recipients-motion.webp?raw=1">Смотреть&nbsp;анимацию</a> &ensp; <a href="assets/analysis.mp4?raw=1">Три&nbsp;вопроса&nbsp;Agent&nbsp;·&nbsp;54&nbsp;с</a></sub></p>
 
 **Крупнейший платёж или наибольшая сумма?** Крупнейший разовый платёж получила «Чжаодао», 99 056,67 юаня. Если сложить суммы по счетам, на первом месте окажется «Чжэтай». Два перевода в её пользу составили 110 858,56 юаня.
 
 Стрелка идёт от счёта плательщика к счёту получателя. Выберите линию и нажмите Enter. Рядом с графом появятся количество переводов, общая сумма и список операций. В разделе «追踪核对» откройте «明细», чтобы сверить имя файла, номер строки и исходные значения полей.
 
-<a href="samples/S-1024.csv?raw=1">Вся выписка · 1 202 операции</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">Два счёта · 23 операции</a> &nbsp;·&nbsp; <a href="samples/chronology.md">Хронология платежей</a>
+<p align="center"><a href="samples/S-1024.csv?raw=1">Все&nbsp;1 202&nbsp;операции</a> &emsp; <a href="samples/selected.csv?raw=1">Два&nbsp;счёта&nbsp;·&nbsp;23&nbsp;операции</a> &emsp; <a href="samples/chronology.md">Хронология&nbsp;платежей</a></p>
 
 <details>
 <summary>Сверить с исходной выпиской</summary>
@@ -80,9 +80,9 @@
 
 <p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="Вверху четыре вкладки с файлами. Ширина полос на слайде передаёт суммы. Справа виден диалог с Agent." width="1200"></picture></a></p>
 
-<p align="center"><sub>Четыре документа на китайском языке подготовили вручную и открыли в рабочем пространстве FundsTrace.<br><a href="assets/briefing-window.webp?raw=1">Кадр в полном размере</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">Переключение четырёх файлов</a></sub></p>
+<p align="center"><sub>Четыре документа на китайском языке подготовили вручную и открыли в рабочем пространстве FundsTrace.<br><a href="assets/briefing-window.webp?raw=1">Кадр&nbsp;в&nbsp;полном&nbsp;размере</a> &ensp; <a href="assets/work-motion.webp?raw=1">Переключение&nbsp;четырёх&nbsp;файлов</a></sub></p>
 
-<a href="samples/analysis.docx?raw=1">Отчёт Word · 8 страниц</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 10 слайдов</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Книга Excel · 8 листов</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Доска Canvas · 35 узлов</a>
+<p align="center"><a href="samples/analysis.docx?raw=1">Отчёт&nbsp;Word&nbsp;·&nbsp;8&nbsp;страниц</a> &emsp; <a href="samples/concentration.pptx?raw=1">PowerPoint&nbsp;·&nbsp;10&nbsp;слайдов</a> &emsp; <a href="samples/transfers.xlsx?raw=1">Книга&nbsp;Excel&nbsp;·&nbsp;8&nbsp;листов</a> &emsp; <a href="samples/connections.canvas?raw=1">Доска&nbsp;Canvas&nbsp;·&nbsp;35&nbsp;узлов</a></p>
 
 <details>
 <summary>Посмотреть страницы документов</summary>
@@ -122,7 +122,7 @@
 
 <p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="На графе знаний выделены четыре записи. Сводка операций связана с хронологией, затем с восьмым платежом и графиком выплат нарастающим итогом." width="1200"></picture></a></p>
 
-<p align="center"><sub>Локальный просмотр без редактирования. Заметки составлены вручную, а линии на графе знаний обозначают ссылки на источники.<br><a href="assets/references.webp?raw=1">Кадр в полном размере</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">Смотреть анимацию</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">Прочитать заметку</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">График на слайде 8</a></sub></p>
+<p align="center"><sub>Локальный просмотр без редактирования. Заметки составлены вручную, а линии на графе знаний обозначают ссылки на источники.<br><a href="assets/references.webp?raw=1">Кадр&nbsp;в&nbsp;полном&nbsp;размере</a> &ensp; <a href="assets/references-motion.webp?raw=1">Смотреть&nbsp;анимацию</a> &ensp; <a href="assets/timeline-note.webp?raw=1">Прочитать&nbsp;заметку</a> &ensp; <a href="assets/reference-page.webp?raw=1">График&nbsp;на&nbsp;слайде&nbsp;8</a></sub></p>
 
 Установите движок базы знаний и настройте необходимые модели, чтобы искать по материалам дела и проверять источники по ссылкам из Wiki.
 

@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="Fenêtre complète de FundsTrace. À gauche, cinq flèches convergent vers Tingxiu et cinq en repartent. À droite, l’Agent affiche le montant et la part de chaque bénéficiaire." width="1200"></picture></a></p>
 
-<p align="center"><sub>Interface en chinois · Opérations fictives · Dialogue scénarisé avec l’Agent<br><a href="assets/payments.webp?raw=1">Voir toute la fenêtre</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">Voir l’animation</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Trois questions à l’Agent · 54 s</a> &nbsp;·&nbsp; <a href="film.fr.md#analysis">Description des scènes</a></sub></p>
+<p align="center"><sub>Interface en chinois · Opérations fictives · Dialogue scénarisé avec l’Agent<br><a href="assets/payments.webp?raw=1">Voir&nbsp;toute&nbsp;la&nbsp;fenêtre</a> &ensp; <a href="assets/payments-motion.webp?raw=1">Voir&nbsp;l’animation</a> &ensp; <a href="assets/analysis.mp4?raw=1">Trois&nbsp;questions&nbsp;à&nbsp;l’Agent&nbsp;·&nbsp;54&nbsp;s</a> &ensp; <a href="film.fr.md#analysis">Description&nbsp;des&nbsp;scènes</a></sub></p>
 
 ## Où va l’argent ?
 
@@ -16,7 +16,7 @@ Choisissez un virement dans un réseau de 1 024 comptes. Passez du côté du b
 
 <p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="Première image du film. Une bande dorée fait ressortir un virement de 361 279,92 CNY parmi les opérations fictives." width="1200"></a></p>
 
-<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Voir « Où va l’argent ? » · 33 s</a> &nbsp;·&nbsp; <a href="film.fr.md#film">Description des scènes</a> &nbsp;·&nbsp; <a href="site/tracks/fr/panorama.vtt?raw=1">WebVTT</a><br>Film muet mêlant animation 3D et prises de vue de l’interface en chinois. Les opérations sont fictives, le dialogue avec l’Agent est scénarisé et les quatre fichiers ont été préparés à l’avance.</sub></p>
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Voir&nbsp;« Où&nbsp;va&nbsp;l’argent ? »&nbsp;·&nbsp;33&nbsp;s</a> &ensp; <a href="film.fr.md#film">Description&nbsp;des&nbsp;scènes</a> &ensp; <a href="site/tracks/fr/panorama.vtt?raw=1">WebVTT</a><br>Film muet mêlant animation 3D et prises de vue de l’interface en chinois. Les opérations sont fictives, le dialogue avec l’Agent est scénarisé et les quatre fichiers ont été préparés à l’avance.</sub></p>
 
 ## Interroger l’Agent sans quitter le graphe
 
@@ -26,13 +26,13 @@ Le 18 avril, Shuangting a reçu 361 279,92 CNY de Tingxiu. Elle a ensuite effe
 
 <p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="Shuangting est au centre. Une flèche arrive de la gauche et neuf mènent aux comptes bénéficiaires. À droite figurent les trois premiers totaux et les lignes du relevé." width="1200"></picture></a></p>
 
-<p align="center"><sub>Les trois premiers ont reçu 306 487,27 CNY, soit 58,65 % du total versé après l’encaissement. Les liens ont été sélectionnés à la main.<br><a href="assets/recipients.webp?raw=1">Image fixe en taille réelle</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">Voir l’animation</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Trois questions à l’Agent · 54 s</a></sub></p>
+<p align="center"><sub>Les trois premiers ont reçu 306 487,27 CNY, soit 58,65 % du total versé après l’encaissement. Les liens ont été sélectionnés à la main.<br><a href="assets/recipients.webp?raw=1">Image&nbsp;fixe&nbsp;en&nbsp;taille&nbsp;réelle</a> &ensp; <a href="assets/recipients-motion.webp?raw=1">Voir&nbsp;l’animation</a> &ensp; <a href="assets/analysis.mp4?raw=1">Trois&nbsp;questions&nbsp;à&nbsp;l’Agent&nbsp;·&nbsp;54&nbsp;s</a></sub></p>
 
 **Le plus gros virement ou le plus gros total ?** Zhaodao a reçu le plus gros virement, soit 99 056,67 CNY. Si l’on regroupe les versements par compte, Zhetai passe en tête avec 110 858,56 CNY en deux fois.
 
 La flèche va du compte émetteur au compte bénéficiaire. Sélectionnez-la et appuyez sur Entrée. Le nombre de virements, leur total et leur détail s’affichent à côté du graphe. Dans « 追踪核对 », ouvrez « 明细 » pour vérifier le nom du fichier, le numéro de ligne et les valeurs d’origine.
 
-<a href="samples/S-1024.csv?raw=1">Relevé complet · 1 202 opérations</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">Deux comptes · 23 opérations</a> &nbsp;·&nbsp; <a href="samples/chronology.md">Note chronologique</a>
+<p align="center"><a href="samples/S-1024.csv?raw=1">Relevé&nbsp;·&nbsp;1 202&nbsp;opérations</a> &emsp; <a href="samples/selected.csv?raw=1">Extrait&nbsp;·&nbsp;23&nbsp;opérations</a> &emsp; <a href="samples/chronology.md">Note&nbsp;chronologique</a></p>
 
 <details>
 <summary>Retrouver les lignes du relevé</summary>
@@ -80,9 +80,9 @@ Le rapport expose les motifs des conclusions. Les diapositives comparent les cla
 
 <p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="Quatre onglets de fichiers surmontent l’espace de travail. La largeur des bandes de la diapositive indique les montants. La conversation avec l’Agent reste visible à droite." width="1200"></picture></a></p>
 
-<p align="center"><sub>Ces quatre documents en chinois ont été préparés à la main, puis ouverts dans l’espace de travail de FundsTrace.<br><a href="assets/briefing-window.webp?raw=1">Image fixe en taille réelle</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">Voir les quatre vues se succéder</a></sub></p>
+<p align="center"><sub>Ces quatre documents en chinois ont été préparés à la main, puis ouverts dans l’espace de travail de FundsTrace.<br><a href="assets/briefing-window.webp?raw=1">Image&nbsp;fixe&nbsp;en&nbsp;taille&nbsp;réelle</a> &ensp; <a href="assets/work-motion.webp?raw=1">Voir&nbsp;les&nbsp;quatre&nbsp;vues&nbsp;se&nbsp;succéder</a></sub></p>
 
-<a href="samples/analysis.docx?raw=1">Rapport Word · 8 pages</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 10 diapositives</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Classeur Excel · 8 feuilles</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Tableau Canvas · 35 nœuds</a>
+<p align="center"><a href="samples/analysis.docx?raw=1">Rapport&nbsp;Word&nbsp;·&nbsp;8&nbsp;pages</a> &emsp; <a href="samples/concentration.pptx?raw=1">PowerPoint&nbsp;·&nbsp;10&nbsp;diapositives</a> &emsp; <a href="samples/transfers.xlsx?raw=1">Classeur&nbsp;Excel&nbsp;·&nbsp;8&nbsp;feuilles</a> &emsp; <a href="samples/connections.canvas?raw=1">Tableau&nbsp;Canvas&nbsp;·&nbsp;35&nbsp;nœuds</a></p>
 
 <details>
 <summary>Voir les pages d’origine</summary>
@@ -122,7 +122,7 @@ Trois liens relient les opérations de Tingxiu à la diapositive 8. C’est au h
 
 <p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="Quatre entrées se détachent sur le graphe des connaissances, du périmètre des opérations à la chronologie, puis au huitième paiement et au graphique des montants cumulés." width="1200"></picture></a></p>
 
-<p align="center"><sub>Vue hors ligne en lecture seule. Les notes sont rédigées à la main. Les liens du graphe des connaissances représentent des citations.<br><a href="assets/references.webp?raw=1">Image fixe en taille réelle</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">Voir l’animation</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">Lire la note</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">Voir le graphique de la diapositive 8</a></sub></p>
+<p align="center"><sub>Vue hors ligne en lecture seule. Les notes sont rédigées à la main. Les liens du graphe des connaissances représentent des citations.<br><a href="assets/references.webp?raw=1">Image&nbsp;fixe&nbsp;en&nbsp;taille&nbsp;réelle</a> &ensp; <a href="assets/references-motion.webp?raw=1">Voir&nbsp;l’animation</a> &ensp; <a href="assets/timeline-note.webp?raw=1">Lire&nbsp;la&nbsp;note</a> &ensp; <a href="assets/reference-page.webp?raw=1">Voir&nbsp;le&nbsp;graphique&nbsp;de&nbsp;la&nbsp;diapositive&nbsp;8</a></sub></p>
 
 Une fois le moteur documentaire installé et les modèles requis configurés, recherchez dans les pièces du dossier et suivez les références du Wiki jusqu’au texte d’origine.
 

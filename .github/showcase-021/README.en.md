@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="The full FundsTrace window. Five arrows lead into Tingxiu and five lead out. On the right, Agent lists each recipient’s amount and share." width="1200"></picture></a></p>
 
-<p align="center"><sub>Chinese interface · Synthetic data · Scripted Agent replay<br><a href="assets/payments.webp?raw=1">See the full window</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">Play animation</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Three questions for Agent · 54 s</a> &nbsp;·&nbsp; <a href="film.en.md#analysis">Visual transcript</a></sub></p>
+<p align="center"><sub>Chinese interface · Synthetic data · Scripted Agent replay<br><a href="assets/payments.webp?raw=1">See&nbsp;the&nbsp;full&nbsp;window</a> &ensp; <a href="assets/payments-motion.webp?raw=1">Play&nbsp;animation</a> &ensp; <a href="assets/analysis.mp4?raw=1">Three&nbsp;questions&nbsp;for&nbsp;Agent&nbsp;·&nbsp;54&nbsp;s</a> &ensp; <a href="film.en.md#analysis">Visual&nbsp;transcript</a></sub></p>
 
 ## Where the money went
 
@@ -16,7 +16,7 @@ Pick one transfer from a network of 1,024 accounts. Switch to the receiving acco
 
 <p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="Opening frame. A gold band picks out CNY 361,279.92 among rows of synthetic transfers." width="1200"></a></p>
 
-<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Watch the film · 33 s</a> &nbsp;·&nbsp; <a href="film.en.md#film">Visual transcript</a> &nbsp;·&nbsp; <a href="site/tracks/en/panorama.vtt?raw=1">WebVTT</a><br>A silent film combining 3D animation and footage of the Chinese app. The transactions are synthetic, the Agent conversation is scripted and the four files were prepared in advance.</sub></p>
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Watch&nbsp;the&nbsp;film&nbsp;·&nbsp;33&nbsp;s</a> &ensp; <a href="film.en.md#film">Visual&nbsp;transcript</a> &ensp; <a href="site/tracks/en/panorama.vtt?raw=1">WebVTT</a><br>A silent film combining 3D animation and footage of the Chinese app. The transactions are synthetic, the Agent conversation is scripted and the four files were prepared in advance.</sub></p>
 
 ## Ask Agent about the graph
 
@@ -26,13 +26,13 @@ On April 18, Shuangting received CNY 361,279.92 from Tingxiu. It then made 11 pa
 
 <p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="Shuangting is in the center. One arrow comes in from the left and nine point to recipients. On the right, the top three totals appear alongside the source rows." width="1200"></picture></a></p>
 
-<p align="center"><sub>The top three received CNY 306,487.27, or 58.65% of the later payments. The presenter selected the links by hand.<br><a href="assets/recipients.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">Play animation</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Three questions for Agent · 54 s</a></sub></p>
+<p align="center"><sub>The top three received CNY 306,487.27, or 58.65% of the later payments. The presenter selected the links by hand.<br><a href="assets/recipients.webp?raw=1">Full-size&nbsp;still</a> &ensp; <a href="assets/recipients-motion.webp?raw=1">Play&nbsp;animation</a> &ensp; <a href="assets/analysis.mp4?raw=1">Three&nbsp;questions&nbsp;for&nbsp;Agent&nbsp;·&nbsp;54&nbsp;s</a></sub></p>
 
 **Largest payment or highest total?** Zhaodao received the largest single payment, CNY 99,056.67. Group the payments by account and Zhetai comes first, with two transfers totaling CNY 110,858.56.
 
 An arrow points from the paying account to the receiving account. Select it and press Enter to see the count, total and individual transfers beside the graph. In 追踪核对, choose 明细 to check the source file, row number and original field values.
 
-<a href="samples/S-1024.csv?raw=1">Full CSV · 1,202 transfers</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">Two accounts · 23 transfers</a> &nbsp;·&nbsp; <a href="samples/chronology.md">Timeline notes</a>
+<p align="center"><a href="samples/S-1024.csv?raw=1">Full&nbsp;CSV&nbsp;·&nbsp;1,202&nbsp;transfers</a> &emsp; <a href="samples/selected.csv?raw=1">Two&nbsp;accounts&nbsp;·&nbsp;23&nbsp;transfers</a> &emsp; <a href="samples/chronology.md">Timeline&nbsp;notes</a></p>
 
 <details>
 <summary>Check the source rows</summary>
@@ -80,9 +80,9 @@ Read the findings in Word, compare rankings in the slides, check the calculation
 
 <p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="Four document tabs above the workspace. The width of each band on the slide represents an amount. The Agent conversation stays on the right." width="1200"></picture></a></p>
 
-<p align="center"><sub>All four Chinese samples were prepared by hand and opened in the FundsTrace workspace.<br><a href="assets/briefing-window.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">Watch all four views</a></sub></p>
+<p align="center"><sub>All four Chinese samples were prepared by hand and opened in the FundsTrace workspace.<br><a href="assets/briefing-window.webp?raw=1">Full-size&nbsp;still</a> &ensp; <a href="assets/work-motion.webp?raw=1">Watch&nbsp;all&nbsp;four&nbsp;views</a></sub></p>
 
-<a href="samples/analysis.docx?raw=1">Word report · 8 pages</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 10 slides</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Excel workbook · 8 sheets</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Canvas board · 35 nodes</a>
+<p align="center"><a href="samples/analysis.docx?raw=1">Word&nbsp;report&nbsp;·&nbsp;8&nbsp;pages</a> &emsp; <a href="samples/concentration.pptx?raw=1">PowerPoint&nbsp;·&nbsp;10&nbsp;slides</a> &emsp; <a href="samples/transfers.xlsx?raw=1">Excel&nbsp;workbook&nbsp;·&nbsp;8&nbsp;sheets</a> &emsp; <a href="samples/connections.canvas?raw=1">Canvas&nbsp;board&nbsp;·&nbsp;35&nbsp;nodes</a></p>
 
 <details>
 <summary>View the original pages</summary>
@@ -122,7 +122,7 @@ Three links lead from Tingxiu’s transactions to slide 8. Shuangting’s runnin
 
 <p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="The knowledge graph highlights four entries, connecting the account summary to a timeline, the eighth payment and the cumulative chart." width="1200"></picture></a></p>
 
-<p align="center"><sub>Offline, read-only view. The notes were written by hand. Lines on the knowledge graph represent citations.<br><a href="assets/references.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">Play animation</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">Read the note</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">See the chart on slide 8</a></sub></p>
+<p align="center"><sub>Offline, read-only view. The notes were written by hand. Lines on the knowledge graph represent citations.<br><a href="assets/references.webp?raw=1">Full-size&nbsp;still</a> &ensp; <a href="assets/references-motion.webp?raw=1">Play&nbsp;animation</a> &ensp; <a href="assets/timeline-note.webp?raw=1">Read&nbsp;the&nbsp;note</a> &ensp; <a href="assets/reference-page.webp?raw=1">See&nbsp;the&nbsp;chart&nbsp;on&nbsp;slide&nbsp;8</a></sub></p>
 
 With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.
 

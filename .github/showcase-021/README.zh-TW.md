@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="循迹 FundsTrace 完整視窗。左側有五個箭頭指向亭岫聯運，另五個從它出發。右側 Agent 回覆列出五個收款帳戶的金額與占比。" width="1200"></picture></a></p>
 
-<p align="center"><sub>簡中介面實錄 · 模擬交易 · Agent 對話依腳本重播<br><a href="assets/payments.webp?raw=1">看完整視窗</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">播放動圖</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">看三輪問答 · 54 秒</a> &nbsp;·&nbsp; <a href="film.zh-TW.md#analysis">逐鏡說明</a></sub></p>
+<p align="center"><sub>簡中介面實錄 · 模擬交易 · Agent 對話依腳本重播<br><a href="assets/payments.webp?raw=1">看&#8288;完&#8288;整&#8288;視&#8288;窗</a> &ensp; <a href="assets/payments-motion.webp?raw=1">播&#8288;放&#8288;動&#8288;圖</a> &ensp; <a href="assets/analysis.mp4?raw=1">看&#8288;三&#8288;輪&#8288;問&#8288;答&nbsp;·&nbsp;54&nbsp;秒</a> &ensp; <a href="film.zh-TW.md#analysis">逐&#8288;鏡&#8288;說&#8288;明</a></sub></p>
 
 ## 資金的去向
 
@@ -16,7 +16,7 @@
 
 <p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="影片首幀。模擬交易紀錄中，一道金色光帶標出人民幣 361,279.92 元。" width="1200"></a></p>
 
-<p align="center"><sub><a href="assets/panorama.mp4?raw=1">看《資金的去向》 · 33 秒</a> &nbsp;·&nbsp; <a href="film.zh-TW.md#film">逐鏡說明</a> &nbsp;·&nbsp; <a href="site/tracks/zh-TW/panorama.vtt?raw=1">WebVTT</a><br>無聲短片，結合 3D 動畫與簡體中文介面實錄。交易均為模擬資料，Agent 對話依腳本重播，四份檔案均預先編製。</sub></p>
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">看《&#8288;資&#8288;金&#8288;的&#8288;去&#8288;向&#8288;》&nbsp;·&nbsp;33&nbsp;秒</a> &ensp; <a href="film.zh-TW.md#film">逐&#8288;鏡&#8288;說&#8288;明</a> &ensp; <a href="site/tracks/zh-TW/panorama.vtt?raw=1">WebVTT</a><br>無聲短片，結合 3D 動畫與簡體中文介面實錄。交易均為模擬資料，Agent 對話依腳本重播，四份檔案均預先編製。</sub></p>
 
 ## 在資金圖旁繼續問 Agent
 
@@ -26,13 +26,13 @@
 
 <p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="霜亭倉儲在中央，左側一個箭頭表示匯入款項，另有九個箭頭通往收款帳戶。右側列出前三戶的收款總額與來源檔列號。" width="1200"></picture></a></p>
 
-<p align="center"><sub>前三戶共收到 306,487.27 元，占後續支出的 58.65%。連線由示範者手動選取。<br><a href="assets/recipients.webp?raw=1">靜態原圖</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">播放動圖</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">看三輪問答 · 54 秒</a></sub></p>
+<p align="center"><sub>前三戶共收到 306,487.27 元，占後續支出的 58.65%。連線由示範者手動選取。<br><a href="assets/recipients.webp?raw=1">靜&#8288;態&#8288;原&#8288;圖</a> &ensp; <a href="assets/recipients-motion.webp?raw=1">播&#8288;放&#8288;動&#8288;圖</a> &ensp; <a href="assets/analysis.mp4?raw=1">看&#8288;三&#8288;輪&#8288;問&#8288;答&nbsp;·&nbsp;54&nbsp;秒</a></sub></p>
 
 **逐筆比較，還是依帳戶加總？** 單筆收款最高的是照島運輸，收到 99,056.67 元。依帳戶加總後，柘台包裝排到第一，兩筆共收到 110,858.56 元。
 
 箭頭從付款帳戶指向收款帳戶。選取連線並按 Enter，就能在圖旁查看筆數、總額與各筆明細。從「追踪核对」開啟「明细」，即可核對原始檔名、列號和欄位值。
 
-<a href="samples/S-1024.csv?raw=1">完整明細 · 1,202 筆</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">兩個帳戶摘錄 · 23 筆</a> &nbsp;·&nbsp; <a href="samples/chronology.md">收付順序筆記</a>
+<p align="center"><a href="samples/S-1024.csv?raw=1">完&#8288;整&#8288;明&#8288;細&nbsp;·&nbsp;1,202&nbsp;筆</a> &emsp; <a href="samples/selected.csv?raw=1">兩&#8288;個&#8288;帳&#8288;戶&#8288;摘&#8288;錄&nbsp;·&nbsp;23&nbsp;筆</a> &emsp; <a href="samples/chronology.md">收&#8288;付&#8288;順&#8288;序&#8288;筆&#8288;記</a></p>
 
 <details>
 <summary>核對原始交易明細</summary>
@@ -80,9 +80,9 @@
 
 <p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="工作區上方列出四個檔案索引標籤，右側保留 Agent 對話。簡報以色帶寬度表示金額。" width="1200"></picture></a></p>
 
-<p align="center"><sub>四份中文範例均由人工預先編製，再以循迹 FundsTrace 工作區開啟。<br><a href="assets/briefing-window.webp?raw=1">靜態原圖</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">看四份檔案如何切換</a></sub></p>
+<p align="center"><sub>四份中文範例均由人工預先編製，再以循迹 FundsTrace 工作區開啟。<br><a href="assets/briefing-window.webp?raw=1">靜&#8288;態&#8288;原&#8288;圖</a> &ensp; <a href="assets/work-motion.webp?raw=1">看&#8288;四&#8288;份&#8288;檔&#8288;案&#8288;如&#8288;何&#8288;切&#8288;換</a></sub></p>
 
-<a href="samples/analysis.docx?raw=1">Word 專題報告 · 8 頁</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint 簡報 · 10 頁</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Excel 活頁簿 · 8 張工作表</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Canvas 白板 · 35 個節點</a>
+<p align="center"><a href="samples/analysis.docx?raw=1">Word&nbsp;專&#8288;題&#8288;報&#8288;告&nbsp;·&nbsp;8&nbsp;頁</a> &emsp; <a href="samples/concentration.pptx?raw=1">PowerPoint&nbsp;簡&#8288;報&nbsp;·&nbsp;10&nbsp;頁</a> &emsp; <a href="samples/transfers.xlsx?raw=1">Excel&nbsp;活&#8288;頁&#8288;簿&nbsp;·&nbsp;8&nbsp;張&#8288;工&#8288;作&#8288;表</a> &emsp; <a href="samples/connections.canvas?raw=1">Canvas&nbsp;白&#8288;板&nbsp;·&nbsp;35&nbsp;個&#8288;節&#8288;點</a></p>
 
 <details>
 <summary>查看原始頁面</summary>
@@ -122,7 +122,7 @@
 
 <p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="知識圖譜標出四個條目。從收付範圍、收付順序、第八筆付款，連到累計支出圖。" width="1200"></picture></a></p>
 
-<p align="center"><sub>離線唯讀畫面。筆記由人工整理，知識圖譜的連線表示引用關係。<br><a href="assets/references.webp?raw=1">靜態原圖</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">播放動圖</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">讀筆記</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">看第 8 頁的累計支出圖</a></sub></p>
+<p align="center"><sub>離線唯讀畫面。筆記由人工整理，知識圖譜的連線表示引用關係。<br><a href="assets/references.webp?raw=1">靜&#8288;態&#8288;原&#8288;圖</a> &ensp; <a href="assets/references-motion.webp?raw=1">播&#8288;放&#8288;動&#8288;圖</a> &ensp; <a href="assets/timeline-note.webp?raw=1">讀&#8288;筆&#8288;記</a> &ensp; <a href="assets/reference-page.webp?raw=1">看&#8288;第&nbsp;8&nbsp;頁&#8288;的&#8288;累&#8288;計&#8288;支&#8288;出&#8288;圖</a></sub></p>
 
 安裝知識庫引擎並設定所需模型後，即可搜尋本案資料，沿 Wiki 條目的引文核對原文。
 

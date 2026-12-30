@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="Janela completa do FundsTrace. Cinco setas chegam à Tingxiu e outras cinco saem dela. À direita, o Agent lista o valor e a participação de cada conta de destino." width="1200"></picture></a></p>
 
-<p align="center"><sub>Interface em chinês · Transações fictícias · Conversa roteirizada com o Agent<br><a href="assets/payments.webp?raw=1">Ver a janela inteira</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">Ver animação</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Três perguntas ao Agent · 54 s</a> &nbsp;·&nbsp; <a href="film.pt-BR.md#analysis">Descrição das cenas</a></sub></p>
+<p align="center"><sub>Interface em chinês · Transações fictícias · Conversa roteirizada com o Agent<br><a href="assets/payments.webp?raw=1">Ver&nbsp;a&nbsp;janela&nbsp;inteira</a> &ensp; <a href="assets/payments-motion.webp?raw=1">Ver&nbsp;animação</a> &ensp; <a href="assets/analysis.mp4?raw=1">Três&nbsp;perguntas&nbsp;ao&nbsp;Agent&nbsp;·&nbsp;54&nbsp;s</a> &ensp; <a href="film.pt-BR.md#analysis">Descrição&nbsp;das&nbsp;cenas</a></sub></p>
 
 ## O caminho do dinheiro
 
@@ -16,7 +16,7 @@ Escolha uma transferência em uma rede de 1.024 contas. Passe para a conta de de
 
 <p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="Cena de abertura. Uma faixa dourada destaca 361.279,92 CNY entre várias transações fictícias." width="1200"></a></p>
 
-<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Assistir ao vídeo · 33 s</a> &nbsp;·&nbsp; <a href="film.pt-BR.md#film">Descrição das cenas</a> &nbsp;·&nbsp; <a href="site/tracks/pt-BR/panorama.vtt?raw=1">WebVTT</a><br>Filme sem áudio com animação 3D e gravação da interface em chinês. As transações são fictícias, a conversa com o Agent segue um roteiro e os quatro arquivos foram preparados com antecedência.</sub></p>
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Assistir&nbsp;ao&nbsp;vídeo&nbsp;·&nbsp;33&nbsp;s</a> &ensp; <a href="film.pt-BR.md#film">Descrição&nbsp;das&nbsp;cenas</a> &ensp; <a href="site/tracks/pt-BR/panorama.vtt?raw=1">WebVTT</a><br>Filme sem áudio com animação 3D e gravação da interface em chinês. As transações são fictícias, a conversa com o Agent segue um roteiro e os quatro arquivos foram preparados com antecedência.</sub></p>
 
 ## Pergunte ao Agent sem sair do grafo
 
@@ -26,13 +26,13 @@ Em 18 de abril, a Shuangting recebeu 361.279,92 CNY da Tingxiu. Em seguida, fez 
 
 <p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="A Shuangting fica no centro. Uma seta vem da esquerda e nove apontam para as contas de destino. À direita aparecem os três maiores totais e as linhas de origem." width="1200"></picture></a></p>
 
-<p align="center"><sub>As três primeiras contas receberam 306.487,27 CNY, ou 58,65% do total pago após o crédito. As conexões foram selecionadas manualmente.<br><a href="assets/recipients.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">Ver animação</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Três perguntas ao Agent · 54 s</a></sub></p>
+<p align="center"><sub>As três primeiras contas receberam 306.487,27 CNY, ou 58,65% do total pago após o crédito. As conexões foram selecionadas manualmente.<br><a href="assets/recipients.webp?raw=1">Imagem&nbsp;em&nbsp;tamanho&nbsp;real</a> &ensp; <a href="assets/recipients-motion.webp?raw=1">Ver&nbsp;animação</a> &ensp; <a href="assets/analysis.mp4?raw=1">Três&nbsp;perguntas&nbsp;ao&nbsp;Agent&nbsp;·&nbsp;54&nbsp;s</a></sub></p>
 
 **Maior pagamento ou maior total por conta?** A Zhaodao recebeu o maior pagamento individual, de 99.056,67 CNY. Ao somar por conta, a Zhetai passa para o primeiro lugar, com duas transferências que totalizam 110.858,56 CNY.
 
 A seta sai da conta de origem e aponta para a conta de destino. Selecione a seta e pressione Enter para ver a quantidade, o total e cada transferência ao lado do grafo. Em “追踪核对”, abra “明细” para conferir o nome do arquivo, o número da linha e os valores originais.
 
-<a href="samples/S-1024.csv?raw=1">Extrato completo · 1.202 transações</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">Duas contas · 23 transações</a> &nbsp;·&nbsp; <a href="samples/chronology.md">Notas sobre a sequência dos pagamentos</a>
+<p align="center"><a href="samples/S-1024.csv?raw=1">Extrato&nbsp;·&nbsp;1.202&nbsp;transações</a> &emsp; <a href="samples/selected.csv?raw=1">Recorte&nbsp;·&nbsp;23&nbsp;transações</a> &emsp; <a href="samples/chronology.md">Notas&nbsp;cronológicas</a></p>
 
 <details>
 <summary>Confira as linhas no extrato original</summary>
@@ -80,9 +80,9 @@ O relatório fundamenta as conclusões. Os slides comparam os rankings, a pasta 
 
 <p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="Quatro abas de arquivos aparecem no topo. A largura das faixas no slide representa os valores. A conversa com o Agent continua visível à direita." width="1200"></picture></a></p>
 
-<p align="center"><sub>Os quatro exemplos em chinês foram preparados manualmente e abertos na área de trabalho do FundsTrace.<br><a href="assets/briefing-window.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">Ver a troca entre os quatro arquivos</a></sub></p>
+<p align="center"><sub>Os quatro exemplos em chinês foram preparados manualmente e abertos na área de trabalho do FundsTrace.<br><a href="assets/briefing-window.webp?raw=1">Imagem&nbsp;em&nbsp;tamanho&nbsp;real</a> &ensp; <a href="assets/work-motion.webp?raw=1">Ver&nbsp;a&nbsp;troca&nbsp;entre&nbsp;os&nbsp;quatro&nbsp;arquivos</a></sub></p>
 
-<a href="samples/analysis.docx?raw=1">Relatório Word · 8 páginas</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 10 slides</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Excel · 8 planilhas</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Quadro Canvas · 35 nós</a>
+<p align="center"><a href="samples/analysis.docx?raw=1">Relatório&nbsp;Word&nbsp;·&nbsp;8&nbsp;páginas</a> &emsp; <a href="samples/concentration.pptx?raw=1">PowerPoint&nbsp;·&nbsp;10&nbsp;slides</a> &emsp; <a href="samples/transfers.xlsx?raw=1">Excel&nbsp;·&nbsp;8&nbsp;planilhas</a> &emsp; <a href="samples/connections.canvas?raw=1">Quadro&nbsp;Canvas&nbsp;·&nbsp;35&nbsp;nós</a></p>
 
 <details>
 <summary>Ver as páginas originais</summary>
@@ -122,7 +122,7 @@ Três links ligam as transações da Tingxiu ao slide 8. No oitavo pagamento ap�
 
 <p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="Quatro itens em destaque no grafo de conhecimento ligam o resumo das transações à sequência de pagamentos, ao oitavo pagamento e ao gráfico acumulado." width="1200"></picture></a></p>
 
-<p align="center"><sub>Visualização offline, somente para leitura. As notas foram organizadas manualmente. As conexões do grafo de conhecimento representam referências.<br><a href="assets/references.webp?raw=1">Imagem em tamanho real</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">Ver animação</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">Ler a nota</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">Ver o gráfico no slide 8</a></sub></p>
+<p align="center"><sub>Visualização offline, somente para leitura. As notas foram organizadas manualmente. As conexões do grafo de conhecimento representam referências.<br><a href="assets/references.webp?raw=1">Imagem&nbsp;em&nbsp;tamanho&nbsp;real</a> &ensp; <a href="assets/references-motion.webp?raw=1">Ver&nbsp;animação</a> &ensp; <a href="assets/timeline-note.webp?raw=1">Ler&nbsp;a&nbsp;nota</a> &ensp; <a href="assets/reference-page.webp?raw=1">Ver&nbsp;o&nbsp;gráfico&nbsp;no&nbsp;slide&nbsp;8</a></sub></p>
 
 Com o mecanismo da base de conhecimento instalado e os modelos necessários configurados, pesquise nos documentos do caso e siga as citações da Wiki.
 

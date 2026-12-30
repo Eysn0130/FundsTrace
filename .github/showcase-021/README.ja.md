@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="循迹 FundsTrace のウィンドウ全体。左の図では亭岫联运に 5 本の矢印が入り、そこから 5 本が出ています。右の Agent が支払先ごとの金額と割合を示します。" width="1200"></picture></a></p>
 
-<p align="center"><sub>中国語の操作画面 · 架空の取引 · 台本に沿った Agent の対話<br><a href="assets/payments.webp?raw=1">ウィンドウ全体を見る</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">アニメーションを再生</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Agent に 3 つの質問 · 54 秒</a> &nbsp;·&nbsp; <a href="film.ja.md#analysis">映像の解説</a></sub></p>
+<p align="center"><sub>中国語の操作画面 · 架空の取引 · 台本に沿った Agent の対話<br><a href="assets/payments.webp?raw=1">ウ&#8288;ィ&#8288;ン&#8288;ド&#8288;ウ&#8288;全&#8288;体&#8288;を&#8288;見&#8288;る</a> &ensp; <a href="assets/payments-motion.webp?raw=1">ア&#8288;ニ&#8288;メ&#8288;ー&#8288;シ&#8288;ョ&#8288;ン&#8288;を&#8288;再&#8288;生</a> &ensp; <a href="assets/analysis.mp4?raw=1">Agent&nbsp;に&nbsp;3&nbsp;つ&#8288;の&#8288;質&#8288;問&nbsp;·&nbsp;54&nbsp;秒</a> &ensp; <a href="film.ja.md#analysis">映&#8288;像&#8288;の&#8288;解&#8288;説</a></sub></p>
 
 ## 資金の行方
 
@@ -16,7 +16,7 @@
 
 <p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="映像の冒頭。架空の取引が並ぶ中、361,279.92 元が金色の帯で強調されています。" width="1200"></a></p>
 
-<p align="center"><sub><a href="assets/panorama.mp4?raw=1">『資金の行方』を見る · 33 秒</a> &nbsp;·&nbsp; <a href="film.ja.md#film">映像の解説</a> &nbsp;·&nbsp; <a href="site/tracks/ja/panorama.vtt?raw=1">WebVTT</a><br>3D アニメーションと中国語の操作画面を組み合わせた無音の映像です。取引は架空のもので、Agent の対話は台本に沿って再生し、4 点の資料も事前に作成しました。</sub></p>
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">『&#8288;資&#8288;金&#8288;の&#8288;行&#8288;方&#8288;』を&#8288;見&#8288;る&nbsp;·&nbsp;33&nbsp;秒</a> &ensp; <a href="film.ja.md#film">映&#8288;像&#8288;の&#8288;解&#8288;説</a> &ensp; <a href="site/tracks/ja/panorama.vtt?raw=1">WebVTT</a><br>3D アニメーションと中国語の操作画面を組み合わせた無音の映像です。取引は架空のもので、Agent の対話は台本に沿って再生し、4 点の資料も事前に作成しました。</sub></p>
 
 ## 図を見ながら Agent に質問する
 
@@ -26,13 +26,13 @@
 
 <p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="中央の霜亭仓储に左から 1 本の矢印が入り、周囲の 9 口座に矢印が伸びます。右側には上位 3 口座の合計額と元の行番号が並んでいます。" width="1200"></picture></a></p>
 
-<p align="center"><sub>上位 3 口座が受け取ったのは計 306,487.27 元で、入金後の支払総額の 58.65% です。図の線は手動で選んでいます。<br><a href="assets/recipients.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">アニメーションを再生</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Agent に 3 つの質問 · 54 秒</a></sub></p>
+<p align="center"><sub>上位 3 口座が受け取ったのは計 306,487.27 元で、入金後の支払総額の 58.65% です。図の線は手動で選んでいます。<br><a href="assets/recipients.webp?raw=1">原&#8288;寸&#8288;の&#8288;静&#8288;止&#8288;画</a> &ensp; <a href="assets/recipients-motion.webp?raw=1">ア&#8288;ニ&#8288;メ&#8288;ー&#8288;シ&#8288;ョ&#8288;ン&#8288;を&#8288;再&#8288;生</a> &ensp; <a href="assets/analysis.mp4?raw=1">Agent&nbsp;に&nbsp;3&nbsp;つ&#8288;の&#8288;質&#8288;問&nbsp;·&nbsp;54&nbsp;秒</a></sub></p>
 
 **1 件の金額と口座別の合計、どちらで比べる？** 1 件の受取額が最も大きいのは照岛运输の 99,056.67 元です。口座別に合計すると、2 回に分けて 110,858.56 元を受け取った柘台包装が首位になります。
 
 矢印は支払元の口座から受取口座に向かいます。線を選んで Enter キーを押すと、グラフの横に件数、合計額、個別の取引が表示されます。「追踪核对」から「明细」を開くと、元のファイル名、行番号、取り込み時の値を確認できます。
 
-<a href="samples/S-1024.csv?raw=1">全明細 · 1,202 件</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">2 口座の抜粋 · 23 件</a> &nbsp;·&nbsp; <a href="samples/chronology.md">入出金の時系列メモ</a>
+<p align="center"><a href="samples/S-1024.csv?raw=1">全&#8288;明&#8288;細&nbsp;·&nbsp;1,202&nbsp;件</a> &emsp; <a href="samples/selected.csv?raw=1">2&nbsp;口&#8288;座&#8288;の&#8288;抜&#8288;粋&nbsp;·&nbsp;23&nbsp;件</a> &emsp; <a href="samples/chronology.md">入&#8288;出&#8288;金&#8288;の&#8288;時&#8288;系&#8288;列&#8288;メ&#8288;モ</a></p>
 
 <details>
 <summary>元の明細で確かめる</summary>
@@ -80,9 +80,9 @@ S-1024.csv で TW-0418-65446 を検索します。見出しを 1 行目とする
 
 <p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="画面上部に 4 つのファイルタブが並び、右には Agent の対話が残ります。スライドの帯の幅は金額を表します。" width="1200"></picture></a></p>
 
-<p align="center"><sub>中国語の資料 4 点は事前に手作業で作成し、循迹 FundsTrace のワークスペースで開いたものです。<br><a href="assets/briefing-window.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">4 種類の資料を切り替える様子</a></sub></p>
+<p align="center"><sub>中国語の資料 4 点は事前に手作業で作成し、循迹 FundsTrace のワークスペースで開いたものです。<br><a href="assets/briefing-window.webp?raw=1">原&#8288;寸&#8288;の&#8288;静&#8288;止&#8288;画</a> &ensp; <a href="assets/work-motion.webp?raw=1">4&nbsp;種&#8288;類&#8288;の&#8288;資&#8288;料&#8288;を&#8288;切&#8288;り&#8288;替&#8288;え&#8288;る&#8288;様&#8288;子</a></sub></p>
 
-<a href="samples/analysis.docx?raw=1">Word 報告書 · 8 ページ</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 10 枚</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Excel · 8 シート</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Canvas ボード · 35 ノード</a>
+<p align="center"><a href="samples/analysis.docx?raw=1">Word&nbsp;報&#8288;告&#8288;書&nbsp;·&nbsp;8&nbsp;ペ&#8288;ー&#8288;ジ</a> &emsp; <a href="samples/concentration.pptx?raw=1">PowerPoint&nbsp;·&nbsp;10&nbsp;枚</a> &emsp; <a href="samples/transfers.xlsx?raw=1">Excel&nbsp;·&nbsp;8&nbsp;シ&#8288;ー&#8288;ト</a> &emsp; <a href="samples/connections.canvas?raw=1">Canvas&nbsp;ボ&#8288;ー&#8288;ド&nbsp;·&nbsp;35&nbsp;ノ&#8288;ー&#8288;ド</a></p>
 
 <details>
 <summary>資料の元ページを見る</summary>
@@ -122,7 +122,7 @@ S-1024.csv で TW-0418-65446 を検索します。見出しを 1 行目とする
 
 <p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="ナレッジグラフで 4 項目が強調されています。入出金の範囲、時系列、8 件目の支払い、累計額のグラフの順につながります。" width="1200"></picture></a></p>
 
-<p align="center"><sub>オフラインの読み取り専用画面です。メモは人が整理したもので、ナレッジグラフの線は引用関係を表します。<br><a href="assets/references.webp?raw=1">原寸の静止画</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">アニメーションを再生</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">メモを読む</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">スライド 8 の累計額を見る</a></sub></p>
+<p align="center"><sub>オフラインの読み取り専用画面です。メモは人が整理したもので、ナレッジグラフの線は引用関係を表します。<br><a href="assets/references.webp?raw=1">原&#8288;寸&#8288;の&#8288;静&#8288;止&#8288;画</a> &ensp; <a href="assets/references-motion.webp?raw=1">ア&#8288;ニ&#8288;メ&#8288;ー&#8288;シ&#8288;ョ&#8288;ン&#8288;を&#8288;再&#8288;生</a> &ensp; <a href="assets/timeline-note.webp?raw=1">メ&#8288;モ&#8288;を&#8288;読&#8288;む</a> &ensp; <a href="assets/reference-page.webp?raw=1">ス&#8288;ラ&#8288;イ&#8288;ド&nbsp;8&nbsp;の&#8288;累&#8288;計&#8288;額&#8288;を&#8288;見&#8288;る</a></sub></p>
 
 ナレッジベースのエンジンをインストールし、必要なモデルを設定すると、案件内の資料を検索し、Wiki の引用から原文を確認できます。
 

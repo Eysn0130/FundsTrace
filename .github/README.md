@@ -8,7 +8,7 @@
 
 <p align="center"><a href="showcase-021/assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/payments-motion.webp"><img src="showcase-021/assets/payments.webp" alt="循迹完整窗口。左侧五条箭头指向亭岫联运，另五条从它出发。右侧 Agent 回复列出五个收款账户的金额和占比。" width="1200"></picture></a></p>
 
-<p align="center"><sub>中文界面实拍 · 合成流水 · Agent 对话按脚本回放<br><a href="showcase-021/assets/payments.webp?raw=1">看整窗原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/payments-motion.webp?raw=1">看动图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/analysis.mp4?raw=1">看三轮问答 · 54 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#analysis">逐镜说明</a></sub></p>
+<p align="center"><sub>中文界面实拍 · 合成流水 · Agent 对话按脚本回放<br><a href="showcase-021/assets/payments.webp?raw=1">看&#8288;整&#8288;窗&#8288;原&#8288;图</a> &ensp; <a href="showcase-021/assets/payments-motion.webp?raw=1">看&#8288;动&#8288;图</a> &ensp; <a href="showcase-021/assets/analysis.mp4?raw=1">看&#8288;三&#8288;轮&#8288;问&#8288;答&nbsp;·&nbsp;54&nbsp;秒</a> &ensp; <a href="showcase-021/film.md#analysis">逐&#8288;镜&#8288;说&#8288;明</a></sub></p>
 
 ## 资金的去向
 
@@ -16,7 +16,7 @@
 
 <p align="center"><a href="showcase-021/assets/panorama.mp4?raw=1"><img src="showcase-021/assets/opening.webp" alt="影片首帧。合成交易记录之间，一条金色光带标出人民币 361,279.92 元。" width="1200"></a></p>
 
-<p align="center"><sub><a href="showcase-021/assets/panorama.mp4?raw=1">看《资金的去向》 · 33 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#film">逐镜说明</a> &nbsp;·&nbsp; <a href="showcase-021/site/tracks/zh-CN/panorama.vtt?raw=1">WebVTT</a><br>无声短片，结合三维动画与中文界面实拍。交易均为合成数据，Agent 对话按脚本回放，四份文件预先编制。</sub></p>
+<p align="center"><sub><a href="showcase-021/assets/panorama.mp4?raw=1">看《&#8288;资&#8288;金&#8288;的&#8288;去&#8288;向&#8288;》&nbsp;·&nbsp;33&nbsp;秒</a> &ensp; <a href="showcase-021/film.md#film">逐&#8288;镜&#8288;说&#8288;明</a> &ensp; <a href="showcase-021/site/tracks/zh-CN/panorama.vtt?raw=1">WebVTT</a><br>无声短片，结合三维动画与中文界面实拍。交易均为合成数据，Agent 对话按脚本回放，四份文件预先编制。</sub></p>
 
 ## 在资金图旁追问 Agent
 
@@ -26,13 +26,13 @@
 
 <p align="center"><a href="showcase-021/assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/recipients-motion.webp"><img src="showcase-021/assets/recipients.webp" alt="画布切到霜亭仓储。左侧一条箭头表示来款，四周分布九个收款账户。右侧列出收款前三户的合计与原行。" width="1200"></picture></a></p>
 
-<p align="center"><sub>前三户共收 306,487.27 元，占后续支出的 58.65%。图中连线由演示者手动选取。<br><a href="showcase-021/assets/recipients.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/recipients-motion.webp?raw=1">看动图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/analysis.mp4?raw=1">看三轮问答 · 54 秒</a></sub></p>
+<p align="center"><sub>前三户共收 306,487.27 元，占后续支出的 58.65%。图中连线由演示者手动选取。<br><a href="showcase-021/assets/recipients.webp?raw=1">静&#8288;态&#8288;原&#8288;图</a> &ensp; <a href="showcase-021/assets/recipients-motion.webp?raw=1">看&#8288;动&#8288;图</a> &ensp; <a href="showcase-021/assets/analysis.mp4?raw=1">看&#8288;三&#8288;轮&#8288;问&#8288;答&nbsp;·&nbsp;54&nbsp;秒</a></sub></p>
 
 **按笔看，还是按户看？** 按单笔金额排，照岛运输以 99,056.67 元居首。按账户汇总，柘台包装排在第一，两笔共收 110,858.56 元。
 
 箭头从付款账户指向收款账户。选中连线按 Enter，笔数、总额和明细就在图旁。沿「追踪核对」进入「明细」，就能对照原文件名、行号和当时的字段值。
 
-<a href="showcase-021/samples/S-1024.csv?raw=1">完整流水 · 1,202 笔</a> &nbsp;·&nbsp; <a href="showcase-021/samples/selected.csv?raw=1">两户摘录 · 23 笔</a> &nbsp;·&nbsp; <a href="showcase-021/samples/chronology.md">收付时序笔记</a>
+<p align="center"><a href="showcase-021/samples/S-1024.csv?raw=1">完&#8288;整&#8288;流&#8288;水&nbsp;·&nbsp;1,202&nbsp;笔</a> &emsp; <a href="showcase-021/samples/selected.csv?raw=1">两&#8288;户&#8288;摘&#8288;录&nbsp;·&nbsp;23&nbsp;笔</a> &emsp; <a href="showcase-021/samples/chronology.md">收&#8288;付&#8288;时&#8288;序&#8288;笔&#8288;记</a></p>
 
 <details>
 <summary>回到原始流水</summary>
@@ -80,9 +80,9 @@
 
 <p align="center"><a href="showcase-021/assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/work-motion.webp"><img src="showcase-021/assets/briefing-window.webp" alt="循迹工作台显示同一组收付的材料，顶部列出四个文件标签，右侧保留 Agent 对话。简报用色带宽度表示金额。" width="1200"></picture></a></p>
 
-<p align="center"><sub>四份中文样张均由人工预先编制，在循迹工作台内打开。<br><a href="showcase-021/assets/briefing-window.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/work-motion.webp?raw=1">看四种文件切换</a></sub></p>
+<p align="center"><sub>四份中文样张均由人工预先编制，在循迹工作台内打开。<br><a href="showcase-021/assets/briefing-window.webp?raw=1">静&#8288;态&#8288;原&#8288;图</a> &ensp; <a href="showcase-021/assets/work-motion.webp?raw=1">看&#8288;四&#8288;种&#8288;文&#8288;件&#8288;切&#8288;换</a></sub></p>
 
-<a href="showcase-021/samples/analysis.docx?raw=1">Word 专报 · 8 页</a> &nbsp;·&nbsp; <a href="showcase-021/samples/concentration.pptx?raw=1">PowerPoint 简报 · 10 页</a> &nbsp;·&nbsp; <a href="showcase-021/samples/transfers.xlsx?raw=1">Excel 底稿 · 8 张表</a> &nbsp;·&nbsp; <a href="showcase-021/samples/connections.canvas?raw=1">Canvas 白板 · 35 个节点</a>
+<p align="center"><a href="showcase-021/samples/analysis.docx?raw=1">Word&nbsp;专&#8288;报&nbsp;·&nbsp;8&nbsp;页</a> &emsp; <a href="showcase-021/samples/concentration.pptx?raw=1">PowerPoint&nbsp;简&#8288;报&nbsp;·&nbsp;10&nbsp;页</a> &emsp; <a href="showcase-021/samples/transfers.xlsx?raw=1">Excel&nbsp;底&#8288;稿&nbsp;·&nbsp;8&nbsp;张&#8288;表</a> &emsp; <a href="showcase-021/samples/connections.canvas?raw=1">Canvas&nbsp;白&#8288;板&nbsp;·&nbsp;35&nbsp;个&#8288;节&#8288;点</a></p>
 
 <details>
 <summary>查看文件原页</summary>
@@ -122,7 +122,7 @@
 
 <p align="center"><a href="showcase-021/assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/references-motion.webp"><img src="showcase-021/assets/references.webp" alt="知识图谱高亮四个条目，从收付范围、收付时序、第八笔付款连到累计支出图。" width="1200"></picture></a></p>
 
-<p align="center"><sub>离线只读实拍。笔记由人工整理，知识图谱的连线表示引用。<br><a href="showcase-021/assets/references.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/references-motion.webp?raw=1">看动图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/timeline-note.webp?raw=1">读笔记</a> &nbsp;·&nbsp; <a href="showcase-021/assets/reference-page.webp?raw=1">看第 8 页的累计支出图</a></sub></p>
+<p align="center"><sub>离线只读实拍。笔记由人工整理，知识图谱的连线表示引用。<br><a href="showcase-021/assets/references.webp?raw=1">静&#8288;态&#8288;原&#8288;图</a> &ensp; <a href="showcase-021/assets/references-motion.webp?raw=1">看&#8288;动&#8288;图</a> &ensp; <a href="showcase-021/assets/timeline-note.webp?raw=1">读&#8288;笔&#8288;记</a> &ensp; <a href="showcase-021/assets/reference-page.webp?raw=1">看&#8288;第&nbsp;8&nbsp;页&#8288;的&#8288;累&#8288;计&#8288;支&#8288;出&#8288;图</a></sub></p>
 
 安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
 

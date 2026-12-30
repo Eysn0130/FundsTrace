@@ -8,7 +8,7 @@
 
 <p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="FundsTrace 창 전체입니다. 왼쪽 그래프에는 팅슈로 들어오는 화살표 다섯 개와 나가는 화살표 다섯 개가 보입니다. 오른쪽 Agent 답변에는 계좌별 수취액과 비중이 나옵니다." width="1200"></picture></a></p>
 
-<p align="center"><sub>중국어 화면 녹화 · 가상 거래 · 미리 작성한 Agent 대화 재생<br><a href="assets/payments.webp?raw=1">전체 창 보기</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">움직이는 화면 보기</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Agent와 나눈 세 문답 · 54초</a> &nbsp;·&nbsp; <a href="film.ko.md#analysis">장면별 설명</a></sub></p>
+<p align="center"><sub>중국어 화면 녹화 · 가상 거래 · 미리 작성한 Agent 대화 재생<br><a href="assets/payments.webp?raw=1">전&#8288;체&nbsp;창&nbsp;보&#8288;기</a> &ensp; <a href="assets/payments-motion.webp?raw=1">움&#8288;직&#8288;이&#8288;는&nbsp;화&#8288;면&nbsp;보&#8288;기</a> &ensp; <a href="assets/analysis.mp4?raw=1">Agent&#8288;와&nbsp;나&#8288;눈&nbsp;세&nbsp;문&#8288;답&nbsp;·&nbsp;54&#8288;초</a> &ensp; <a href="film.ko.md#analysis">장&#8288;면&#8288;별&nbsp;설&#8288;명</a></sub></p>
 
 ## 자금의 행방
 
@@ -16,7 +16,7 @@
 
 <p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="영상 첫 장면입니다. 가상 거래 내역 사이에 금색 띠가 361,279.92위안을 강조합니다." width="1200"></a></p>
 
-<p align="center"><sub><a href="assets/panorama.mp4?raw=1">〈자금의 행방〉 보기 · 33초</a> &nbsp;·&nbsp; <a href="film.ko.md#film">장면별 설명</a> &nbsp;·&nbsp; <a href="site/tracks/ko/panorama.vtt?raw=1">WebVTT</a><br>3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 가상 거래를 사용했으며 Agent 대화는 대본을 재생했습니다. 네 가지 파일은 미리 작성했습니다.</sub></p>
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">〈&#8288;자&#8288;금&#8288;의&nbsp;행&#8288;방&#8288;〉&nbsp;보&#8288;기&nbsp;·&nbsp;33&#8288;초</a> &ensp; <a href="film.ko.md#film">장&#8288;면&#8288;별&nbsp;설&#8288;명</a> &ensp; <a href="site/tracks/ko/panorama.vtt?raw=1">WebVTT</a><br>3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 가상 거래를 사용했으며 Agent 대화는 대본을 재생했습니다. 네 가지 파일은 미리 작성했습니다.</sub></p>
 
 ## 그래프 옆에서 Agent에 이어서 질문하기
 
@@ -26,13 +26,13 @@
 
 <p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="솽팅을 중심으로 왼쪽에서 화살표 하나가 들어오고 주변 아홉 계좌로 화살표가 나갑니다. 오른쪽에는 상위 세 계좌의 합계와 원본 행 번호가 나옵니다." width="1200"></picture></a></p>
 
-<p align="center"><sub>상위 세 계좌의 수취액은 306,487.27위안으로 입금 후 지급액의 58.65%입니다. 연결선은 시연자가 직접 선택했습니다.<br><a href="assets/recipients.webp?raw=1">원본 정지 화면</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">움직이는 화면 보기</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Agent와 나눈 세 문답 · 54초</a></sub></p>
+<p align="center"><sub>상위 세 계좌의 수취액은 306,487.27위안으로 입금 후 지급액의 58.65%입니다. 연결선은 시연자가 직접 선택했습니다.<br><a href="assets/recipients.webp?raw=1">원&#8288;본&nbsp;정&#8288;지&nbsp;화&#8288;면</a> &ensp; <a href="assets/recipients-motion.webp?raw=1">움&#8288;직&#8288;이&#8288;는&nbsp;화&#8288;면&nbsp;보&#8288;기</a> &ensp; <a href="assets/analysis.mp4?raw=1">Agent&#8288;와&nbsp;나&#8288;눈&nbsp;세&nbsp;문&#8288;답&nbsp;·&nbsp;54&#8288;초</a></sub></p>
 
 **단일 수취액과 합계, 어느 쪽으로 볼까요?** 가장 큰 단일 송금액은 자오다오가 받은 99,056.67위안입니다. 계좌별로 합치면 두 차례에 걸쳐 110,858.56위안을 받은 저타이가 1위로 올라섭니다.
 
 화살표는 보내는 계좌에서 받는 계좌로 향합니다. 선을 선택하고 Enter 키를 누르면 그래프 옆에 건수와 합계, 개별 이체 내역이 표시됩니다. 「追踪核对」에서 「明细」를 열어 원본 파일 이름과 행 번호, 가져올 당시의 필드 값을 확인하세요.
 
-<a href="samples/S-1024.csv?raw=1">전체 내역 · 1,202건</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">두 계좌 발췌 · 23건</a> &nbsp;·&nbsp; <a href="samples/chronology.md">입출금 순서 메모</a>
+<p align="center"><a href="samples/S-1024.csv?raw=1">전&#8288;체&nbsp;내&#8288;역&nbsp;·&nbsp;1,202&#8288;건</a> &emsp; <a href="samples/selected.csv?raw=1">두&nbsp;계&#8288;좌&nbsp;발&#8288;췌&nbsp;·&nbsp;23&#8288;건</a> &emsp; <a href="samples/chronology.md">입&#8288;출&#8288;금&nbsp;순&#8288;서&nbsp;메&#8288;모</a></p>
 
 <details>
 <summary>거래 원본에서 확인하기</summary>
@@ -80,9 +80,9 @@ S-1024.csv에서 TW-0418-65446을 찾으세요. 머리글을 1행으로 세면 �
 
 <p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="상단에 파일 탭 네 개가 있고 오른쪽에는 Agent 대화가 남아 있습니다. 슬라이드의 띠는 폭이 클수록 금액이 큽니다." width="1200"></picture></a></p>
 
-<p align="center"><sub>네 가지 중국어 예시는 모두 사람이 미리 작성한 뒤 FundsTrace 작업 공간에서 열었습니다.<br><a href="assets/briefing-window.webp?raw=1">원본 정지 화면</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">파일 네 개를 전환하는 모습 보기</a></sub></p>
+<p align="center"><sub>네 가지 중국어 예시는 모두 사람이 미리 작성한 뒤 FundsTrace 작업 공간에서 열었습니다.<br><a href="assets/briefing-window.webp?raw=1">원&#8288;본&nbsp;정&#8288;지&nbsp;화&#8288;면</a> &ensp; <a href="assets/work-motion.webp?raw=1">파&#8288;일&nbsp;네&nbsp;개&#8288;를&nbsp;전&#8288;환&#8288;하&#8288;는&nbsp;모&#8288;습&nbsp;보&#8288;기</a></sub></p>
 
-<a href="samples/analysis.docx?raw=1">Word 보고서 · 8쪽</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 슬라이드 10장</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Excel 통합 문서 · 시트 8개</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Canvas 보드 · 노드 35개</a>
+<p align="center"><a href="samples/analysis.docx?raw=1">Word&nbsp;보&#8288;고&#8288;서&nbsp;·&nbsp;8&#8288;쪽</a> &emsp; <a href="samples/concentration.pptx?raw=1">PowerPoint&nbsp;·&nbsp;슬&#8288;라&#8288;이&#8288;드&nbsp;10&#8288;장</a> &emsp; <a href="samples/transfers.xlsx?raw=1">Excel&nbsp;통&#8288;합&nbsp;문&#8288;서&nbsp;·&nbsp;시&#8288;트&nbsp;8&#8288;개</a> &emsp; <a href="samples/connections.canvas?raw=1">Canvas&nbsp;보&#8288;드&nbsp;·&nbsp;노&#8288;드&nbsp;35&#8288;개</a></p>
 
 <details>
 <summary>원본 페이지 보기</summary>
@@ -122,7 +122,7 @@ S-1024.csv에서 TW-0418-65446을 찾으세요. 머리글을 1행으로 세면 �
 
 <p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="지식 그래프에서 입출금 범위, 거래 순서, 여덟 번째 지급, 누적 지급액 그래프를 잇는 항목 네 개가 강조되어 있습니다." width="1200"></picture></a></p>
 
-<p align="center"><sub>오프라인 읽기 전용 화면입니다. 메모는 직접 정리했습니다. 지식 그래프의 연결선은 인용 관계를 나타냅니다.<br><a href="assets/references.webp?raw=1">원본 정지 화면</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">움직이는 화면 보기</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">메모 읽기</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">8번 슬라이드의 누적 그래프 보기</a></sub></p>
+<p align="center"><sub>오프라인 읽기 전용 화면입니다. 메모는 직접 정리했습니다. 지식 그래프의 연결선은 인용 관계를 나타냅니다.<br><a href="assets/references.webp?raw=1">원&#8288;본&nbsp;정&#8288;지&nbsp;화&#8288;면</a> &ensp; <a href="assets/references-motion.webp?raw=1">움&#8288;직&#8288;이&#8288;는&nbsp;화&#8288;면&nbsp;보&#8288;기</a> &ensp; <a href="assets/timeline-note.webp?raw=1">메&#8288;모&nbsp;읽&#8288;기</a> &ensp; <a href="assets/reference-page.webp?raw=1">8&#8288;번&nbsp;슬&#8288;라&#8288;이&#8288;드&#8288;의&nbsp;누&#8288;적&nbsp;그&#8288;래&#8288;프&nbsp;보&#8288;기</a></sub></p>
 
 지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.
 
