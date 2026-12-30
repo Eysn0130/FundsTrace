@@ -1092,6 +1092,17 @@ create table if not exists mirror_pairs (
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );
+-- Provenance for mirror pairs and individual account readings.
+-- A former row can have a different id after re-upload. Keep the
+-- exact winning decision with its current result, never in a package.
+create table if not exists mirror_pair_decisions (
+    case_id integer not null, lower_id bigint not null, upper_id bigint not null, decision_id varchar not null,
+    primary key (case_id, lower_id, upper_id)
+);
+create table if not exists account_reading_decisions (
+    case_id integer not null, flow_id bigint not null, raw varchar not null, decision_id varchar not null,
+    primary key (case_id, flow_id, raw)
+);
 -- Card-to-account aliases the user's "same" answers state (F34): derived
 -- with mirror_pairs from the standing decisions, never packaged.
 create table if not exists mirror_card_aliases (
@@ -1195,6 +1206,17 @@ create table if not exists mirror_decision_members (
     sha256 varchar not null, parser_version varchar not null,
     primary key (case_id, decision_id, flow_id, source_id, source_row)
 );
+-- The replay journal keeps inactive endpoints distinct from the set
+-- of present members on which a restored decision can stand. There is
+-- no flow or source allocation here. See mirror_pairs.package_history.
+create table if not exists mirror_history_members (
+    case_id integer not null, decision_id varchar not null, flow_id bigint not null,
+    side varchar not null, source_id varchar not null, source_row bigint not null,
+    sha256 varchar not null, parser_version varchar not null,
+    primary key (case_id, decision_id, flow_id, source_id, source_row)
+);
+create or replace view mirror_recorded_members as
+    select * from mirror_decision_members union all select * from mirror_history_members;
 -- Issued numbers and row ordinals an import read from unmapped original
 -- cells (app/services/import_posting_overlap.py). A copy of original cells
 -- for the same-side analysis, packaged (format 9) since a restored case has

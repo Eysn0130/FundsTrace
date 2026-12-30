@@ -1850,13 +1850,11 @@ def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
     the user told apart, or that no pending group joins, are two payments.
     """
     from . import mirror_pairs
-    facts, _, _ = mirror_pairs._standing(case_id)
-    same, told_apart = defaultdict(set), defaultdict(set)
-    for pair, (relation, _) in facts.items():
-        first, second = sorted(pair)
-        target = same if relation == "same" else told_apart
-        target[first].add(second)
-        target[second].add(first)
+    facts = mirror_pairs._answers(case_id)
+    same = defaultdict(set)
+    for first, second in facts.same:
+        same[first].add(second)
+        same[second].add(first)
     in_group = {flow_id: group["key"] for group in groups for flow_id in group["members"]}
 
     def partners(table, root):
@@ -1869,7 +1867,11 @@ def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
     left_same, right_same = partners(same, left), partners(same, right)
     if any(not may_be_one(first, second) for first in left_same for second in right_same):
         return "这两条已分别与对侧账本的两笔不同付款认定为同一笔转账（同笔认定），不能再是同一笔；请先撤回那项同笔认定"
-    if left_same & partners(told_apart, right) or right_same & partners(told_apart, left):
+    def contradict(held, root):
+        return any(facts.get(frozenset((a, b)), (None,))[0] == "separate"
+                   for other in held for a in classes.members(other) for b in classes.members(root))
+
+    if contradict(left_same, right) or contradict(right_same, left):
         return "其中一条与对侧账本某条记录已认定为同一笔转账，另一条已认定与它不是同一笔（同笔认定）；请先撤回那项认定"
     return None
 

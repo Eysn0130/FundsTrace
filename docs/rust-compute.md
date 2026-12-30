@@ -184,3 +184,17 @@ FUNDS_TRACE_NATIVE=0 .venv/bin/python -B scripts/test.py -q tests/test_ledger_re
 `native/src/pair_history.rs` 把“分开”两侧各存一次，按记录号索引出现次序，显式同笔另存。只展开页所需成员。后来同笔再被第三条取代，也不能复活更早的“分开”。整组同笔的原始成员、顺序和时钟须在完整范围重放后才能投影。编号的含义、撤回、同侧代表、模型资格和支付结论留在应用规则中。
 
 分别设 `FUNDS_TRACE_NATIVE=1` 和 `0`，运行 `.venv/bin/python scripts/test.py tests/test_statement_scope.py tests/test_initial_source_indexes.py tests/test_linear_coverage.py tests/test_mirror_projection_scope.py tests/test_mirror_selection.py tests/test_own_transfer_probe.py tests/test_stats_account_count.py`。大账首开初始代、已有分析修订重开、同账采用、来源重读和补报是不同入口。时间与未过的门槛见[阶段记录](research/62d3-compatibility.md#活动原件窗口与限域读取合用)。
+
+### 整组分开后再改答
+
+`app/mirror_pairs.py` 按决定顺序解析仍有效的来源。旧式整组同笔在全部原行仍在时先用原规则匹配，不能只在页内重配。一个人的末次回答在相关原件离开后仍可能阻止模型采用。`app/mirror_history.py` 先在原观察上重放，再读同侧代表。投到同一付款时按原重放次序处理重新改答。顺序号相同的旧案另核最初插入位置，保留逐对判定，避免把同额不同来源当作相同答案。
+
+`native/src/pair_history.rs` 把原始两侧作为成员集合，单独保存显式同笔。只在两个端点的最后同笔一致且未被后来的分开撤销时才保留它。反向判断旧分开是否仍有原行支持时，按其后的排除记录分组，再查明确改过的原行。投到代表后还要检查两笔付款间较新的决定。已被取代的同笔不能恢复旧分开。只有在能证明所查两侧每对均被覆盖时，才可只取曾被改答的位置，一并核对时间、身份、冲突、建议顺序和显示上限。并不据此认定这些位置同笔。覆盖不足就用原范围查全体竞争者。
+
+独立读法保留集合操作和小组逐对真值。两路运行 `.venv/bin/python scripts/test.py tests/test_mirror_history_admission.py tests/test_mirror_history_projection.py tests/test_mirror_history_rectangles.py tests/test_mirror_history_winners.py tests/test_mirror_selection.py tests/test_mirror_missing_members.py`，分别设 `FUNDS_TRACE_NATIVE=1`、`0`。配对时间、来源及权限仍由应用解释。成员索引不持久化。失去后来确认的成员时，先保留旧位置参与历史重放，最后只让现存的事实生效。镜像采用 `ledger-mirror-pairs-v38+62d3-day-1-history-2`，分析修订采用 `source-evidence-analysis-v40-mirror-pairs-v38+62d3-statement-9-history-2`。旧状态由启动入口逐案处置，原观察和用户回答不改写。
+
+案件包的历史层只存重放所需的回答与位置。恢复使用实际的投影重新判定，不接受包声明哪条答案有效。表 `mirror_history_members` 中退出或被取代的成员只供重放。`mirror_recorded_members` 联合两种成员。重读对支持已经变化的原位置另取全案唯一持有者，变动时撤回旧绑定。多个持有者也要检查原行是否有变，不提前选一条。没有用户回答就不建这张重读用的临时表。未变的题不需要再次生成映射。重读前后及退回只在同一版本的合成案上检验。
+
+补测用 `tests/test_mirror_history_upgrade.py`、`tests/test_mirror_replay_package.py`、`tests/test_replaced_mirror_members.py` 和 `tests/test_rebound_user_answers.py`。新层的两个文件及原版本的解释见[导入生命周期](import-lifecycle.md)。
+
+应用在刷新配对与账号时另外记下决定的用途。助手的 `pairs_known` 按本案当前两侧的代表查 `mirror_pair_decisions`，不看旧成员碰巧命中了哪一侧。账本的 `ledger_proof.readings` 按本案、流水和原号查 `account_reading_decisions`，有明确回答的遮号也保留回答出处。两者使用本次已经判定生效的答案。只换出处也要更新分析。改答、中断、冷开、撤回及删案见 `tests/test_mirror_rebound_proof.py`。这两张派生表不进包，旧库升级时从原有证据重新判定。

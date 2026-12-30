@@ -49,6 +49,7 @@ def _end(role):
         when {role}_k.card is not null then '{SAME_ROW}' when {role}_a.model then '{MODEL_SAME}'
         else '{USER_SAME}' end"""
     partial = f"""case when {role}_p.account is null then null
+        when {role}_p.decision_id is not null then '{ANSWER_READ}'
         when position('·' in {role}_p.account)>0 then '{MASKED_APART}'
         when {_PARTIAL.format(raw)} then '{MASKED}' else '{ANSWER_READ}' end"""
     # By the originals alone: the number by its spelling, and the card's account where a row ties them.
@@ -57,6 +58,7 @@ def _end(role):
     return (f"{raw} {role}_written,{read} {role}_ledger,{premise} {role}_premise_ledger,{blank} {role}_blank,"
             f"{role}_t.entity_id is not null {role}_typed,"
             f"{role}_s.account is not null and {role}_s.account<>{raw} {role}_spelled,"
+            f"{role}_p.decision_id {role}_decision,{role}_p.actor {role}_actor,"
             f"{partial} {role}_partial,{alias} {role}_alias,{stepped} {role}_stepped")
 
 
@@ -64,7 +66,7 @@ def _joins(role):
     raw, read = f"e.raw_{role}_account", f"e.{role}_account"
     return f"""left join resolved_endpoints {role}_t on {role}_t.case_id=e.case_id and {role}_t.flow_id=e.id
             and {role}_t.role='{role}'
-        left join account_partials {role}_p on {role}_t.entity_id is null and {role}_p.case_id=e.case_id
+        left join partials {role}_p on {role}_t.entity_id is null and {role}_p.case_id=e.case_id
             and {role}_p.flow_id=e.id and {role}_p.raw={raw}
         left join account_spellings {role}_s on {role}_s.case_id=e.case_id and {role}_s.raw={raw}
         left join tied {role}_b on {role}_b.case_id=e.case_id and {role}_b.card=coalesce({role}_s.account,{raw})
@@ -82,6 +84,9 @@ _ROLES = ("payer", "payee", "self")
 FLOW_LEDGERS = (f"""with tied as materialized (select a.case_id,a.card,a.account from card_account_aliases a
         where exists(select 1 from card_account_bindings b
             where b.case_id=a.case_id and b.card=a.card and b.account=a.account)),
+    partials as (select p.case_id,p.flow_id,p.raw,p.account,u.decision_id,d.actor
+        from account_partials p left join account_reading_decisions u using(case_id,flow_id,raw)
+        left join mirror_decisions d on d.case_id=p.case_id and d.decision_id=u.decision_id and d.verdict='same'),
     answered as materialized (select m.case_id,m.card,m.account,bool_and(d.actor='model') model
         from mirror_card_aliases m
         join mirror_decisions d on d.case_id=m.case_id and d.decision_id=m.decision_id group by all)
@@ -160,19 +165,6 @@ def readings(case_id, flow_ids):
             serving = {row["card"] for row in db.q_raw(
                 "select card from card_account_conflicts where case_id=? and card in (select unnest(?::varchar[]))",
                 [case_id, cards])}
-        # The standing "same" answers on the records an answer reads, and who gave them.
-        judged = {}
-        read = sorted({row["id"] for row in rows for role in _ROLES if row[f"{role}_partial"] == ANSWER_READ})
-        if read:
-            for row in db.q_raw("""select m.flow_id,bool_and(d.actor='model') model,
-                    list(distinct d.decision_id order by d.decision_id) decisions
-                from mirror_decision_members m
-                join mirror_decisions d on d.case_id=m.case_id and d.decision_id=m.decision_id
-                where m.case_id=? and d.verdict='same' and m.flow_id in (select unnest(?::bigint[]))
-                    and not exists(select 1 from mirror_decisions later where later.case_id=d.case_id
-                        and later.supersedes=d.decision_id)
-                group by m.flow_id""", [case_id, read]):
-                judged[row["flow_id"]] = ("model" if row["model"] else "user", row["decisions"])
     found = {}
     for row in rows:
         here = places.get(row["id"], ())
@@ -187,9 +179,11 @@ def readings(case_id, flow_ids):
                 pending = MASKED_APART
             else:
                 if partial == ANSWER_READ:
-                    by, decisions = judged.get(row["id"], ("user", []))
-                    steps.append(Basis(ANSWER_READ, by, tuple(("decision", one) for one in decisions[:3]),
-                                       len(decisions)))
+                    decision, by = row[f"{role}_decision"], row[f"{role}_actor"]
+                    if not decision or not by:
+                        pending = NOT_RECORDED
+                    else:
+                        steps.append(Basis(ANSWER_READ, by, (("decision", decision),), 1))
                 elif partial:
                     steps.append(Basis(partial, "rule", here, 1))
                 elif row[f"{role}_spelled"]:

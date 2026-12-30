@@ -101,12 +101,23 @@ TRACE_OPTIONAL = {"trace_status", "trace_unfinished"}
 # The tracing state is the "trace_state" layer, introduced by format 11,
 # after the readings layer.
 TRACE_FORMAT = 11
-PACKAGE_LAYERS = {**PACKAGE_LAYERS, "trace_state": TRACE_FORMAT}
+# This layer retains the user answers needed to replay a partial
+# replacement. Tools unaware of former members must refuse such a file.
+MIRROR_HISTORY = "answer_journal_62d3_v2"
+# Ordinary mirror tables describe standing facts. A journal records
+# statements for replay, including those with no applicable fact. It
+# cannot declare the old layer or supply a second copy of either table.
+ANSWER_FILES = {"mirror_decisions": "answer_log.parquet",
+                "mirror_decision_members": "answer_links.parquet"}
+ANSWER_TABLES = {name: table for table, name in ANSWER_FILES.items()}
+HISTORY_FORMAT = 13
+PACKAGE_LAYERS = {**PACKAGE_LAYERS, "trace_state": TRACE_FORMAT, MIRROR_HISTORY: HISTORY_FORMAT}
 LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
                  **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS, **TRACE_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
+    "former_record": "boolean",
     "id": "bigint", "flow_id": "bigint", "anchor_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
     "trade_time_utc": "timestamp", "trade_time": "timestamp", "tracked_at": "timestamp", "imported_at": "timestamp",
     "updated_at": "timestamp", "marked_at": "timestamp", "amount": "decimal(18,2)",
@@ -218,11 +229,10 @@ def export_package(case_id):
         has_resolution = bool(con.execute("select 1 from import_sources where case_id=? and parser_version in (" + ",".join("?" for _ in evidence_resolution.PROFILES) + ") limit 1", [case_id, *sorted(evidence_resolution.PROFILES)]).fetchone())
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             has_operations = bool(con.execute("select 1 from import_source_operations where case_id=? limit 1", [case_id]).fetchone())
-            # Only decisions that still state a fact about two present records
-            # (see mirror_pairs.pair_facts); replaced or dead ones stay in this
-            # database as history but are not carried.
+            # A user's replacement can still prevent an older answer
+            # from applying when its new counterpart is gone.
             from . import mirror_pairs, same_side_pairs
-            decisions = mirror_pairs.valid_decision_ids(case_id)
+            decisions, former, mirror_history = mirror_pairs.package_history(case_id)
             # Same-side data: decisions whose rows the package's sources hold,
             # and, while the case has a pending group or a decision, the
             # number cells its analysis reads (a restored case has no originals).
@@ -281,10 +291,10 @@ def export_package(case_id):
             if decisions or same_side or has_cells:
                 metadata["base_format"] = base_format
             # Each layer the case has is declared; the number is the highest layer's.
-            layers = [*(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
+            layers = [*(("mirror",) if decisions and not mirror_history else ()), *(("same_side",) if same_side or has_cells else ()),
                       *(("readings",) if has_readings else ()), *(("unnamed_numbers",) if has_unnamed else ()),
-                      *(("trace_state",) if verifications else ())]
-            if has_readings or has_unnamed or verifications:
+                      *(("trace_state",) if verifications else ()), *((MIRROR_HISTORY,) if mirror_history else ())]
+            if has_readings or has_unnamed or verifications or mirror_history:
                 metadata.update(format=max(PACKAGE_LAYERS[layer] for layer in layers), base_format=base_format, layers=layers)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
@@ -344,16 +354,22 @@ def export_package(case_id):
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
                             params=[decisions, case_id, decisions]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table == "mirror_decision_members":
-                    # A carried decision keeps its members that are records of
-                    # this case now: the record it was given on, or the one
-                    # holding that original row again (mirror_pairs._decisions),
-                    # with that record's current sources.
+                    # A live member uses the current links of the record it
+                    # names now. Former members are marked separately and
+                    # can never allocate a posting on restore.
                     from app import mirror_pairs
                     members = mirror_pairs.decision_members(case_id, decisions)
+                    suffix = ""
+                    columns = [list(column) for column in zip(*members)] if members else [[] for _ in range(7)]
+                    if mirror_history:
+                        suffix = ",unnest(?::boolean[]) former_record"
+                        for column, values in zip(columns, zip(*former)):
+                            column.extend(values)
+                        columns.append([False] * len(members) + [True] * len(former))
                     relation("""select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id,
                             unnest(?::varchar[]) side, unnest(?::varchar[]) source_id, unnest(?::bigint[]) source_row,
-                            unnest(?::varchar[]) sha256, unnest(?::varchar[]) parser_version""",
-                            params=[list(column) for column in zip(*members)] if members else [[]] * 7).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
+                            unnest(?::varchar[]) sha256, unnest(?::varchar[]) parser_version""" + suffix,
+                            params=columns).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table == "same_side_decisions":
                     relation("""select decision_id, seq, verdict, actor, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
@@ -382,7 +398,7 @@ def export_package(case_id):
                     relation(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 rows += _parquet_row_count(con, path)
                 _require_export_budget(rows <= MAX_PACKAGE_ROWS, "Parquet 总行数超出处理范围")
-                write_member(path, path.name)
+                write_member(path, ANSWER_FILES.get(table, path.name) if mirror_history else path.name)
             written = set()
             for row in db.q("select fname from account_photos where case_id = ?", [case_id]):
                 name = row["fname"]
@@ -467,6 +483,9 @@ def _package_layers(meta, names, mirror_members, same_side_members, trace_member
             or len(set(layers)) != len(layers)
             or any(layer not in PACKAGE_LAYERS or PACKAGE_LAYERS[layer] > meta["format"] for layer in layers)):
         _invalid("案件包声明的层无效或高于其格式号")
+    if ((meta["format"] == HISTORY_FORMAT) != (MIRROR_HISTORY in layers)
+            or MIRROR_HISTORY in layers and "mirror" in layers):
+        _invalid("同笔改答历史层与镜像认定层不能并列")
     if meta["format"] < min(PACKAGE_LAYERS.values()):
         _invalid(f"格式 {meta['format']} 不能声明层")
     if meta["format"] >= READINGS_FORMAT and not layers:
@@ -2432,6 +2451,49 @@ def _validation_memory():
     return max(step, min(2 * 1024**3, spare // step * step))
 
 
+def _check_answer_origins(check, paths):
+    """A former number carries history, never a new claim on a live row.
+
+    The layer is self-contained. Today's members use all their current
+    source links. A former member may have no remaining original or name
+    one of its own historical rows. A package cannot redirect the answer
+    by mixing rows, reader versions or digests.
+    """
+    tests = ["""select 1 from mirror_decision_members
+        where sha256 is null or parser_version is null
+           or (source_id='' and (source_row<>0 or sha256<>'' or parser_version<>''))
+           or (source_id<>'' and source_row<=0) limit 1"""]
+    if "import_sources" in paths:
+        tests.extend([
+            """select 1 from mirror_decision_members m join import_sources s using(source_id)
+                where m.sha256 is distinct from s.sha256 or m.parser_version is distinct from s.parser_version
+                limit 1""",
+            """select 1 from mirror_decision_members m left join flow_sources f using(source_id,source_row)
+                where m.source_id<>'' and
+                    (case when m.former_record then f.flow_id is not null
+                     else f.flow_id is distinct from m.flow_id end) limit 1""",
+            # The member and source keys are unique. Compare counts after
+            # checking individual references, without expanding the answers.
+            """with live as (
+                    select decision_id,flow_id,countif(source_id<>'') n,bool_or(source_id='') blank
+                    from mirror_decision_members where not former_record group by decision_id,flow_id),
+                origins as (select flow_id,count(*) n from flow_sources
+                    where flow_id in (select flow_id from live) group by flow_id)
+                select 1 from live l left join origins o using(flow_id)
+                where l.n<>coalesce(o.n,0) or (l.blank and l.n<>0) limit 1""",
+        ])
+        if "import_records" in paths:
+            # Older sources can predate the journal. When present, the
+            # stored number names a record there, not a spreadsheet offset.
+            tests.append("""select 1 from mirror_decision_members m
+                where m.former_record and m.source_id<>'' and
+                    exists(select 1 from import_records r where r.source_id=m.source_id)
+                    and not exists(select 1 from import_records r
+                        where r.source_id=m.source_id and r.record_no=m.source_row) limit 1""")
+    if any(check.execute(query).fetchone() for query in tests):
+        _invalid("同笔改答历史的来源与原行不一致")
+
+
 def _validate_package(content, directory, unlike=None):
     """Validate and canonicalize every input before opening the database transaction."""
     source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
@@ -2448,7 +2510,7 @@ def _validate_package(content, directory, unlike=None):
             names = [item.filename for item in infos]
             if len(set(names)) != len(names):
                 _invalid("ZIP 中有重复文件")
-            allowed = {"meta.json", *(f"{t}.parquet" for t in _ALL_PKG_COLS)}
+            allowed = {"meta.json", *ANSWER_TABLES, *(f"{t}.parquet" for t in _ALL_PKG_COLS)}
             for item in infos:
                 name = item.filename
                 limit = MAX_PACKAGE_META_BYTES if name == "meta.json" else MAX_PACKAGE_MEMBER_BYTES
@@ -2472,6 +2534,9 @@ def _validate_package(content, directory, unlike=None):
             trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
             layers = _package_layers(meta, names, mirror_members, same_side_members, trace_members)
             readings_format = layers is not None and "readings" in layers
+            mirror_history = layers is not None and MIRROR_HISTORY in layers
+            if (set(ANSWER_TABLES) & set(names)) != (set(ANSWER_TABLES) if mirror_history else set()):
+                _invalid("同笔改答历史层的两张表须随声明成对提供")
             if layers is not None:
                 meta["format"] = meta.pop("base_format")
             elif meta["format"] in (8, 9):
@@ -2509,7 +2574,7 @@ def _validate_package(content, directory, unlike=None):
                 with archive.open(name) as member, path.open("xb") as target:
                     digests[name] = _copied(member, target)
                 if name.endswith(".parquet"):
-                    paths[name[:-8]] = path
+                    paths[ANSWER_TABLES.get(name, name[:-8])] = path
                 else:
                     photos[name[7:]] = path
     except (zipfile.BadZipFile, UnicodeError, json.JSONDecodeError, RuntimeError, NotImplementedError, EOFError, zlib.error) as exc:
@@ -2527,6 +2592,12 @@ def _validate_package(content, directory, unlike=None):
                     _invalid("来源读法列须随读法层声明提供")
                 if table == "import_sources" and readings_format:
                     cols.append(SOURCE_READINGS_COL)
+                if table == "mirror_decision_members" and mirror_history:
+                    cols.append("former_record")
+                    types = dict((row[0], row[1]) for row in check.execute(
+                        "describe select * from read_parquet(?)", [str(path)]).fetchall())
+                    if types.get("former_record") != "BOOLEAN":
+                        _invalid("同笔改答历史缺少有效的原行状态")
                 if len(actual) != len(cols) or set(actual) != set(cols):
                     _invalid(f"{table} 列不符合格式")
                 _check_integer_columns(check, path, table, cols)
@@ -2633,13 +2704,18 @@ def _validate_package(content, directory, unlike=None):
                     _invalid(f"{table} 内容无效")
             if "mirror_decisions" in paths:
                 with_sources = "import_sources" in paths
+                former = "m.former_record" if mirror_history else "false"
                 checks = [
                     """select 1 from mirror_decisions where verdict not in ('same','separate')
                         or actor not in ('user','model','rule')
                         or (supersedes is not null and supersedes not in (select decision_id from mirror_decisions)) limit 1""",
-                    """select 1 from mirror_decision_members m where m.side not in ('payer','payee')
+                    f"""select 1 from mirror_decision_members m where m.side is null or m.side not in ('payer','payee')
                         or m.decision_id not in (select decision_id from mirror_decisions)
-                        or m.flow_id not in (select id from flows) limit 1""",
+                        or {former} is distinct from (m.flow_id not in (select id from flows))
+                        or ({former} and (m.flow_id<=0 or m.decision_id not in
+                            (select decision_id from mirror_decisions where actor='user'))) limit 1""",
+                    """select 1 from mirror_decision_members group by decision_id,flow_id
+                        having count(distinct side)<>1 limit 1""",
                     """select 1 from mirror_decisions d where (select count(distinct m.side) from mirror_decision_members m
                         where m.decision_id=d.decision_id) <> 2 limit 1""",
                     "select 1 from mirror_decisions group by seq having count(*) > 1 limit 1",
@@ -2649,6 +2725,8 @@ def _validate_package(content, directory, unlike=None):
                 ]
                 if any(check.execute(query).fetchone() for query in checks):
                     _invalid("同笔认定表引用无效")
+                if mirror_history:
+                    _check_answer_origins(check, paths)
             same_side_tables = {"source_number_cells", "source_number_members", *UNNAMED_PKG_COLS} & paths.keys()
             if same_side_tables and ("import_records" not in paths or "import_members" not in paths):
                 _invalid("同侧编号原格须与来源日志一同提供")
@@ -3043,11 +3121,25 @@ def _import_package(content, progress):
                             select ?,decision_id,seq,verdict,actor,score_same,basis_json,policy,created_at_utc,supersedes
                             from read_parquet(?)""", [new_cid, str(paths["mirror_decisions"])])
                         sources = mappings.get("import_sources")
+                        # Former numbers are reserved in the same sequence as
+                        # withdrawn rows. Do not add a posting, or put these
+                        # numbers into any other package table's mapping.
+                        member_file = str(paths["mirror_decision_members"])
+                        mapping = mappings["flows"]
+                        if "former_record" in {r[0] for r in con.execute(
+                                "describe select * from read_parquet(?)", [member_file]).fetchall()}:
+                            history_map = f"{prefix}_former"
+                            con.execute(f"""create temp table {history_map} as
+                                select old_id,nextval('flow_seq') new_id from
+                                (select distinct flow_id old_id from read_parquet(?) where former_record)""",
+                                        [member_file])
+                            mappings["former"] = history_map
+                            mapping = f"(select * from {mapping} union all select * from {history_map})"
                         con.execute(f"""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
                                 sha256,parser_version)
                             select ?,p.decision_id,f.new_id,p.side,{"coalesce(s.new_id,'')" if sources else "''"},p.source_row,
                                 p.sha256,p.parser_version
-                            from read_parquet(?) p join {mappings['flows']} f on p.flow_id=f.old_id
+                            from read_parquet(?) p join {mapping} f on p.flow_id=f.old_id
                             {f"left join {sources} s on s.old_id=p.source_id" if sources else ""}""",
                             [new_cid, str(paths["mirror_decision_members"])])
                     if "source_number_cells" in paths:
@@ -3116,6 +3208,9 @@ def _import_package(content, progress):
                         evidence_resolution.rebuild(new_cid)
                         evidence_resolution.follow_node_aliases(new_cid)
                     event_resolution.rebuild(new_cid)
+                    if "former" in mappings:
+                        from . import mirror_pairs
+                        mirror_pairs.archive_restored_members(new_cid)
                     from . import analysis_snapshot
                     analysis_snapshot.invalidate(new_cid)
                     # Tracing state (the trace_state layer): receipts and dots are admitted
@@ -3187,7 +3282,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "statement_reversal_sources", "statement_reversal_marks", "statement_reversal_links", "bank_projection_scope", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "own_transfers", "own_transfer_marks", "statement_reversal_sources", "statement_reversal_marks", "statement_reversal_links", "bank_projection_scope", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "mirror_pair_decisions", "account_reading_decisions", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "mirror_history_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

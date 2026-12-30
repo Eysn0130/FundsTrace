@@ -62,7 +62,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
 from graphlib import CycleError, TopologicalSorter
 import hashlib
-from itertools import accumulate
+from itertools import accumulate, combinations
 import json
 import re
 import unicodedata
@@ -82,7 +82,8 @@ from .table_import import _ISO_CURRENCIES
 #      (mirror_relations.ledger_claims).
 # v38: an unproven reversal mark neither folds a record nor keeps one from folding (_unnamed_marks).
 # A date-only match can be undone by an unpaired booking of either book.
-POLICY = "ledger-mirror-pairs-v38+62d3-day-1"
+_BEFORE_HISTORY = "ledger-mirror-pairs-v38+62d3-day-1"
+POLICY = "ledger-mirror-pairs-v38+62d3-day-1-history-2"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2100,7 +2101,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     positions = _posting_positions(case_id, rows)
-    told = [frozenset(pair) for pair in classes.expand(apart)]
+    told = classes.expand(apart)
     spanning = Counter(row["cls"] for row in rows)
     by_key = defaultdict(list)
     for row in rows:
@@ -2168,8 +2169,10 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                     wait("counts_unequal", every)
                     continue
                 partial = "counts_unequal"
+            separate = (bool(_ReviewApart.for_group(told.history, dict.fromkeys(ids))) if isinstance(told, _ReviewApart)
+                        else any(pair <= ids for pair in told))
             for reason, hit in (("event_conflict", lambda row: row["in_conflict"]),
-                                ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
+                                ("told_apart", lambda row: separate),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
                                 ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
                 if any(hit(row) for row in every):
@@ -3242,6 +3245,46 @@ def _augment(payers, payees, pool, match=None):
     return match_payer
 
 
+class _RemainingChoices:
+    """A layer of the usual augmenting search, with only explicit holes."""
+
+    def __init__(self, payees, choices):
+        self.available = {node["id"] for node in payees}
+        self.choices = choices
+        self.cursor = {}
+
+    def take(self, payer):
+        own = payer["id"]
+        if own not in self.cursor:
+            self.cursor[own] = iter(self.choices.get(own, ()))
+        for key in self.cursor[own]:
+            if key in self.available:
+                self.available.remove(key)
+                return key
+
+
+def _reopened_choices(payers, payees, dated, rules, possible):
+    # All endpoints in the certificate were in rules.members. _Pool
+    # visits matching numbers first in the payer's order of scopes, then
+    # the special payees in input order. Each layer is a subsequence.
+    order = {row["id"]: i for i, row in enumerate(payees)}
+    rows = {row["id"]: row for side in (payers, payees) for row in side}
+    choices = defaultdict(list)
+    for x, y in possible:
+        if _adjacent(rows[x], rows[y], dated) and rules.allows(x, y):
+            choices[x].append(y)
+    for x, targets in choices.items():
+        if len(targets) < 2:
+            continue
+        priority = {}
+        for number in rules.numbers(x):
+            priority.setdefault(number, len(priority))
+        fallback = len(priority)
+        targets.sort(key=lambda y: (min((priority.get(num, fallback) for num in rules.numbers(y)),
+                                        default=fallback), order[y]))
+    return choices
+
+
 def _matching(payers, payees, dated, rules=None):
     """Maximum matching (payer id -> payee id) of the pending relation,
     skipping the pairs ``rules`` forbids.
@@ -3250,6 +3293,11 @@ def _matching(payers, payees, dated, rules=None):
     concerns, in time order and, within one time, by their original rows
     (``_order``), never their IDs alone; Hopcroft-Karp then completes it (see
     _augment)."""
+    if rules and isinstance(rules.apart, _ReviewApart):
+        possible = rules.apart.reopened(payers, payees)
+        if possible is not None:
+            choices = _reopened_choices(payers, payees, dated, rules, possible)
+            return _augment(payers, payees, lambda nodes: _RemainingChoices(nodes, choices))
     match_payer = {}
     plain = (lambda flow_id: True) if not rules else rules.plain
     order = lambda node: (_day(node), _clock(node), node.get("_order", ()), node["id"])
@@ -3427,6 +3475,11 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
 
 def _judged_apart(left_rows, right_rows, dated, apart):
     """Whether every adjacent payer/payee pair of this group was judged separate."""
+    if isinstance(apart, _ReviewApart):
+        possible = apart.reopened(left_rows, right_rows)
+        if possible is not None:
+            rows = {r["id"]: r for side in (left_rows, right_rows) for r in side}
+            return not any(_adjacent(rows[a], rows[b], dated) for a, b in possible)
     ranges, _ = _index(right_rows, dated)
     for payer in left_rows:
         for run, low, high in ranges(payer):
@@ -3518,10 +3571,13 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     orders = _order_numbers(rows)
     # Told-apart pairs by member, so each group looks only at its own.
-    judged = defaultdict(set)
-    for pair in apart:
-        for flow_id in pair:
-            judged[flow_id].add(pair)
+    if isinstance(apart, _ReviewApart):
+        judged = apart.members
+    else:
+        judged = defaultdict(set)
+        for pair in apart:
+            for flow_id in pair:
+                judged[flow_id].add(pair)
     by_key = defaultdict(lambda: ([], []))
     for row in rows:
         by_key[_pending_key(row)][0 if row["self_account"] == row["payer_account"] else 1].append(row)
@@ -3606,7 +3662,10 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     groups = []
     for left_rows, right_rows in parts:
         members = {row["id"] for row in (*left_rows, *right_rows)}
-        own = frozenset(pair for flow_id in members if flow_id in judged for pair in judged[flow_id] if pair <= members)
+        if isinstance(apart, _ReviewApart):
+            own = _ReviewApart.for_group(apart.history, dict.fromkeys(members))
+        else:
+            own = frozenset(pair for flow_id in members if flow_id in judged for pair in judged[flow_id] if pair <= members)
         # Every adjacent payer/payee pair of this connected group already
         # carries a standing "separate" fact (whichever answers gave them):
         # nothing is left to ask, the group shows as answered "separate".
@@ -3668,7 +3727,7 @@ def _decisions(case_id, absent=False):
     rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.side,m.source_id,m.source_row,
             f.id is not null present,
             case when d.actor='model' then json_extract_string(try_cast(d.basis_json as json),'$.model_proof.revision') end proof_revision
-        from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
+        from mirror_decisions d join mirror_recorded_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
         left join flows f on f.case_id=m.case_id and f.id=m.flow_id
         where d.case_id=?""", [case_id])
     if not absent and any(row["actor"] == "model" for row in rows):
@@ -3685,15 +3744,103 @@ def _decisions(case_id, absent=False):
         item = grouped.setdefault(row["decision_id"], {"seq": row["seq"], "verdict": row["verdict"], "actor": row["actor"],
                                                        "sides": {}})
         flow_id = int(row["flow_id"]) if row["present"] else found.get((row["source_id"], int(row["source_row"])))
-        if flow_id is None and absent:
-            # One record of several sources is one member: any source found again names it.
+        if flow_id is None and (absent or row["actor"] == "user" or row["verdict"] == "same"):
+            # Several sources can describe the same record. A single
+            # surviving binding is enough to keep it in this decision.
             origins = homes[row["decision_id"], row["flow_id"]]
             flow_id = next((found[origin] for origin in origins if origin in found), None)
             if flow_id is None:
+                if not absent:
+                    # Removing the endpoint before chronological replay
+                    # would revive a superseded pair, or turn half an old
+                    # group answer into a direct one-to-one affirmation.
+                    item.setdefault("detached", {})[int(row["flow_id"])] = row["side"]
+                    continue
                 flow_id = gone.setdefault(origins[0], -len(gone) - 1)
         if flow_id is not None:
             item["sides"][flow_id] = row["side"]
     return grouped
+
+
+def _replay_decisions(case_id):
+    """Keep displacement and batch shape until the replay is complete.
+
+    A missing record has no current source or applicable fact. Its old
+    case-local id remains unoccupied, so it can participate in history
+    without fabricating an effective row. Never treat these ids as live
+    members in a package or in checks for statement returns.
+    """
+    decisions = _decisions(case_id)
+    return {key: ({**item, "sides": {**item["sides"], **item["detached"]}}
+                  if "detached" in item else item)
+            for key, item in decisions.items()}
+
+
+def package_history(case_id):
+    """Carry the live facts and user statements needed to replay them.
+
+    Replaying only today's winners can resurrect part of an old rectangle.
+    Follow user answers through shared former records too. A later answer
+    between two missing rows can have displaced one on a present row.
+    Do not extend a model's admission or copy disconnected dead histories.
+    """
+    records = _decisions(case_id)
+    current = set(valid_decision_ids(case_id))
+    chosen = current.copy()
+    by_former = defaultdict(list)
+    for key, item in records.items():
+        if item["actor"] != "user":
+            continue
+        if item["sides"]:
+            chosen.add(key)
+        for row in item.get("detached", {}):
+            by_former[row].append(key)
+    visit = list(chosen)
+    while visit:
+        for row in records[visit.pop()].get("detached", {}):
+            for key in by_former.pop(row, ()):
+                if key not in chosen:
+                    chosen.add(key)
+                    visit.append(key)
+    missing = [(key, row, side) for key in sorted(chosen)
+               for row, side in records[key].get("detached", {}).items()]
+    if not missing:
+        return sorted(chosen), [], chosen != current
+    # Read only the former member's own bindings. Never take provenance
+    # from an unrelated, currently present record or invent a live link.
+    detached = db.q_raw("""with former as (
+            select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id, unnest(?::varchar[]) side)
+        select distinct f.decision_id,f.flow_id,f.side,coalesce(s.source_id,'') source_id,
+            case when s.source_id is null then 0 else m.source_row end source_row,
+            case when s.source_id is null then '' else m.sha256 end sha256,
+            case when s.source_id is null then '' else m.parser_version end parser_version
+        from former f join mirror_recorded_members m using(decision_id,flow_id,side)
+        left join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+        where m.case_id=? order by all""", [*[list(values) for values in zip(*missing)], case_id])
+    columns = ("decision_id", "flow_id", "side", "source_id", "source_row", "sha256", "parser_version")
+    rows = [tuple(row[column] for column in columns) for row in detached]
+    if {row[:3] for row in rows} != set(missing):
+        raise ValueError("Incomplete former mirror members")
+    return sorted(chosen), rows, True
+
+
+def archive_restored_members(case_id):
+    """Only verified, standing facts have members in the current layer.
+
+    A superseded answer and the original shape of a partial answer may
+    still be necessary to replay a different fact. Keep these links only
+    for the journal reader, in this same restore transaction. No package
+    flag can select a fact. The product must first derive it here.
+    """
+    keys = valid_decision_ids(case_id)
+    db.x("""insert into mirror_history_members
+        select m.* from mirror_decision_members m
+        where m.case_id=? and (m.decision_id not in (select unnest(?::varchar[]))
+            or not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id))""",
+         [case_id, keys])
+    db.x("""delete from mirror_decision_members m where m.case_id=? and exists (
+        select 1 from mirror_history_members h where h.case_id=m.case_id and h.decision_id=m.decision_id
+            and h.flow_id=m.flow_id)""", [case_id])
 
 
 def decision_members(case_id, decision_ids):
@@ -3813,7 +3960,7 @@ def _standing(case_id):
     other records, or a reference conflict found among other ledgers never
     end it (open PR review 4). Whether a standing fact applies now is
     ``_applies``."""
-    decisions = _decisions(case_id)
+    decisions = _replay_decisions(case_id)
     if not decisions:
         return {}, {}, {}
     rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"]})
@@ -4071,6 +4218,8 @@ class _Classes:
 
     def expand(self, pairs):
         """Pairs of payments as the pairs of their records."""
+        if isinstance(pairs, _ReviewApart):
+            return pairs  # _rebuild_answers already exposed every member.
         found = set()
         for pair in pairs:
             left, right = sorted(pair)
@@ -4128,6 +4277,44 @@ def _onto_representatives(case_id, facts, rows, decisions, classes=None):
             locked = {other: held for other, held in locked.items() if held != target}
         mapped[target] = fact
     return mapped, rows, mapped_decisions
+
+
+def _answers(case_id):
+    """Load the same rows as _standing, but retain negative decisions as sides."""
+    from . import mirror_history, native
+
+    decisions = _replay_decisions(case_id)
+    ids = {i for item in decisions.values() for i in item["sides"]}
+    rows = _present(case_id, ids) if ids else {}
+    events = _answer_events(case_id, decisions, rows, ids)
+    factory = native.core.PairHistory if native.core else _SeparateHistory
+    return mirror_history.Answers(events, rows, decisions, factory)
+
+
+def _payments(case_id, answers, classes):
+    from . import mirror_history
+
+    rows, decisions = answers.rows, answers.decisions
+    kept = classes.kept
+    if kept and rows:
+        roots = {classes.rep(row) for row in rows}
+        missing = {i for root in roots for i in classes.members.get(root, ()) if i not in rows}
+        if missing:
+            rows = {**rows, **_present(case_id, missing)}
+        decisions = {k: {**d, "sides": {kept.get(i, i): side for i, side in d["sides"].items()}}
+                     for k, d in decisions.items()}
+    return mirror_history.Payments(answers, classes, rows), rows, decisions
+
+
+def _rebuild_answers(case_id, classes):
+    answers = _answers(case_id)
+    if not answers.decisions:
+        return {}, {}, {}, frozenset()
+    payments, rows, decisions = _payments(case_id, answers, classes)
+    indices = payments.all_members()
+    # Already expanded to the records of the applicable representatives.
+    apart = _ReviewApart(payments, indices) if indices else frozenset()
+    return payments.same, rows, decisions, apart
 
 
 def _standing_facts(case_id):
@@ -4237,15 +4424,18 @@ def _same_answers(case_id, *, people_only=False):
     b57bdd9). Whether the two records sit on one relation is what the
     reading itself states, so that is not asked here. With ``people_only``,
     only the answers no model gave."""
-    facts, rows, decisions = _standing(case_id)
+    decisions = _replay_decisions(case_id)
+    pairs, rows = _affirmatives(case_id, decisions)
     same = {}
-    for pair, (relation, decision_id) in facts.items():
+    for pair, decision_id in pairs.items():
+        if not pair <= rows.keys():
+            continue
         if people_only and decisions.get(decision_id, {}).get("actor") == "model":
             continue
         sides = decisions.get(decision_id, {}).get("sides", {})
         payer = next((flow_id for flow_id in pair if sides.get(flow_id) == "payer"), None)
         payee = next((flow_id for flow_id in pair if sides.get(flow_id) == "payee"), None)
-        if (relation == "same" and payer is not None and payee is not None
+        if (payer is not None and payee is not None
                 and not any(rows[flow_id]["confirmed"] or not rows[flow_id]["shaped"] for flow_id in (payer, payee))):
             same[(payer, payee)] = decision_id
     return same
@@ -4379,26 +4569,23 @@ def rebuild(case_id):
     # the publication below. Nothing escapes the caller's write transaction.
     from . import native
     classes = _Classes(case_id, indexed=bool(native.core and getattr(db._transaction_state, "depth", 0)))
-    facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
+    facts, rows, decisions, apart = _rebuild_answers(case_id, classes)
     if classes._indexed and not decisions and not classes.books.may_meet():
         # A withdrawal can empty a formerly two-sided case. Publish the
         # empty comparison with the same invalidation and policy writes.
-        return _publish_comparison(case_id, [], [], aliased)
-    locked, judged, held, apart, same = [], [], set(), set(), []
+        return _publish_comparison(case_id, [], [], aliased, set())
+    locked, judged, held, same = [], [], set(), []
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         members = _applies(pair, fact, rows, decisions, classes)
         if members is None:
             continue  # the fact waits (see _applies)
-        relation = fact[0]
-        if relation == "separate":
-            apart.add(pair)
-            continue
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
         if len(payers) == 1 and len(payees) == 1:
             same.append((pair, payers, payees))
     keys = classes.stable({row["id"] for _, payers, payees in same if payers[0]["trade_time"] == payees[0]["trade_time"]
                            for row in (*payers, *payees)})
+    applied = set()
     for pair, payers, payees in same:
         dated = _precision(case_id, [*payers, *payees])
         group = _group(payers, payees, dated, keys=keys)
@@ -4406,22 +4593,25 @@ def rebuild(case_id):
         held.update(pair)
         # Ordered as _group orders them: the timed record, else the earlier.
         order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
+        for left, right in group["pairs"]:
+            a, b = sorted((classes.rep(left), classes.rep(right)))
+            applied.add((a, b, facts[pair][1]))
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
     withheld = set()
     short_order, long_order = defaultdict(list), defaultdict(list)
     balance_conflicts = set()
-    found = proved(case_id, frozenset(held), frozenset(apart), classes, withheld=withheld,
+    found = proved(case_id, frozenset(held), apart, classes, withheld=withheld,
                    proof_order=short_order, balance_conflicts=balance_conflicts)
     serials = _Serials(case_id, _mark_reused(_rule_candidates(case_id, classes.books), classes.reused_numbers))
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    three, groups = _pending(case_id, used | held | classes.retired, set(), frozenset(apart), classes, serials, withheld,
+    three, groups = _pending(case_id, used | held | classes.retired, set(), apart, classes, serials, withheld,
                              proof_order=long_order)
     if disputed := _cross_window_conflicts(short_order, long_order) | classes.retired:
         # Put both sides back in the ordinary pending groups, still bound
         # to the user's standing decisions. Never retry the disputed folds.
         found = [pair for pair in found if disputed.isdisjoint(pair[:2])]
-        three, groups = _pending(case_id, (used - disputed) | held, set(), frozenset(apart), classes,
+        three, groups = _pending(case_id, (used - disputed) | held, set(), apart, classes,
                                  serials, withheld | disputed)
     _note_serials(case_id, groups, serials)
     for group in groups:
@@ -4433,10 +4623,10 @@ def rebuild(case_id):
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
     del classes, serials
-    return _publish_comparison(case_id, found, groups, aliased)
+    return _publish_comparison(case_id, found, groups, aliased, applied)
 
 
-def _publish_comparison(case_id, found, groups, aliased):
+def _publish_comparison(case_id, found, groups, aliased, applied):
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
@@ -4461,6 +4651,17 @@ def _publish_comparison(case_id, found, groups, aliased):
         db.x("""insert into mirror_group_members(case_id,flow_id,group_key,side)
                 select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
              [case_id, *map(list, zip(*members))])
+    # Record a decision only for the two current, applied representatives.
+    # An answer can be waiting, displaced, rebound to new records or part
+    # of an older batch that no longer applies in full.
+    previous = {(row["lower_id"], row["upper_id"], row["decision_id"]) for row in db.q_raw(
+        "select lower_id,upper_id,decision_id from mirror_pair_decisions where case_id=?", [case_id])}
+    if applied != previous:
+        db.x("delete from mirror_pair_decisions where case_id=?", [case_id])
+        if applied:
+            db.x("""insert into mirror_pair_decisions(case_id,lower_id,upper_id,decision_id)
+                    select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[])""",
+                 [case_id, *map(list, zip(*sorted(applied)))])
     changed_groups = stored_groups != {(group["key"], group["verdict"]) for group in groups}
     before = {(row["flow_id"], row["kept_id"], row["peer_id"], row["rule"]) for row in db.q_raw(
         "select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=?", [case_id])}
@@ -4475,18 +4676,44 @@ def _publish_comparison(case_id, found, groups, aliased):
              [case_id, *map(list, zip(*values))])
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
-    return before != after or changed_groups or aliased
+    return before != after or changed_groups or aliased or applied != previous
+
+
+def _unaffected_history(case_id):
+    """Only the immediate predecessor with no answer inputs can carry over.
+
+    Even a dangling member, a derived judgment without its decision, an
+    old card alias or an inconsistent group stamp requires normal replay.
+    This policy changes only the handling of mirror decisions.
+    """
+    with db.transaction():
+        if not db.q_raw("""select 1 from mirror_state m where m.case_id=? and m.policy=?
+                and not exists(select 1 from mirror_decisions d where d.case_id=m.case_id)
+                and not exists(select 1 from mirror_recorded_members a where a.case_id=m.case_id)
+                and not exists(select 1 from mirror_card_aliases c where c.case_id=m.case_id)
+                and not exists(select 1 from mirror_pair_decisions a where a.case_id=m.case_id)
+                and not exists(select 1 from account_reading_decisions a where a.case_id=m.case_id)
+                and not exists(select 1 from mirror_groups g where g.case_id=m.case_id
+                               and (g.policy is distinct from m.policy or g.verdict is not null))
+                and not exists(select 1 from mirror_pairs p where p.case_id=m.case_id and p.rule='decided_same')""",
+                        [case_id, _BEFORE_HISTORY]):
+            return False
+        db.x("update mirror_groups set policy=? where case_id=?", [POLICY, case_id])
+        db.x("update mirror_state set policy=? where case_id=?", [POLICY, case_id])
+    return True
 
 
 def ensure():
     """Startup: compute pairs for cases written before this policy existed."""
     from . import analysis_snapshot
-    stale = db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
+    stale = db.q_raw("""select c.id case_id,m.policy from cases c left join mirror_state m on m.case_id=c.id
         where coalesce(m.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY])
     if stale:
         # One case per transaction: a startup stopped midway keeps the cases
         # already done, and the next start continues with the rest.
         for row in stale:
+            if row["policy"] == _BEFORE_HISTORY and _unaffected_history(row["case_id"]):
+                continue
             # Like an import, this joins both complete ledgers. Keep old and
             # new projections atomic and return the interactive budget afterwards.
             budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("mirror_rebuild")
@@ -4540,6 +4767,136 @@ class _SeparateHistory:
                 return apart
         return False
 
+    def reopened(self, left, right):
+        # Independent certificate in terms of whole sets. A single
+        # uncovered member on both axes requires ordinary pair checks.
+        a, b = set(left), set(right)
+        if len(a) != len(left) or len(b) != len(right) or not a.isdisjoint(b):
+            return None
+        missing_a, missing_b = a.copy(), b.copy()
+        choices = set()
+        for apart, first, second in self.events:
+            for x, y in ((first, second), (second, first)):
+                if apart:
+                    if b <= y:
+                        missing_a.difference_update(x)
+                    if a <= x:
+                        missing_b.difference_update(y)
+                elif x <= a and y <= b:
+                    choices.add((next(iter(x)), next(iter(y))))
+        if missing_a and missing_b:
+            return None
+        return sorted((x, y) for x, y in choices if not self.separate(x, y))
+
+    def excluded_at(self, a, b):
+        for distance, (apart, left, right) in enumerate(self.events, 1):
+            if a in left and b in right or a in right and b in left:
+                return len(self.events) - distance if apart else None
+
+    def witnessed(self, ids):
+        # Read backwards. A subsequent answer naming the same two
+        # observations supersedes this one regardless of its own fate.
+        # Endpoints with the same later negative decisions share the
+        # same remaining alternatives, less their individual positives.
+        included = set(ids)
+        later, retired = defaultdict(list), defaultdict(set)
+
+        def unclaimed(one, two):
+            groups = defaultdict(list)
+            for i in one:
+                groups[tuple(later.get(i, ()))].append(i)
+            for slots, members in groups.items():
+                possible = two.copy()
+                for pos, side in slots:
+                    possible.difference_update(self.events[pos][side])
+                    if not possible:
+                        break
+                if possible and any(i not in retired or not possible <= retired[i] for i in members):
+                    return True
+            return False
+
+        for pos, (apart, left, right) in enumerate(self.events):
+            a, b = left & included, right & included
+            if not a or not b:
+                continue
+            if apart:
+                if unclaimed(a, b):
+                    yield len(self.events) - 1 - pos
+                for i in a:
+                    later[i].append((pos, 2))
+                for i in b:
+                    later[i].append((pos, 1))
+            else:
+                x, = a
+                y, = b
+                retired[x].add(y)
+                retired[y].add(x)
+
+    def latest_between(self, left, right):
+        # A pair remains excluded if no *later* positive reopened it.
+        a, b = set(left), set(right)
+        retired = defaultdict(set)
+        for pos, (apart, first, second) in enumerate(self.events):
+            for one, two in ((first, second), (second, first)):
+                x, y = one & a, two & b
+                if not x or not y:
+                    continue
+                if apart:
+                    if any(i not in retired or not y <= retired[i] for i in x):
+                        return len(self.events) - 1 - pos
+                else:
+                    retired[next(iter(x))].update(y)
+
+    def projected_members(self, rows, affirmatives):
+        # A later positive on a representative blocks an earlier negative.
+        # A later positive on a raw pair blocks only those two observations.
+        roots = dict(rows)
+        veto = {}
+        for a, b, at in affirmatives:
+            pair = frozenset((a, b))
+            veto[pair] = max(at, veto.get(pair, -1))
+        replaced = set()
+        result = set()
+        for distance, (apart, left, right) in enumerate(self.events, 1):
+            if not apart:
+                replaced.add(frozenset(left | right))
+                continue
+            at = len(self.events) - distance
+            lhs, rhs = left & roots.keys(), right & roots.keys()
+            for one, other in ((lhs, rhs), (rhs, lhs)):
+                for a in one:
+                    x = roots[a]
+                    if x in result:
+                        continue
+                    for b in other:
+                        y = roots[b]
+                        if (x != y and veto.get(frozenset((x, y)), -1) < at
+                                and frozenset((a, b)) not in replaced):
+                            result.add(x)
+                            break
+        return result
+
+    def surviving(self):
+        # Independent replay. Evict the current partner of each endpoint
+        # in chronological order, with no conversion to all negative pairs.
+        live = {}
+        for at, (apart, left, right) in enumerate(reversed(self.events)):
+            if apart:
+                for x in left:
+                    if x in live and live[x][0] in right:
+                        partner, _ = live.pop(x)
+                        del live[partner]
+                continue
+            x, = left
+            y, = right
+            for endpoint in (x, y):
+                if endpoint in live:
+                    partner, _ = live.pop(endpoint)
+                    del live[partner]
+            live[x] = (y, at)
+            live[y] = (x, at)
+        return sorted({at for _, at in live.values()})
+
     def members(self, ids):
         chosen, result = set(ids), set()
         replaced = defaultdict(set)
@@ -4558,6 +4915,61 @@ class _SeparateHistory:
         return result
 
 
+def _answer_events(case_id, decisions, rows, selected):
+    """Yield (decision id, (excluded, left, right)) in replay order.
+
+    A whole affirmative must be matched on *all* of its original members.
+    Project only after that matching. The caller seeking affirmatives must
+    select every endpoint of every affirmative, including displaced ones.
+    """
+    for key, item in sorted(decisions.items(), key=lambda entry: entry[1]["seq"]):
+        sides = item["sides"]
+        apart = item["verdict"] == "separate"
+        payers = [i for i, side in sides.items() if side == "payer" and (not apart or i in selected)]
+        payees = [i for i, side in sides.items() if side == "payee" and (not apart or i in selected)]
+        if not payers or not payees:
+            continue
+        if apart:
+            yield key, (True, payers, payees)
+            continue
+        if len(payers) == len(payees) == 1:
+            pairs = [(payers[0], payees[0])]
+        else:
+            members = [rows.get(i) for i in (*sorted(payers), *sorted(payees))]
+            if any(row is None or not row["shaped"] for row in members):
+                continue
+            pairs = _group(members[:len(payers)], members[len(payers):], _precision(case_id, members))["pairs"]
+        for a, b in pairs:
+            if a in selected and b in selected:
+                yield key, (False, [a], [b])
+
+
+def _affirmatives(case_id, decisions, *, absent=False):
+    """All surviving pairs and their original decisions. A negative can
+    only retire one of those pairs, so no other endpoints are needed.
+    """
+    from . import native
+
+    same = [d for d in decisions.values() if d["verdict"] == "same"]
+    if not same:
+        return {}, {}
+    selected = {i for item in same for i in item["sides"]}
+    # A withdrawn record retains its old (negative) identity. A direct
+    # user answer still matters, even when neither row can be read.
+    required = ({i for item in same if len(item["sides"]) > 2 for i in item["sides"] if i > 0}
+                if absent else selected)
+    rows = _present(case_id, required) if required else {}
+    events, answers = [], {}
+    for key, event in _answer_events(case_id, decisions, rows, selected):
+        if not event[0]:
+            answers[len(events)] = (frozenset((event[1][0], event[2][0])), key)
+        events.append(event)
+    if not answers:
+        return {}, rows
+    history = native.core.PairHistory(events) if native.core else _SeparateHistory(events)
+    return dict(answers[i] for i in history.surviving()), rows
+
+
 def _review_history(case_id, selected):
     """Only the surviving 'separate' facts are needed to display pairs.
 
@@ -4567,39 +4979,20 @@ def _review_history(case_id, selected):
     matchings must still use the complete case and decision history.
     """
     from . import native
-    decisions = _decisions(case_id)
+    decisions = _replay_decisions(case_id)
     if not decisions or not selected:
         return frozenset()
-    rows = None
-    if not native.core or any(d["verdict"] == "same" and len(d["sides"]) > 2 for d in decisions.values()):
-        rows = _present(case_id, {key for d in decisions.values() for key in d["sides"]})
-    if not native.core and sum(len(d["sides"])**2 for d in decisions.values() if d["verdict"] == "separate") <= SUGGEST_LIMIT:
+    small = (not native.core and
+             sum(len(d["sides"])**2 for d in decisions.values() if d["verdict"] == "separate") <= SUGGEST_LIMIT)
+    entire = [d for d in decisions.values() if d["verdict"] == "same" and len(d["sides"]) > 2]
+    required = decisions.values() if small else entire
+    ids = {i for item in required for i in item["sides"]}
+    rows = _present(case_id, ids) if ids else {}
+    if small:
         return frozenset(pair for pair, (relation, _) in pair_facts(case_id, decisions, rows).items()
                          if relation == "separate" and pair <= rows.keys())
 
-    events = []
-    for item in sorted(decisions.values(), key=lambda d: d["seq"]):
-        sides = item["sides"]
-        payers = [key for key in sides if sides[key] == "payer"]
-        payees = [key for key in sides if sides[key] == "payee"]
-        if not payers or not payees:
-            continue
-        if item["verdict"] == "separate":
-            left = [key for key in payers if key in selected]
-            right = [key for key in payees if key in selected]
-            if left and right:
-                events.append((True, left, right))
-            continue
-        if len(payers) == len(payees) == 1:
-            pairs = [(payers[0], payees[0])]
-        else:
-            # Historical 'same' over a whole group. Never infer these
-            # pairs by matching only those still on the current page.
-            members = [rows.get(key) for key in (*sorted(payers), *sorted(payees))]
-            if any(row is None or not row["shaped"] for row in members):
-                continue
-            pairs = _group(members[:len(payers)], members[len(payers):], _precision(case_id, members))["pairs"]
-        events.extend((False, [a], [b]) for a, b in pairs if a in selected and b in selected)
+    events = [event for _, event in _answer_events(case_id, decisions, rows, selected)]
     if not events:
         return frozenset()
     return native.core.PairHistory(events) if native.core else _SeparateHistory(events)
@@ -4614,9 +5007,14 @@ class _ReviewApart:
     def __contains__(self, pair):
         return len(pair) == 2 and pair <= self.members and self.history.separate(*pair)
 
+    def reopened(self, payers, payees):
+        left, right = [r["id"] for r in payers], [r["id"] for r in payees]
+        if not self.members.issuperset(left) or not self.members.issuperset(right):
+            return None
+        return self.history.reopened(left, right)
+
     @classmethod
     def for_group(cls, history, rows):
-        from itertools import combinations
         if isinstance(history, frozenset):
             return frozenset(pair for pair in history if pair <= rows.keys())
         members = frozenset(history.members(list(rows)))
@@ -4625,6 +5023,12 @@ class _ReviewApart:
         if len(rows) <= GROUP_LIMIT:
             return frozenset(frozenset((a, b)) for a, b in combinations(members, 2) if history.separate(a, b))
         return cls(history, members)
+
+
+def _selected_apart(case_id, selected):
+    """Use only actual, currently visible rows as pair endpoints."""
+    rows = {row["id"]: row for row in selected}
+    return _ReviewApart.for_group(_review_history(case_id, rows), rows)
 
 
 class _PairRows:
@@ -4861,7 +5265,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         if set(members) != named if scope == "group" else not named <= set(members):
             raise changed
         facts = json.loads(rows[0]["facts_json"])
-        standing, _ = _standing_facts(case_id)
+        standing = _answers(case_id)
         if scope == "pair":
             if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
                 raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
@@ -4919,7 +5323,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         basis = {"facts": facts, "score_same": rows[0]["score_same"]}
         if actor == "model":
             if (not model_proof or scope != "pair" or verdict != "same"
-                    or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
+                    or standing.get(frozenset(named)) is not None or model_proof["revision"] != _model_revision(case_id)
                     or _user_paired(case_id, named)):
                 raise changed
             basis["model_proof"] = model_proof
@@ -4929,8 +5333,12 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
         for offset, stated_members in enumerate(stated):
             decision_ids.append(uuid4().hex)
-            replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
-                             if pair <= set(stated_members)), None)
+            # Both whole and named answers store the first superseded
+            # fact in original pair order. Whole answers are bounded by
+            # GROUP_LIMIT. Never expand decisions outside that group.
+            selected = sorted(standing.rows.keys() & set(stated_members))
+            replaced = next((fact[1] for pair in combinations(selected, 2)
+                             if (fact := standing.get(frozenset(pair)))), None)
             db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
                     created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
                  [case_id, decision_ids[-1], seq + offset, verdict, actor, rows[0]["score_same"], basis, POLICY, now, replaced])
@@ -4950,8 +5358,8 @@ def _user_paired(case_id, named):
     now or not. The answer may be waiting (see _applies) or its other record withdrawn: it is still the
     user's, and a model never takes its record for another pair."""
     decisions = {key: item for key, item in _decisions(case_id, absent=True).items() if item["actor"] == "user"}
-    rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"] if flow_id > 0})
-    if any(relation == "same" and pair & named for pair, (relation, _) in pair_facts(case_id, decisions, rows).items()):
+    pairs, rows = _affirmatives(case_id, decisions, absent=True)
+    if any(pair & named for pair in pairs):
         return True
     # An old answer over several records names its pairs only while all are there: without them, all count.
     return any(item["verdict"] == "same" and len(item["sides"]) > 2 and named & item["sides"].keys()
@@ -4986,6 +5394,17 @@ def _open_pairs(payers, payees, apart, dated):
         # Few shown records (the usual one and one): read each pair directly.
         return sorted((payer["id"], payee["id"]) for payer in payers for payee in payees
                       if not (apart and frozenset((payer["id"], payee["id"])) in apart) and _adjacent(payer, payee, dated))
+    if isinstance(apart, _ReviewApart):
+        possible = apart.reopened(payers, payees)
+        if possible is not None:
+            rows = {r["id"]: r for side in (payers, payees) for r in side}
+            pairs = [(x, y) for x, y in possible if _adjacent(rows[x], rows[y], dated)]
+            if len(pairs) > OPEN_PAIR_LIMIT:
+                # Keep precisely the prefix the existing day index visits.
+                position = _Run(payees, _day).position
+                pairs.sort(key=lambda p: (p[0], position[p[1]]))
+                pairs = pairs[:OPEN_PAIR_LIMIT + 1]
+            return sorted(pairs)
     ranges, _ = _index(payees, dated)
     found = set()
     for payer in sorted(payers, key=lambda row: row["id"]):
@@ -5039,9 +5458,9 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
     groups = [item for item in groups.values() if item["payer"] and item["payee"]]
     if not groups:
         return []
-    standing, _ = _standing_facts(case_id)
-    apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
-    dated = _precision(case_id, [row for item in groups for side in ("payer", "payee") for row in item[side]])
+    selected = [row for item in groups for side in ("payer", "payee") for row in item[side]]
+    apart = _selected_apart(case_id, selected)
+    dated = _precision(case_id, selected)
     result = []
     for item in groups:
         found = _open_pairs(item["payer"], item["payee"], apart, dated)
@@ -5187,11 +5606,12 @@ def fact_groups(case_id, flow_ids):
     by pairing one of its records with another, is no stored group, yet it
     still stands and must stay in sight."""
     named = {int(value) for value in flow_ids}
-    facts, rows, decisions = _standing(case_id)
+    facts = _answers(case_id)
+    rows, decisions = facts.rows, facts.decisions
     classes = _Classes(case_id)
-    mapped, mapped_rows, mapped_decisions = _onto_representatives(case_id, facts, rows, decisions, classes)
+    mapped, mapped_rows, mapped_decisions = _payments(case_id, facts, classes)
     result = []
-    for pair, (relation, decision_id) in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
+    for pair, (relation, decision_id) in facts.named(named):
         members = [rows[flow_id] for flow_id in sorted(pair)]
         if pair & named and all(row["shaped"] for row in members):
             if (group := _pair_group(case_id, members, relation, {"decided": True})) is not None:
@@ -5203,12 +5623,12 @@ def fact_groups(case_id, flow_ids):
                 # are judged one; then both say the same and neither is dormant.
                 target = frozenset(classes.rep(flow_id) for flow_id in pair)
                 if any(len(classes.of(flow_id)) > 1 for flow_id in pair) and (
-                        len(target) < 2 or mapped.get(target, (None,))[0] != relation
-                        or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
+                        len(target) < 2 or (current := mapped.get(target, (None,)))[0] != relation
+                        or _applies(target, current, mapped_rows, mapped_decisions, classes) is None):
                     group["facts"]["dormant"] = SAME_SIDE_DORMANT
                 elif (relation == "same" and not any(row["confirmed"] for row in members)
                       and all(members[0][key] == members[1][key] for key in ("raw_payer_account", "raw_payee_account"))
-                      and _applies(pair, facts[pair], rows, decisions, classes) is None):
+                      and _applies(pair, (relation, decision_id), rows, decisions, classes) is None):
                     group["facts"]["dormant"] = "两侧账号已无法唯一对应，原同笔认定暂不生效，两条记录分别计数"
                 result.append(group)
     return result
@@ -5230,6 +5650,5 @@ def least_count_note(count):
 
 
 def valid_decision_ids(case_id):
-    """Decisions that still state a standing fact: the only ones a package carries."""
-    facts, _ = _standing_facts(case_id)
-    return sorted({decision_id for _, decision_id in facts.values()})
+    """Decisions that still state a standing fact. Replay history can outlive it."""
+    return _answers(case_id).active_keys()

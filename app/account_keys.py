@@ -249,12 +249,11 @@ def partial_number(value):
     return None
 
 
-def _partials(case_id):
+def _partials(case_id, judged):
     """``{(flow_id, raw): (account, basis, matches)}`` for the partial numbers of the case's records, and for
     each record a "same" answer reads on an own account (mirror_pairs.judged_readings)."""
     import bisect
-    from . import financial_membership, mirror_pairs
-    judged = mirror_pairs.judged_readings(case_id)
+    from . import financial_membership
     cache = financial_membership.source_cache(case_id)
     # The original spelling set includes every payer and payee. A row
     # without a possible mask or exponent can still have a user reading.
@@ -362,15 +361,29 @@ def node_readings(case_id, accounts):
 
 
 def _refresh_partials(case_id):
-    found = _partials(case_id)
+    from . import mirror_pairs
+    judged = mirror_pairs.judged_readings(case_id)
+    found = _partials(case_id, judged)
     before = {(row["flow_id"], row["raw"]): (row["account"], row["basis"]) for row in db.q_raw(
         "select flow_id,raw,account,basis from account_partials where case_id=?", [case_id])}
     matches = {(flow_id, raw, account) for (flow_id, raw), (_, _, fits) in found.items() for account in fits}
     held = {(row["flow_id"], row["raw"], row["account"]) for row in db.q_raw(
         "select flow_id,raw,account from account_partial_matches where case_id=?", [case_id])}
     current = {key: value[:2] for key, value in found.items()}
+    # The same account can be read from a different answer after an
+    # evidence change. Keep the decision on the exact record and spelling.
+    evidence = {key: decision for key, (_, decision) in judged.items()}
+    previous = {(r["flow_id"], r["raw"]): r["decision_id"] for r in db.q_raw(
+        "select flow_id,raw,decision_id from account_reading_decisions where case_id=?", [case_id])}
+    if previous != evidence:
+        db.x("delete from account_reading_decisions where case_id=?", [case_id])
+        if evidence:
+            keys = sorted(evidence)
+            db.x("""insert into account_reading_decisions(case_id,flow_id,raw,decision_id)
+                    select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
+                 [case_id, [i for i, _ in keys], [raw for _, raw in keys], [evidence[key] for key in keys]])
     if before == current and held == matches:
-        return False
+        return previous != evidence
     db.x("delete from account_partials where case_id=?", [case_id])
     db.x("delete from account_partial_matches where case_id=?", [case_id])
     if current:

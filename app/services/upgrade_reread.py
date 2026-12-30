@@ -561,7 +561,106 @@ _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
          "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
-         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", *tracing.HELD)
+         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", "reread_answer_rows", *tracing.HELD)
+
+
+# Both sides of the write use the complete case. The caller supplies
+# distinct (member digest, physical row) keys in requested.
+_ANSWER_HOLDERS = """linked as materialized (
+            select k.member,k.physical,f.flow_id
+            from requested k join import_members m on m.case_id=? and m.sha256=k.member
+            join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
+                and r.source_row=k.physical and r.disposition<>'removed'
+            join import_source_operations o on o.case_id=m.case_id and o.source_id=m.source_id and o.active
+            join flow_sources f on f.case_id=m.case_id and f.source_id=m.source_id and f.source_row=r.record_no),
+        owners as (select member,physical,case when min(flow_id)=max(flow_id) then min(flow_id) end holder_id
+                   from linked group by member,physical)"""
+
+
+def _hold_answer_rows(case_id):
+    """Record exact re-uploads before any of their registrations leave.
+
+    A second registration may still support the very same record id,
+    or a re-upload can hold the same original row under a different id.
+    If the old registration no longer supports its record, a replacement
+    must check the present holders of that physical position.
+    """
+    if not db.q_raw("select 1 from mirror_decisions where case_id=? and actor='user' limit 1", [case_id]):
+        return
+    # Collect only keys touched by this replacement. Determine uniqueness
+    # across the entire live case before choosing any one registration.
+    # Multiple containers carrying the same member have one position key.
+    db.x(f"""create temp table reread_answer_rows as
+        with absent as materialized (
+            select m.decision_id,m.flow_id former_id,m.source_id,m.source_row
+            from mirror_recorded_members m join mirror_decisions d using(case_id,decision_id)
+            anti join flow_sources f on f.case_id=m.case_id and f.flow_id=m.flow_id
+                and f.source_id=m.source_id and f.source_row=m.source_row
+            where m.case_id=? and d.actor='user' and m.source_id<>''),
+        origins as materialized (
+            select distinct a.decision_id,a.former_id,a.source_id,a.source_row,
+                            m.sha256 member,r.source_row physical
+            from absent a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path),
+        requested as materialized (
+            select distinct member,physical from origins o semi join (
+                select b.member,b.source_row from reread_before b join reread_sources s
+                    on s.old_source=b.source_id where s.replaced and b.flow_id is not null) t
+              on t.member=o.member and t.source_row=o.physical),
+        {_ANSWER_HOLDERS}
+        select a.*,o.holder_id,false as changed from origins a join owners o using(member,physical)""", [case_id]*3)
+
+
+def _changed_answer_rows(case_id):
+    """Retire a changed position even when two holders made it dormant.
+
+    Withdrawals after this write could otherwise bring a different amount
+    back under the old decision. An unchanged position stays bound to its
+    original proof. Only a unique old holder counts as a lost record.
+    """
+    if not db.q_raw("select 1 from duckdb_tables() where temporary and table_name='reread_answer_rows'"):
+        return []
+    if not db.q_raw("select 1 from reread_answer_rows limit 1"):
+        return []
+    db.x("""update reread_answer_rows h set changed=true where exists (
+        select 1 from reread_before b join reread_sources s on s.old_source=b.source_id and s.replaced
+        left join reread_records r on r.old_source=b.source_id and r.old_row=b.record_no and r.old_id=b.flow_id
+        where b.flow_id is not null and b.member=h.member and b.source_row=h.physical
+          and r.same_pair is distinct from true)""")
+    return db.q_raw("""select distinct d.decision_id,d.flow_id,d.source_id,d.source_row
+        from mirror_decision_members d join reread_answer_rows a
+          on a.decision_id=d.decision_id and a.former_id=d.flow_id
+          and a.source_id=d.source_id and a.source_row=d.source_row
+        where d.case_id=? and a.changed""", [case_id])
+
+
+def _lost_verdicts(case_id):
+    """A replaced id can disappear while its answer remains effective.
+
+    In particular a duplicate registration can keep the old record alive
+    until this write, despite the registration in the answer being gone.
+    Count an old record once, and only after checking surviving witnesses.
+    """
+    sources = "select flow_id from mirror_recorded_members where case_id=?"
+    params = [case_id]
+    if (db.q_raw("select 1 from duckdb_tables() where temporary and table_name='reread_answer_rows'")
+            and db.q_raw("select 1 from reread_answer_rows limit 1")):
+        sources = f"""with requested as materialized (
+                select distinct member,physical from reread_answer_rows where not changed),
+            {_ANSWER_HOLDERS},
+            retained as materialized (
+                select a.decision_id,a.former_id from reread_answer_rows a join owners o using(member,physical)
+                where not a.changed and o.holder_id is not null
+                group by a.decision_id,a.former_id having min(o.holder_id)=max(o.holder_id))
+            select m.flow_id from mirror_recorded_members m anti join retained k
+              on k.decision_id=m.decision_id and k.former_id=m.flow_id where m.case_id=?
+            union all select holder_id from reread_answer_rows anti join retained using(decision_id,former_id)
+              where holder_id is not null"""
+        params.append(case_id)
+    return db.q_raw(f"""select count(distinct m.flow_id) n from ({sources}) m
+        where m.flow_id in (select flow_id from reread_bflows)
+          and not exists (select 1 from flows f where f.case_id=? and f.id=m.flow_id)""",
+                    [*params, case_id])[0]["n"]
 
 
 def _hold(case_id, replacing):
@@ -582,6 +681,7 @@ def _hold(case_id, replacing):
         where o.case_id=? and s.source_id in (select unnest(?::varchar[]))
           and o.source_id not in (select unnest(?::varchar[]))""", [case_id, olds, [*olds, *news]])
     _capture("reread_before", case_id, "old_source")
+    _hold_answer_rows(case_id)
     db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
          [case_id])
     tracing.hold(case_id)
@@ -1151,7 +1251,14 @@ def _carry_over(case_id):
             where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(p.new_id, t.flow_id))
               and (t.canvas_id=0 or exists (select 1 from canvases c where c.case_id=? and c.id=t.canvas_id))""",
          [case_id, case_id, case_id])
-    if db.q_raw("select 1 from mirror_decision_members where case_id=? limit 1", [case_id]):
+    if db.q_raw("select 1 from mirror_recorded_members where case_id=? limit 1", [case_id]):
+        from app import mirror_pairs
+        # Journal rows also follow a change. Partition them again only
+        # after the restored case has been assessed with the new facts.
+        journal = db.q_raw("select 1 from mirror_history_members where case_id=? limit 1", [case_id])
+        if journal:
+            db.x("insert into mirror_decision_members select * from mirror_history_members where case_id=?", [case_id])
+            db.x("delete from mirror_history_members where case_id=?", [case_id])
         db.x("""update mirror_decision_members d set flow_id=m.new_id, source_id=m.new_source, source_row=m.new_row,
                   parser_version=i.parser_version
                 from reread_records m join import_sources i on i.case_id=? and i.source_id=m.new_source
@@ -1161,9 +1268,13 @@ def _carry_over(case_id):
         # original row, so the ledger pairs (mirror_pairs._rebound, T3) do not
         # find it again through the re-read row of the same bytes and position.
         cleared = db.q_raw("""select distinct d.decision_id,d.flow_id,d.source_id,d.source_row
-                from mirror_decision_members d join reread_records m
-                on not m.same_pair and d.source_id=m.old_source and d.source_row=m.old_row and d.flow_id=m.old_id
-                where d.case_id=?""", [case_id])
+                from mirror_decision_members d join reread_before b
+                  on b.source_id=d.source_id and b.record_no=d.source_row and b.flow_id=d.flow_id
+                join reread_sources s on s.old_source=b.source_id and s.replaced
+                where d.case_id=? and not exists (select 1 from reread_records m
+                    where m.old_source=d.source_id and m.old_row=d.source_row
+                      and m.old_id=d.flow_id and m.same_pair)""", [case_id])
+        cleared.extend(_changed_answer_rows(case_id))
         if cleared:
             # One member per decision, record and row may name no row: an
             # original registered twice gave the same record two members of
@@ -1188,11 +1299,13 @@ def _carry_over(case_id):
                 db.x("""update mirror_decision_members set source_id='' where case_id=? and decision_id=? and flow_id=?
                         and source_id=? and source_row=?""",
                      [case_id, row["decision_id"], row["flow_id"], row["source_id"], row["source_row"]])
-            # The pairs were derived at the write, while the member still named
-            # its row: derive them again so the verdict is the user's to give.
-            from app import analysis_snapshot, mirror_pairs
+        if cleared:
+            # Imports may already have read the changed row as a re-upload.
+            # Derive the pairs again before publishing this transaction.
             if mirror_pairs.rebuild(case_id):
                 analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+        if journal:
+            mirror_pairs.archive_restored_members(case_id)
     if db.q_raw("select 1 from same_side_decision_members where case_id=? limit 1", [case_id]):
         db.x("""update same_side_decision_members d set flow_id=p.new_id from reread_pairs p
                 where d.case_id=? and d.flow_id=p.old_id and p.old_id<>p.new_id and d.source_sha256=p.original
@@ -1438,7 +1551,7 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     # the write budget. A prior fold or card alias may affect later reads.
     defer_events = serial and not any(
         db.q_raw(f"select 1 from {table} where case_id=? limit 1", [case_id])
-        for table in ("mirror_decision_members", "same_side_decision_members", "mirror_card_aliases"))
+        for table in ("mirror_recorded_members", "same_side_decision_members", "mirror_card_aliases"))
     for batch in batches:
         imports._withdraw_batch(case_id, batch, defer_projection=True)
     analysis_snapshot.invalidate(case_id)
@@ -1565,9 +1678,7 @@ def reread_case(case_id):
                 summary.pop("_read")
                 _carry_over(case_id)
                 mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
-                lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
-                    where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
-                      and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
+                lost = _lost_verdicts(case_id)
             except BaseException as error:
                 _release(error)
                 raise

@@ -173,12 +173,7 @@ where case_id=$1 and pending_group is not null and status='unknown'
 # confirmed settlement notice joins (event_members, the lowest record kept).
 # A same-side fold wins over a mirror row of the same record, as in
 # fact_fold_members. One endpoint can belong to several different answers.
-_PAIRS_SQL = """with mirror_standing as (
-    select d.decision_id,d.actor,d.seq,m.flow_id from mirror_decisions d
-    join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
-    where d.case_id=$1 and d.verdict='same'
-      and not exists(select 1 from mirror_decisions n where n.case_id=d.case_id and n.supersedes=d.decision_id)
-), side_standing as (
+_PAIRS_SQL = """with side_standing as (
     select distinct d.decision_id,d.actor,d.seq,m.flow_id,m.side from same_side_decisions d
     join same_side_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
     where d.case_id=$1 and d.verdict='same' and m.side in ('left','right')
@@ -203,10 +198,12 @@ _PAIRS_SQL = """with mirror_standing as (
     left join legs b on b.flow_id=s.kept_id
     where s.case_id=$1 and s.flow_id<>s.kept_id
 ), mirror as (
-    select mp.flow_id,mp.kept_id,mp.rule,
-      (select decision_id from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) decision_id,
-      (select actor from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) actor
-    from mirror_pairs mp where mp.case_id=$1 and mp.flow_id<>mp.kept_id
+    select mp.flow_id,mp.kept_id,mp.rule,d.decision_id,d.actor
+    from mirror_pairs mp
+    left join mirror_pair_decisions a on a.case_id=mp.case_id
+        and a.lower_id=least(mp.flow_id,mp.kept_id) and a.upper_id=greatest(mp.flow_id,mp.kept_id)
+    left join mirror_decisions d on d.case_id=a.case_id and d.decision_id=a.decision_id and d.verdict='same'
+    where mp.case_id=$1 and mp.flow_id<>mp.kept_id
       and not exists(select 1 from same_side_folds s where s.case_id=mp.case_id and s.flow_id=mp.flow_id)
 ), settled as (
     select m.flow_id,min(m.flow_id) over (partition by m.event_id) kept_id,m.event_id
@@ -219,7 +216,7 @@ select flow_id::varchar flow_no,kept_id::varchar kept_flow_no,'同侧重复' kin
 union all
 select flow_id::varchar,kept_id::varchar,'两侧账本同笔',
     case when rule='decided_same' then coalesce(decision_id,rule) else rule end,
-    case when rule='decided_same' then coalesce(actor,'user') else 'rule' end from mirror
+    case when rule='decided_same' then coalesce(actor,'unrecorded') else 'rule' end from mirror
 union all
 select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'unrecorded' from settled
 where flow_id<>kept_id and not exists(select 1 from fact_fold_members k where k.case_id=$1 and k.flow_id=settled.flow_id)

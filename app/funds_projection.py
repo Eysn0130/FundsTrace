@@ -127,9 +127,9 @@ def undecided_among(case_id, selections):
     # Each group as its open pairs, a pair as the records either end may be.
     undecided, crowded = [], {}
     if groups:
-        standing, _ = mirror_pairs._standing_facts(case_id)
-        apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
-        dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
+        selected = [row for group in groups for side in group.values() for row in side]
+        apart = mirror_pairs._selected_apart(case_id, selected)
+        dated = mirror_pairs._precision(case_id, selected)
 
         def read(payers, payees):
             found = mirror_pairs._open_pairs(payers, payees, apart, dated)
