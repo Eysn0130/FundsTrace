@@ -849,12 +849,25 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
+def written_midnights(snap, stamps):
+    """`time_precision.written_midnights` of records of the snapshot, as committed: it waits for no writer. Of a case that
+    has changed since, none: such a day is told alone, and `verify` ends the answer."""
+    from .. import analysis_snapshot
+    if not stamps:
+        return set()
+    with committed(snap.case_id):
+        return time_precision.written_midnights(snap.case_id, stamps) if analysis_snapshot.revision(snap.case_id) == snap.revision else set()
+
+
 def bare_days(snap):
     """The midnights of the case that stand for a day whose clock is unknown, read under `lock`: those of a record
-    whose original proves no instant (`utc_time`)."""
+    whose original proves no instant (`utc_time`) and does not write the midnight out among other clocks
+    (`written_midnights`)."""
     if "bare days" not in snap.kept:
-        snap.kept["bare days"] = frozenset(row[0] for row in snap.connection.execute(
-            """select distinct "time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+        bare = dict(snap.connection.execute(
+            """select flow_no,"time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+        written = written_midnights(snap, bare)
+        snap.kept["bare days"] = frozenset(when for flow, when in bare.items() if flow not in written)
     return snap.kept["bare days"]
 
 
