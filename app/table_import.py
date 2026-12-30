@@ -5289,6 +5289,8 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
     if kind is None:
         if balance is None or abs(balance) != amount or before != balance and before is not None:
             return None
+        if any(table_row_doubts.names_posting(said) and not table_row_doubts.mixed_line(said) for said in says) and len(set(says)) > 1:
+            return None  # 取款 or 结息 in one column: what another says of a 余额 is no line's word (ruling of 2026-12-30).
         mixed = {table_row_doubts.mixed_line(said): said for said in says}
         if "balance" in mixed and (before is not None or (below is None if newest_first else first)):
             return f"本行写「{mixed['balance']}」，金额等于余额，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
@@ -9824,7 +9826,7 @@ def _flag_mark(row, candidates):
 
 def _sign_words(row, candidates):
     """The summary and type cells the amount-sign reading takes its words from."""
-    cells = [(_norm(item.get("source_name", "")), text) for field in ("summary", "channel") for item in candidates.get(field, ())
+    cells = [(_norm(item.get("source_name", "")), table_amount_sign.wording(text)) for field in ("summary", "channel") for item in candidates.get(field, ())
              if _told_by_remark(item, text := _text(_value(row, item)))]
     if table_structure_reading.clocks_and_parties():  # 归还，冲销借款: what a payer writes takes no payment back.
         cells = [cell for cell in cells if not table_amount_sign.customers_sentence(*cell) and not table_amount_sign.speaks_of_a_reversal(*cell)]
@@ -9832,6 +9834,17 @@ def _sign_words(row, candidates):
         cells = [cell for cell in cells if not table_amount_sign.reversal(cell[1])]
     return "；".join(text for heading, cell in cells
                     if (text := table_amount_sign.kind_text(cell) if heading in table_amount_sign.KIND_HEADINGS else cell))
+
+
+def _former_words(row, candidates):
+    """What the reading before v25 took the words of the row for, and the other party the bank names before its own words."""
+    if not table_structure_reading.reversal_words():
+        return {}
+    cells = [(_norm(item.get("source_name", "")), item, text) for field in ("summary", "channel") for item in candidates.get(field, ())
+             if (text := _text(_value(row, item)))]
+    return {"once": table_amount_sign.once_read([table_amount_sign.kind_text(text) if heading in table_amount_sign.KIND_HEADINGS else text
+                                                 for heading, item, text in cells if not item.get("remark")]),
+            "named_first": next(filter(None, (table_amount_sign.named_first(text) for *_, text in cells)), "")}
 
 
 def _told_by_remark(item, text):
@@ -11960,7 +11973,8 @@ def _certain_times(row, candidates):
                 if (day := _time(packed[1])) is not None and (clock or not _writes_a_day(packed[2])):
                     item = {**item, "source_component": day.date().isoformat() + (f" {clock.isoformat()}" if clock else "")}
             elif (day := _DAY_THEN.fullmatch(text) or clocks and re.fullmatch(rf"({_WHOLE_DAY})(?:[ T]+|(?<=日)){_UNREAD_CLOCK.pattern}", text)) and _time(text) is None and _time(day[1]) is not None and not (
-                    table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
+                    # A clock with its offset (10:00:20+08:00) is read with it further on.
+                    table_time_formats.source_time_value(text)["offset"] is not None or table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
     written = [(_norm(item.get("source_name", "")) in _CLOCK_HEADERS, _time(value).date()) for item in kept["trade_time"]
@@ -13956,6 +13970,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     row_count = next((_text(_value(row, {"index": item["row_count"]})) for item in candidates.get("trade_time", ())
                       if "row_count" in item and not fields.get("trade_no")), "")
     notes[table_amount_sign.FACT] = {
+        **({"charge": named} if (named := table_amount_sign.charge(text)) else {}),
         "status": status, "direction": sign["direction"] if sign else None, "basis": sign["basis"] if sign else None,
         "candidates": sorted(sign["candidates"]) if sign else [], "flag": sign["flag"] if sign else None,
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
@@ -13967,10 +13982,11 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
         "adjusts": table_amount_sign.adjusts(text), "label": next((label for field in ("summary", "channel") for item in candidates.get(field, ()) if (
             label := table_amount_sign.label_of_two(_norm(item.get("source_name", "")), _text(_value(row, item))))), ""),
-        "said": tuple(said for field in ("summary", "channel") for item in candidates.get(field, ()) if (said := _text(_value(row, item))))
+        "said": tuple(said for field in ("summary", "channel") for item in candidates.get(field, ()) if (said := table_amount_sign.wording(_text(_value(row, item)))))
         if table_structure_reading.reversal_words() else (),
+        **_former_words(row, candidates),
         "mentions": next((said for field in ("summary", "channel") for item in candidates.get(field, ()) if table_amount_sign.speaks_of_a_reversal(
-            _norm(item.get("source_name", "")), said := _text(_value(row, item)))), ""),
+            _norm(item.get("source_name", "")), said := table_amount_sign.wording(_text(_value(row, item))))), ""),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,

@@ -605,6 +605,8 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     if len(clocks) != 1:
         return
     [clock] = clocks
+    if any(item["index"] != clock for item in found.get("time_part", ())):
+        return  # Another column is read as a clock too: where the two contradict each other the row waits.
     own = next((item for field in ("trade_time", "time_part") for item in found.get(field, ()) if item["index"] == clock), {})
     if any(re.fullmatch(r"\d{1,5}", parser._text(row[clock]).strip()) for row in rows if row and clock < len(row)):
         own["short_clock"] = True
