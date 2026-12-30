@@ -25,19 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M109 Preserve every V10 launch failure before investigation
-Verified parent 7f23112d0ec2244d400a75e4a63bcdd14ab36f7e.
-M108 7f23112d, binary fcd6255e. Receipt 2fb8f77f.
-All 29 input and eight launch checks passed. All 16 positions
-closed. 32 actual first calls matched M88. All failed in blind
-CLI setup after four MCP exchanges, no native Qwen dispatch.
-16,189 maximum events on read loading, no OOM. No selection
-or speed credit. 21 tests, original verifier and separate
-failure reader passed. No jobs. M22 partial still sealed.
-Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. Next isolate the CLI
-startup boundary with synthetic requests and no model before
-any separately registered correction. Preserve all originals
-and deadlines. See ft25/QWEN_CPU.md. V12 placement remains.
+### M110 Isolate the official CLI startup refusal and register V10.1
+Verified parent 5fa8d0307bc4700d58b15cbfc481e0a1fb63abf4.
+First series 2fb8f77f remains failed. Eight CLI controls 21914b02.
+Six whole millisecond values reached blocked chat, two fractional
+values failed after setup with timeoutMs. No model or tool call.
+Four clock controls passed. Registration 2db428b8. Preserve all
+deadlines and the original binary fcd6255e. No active jobs.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. M22 partial remains sealed.
+Next implement the separate whole-millisecond host, prove the
+source differences, then run the 16 new positions with the
+same scorer and no retries. See ft25/QWEN_CPU.md.
 
 ## Permanent priority · ordinary Windows laptops
 

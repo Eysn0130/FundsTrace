@@ -319,3 +319,64 @@ python3 -B "$P/ft25/qcpu_first_failure.py"
 Append `"$R"` to the last command only with the 16 sealed local
 positions and both original releases. Public-only verification
 leaves the additional setup checks unknown.
+
+## V10.1 · isolate the CLI handoff before a new comparison
+
+The [startup controls](qcpu_startup.py) ran the official CLI in eight
+new namespaces with the original profile, Node, gate and bootstrap
+messages. No model file, native listener or tool grant was available.
+The observer blocked the first valid chat before native dispatch.
+The [ordered receipt](../evidence/ft25_qcpu_startup.json) has SHA-256
+`21914b02112474c6b39024ad79c3cc96ebd75f8bd0cbf2ebb18b0e15744d0410`.
+The four launch representations ran in the following order and reverse.
+
+| Milliseconds passed to CLI | Reached blocked chat | Process exit before chat |
+| --- | ---: | ---: |
+| 359000 | 2 | 0 |
+| 359000.0 | 2 | 0 |
+| 359000.5 | 0 | 2 |
+| 359999.0 | 2 | 0 |
+
+Every launch completed four setup exchanges. Both fractional
+milliseconds exited with code 1 and a `timeoutMs` marker. The
+[profile](../../../desktop/review-runtime/profile/cordis.patch.yml#L72)
+converts this input to a Number. The [existing application](../../../app/services/official_review_host.py#L500)
+sends whole milliseconds. The frozen V10 host supplied a fractional
+number of seconds to the [unchanged gate](../harness.py), which
+multiplied by 1,000. Those traces retained neither the exact converted
+value nor the CLI diagnostic. The controls reproduce a sufficient
+cause at the same boundary. They cannot attribute every earlier
+failure retrospectively or explain either public 1,800 s history.
+
+### Prospective correction
+
+Use [the registered follow-up](qcpu_clock.py), SHA-256
+`2db428b83733a1b69144e28b4aa3b8dfb1d409b6460eb29927344422006a9181`
+including newline. Restrict changes to passing the remaining interval
+to the CLI as integer milliseconds and recording that handoff.
+Use floor division on the original monotonic nanoseconds. Do not pass
+through a floating-point conversion back to milliseconds. In this
+environment 5,893 of the 360,000 whole milliseconds do not round trip
+exactly through binary64 seconds. Fewer than 1,000,000 remaining
+nanoseconds means timeout. Neither the Rust limits, physical call
+limits, stage nor outer deadline may be extended. No backoff or retry.
+
+Keep the first series, all failures, unchanged Rust binary and original
+registration. Only the new host may open a separate set of 16 cold
+positions, using the same workloads, original worker order and exact
+comparison and eligibility tests above. Keep all scores separate.
+Apply the original conditional foreground rule prospectively to the
+new complete series alone. A control that reaches chat has no timing
+or outcome credit. No change to prompts, semantics or permissions.
+
+```sh
+python3 -B "$P/ft25/qcpu_clock.py"
+python3 -B "$P/ft25/test_qcpu_clock.py"
+python3 -B "$P/ft25/qcpu_startup.py" run "$R" start1
+python3 -B "$P/ft25/qcpu_startup.py" read "$R" start1
+```
+
+Only the last two commands need the staged CLI, prepared idle CPU
+host and an unused private directory for collection. The four clock
+checks include all allowed integer milliseconds, the submillisecond
+refusal, changed receipts and the full separate registration.
