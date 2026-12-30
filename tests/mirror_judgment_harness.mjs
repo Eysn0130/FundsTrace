@@ -778,7 +778,7 @@ for (const [where, open, sameCase, shown] of [['card open', true, true, true], [
 // Everything open between two books is one entry with one answer, beside the single questions.
 const coupled = (key, couple, more = {}) => ({ ...group(key, `${key}1`, `${key}2`), verdict: null, ...more, couple });
 const COUPLE = { id: 'c', questions: 7, payments: 8, sums: [{ currency: 'CNY', amount: '900.00' }], uneven: 1, oversize: 0 };
-const coupleButtons = groups => [...markupHtml(groups).matchAll(/<button[^>]*data-mirror-verdict="(\w+)"\s+data-mirror-couple="1"[^>]*data-locked="(\w+)"[\s\S]*?<\/button>/g)]
+const coupleButtons = groups => [...markupHtml(groups).matchAll(/<button[^>]*data-mirror-verdict="(\w+)"\s+data-mirror-couple="couple"[^>]*data-locked="(\w+)"[\s\S]*?<\/button>/g)]
   .map(([html, verdict, locked]) => ({ html, verdict, locked: locked === 'true' }));
 
 test('the questions of two books are answered together once, and each stays by itself', () => {
@@ -796,7 +796,7 @@ test('the questions of two books are answered together once, and each stays by i
 test('the answer about two books can be given though the other questions are not in view', () => {
   const marker = "  $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict)", from = app.indexOf(marker);
   const buttons = [['same', true, false], ['same', true, true], ['same', false, false]].map(([mirrorVerdict, couple, locked]) =>
-    ({ dataset: { mirrorVerdict, group: 'g1', locked: String(locked), ...(couple ? { mirrorCouple: '1' } : {}) } }));
+    ({ dataset: { mirrorVerdict, group: 'g1', locked: String(locked), ...(couple ? { mirrorCouple: 'couple' } : {}) } }));
   const context = vm.createContext({ $$: () => buttons, ready: true, visibleContextRows: () => [], mirrorSameUnavailable: () => false,
     selection: { data: { mirror_groups: [group('g1', '1', '2')] } } });
   vm.runInContext(app.slice(from, app.indexOf('\n  });\n', from) + 6), context);
@@ -812,7 +812,38 @@ test('an answer about two books says so in the request, also to take it back', a
   vm.runInContext(reviewCode, context);
   for (const [stands, verdict] of [[null, 'same'], ['separate', 'open'], ['separate', 'separate']]) {
     state.ctx = { context: { caseId: 1 }, data: { analysis_revision: 'r1', mirror_groups: [{ group_key: 'g1', verdict: stands, member_ids: ['1', '2'] }] } };
-    await context.submitMirrorDecision(state.ctx, 'g1', verdict, null, true).catch(() => {});
+    await context.submitMirrorDecision(state.ctx, 'g1', verdict, null, 'couple').catch(() => {});
   }
   assert.deepEqual(sent.map(body => [body.scope, body.verdict]), [['couple', 'same'], ['couple', 'open'], ['couple', 'separate']]);
+});
+
+// The pairs of the whole case that only an amount and a time bring together stand in one list.
+const listed = { ...coupled('g1', undefined), look_alikes: { questions: 23, sums: [{ currency: 'CNY', amount: '900.00' }], shown: 'f'.repeat(32) } };
+
+test('the list of the case shows number and sum, a page of pairs on demand, and no answer that they are transfers', () => {
+  const context = vm.createContext({ state: {}, mirrorJudgment: {}, esc: String, fmtCount: String, moneyHtml: (amount, currency) => `${currency} ${amount}`,
+    fmtTradeTime: row => row.trade_time });
+  vm.runInContext(reviewCode, context);
+  const plain = context.mirrorLookAlikesMarkup({}, [listed, { ...listed, group_key: 'g2' }]);
+  for (const text of ['23 对', 'CNY 900.00', '列出', '都不是同一笔']) assert.ok(plain.includes(text), text);
+  assert.ok(!plain.includes('data-mirror-verdict="same"') && !plain.includes('<li'));
+  const side = (id, account) => ({ id, account, holder: null, trade_time: '2041-03-05 10:00:00', amount: '40.00', currency: 'CNY' });
+  const open = context.mirrorLookAlikesMarkup({ lookAlikes: { offset: 20, limit: 20,
+    items: [{ group_key: 'g3', payer: side('7', 'SYN-A'), payee: side('8', 'SYN-B') }] } }, [listed]);
+  for (const text of ['data-look-alike="7"', 'SYN-A', 'SYN-B', '第 21–21 对', 'data-look-alike-page="0"']) assert.ok(open.includes(text), text);
+  assert.equal(context.mirrorLookAlikesMarkup({}, [coupled('g1', COUPLE)]), '');
+});
+
+test('the answer about the list names the list as shown, and a refusal for another list reads it again', async () => {
+  const sent = [], reads = [], state = { caseId: 1 };
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
+    state, mirrorJudgment: { decided: new Set(), round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
+    isCurrentCase: () => true, contextIsCurrent: item => state.ctx === item, contextEdgeIsCurrent: () => true, toast: text => reads.push(text), syncContextSelection() {},
+    loadGraph: async () => { reads.push('graph'); }, loadContext: async () => { reads.push('dialog'); },
+    api: async (_, options) => { sent.push(options.body); throw Object.assign(new Error('changed'), { status: 409, code: 'mirror_look_alikes_changed' }); } });
+  vm.runInContext(reviewCode, context);
+  state.ctx = { context: { caseId: 1 }, data: { analysis_revision: 'r1', mirror_groups: [listed] } };
+  await context.submitMirrorDecision(state.ctx, 'g1', 'separate', null, 'look_alikes');
+  assert.deepEqual([sent[0].scope, sent[0].verdict, sent[0].shown], ['look_alikes', 'separate', 'f'.repeat(32)]);
+  assert.deepEqual(reads, ['changed', 'graph', 'dialog']);
 });

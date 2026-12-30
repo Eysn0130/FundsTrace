@@ -21,7 +21,7 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
-from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
+from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorLookAlikePage, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
 from .models import DecisionReasonClasses
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
@@ -170,7 +170,16 @@ def mirror_decision(case_id: CaseId, body: MirrorDecisionRequest):
     from app import mirror_pairs
     cases.require_case(case_id)
     return mirror_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision,
-                               scope=body.scope)
+                               scope=body.scope, shown=body.shown)
+
+
+@router.get("/cases/{case_id}/mirror-look-alikes", response_model=MirrorLookAlikePage, operation_id="v1_mirror_look_alikes")
+def mirror_look_alikes(case_id: CaseId, offset: int = Query(0, ge=0, le=1_000_000), limit: int = Query(20, ge=1, le=64)):
+    """The case's open pairs that only an amount and a time bring together, a page at a time."""
+    from app import analysis_snapshot, db, mirror_couples
+    cases.require_case(case_id)
+    with db._lock:
+        return {**mirror_couples.look_alike_page(int(case_id), offset, limit), "analysis_revision": analysis_snapshot.revision(int(case_id))}
 
 
 @router.get("/cases/{case_id}/mirror-groups/{group_key}/pairs", response_model=MirrorPairPage,

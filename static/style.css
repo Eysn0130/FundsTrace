@@ -1857,6 +1857,8 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
   color: var(--text-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere;
 }
 .context-matches .sg-pair.suggested { border-inline-start: 3px solid var(--accent); padding-inline-start: 6px; }
+.context-matches .sg-pair-open { display: grid; gap: 2px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.context-matches .sg-pair:has(.sg-pair-open:hover) { border-color: var(--accent); }
 .context-matches .sg-pair-row b { margin-inline-end: 2px; font-weight: 650; }
 .context-matches .sg-pair-row time { font-variant-numeric: tabular-nums; }
 .context-matches .sg-pair-tags { color: var(--muted); }

@@ -1512,6 +1512,11 @@ def _mirror_groups(case_id, rows, anchor_id=None):
         for group in groups:
             if group["group_key"] == key:
                 group["couple"] = couple
+    if any(group["verdict"] is None and group["facts"].get("look_alike") for group in groups):
+        listed = mirror_couples.look_alike_set(mirror_couples.look_alikes(case_id))
+        for group in groups:
+            if group["verdict"] is None and group["facts"].get("look_alike"):
+                group["look_alikes"] = listed
     return groups
 
 

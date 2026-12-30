@@ -152,7 +152,8 @@ from .table_import import _ISO_CURRENCIES
 # v84: equal payments between two whole books of which one names the other, as many as receipts and each beside its own, are
 # proved as a set by their count (mirror_named._sets). A pair of two books without a relation is asked about where each is the
 # only row the other may be: two such pairs within a minute, or one within three seconds (mirror_couples).
-POLICY = "ledger-mirror-pairs-v84"
+# v85: of two books without a relation the other single pairs wait too, in one list of the whole case (mirror_couples.look_alikes).
+POLICY = "ledger-mirror-pairs-v85"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -5007,6 +5008,7 @@ class _Classes:
         self.retired = set()
         self.sets = []  # [the records of each set mirror_named proved by its count]
         self.lonely = set()  # the records that wait though only amounts and times bring their two books together (mirror_couples)
+        self.alike = set()  # those of them that stand in the list of the whole case
         self.beside = defaultdict(set)  # {record of a clear pair: rows of one amount it could be one with as well}
         self.coupled = set()  # the records that wait for the relation of their two books (mirror_couples)
         self.left_out = set()  # (payment, receipt) of _left_out: no relation ties them, so they are asked about by themselves
@@ -5655,6 +5657,8 @@ def rebuild(case_id):
             if members <= classes.lonely:
                 # Such a question leans to neither answer.
                 group["score"], group["facts"]["only_amount_and_time"] = 50, True
+            if len(members) == 2 and members <= classes.alike:
+                group["facts"]["look_alike"] = True
             if beside := set().union(*(classes.beside.get(member, ()) for member in members)) - members:
                 group["facts"]["beside"] = sorted(beside)
     _note_serials(case_id, groups, serials)
@@ -5983,7 +5987,7 @@ def pair_page(case_id, group_key, offset=0, limit=PAIR_PAGE, anchor=None):
                       for item in page]}
 
 
-def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="user", scope="group", model_proof=None):
+def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="user", scope="group", model_proof=None, shown=None):
     """Record one same-pair decision (append-only) and refresh the folds.
 
     Only an internal verified proposal may specify a model actor. A stale
@@ -5994,14 +5998,16 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     adjacent pair the user chooses (open PR review 7): the verdict is stated
     about that pair only. It works for oversized groups too, so each request
     stays within the request's member limit. ``scope="couple"``: what is said of the group is said of every open question
-    of the same two books, each answered on its own in one step, or taken back so (_checked_couple). A whole-group answer is refused
+    of the same two books, each answered on its own in one step, or taken back so (_checked_couple). ``scope="look_alikes"``: none of
+    the pairs in the list of the case (mirror_couples.look_alikes) is one transfer; ``shown`` names the list the user saw, and
+    another one is refused (409, ``mirror_look_alikes_changed``). A whole-group answer is refused
     (409, ``mirror_pair_scope_required``) for an oversized group, and "same"
     also when the suggested pairs do not pair every member.
 
     "open" takes a standing answer back: the records are read as if it had never been given.
     """
     from fastapi import HTTPException
-    from . import analysis_snapshot
+    from . import analysis_snapshot, mirror_couples
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
@@ -6012,15 +6018,19 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     if actor == "model" and verdict != "same":
         # That two rows are two payments is never a model's to write: both count already, and the question stays the user's.
         raise ValueError("a model may only settle a pair as one transfer")
-    if scope not in {"group", "pair", "couple"} or scope == "couple" and actor != "user":
-        raise HTTPException(422, "认定范围只能是整组、一对或两本账")
+    if scope not in {"group", "pair", "couple", "look_alikes"} or scope in {"couple", "look_alikes"} and actor != "user":
+        raise HTTPException(422, "认定范围只能是整组、一对、两本账或全案同额流水")
+    if scope == "look_alikes" and verdict == "same":
+        raise HTTPException(422, "全案同额流水只能一并认定为两笔，或撤回")
     named = {int(value) for value in member_ids}
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "mirror_pair_sides", "逐对认定须恰好指定付款、收款各一条记录")
     with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock, db.case_transaction(case_id):
+        if scope == "look_alikes" and verdict == "separate":
+            mirror_couples.unchanged(case_id, shown)
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
-        checked = (_checked_couple(case_id, group, named, verdict) if scope == "couple" else
+        checked = (_checked_couple(case_id, group, named, verdict, scope == "look_alikes") if scope in {"couple", "look_alikes"} else
                    _checked(case_id, group, named, verdict, actor, scope, model_proof))
         answered = answered_cards(case_id)
         decision_id = _store(case_id, checked)[0]
@@ -6232,8 +6242,8 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
             "sources": sources, "kept": kept}
 
 
-def _checked_couple(case_id, group, named, verdict):
-    """What one answer about two books states: the same of each of their open questions, as ``_checked`` has it for one of them.
+def _checked_couple(case_id, group, named, verdict, whole_case=False):
+    """What one answer about two books, or about the list of the ``whole_case``, states: the same of each of their open questions, as ``_checked`` has it for one of them.
     "Same" leaves out a question whose suggested pairs do not take in every record, and one ``_checked`` would refuse: they stay
     open. "Open" takes back whatever still stands of the step that answered these records."""
     from uuid import uuid4
@@ -6248,7 +6258,7 @@ def _checked_couple(case_id, group, named, verdict):
         return {"verdict": verdict, "actor": "user", "score_same": 0, "basis": json.dumps({"facts": {}, "score_same": 0}),
                 "stated": [(ids, {flow_id: sides[flow_id] for flow_id in ids}, key) for ids, (sides, key) in zip(stated, opens)],
                 "sources": _sources(case_id, {flow_id for ids in stated for flow_id in ids}), "kept": kept}
-    asked = mirror_couples.questions(case_id, {group}).get(group, [])
+    asked = mirror_couples.look_alikes(case_id) if whole_case else mirror_couples.questions(case_id, {group}).get(group, [])
     if named != next((set(one["sides"]) for one in asked if one["key"] == group), None):
         raise ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
     chosen = [(one, [sorted(one["sides"])] if verdict == "separate" else
@@ -6267,7 +6277,7 @@ def _checked_couple(case_id, group, named, verdict):
         against = mirror_cards.rivals(case_id, [pair for _, stated in chosen for pair in stated])
     if not chosen:
         raise ServiceError(409, "mirror_pair_scope_required", "这两本账之间没有可以一并认定的配对，请逐笔认定")
-    step, every = uuid4().hex, [ids for _, stated in chosen for ids in stated]
+    step, every = (mirror_couples._LIST if whole_case else "") + uuid4().hex, [ids for _, stated in chosen for ids in stated]
     sources = _sources(case_id, {flow_id for ids in every for flow_id in ids}.union(*against.values()))
     _pause_overturned(case_id, every, verdict)
     beside = defaultdict(dict)  # {record: {pair: decision}} of what stands already

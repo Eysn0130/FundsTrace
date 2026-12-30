@@ -8,7 +8,8 @@ Two parts:
   have a counterpart, the other holder's name beside a number, or one bank number on both rows. Of such a couple nothing stays
   silent that fits by amount, side and time (``WITHIN``, or the day where a row has no clock), unless one of the rows names
   somebody else. Of two books without a relation, two pairs of which each row is all the other may be, within a minute (``ALONE``), make
-  one; a single such pair waits where the clocks are ``AT_ONCE``, in a question that leans to neither answer. Nothing is folded
+  one; a single such pair waits in a question that leans to neither answer. Where the clocks are further apart than ``AT_ONCE``, or
+  one row has none, most only happen to look alike: those stand in one list of the whole case (``look_alikes``). Nothing is folded
   for any of it, however well it fits: money sent on through two further accounts of the same
   people at the same second reads just the same.
 - ``summary``, ``questions`` and ``answered``: the open questions whose rows stand in the same two books, taken together. One
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import timedelta
+import hashlib
 import json
 
 from . import account_keys, db, mirror_cards, mirror_pairs
@@ -25,7 +27,7 @@ from . import account_keys, db, mirror_cards, mirror_pairs
 DAYS, AMOUNTS, FIT = 3, 3, (8, 10)
 WITHIN = timedelta(minutes=10)
 # Seconds: two pairs of books without a relation this near make one, and a single pair AT_ONCE has a question of its own. Of single
-# pairs further apart three in four only happen to look alike (clocks moved by an hour, two hours and a day, real case, 2026-12-30).
+# pairs further apart, which one list of the case holds, three in four only happen to look alike (clocks moved by an hour, two hours and a day, real case, 2026-12-30).
 ALONE, AT_ONCE = 60, 3
 MARGIN = 10  # Seconds by which every other possible counterpart must stand further off than the nearest, for a pair to be clear.
 _NEAR = int(mirror_pairs.TOLERANCE.total_seconds()) + 59
@@ -169,7 +171,7 @@ def _clear(linked):
 def read(case_id, links, classes, settled, asked, apart=frozenset(), census=None):
     """[(payment row, receipt row)] that wait. ``settled``: the records decided; ``asked``: those that wait already: two of them
     keep the question they have; ``apart``: the pairs told apart, whose rows are free for others. ``classes.lonely`` takes the records of two books that nothing but amounts and times bring
-    together; ``classes.beside`` {record: the rows it could be one with, had it no clear counterpart}. ``census``: {what became of
+    together, ``classes.alike`` those of them that stand in the list of the case; ``classes.beside`` {record: the rows it could be one with, had it no clear counterpart}. ``census``: {what became of
     a pair: how many}."""
     holders = {}
     def called(name, book):
@@ -194,9 +196,7 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), census=None
         related |= more
         fitting = _rows_that_fit(case_id, links, classes, settled, related, None)
     single = _alone(fitting, related)
-    alone = {(one["payer"], one["payee"]) for one in single if one["gap"] <= AT_ONCE}
-    if census is not None:
-        census["single, not asked"] += len(single) - len(alone)
+    alone = {(one["payer"], one["payee"]): one["gap"] <= AT_ONCE for one in single}
     linked = defaultdict(dict)
     for one, payer, payee in fitting:
         if one["books"] in related and frozenset((payer["id"], payee["id"])) not in apart:
@@ -226,6 +226,10 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), census=None
                 continue
             if one["books"] not in proper:
                 classes.lonely |= both
+            if step == "without a relation" and not alone[payer["id"], payee["id"]]:
+                classes.alike |= both
+                if census is not None:
+                    census["in the list of the case"] += 1
             added |= both
             pairs.append(({**payer, "other": payer["payee_account"]}, {**payee, "other": payee["payer_account"]}))
         waiting |= added
@@ -244,7 +248,8 @@ def even(facts):
 def questions(case_id, keys):
     """{group: [every open question of the same two books]} of these open groups, itself among them; each as {key, facts, score,
     oversize, sides}. A group whose rows stand in more than two books is asked about by itself, and so is one payment the two
-    write in unlike amounts (mirror_unequal): what counts of it no answer about the others says."""
+    write in unlike amounts (mirror_unequal): what counts of it no answer about the others says. The pairs in the list of the
+    case are asked about there."""
     rows = db.q_raw("""with placed as materialized (
             select g.group_key,m.flow_id,m.side,coalesce(i.ledger,f.self_account) own from mirror_groups g
                 join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
@@ -259,7 +264,7 @@ def questions(case_id, keys):
     of = defaultdict(list)
     for row in rows:
         facts = json.loads(row["facts_json"])
-        if (facts.get("lead") or {}).get("payer"):
+        if (facts.get("lead") or {}).get("payer") or facts.get("look_alike"):
             continue
         of[row["one"], row["two"]].append({"key": row["group_key"], "facts": facts, "score": row["score_same"],
                                            "oversize": row["oversize"], "sides": dict(zip(map(int, row["ids"]), row["sides"]))})
@@ -289,13 +294,60 @@ def summary(case_id, groups):
                       "uneven": len(held) - len(answerable), "oversize": sum(bool(one["oversize"]) for one in held)}
     answers = _given(case_id) if any(group["verdict"] for group in groups) else {}
     for group in groups:
-        if group["verdict"] and (held := answers.get(_step_of(answers, map(int, group["member_ids"])))) and len(held) > 1:
-            found[group["group_key"]] = {"answered": len(held)}
+        if group["verdict"] and (held := answers.get(step := _step_of(answers, map(int, group["member_ids"])))) and len(held) > 1:
+            found[group["group_key"]] = {"answered": len(held), **({"whole_case": True} if step.startswith(_LIST) else {})}
     return found
 
 
+def look_alikes(case_id):
+    """The open pairs of the whole case that only an amount and a time bring together, more than AT_ONCE apart or without a clock:
+    [{key, facts, score, oversize, sides}], by time."""
+    rows = db.q_raw("""select g.group_key,g.facts_json,g.score_same,g.oversize,list(m.flow_id order by m.flow_id) ids,list(m.side order by m.flow_id) sides
+        from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key join flows f on f.id=m.flow_id
+        where g.case_id=? and g.verdict is null and json_extract_string(g.facts_json,'$.look_alike')='true'
+        group by all order by min(f.trade_time),g.group_key""", [case_id])
+    return [{"key": row["group_key"], "facts": json.loads(row["facts_json"]), "score": row["score_same"], "oversize": row["oversize"],
+             "sides": dict(zip(map(int, row["ids"]), row["sides"]))} for row in rows]
+
+
+def look_alike_set(held):
+    """How many pairs the list holds, their sum, and what tells this set from any other (``shown``)."""
+    sums = Counter()
+    for one in held:
+        sums[one["facts"]["currency"]] += mirror_pairs.Decimal(one["facts"]["amount"])
+    named = json.dumps(sorted((one["key"], one["facts"]["currency"], one["facts"]["amount"]) for one in held))
+    return {"questions": len(held), "sums": [{"currency": currency, "amount": format(amount, ".2f")} for currency, amount in sorted(sums.items())],
+            "shown": hashlib.md5(named.encode(), usedforsecurity=False).hexdigest()}
+
+
+def look_alike_page(case_id, offset, limit):
+    """One page of that list, each pair with the account, the holder and the time of its two rows."""
+    held = look_alikes(case_id)
+    page = held[offset:offset + limit]
+    rows = {row["id"]: row for row in db.q_raw("""select id,trade_time,amount,currency,self_account account,self_name holder from effective_flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for one in page for flow_id in one["sides"]})])}
+    def side(one, which):
+        row = rows[next(flow_id for flow_id, at in one["sides"].items() if at == which)]
+        return {"id": str(row["id"]), "trade_time": row["trade_time"].isoformat(sep=" ") if row["trade_time"] else None,
+                "amount": format(row["amount"], ".2f"), "currency": row["currency"], "account": row["account"] or None, "holder": row["holder"] or None}
+    return {**look_alike_set(held), "offset": offset, "limit": limit,
+            "items": [{"group_key": one["key"], "payer": side(one, "payer"), "payee": side(one, "payee")} for one in page]}
+
+
+def unchanged(case_id, shown):
+    """Refuse an answer about a list other than the one the user saw."""
+    from .services.cases import ServiceError
+    if (now := look_alike_set(look_alikes(case_id)))["shown"] != shown:
+        sums = "、".join(f"{'¥' if item['currency'] == 'CNY' else item['currency'] + ' '}{mirror_pairs.Decimal(item['amount']):,.2f}" for item in now["sums"])
+        raise ServiceError(409, "mirror_look_alikes_changed",
+                           f"待定的同额流水已变为 {now['questions']:,} 对，合计 {sums}，请重新核对" if now["questions"] else "已没有待定的同额流水")
+
+
+_LIST = "list:"  # What the step of an answer about the list of the case begins with.
+
+
 def _given(case_id):
-    """{step: {decision: its records' sides}} of the standing answers the user gave of two books in one step."""
+    """{step: {decision: its records' sides}} of the standing answers the user gave of two books, or of the list of the case, in one step."""
     facts, _, decisions = mirror_pairs._standing(case_id)
     standing = sorted({key for _, key in facts.values() if decisions[key]["actor"] == "user"})
     found = defaultdict(dict)

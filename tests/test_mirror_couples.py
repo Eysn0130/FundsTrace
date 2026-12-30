@@ -225,16 +225,17 @@ def _strangers(*gaps, ours=X, theirs=Y, names=("", ""), clock="10:00:00"):
 
 @pytest.mark.parametrize("gaps,more,rows", [
     ((0,), {}, 2), ((3,), {}, 2), ((3,), {"ours": "", "theirs": ""}, 2),
-    # Most single pairs further apart only happen to look alike.
-    ((4,), {}, 0), ((59,), {}, 0), ((-2,), {}, 2),
+    # Single pairs further apart, most of which only happen to look alike, wait in the list of the case.
+    ((4,), {}, 2), ((59,), {}, 2), ((61,), {}, 0), ((-2,), {}, 2),
     # Two within a minute are a relation, and what is further off is asked with them.
-    ((40, 50), {}, 4), ((40, 50, 500), {}, 6), ((40, 500), {}, 0), ((3,), {"names": ("欧阳戊己", "")}, 0),
-], ids=["same-second", "three-seconds", "nobody-named", "four-seconds", "a-minute", "receipt-first", "two", "two-and-one-further-off", "one-near", "somebody-else"])
+    ((40, 50), {}, 4), ((40, 50, 500), {}, 6), ((40, 500), {}, 2), ((3,), {"names": ("欧阳戊己", "")}, 0),
+], ids=["same-second", "three-seconds", "nobody-named", "four-seconds", "a-minute", "over-a-minute", "receipt-first", "two", "two-and-one-further-off", "one-near", "somebody-else"])
 def test_books_with_nothing_but_an_amount_and_a_time_in_common(client, make_case, gaps, more, rows):
     cid = _case(client, make_case, *_strangers(*gaps, **more))
     assert _rules(cid) == [] and _asked(cid)[0] == rows
     # Whether one or several: nothing but amounts and times speaks for them, and the question leans to neither answer.
     assert {(group["score_same"], group["facts"].get("only_amount_and_time")) for group in _open(cid)} <= {(50, True)}
+    assert len(mirror_couples.look_alikes(cid)) == (len(gaps) - (61 in gaps) - (500 in gaps) if rows == 2 and gaps[0] > 3 else 0)
 
 
 def test_a_second_payment_that_fits_as_well_makes_no_single_pair(client, make_case):
@@ -295,3 +296,95 @@ def test_a_number_that_meets_a_third_book_refuses_the_suggestion_and_not_the_que
     groups = _open(cid)
     couples = {couple["id"]: couple for couple in mirror_couples.summary(cid, groups).values()}
     assert _rules(cid) == [] and sorted((couple["payments"], couple["leaning"]) for couple in couples.values()) == [(4, False), (6, False)]
+
+
+def _look_alikes(third=30, *, day=False):
+    """Three books: one payment of the first looks like a receipt of the second, another like one of the third, and on demand two rows without a clock."""
+    one, two = _strangers(20)
+    three = _second_book(C, NAMES[C])
+    pairs = [(one, A, X, three, C, Y, "2041-03-08 10:00:00", third, "95.00")]
+    for payer, own, writes, payee, other, written, at, gap, amount in pairs:
+        payer[-1:-1] = [_row(own, B, -1, at, amount, "", "SYN-U7", account=writes)]
+        payee[-1:-1] = [_row(other, A, 1, str(datetime.fromisoformat(at) + timedelta(seconds=gap)), amount, "", "SYN-V7", account=written)]
+        payer[-2][NAME] = payee[-2][NAME] = ""
+    if day:
+        for rows, own, sign, number in ((two, B, -1, "SYN-U8"), (three, C, 1, "SYN-V8")):
+            rows[-1:-1] = [_row(own, A, sign, "2041-03-12", "170.00", "", number, account="")]
+            rows[-2][NAME] = ""
+    return one, two, three
+
+
+def _page(client, cid, **params):
+    response = client.get(f"/api/v1/cases/{cid}/mirror-look-alikes", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _none_of_them(client, cid, page, verdict="separate"):
+    group = next(group for group in _open(cid) + _answered(cid, "separate") if group["group_key"] == page["items"][0]["group_key"])
+    return client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": verdict, "scope": "look_alikes",
+        "shown": page["shown"], "analysis_revision": analysis_snapshot.revision(cid)})
+
+
+def test_the_list_of_the_case_is_answered_and_taken_back_in_one_step(client, make_case):
+    cid = _case(client, make_case, *_look_alikes(day=True))
+    page = _page(client, cid)
+    assert _rules(cid) == [] and (page["questions"], page["sums"]) == (3, [{"currency": "CNY", "amount": "305.00"}])
+    assert [item["payer"]["amount"] for item in page["items"]] == ["40.00", "95.00", "170.00"] and page["items"][1]["payee"]["account"] == C
+    assert [item["payer"]["amount"] for item in _page(client, cid, offset=1, limit=1)["items"]] == ["95.00"]
+    # Each stays a question of its own, and no couple asks about them.
+    assert len(_open(cid)) == 3 and mirror_couples.summary(cid, _open(cid)) == {}
+    assert _none_of_them(client, cid, page, "same").status_code == 422
+    _none_of_them(client, cid, page).raise_for_status()
+    assert _open(cid) == [] and _rules(cid) == [] and _page(client, cid)["questions"] == 0
+    [group, *others] = _answered(cid, "separate")
+    assert len(others) == 2 and mirror_couples.summary(cid, [group]) == {group["group_key"]: {"answered": 3, "whole_case": True}}
+    _none_of_them(client, cid, page, "open").raise_for_status()
+    assert _page(client, cid)["shown"] == page["shown"] and _answered(cid, "separate") == []
+
+
+@pytest.mark.parametrize("change", ["an answer", "a file"])
+def test_an_answer_about_a_list_that_changed_is_refused(client, make_case, change):
+    books = _look_alikes()
+    cid = _case(client, make_case, *(books if change == "an answer" else books[:2]))
+    page = _page(client, cid)
+    if change == "an answer":
+        _answer(client, cid, "same", "group", next(group for group in _open(cid) if group["group_key"] == page["items"][1]["group_key"])).raise_for_status()
+    else:
+        register(client, cid, book("three.csv", books[2], head=HEAD))
+    now = _page(client, cid)
+    assert (page["questions"], now["questions"]) == ((2, 1) if change == "an answer" else (1, 2))
+    # The revision is the present one: what the user saw decides.
+    refused = _none_of_them(client, cid, page)
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "mirror_look_alikes_changed"
+    assert f"{now['questions']} 对" in refused.json()["error"]["message"] and "¥" + now["sums"][0]["amount"] in refused.json()["error"]["message"]
+    assert _page(client, cid)["shown"] == now["shown"]
+
+
+def test_the_pairs_of_the_list_count_as_open_and_survive_a_new_calculation_and_a_package(client, make_case, monkeypatch):
+    from app import confirmed_totals
+    from app.services.decisions import pair_group
+    from test_mirror_pending_groups import export_import
+    cid = _case(client, make_case, *_look_alikes())
+    page, certain = _page(client, cid), confirmed_totals.Reading(cid)
+    ids = [int(item[side]["id"]) for item in page["items"] for side in ("payer", "payee")]
+    assert certain.state == "settled" and all(confirmed_totals.is_open(certain, one) for one in ids)
+    monkeypatch.setattr(pair_group, "MODEL_PATH", "synthetic")
+    assert pair_group.feed(cid) == []
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert _page(client, cid)["shown"] == page["shown"]
+    _, before = export_import(client, cid)
+    assert (_page(client, before)["questions"], _page(client, before)["sums"]) == (2, page["sums"])
+    _none_of_them(client, cid, page).raise_for_status()
+    certain = confirmed_totals.Reading(cid)
+    assert not any(confirmed_totals.is_open(certain, one) for one in ids)
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
+    assert _page(client, cid)["questions"] == 0
+    _, after = export_import(client, cid)
+    assert _page(client, after)["questions"] == 0
+    # Also there one step takes all of it back.
+    _answer(client, after, "open", "look_alikes", _answered(after, "separate")[0]).raise_for_status()
+    assert _page(client, after)["questions"] == 2

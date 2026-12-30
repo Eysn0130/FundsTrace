@@ -10786,7 +10786,7 @@
       },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. \"couple\" (``member_ids`` as for\n\"group\") says the same of every open question of the group's two books,\neach stored as an answer of its own, but for those whose records do not\npair up; \"open\" then takes back all that was answered in that step.\nA whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. \"couple\" (``member_ids`` as for\n\"group\") says the same of every open question of the group's two books,\neach stored as an answer of its own, but for those whose records do not\npair up; \"open\" then takes back all that was answered in that step.\n\"look_alikes\" (\"separate\" or \"open\" only) does so for the pairs of the\nwhole case that only an amount and a time bring together; ``shown`` is the\nlist the user saw, and any other is refused with 409\n``mirror_look_alikes_changed``.\nA whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -10813,10 +10813,23 @@
             "enum": [
               "group",
               "pair",
-              "couple"
+              "couple",
+              "look_alikes"
             ],
             "title": "Scope",
             "type": "string"
+          },
+          "shown": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shown"
           },
           "verdict": {
             "enum": [
@@ -10869,6 +10882,140 @@
           "analysis_revision"
         ],
         "title": "MirrorDecisionResult",
+        "type": "object"
+      },
+      "MirrorLookAlike": {
+        "additionalProperties": false,
+        "properties": {
+          "group_key": {
+            "title": "Group Key",
+            "type": "string"
+          },
+          "payee": {
+            "$ref": "#/components/schemas/MirrorLookAlikeRecord"
+          },
+          "payer": {
+            "$ref": "#/components/schemas/MirrorLookAlikeRecord"
+          }
+        },
+        "required": [
+          "group_key",
+          "payer",
+          "payee"
+        ],
+        "title": "MirrorLookAlike",
+        "type": "object"
+      },
+      "MirrorLookAlikePage": {
+        "additionalProperties": false,
+        "description": "One page of the case's open pairs that only an amount and a time bring together.",
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorLookAlike"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "questions": {
+            "title": "Questions",
+            "type": "integer"
+          },
+          "shown": {
+            "title": "Shown",
+            "type": "string"
+          },
+          "sums": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyAmount"
+            },
+            "title": "Sums",
+            "type": "array"
+          }
+        },
+        "required": [
+          "analysis_revision",
+          "questions",
+          "sums",
+          "shown",
+          "offset",
+          "limit",
+          "items"
+        ],
+        "title": "MirrorLookAlikePage",
+        "type": "object"
+      },
+      "MirrorLookAlikeRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account"
+          },
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Holder"
+          },
+          "id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Id",
+            "type": "string"
+          },
+          "trade_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Time"
+          }
+        },
+        "required": [
+          "id",
+          "trade_time",
+          "amount",
+          "currency",
+          "account",
+          "holder"
+        ],
+        "title": "MirrorLookAlikeRecord",
         "type": "object"
       },
       "MirrorPairCandidate": {
@@ -21500,6 +21647,134 @@
           }
         },
         "summary": "Mirror Group Pairs",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/mirror-look-alikes": {
+      "get": {
+        "description": "The case's open pairs that only an amount and a time bring together, a page at a time.",
+        "operationId": "v1_mirror_look_alikes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 64,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorLookAlikePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Mirror Look Alikes",
         "tags": [
           "v1"
         ]
