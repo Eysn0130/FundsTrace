@@ -745,7 +745,7 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
     pending row, a segment start or end inside the interval, or records of
     several members that no single segment orders is not closed (a break
     before the earlier neighbour only starts the segment). The rows come
-    with the earlier neighbour first; read-only.
+    with the earlier neighbour first; read-only. A posting two joined exports print is read once (``_read_once``).
 
     ``opening``: a record (or records, one of them) that needs no earlier neighbour where the ledger has none. Its written balance less its amount
     is what the account held before it, whatever came earlier. It must be the first in posting order, with its way stated
@@ -754,6 +754,7 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
     found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None)
     if found is None:
         return None
+    found = _read_once(case_id, found)
     if opening is not None:
         earlier = sum(row["trade_time"] < start for row in found.values())
         later = sum(row["trade_time"] > end for row in found.values())
@@ -763,6 +764,18 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
             rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, account, currency, found)) if found else None
             return rows if rows and _opens(case_id, rows[0], opening) else None
     return _closed(found, ledger_evidence(case_id, found))
+
+
+def _read_once(case_id, rows):
+    """The records without those that repeat another of them: two exports proved one ledger each print a posting, and the
+    join says which record repeats which. Two records not joined stay two, one held for a judgment too."""
+    from . import db
+    if not rows:
+        return rows
+    again = {row["flow_id"] for row in db.q_raw("""select flow_id from standing_ledger_leg_folds where case_id=? and held is null
+        and leg<>flow_id and flow_id in (select unnest(?::bigint[])) and leg in (select unnest(?::bigint[]))""",
+        [case_id, list(rows), list(rows)])}
+    return {key: row for key, row in rows.items() if key not in again} if again else rows
 
 
 # What comes after the rows that posting numbers order is read this far: their numbers and the next printed balance.
@@ -778,6 +791,7 @@ def _numbered(case_id, account, currency, found):
     later = db.q_raw(f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time
         from {scoped_flows.of(case_id, [account])} where self_account=? and currency=? and trade_time>?
         order by trade_time,id limit ?""", [account, currency, max(row["trade_time"] for row in found.values()), NUMBERED_REACH])
+    later = list(_read_once(case_id, {int(row["id"]): row for row in later}).values())
     notes = event_resolution.ledger_metadata(case_id, [*found, *(int(row["id"]) for row in later)])
     read = [notes.get(str(key)) or {} for key in found]
     if not all(note.get("posting_order") and note.get("order_scopes") and note.get("order_basis") != BASIS
