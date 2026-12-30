@@ -4,6 +4,8 @@ The reader may refuse a stale view. Only the writer can retire its
 authority and publish a new revision. The retained bytes are checked
 directly, never inferred from file size, time or a rollback copy.
 """
+from contextlib import contextmanager
+
 from fastapi import HTTPException
 
 from . import db
@@ -37,14 +39,35 @@ def _requirements(case):
 
 def changed(case):
     """Book and reversal evidence in the caller's committed view."""
+    return _changed(case, _requirements(case))
+
+
+def _changed(case, required):
     from . import listed_books
-    books, held = _requirements(case)
+    books, held = required
     seen = listed_books._observe(case, (books or {}).keys() | (held or {}).keys())
 
     def different(required):
         return required is None or any(seen[key] != kept for key, kept in required.items())
 
     return different(books), different(held)
+
+
+@contextmanager
+def answering(case):
+    """Bind the answer to the evidence that made the question possible.
+
+    Use inside the decision transaction. A rebuild can itself retire a
+    dependency, so check the starting set again before allowing a commit.
+    A failed check rolls back both the journal and its derived effects.
+    """
+    original = _requirements(case)
+    if any(_changed(case, original)):
+        _deny(_defer(case))
+    yield
+    current = _requirements(case)
+    if any(_changed(case, original)) or (current != original and any(_changed(case, current))):
+        _deny(_defer(case))
 
 
 def capture(case):

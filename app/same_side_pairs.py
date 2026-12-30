@@ -1911,7 +1911,9 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
     named = sorted({int(value) for value in member_ids})
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "same_side_pair_invalid", "须恰好指定同一组的两条记录")
-    with db.case_headroom("same_side_decision", case_id), tracing.following(case_id), db._lock, db.transaction():
+    from . import statement_support
+    with (db.case_headroom("same_side_decision", case_id), tracing.following(case_id),
+          db._lock, db.transaction(), statement_support.answering(case_id)):
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
         members = {row["flow_id"] for row in db.q_raw(

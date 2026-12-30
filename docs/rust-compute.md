@@ -210,3 +210,9 @@ FUNDS_TRACE_NATIVE=0 .venv/bin/python -B scripts/test.py -q tests/test_ledger_re
 `own_transfers` 的输入摘要按同一事务中的实际范围检查取消登记。库级须查所有案件，案件级只查本案。没有取消登记时仍要排除冲正和非资金原行。原始本方与对方证据先按原优先级固定对方的首个有效格，随后才核号码完整及是否等于本方。不改占位词、科学记数、遮号和原文声明的判定。
 
 原行两端已相同就须核实完整键。即使很小的案也须查到最后一行，查过所有可能的改写及关联卡，原件也无本方声明，才可省去全套键联查。旧的内部调动仍须撤销并向调用方报告变化。用 `tests/test_opening_account_keys.py`、`tests/test_own_mention_order.py`、`tests/test_own_transfer_probe.py` 和 `tests/test_own_account_transfers.py` 中原限大表检查。关闭原生模块可走完整投影和原格表达式。
+
+### 配对问题使用的原件
+
+两侧与同侧的 v1 取页从同一次提交读取成员、原始行号、金额及修订号。使用 `analysis_snapshot.beside_writes` 的整案读准入。借用内存的大写入仍有原来的限制。原件校验在准入与读成后均须成立。核验失败的请求不交付旧页，退出快照后安排重查。
+
+判定所在的写事务以 `statement_support.answering` 保留本次出题所依赖的正反见证。写入后重核原要求，如派生要求改变也查新要求。拒答会连同本次判定、派生及修订一起回滚。依据未改变时仍按原判定规则、原修订检查和作用范围办。两种读法都需要这道检查，不新增包内凭据。复测见 `tests/test_candidate_pair_support.py`。回退到没有这道检查的旧程序前，必须隔离原件已经变化、尚未核清的案件。

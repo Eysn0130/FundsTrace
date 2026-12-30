@@ -194,11 +194,7 @@ def mirror_group_pairs(case_id: CaseId, group_key: str = Path(pattern=r"^[0-9a-f
                        offset: int = Query(0, ge=0, le=_PAIR_OFFSET_MAX), limit: int = Query(20, ge=1, le=64),
                        anchor: str | None = Query(None, pattern=r"^[1-9][0-9]{0,18}$")):
     """Candidate pairs of one pending same-pair group, a page at a time."""
-    from app import analysis_snapshot, db, mirror_pairs
-    cases.require_case(case_id)
-    with db._lock:
-        page = mirror_pairs.pair_page(int(case_id), group_key, offset, limit, anchor)
-        return {**page, "analysis_revision": analysis_snapshot.revision(int(case_id))}
+    return cases.candidate_pairs(case_id, group_key, offset, limit, anchor, same_side=False)
 
 
 @router.post("/cases/{case_id}/same-side-decisions", response_model=SameSideDecisionResult,
@@ -217,14 +213,7 @@ def same_side_group_pairs(case_id: CaseId, group_key: str = Path(pattern=r"^[0-9
                           offset: int = Query(0, ge=0, le=_PAIR_OFFSET_MAX), limit: int = Query(20, ge=1, le=64),
                           anchor: str | None = Query(None, pattern=r"^[1-9][0-9]{0,18}$")):
     """Pairs of one same-side pending group, a page at a time."""
-    from app import analysis_snapshot, db, same_side_pairs
-    from app.services.cases import ServiceError
-    cases.require_case(case_id)
-    with db._lock:
-        page = same_side_pairs.pair_page(int(case_id), group_key, offset, limit, anchor)
-        if page is None:
-            raise ServiceError(404, "same_side_group_changed", "同侧待核分组已变化，请重新打开追踪核对")
-        return {**page, "analysis_revision": analysis_snapshot.revision(int(case_id))}
+    return cases.candidate_pairs(case_id, group_key, offset, limit, anchor, same_side=True)
 
 
 @router.get("/cases/{case_id}/imports", response_model=ImportSessionList, operation_id="v1_import_sessions")

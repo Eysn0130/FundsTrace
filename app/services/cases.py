@@ -206,6 +206,21 @@ def ledger_status(case_id):
             "ledgers_unread": account_identity.unread(cid)}
 
 
+@analysis_snapshot.beside_writes("case_pairs")
+def candidate_pairs(case_id, group_key, offset, limit, anchor, *, same_side):
+    """The candidate page and revision must describe one committed reading."""
+    from app import mirror_pairs, same_side_pairs, statement_support
+    cid = require_case(case_id)
+    reader = same_side_pairs if same_side else mirror_pairs
+    page = reader.pair_page(cid, group_key, offset, limit, anchor)
+    if page is None:
+        raise ServiceError(404, "same_side_group_changed", "同侧待核分组已变化，请重新打开追踪核对")
+    revision = analysis_snapshot.revision(cid)
+    # A retained file can disappear or return during the group scan.
+    statement_support.require(cid)
+    return {**page, "analysis_revision": revision}
+
+
 @analysis_snapshot.beside_writes("case_stats")
 def stats(case_id):
     from app import account_identity, evidence_resolution, event_resolution, funds_projection
