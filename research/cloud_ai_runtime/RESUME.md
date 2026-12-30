@@ -25,17 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M98 Verify V8 notification and teardown in both orders
-Verified parent 86f0a500bfb04d3c8621361e52489d15859be593.
-Observer 316fc84f binary 588a28a6 on unchanged M22 4cc957b0,
-receipt d9a2abeb. Healthy 80/80 matched both frozen replies. All
-40 short offers timed out, no early denial. Past-cutoff P95 71.204
-to 3.323 ms, removal P95 121.570 to 123.004 ms. No early reuse.
-See ft25/DEADLINE.md. All 24 checks passed. Alias 5c68895f
-reproduced. Peer 2a8ecb858a3f9a96bbb68c0a0d3f52ea7d4b0238.
-No live jobs. Next add V9 host and readers, verify against M94/M95,
-run controls and register development then fresh independently.
-Keep M22 partial unopened and earlier failures and refusals intact.
+### M99 Bind V9 isolated host and independent comparison
+Verified parent 6e6f71034f16b34c95c4b0c322ee001567dcf197.
+Use ft25/LANES.md. Rust 814799d6 binary 95bf5ac6 with M22 4cc957b0.
+All 30 focused checks passed. Verified two clean builds, staged copy,
+17 immutable inputs, 24 development packets and M79 prior. No V9
+model exposure yet. Peer 2a8ecb858a3f9a96bbb68c0a0d3f52ea7d4b0238.
+Next exercise seven isolated process controls. Preserve native
+failures. Verify controls before independently committing development
+and later fresh sets. Keep all prior failures including the opened
+pilot and unresolved abstentions. No live jobs. The incomplete M22
+campaign remains unopened and cannot be resumed.
 
 ## Permanent priority · ordinary Windows laptops
 

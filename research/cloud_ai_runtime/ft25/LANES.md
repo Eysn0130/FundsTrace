@@ -161,3 +161,139 @@ python3 -B "$P/ft25/lanes_build.py" verify "$revision" "$file" "$receipt_sha256"
 Append `"$R" first` for comparison with both private builds and the
 staged copy. Check the returned identity against `approved`. Any drift
 ends qualification. These pins leave every earlier binary unchanged.
+
+## Host and independent evidence
+
+The [operator](lane_panel.py) pins the source tree, builds, workload
+generator, existing scorers, release reader, script dependencies and
+the 14 positions. It starts [the host](lane_live.py) in a fresh
+loopback-only PID and network namespace with explicit, read-only
+mounts. Only registered data and executables enter. The host cannot
+see the commitment, secret seed, answer key, scorers, earlier logs or
+unrelated tools. Every generation binds a live adapter, process group,
+server, owner, executable, flags, launch record and loopback listener.
+Before accepting a result the host checks the original input, complete
+response, authority, deadline and both workers. A missed host deadline
+withholds the return even if the server later produces output.
+
+Control and candidate use the same first arrival before supervisor
+startup. Each subsequent wave has a new origin before any of its
+submissions. M22 receives the remaining whole milliseconds, rounded
+down. V9 receives the absolute cutoff once. Reversal changes the
+binding. No replacement, load splitting, result cache, shorter
+request or budget reset. A refusal stops that series. The boundary
+reader checks the stamp chain and an optional answer-free refusal
+summary. It cannot award correctness and never opens measurements.
+After a reconnect use the boundary reader before any further action.
+An interrupted position must remain closed to scoring.
+
+The [private reader](lane_results.py) requires complete, ordered
+materials and stamps before recomputing every label, original value,
+currency sum, row identity and rival. Choice, probability vector,
+confidence and zero generated tokens are checked independently on
+each role. [The public reader](lane_verify.py) checks the inventory,
+latencies, FIFO, ownership, overlap, generation, capacity, counts and
+comparisons using only the committed projection. Historical comparison
+uses ordered response digests from all four
+[original development runs](../evidence/judges-dev.json).
+It is inapplicable to fresh sources. The public verifier cannot
+re-observe a live process or recalculate omitted answers.
+
+All row clocks are offsets from the wave origin in nanoseconds.
+`rank` is the completion order within that wave. `queue` retains
+the M22 supervisor field in nanoseconds, null on V9. Control issue
+means submission of the pair. V9 issue means sending one role.
+Use arrival to native start for a common comparison. Native intervals
+cover the full non-generative request. Distinct-owner overlap counts
+wall time once while at least two owners have live native calls.
+
+Per visit charge the preparation of one complete input set, collection
+from resource checks through namespace exit and binary readback, and
+the final independent read of the position. Report namespace wall
+separately. CPU includes namespace child accounting and measured
+preparation and readback process CPU. Namespace setup by the outer
+launcher and the sampler's own CPU are outside that child count.
+RSS is sampled every 50 ms. Aggregate tree RSS can count mapped pages
+more than once. Anonymous RSS and memory events are separate. Check
+the minimum slack beyond the complete admission envelope on V9.
+No equivalent telemetry is inferred for M22.
+
+## Required controls before collection
+
+Run [the seven controls](lane_controls.py) once in order. Each uses
+the M79 development packet in three distinct grants. The
+[fault host](lane_fault.py) verifies server ownership and an established
+local connection. For the three signal tests it uses a process
+descriptor for the rechecked D3 child inside that isolated namespace.
+It cannot signal an existing external job.
+
+1. Drop the trusted input pipe while both roles have been dispatched.
+2. Withdraw the live grant before delivery.
+3. Stop D3, wait for the next D1 dispatch, then cancel the half pair.
+4. Terminate only the owned D3 worker during a request.
+5. Stop D3 and keep the full 180-second cutoff while D1 continues.
+6. Complete three pairs on the widest profile. Send new IDs with the retired grants.
+7. Reopen the controller and present the old boot challenge before load.
+
+Require no subsequent pair delivery, no surviving worker and the
+specific refusal for each control. Preserve differing worker-exit
+codes. Keep any prior response drift. None of the controls is a
+throughput sample or a retry of an earlier attempt.
+
+```sh
+set -eC
+umask 077
+for part in lane_plan lanes_build lane_host lane_verify lane_readback
+do
+  python3 -B "$P/ft25/test_${part}.py"
+done
+ref=$(git rev-parse HEAD)
+program="$P/ft25/lane_controls.py"
+python3 -B "$program" exercise "$R"
+python3 -B "$program" publish "$R" "$ref" > "$R/ft25/lanes_controls.public"
+```
+
+### Two independent commitments
+
+Only after the control check, choose `family=development`.
+Use `family=fresh` once the development set has closed and verified.
+The second commitment uses a new 192-bit draw outside the checkout.
+Do not reuse the historical partial M22 experiment or its inputs.
+These programs expect the isolated lab root from [RUN.md](../RUN.md),
+a verified development set and the dedicated verified binaries above.
+
+```sh
+set -eC
+umask 077
+panel="$P/ft25/lane_panel.py"
+frozen="$R/ft25/lanes_${family}.freeze"
+python3 -B "$panel" freeze "$R" "$family" > "$frozen"
+python3 -B "$panel" check "$R" "$family" "$frozen"
+```
+
+Review the aggregate-only commitment. Publish it under
+`evidence/ft25_lanes_${family}_frozen.json` and verify the exact remote
+commit before any exposure. Keep checkout, workload and binaries
+fixed throughout that series.
+
+```sh
+spec="$P/evidence/ft25_lanes_${family}_frozen.json"
+ref=$(git rev-parse HEAD)
+python3 -B "$panel" check "$R" "$family" "$spec"
+python3 -B "$panel" run "$R" "$family" "$spec" "$ref"
+python3 -B "$panel" boundary "$R" "$family" "$spec" "$ref"
+out="$R/ft25/lanes_${family}.public"
+python3 -B "$P/ft25/lane_results.py" "$R" "$family" "$spec" "$ref" > "$out"
+```
+
+The synthetic readback tests exercise the measurement arithmetic
+with artificial events in a temporary directory. They never start
+a server and earn no performance credit. Live execution and public
+verification are separate steps.
+
+Before exercising any new model process, all 30 plan, build, host
+and readback checks passed. The operator matched the 17 earlier
+immutable source inputs, both independent binaries, the staged copy,
+24 development packet identities, 36 original rows and the M79 prior.
+There are 35 ordered comparisons per complete set. This preparation
+does not qualify a measured profile.
