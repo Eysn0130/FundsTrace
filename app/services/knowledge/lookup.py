@@ -147,10 +147,14 @@ def _published(case, binding):
         else:
             folder = current.root / current.head
             view = library.snapshot(current.root, current.head)
-            if (not all(isinstance(doc["name"], str) and all(
-                    isinstance(c["content"], str) and type(c["chunk_index"]) is int for c in doc["chunks"])
-                        for doc in view["documents"]) or not all(isinstance(p, dict) for p in view["pages"])):
+            if (not isinstance(view["documents"], list) or not isinstance(view["pages"], list)
+                    or not all(isinstance(p, dict) for p in view["pages"])):
                 raise ValueError("Unexpected view")
+            for doc in view["documents"]:
+                if (not isinstance(doc["name"], str) or not isinstance(doc["chunks"], list)
+                        or not all(isinstance(c["content"], str) and type(c["chunk_index"]) is int
+                                   for c in doc["chunks"])):
+                    raise ValueError("Unexpected view")
             yield folder, view
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, sqlite3.Error) as error:
         raise Unavailable("Knowledge base could not be read") from error

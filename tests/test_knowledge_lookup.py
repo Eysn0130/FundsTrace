@@ -312,6 +312,31 @@ def test_a_knowledge_base_that_cannot_be_read_is_unavailable_not_empty(tmp_path,
             lookup.wiki_page("7", "投资收益")
 
 
+@pytest.mark.parametrize("field", ["documents", "pages", "chunks"])
+@pytest.mark.parametrize("tool", ["search", "wiki"])
+def test_malformed_collections_are_not_empty_results(tmp_path, monkeypatch, field, tool):
+    path = _edition(tmp_path, monkeypatch) / "view.json"
+    grant = lookup.bind("7")
+
+    def read():
+        if tool == "search":
+            return lookup.search("7", "report", binding=grant, for_review=True)
+        return lookup.wiki_page("7", "investment", binding=grant)
+
+    assert read()
+    view = library.read(path)
+    if field == "documents":
+        view["pages"] = []  # No dangling reference to cause a separate refusal.
+    target = view["documents"][0] if field == "chunks" else view
+    target[field] = {}
+    library.write(path, view)
+    with pytest.raises(lookup.Unavailable):
+        read()
+
+    library.write(path, {"documents": [], "pages": []})
+    assert read() == ([] if tool == "search" else None)
+
+
 def test_the_query_is_ported_from_the_shipped_engine():
     # A new engine release can change the index or the query: port it again, then move PORTED_FROM.
     pinned = json.loads((app_paths.ROOT / "scripts/knowledge/upstream.json").read_text(encoding="utf-8"))["weknora"]
