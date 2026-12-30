@@ -86,6 +86,11 @@ The first two runs isolated the difference to the hover option in these profiles
 | --- | --- | --- | --- | --- |
 | 1000 | 103379 | 103379 / 0 | 103379 / 0 | 0 |
 | 1001 | 17973 | 17973 / 0 | 17973 / 0 | 0 |
+| 7999 | 16750 | 16750 / 0 | 16750 / 0 | 0 |
+| 8000 | 13777 | 13777 / 0 | 13777 / 0 | 0 |
+| 8001 | 12278 | 12278 / 0 | 12278 / 0 | 0 |
+
+The three larger tests used the same command with `--n 7999`, `--n 8000` and `--n 8001`. In each one, the original configurations failed on the selected frame alone. Both pairs at equal settings matched across all five views, including the post-close image, the checked pages and original articles. On either renderer a single extra draw removed the difference to both full references in this centered camera. These tests each use one independent opening sequence with the first two pages where available. The full walks below do not redraw after capture.
 
 ### Camera with a local counterparty
 

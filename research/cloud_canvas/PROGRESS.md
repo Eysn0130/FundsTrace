@@ -243,3 +243,9 @@ The 8000 opening exchanges are active. Next check passive model state against bo
 [Changing only two opening positions per group](ORDER.md#exchanging-only-two-items-at-opening) altered selection fields on exactly the two first node and two first edge identities. At opening, each group had 7999 passive items per arm. The affected identities were the only passive-set differences. After editing there were no passive items in either group and the model differences remained. The later-slot exchange changed the global group order only. The two exchanges produced no between-order changes to focus, measured shapes or pixels. All 16 live frames differed from their own reference draws. Both strict failures remain.
 
 The three centered camera runs are underway. Next check direct access and pan results, then the corresponding opening exchanges at 7999 and 8001 and the frozen V6 edit and interaction suites. Keep the separate viewport option and discovery trial off those measurements.
+
+## M92 · 2026-12-30 UTC · centered camera across the boundary
+
+The four-arm [centered hover tests](ORDER.md#centered-fan-results) failed strictly at 7999, 8000 and 8001. The repaint changed 16750, 13777 and 12278 pixels respectively after closing the drawer. Both reference draws agreed in this camera. Across renderers, all 30 paired views at equal settings matched. The counterparty-visible regression at M90 remains.
+
+The 7999 access check started. Next review the caption and header trials, then the direct pan, remaining opening controls and frozen V6 suites. The separate viewport and discovery options will follow the frozen profiles.
