@@ -4966,7 +4966,8 @@ def _charges_taken_back(facts, ledgers):
     return {(back["path"], back["row"]) for back in facts if (back.get("charge") or ("",))[0] == "back" and not _says(back) and _pairable(back)
             and any(_same_party(fact, back) and ledgers.moment(fact) <= ledgers.moment(back) and ledgers.place(fact) < ledgers.place(back)
                     and _days(fact, back) <= ADJACENT_DAYS and (fact["charge"][1] == back["charge"][1] or back["charge"][1][:2] in {"收费", "收費", "费用", "費用"})
-                    and ledgers.went(back) == _turned(ledgers.way(fact)) and ledgers.balance(fact) is not None and ledgers.returned(fact, back)
+                    # Money received as a charge (代收手续费) and then paid under these words may as well be what the bank asks.
+                    and ledgers.way(fact) == "out" and ledgers.went(back) == "in" and ledgers.balance(fact) is not None and ledgers.returned(fact, back)
                     for fact in paid[_book(back), back["amount"]])}
 
 

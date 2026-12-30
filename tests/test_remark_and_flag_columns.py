@@ -233,6 +233,13 @@ def test_beside_another_payment_the_charge_for_a_reversal_still_counts(paid, wor
     assert _counted(plan) == [1, 2, 3] and bool(_dots(plan)) == asks
 
 
+@pytest.mark.parametrize("received", ["手续费", "代收手续费"])
+def test_a_charge_received_is_not_taken_back_by_what_the_bank_asks_for_a_reversal(received):
+    """The bank pays the holder a charge and then asks the same sum for a reversal: two payments, or one taken back."""
+    plan = _read({"摘要": ["工资", received, "冲正手续费"]}, base=BASE[:1] + [("2026-05-02 08:05:00", "收", "100.00", "1000.00", "A2"), ("2026-05-03 09:00:00", "付", "100.00", "900.00", "A3")])
+    assert _counted(plan) == [1, 2, 3] and 3 in _dots(plan)
+
+
 @pytest.mark.parametrize("last", [("2026-05-03 09:00:00", "付", "100.00", "1100.00", "A3"), ("2026-05-20 09:00:00", "收", "100.00", "1300.00", "A3"),
                                   ("2026-05-03 09:00:00", "收", "90.00", "1290.00", "A3"), ("2026-05-03 09:00:00", "收", "100.00", "", "A3")])
 def test_a_charge_that_did_not_come_back_by_the_balance_counts(last):
