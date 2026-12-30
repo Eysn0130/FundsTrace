@@ -7902,7 +7902,7 @@ def _labelled_in_other_words(block, digits):
             before = None
             key = table_structure_reading.number_key(number)
             account = _ACCOUNT_IN_LABEL.search(label) and not _NOT_OF_AN_ACCOUNT.search(label)
-            if (_time(number) is not None or _OTHERS_WORD.search(label) or not (8 if account else 12) <= len(key) <= 23
+            if (len(label) < 2 or _time(number) is not None or _OTHERS_WORD.search(label) or not (8 if account else 12) <= len(key) <= 23
                     or not account and (_OTHER_NUMBER_WORD.search(label) or _FOOT_LABEL.fullmatch(label) or _PLAIN_LABEL.fullmatch(label)
                                         or table_unseen_headings._identity_card(key) or _NOT_OF_AN_ACCOUNT.search(label))):
                 continue
