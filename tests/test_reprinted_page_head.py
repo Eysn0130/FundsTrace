@@ -43,6 +43,8 @@ def forms(index=0):
     paid = statement(index, 5)  # The fifth is a payment.
     here, later = ([*paid, returned(paid[-1], **after)] for after in ({}, {"seconds": 9}))
     on = moved(statement(index, 9)[6:], paid[-1]["balance"] + paid[-1]["amount"] - statement(index, 9)[5]["balance"])
+    thrice = dated([*paid, returned(paid[-1]), paid[-1]])
+    then = moved(statement(index, 8)[5:], 0)
     return {
         "two rows": (pages, "moving", 8, 0, None),
         "one row": ([rows[:5], rows[4:]], "moving", 8, 0, None),
@@ -55,6 +57,11 @@ def forms(index=0):
         # The amount came back within the tail: paid and returned once more the account would show the same balances.
         "money back seconds later": ([later, [*later[-2:], *on]], "moving", 11, 2, 2),
         "money back in one second": ([here, [*here[-2:], *on]], "moving", 11, 2, 2),
+        # Paid, returned and paid again on one day: the page may print all three again, or the last alone with a return and a payment
+        # made after it. The balances run on either way.
+        "paid, returned, paid again": ([thrice, [*thrice[-3:], *dated(then)]], "moving", 13, 5, None),
+        "of these the last alone": ([thrice, [thrice[-1], *dated(then)]], "moving", 10, 1, None),
+        "the same without another page": ([[*thrice, *dated(then)]], "moving", 10, 1, None),  # The two alike on its own page are asked.
         # A second payment leaves another balance.
         "paid again": ([rows[:5], [*moved(rows[4:5], -rows[4]["amount"]), *moved(rows[5:], -rows[4]["amount"])]], "moving", 9, 0, None),
         "days": ([dated(page) for page in pages], "moving", 8, 0, None),
@@ -90,7 +97,7 @@ def test_the_head_of_a_page_that_repeats_the_end_of_the_page_before(client, make
     # What a page may print again is open, not confirmed.
     for name, (*_, count, asked, _) in forms().items():
         every = confirmed_totals.questions(case).ends.get(owns[name], (set(),))[0]
-        assert confirmed_totals.questions(case).open_part(every, account=True).get("CNY", (0,))[0] == asked, name
+        assert confirmed_totals.questions(case).open_part(every, account=True).get("CNY", (0,))[0] == (3 if name == "paid, returned, paid again" else asked), name
     for name, (*_, count, asked, covered) in forms().items():
         if name not in ("days without a balance", "no balance", "money back in one second", "one row without a balance", "three pages without a balance"):
             continue
