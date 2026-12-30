@@ -334,7 +334,8 @@ def test_transfer_requires_each_actual_host_check(current_host, check):
 
 
 @pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json",
-                                  "runtime-unpack.cjs"])
+                                  "file-transfer.cjs", "transfer-profile.cjs", "runtime-unpack.cjs",
+                                  "zstd-worker.cjs", "zstd-encoder.wasm"])
 @pytest.mark.parametrize("change", ["missing", "changed"])
 def test_transfer_rejects_missing_or_changed_startup_shell_source(current_host, name, change):
     files, original, package, _ = current_host
@@ -421,6 +422,26 @@ def test_reviewed_main_source_requires_optional_module_even_if_report_omits_it(v
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_transfer_service_pair_follows_the_reviewed_main_import_only(newline):
+    files, report, package = fixture(True, version="0.2.1", brand=True)
+    for name in SHELL_HOST_FILES:
+        files[name] = f"synthetic reviewed {name}\n".encode()
+        report["hostFiles"][name] = hashlib.sha256(files[name]).hexdigest()
+    main_import = b"const transfers = require('./file-transfer.cjs');" + newline
+    files["main.cjs"] += b"// " + main_import
+    report["hostFiles"]["main.cjs"] = hashlib.sha256(files["main.cjs"]).hexdigest()
+    verify_host_report(report, "0.2.1", package, files.__getitem__)
+    for name in ("file-transfer.cjs", "transfer-profile.cjs"):
+        files[name] = f"synthetic reviewed {name}\n".encode()
+        report["hostFiles"][name] = hashlib.sha256(files[name]).hexdigest()
+        with pytest.raises(AssertionError):
+            verify_host_report(report, "0.2.1", package, files.__getitem__)
+    files["main.cjs"] += main_import
+    report["hostFiles"]["main.cjs"] = hashlib.sha256(files["main.cjs"]).hexdigest()
+    verify_host_report(report, "0.2.1", package, files.__getitem__)
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
 def test_reviewed_model_download_import_requires_its_module_and_manifest(newline):
     files, report, package = fixture(True, version="0.2.1", brand=True)
     for name in SHELL_HOST_FILES:
@@ -463,6 +484,10 @@ def test_transfer_reads_root_license_and_desktop_assets_from_candidate_commit(cu
     assert ["git", "show", f"{commit}:LICENSE"] in requested
     assert ["git", "show", f"{commit}:desktop/startup.cjs"] in requested
     assert ["git", "show", f"{commit}:desktop/source-copies.cjs"] in requested
+    assert ["git", "show", f"{commit}:desktop/file-transfer.cjs"] in requested
+    assert ["git", "show", f"{commit}:desktop/transfer-profile.cjs"] in requested
+    assert ["git", "show", f"{commit}:desktop/zstd-worker.cjs"] in requested
+    assert ["git", "show", f"{commit}:desktop/zstd-encoder.wasm"] in requested
 
 
 @pytest.mark.parametrize("name", ["assets/icon.png", "assets/icon.ico"])
@@ -631,3 +656,30 @@ def test_icon_transfer_rejects_other_executable_unapproved_or_incomplete_pe_evid
     report[entry][field] = wrong
     with pytest.raises(AssertionError):
         verify_icon_report(report, candidate, installer, "c" * 64)
+
+
+def test_only_senders_with_an_active_worker_entry_require_both_encoder_resources(current_host):
+    original, source_report, package, _ = current_host
+    files = dict(original)
+    report = deepcopy(source_report)
+    sender = "file-transfer.cjs"
+    declaration = b"const ZSTD_WORKER = path.join(__dirname, 'zstd-worker.cjs');"
+    assert declaration in files[sender]
+    files[sender] = files[sender].replace(declaration, b"// " + declaration)
+    report["hostFiles"][sender] = hashlib.sha256(files[sender]).hexdigest()
+    for name in ("zstd-worker.cjs", "zstd-encoder.wasm"):
+        with pytest.raises(AssertionError):
+            verify_host_report(report, package["version"], package, files.__getitem__)
+        del report["hostFiles"][name]
+    verify_host_report(report, package["version"], package, files.__getitem__)
+
+
+def test_encoder_is_hashed_as_binary_not_checkout_normalized_text(current_host):
+    original, source_report, package, _ = current_host
+    files = dict(original)
+    report = deepcopy(source_report)
+    name = "zstd-encoder.wasm"
+    files[name] = b"\0asm\r\nbinary\r\n"
+    report["hostFiles"][name] = hashlib.sha256(files[name].replace(b"\r\n", b"\n")).hexdigest()
+    with pytest.raises(AssertionError):
+        verify_host_report(report, package["version"], package, files.__getitem__)

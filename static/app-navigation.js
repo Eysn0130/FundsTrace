@@ -572,6 +572,8 @@
     if (window.FundsDesktopPreferences) document.querySelector('#browserCaption').hidden=true;
     // A page chosen on the rail before this script loaded (early-navigation.js) is the one to open.
     const requested=window.FundsEarlyNavigation?.take() ?? new URL(location.href).searchParams.get('page');
-    show(['cases','accounts','analysis'].includes(requested)?requested:'home');
+    // Preview frames need a live document target. Only restore the standalone transfer page.
+    const transfer = requested === 'transfer' && extraPages.has(requested);
+    show(['cases','accounts','analysis'].includes(requested) || transfer ? requested : 'home');
   });
 })();

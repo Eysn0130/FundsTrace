@@ -308,6 +308,16 @@
   caption.append(reopen);
 
   let current = null;
+  // Navigation commits aria-current after outgoing pages have restored
+  // temporary fullscreen folds. Never toggle or replace the dock on a visit.
+  const transferButton = document.getElementById('navTransfer');
+  const transferring = () => transferButton?.getAttribute('aria-current') === 'page';
+  function syncPresentation() {
+    panelOf(current)?.setPresented(!transferring() && !dock.hidden && !current?.hidden);
+  }
+  if (transferButton) new MutationObserver(syncPresentation).observe(transferButton, {
+    attributes:true, attributeFilter:['aria-current'],
+  });
   let featureFrame = null;
   const frames = new Map();
   let searchDialog,searchOpening=false,searchIntent=0;
@@ -461,7 +471,7 @@
         current = frame;
       }
       current.hidden = !!featureFrame && !featureFrame.hidden;
-      panelOf(current)?.setPresented(!dock.hidden && !current.hidden);
+      syncPresentation();
     }
     syncQuery();
     // bindFeedback fires before the graph has updated both native selectors.
@@ -655,6 +665,7 @@
       return historyRequest({op:'record',caseId:binding.caseId,sessionId:'ft-view-'+session.id,title:session.name,messageId:message.id,text:message.text});
     },
     navigationReady(sender){
+      if (current?.contentWindow===sender && transferring()) syncPresentation();
       if(current?.contentWindow===sender)window.dispatchEvent(new CustomEvent('funds-search-panel-ready',{detail:current}));
     },
     async openSearch(sender){
@@ -668,6 +679,7 @@
       }finally{searchOpening=false}
     },
     shortcutActions() {
+      if (transferring()) return null;
       if (!current || dock.hidden || current.hidden || current.dataset.key !== frameKey(scope())) return null;
       return panelOf(current)?.navigation?.shortcuts || null;
     },
@@ -738,7 +750,7 @@
     // Opened by the user where it cannot sit beside the workspace: it floats, and stays open.
     openedNarrow = shell.hasAttribute('data-agent-overlay');
     setDockHidden(false);
-    panelOf(current)?.setPresented(!current.hidden);
+    syncPresentation();
     reopen.hidden = true;
     if (featureFrame && !featureFrame.hidden) featureFrame.focus();
     else panelOf(current)?.focus();
@@ -769,7 +781,7 @@
     narrowFolded = false;
     if (!dock.hidden) return;
     setDockHidden(false);
-    panelOf(current)?.setPresented(!current?.hidden);
+    syncPresentation();
     reopen.hidden = true;
     window.dispatchEvent(new Event('resize'));
   };
@@ -781,7 +793,7 @@
       featureFrame.hidden = true;
       if (current) {
         current.hidden = false;
-        panelOf(current)?.setPresented(!dock.hidden);
+        syncPresentation();
         if (!dock.hidden) panelOf(current)?.focus();
       }
       return;
@@ -830,6 +842,7 @@
   for (const select of [cases, canvases]) lists.observe(select, {childList:true, subtree:true, characterData:true});
   window.FundsAgentPanel = {
     toggle() {
+      if (transferring()) return;
       if (dock.hidden) reopen.onclick();
       else if (current) window.agentPreviewDock.fold(current.contentWindow);
     },

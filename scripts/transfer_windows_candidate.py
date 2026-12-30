@@ -304,12 +304,24 @@ def reviewed_backend_additions(source_file):
             assert isinstance(name, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name), "Invalid review resource name"
             assert isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha), "Invalid review resource digest"
             skills[f"resources/review-skills/{name}/SKILL.md"] = sha
-    return knowledge, skills
+    # Compare the selected revision's direct static declarations with
+    # both inputs. A file omitted from both lists would otherwise vanish
+    # from the SHA checks below. Never evaluate its starred expressions.
+    declared = {f"static/{item.value}"
+                for node in builder.body if isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "STATIC_NAMES" for t in node.targets)
+                and isinstance(node.value, (ast.List, ast.Tuple))
+                for item in node.value.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)}
+    if "file-transfer.js" in literals:
+        assert "static/file-transfer.js" in declared, "Missing reviewed transfer declarations"
+    return knowledge, skills, declared
 
 
 def verify_backend_resources(resources, source_file, *, packaged=None):
     """Bind source bytes and generated outputs to the original Windows payload."""
-    knowledge, skills = reviewed_backend_additions(source_file) if packaged is not None else (set(), {})
+    knowledge, skills, declared = reviewed_backend_additions(source_file) if packaged is not None else (set(), {}, set())
+    if "static/file-transfer.js" in declared:
+        assert declared <= resources.keys(), "Missing declared desktop resource"
     additions = {name for name in resources
                  if name.casefold().startswith(("static/knowledge/", "resources/review-skills/"))}
     assert additions == knowledge | skills.keys(), "Backend resources differ from reviewed declarations"
@@ -335,7 +347,8 @@ def verify_backend_resources(resources, source_file, *, packaged=None):
         content = source_file(name)
         if name in skills:
             assert sha == skills[name], "Review resource differs from registry"
-        if name in skills or name == MARKED_SCRIPT or (name in WINDOWS_RAR_RESOURCES and name.endswith((".exe", ".dll"))):
+        binary = name.startswith("static/") and path.suffix.lower() in {".wasm", ".jpg"}
+        if binary or name in skills or name == MARKED_SCRIPT or (name in WINDOWS_RAR_RESOURCES and name.endswith((".exe", ".dll"))):
             assert sha == hashlib.sha256(content).hexdigest()
             if packaged is not None:
                 assert packaged[BACKEND_PREFIX + name]["bytes"] == len(content)
@@ -375,8 +388,10 @@ def verify_host_report(host, version, package, source_file):
     # A release version can have multiple source revisions. Determine optional
     # modules from the reviewed Main imports and hash-check each one below.
     main_source = source_file("main.cjs")
-    # The model download module also loads its reviewed manifest at startup.
+    # Count each dependency pair together. Older Main sources do not load the
+    # transfer service and must not silently acquire either of its modules.
     for binding, modules in ((b"appearance", ("appearance.cjs",)), (b"sourceCopies", ("source-copies.cjs",)),
+                             (b"transfers", ("file-transfer.cjs", "transfer-profile.cjs")),
                              (b"models", ("models.cjs", "model-manifest.json"))):
         pattern = (
             rb"(?m)^[ \t]*const[ \t]+%s[ \t]*=[ \t]*"
@@ -389,10 +404,20 @@ def verify_host_report(host, version, package, source_file):
     if re.search(rb"(?m)^[ \t]*try[ \t]*\{[ \t]*unpack[ \t]*=[ \t]*require\('\./runtime-unpack\.cjs'\);[ \t]*\}[ \t]*\r?$",
                  main_source):
         expected.add("runtime-unpack.cjs")
+    sources = {"main.cjs": main_source}
+    # Historical file senders used only native Node APIs. Bind this pair to
+    # the actual reviewed worker entry, independently of the release version.
+    if "file-transfer.cjs" in expected:
+        assert "file-transfer.cjs" in host["hostFiles"]
+        sources["file-transfer.cjs"] = source_file("file-transfer.cjs")
+        if re.search(rb"(?m)^[ \t]*const[ \t]+ZSTD_WORKER[ \t]*=[ \t]*"
+                     rb"path\.join\(__dirname,[ \t]*(['\"])zstd-worker\.cjs\1\);[ \t]*\r?$",
+                     sources["file-transfer.cjs"]):
+            expected.update(("zstd-worker.cjs", "zstd-encoder.wasm"))
     assert set(host["hostFiles"]) == expected
     for name, sha in host["hostFiles"].items():
-        content = main_source if name == "main.cjs" else source_file(name)
-        if name in HOST_ICONS:
+        content = sources[name] if name in sources else source_file(name)
+        if name in HOST_ICONS or name.endswith(".wasm"):
             assert sha == hashlib.sha256(content).hexdigest()
         else:
             assert sha in variants(content)

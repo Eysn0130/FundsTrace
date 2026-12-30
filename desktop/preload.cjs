@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const { contextBridge, ipcRenderer, webFrame, webUtils } = require('electron');
 const offsetArgument = '--funds-trace-content-offset=';
 const contentOffset = typeof process === 'undefined' ? NaN : Number(
   process.argv?.find(argument => argument.startsWith(offsetArgument))?.slice(offsetArgument.length)
@@ -24,7 +24,40 @@ window.addEventListener('DOMContentLoaded', () => {
 window.addEventListener('funds-trace:workbench', event => {
   if (event.detail === 'ready' || event.detail === 'failed') ipcRenderer.send('funds-trace:workbench', event.detail);
 });
-// Sandboxed preload exposes no generic IPC primitive, token or file path.
+// The only local path comes from a genuine file granted by the OS picker
+// or drop. Never accept a renderer-supplied path, or send this over IPC.
+if (typeof process !== 'undefined' && process.isMainFrame && window.location?.pathname === '/'
+    && window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1') {
+  const transfer = 'funds-trace:file-transfer';
+  contextBridge.exposeInMainWorld('fundsTransfer', Object.freeze({
+    previewPath(file) {
+      if (!window.navigator.userActivation?.isActive || !webUtils || window.location.pathname !== '/' ||
+          new URLSearchParams(window.location.search).get('page') !== 'transfer') return '';
+      try {
+        const local = webUtils.getPathForFile(file);
+        if (!local || /[\u0000-\u001f\u007f]/.test(local)) return '';
+        const name = process.platform === 'win32' ? local.replace(/\\/g, '/') : local;
+        if (name.includes('\\') || !/^(?:\/(?!\/)|[A-Za-z]:\/)/.test(name)) return '';
+        return name;
+      } catch { return ''; }
+    },
+    profile: () => ipcRenderer.invoke(transfer, 'profile'),
+    ready: () => ipcRenderer.invoke(transfer, 'ready'),
+    send: input => {
+      if (!window.navigator.userActivation?.isActive) {
+        return Promise.resolve({ ok: false, code: 'DENIED', message: '请点击发送按钮确认发送。' });
+      }
+      if (!input || Object.keys(input).length !== 2 || typeof input.name !== 'string'
+          || !(input.bytes instanceof ArrayBuffer) || !input.bytes.byteLength || input.bytes.byteLength > 80 * 1024 * 1024) {
+        return Promise.resolve({ ok: false, code: 'INVALID', message: '请选择一份不超过 80 MiB 的非空文件。' });
+      }
+      return ipcRenderer.invoke(transfer, 'send', { name: input.name, bytes: input.bytes });
+    },
+    status: () => ipcRenderer.invoke(transfer, 'status'),
+    revoke: () => ipcRenderer.invoke(transfer, 'revoke'),
+    close: () => ipcRenderer.invoke(transfer, 'close'),
+  }));
+}
 if (typeof process !== 'undefined' && process.argv?.includes('--fundstrace-agent-preview') && process.isMainFrame) {
   contextBridge.exposeInMainWorld('FundsAgentWorkbench', Object.freeze({
     open: caseId => ipcRenderer.invoke('fundstrace:agent-open', caseId),

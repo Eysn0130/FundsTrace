@@ -162,6 +162,19 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
     for (const item of histories.values()) release(item);
   },{once:true});
 
+  // The native spreadsheet worker restarts on every limits identity change.
+  // Scope the larger cell budget to selected CSVs; leave XLSX, time/byte
+  // limits and any non-default host configuration alone.
+  const csvLimits = new WeakMap();
+  function previewProps(key, props) {
+    const {limits,resourceAddress,content}=props;
+    if (!key.endsWith('/excel') || limits?.maxCells!==250000 ||
+        content.kind!=='bytes' || content.data.byteLength>8*1024*1024 ||
+        !/\.csv$/i.test(resourceAddress) ||
+        !window.parent.FundsAgentOutputs?.isTransferCSV?.(document,resourceAddress)) return props;
+    if (!csvLimits.has(limits)) csvLimits.set(limits,{...limits,maxCells:800000});
+    return {...props,limits:csvLimits.get(limits)};
+  }
   return function wrap(upstream, key, previewBytes) {
     return function DocumentView(props) {
       const {tab} = props.useTabInfo();
@@ -275,7 +288,7 @@ export function versionViews(ctx,{createElement, useLayoutEffect, useRef, useSta
         };
       },[tab.signal,resourceAddress]);
       return createElement('div',{style:{display:'contents'},'data-ft-byte-body':'',ref:holder},
-        createElement(upstream.component,displayed===content ? props : {...props,content:displayed}));
+        createElement(upstream.component,previewProps(key, displayed===content ? props : {...props,content:displayed})));
     };
   };
 }

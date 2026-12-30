@@ -241,3 +241,50 @@ def test_license_resources_preserve_both_languages_and_historical_notices(tmp_pa
     for name, content in contents.items():
         assert resources[name] == tmp_path / name
         assert resources[name].read_bytes() == content
+
+
+def test_transfer_encoder_and_notices_ship_with_the_workbench():
+    files = {'file-transfer.js', 'file-transfer.css', 'optical-volumes.js', 'transfer-art.svg',
+             'transfer-worker.js', 'transfer-engine.wasm', 'zstd-encoder.wasm', 'fast-grid.js', 'fast-prism.js', 'fast-pipe.js', 'fast-send.js', 'transform.js', 'ftgrid.wasm', 'ftbands.wasm', 'fast-bands.js', 'fttiles.wasm', 'fast-tiles.js', 'ftxform.wasm', 'rank.js', 'rank.wasm',
+             'rank-square.wasm', 'rank-volume.wasm', 'ftsq.wasm'}
+    assert files <= set(builder.STATIC_NAMES)
+    for filename in files:
+        packed = builder.ROOT / 'static' / filename
+        assert packed.is_file(), filename
+        if packed.suffix == '.wasm':
+            assert packed.read_bytes()[:8] == bytes.fromhex("0061736d01000000"), filename
+    assert (builder.ROOT / 'static/zstd-encoder.wasm').read_bytes()[:4] == b'\0asm'
+    assert (builder.ROOT / 'static/transfer-engine.wasm').read_bytes()[:4] == b'\0asm'
+    assert 'THIRD_PARTY_NOTICES.md' in builder.SOURCE_DOCUMENT_NAMES
+    notices = (builder.ROOT / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8')
+    licenses = sorted((builder.ROOT / 'transfer-rs/licenses').glob('*-MIT.txt'))
+    assert len(licenses) == 3
+    for source in licenses:
+        assert source.read_text(encoding='utf-8').strip() in notices
+
+
+def test_transfer_history_has_one_native_file_entry():
+    static = builder.ROOT / 'static'
+    html = (static / 'index.html').read_text(encoding='utf-8')
+    source = (static / 'file-transfer.js').read_text(encoding='utf-8')
+    assert 'outputs.openTransfer(file,owner)' in source
+    assert 'FundsTransferReader' not in source
+    assert 'ft-in-place' not in source
+    for name in ('transfer-viewer.js', 'transfer-viewer.css'):
+        assert name not in builder.STATIC_NAMES
+        assert name not in html
+        assert not (static / name).exists()
+
+
+def test_transfer_entry_ships_the_provided_code_and_no_mode_controls():
+    import hashlib
+
+    src = builder.ROOT / 'static'
+    entry = 'transfer-mini-code.jpg'
+    assert entry in builder.STATIC_NAMES
+    assert hashlib.sha256((src / entry).read_bytes()).hexdigest() == (
+        'af411a44f3f813eb04a5b504eadcb388e6d3599cc4819244951e5c84698b5d79')
+    page = (src / 'index.html').read_text(encoding='utf-8').split('id="transferPage"')[1].split('</section>')[0]
+    assert '/static/' + entry in page
+    assert 'id="sendRemove"' in page and 'id="sendNow"' in page
+    assert 'sendClear' not in page and '离线' not in page

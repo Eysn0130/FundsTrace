@@ -241,6 +241,10 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     // Preserve that distinction even if a client supplied no fetch metadata.
     const pageHeaders = {[desktopHeader]:bootstrap, 'sec-fetch-site':site || 'same-origin'};
     if (!binding) {
+      // The sidecar scopes its WebAssembly CSP to this worker entry alone.
+      if (req.method === 'GET' && target === '/static/transfer-worker.js' && req.headers['sec-fetch-dest'] === 'worker') {
+        pageHeaders['sec-fetch-dest'] = 'worker';
+      }
       for (const name of businessHeaders) {
         if (req.headers[name] !== undefined) pageHeaders[name] = req.headers[name];
       }

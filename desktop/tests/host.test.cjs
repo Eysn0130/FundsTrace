@@ -293,7 +293,7 @@ test('health checks status, protocol and exact service using main-only authoriza
 test('distribution manifest prevents cross-platform packaging and includes host source and licenses', async t => {
   const builder = require('../electron-builder.cjs');
   assert.equal(builder.appId, 'com.eysn.fundstrace');
-  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
+  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'file-transfer.cjs', 'transfer-profile.cjs', 'zstd-worker.cjs', 'zstd-encoder.wasm', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
     'titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'titlebar/preload.cjs',
     'startup/index.html', 'startup/style.css', 'startup/renderer.js', 'startup/preload.cjs', 'assets/icon.png', 'assets/icon.ico',
     { from: path.resolve(__dirname, '../..'), to: '.', filter: ['LICENSE'] }]);
@@ -522,6 +522,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     if (name === './host-policy.cjs') return policy;
     if (name === './appearance.cjs') return require('../appearance.cjs');
     if (name === './source-copies.cjs') return require('../source-copies.cjs');
+    if (name === './file-transfer.cjs') return require('../file-transfer.cjs');
     if (name === './models.cjs') return { ...require('../models.cjs'), modelService: options => {
       // Never touch the network or a real models directory from the Main harness.
       state.modelOptions = options;
@@ -1419,6 +1420,67 @@ test('only successful appearance commits broadcast pure snapshots to owned windo
   assert.equal(request('get','fund_window_state'),null);
   assert.ok(!JSON.stringify([...win.messages,...second.messages]).includes('SYN_MAIN_ONLY_APPEARANCE_TOKEN'));
   second.close();win.close();await harness.flush();
+});
+
+test('only the current transfer page can send, with no credential in child environments or synthetic runs', async t => {
+  const transfer = require('../file-transfer.cjs'), factory = transfer.createFileTransfer;
+  const createHost = transfer.createTransferHost;
+  let profileDirectory;
+  t.mock.method(transfer, 'createTransferHost', options => {
+    profileDirectory = options.profileDirectory;
+    return createHost(options);
+  });
+  const key = 'S'.repeat(43);
+  let calls = 0;
+  t.mock.method(transfer, 'createFileTransfer', options => factory({ ...options, request: async (_url, init) => {
+    calls++;
+    if (init.headers.Authorization !== 'Bearer ' + key) throw Error();
+    return Response.json({ protocol: 'FTX1', ready: true });
+  } }));
+  for (const synthetic of [true, false]) {
+    const env = { FT_TRANSFER_UPLOAD_KEY: key };
+    const h = mainHarness({ synthetic, env });
+    assert.ok(!Object.hasOwn(env, 'FT_TRANSFER_UPLOAD_KEY'));
+    await h.flush();
+    h.ready.resolve({ origin, token: 'SYN-MAIN-ONLY' });
+    await h.flush();
+    assert.equal(profileDirectory, synthetic ? null : h.app.getPath('userData'));
+    const win = h.state.windows[0], sender = win.businessView.webContents;
+    const action = h.state.ipcHandlers.get(transfer.CHANNEL);
+    const frame = sender.mainFrame, event = { sender, senderFrame: frame };
+    const route = origin + '/?case_id=42&page=transfer';
+    for (const url of [origin + '/', origin + '/?page=cases', origin + '/analysis?page=transfer',
+      origin + '/?page=transfer&page=transfer', 'https://example.invalid/?page=transfer']) {
+      frame.url = url;
+      assert.equal((await action(event, 'ready')).code, 'DENIED');
+      assert.equal((await action(event, 'profile')).code, 'DENIED');
+    }
+    frame.url = route;
+    for (const other of [{ sender, senderFrame: { url: route } },
+      { sender: win.webContents, senderFrame: win.webContents.mainFrame }]) {
+      assert.equal((await action(other, 'ready')).code, 'DENIED');
+      assert.equal((await action(other, 'profile')).code, 'DENIED');
+    }
+    assert.equal((await action(event, 'ready', { url: 'https://example.invalid/' })).code, 'INVALID');
+    assert.equal((await action(event, 'constructor')).code, 'INVALID');
+    assert.equal(calls, 0);
+    const result = await action(event, 'ready');
+    if (synthetic) {
+      assert.equal(result.code, 'UNCONFIGURED');
+      const refused = await action(event, 'send', { name: 'example.txt', bytes: new ArrayBuffer(8) });
+      assert.equal(refused.code, 'UNCONFIGURED');
+      assert.equal(refused.safeOffline, true);
+      assert.equal(calls, 0);
+    } else {
+      assert.deepEqual(result, { ok: true });
+      assert.equal(calls, 1);
+    }
+    frame.url = origin + '/?page=home';
+    assert.equal((await action(event, 'close')).ok, true);
+    h.app.quit(); await h.flush();
+    frame.url = route;
+    assert.equal((await action(event, 'ready')).code, 'DENIED');
+  }
 });
 
 test('source-copy IPC accepts only the owned business main frame at the exact backend page', async () => {

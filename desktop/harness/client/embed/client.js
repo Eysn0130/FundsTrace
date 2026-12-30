@@ -557,9 +557,9 @@ window.__ModuleLoader__.load({
           let openingBrowser, requestedTab;
           const show = async (target, hash) => {
             const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
-            if (!target || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
+            if (!target || (!target.transfer && !page && !String(target.address).startsWith('dsh-resource://'))) return;
             // The tools frame (浏览器, 终端 on a workspace of no case) brings no Session: use its latest, or a new empty one.
-            if (!target.sessionId && page) {
+            if (!target.sessionId && (page || target.transfer)) {
               for (let i = 0; i < 100 && !ctx.workspaces.list.getSnapshot().items?.length; i++) await wait(100);
               target.sessionId = ctx.sessions.list.getSnapshot().ids?.[0] || await ctx.uiWorkspace.connectWorkspace(await workspace());
             }
@@ -574,6 +574,10 @@ window.__ModuleLoader__.load({
             await face(target.sessionId);
             await wait(100);
             if (location.hash !== hash) return;
+            if (target.transfer) {
+              target.address = window.parent.FundsAgentOutputs?.transferAddress(window, target.n, target.sessionId);
+              if (!target.address) return;
+            }
             const params = Number.isSafeInteger(target.params?.index) ? {index: target.params.index} : undefined;
             // Upstream's tab strip keeps every opened file and comparison, as in the desktop app.
             // 本案文件's 全部文件, 终端 and 浏览器 open upstream's own pages; files open as resources.

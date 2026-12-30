@@ -750,3 +750,24 @@ def test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof(
         child.wait(timeout=5)
         child.stdout.close()
         child.stderr.close()
+
+
+def test_only_owned_encoder_worker_may_compile_webassembly():
+    api = FastAPI()
+
+    @api.get('/static/{name}')
+    def resource(name):
+        return HTMLResponse('ok')
+
+    with TestClient(DesktopBoundary(api, TOKEN, 14321), base_url="http://127.0.0.1:14321") as client:
+        route = '/static/transfer-worker.js'
+        headers = {**HEADER, 'Sec-Fetch-Dest': 'worker'}
+        allowed = client.get(route, headers=headers)
+        assert allowed.status_code == 200
+        policy = allowed.headers['content-security-policy']
+        assert policy == desktop_backend.CSP.replace("script-src 'self';", "script-src 'self' 'wasm-unsafe-eval';")
+        assert "'unsafe-eval'" not in policy
+        for path, other in [(route, HEADER), (route, {**HEADER, 'Sec-Fetch-Dest': 'document'}),
+                            ('/static/app.js', headers), ('/static/transfer-engine.wasm', headers),
+                            (route, {'Sec-Fetch-Dest': 'worker'})]:
+            assert_owned_desktop_csp(client.get(path, headers=other))

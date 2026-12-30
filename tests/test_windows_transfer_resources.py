@@ -105,7 +105,12 @@ def test_reviewed_registry_controls_every_skill_in_the_selected_revision(candida
             transfer.verify_backend_resources(resources, sources.__getitem__, packaged=payload)
 
 
-@pytest.mark.parametrize("name", sorted(GENERATED | VENDOR | {SKILL}))
+# Include the shipped transfer files in all four absence and substitution cases.
+TRANSFER = {"static/" + name for name in builder.STATIC_NAMES if
+            name.startswith(("transfer-", "file-transfer.", "optical-volumes.", "fast-", "rank.", "rank-", "ft", "zstd-", "transform."))}
+
+
+@pytest.mark.parametrize("name", sorted(GENERATED | VENDOR | {SKILL} | TRANSFER))
 @pytest.mark.parametrize("fault", ["missing-in-both", "payload-missing", "payload-changed", "manifest-missing"])
 def test_transfer_binds_each_declared_resource_to_its_packaged_path(candidate, name, fault):
     sources, resources, payload = candidate
@@ -403,3 +408,19 @@ def test_transfer_entry_uses_the_selected_commit_and_original_artifact(candidate
             assert set(archive.namelist()) == members and len(members) == expected_count
             for member in members:
                 assert archive.read(member) == (base / account / member).read_bytes()
+
+
+@pytest.mark.parametrize("name", ["static/transfer-mini-code.jpg", "static/ftgrid.wasm"])
+@pytest.mark.parametrize("fault", ["text-normalization", "length"])
+def test_transfer_binary_is_bound_to_exact_source_bytes(candidate, name, fault):
+    sources, resources, payload = candidate
+    # Even an entirely UTF-8-compatible binary must bypass Git's text variants.
+    sources[name] = b"SYNTHETIC\nBINARY"
+    value = sources[name].replace(b"\n", b"\r\n") if fault == "text-normalization" else sources[name]
+    if fault == "text-normalization":
+        assert value != sources[name]
+        assert hashlib.sha256(value).hexdigest() in transfer.variants(sources[name])
+    resources[name] = payload[PREFIX + name]["sha256"] = hashlib.sha256(value).hexdigest()
+    payload[PREFIX + name]["bytes"] = len(value) + int(fault == "length")
+    with pytest.raises(AssertionError):
+        transfer.verify_backend_resources(resources, sources.__getitem__, packaged=payload)

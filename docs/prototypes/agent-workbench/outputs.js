@@ -578,12 +578,57 @@
     closeMenu();
     if (nav.page !== 'outputs') { returnFocus = focus || document.activeElement; nav.show('outputs'); }
   }
+  // The standard document tab accepts absolute session file addresses.
+  // Resolve only the original File during the user's Open gesture. Never
+  // search by basename, import it into the case or put a path in the URL.
+  function openTransfer(file, focus) {
+    if (nav.page !== 'transfer' || !(file instanceof File)) return false;
+    const path = window.fundsTransfer?.previewPath?.(file);
+    if (!path || path.slice(path.lastIndexOf('/')+1)!==file.name) return false;
+    sync();
+    openFile(path,{from:'transfer',focus});
+    return true;
+  }
+  // Keep the marker off the URL and local to the host that received the
+  // selected path. It grants no file access and never resolves a new path.
+  const transferCSVs = new WeakMap();
+  function isTransferCSV(doc, address) {
+    return transferCSVs.get(doc)?.has(address) === true;
+  }
+  function currentTransfer(owner) {
+    if (owner?.from !== 'transfer' || view !== owner || nav.page !== 'outputs') return false;
+    const context = caseContext();
+    return generation === owner.hostGeneration && caseId === owner.caseId &&
+      String(context.caseId || '') === owner.caseId && context.generation === owner.caseGeneration;
+  }
+  function transferAddress(sender, request, sessionId) {
+    if (!currentTransfer(view) || request !== view.request || loads !== request ||
+        frame !== (view.caseId ? caseFrame : toolsFrame) || sender !== frame.contentWindow ||
+        !sessionId || !frameTarget?.transfer ||
+        (frameTarget.sessionId && frameTarget.sessionId !== sessionId)) return null;
+    const address = fileAddress(sessionId,view.id);
+    if (/\.csv$/i.test(view.id)) {
+      const doc=frame.contentDocument;
+      if (doc) {
+        const candidates=transferCSVs.get(doc) || new Set();
+        candidates.add(address);
+        if (candidates.size > 40) candidates.delete(candidates.values().next().value);
+        transferCSVs.set(doc,candidates);
+      }
+    }
+    return address;
+  }
   async function openFile(id, {from = 'canvas', focus = null, mode = 'content'} = {}) {
     finishOpening();
-    if (!loaded && !await currentListing()) return;
+    if (from !== 'transfer' && !loaded && !await currentListing()) return;
     view = {id, from, mode: mode === 'diff' && meta.diff[id] ? 'diff' : 'content'};
+    if (from === 'transfer') {
+      view.caseId = caseId;
+      view.hostGeneration = generation;
+      view.caseGeneration = caseContext().generation;
+    }
     enter(focus);
-    delete meta.unread[id]; saveMeta(); paintDot();
+    if (from !== 'transfer') { delete meta.unread[id]; saveMeta(); paintDot(); }
     show();
   }
   function openPage(tab, focus = null, extra = {}) {
@@ -612,8 +657,18 @@
     }
     let sessionId = view.sessionId || (view.mode === 'diff' ? d.sessionId : sessionFor(view.id));
     // Like upstream: the file area opens on the case's latest Session, or a new empty one, without any chat first.
-    if (!sessionId) sessionId = await dock().previewSession?.().catch(() => null);
+    if (!sessionId && (caseId || shown.from !== 'transfer')) sessionId = await dock().previewSession?.().catch(() => null);
     if (view !== shown) return;
+    if (shown.from === 'transfer') {
+      if (!currentTransfer(shown)) return;
+      // The selected host can start its own session. A cold case must
+      // never put its file in the persistent browser / terminal host.
+      if (!shown.caseId) sessionId = null;
+      if (sessionId) fileSession = sessionId;
+      body.hidden = false; gone.hidden = true;
+      load({transfer:true,sessionId,back:'返回画布'});
+      return;
+    }
     if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '案件对话还没准备好，请稍后再试。')); return; }
     body.hidden = false; gone.hidden = true;
     fileSession = sessionId;
@@ -633,11 +688,16 @@
     // The latest request wins even if an earlier one is still waiting for the path.
     frameTarget = target;
     const n = ++loads;
-    const tools = TOOL_TABS.has(target.tab);
+    const owner = target.transfer ? view : null;
+    if (target.transfer) {
+      if (!currentTransfer(owner)) return;
+      owner.request = n;
+    }
+    const tools = TOOL_TABS.has(target.tab) || (target.transfer && !owner.caseId);
     let path;
     try { path = await (tools ? dock().toolsPath?.() : dock().harnessPath?.()); }
     catch { path = null; }
-    if (!view || frameTarget !== target || loads !== n) return;
+    if (!view || frameTarget !== target || loads !== n || (owner && !currentTransfer(owner))) return;
     if (!path) {
       if (nav.page === 'outputs' || page.hasAttribute('data-opening-browser')) unavailable(target.tab);
       return;
@@ -660,7 +720,7 @@
     setTimeout(() => {
       let empty = false;
       try { empty = nextFrame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
-      if (empty && loads === started && frameTarget === target && view) { nextFrame.removeAttribute('src'); nextFrame.src = path + hash; }
+      if (empty && loads === started && frameTarget === target && view && (!owner || currentTransfer(owner))) { nextFrame.removeAttribute('src'); nextFrame.src = path + hash; }
     }, 1500);
   }
   // Mount only the current case's empty preview shell, never a Session,
@@ -1000,5 +1060,5 @@
     if (!preview?.FundsPendingFileVersion?.()) return true;
     return await preview.FundsConfirmFileClose();
   }
-  window.FundsAgentOutputs = Object.freeze({confirmFileClose,openTarget, produced, activity, sync, refresh, locateAnnotation, prewarm});
+  window.FundsAgentOutputs = Object.freeze({confirmFileClose,openTransfer,transferAddress,isTransferCSV,openTarget, produced, activity, sync, refresh, locateAnnotation, prewarm});
 })();

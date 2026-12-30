@@ -20,6 +20,11 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-src 'self'; frame-ancestors 'self'; form-action 'self'")
 
 
+# Only the dedicated, authenticated file encoder worker compiles the
+# packaged Rust module. Documents and other workers keep their exact CSP.
+TRANSFER_WORKER_CSP = CSP.replace("script-src 'self';", "script-src 'self' 'wasm-unsafe-eval';")
+
+
 _OFFICIAL_REVIEW_FIELDS = {
     "officialBalanceReviewFile", "officialCounterpartyReviewFile", "officialTraceReviewFile",
     "officialPairReviewFile", "officialPdfCellReviewFile", "officialDirectionReviewFile", "officialSubaccountReviewFile", "officialResidenceReviewFile", "officialOpeningReplyReviewFile",
@@ -172,8 +177,13 @@ class DesktopBoundary:
                 message = dict(message)
                 original = [(k, v) for k, v in message.get("headers", [])
                             if k.lower() not in (b"content-security-policy", b"cache-control")]
+                transfer_worker = (authorized and scope.get("method") == "GET"
+                                   and scope.get("path") == "/static/transfer-worker.js"
+                                   and message["status"] == 200
+                                   and values(b"sec-fetch-dest") == [b"worker"])
+                policy = TRANSFER_WORKER_CSP if transfer_worker else CSP
                 message["headers"] = original + [
-                    (b"content-security-policy", CSP.encode("ascii")),
+                    (b"content-security-policy", policy.encode("ascii")),
                     (b"cache-control", b"no-store"),
                     (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer"),

@@ -1,0 +1,21 @@
+[package]
+name = "transfer-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97"
+publish = false
+description = "FundsTrace single-file FTF3 sender and FTX1 ticket QR renderer"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+qrcodegen = "=1.8.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
