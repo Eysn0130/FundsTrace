@@ -131,5 +131,20 @@ def verify(data: bytes) -> None:
     print("霜亭仓储 · row 432 precedes row 443. The source of later payments is undetermined.")
 
 
+def verify_excerpt(data: bytes, excerpt: bytes) -> None:
+    """The reader gets only rows touching the two accounts, in source order."""
+    _, payments = parse(data)
+    lines = list(csv.reader(io.StringIO(data.decode("utf-8-sig")), strict=True))
+    result = list(csv.reader(io.StringIO(excerpt.decode("utf-8-sig")), strict=True))
+    expected = [["S-1024.csv 原行", *lines[0]]]
+    for entry in payments:
+        if {entry.payer, entry.payee} & {HUB, NEXT}:
+            expected.append([str(entry.row), *lines[entry.row - 1]])
+    check(len(expected) == 24 and result == expected, "Two-account extract or source row mismatch")
+    print("23 distinct payments · original CSV positions and all ten fields match")
+
+
 if __name__ == "__main__":
-    verify(SOURCE.read_bytes())
+    ledger = SOURCE.read_bytes()
+    verify(ledger)
+    verify_excerpt(ledger, SOURCE.with_name("selected.csv").read_bytes())
