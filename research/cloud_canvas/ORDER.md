@@ -136,12 +136,13 @@ done
 
 If the shell stops on a strict failure, run each size as an individual command. For each size the four fresh browsers each complete two full walks. That is 632 page views, 28088 row appearances and 16 original articles **per size**. Every publication is checked against declared membership and values. The crossed comparisons also cover all published row fields and rendered table bodies. This is an untimed observation, independent of the 20-walk profiles in [the latency report](BOUNDARY.md).
 
-At 7999 and 8000 all those page and original comparisons matched. Both strict tests failed on each equal-order comparison. Of ten paired cameras within an order, only the selected fan images after each drawer close differed. Before selection the live difference across the two natural sequences was identical on both walks in all three cross-order comparisons. After close, that difference depended on which renderer was used. The following columns are pixels per walk, with Before taken before selecting the fan and the other columns after drawer close.
+At 7999, 8000 and 8001 all those page and original comparisons matched. All three strict tests failed on each equal-order comparison. Of ten paired cameras within an order, only the selected fan images after each drawer close differed. Before selection the live difference across the two natural sequences was identical on both walks in all three cross-order comparisons. After close, that difference depended on which renderer was used. The following columns are pixels per walk, with Before taken before selecting the fan and the other columns after drawer close.
 
 | N | Before | A JS to B Rust | JS A to B | Rust A to B | A JS to A Rust | B JS to B Rust |
 | --- | --- | --- | --- | --- | --- | --- |
 | 7999 | 13598 | 179423 | 176682 | 173618 | 30648 | 16916 |
 | 8000 | 10579 | 200232 | 201874 | 183382 | 79157 | 13152 |
+| 8001 | 16263 | 193396 | 190937 | 190897 | 11163 | 13854 |
 
 The model and shape counts below compare JS A against Rust B. They also reproduce on JS A against JS B and Rust A against Rust B. The labels use the [same definitions as the earlier controls](#at-the-dense-direction-threshold). Fan A and B count active fan directions. The last column counts differing pixels in the live canvas. Other fields include different projection and G6 group order at every camera.
 
@@ -167,5 +168,27 @@ The model and shape counts below compare JS A against Rust B. They also reproduc
 | 8000 | 2 fan | 2 | 162 | 0 | 0 | 0 | 0 | 0 | 10579 |
 | 8000 | 2 fan selected | 2 | 162 | 0 | 160 | 80 | 80 | 160 | 200232 |
 | 8000 | 2 unknown | 2 | 162 | 0 | 154 | 77 | 77 | 154 | 0 |
+| 8001 | 1 mixed | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8001 | 1 edge | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8001 | 1 fan | 2 | 1 | 0 | 0 | 0 | 0 | 0 | 16263 |
+| 8001 | 1 fan selected | 2 | 160 | 0 | 160 | 80 | 80 | 160 | 193396 |
+| 8001 | 1 unknown | 2 | 160 | 0 | 154 | 77 | 77 | 154 | 0 |
+| 8001 | 2 mixed | 2 | 160 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8001 | 2 edge | 2 | 160 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8001 | 2 fan | 2 | 160 | 0 | 0 | 0 | 0 | 0 | 16263 |
+| 8001 | 2 fan selected | 2 | 160 | 0 | 160 | 80 | 80 | 160 | 193396 |
+| 8001 | 2 unknown | 2 | 160 | 0 | 154 | 77 | 77 | 154 | 0 |
 
 With selection held after fan close, 77 directions in each order were still active at the unknown camera, giving 154 changed fan shape descriptions. The unknown account itself acquired no edge. The next mixed account visit had no changed shape descriptions or pixels. A `style.selected` object was still present on one side and absent on the other on 160 fan links. At 8000 this also applied to the active, inactive, disable and highlight presets, in addition to the four initial model differences. Those model differences survived the return to a common focus set.
+
+At 8001 only one edge differed by the first aggregate-edge camera, down from two at the opening mixed view. At fan close one of the two initial keys belonged to the set of changed fan items. The 160 model differences now coincided exactly with those 160 fan keys. At the second mixed visit, the same 160 keys still differed on the five state presets. No change remained in the measured edge shapes. The 8000 and 8001 results show why the number of changed models cannot be predicted by summing the number of initially different keys and the number of changed directions.
+
+## Exchanging only two items at opening
+
+```bash
+python -B "$R/test_focus_order.py"
+python -B "$R/focus_order_lab.py" --wasm "$W" --n 8000 --size 501 --paint-order --swap first --strict
+python -B "$R/focus_order_lab.py" --wasm "$W" --n 8000 --size 501 --paint-order --swap later --strict
+```
+
+The common opening order places three synthetic background nodes and three consecutive directed ring links first. The second projection exchanges either positions 1 and 2 or positions 2 and 3 in both groups. The test checks the actual first G6 keys, unchanged membership and every row's position, and requires identical projections and order for the removal and restoration. The same two renderers cross both sequences and use the camera-only controls. The hypothesis is that changing the first native example affects local style fields even with a common order on both edits. The negative control leaves that example fixed.

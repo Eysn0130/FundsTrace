@@ -225,3 +225,9 @@ The full page and article walks have started at 7999. Next compare all three siz
 Each [full crossed comparison](ORDER.md#full-crossed-page-walks) covered 632 pages, 28088 row appearances and 16 original articles. The declared checks, full published row objects and table bodies agreed. Both common projection orders still failed on the post-close fan image in both walks. At 8000 this meant 79157 changed pixels on A and 13152 on B. Across natural orders, 162 edge models still differed on the second mixed view with no change to measured shapes or pixels.
 
 The 8001 walks are active. Next verify them and run the targeted exchange of initial G6 identities, local direction and accessibility checks. Keep the test-only repaint controls separate from all subsequent V6 measurements.
+
+## M89 · 2026-12-30 UTC · complete crossed page evidence
+
+The [full 8001 walks](ORDER.md#full-crossed-page-walks) matched all checked pages and articles. The equal-order test failed only after closing the fan drawer on both walks. That frame differed by 11163 pixels on A and 13854 on B. With different input order, the first two edge model differences narrowed to one before selecting the fan. One of the original keys also appeared among the 160 active differences.
+
+The [opening controls](ORDER.md#exchanging-only-two-items-at-opening) passed two new tests, the prior 18 tests and the invalid-option check. The neighboring-camera pilot is running. Two 8000 opening exchanges, the larger hover and both access tests and natural direct pan runs are queued. Next verify them independently before the edit, input, offline, duration, regression and discovery experiments.

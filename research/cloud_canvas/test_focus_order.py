@@ -8,7 +8,16 @@ import zlib
 
 from PIL import Image
 
-from focus_order_lab import MODEL, changed, complete_rows, describe, draw_changes, item_sets, pixels
+from focus_order_lab import (
+    MODEL,
+    OpeningSwap,
+    changed,
+    complete_rows,
+    describe,
+    draw_changes,
+    item_sets,
+    pixels,
+)
 
 
 def surface(*edges):
@@ -24,6 +33,48 @@ def picture(rgba):
 
 
 class FocusTest(unittest.TestCase):
+    def test_isolate_opening_slot_exchange_and_replay_both_permutations(self):
+        for mode in ('first', 'later'):
+            graph = dict(
+                nodes=[dict(account=f'R{i}') for i in range(7)],
+                edges=[dict(source=f'R{i}', target=f'R{i + 1}') for i in range(6)],
+                tracked_ids=[9, 1, 2],
+            )
+            study = OpeningSwap(lambda: deepcopy(graph), mode)
+            saved = {}
+            for label, replay in [('A', False), ('B', False), ('B', True), ('A', True)]:
+                for step in ('open', 'remove', 'restore'):
+                    phase = label + ' ' + step
+                    study.arm(phase, replay)
+                    result = study()
+                    if replay:
+                        self.assertEqual(result, saved[phase])
+                    else:
+                        saved[phase] = result
+                    graph['nodes'].reverse()
+                    graph['edges'].reverse()
+            study.verify()
+            row = saved['B open']
+            expected = ['R1', 'R0', 'R2'] if mode == 'first' else ['R0', 'R2', 'R1']
+            self.assertEqual([r['account'] for r in row['nodes'][:3]], expected)
+            self.assertEqual([r['source'] for r in row['edges'][:3]], expected)
+            self.assertEqual(saved['A remove'], saved['B remove'])
+            self.assertEqual(saved['A restore'], saved['B restore'])
+
+    def test_reject_same_slots_with_changed_facts(self):
+        facts = dict(
+            nodes=[dict(account=f'R{i}') for i in range(4)],
+            edges=[dict(source=f'R{i}', target=f'R{i + 1}') for i in range(3)],
+            tracked_ids=[1, 2, 3],
+        )
+        study = OpeningSwap(lambda: deepcopy(facts), 'first')
+        study.arm('A open', False)
+        study()
+        facts['edges'][0]['ids'] = [4]
+        study.arm('B open', False)
+        with self.assertRaisesRegex(AssertionError, "nonidentical projection"):
+            study()
+
     def test_incidence_prefix_is_independent_of_current_selection_order(self):
         row = dict(focused=['d', 'b', 'a'], incident=['a', 'b', 'c'], dense=True, local=False)
         self.assertTrue(describe(row)['prefix'])

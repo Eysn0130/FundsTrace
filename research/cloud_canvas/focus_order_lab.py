@@ -23,6 +23,52 @@ from replay_lab import Permutations
 MODEL = 'id x y size type label fundsLabel controlPoints lane curvePolicy style labelStyle'.split()
 
 
+class OpeningSwap(Permutations):
+    """Change just two opening slots per group. Keep both later projections fixed."""
+
+    def __init__(self, original, swap):
+        assert swap in ('first', 'later')
+        self.source = original
+        self.swap = swap
+        self.common = Permutations(original, False)
+        super().__init__(self.reorder, False)
+
+    def reorder(self, *args, **kwargs):
+        if not self.selected or self.selected[1]:
+            # The outer control already replays and checks all six sequences.
+            return self.source(*args, **kwargs)
+        label, phase = self.selected[0].split()
+        assert label in ('A', 'B') and phase in ('open', 'remove', 'restore')
+        # Verify complete facts against A before exchanging any opening slots.
+        self.common.arm(phase, label == 'B')
+        value = self.common(*args, **kwargs)
+        if phase == 'open':
+            for name, key, keys in [
+                ('nodes', lambda r: r['account'], ['R0', 'R1', 'R2']),
+                ('edges', lambda r: (r['source'], r['target']), [('R0', 'R1'), ('R1', 'R2'), ('R2', 'R3')]),
+            ]:
+                rows = value[name]
+                rank = {k: i for i, k in enumerate(keys)}
+                rows.sort(key=lambda r: rank.get(key(r), 3))
+                assert [key(r) for r in rows[:3]] == keys
+                if label == 'B':
+                    i = 0 if self.swap == 'first' else 1
+                    rows[i], rows[i + 1] = rows[i + 1], rows[i]
+        return value
+
+    def verify(self):
+        assert len(self.common.digests) == 3 and not self.common.selected
+        for phase in ['open', 'remove', 'restore']:
+            for name in ['nodes', 'edges']:
+                a, b = [self.order[arm + ' ' + phase, name] for arm in 'AB']
+                assert a.keys() == b.keys()
+                differences = {(a[k], b[k]) for k in a if a[k] != b[k]}
+                i = 0 if self.swap == 'first' else 1
+                assert differences == ({(i, i + 1), (i + 1, i)} if phase == 'open' else set())
+            if phase != 'open':
+                assert self.digests['A ' + phase] == self.digests['B ' + phase]
+
+
 def capture(page, after, args):
     row = page.evaluate('focusObserver.after()' if after else 'focusObserver.take()')
     assert row['view']['mismatched'] == 0
@@ -404,7 +450,9 @@ def run(args):
     original = main._graph
     try:
         fixture = prepare(url, args.n, args.size)
-        main._graph = orders = Permutations(original, False)
+        main._graph = orders = (
+            OpeningSwap(original, args.swap) if args.swap else Permutations(original, False)
+        )
         donors = {} if args.paint_order else None
         emit(
             accounts=args.n,
@@ -412,6 +460,7 @@ def run(args):
             rounds=args.rounds,
             allPages=args.all_pages,
             paintOrder=args.paint_order,
+            swap=args.swap,
         )
         pairs = {}
         with sync_playwright() as pw:
@@ -430,6 +479,14 @@ def run(args):
                 finally:
                     browser.close()
         assert orders.selected is None and len(orders.digests) == 6
+        if args.swap:
+            orders.verify()
+            for arm, (_, _, samples) in pairs.items():
+                initial = samples['fan']['initial']
+                for kind, first, alt in [('nodes', 'R0', 'R1'), ('edges', 'R0=>R1', 'R1=>R2')]:
+                    assert initial[kind]['first'] == (
+                        alt if arm.endswith('B') and args.swap == 'first' else first
+                    ), ('unexpected first G6 item', arm, kind)
         results = {}
         for a, b in [
             ('JSA', 'RustB'),
@@ -471,7 +528,12 @@ if __name__ == '__main__':
     cli.add_argument(
         '--paint-order', action='store_true', help='Separate fan camera test without a drawer walk'
     )
+    cli.add_argument(
+        '--swap', choices=('first', 'later'), help='Exchange two opening slots in the drawing experiment only'
+    )
     args = cli.parse_args()
+    if args.swap and not args.paint_order:
+        cli.error('--swap requires --paint-order')
     if args.paint_order and (args.all_pages or args.rounds is not None):
         cli.error('Use --paint-order separately, without --rounds or --all-pages')
     if not 5 <= args.size <= 1000 or args.n < args.size + 16 or (args.rounds is not None and args.rounds < 1):
