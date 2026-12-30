@@ -201,6 +201,7 @@ class Facts:
     earlier: object = None
     words: str = ""  # All that the person said, with the names of files.
     carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
+    carrier_stamps: dict = field(default_factory=dict, repr=False)
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""
@@ -294,12 +295,11 @@ def _location_part(value, office):
 
 def located(case_id, records, *, for_office=False):
     """{(source, record): where it stands}, as whoever imported it knows it: the file's own name, the member of an
-    archive, the sheet, and the row. The case's own label for a file, and the names a lone table and a folder are kept
-    under, say nothing."""
+    archive, the sheet, and the row. Folder imports are stored in a registered archive. Its name alone does
+    not prove that the person imported a directory."""
     if not records:
         return {}
     from .. import rar_archive
-    from . import imports
     with database.committed(case_id):
         database.give_way(case_id)
         rows = books.q_raw("""with scope as (
@@ -325,13 +325,10 @@ def located(case_id, records, *, for_office=False):
         packed = filename.lower().endswith(tuple(rar_archive.ARCHIVE_SUFFIXES))
         # A flat directory member must differ from the same standalone
         # filename. table.csv is synthetic only for a standalone document.
-        container = filename == imports._DIRECTORY_ORIGINAL
         display_member = path and (packed or path not in ("table.csv", filename))
-        parts = [None if container else filename, shown if display_member else None,
+        parts = [filename, shown if display_member else None,
                  None if row["page"] else row["sheet"]]
         distinction = f"〔同名原件 {row['same_number']}〕" if row["namesakes"] > 1 else ""
-        if container:
-            distinction += "〔目录原件内〕"
         found[row["source_id"], row["record_no"]] = distinction + " · ".join(
             _location_part(part, for_office) for part in parts if part) + (
                 f" 第 {row['page']} 页第 {row['line']} 笔" if row["page"] else f" 第 {row['source_row']} 行")
@@ -694,6 +691,7 @@ class Flows:
             self.opened(cells["source_id"])
             block += (f"\n\n原件 {position}原格："
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
+        database.check_support(snap)
         self.facts.none = empty = block.startswith(NONE)
         self.facts.shown = self.facts.shown or self.paired
         if self.answers:

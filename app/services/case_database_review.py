@@ -58,7 +58,13 @@ def _snapshot(case_id, facts=None):
             raise case_database.SnapshotError("memory", facts.unread)  # Not tried again for the same question.
         while True:
             try:
-                return case_database.snapshot(case_id)
+                snap = case_database.snapshot(case_id)
+                if facts is not None:
+                    # Preserve every dependency across tools, look-ahead reads and Office pages.
+                    if not case_database.support_current(facts.carrier_stamps):
+                        raise evidence.Unavailable("stale")
+                    facts.carrier_stamps.update(getattr(snap, "carrier_stamps", {}))
+                return snap
             except case_database.SnapshotError as error:
                 if error.code != "busy" or facts is not None:
                     raise
@@ -221,7 +227,7 @@ def sides(case_id, revision, facts):
             canvas_flows.who(snap.connection, facts)
             return [row[0] for row in snap.connection.execute(
                 "select distinct trim(peer_name) from ledger_rows where nullif(trim(peer_name),'') is not null order by 1").fetchall()]
-    except case_database.SnapshotError as error:
+    except (case_database.SnapshotError, case_database.QueryError) as error:
         raise evidence.Unavailable(error.code) from None
 
 
@@ -237,7 +243,7 @@ def pair(case_id, revision, facts):
         with case_database.checked_read(snap, "select flow_no from ledger_rows"):
             pair = canvas_pairs.plain(snap.connection, facts.question)
             return (pair,) if pair else tuple(canvas_pairs.chain(snap.connection, facts.question, whole=True))
-    except case_database.SnapshotError as error:
+    except (case_database.SnapshotError, case_database.QueryError) as error:
         raise evidence.Unavailable(error.code) from None
 
 
@@ -251,7 +257,7 @@ def stands(case_id, revision, facts, payer, payee, amount, currency):
     try:
         with case_database.checked_read(snap, "select flow_no from ledger_rows", timeout=canvas_flows.SECONDS):
             return canvas_flows.counted(snap.connection, given), canvas_flows.times(snap.connection, same)
-    except case_database.SnapshotError as error:
+    except (case_database.SnapshotError, case_database.QueryError) as error:
         raise evidence.Unavailable(error.code) from None
 
 
@@ -433,6 +439,9 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
                     + case_database.extent(snap) + "请核对年份、方向和名称，改条件再查。")
             result = result._replace(text=result.text + "\n" + hint)
         current(binding)
+        if not case_database.support_current(canvas.facts.carrier_stamps if canvas else getattr(snap, "carrier_stamps", None)):
+            revoked = True
+            raise evidence.Unavailable("stale")
         if name == SCHEMA_TOOL:
             described = True
         return result

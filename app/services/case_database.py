@@ -322,6 +322,7 @@ class Snapshot:
     closing: bool = False  # Whoever still reads it stops (`release`).
     has_reread_holds: bool = False
     stopped: threading.Event = field(default_factory=threading.Event)  # The running read is out of time.
+    carrier_stamps: dict = field(default_factory=dict, repr=False)
 
     def clocks(self, flows=None):
         """Before the clock columns of `source_records` are used, under `lock`: of a large case they are read when asked for."""
@@ -560,7 +561,8 @@ def _load(connection, case_id):
             parts = _take(folder, case_id)
             _copy(connection, "pending_members", _PENDING_SQL, [case_id])
             from . import upgrade_reread
-            held = upgrade_reread.disputed_payments(case_id)
+            stamps = {}
+            held = upgrade_reread.disputed_payments(case_id, stamps=stamps)
             _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
             documents = _documents(case_id)
 
@@ -613,7 +615,7 @@ def _load(connection, case_id):
         connection.execute("alter table sided_rows add column reread_pending boolean default false")
         connection.execute("""update sided_rows set pending=true, reread_pending=true
             where flow_no in (select unnest(?::bigint[]))""", [sorted(held)])
-    return revision, registry, documents, bool(held)
+    return revision, registry, documents, bool(held), stamps
 
 
 def _bound(connection, memory):
@@ -675,7 +677,7 @@ def build(case_id, *, store="memory"):
         connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
-        revision, registry, documents, held = _load(connection, case_id)
+        revision, registry, documents, held, stamps = _load(connection, case_id)
         if not (later := connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE):
             _clocks(connection, documents)
         if path is not None:
@@ -684,6 +686,8 @@ def build(case_id, *, store="memory"):
             "select view_name from duckdb_views() union select table_name from duckdb_tables()").fetchall()) | REGISTERED
         rows = {table: connection.execute(f"select count(*) from {table}").fetchone()[0] for table in TABLES}
         _lock(connection)
+        if not support_current(stamps):
+            raise SnapshotError("snapshot_closed", "原件的支持证据已变化，请重试。")
     except BaseException as error:
         connection.close()
         if path is not None:
@@ -691,7 +695,7 @@ def build(case_id, *, store="memory"):
         if isinstance(error, duckdb.OutOfMemoryException):
             raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
-    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later, has_reread_holds=held)
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later, has_reread_holds=held, carrier_stamps=stamps)
 
 
 def _registry(case_id):
@@ -710,6 +714,24 @@ _cache: dict = {}
 _cache_lock = threading.Lock()
 
 
+def support_current(stamps):
+    """Additional registered files may change while the database revision stays fixed."""
+    if not stamps:
+        return True
+    from . import upgrade_reread
+    return upgrade_reread.support_is_current(stamps)
+
+
+def _reusable(snapshot, current):
+    return ((snapshot.revision, snapshot.registry) == current and not snapshot.closed and not snapshot.closing
+            and support_current(snapshot.carrier_stamps))
+
+
+def check_support(snapshot):
+    if not support_current(getattr(snapshot, "carrier_stamps", None)):
+        raise QueryError("snapshot_closed", "原件的支持证据已变化，请重试。")
+
+
 def snapshot(case_id, *, store=None):
     """The case's snapshot at its current revision: reused within a revision, rebuilt when it or a registered name changes."""
     from .. import analysis_snapshot
@@ -718,7 +740,7 @@ def snapshot(case_id, *, store=None):
     key = case_id, store
     with _cache_lock:
         found = _cache.get(key)
-        if found is not None and (found.revision, found.registry) == current and not found.closed:
+        if found is not None and _reusable(found, current):
             found.used = time.monotonic()
             return found
     fresh = build(case_id, store=store)
@@ -729,7 +751,7 @@ def snapshot(case_id, *, store=None):
         raise
     with _cache_lock:
         # Another caller may have been done first, with this revision or, where the case changed meanwhile, a later one.
-        newer = next((item for one, item in _cache.items() if one[0] == case_id and (item.revision, item.registry) == current and not item.closed
+        newer = next((item for one, item in _cache.items() if one[0] == case_id and _reusable(item, current)
                       and (one == key or (fresh.revision, fresh.registry) != current)), None)
         if newer is not None:
             newer.used = time.monotonic()
@@ -747,6 +769,8 @@ def snapshot(case_id, *, store=None):
     try:
         with committed(case_id):
             analysis_snapshot.revision(case_id)
+            if not support_current(fresh.carrier_stamps):
+                raise SnapshotError("snapshot_closed", "原件的支持证据已变化，请重试。")
     except BaseException:
         release(case_id)  # Deleted while it was being put there.
         raise
@@ -973,6 +997,7 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
     """One serialized read, including any trusted grouping over the checked selection. `tables` are the only
     ones the statement may read: the case's own, or those of another locked connection built like a snapshot."""
     with snap.lock:
+        check_support(snap)
         if snap.closed or snap.closing:
             raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。")
         try:
@@ -995,6 +1020,7 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
             if "source_records" in sql.lower():
                 snap.clocks()  # Stopped, it goes on from there the next time.
             yield checked
+            check_support(snap)
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
         except RecursionError:

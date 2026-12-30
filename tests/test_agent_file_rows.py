@@ -2,6 +2,8 @@
 import json
 from decimal import Decimal
 
+import pytest
+
 from test_canvas_query import binding, call, desktop, register, send  # noqa: F401
 from test_case_database_drill import books  # noqa: F401
 
@@ -221,14 +223,14 @@ def test_flat_directory_and_archive_locators_cannot_look_like_a_standalone_book(
         return out.getvalue()
 
     ids = []
-    for n in range(1, 6):
+    for n in range(1, 7):
         if n == 1:
             view = preview(client, case, workbook(n), "same.xlsx")
         elif n in (2, 3):
             member = "same.xlsx" if n == 2 else "in/same.xlsx"
             view = folder(client, case, [(member, workbook(n))], scope_bank=None)
-        elif n == 4:
-            view = preview(client, case, archive([("same.xlsx", workbook(n))]), "same.zip")
+        elif n in (4, 6):
+            view = preview(client, case, archive([("same.xlsx", workbook(n))]), "same.zip" if n == 4 else "目录原件.zip")
         else:
             data = ("交易流水号,交易时间,本方账号,付款账号,收款账号,交易金额,交易币种\n"
                     "SYN-5,2026-04-05 09:00:00,SYN-A,SYN-A,SYN-B,41.07,CNY\n").encode()
@@ -242,6 +244,113 @@ def test_flat_directory_and_archive_locators_cannot_look_like_a_standalone_book(
             assert len(set(rendered.values())) == len(ids), list(rendered.values())
             if n == 5:
                 assert "table.csv" in rendered[ids[-1]]
+            if n == 6:
+                assert "目录原件.zip" in rendered[ids[-1]] and "same.xlsx" in rendered[ids[-1]]
+                assert "目录原件内" not in rendered[ids[-1]]
             for key in ids:
                 assert canvas_flows.located(case, [key], for_office=office) == {key: rendered[key]}
                 assert key[0] not in rendered[key]
+
+
+def test_a_changed_corroborating_source_rebuilds_agent_rows_in_the_same_revision(
+        client, make_case, database, desktop, monkeypatch):
+    from app.services import canvas_query
+    from app import analysis_snapshot
+    from app.services import case_database, canvas_flows, imports, upgrade_reread
+    from test_cross_source_support import pair, cold_reopen
+    from test_reread_money_effects import _warnings, _original_warning
+
+    cid = make_case("Synthetic original support on a warm Agent connection")
+    warned, helper = pair(client, cid, True)
+    _warnings(cid, _original_warning(cid, warned, 2))
+    fid = int(warned["rows"][2]["flow_id"])
+    source = imports._path(helper["source_id"], ".xlsx")
+    raw = source.read_bytes()
+    damaged = bytes([raw[0] ^ 1]) + raw[1:]
+    revision = analysis_snapshot.revision(cid)
+
+    def collect(expected, store):
+        assert analysis_snapshot.revision(cid) == revision
+        assert (fid in upgrade_reread.disputed_payments(cid)) is expected
+        snap = case_database.snapshot(cid, store=store)
+        assert snap.has_reread_holds is expected
+        msg = canvas_flows.Flows(canvas_flows.Facts(), lambda *_: None).read(snap, {"order": "时间从早到晚"})
+        assert ("重读" in msg) is expected
+        data = canvas_flows.Flows(canvas_flows.Facts(), lambda *_: None).rows(snap, {})
+        [raw_row] = [r for r in data["rows"] if r[9] == "PUBLIC-2"]
+        assert raw_row[7] == Decimal("40.21") and raw_row[-1] is expected
+        grant = register(desktop, binding(client, {"case_id": cid, "analysis_revision": revision}))
+        try:
+            reply = export(desktop, grant, conditions={})
+            [row] = [r for r in reply["rows"] if r[8] == "PUBLIC-2"]
+            assert row[6] == "40.21" and ("待核" in row[10]) is expected
+        finally:
+            send(desktop, {"method": "revoke", "grant": grant})
+        return snap
+
+    try:
+        scope = {"case_id": cid, "analysis_revision": revision}
+        for store in ("memory", "file"):
+            old = collect(False, store)
+            with monkeypatch.context() as config:
+                config.setattr(canvas_query, "EXPORT_BYTES", 1)
+                outstanding = register(desktop, binding(client, scope))
+                assert export(desktop, outstanding, conditions={})["more"]
+            with pytest.raises(case_database.QueryError) as refused:
+                with case_database.checked_read(old, "select flow_no from ledger_rows"):
+                    source.write_bytes(damaged)
+            assert refused.value.code == "snapshot_closed"
+            export(desktop, outstanding, 409, next=True)
+            changed = collect(True, store)
+            assert changed is not old and old.closed
+            source.write_bytes(raw)
+            export(desktop, outstanding, 409, next=True)
+            restored = collect(False, store)
+            assert restored is not changed and changed.closed
+            assert collect(False, store) is restored
+        case_database.release(cid)
+        cold_reopen(database)
+        collect(False, "memory")
+    finally:
+        source.write_bytes(raw)
+        case_database.release(cid)
+
+
+def test_return_pair_and_final_agent_answer_recheck_the_other_carrier(client, make_case, desktop):
+    from app import analysis_snapshot
+    from app.services import case_database, imports
+    from test_canvas_sums import asker
+    from test_cross_source_support import csv_carrier, register as upload, posting, workbook_carrier
+    from test_reread_money_effects import _original_warning, _warnings
+
+    cid = make_case("Synthetic return with live helper")
+    rows = [posting("PUBLIC-2", "2032-06-07 09:00:00", "40.21", "支", 交易余额="159.79"),
+            posting("PUBLIC-3", "2032-06-07 09:00:08", "40.21", "收")]
+    primary = upload(client, cid, csv_carrier(rows))
+    helper = upload(client, cid, workbook_carrier(rows))
+    _warnings(cid, _original_warning(cid, primary, 2))
+    source = imports._path(helper["source_id"], ".xlsx")
+    saved = source.read_bytes()
+    owner = binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
+    grant = register(desktop, owner)
+
+    def verify(pending):
+        response = asker(cid)(by="同额往返")
+        assert "有 1 对" in response
+        [line] = [line for line in response.splitlines() if "40.21" in line]
+        assert ("待核" in line) is pending
+
+    try:
+        verify(False)
+        assert "有 1 对" in call(desktop, grant, "summary", by="同额往返")
+        follow = register(desktop, {**owner, "generation": 2})
+        source.write_bytes(b"!" + saved[1:])
+        call(desktop, follow, "answer", 409, text="沿用上一条。", other=True)
+        call(desktop, grant, "answer", 409, text="已核对。", other=True)
+        verify(True)
+        source.write_bytes(saved)
+        verify(False)
+        call(desktop, grant, "answer", 409, text="已核对。", other=True)
+    finally:
+        source.write_bytes(saved)
+        case_database.release(cid)

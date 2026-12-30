@@ -56,7 +56,9 @@ class _Task:
         self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)
-        self.facts = canvas_flows.Facts(earlier=earlier)
+        if earlier is not None and not case_database.support_current(earlier.carrier_stamps):
+            earlier = None
+        self.facts = canvas_flows.Facts(earlier=earlier, carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
         self.tools = {tool.name: tool for tool in case_database_review.for_canvas(
             scope, lambda: self.active() and self.same_case(), self.facts, self.sources.add)}
 
@@ -76,7 +78,7 @@ class _Task:
 
     def _current(self):
         from . import imports
-        if not self.active():
+        if not self.active() or not case_database.support_current(self.facts.carrier_stamps):
             raise HTTPException(409)
         for source in self.sources:
             with case_database.committed(self.case_id):
@@ -91,7 +93,8 @@ class _Task:
 
     def call(self, params):
         with self.serial:
-            if not self.active():
+            if not self.active() or not case_database.support_current(self.facts.carrier_stamps):
+                self.closed.set()
                 raise HTTPException(409)
             if (not isinstance(params, dict) or set(params) - {"question"} != {"name", "arguments"}
                     or type(params.get("question", "")) is not str
@@ -361,6 +364,9 @@ class CanvasQueries:
                 task.closed.set()
                 raise HTTPException(409) from None
         result = task.call(body["params"])
+        if not case_database.support_current(task.facts.carrier_stamps):
+            task.closed.set()
+            raise HTTPException(409)
         if task.facts.question and canvas_limits.speaks(task.facts.question, {*task.facts.own, *task.facts.parties}):
             with self.lock:
                 self.spoken[task.key[:3]] = True
