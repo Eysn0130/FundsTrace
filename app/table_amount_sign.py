@@ -5972,7 +5972,10 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 and (rows[0]["path"], row) not in counted_alone}
         if not told and any(at(fact) in counted_alone for fact in rows):
             continue  # Its table asks what the letter means.
-        named = any(fact.get("flag") or fact.get("column") or fact.get("code") for fact in rows)
+        # One letter nobody reads on every row (I, O, X) names no direction, and neither does its column.
+        said = [fact for fact in rows if fact["status"] != "other"]
+        named = any(fact.get("flag") in {"in", "out"} for fact in said) or len({fact.get("code") for fact in said}) > 1 or not any(
+            fact.get("code") for fact in said) and any(fact.get("flag") or fact.get("column") for fact in rows)
         bases = {ends[fact["row"]][2] if ends.get(fact["row"], ("",))[0] == "direction" else fact["basis"]
                  for fact in rows if fact["row"] in ends or fact["status"] == DECIDED}
         if any(fact.get("flag") in {"in", "out"} for fact in rows) or named and bases - {None, RUNNING_BASIS, CODE_BASIS}:
@@ -5980,7 +5983,9 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         by_code = any(outcome[0] == "direction" and outcome[2] == CODE_BASIS for outcome in ends.values())
         coded = by_code and len({fact.get("code") for fact in rows if fact["status"] != "other"}) > 1
         signs = {(fact["sign"], told.get(fact["row"])) for fact in rows} if told else set()
-        if not told or any(fact.get("witness") for fact in rows) or {("-", "out")} <= signs and not signs & {("-", "in")}:
+        # On a card a minus is as often what was repaid: there it proves nothing of the balance's place.
+        if not told or any(fact.get("witness") for fact in rows) or {("-", "out")} <= signs and not signs & {("-", "in")} and not (
+                _card_region(regions[rows[0]["path"], rows[0]["header"]])):
             other = None  # Balances before and after on one row, or a minus on what was paid, tell how it moved.
         elif by_code and written[rows[0]["path"], rows[0]["header"]] == {"0", "1"} and {
                 (letter_code(fact.get("code")), told[fact["row"]]) for fact in rows if fact["row"] in told} <= {("1", "in"), ("0", "out")} and (
