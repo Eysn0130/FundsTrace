@@ -92,3 +92,12 @@ def test_one_transaction_opened_by_the_assistant_names_the_day_alone_and_the_rev
     summary = _ask(review, "summary", sql=f"select flow_no from ledger_rows where amount={amount}", by="currency")
     registered = _drilled(review, summary.splitlines()[1].split(" | ")[0])
     assert registered["time"] == (time if " " in time else time + " 00:00:00")
+
+
+def test_a_table_of_the_model_s_own_query_names_the_day_alone(snap):
+    from app.services import canvas_flows
+    facts = canvas_flows.Facts(question="都有哪些转账？")
+    sql = "select flow_no from ledger_rows where amount in (1,3)"
+    assert not canvas_flows.Flows(facts, print).queried(snap, case_database.query(snap, sql), sql)
+    told = canvas_flows.listing(facts)
+    assert "| 2026-01-04 |" in told and "| 2026-01-04 10:00:00 |" in told and "00:00:00 |" not in told.replace("10:00:00 |", "") and "其中 4 笔不在查询结果里" in told
