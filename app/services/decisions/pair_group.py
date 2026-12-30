@@ -10,7 +10,7 @@ import re
 from types import SimpleNamespace
 
 from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs,
-                 table_import, time_precision, transaction_time)
+                 statement_support, table_import, time_precision, transaction_time)
 from .. import trace_review
 from . import calibration, card_queue, claims, evidence_pair, investigate, pair_assessed, pending_clock, procedures, registry
 from .evidence import Unavailable
@@ -257,6 +257,7 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
     position = registry.pair_position(key)
 
     def unavailable(code):
+        require()
         if not check_only:
             digest = sha256(card_queue._json([POLICY, position, revision, code]).encode()).hexdigest()
             registry.record(case_id, "pair", position, binding_sha256=digest, reason=code,
@@ -313,6 +314,7 @@ def _ask(app, case_id, key, members, opened, revision, reason, *, oversize, requ
         scope = {"case_id": case_id, "analysis_revision": revision, "policy": mirror_pairs.POLICY,
                  "member_ids": members, "group_key": key}
         source = mirror_pairs._model_revision(case_id)
+        require()
 
     def prove(code):
         with db._lock:
@@ -421,6 +423,8 @@ def ask(app, case_id, position):
 
     key = position.removeprefix("group:")
     with db._lock:
+        if statement_support.stale(case_id):
+            return
         revision = analysis_snapshot.revision(case_id)
         stored = db.q_raw("""select m.flow_id from mirror_group_members m join mirror_groups g
             on g.case_id=m.case_id and g.group_key=m.group_key
@@ -435,10 +439,11 @@ def ask(app, case_id, position):
     def standing():
         with db._lock:
             return (analysis_snapshot.revision(case_id) == revision
-                    and _undecided(case_id, key, live["member_ids"], first))
+                    and _undecided(case_id, key, live["member_ids"], first)
+                    and not statement_support.stale(case_id))
 
     def require():
-        if analysis_snapshot.revision(case_id) != revision:
+        if analysis_snapshot.revision(case_id) != revision or statement_support.stale(case_id):
             raise ServiceError(409, "analysis_revision_stale", "分析已更新")
 
     return _ask(app, case_id, key, live["member_ids"], first, revision, live["facts"].get("reason"),

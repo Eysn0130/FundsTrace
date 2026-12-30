@@ -1002,17 +1002,23 @@ def _review_material(material, options):
 
 def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False, expected=None):
     """Only tracing or opening a pending step starts a job. Polls are passive."""
+    from ... import statement_support
+
     def active():
         with db._lock:
             try:
                 if token:
                     trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id)
+                else:
+                    statement_support.require(case_id)
                 return (analysis_snapshot.revision(case_id) == revision
                         and _tickets(case_id, canvas_id, [anchor_id], revision).get(anchor_id) == ticket)
             except HTTPException:
                 return False
 
     with db._lock:
+        if statement_support.stale(case_id):
+            return
         if card:
             step = next((item for item in card["review"]["trace_steps"] if item["direction"] == "target"), None)
             if not step:

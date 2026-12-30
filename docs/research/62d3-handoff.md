@@ -854,3 +854,13 @@ Python 3.11.18、Node 22.22.1、Rust 与 Cargo 1.97.0。新原生隔离程序 `e
 仅 `codex/62d3-rust-ledger`。基线 `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`，最初交接 `2aedf3c23245b5aa522ef6b7142dab6cdfa61202`，本次进入点 `dd35811f71dd25f25aace6b165857919bdd2437d`，树 `074cad35140ae3c8918f433009e09563cc599d25`，已远端核实。先读本页及 `git status -sb`、`git rev-parse HEAD HEAD^{tree}`，核同分支及连续祖先。上次对照固定在集成 725d1657、列车 6d5d9820 和 e9340ebc，完整值见[首屏及重读记录](62d3-compatibility.md#一百六十万条登记的原件重读和助手查询)。
 
 [本轮首败和通过数](62d3-compatibility.md#2026-12-30--首次统计及核对写回的阶段边界)区分已经提交的程序和隔离试验。复核原命令为 `FT_BENCH_REREAD_ROWS=1600000 FUNDS_TRACE_NATIVE=1 python -B scripts/test.py -q -s tests/test_reread_assistant.py::test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_chat`，固定程序及来源摘要见上表。核对和统计试验分别在各自副本用 `FUNDS_TRACE_NATIVE=1 python -B scripts/test.py -q tests/test_review_evidence.py`、`FUNDS_TRACE_NATIVE=1 python -B scripts/test.py -q -s tests/test_dense_account_count.py`，换成 0 复核。全部只用生成材料。先保留原三十秒失败，再核已登记副本。旧的两代日期、钱包和重读队列仍在运行，不要重启。未验证的并集及写回不得单独启用。可退到进入点的完整程序和匹配原生模块，保留源件、决定、修订和结果，不能把旧程序当作已经核过失证问题。
+
+### 2026-12-30 · 暂存通过的失证防护，保留未决控制
+
+分支 `codex/62d3-rust-ledger`，起点 `d3c8387c42410325846ab2360f2810629192a52f`，基线 `bdb6ea4567e3e54f00f3291c40e76a43e4cfded3`。[合用程序、选入范围及失证复现](62d3-compatibility.md#复核证据与首次统计的移交范围)逐项记录。本次只取读前读后、上图、排队、无令牌保护及默认关闭的统计并集。引证分配仍待证，不能据此开放。原生 12 过 1 败，独立账户 5 过 2 跳。保留先后三十秒超时、未触及写回处的两次控制失败和未选用的隔离副本。
+
+在带锁定依赖的独立副本运行 `python -B scripts/build_native.py`，接着 `FUNDS_TRACE_NATIVE=1 python -B scripts/test.py -q tests/test_review_evidence.py tests/test_review_boundary.py tests/test_dense_account_count.py tests/test_financial_membership.py::test_sparse_time_amount_groups_keep_nulls_both_clocks_and_the_last_competitor`。改为 0 比较独立读法。上述命令只含选入用例，未取用的第十三题按复现说明另建。只用合成材料。保留正在执行的两代日期、钱包、P5 队列，收齐结果后记录最后交接并暂停。后续开发须由维护者明确重启。
+
+接口契约 `python -B scripts/export_api_contract.py --check` 通过。已核工作树源摘要、当前优化模块的内嵌来源及独立入口。比较对象以[按函数和全树核对的移交记录](62d3-compatibility.md#版本间可保留的边界)为准，不能整文件覆盖。回退统计试验保持开关关闭即可。源码独立执行用 `FUNDS_TRACE_NATIVE=0`，这不会回退业务规则。若撤回整个检查点，另取此前完整程序及匹配的原生构建，在隔离旧库副本只读检查，不让有失证风险的程序授权或写入。保留原文件、登记记录、回答、修订和失败记录。
+
+五次独立重开只有读取中途失证通过。另四项有一项登记超时后退出 134，两项初始画布不符，一项在指定页找不到锚点。不得用原生结果代替独立结果。下一份交接要列已开跑队列的全部终态，保留未解决项并暂停。

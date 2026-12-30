@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from .. import account_keys, analysis_snapshot, bank_posting_pairs, canvas_totals, counterparty, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
-from .. import table_import, time_precision, transaction_time
+from .. import statement_support, table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
 from . import import_layout_trial, import_report, imports, trace_group_evidence
 from .cases import ServiceError
@@ -75,6 +75,9 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
         raise HTTPException(409, "核对画布已失效，请重新打开核对")
     if canvas_membership(case_id, canvas_id) != review.canvas_membership:
         raise HTTPException(409, "图谱上的关系成员已更新，请重新打开核对")
+    # A supporting file can change outside the database, before
+    # verification has published a new analysis revision.
+    statement_support.require(case_id)
     # No time limit (F30): while the case, its sources and the canvas are as
     # the review read them, the review stays usable, however long it was open.
     # Any change above rejects it, as does closing it or its eviction past

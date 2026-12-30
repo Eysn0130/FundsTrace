@@ -28,6 +28,7 @@ mod payment;
 mod physical;
 mod reference_keys;
 mod sheet;
+mod source_accounts;
 mod staged;
 mod statement;
 mod statement_scope;
@@ -75,6 +76,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     payment::register(m)?;
     physical::register(m)?;
     reference_keys::register(m)?;
+    source_accounts::register(m)?;
     staged::register(m)?;
     statement::register(m)?;
     statement_scope::register(m)?;

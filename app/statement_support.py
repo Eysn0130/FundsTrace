@@ -54,6 +54,14 @@ def _changed(case, required):
 
 
 @contextmanager
+def reading(case):
+    """A review request can span reference lookups and original reads."""
+    require(case)
+    yield
+    require(case)
+
+
+@contextmanager
 def answering(case):
     """Bind the answer to the evidence that made the question possible.
 

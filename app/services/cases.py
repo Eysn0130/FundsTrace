@@ -102,10 +102,13 @@ def create_case(name):
     return case_json(row)
 
 
-# A plan choice only. Above the page limit, fall back to both full
-# projections. Neither account identities nor decisions are cached.
+# A plan choice only. Neither account identities nor decisions are cached.
 _LARGE_COUNTS = 32768
 _EXTRA_ROWS = 4096
+_ACCOUNT_BUDGET = 96 << 20
+# Keep the independent count until a serial, memory-constrained run
+# establishes where the additional sort and dictionary are worthwhile.
+_DENSE_ACCOUNT_INDEX = False
 
 
 def _extra_accounts(case_id):
@@ -154,12 +157,56 @@ def _count_projected(case_id, supplements):
     return total["n"]
 
 
-def _supplements(case_id):
+def _wide_account_set(case_id):
     from app import native
-    if native.core is not None and raw_query(f"select 1 from flows where case_id=? limit 1 offset {_LARGE_COUNTS-1}",
-                                             [case_id]):
+    return native.core is not None and bool(raw_query(
+        f"select 1 from flows where case_id=? limit 1 offset {_LARGE_COUNTS-1}", [case_id]))
+
+
+def _supplements(case_id):
+    if _wide_account_set(case_id):
         return _extra_accounts(case_id)
-    return None
+
+
+def _dense_count(case_id):
+    """Union of two DISTINCT projections without materializing both.
+
+    Keep only visible source keys in a bounded native index. If full,
+    count its first rejected key once on the source side and exclude it
+    from both neighbouring ranges. Even one key larger than the budget
+    advances the boundary. All comparisons use the original UTF-8 bytes.
+    """
+    from app import funds_projection, native
+    source = _extra_account_sql("effective_visible_flows")
+    ordinary = funds_projection.totals_cte("select * from effective_flows where case_id=?") + """
+        select distinct account from (select unnest([payer_account,payee_account]) account from ordinary_facts)
+        where coalesce(account,'')<>''"""
+    budget = min(_ACCOUNT_BUDGET, max(8 << 20, db.spare_memory() // 8))
+    total, lower = 0, None
+    while True:
+        index = native.core.SourceAccounts(budget)
+        cut = None
+        bounds = "" if lower is None else " and encode(account)>encode(?)"
+        params = [case_id] if lower is None else [case_id, lower]
+        sql = source + bounds + " order by encode(account)"
+        with db.raw_rows(sql, params, batches=True) as pages:
+            for rows in pages:
+                used = index.include(rows)
+                total += used
+                if used != len(rows):
+                    cut = rows[used][0]
+                    total += 1
+                    break
+        if cut is not None:
+            bounds += " and encode(account)<encode(?)"
+            params = [*params, cut]
+        with db.raw_rows(ordinary + bounds, params, batches=True) as pages:
+            for rows in pages:
+                total += index.additional(rows)
+        if cut is None:
+            return total
+        del index
+        lower = cut
 
 
 def case_summary(case_id):
@@ -183,11 +230,17 @@ def account_count(case_id):
     fact projection and the visible records at once do not fit a large case's
     budget, which may not spill.
     """
-    from app import funds_projection
+    from app import funds_projection, native
     with db.read_lock():
-        extra = _supplements(case_id)
-        if extra is not None:
-            return _count_projected(case_id, extra)
+        if _wide_account_set(case_id):
+            extra = _extra_accounts(case_id)
+            if extra is not None:
+                return _count_projected(case_id, extra)
+            if _DENSE_ACCOUNT_INDEX:
+                try:
+                    return _dense_count(case_id)
+                except native.core.Declined:
+                    pass
         accounts = {row["account"] for row in raw_query(funds_projection.cte(
             """select case_id,id,amount,currency,balance,payer_account,payee_account
                from (select * from effective_flows where case_id=?) _funds_input""", unique=True) + """

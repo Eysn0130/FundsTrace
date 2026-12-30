@@ -35,7 +35,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import analysis_snapshot, db, diagnostics, foreground, importer, sample_data, table_import
-from . import canvas_investigation, counterparty, evidence_resolution
+from . import canvas_investigation, counterparty, evidence_resolution, statement_support
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
 from .services import imports as import_service
@@ -1594,6 +1594,8 @@ def restore_track_state(body: TrackStateIn):
         # A step whose anchor came back draws what the ledger proves now.
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id", [body.case_id, body.canvas_id])]
+        if review is not None:
+            statement_support.require(body.case_id)
         return {"ok": True, "tracked_ids": tracked_ids, **_undrawable_note(len(undrawable))}
 
 
@@ -1840,7 +1842,7 @@ def track_refresh(body: CaseIdIn):
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
             review: bool = False, canvas_id: int = 0,
             previous_review: str | None = Header(None, alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
-    with db._lock:
+    with db._lock, statement_support.reading(case_id):
         from .services import book_scope
         if books := book_scope.active:
             books.bind_live(case_id, canvas_id, flow_id)
@@ -1914,7 +1916,7 @@ class EdgeReviewIn(BaseModel):
 
 @app.post("/api/context/edge")
 def context_edge(body: EdgeReviewIn):
-    with db._lock:
+    with db._lock, statement_support.reading(body.case_id):
         _require_canvas(body.case_id, body.canvas_id)
         return trace_review.edge(body, _context, product=decisions.product_cards(app.state))
 
@@ -1929,7 +1931,9 @@ class ContextSummaryIn(BaseModel):
 def context_summary(body: ContextSummaryIn,
                     review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
     with db._lock:
-        return trace_review.summary(review_token, body.case_id, body.canvas_id, body.flow_ids)
+        lines = trace_review.summary(review_token, body.case_id, body.canvas_id, body.flow_ids)
+        statement_support.require(body.case_id)
+        return lines
 
 
 @app.get("/api/context/{anchor_id}/record/{flow_id}")
@@ -1943,6 +1947,7 @@ def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 
     from . import source_ledger
     with db.read_lock():
         note = source_ledger.direction_question_note(case_id, flow_id)
+        statement_support.require(case_id)
     if note:
         # The yellow dot of an undecided direction opens this explanation.
         result["message"] = note + (" " + result["message"] if result.get("message") else "")
