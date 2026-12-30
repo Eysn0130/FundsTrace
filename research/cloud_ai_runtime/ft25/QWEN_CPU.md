@@ -129,3 +129,63 @@ different engine within a position. Measure first content separately
 from tool fragments and verified host return, memory, cost per correct
 turn and every refusal. Require both orders. A short comparison cannot
 qualify a long interaction or change a desktop default.
+
+## V10 adapter and software controls
+
+[The locked Rust package](qcpu/Cargo.toml) runs as a separate Linux
+child. It has no user-facing route. The trusted host must authenticate
+the first pair, own the grant and verify the original readback. The
+[controller](qcpu/src/lib.rs) binds one issuance to the profile, executable,
+startup nonce, serial supervisor, complete question and source, both
+first results, original clock and scope. Only the registered packet is
+admitted by the executable. A controller never chooses a model or a
+verdict. A replacement process requires a new grant.
+
+[The process check](qcpu/src/process.rs) reads actual group, parent,
+birth, executable, flags, loopback socket ownership, quota and memory.
+The worker is a sibling launched by the host. Hash the executable on
+attach, then verify live ownership before returning a permit or result.
+The pinned host must independently authenticate the archives, model
+and CLI, monitor the outer clock and close both children on failure.
+The synchronous child has no independent timeout while blocked waiting
+for its parent. There is no authority to issue work without that parent.
+
+[The callback parser](qcpu/src/receipt.rs) checks every native event,
+terminal, accounting and request binding against the actual bytes.
+Require the complete transcript, no duplicate JSON fields, one
+approved tool, matching callback and exact source delivery before the
+last request. The original host and Harness parsers still apply.
+Revoke, cancel, malformed frame, request overlap, late result, token
+drift or missing evidence retires this controller. No retry. The
+2 MiB parent pipe frame is a separate upper bound on internal records.
+It changes neither a native HTTP limit nor the peer's 131,072-byte
+diagnostic cap. No prefix can be substituted for a full callback.
+
+The first local test run passed 18 Rust tests. Clippy flagged an
+allocated string comparison on the source path. The final check
+compares the serialized original bytes with the supplied bytes.
+Formatting, all 18 tests, Clippy with warnings denied and five
+[build checks](test_qcpu_build.py) then passed. The [control vectors](qcpu/tests/controller.rs)
+include a scaled amount beyond binary64 integer precision, changed
+source, stale issuance, mismatched profile, late dispatch, reorder,
+withdrawal, pressure, duplicate fields and truncated output. These
+are software checks. They establish no real-worker result.
+
+Use the [build procedure](qcpu_build.py) from an idle prepared host.
+The lock adds only the local crate to the previously pinned batch
+graph. Its SHA-256 is
+`da04279806846d5cfaead65c1b821fddb92b8418ccb406c15049e90c180f542d`.
+The procedure requires two unused roots for all 34 source and manifest
+files, all 24 registry packages and separate targets. It verifies
+the prior build, toolchain, exact commands and normalized paths.
+Preserve failures and live targets. Use a fresh private store to
+reproduce a staged release. Set `revision` to the source commit.
+
+```sh
+set -eC
+python3 -B "$P/ft25/test_qcpu_plan.py"
+python3 -B "$P/ft25/test_qcpu_build.py"
+script="$P/ft25/qcpu_build.py"
+python3 -B "$script" inspect "$revision"
+python3 -B "$script" build "$revision" "$R" first
+```

@@ -1,0 +1,16 @@
+[package]
+name = "ft25-qcpu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+ft-lab = { path = "../.." }
+ft25-runtime = { path = "../engine" }
+ft25-batch = { path = "../batch" }
+libc = "=0.2.192"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.145", features = ["preserve_order"] }
+sha2 = "=0.10.9"

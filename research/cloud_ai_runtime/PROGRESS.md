@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M106 Bind single-use CPU review dispatch to the registered input
+Verified parent 6089528b49fbece749d031738150c9accdc32991.
+M105 plan 68a00f7c. Locked ft25/qcpu, lock da042798.
+Initial tests passed. First Clippy flagged a string comparison.
+Retained that diagnostic. Byte comparison now passes 18 Rust
+tests, format, strict Clippy and five build controls. No real
+V10 results, retries or issue of authority. No active jobs.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. M22 partial sealed.
+Next run qcpu_build.py build in two clean roots, publish a
+verified release receipt, then bind the V10 host and inspect
+all mounts before the ordered study. See ft25/QWEN_CPU.md.
+
 ### M105 Register V10 Qwen recovery on the original M88 disagreement
 Verified parent 40d062ae0f9d5808e749d10ef1d92117db74fc92.
 Plan 68a00f7c. Eight Qwen profiles in both orders, M22 serial
