@@ -11018,6 +11018,32 @@ def _reference_field(row, candidates, issues):
     return reference, basis, has_extension
 
 
+def _unit_boundary(row):
+    """A unit printed on a line of its own between transactions, not in a remark."""
+    cells = (_text(cell) for cell in row or () if _cell_present(cell))
+    text = unicodedata.normalize("NFKC", next(cells, "")).strip()
+    if next(cells, None) is not None or not re.fullmatch(r"\([^()]+\)", text):
+        return None
+    return _noted_factor(text)
+
+
+def _unit_conflict(row, candidates, boundaries):
+    """Return evidence for a hold. Never choose a multiplier by proximity."""
+    for field in _FOOTER_MONEY_FIELDS:
+        for item in candidates.get(field, ()):
+            factor = item.get("factor")
+            if factor is None or factor == 1 and not boundaries:
+                continue
+            text = _text(_value(row, item))
+            if not text:
+                continue
+            if factor != 1 and re.search(r"[0-9.]\s*[元圆圓]\W*\Z", unicodedata.normalize("NFKC", text)):
+                return "conflicting_unit", "金额原格写明元，与本列的计量单位不同，待核"
+            if boundaries and any(unit != factor for unit in boundaries):
+                return "unknown_unit", f"第{min(boundaries.values())}行另列计量单位，不能沿用上方金额列的单位，待核"
+    return None
+
+
 def _financial_candidates(row, candidates):
     """Apply only explicitly scoped row units; never carry one row into another."""
     resolved, issues = dict(candidates), []
@@ -18861,6 +18887,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             return waits, frozenset(line for line in waits.values() if isinstance(line, int)), again, beside
 
         balance_checks, record_start = defaultdict(list), len(plan["records"])
+        unit_boundaries = defaultdict(dict)
         for index, row in enumerate(raw_rows, start=1):
             balance_question = None
             one_code = None
@@ -19265,6 +19292,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 unit_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
                                 places, headers, header_no + 1, candidates))):
                     money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
+                if money_problem is None and unit_statement_reading.version() >= 5:
+                    conflict = _unit_conflict(row, row_money_candidates, unit_boundaries.get(document["header_rows"][-1]))
+                    if conflict:
+                        money_problem, unit_origin = conflict
                 if index in merged_units and money_problem is None and not unit_origin:
                     unit_origin = "；".join(f"第 {column + 1} 列合并单元格写「{word}」" for column, word in merged_units[index].items())
                 region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
@@ -20196,6 +20227,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         line=line, typed=evidence[1])
+            if (unit_statement_reading.version() >= 5 and section is not None and section < index
+                    and disposition != "accepted" and (unit := _unit_boundary(row)) is not None):
+                unit_boundaries[section].setdefault(unit, index)
             if index != named_only:  # What its words say of the currency still holds.
                 plan["records"].append(record)
             if balance_question and details.get(table_amount_sign.QUESTION) == balance_question:

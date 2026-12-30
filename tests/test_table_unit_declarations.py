@@ -243,3 +243,64 @@ def test_new_unit_syntax_does_not_confer_negative_sign_or_unknown_status_authori
                    [[*OWN_ROW, "out", value, status]])
     assert not result["rows"]
     assert_unresolved(result, issue)
+
+
+@pytest.mark.parametrize("boundary,cell,reason", [
+    ("repeat", "0.04元", "conflicting_unit"),
+    ("unit", "0.04", "unknown_unit"),
+    ("repeat", "0.04", None),
+    ("unit", "0.04元", "conflicting_unit"),
+])
+def test_a_scale_conflict_holds_only_the_affected_payment(boundary, cell, reason):
+    # A repeated heading continues the scale. A new heading defines a fresh one.
+    head = ["本方账号", "交易时间", "收付标志", "交易金额(万元)", "币种", "交易状态"]
+    yuan = [*head[:3], "交易金额(元)", *head[4:]]
+    def payment(second, value):
+        return ["SYN-OWN", f"2031-01-01 09:00:{second:02}", "付", value, "CNY", "成功"]
+
+    rows = [head, payment(1, "1.25"), head if boundary == "repeat" else ["（元）"],
+            payment(2, cell), yuan, payment(3, "0.75")]
+    workbook = Workbook()
+    for row in rows:
+        workbook.active.append(row)
+    output = io.BytesIO()
+    workbook.save(output)
+    workbook.close()
+    raw = output.getvalue()
+    def read(version):
+        return tables.parse(raw, suffix=".xlsx", _structure_reading=True, _unit_statement=version)
+    now = read(5)
+    entries = {record["source_row"]: record for record in now["records"]}
+    assert [row["amount"] for row in now["rows"]] == (
+        [Decimal("12500.00")] + ([] if reason else [Decimal("400.00")]) + [Decimal("0.75")])
+    if reason:
+        assert (entries[4]["disposition"], entries[4]["reason_code"]) == ("unresolved", reason)
+        assert entries[4]["details"]["financial_effect"] == "undetermined"
+    assert [row["amount"] for row in read(4)["rows"]] == [Decimal("12500.00"), Decimal("400.00"), Decimal("0.75")]
+
+
+def test_a_ready_preview_cannot_silently_change_a_scaled_payment(client, database, make_case):
+    import json
+    from app import unit_statement_reading as units
+    from test_automatic_table_import import preview
+    from test_feedback_import_api import complete
+
+    cid = make_case("Synthetic change in stated units")
+    data = ("交易时间,本方账号,收付标志,交易金额(万元),币种\n"
+            "2031-02-01 10:01:00,SYN-OWN,收,1.25,CNY\n"
+            "2031-02-01 10:02:00,SYN-OWN,付,0.04元,CNY\n").encode()
+    view = preview(client, cid, data)
+    key = view["import_id"]
+    request = json.loads(database.q("select request_json from import_sessions where import_id=?", [key])[0]["request_json"])
+    assert request["_readings"][units.RECEIPT_KEY] == 5
+    request["_readings"][units.RECEIPT_KEY] = 4
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), key])
+
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", units.REPREVIEW, True)
+    assert not database.q_raw("select id from flows where case_id=?", [cid])
+    assert not database.q_raw("select source_id from import_sources where case_id=?", [cid])
+    current = complete(client, cid, preview(client, cid, data))
+    assert current["stage"] == "done" and current["result"]["ok"] == 1
+    assert database.q_raw("select amount,currency from flows where case_id=?", [cid]) == [
+        {"amount": Decimal("12500.00"), "currency": "CNY"}]

@@ -377,13 +377,15 @@ from .cases import ServiceError
 #  99  table-structure-reading-v26 counts payments resembling a balance by figures alone and asks about their status.
 #      A day clears that question only when all its movements fit the adjoining balances.
 #      posting-identity-v24 retains repeated page rows when a refund and the following balance require them.
-REREAD_GENERATION = 99
+# 100  unit-statement-reading-v5: a yuan suffix or a separate unit line can contradict the scale of a column.
+#      Re-read the original without silently replacing counted money when that would drop a posting.
+REREAD_GENERATION = 100
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {99: "771f9ba0be25a1b3b270e169622dfded"}
+READINGS_PINNED = {100: "6a87a3afdd0caf34f0eefec510319034"}
 
 
 def readings_digest():
