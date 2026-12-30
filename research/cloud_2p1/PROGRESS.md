@@ -1062,3 +1062,11 @@ Next publish a separately pinned plan before restoring a disposable copy. No new
 Verified d2179f05635602a7d2645eef46d7c812c95f3c3a. native_recovery --prepare rechecked the frozen history and transport prefix and published a declaration with SHA256 268d93358c1c9e2c8179c4ad04f599f7df2dbeabd77afbe42f31ae6e27fbb229. Seven source and incident commitments, three observed positions including the interrupted pair, three unattempted positions, unchanged resource trees, rules, roles and timing limits. No authority to adopt or disclose. No enrolled recovery or model start yet.
 
 Next verify publication of this declaration before the one-use authorization. Run the two copy-only lifecycle stages first and verify the frozen inventories again.
+
+### Copy-only retirement and treatment decision · 2026-12-30 05:29 UTC
+
+Verified 6308429c3ed22d7fdeb391f3c2d7f780043c4769. native_recovery --authorize enrolled the exact plan once. --run restore withdraw exited 0 in 44.454 s for cold checks and withdrawals and 0 in 19.775 s for the separate empty reopen. --check restore and native_stage restore --record independently matched every original result, the pre-recovery inventory, both stage receipts and all retirement records. Three registrations, three publication rollbacks, two uncommitted previews, two retired sources with stale and duplicate denials, three empty financial states. Both original inventories still match. No determination of the interrupted review or approval.
+
+Read-only DSH_RUNTIME.md at f1e13934d72eae13b83617d538afa0f7cc1d0fa7 matches SHA256 f64d529729f47d6d83519818b6cf0666f719d26a0b7cec98cf0301a38eb77397. The published reference and pinned efforts do not establish an accepted candidate. The peer recommends keeping registered serial placement. No declared alternative for this study, no controller intervention, promotion or repeated control run. runtime_decision.json is bound to the original plan. The earlier canonical build proof remains separate from runtime observations.
+
+Next independently recheck publication and start only the fourth enrolled position. The original failure continues to prevent full observation and scoring. No change to prior scores or budgets.
