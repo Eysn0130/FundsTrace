@@ -5,40 +5,60 @@
 
 [Back to FundsTrace](README.en.md) · [User guide](https://fundstrace.cn/docs.html)
 
-[Brand film](#film) · [Agent](#agent) · [Library](#library) · [Notes](#notes) · [Trace](#trace) · [Canvas](#coast) · [Payee](#meeting) · [Export](#export) · [Timeline](#time)
+[Brand film](#film) · [Payments](#analysis) · [Charges](#agent) · [Library](#library) · [Notes](#notes) · [Trace](#trace) · [Canvas](#coast) · [Payee](#meeting) · [Export](#export) · [Timeline](#time)
 
 All videos are silent. The walkthroughs use synthetic data. Some sequences have been edited or retimed. The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version.
 
 <a name="film"></a>
 
-## Row Eight
+## Where the money went
 
-[Watch Row Eight · 42 s](assets/fundstrace.mp4?raw=1) · [Full-size still](assets/premiere.webp?raw=1) · [Visual descriptions (VTT)](site/tracks/en/fundstrace.vtt?raw=1)
+[Watch the film · 33 s](assets/panorama.mp4?raw=1) · [Full-size still](assets/panorama.webp?raw=1) · [Visual descriptions (VTT)](site/tracks/en/panorama.vtt?raw=1)
 
-From a network of 1,024 accounts, the film cuts to a separate freight bill. Which two dispatch slips explain the extra CNY 320 in the draft?
+Pick one transfer from a network of 1,024 accounts. Switch to the receiving account to see what happened before and after the money arrived.
 
-A silent film with 3D animation and footage of the Chinese interface. Both datasets are synthetic. The conversation is scripted. The report, board and slides were prepared in advance.
+A silent film combining 3D animation and footage of the Chinese app. The transactions are synthetic, the Agent conversation is scripted and the four files were prepared in advance.
 
-- `00:00` A gold edge marks CNY 361,279.92. The camera moves through 1,202 synthetic transactions into the FundsTrace graph.
-- `00:03` From a graph of 1,024 accounts, the film picks out the recipient, TW-12583, then the payer, TW-40244. CNY 361,279.92 stays in the centre of both views.
-- `00:06` A separate case opens. The question in the Agent panel asks why the draft freight bill for April was CNY 320 too high.
-- `00:09` A scripted reply plays back. The trucks left at night on April 22 and 27. The night rate included handling, yet the draft added CNY 160 twice.
-- `00:12` The final bill matches the payments. Row 8 shows CNY 12,430.86 and row 11 shows CNY 1,860.79, a total of CNY 14,291.65.
-- `00:14` A third prompt requests a review. The reply lists its sources and limits the finding to these two payments.
-- `00:17` The camera moves from the reply to a prepared Word memo. It records the extra charge in the draft and the final CNY 14,291.65.
-- `00:19` On the Canvas board, lines connect the total to rates, dispatch records and payments.
-- `00:22` Three prepared slides show the difference, the two departure times and the amount paid.
-- `00:25` A link in the Wiki note leads to a method for checking overnight deliveries. Here the departure time determines the rate.
-- `00:28` Three links on the knowledge graph lead from the April 22 dispatch through the two-trip summary and the review note to the final bill summary.
-- `00:30` Back on the freight graph, a double-click on FT-3917 leaves just this account and its five direct neighbours on screen.
-- `00:32` Two more double-clicks focus on FT-8046, then FT-8603. Both FT-8046 and FT-9381 paid FT-8603. The graph alone cannot tell us which receipts funded those payments.
-- `00:35` We return to the freight statement. A gold glint travels along the glass as 22 pages fan out, one per synthetic transaction.
-- `00:38` A lens magnifies row 08, dated May 7 at 17:34:31. The amount is CNY 12,430.86.
-- `00:40` The icon and the name 循迹 FundsTrace remain on a dark background.
+<p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/panorama.webp" alt="Film poster. Bands of transactions encircle the FundsTrace window, with the account graph on the left and Agent’s breakdown on the right." width="1200"></a></p>
+
+- `00:00` A gold band marks CNY 361,279.92. The camera pulls back from 1,202 synthetic transfers to a graph of 1,024 accounts in FundsTrace.
+- `00:04` Five accounts on the left pay Tingxiu (亭岫联运). Five on the right receive payments from it. A question about the largest recipients appears in the Agent panel.
+- `00:08` The scripted reply lists all five recipients. The top three received CNY 1,099,814.29, or 77.16% of Tingxiu’s payments.
+- `00:12` Selecting the report in the sidebar opens a Word document in the workspace. The conversation stays visible on the right.
+- `00:15` On slide 4, wider bands represent larger payments. The workbook shows money in and out for the same accounts.
+- `00:18` The board separates two groups of payments. An offline Wiki note marks the moment Shuangting (霜亭仓储) received CNY 361,279.92.
+- `00:21` The knowledge graph links Tingxiu’s transactions to Shuangting’s timeline, then to payment eight and the chart of cumulative payments in the slides.
+- `00:24` Back on the account graph, the April 17 payment on row 432 predates the receipt on row 443. The analyst has selected that receipt and the next 11 payments by hand.
+- `00:27` The top three recipients by total are highlighted in turn. They received 58.65% of the later payments. Timing alone cannot tell us where the money came from.
+- `00:31` Light passes over the icon and the name 循迹 FundsTrace.
+
+<a name="analysis"></a>
+
+## Ask Agent about the graph
+
+[Three questions for Agent · 54 s](assets/analysis.mp4?raw=1) · [Full-size still](assets/payments.webp?raw=1) · [Visual descriptions (VTT)](site/tracks/en/analysis.vtt?raw=1)
+
+Start with the payer, switch to the recipient, then group 11 later payments by account. The conversation is scripted. The presenter switches views manually. The timing does not measure model speed.
+
+- `00:00` A cyan arrow on the left points from Tingxiu (亭岫联运) to Shuangting (霜亭仓储). The first question appears on the right. The full window stays in view during the scripted replay.
+- `00:04` Tingxiu paid five accounts in this period. The first question asks Agent to rank them by amount received.
+- `00:07` The reply lists Yingquan, Shuangting, Hanhe, Tanhe and Shuotang in descending order. The first three received CNY 1,099,814.29 in total.
+- `00:11` From April 7 to 28, Tingxiu paid out CNY 1,425,369.34. The top three recipients account for 77.16% of that amount.
+- `00:16` The second question turns to Shuangting. Did every outgoing payment follow the transfer from Tingxiu?
+- `00:20` Shuangting paid Qinlu CNY 50,918.16 on April 17, then received CNY 361,279.92 the next day. See rows 432 and 443.
+- `00:24` After the receipt at 08:26:36 on April 18, Shuangting made 11 payments totaling CNY 522,597.86. This excludes the previous day’s payment.
+- `00:28` The third question asks Agent to group the 11 payments by recipient account and list the top three totals with their source rows.
+- `00:33` Of the nine recipients, Zhetai, Zhaodao and Shawan received CNY 306,487.27 in total. That’s 58.65% of the 11 later payments.
+- `00:37` Zhetai received CNY 57,870.23 and CNY 52,988.33, adding up to CNY 110,858.56. See rows 469 and 697.
+- `00:40` The header counts as row 1 in S-1024.csv. It takes more evidence to establish whether Shuangting used the funds from Tingxiu for those payments.
+- `00:46` The graph switches to the analyst’s selection. Cyan lines point in turn to Zhetai, Zhaodao and Shawan. The latter two payments are on rows 510 and 536.
+- `00:51` All three accounts are selected. The amounts and row numbers on the right can be checked against the original transactions.
+
+The following demos use different synthetic statements. Their accounts and amounts are separate from the main film.
 
 <a name="agent"></a>
 
-## Ask the Agent
+## Agent · Check charges against a statement
 
 [Watch the three exchanges · 42 s](assets/conversation.mp4?raw=1) · [Full-size still](assets/north.webp?raw=1) · [Visual descriptions (VTT)](site/tracks/en/conversation.vtt?raw=1)
 

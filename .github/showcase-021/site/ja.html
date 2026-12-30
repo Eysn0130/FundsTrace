@@ -7,16 +7,16 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="robots" content="noindex,nofollow">
-<title>循迹 FundsTrace · 資金の追跡と案件の分析</title>
-<meta name="description" content="手元のパソコンで取引を分析し、口座同士のつながりから元の明細までたどれます。">
-<meta property="og:title" content="循迹 FundsTrace · 資金の追跡と案件の分析">
-<meta property="og:description" content="手元のパソコンで取引を分析し、口座同士のつながりから元の明細までたどれます。">
+<title>循迹 FundsTrace · 取引データの分析と資金の追跡</title>
+<meta name="description" content="複数の明細を手元の PC で一つの図に。Agent に質問し、矢印をたどって一件ずつ元の記録を確かめられます。">
+<meta property="og:title" content="循迹 FundsTrace · 取引データの分析と資金の追跡">
+<meta property="og:description" content="複数の明細を手元の PC で一つの図に。Agent に質問し、矢印をたどって一件ずつ元の記録を確かめられます。">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="ja_JP">
-<meta property="og:image" content="../assets/share-day.jpg">
+<meta property="og:image" content="../assets/desk-flow.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="循迹 FundsTrace のアイコンと光を透かすガラスの文字">
+<meta property="og:image:alt" content="紹介用イラスト。取引の帯に囲まれた画面で、左に架空の取引の図、右に受取先 5 口座を示す Agent の回答の再生が見えます。">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../assets/icon.png">
 <link rel="alternate" hreflang="zh-CN" href="index.html">
@@ -36,60 +36,115 @@
 <header class="wrap mast"><nav aria-label="ページ内の移動"><a href="https://fundstrace.cn/" class="official">fundstrace.cn</a><a href="https://fundstrace.cn/docs.html">ガイド</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a></nav><details class="language"><summary><img src="../assets/flags/jp.svg" width="20" height="15" alt=""><span>日本語</span></summary><nav aria-label="言語を選択"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja" aria-current="page"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></details></header>
 <main id="main">
 <section class="hero">
-<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">手元のパソコンで資金の流れをたどり、元の取引明細と照合できます。</p>
-<div class="actions"><a class="primary" href="#film" data-start="film"><span class="play" aria-hidden="true"></span>『8行目』を再生 · 0:42</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 版の入手方法</a></div>
-<figure class="desktop"><a href="../assets/north.webp"><img src="../assets/north.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="3632" height="2168" fetchpriority="high"></a>
-<figcaption>架空の明細・会話の再生 <span class="dot">·</span> <a href="../assets/north.webp">原寸で見る</a></figcaption></figure>
+<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">取引データの分析と資金の追跡</p>
+<div class="actions"><a class="primary" href="#film" data-start="film"><span class="play" aria-hidden="true"></span>『資金の行方』を見る · 33 秒</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 版の入手方法</a></div>
+<figure class="desktop"><a href="../assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/payments-motion.webp"><img src="../assets/payments.webp" alt="循迹 FundsTrace のウィンドウ全体。左の図では亭岫联运に 5 本の矢印が入り、そこから 5 本が出ています。右の Agent が支払先ごとの金額と割合を示します。" width="3616" height="2034" fetchpriority="high"></picture></a>
+<figcaption>中国語の操作画面 · 架空の取引<span class="dot"> ·</span> <span class="replay">台本に沿った Agent の対話</span> <span class="dot">·</span> <a href="../assets/payments.webp">ウィンドウ全体を見る</a></figcaption></figure>
 </div>
-<div class="point"><h2>請求書の初稿で 320 元多かったのはなぜ？</h2><p>1 本の矢印が運賃の支払い 2 件を表しています。Agent が示す明細の 8 行目と 11 行目の合計は 14,291.65 元。初稿は 14,611.65 元でした。</p><a class="onward" data-start="agent" href="#agent">3 往復のやりとりを見る（42 秒）</a></div></section>
+<div class="point"><h2>どの口座に支払いが集中しているのか？</h2><p>亭岫联运の支払先は 5 口座。上位 3 口座の受取額は計 1,099,814.29 元で、支払総額の 77.16% を占めます。</p><a class="onward" data-start="analysis" href="#analysis">Agent に 3 つの質問 · 54 秒</a></div></section>
 <section class="cinema" id="film"><div class="wrap">
-<div class="opening"><div><div class="kicker">ブランドムービー &nbsp; / &nbsp; 0:42</div><h2 id="title-film">8行目</h2></div><p>1,024 口座の取引図から、別の運賃請求書へ。初稿に 320 元多く計上された理由は、どの 2 枚の配車票からわかるでしょうか。</p></div>
+<div class="opening"><div><div class="kicker">ブランドムービー &nbsp; / &nbsp; 0:33</div><h2 id="title-film">資金の行方</h2></div><p>1,024 口座の中から一つの振込を選びます。受取側に視点を移すと、入金の前後に何があったのでしょうか。</p></div>
 <div class="viewer" id="watch-film">
-<video width="1920" height="1080" src="../assets/fundstrace.mp4" poster="../assets/premiere.webp" controls playsinline preload="none" aria-labelledby="title-film" aria-describedby="basis-film">
-  <track kind="captions" src="tracks/ja/fundstrace.vtt" srclang="ja" label="日本語">
-  <a href="../assets/fundstrace.mp4">『8行目』を見る（42秒）</a>
+<video width="1920" height="1080" src="../assets/panorama.mp4" poster="../assets/opening.webp" controls playsinline preload="none" aria-labelledby="title-film" aria-describedby="basis-film">
+  <track kind="captions" src="tracks/ja/panorama.vtt" srclang="ja" label="日本語">
+<a href="../assets/panorama.mp4">『資金の行方』を見る · 33 秒</a>
 </video>
-<div class="legend"><span id="basis-film">3D アニメーションと中国語の画面収録を組み合わせた無音の映像です。どちらの例も架空のデータを使用し、会話は台本に沿って再生しています。文書、ボード、スライドは事前に作成しました。</span>
-<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/premiere.webp">原寸の静止画</a> <a href="../assets/fundstrace.mp4" download>動画を保存</a></div></div>
+<div class="legend"><span id="basis-film">3D アニメーションと中国語の操作画面を組み合わせた無音の映像です。取引は架空のもので、Agent の対話は台本に沿って再生し、4 点の資料も事前に作成しました。</span>
+<div class="resource"><time datetime="PT33S">0:33</time> <a href="../assets/opening.webp">原寸の静止画</a> <a href="../assets/panorama.mp4" download>動画を保存</a></div></div>
 <details class="words">
 <summary>映像の内容を読む</summary>
 <ol class="cues" data-action="ここから再生">
-  <li data-range="0 3.267" data-cue="架空の取引 1,202 件が循迹へ。"><time datetime="PT0S">00:00</time> <span>金色の縁が 361,279.92 元を照らします。カメラは架空の取引 1,202 件の間を抜け、循迹の取引図に入ります。</span></li>
-  <li data-range="3.267 6.9" data-cue="送金側にも入金側にも 361,279.92 元。"><time datetime="PT3.267S">00:03</time> <span>1,024 口座の中から、まず入金先の TW-12583、次に送金元の TW-40244 を映します。どちらの画面でも中央に 361,279.92 元と表示されます。</span></li>
-  <li data-range="6.9 9.7" data-cue="別の請求書。なぜ 320 元多い？"><time datetime="PT6.9S">00:06</time> <span>別の資料に切り替えます。Agent の入力欄に、北倉の 4 月分の運賃が初稿で 320 元多かった理由を尋ねる文が入ります。</span></li>
-  <li data-range="9.7 12.1" data-cue="会話の再生。夜間運賃は荷役料込み。"><time datetime="PT9.7S">00:09</time> <span>台本に沿って回答が再生されます。4 月 22 日と 27 日の出発はいずれも夜間です。夜間運賃には荷役料が含まれますが、初稿には 160 元が 2 回加算されていました。</span></li>
-  <li data-range="12.1 14.933" data-cue="2 件の合計は 14,291.65 元。"><time datetime="PT12.1S">00:12</time> <span>明細の 8 行目は 12,430.86 元、11 行目は 1,860.79 元です。合計の 14,291.65 元は確定版と一致します。</span></li>
-  <li data-range="14.933 17.4" data-cue="照合の根拠は？"><time datetime="PT14.933S">00:14</time> <span>3 回目の質問では照合結果のとりまとめを依頼します。回答には根拠が並び、対象はこの 2 件に限られています。</span></li>
-  <li data-range="17.4 19.867" data-cue="差額を記した Word の資料例。"><time datetime="PT17.4S">00:17</time> <span>Agent の回答から、あらかじめ Word で作成した確認書へ。初稿の過大計上額と確定額 14,291.65 元が記載されています。</span></li>
-  <li data-range="19.867 22.167" data-cue="Canvas に並ぶ根拠。"><time datetime="PT19.867S">00:19</time> <span>Canvas のボードでは、運賃条件、配車記録、入金記録が精算額につながっています。</span></li>
-  <li data-range="22.167 25.2" data-cue="発車時刻と入金を 3 枚のスライドで照合。"><time datetime="PT22.167S">00:22</time> <span>事前に用意した 3 枚のスライドで、差額、2 回の出発時刻、支払総額を確認します。</span></li>
-  <li data-range="25.2 28.4" data-cue="翌日受領の確認方法を Wiki にリンク。"><time datetime="PT25.2S">00:25</time> <span>Wiki の照合メモから、日付をまたぐ受領記録の確認方法にリンクします。今回は出発時刻で運賃が決まります。</span></li>
-  <li data-range="28.4 30.9" data-cue="配車票から 3 つのリンクで確定版へ。"><time datetime="PT28.4S">00:28</time> <span>ナレッジグラフで、4 月 22 日の配車記録から追加の 2 便のまとめと照合メモを経て、確定版の要約に至る 3 つのリンクが表示されます。</span></li>
-  <li data-range="30.9 32.933" data-cue="FT-3917 の直接の取引先を表示。"><time datetime="PT30.9S">00:30</time> <span>運賃の資金フロー図に戻り、FT-3917 をダブルクリックします。16 口座のうち、選んだ口座と、その取引先 5 口座の計 6 口座が残ります。</span></li>
-  <li data-range="32.933 35.2" data-cue="2 口座から FT-8603 へ送金。"><time datetime="PT32.933S">00:32</time> <span>続いて FT-8046、FT-8603 の順にダブルクリックします。FT-8046 と FT-9381 の両方から FT-8603 に送金がありました。どの入金が送金の原資かは、この図だけでは分かりません。</span></li>
-  <li data-range="35.2 38.133" data-cue="明細に戻り、22 件の取引が 22 枚の紙に。"><time datetime="PT35.2S">00:35</time> <span>運賃の取引明細に戻ります。ガラスの縁に金色の光が走り、架空の取引 1 件につき 1 枚、計 22 枚の紙が扇状に広がります。</span></li>
-  <li data-range="38.133 40" data-cue="8 行目、12,430.86 元。"><time datetime="PT38.133S">00:38</time> <span>レンズの下に行番号 08 が現れます。5 月 7 日 17 時 34 分 31 秒、12,430.86 元です。</span></li>
-  <li data-range="40 42" data-cue="循迹 FundsTrace"><time datetime="PT40S">00:40</time> <span>暗い背景にアイコンと「循迹 FundsTrace」の文字が残ります。</span></li>
+  <li data-range="0 4.2" data-cue="架空の取引 1,202 件&#10;口座数は 1,024。"><time datetime="PT0S">00:00</time> <span>361,279.92 元の取引が金色に光る。1,202 件の架空の取引からカメラが引き、循迹 FundsTrace の画面に 1,024 口座の関係図が現れる。</span></li>
+  <li data-range="4.2 8" data-cue="亭岫联运の主な支払先は？"><time datetime="PT4.2S">00:04</time> <span>左の 5 口座から亭岫联运へ、そこから右の 5 口座へ矢印が伸びる。画面右の Agent に支払先について質問する。</span></li>
+  <li data-range="8 12.2" data-cue="回答を再生。上位 3 口座で&#10;支払額の 77.16%。"><time datetime="PT8S">00:08</time> <span>あらかじめ用意した回答に 5 つの支払先が並ぶ。上位 3 口座への支払額は計 1,099,814.29 元。亭岫联运の支払総額の 77.16% にあたる。</span></li>
+  <li data-range="12.2 15.2" data-cue="左の一覧から作成済みの&#10;Word 報告書を開く。"><time datetime="PT12.2S">00:12</time> <span>左側で資金の流れをまとめた報告書を選ぶ。作業画面に Word 文書が開き、右には対話が残る。</span></li>
+  <li data-range="15.2 18.1" data-cue="スライドで流れを、&#10;Excel で金額を確認。"><time datetime="PT15.2S">00:15</time> <span>スライド 4 では帯の幅が金額を表す。Excel に切り替えると、同じ口座の入出金が並ぶ。</span></li>
+  <li data-range="18.1 21.5" data-cue="Canvas で関係を整理し、&#10;Wiki に根拠を残す。"><time datetime="PT18.1S">00:18</time> <span>ボードには 2 組の支払関係が並ぶ。オフラインの Wiki のメモでは、霜亭仓储が 361,279.92 元を受け取った時刻を基準にしている。</span></li>
+  <li data-range="21.5 24" data-cue="3 つの参照をたどり&#10;累計額のグラフへ。"><time datetime="PT21.5S">00:21</time> <span>ナレッジグラフで亭岫联运の入出金から、霜亭仓储の入出金の時系列、8 件目の支払いを経て、スライドの累計支払額のグラフにたどり着く。</span></li>
+  <li data-range="24 27.1" data-cue="入金前の支払いが 1 件。"><time datetime="PT24S">00:24</time> <span>資金の流れを示す画面に戻る。432 行目の支払いは 4 月 17 日で、443 行目の入金より早い。図ではこの入金とその後の支払い 11 件を手動で選んでいる。</span></li>
+  <li data-range="27.1 31" data-cue="入金後の支払いは 11 件、&#10;支払先は 9 口座。"><time datetime="PT27.1S">00:27</time> <span>口座別に合計し、上位 3 口座への矢印を順に選ぶ。入金後の支払総額の 58.65% がこの 3 口座に渡った。時系列だけでは資金の出所は特定できない。</span></li>
+  <li data-range="31 33" data-cue="循迹 FundsTrace"><time datetime="PT31S">00:31</time> <span>アイコンと「循迹 FundsTrace」の文字に光が差す。</span></li>
 </ol>
-<a href="tracks/ja/fundstrace.vtt" download>映像の説明 (VTT)</a>
+<a href="tracks/ja/panorama.vtt" download>映像の説明 (VTT)</a>
 </details>
 
 </div>
 </div></section>
-<section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">映像の資料</div><h2>運賃の振込 2 件を照合する</h2><p>夜間の 2 便とも荷役料は運賃に含まれていました。初稿で 1 便につき 160 元ずつ加算された計 320 元を引くと、確定額と支払額が一致します。</p><a class="subtle" href="../assets/original.webp">元の行と照合</a></div><figure class="sum"><figcaption>支払総額 · CNY</figcaption><strong>14,291.65</strong><dl><div><dt>8 行目</dt><dd>12,430.86</dd></div><div><dt>11 行目</dt><dd>1,860.79</dd></div></dl></figure>
-<div class="bundle"><div class="documents" role="group" aria-label="資料をダウンロード"><a download href="../samples/北仓运费.csv"><span>取引 22 件（CSV）</span></a><a download href="../samples/review.docx"><span>照合報告書（Word）</span></a><a download href="../samples/review.canvas"><span>照合の根拠（Canvas）</span></a><a download href="../samples/briefing.pptx"><span>スライド 3 枚（PPT）</span></a></div><p>サンプルは中国語です。照合報告書、ホワイトボード、スライドは同じ架空の明細から事前に作成しました。</p><details class="pages" id="sheets">
-<summary>報告書、ボード、スライド 3 枚を確認</summary>
-<div class="documents-proof"><figure><a href="../assets/sheets/review.webp"><img src="../assets/sheets/review.webp" alt="Word の報告書 1 ページ。運賃条件、配車票 2 枚、入金 2 件が並び、確定額は 14,291.65 元です。" width="1158" loading="lazy" decoding="async" height="1638"></a><figcaption>Word</figcaption></figure>
-<figure><a href="../assets/sheets/canvas.webp"><img src="../assets/sheets/canvas.webp" alt="Canvas のボード。9 枚のカードと 8 本の線が、初稿の差額、運賃の根拠、入金 2 件と照合結果を結んでいます。" width="2816" loading="lazy" decoding="async" height="1584"></a><figcaption>Canvas</figcaption></figure>
-<figure><a href="../assets/sheets/rate.webp"><img src="../assets/sheets/rate.webp" alt="スライド 1。20 便中 2 便が夜間で、荷役料は合計 320 元減額されました。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 1</figcaption></figure>
-<figure><a href="../assets/sheets/dispatch.webp"><img src="../assets/sheets/dispatch.webp" alt="スライド 2。出発は 4 月 22 日 22 時 18 分と 27 日 22 時 43 分。どちらも夜間料金の対象です。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 2</figcaption></figure>
-<figure><a href="../assets/sheets/paid.webp"><img src="../assets/sheets/paid.webp" alt="スライド 3。8 行目と 11 行目の合計は 14,291.65 元で、確定額と一致します。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 3</figcaption></figure></div>
-</details></div></div></section>
+<section class="wrap ledgers" id="payments">
+<div class="opening"><div><div class="kicker">取引 1,202 件 · 1,024 口座 · 送金方向別に 1,065 組</div><h2>1 件の金額と口座別の合計、どちらで比べる？</h2></div><p>4 月 18 日、霜亭仓储は亭岫联运から 361,279.92 元を受け取りました。その後の支払いは 9 口座に 11 件、計 522,597.86 元です。</p></div>
+<figure class="screenshot"><a href="../assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/recipients-motion.webp"><img src="../assets/recipients.webp" alt="中央の霜亭仓储に左から 1 本の矢印が入り、周囲の 9 口座に矢印が伸びます。右側には上位 3 口座の合計額と元の行番号が並んでいます。" width="3616" height="2034" loading="lazy" decoding="async"></picture></a><figcaption>上位 3 口座が受け取ったのは計 306,487.27 元で、入金後の支払総額の 58.65% です。図の線は手動で選んでいます。 <span class="dot">·</span> <a href="../assets/recipients.webp" aria-label="原寸の静止画 · 1 件の金額と口座別の合計、どちらで比べる？">原寸の静止画</a> · <a href="../assets/recipients-motion.webp" aria-label="アニメーションを再生 · 1 件の金額と口座別の合計、どちらで比べる？">アニメーションを再生</a></figcaption></figure>
+<div class="arithmetic"><div><p>1 件の受取額が最も大きいのは照岛运输の 99,056.67 元です。口座別に合計すると、2 回に分けて 110,858.56 元を受け取った柘台包装が首位になります。</p><a class="onward" href="../assets/folio/07.webp">2 つの順位を比較する</a></div>
+<figure class="sum"><figcaption>柘台包装 · CNY</figcaption><strong>110,858.56</strong><dl><div><dt>469 行目</dt><dd>57,870.23</dd></div><div><dt>697 行目</dt><dd>52,988.33</dd></div></dl></figure></div>
+<details class="ledger-detail" id="original"><summary>元の明細で確かめる</summary>
+<div class="detail-body"><p><code>S-1024.csv</code> で <code>TW-0418-65446</code> を検索します。見出しを 1 行目とすると、該当の入金は 443 行目です。432 行目は前日の支払いなので、入金後の集計から外します。</p><p>443 行目は支払側の亭岫联运を基準に「支出」と記載されています。受取側の霜亭仓储から見ると、同じ振込が入金に当たります。</p><p>469 行目の 57,870.23 元と 697 行目の 52,988.33 元を足すと、柘台包装の受取総額がわかります。</p><p>取引の順序から調べる範囲を絞れます。入金した資金がその後の支払いに使われたかどうかを確かめるには、別の証憑が必要です。</p><p>金額はどちらのファイルも人民元です。抜粋の先頭列には元の行番号があり、両口座間の振込は 1 件として記載しています。</p>
+<div class="links"><a download href="../samples/S-1024.csv"><span>全明細 · 1,202 件</span></a><a download href="../samples/selected.csv"><span>2 口座の抜粋 · 23 件</span></a><a href="../samples/chronology.md">入出金の時系列メモ</a></div></div></details>
+</section>
+<section class="evidence" id="samples"><div class="wrap">
+<div class="opening"><div><div class="kicker">分析資料のサンプル</div><h2>資金の流れを報告書にまとめる</h2></div><p>報告書で判断の根拠を読み、スライドで順位を比較。計算はワークブックで確かめ、ボードでは 2 組の口座の関係をたどれます。</p></div>
+<figure class="screenshot"><a href="../assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/work-motion.webp"><img src="../assets/briefing-window.webp" alt="画面上部に 4 つのファイルタブが並び、右には Agent の対話が残ります。スライドの帯の幅は金額を表します。" width="3616" height="2034" loading="lazy" decoding="async"></picture></a><figcaption>中国語の資料 4 点は事前に手作業で作成し、循迹 FundsTrace のワークスペースで開いたものです。 <span class="dot">·</span> <a href="../assets/briefing-window.webp" aria-label="原寸の静止画 · 資金の流れを報告書にまとめる">原寸の静止画</a> · <a href="../assets/work-motion.webp">4 種類の資料を切り替える様子</a></figcaption></figure>
+<div class="documents" role="group" aria-label="中国語のサンプルを保存"><a download href="../samples/analysis.docx"><span>Word 報告書 · 8 ページ</span></a><a download href="../samples/concentration.pptx"><span>PowerPoint · 10 枚</span></a><a download href="../samples/transfers.xlsx"><span>Excel · 8 シート</span></a><a download href="../samples/connections.canvas"><span>Canvas ボード · 35 ノード</span></a></div>
+<details class="pages" id="sheets"><summary>資料の元ページを見る</summary>
+<div class="documents-proof"><figure><a href="../assets/folio/report.webp"><img src="../assets/folio/report.webp" width="1262" height="1785" loading="lazy" decoding="async" alt="報告書の冒頭。上位 3 口座の割合、入金前の支払い、今後確認する証憑を記載しています。"></a><figcaption>Word 報告書 · 8 ページ · <a href="../assets/report-window.webp" aria-label="ワークスペースの画面を見る · Word 報告書 · 8 ページ">ワークスペースの画面を見る</a></figcaption></figure><figure><a href="../assets/folio/summary.webp"><img src="../assets/folio/summary.webp" width="1785" height="1262" loading="lazy" decoding="async" alt="集計表の先頭ページ。2 口座の入出金、入金前後の支払い、受取額の順位と元の行番号を確認できます。"></a><figcaption>Excel · 8 シート · <a href="../assets/workbook-window.webp" aria-label="ワークスペースの画面を見る · Excel · 8 シート">ワークスペースの画面を見る</a></figcaption></figure><figure><a href="../assets/folio/board.webp"><img src="../assets/folio/board.webp" width="2840" height="1602" loading="lazy" decoding="async" alt="ボード全体。2 組の口座の支払関係を示す矢印と、照合の根拠を示す線を分けて表示しています。"></a><figcaption>Canvas ボード · 35 ノード · <a href="../assets/board-window.webp" aria-label="ワークスペースの画面を見る · Canvas ボード · 35 ノード">ワークスペースの画面を見る</a></figcaption></figure></div>
+<div class="links"><a href="#slides">スライドを 1 枚ずつ見る</a> <a href="../assets/briefing-window.webp" aria-label="ワークスペースの画面を見る · PowerPoint · 10 枚">ワークスペースの画面を見る</a></div></details></div></section>
+<section class="wrap collection" id="slides" aria-labelledby="slide-heading">
+<div><div class="kicker">PowerPoint · 10 枚</div><h2 id="slide-heading">取引総額が最大の日は？</h2><p>取引総額が最も大きい 4 月 16 日は、わずか 5 件でした。件数が最も多いのは 4 月 21 日の 169 件です。</p></div>
+<div class="flipbook" role="group" aria-label="スライドを 1 枚ずつ見る">
+<div class="folio-buttons" hidden><button type="button" data-page="-1" aria-label="前へ"><span aria-hidden="true"></span></button><output aria-live="off">02 / 10</output><button type="button" data-page="1" aria-label="次へ"><span aria-hidden="true"></span></button></div>
+<ol class="folio-list" aria-live="polite" aria-atomic="true"><li><figure><a href="../assets/folio/01.webp" aria-label="1 ページ · 元のページを原寸で開く"><img src="../assets/folio/01.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="支払いの集中度。亭岫联运の支払総額の 77.16% を上位 3 口座が受け取りました。"></a><figcaption>支払いの集中度。亭岫联运の支払総額の 77.16% を上位 3 口座が受け取りました。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/02.webp" aria-label="2 ページ · 元のページを原寸で開く"><img src="../assets/folio/02.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="日別の比較。金額では 4 月 16 日、件数では 4 月 21 日が最多です。"></a><figcaption>日別の比較。金額では 4 月 16 日、件数では 4 月 21 日が最多です。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/03.webp" aria-label="3 ページ · 元のページを原寸で開く"><img src="../assets/folio/03.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="入金と出金の合計では亭岫联运が 1 位、霜亭仓储が 2 位です。"></a><figcaption>入金と出金の合計では亭岫联运が 1 位、霜亭仓储が 2 位です。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/04.webp" aria-label="4 ページ · 元のページを原寸で開く"><img src="../assets/folio/04.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="亭岫联运は 5 口座から受け取り、別の 5 口座に支払いました。帯が太いほど金額が大きくなります。"></a><figcaption>亭岫联运は 5 口座から受け取り、別の 5 口座に支払いました。帯が太いほど金額が大きくなります。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/05.webp" aria-label="5 ページ · 元のページを原寸で開く"><img src="../assets/folio/05.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="受取先 5 口座のうち、2 位の霜亭仓储は 361,279.92 元を受け取りました。"></a><figcaption>受取先 5 口座のうち、2 位の霜亭仓储は 361,279.92 元を受け取りました。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/06.webp" aria-label="6 ページ · 元のページを原寸で開く"><img src="../assets/folio/06.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="沁麓果业への支払いは 2 回。432 行目は入金前、956 行目は入金後です。"></a><figcaption>沁麓果业への支払いは 2 回。432 行目は入金前、956 行目は入金後です。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/07.webp" aria-label="7 ページ · 元のページを原寸で開く"><img src="../assets/folio/07.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="1 件の受取額では照岛运输、口座別の合計では 2 件を受け取った柘台包装が首位です。"></a><figcaption>1 件の受取額では照岛运输、口座別の合計では 2 件を受け取った柘台包装が首位です。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/08.webp" aria-label="8 ページ · 元のページを原寸で開く"><img src="../assets/folio/08.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="8 件目の支払いで累計額が 380,710.07 元に達し、初めて入金額を超えました。"></a><figcaption>8 件目の支払いで累計額が 380,710.07 元に達し、初めて入金額を超えました。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/09.webp" aria-label="9 ページ · 元のページを原寸で開く"><img src="../assets/folio/09.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="入金後、9 口座が計 522,597.86 元を受け取りました。上位 3 口座で 58.65% を占めます。"></a><figcaption>入金後、9 口座が計 522,597.86 元を受け取りました。上位 3 口座で 58.65% を占めます。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/10.webp" aria-label="10 ページ · 元のページを原寸で開く"><img src="../assets/folio/10.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="集計範囲の違い。亭岫联运は全期間、霜亭仓储は入金後の支払いを集計します。"></a><figcaption>集計範囲の違い。亭岫联运は全期間、霜亭仓储は入金後の支払いを集計します。</figcaption></figure></li></ol>
+</div></section>
+<section class="source" id="wiki"><div class="wrap">
+<div class="opening"><div><div class="kicker">Wiki</div><h2>Wiki の引用をたどって原文へ</h2></div><p>亭岫联运の入出金から引用を 3 つたどると、スライド 8 に着きます。霜亭仓储への入金後、8 件目の支払いで累計額が初めて入金額を超えました。</p></div>
+<figure class="screenshot"><a href="../assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/references-motion.webp"><img src="../assets/references.webp" alt="ナレッジグラフで 4 項目が強調されています。入出金の範囲、時系列、8 件目の支払い、累計額のグラフの順につながります。" width="3200" height="1800" loading="lazy" decoding="async"></picture></a><figcaption>オフラインの読み取り専用画面です。メモは人が整理したもので、ナレッジグラフの線は引用関係を表します。 <span class="dot">·</span> <a href="../assets/references.webp" aria-label="原寸の静止画 · Wiki の引用をたどって原文へ">原寸の静止画</a> · <a href="../assets/references-motion.webp" aria-label="アニメーションを再生 · Wiki の引用をたどって原文へ">アニメーションを再生</a></figcaption></figure>
+<div class="actions"><a class="onward" href="../assets/timeline-note.webp">メモを読む</a><a class="onward" href="../assets/reference-page.webp">スライド 8 の累計額を見る</a></div>
+</div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>操作画面</h2><p>映像はすべて無音です。操作の実演には架空のデータを使用し、一部を編集したり再生速度を調整したりしています。</p></div>
-<div class="chooser" aria-label="操作画面"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">ナレッジ</a><a id="tab-notes" href="#notes">ノート</a></span><span role="presentation"><a id="tab-trace" href="#trace">追跡</a><a id="tab-coast" href="#coast">取引図</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">共通の振込先</a><a id="tab-export" href="#export">書き出し</a></span></div>
+<div class="chooser" aria-label="操作画面"><span role="presentation"><a id="tab-analysis" href="#analysis">入出金分析</a><a id="tab-agent" href="#agent">請求の照合</a></span><span role="presentation"><a id="tab-library" href="#library">ナレッジ</a><a id="tab-notes" href="#notes">ノート</a></span><span role="presentation"><a id="tab-trace" href="#trace">追跡</a><a id="tab-coast" href="#coast">取引図</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">共通の振込先</a><a id="tab-export" href="#export">書き出し</a></span></div>
+<section id="analysis" class="module">
+<h3 id="title-analysis">図を見ながら Agent に質問する</h3>
+<div class="viewer" id="watch-analysis">
+<video width="1920" height="1080" src="../assets/analysis.mp4" poster="../assets/payments.webp" controls playsinline preload="none" aria-labelledby="title-analysis" aria-describedby="basis-analysis">
+  <track kind="captions" src="tracks/ja/analysis.vtt" srclang="ja" label="日本語">
+<a href="../assets/analysis.mp4">Agent に 3 つの質問 · 54 秒</a>
+</video>
+<div class="legend"><span id="basis-analysis">支払側から受取側へ移り、続く 11 件の支払いを口座別に集計します。対話は台本の再生です。図の切り替えは手動で、映像の長さからモデルの応答速度は測れません。</span>
+<div class="resource"><time datetime="PT54S">0:54</time> <a href="../assets/payments.webp">原寸の静止画</a> <a href="../assets/analysis.mp4" download>動画を保存</a></div></div>
+<details class="words">
+<summary>映像の内容を読む</summary>
+<ol class="cues" data-action="ここから再生">
+  <li data-range="0 4" data-cue="架空の取引を使い、用意した&#10;3 往復の対話を再生。"><time datetime="PT0S">00:00</time> <span>循迹 FundsTrace のウィンドウ全体が映る。左の水色の矢印は亭岫联运から霜亭仓储への支払いを表す。右に最初の質問が入力される。対話は台本に沿った再生。</span></li>
+  <li data-range="4 7.87" data-cue="亭岫联运の主な支払先は？"><time datetime="PT4S">00:04</time> <span>期間中に亭岫联运が支払った先は 5 口座。最初の質問では、受取額の多い順に支払先を挙げるよう Agent に頼む。</span></li>
+  <li data-range="7.87 11.73" data-cue="上位 3 口座の受取額は&#10;計 1,099,814.29 元。"><time datetime="PT7.87S">00:07</time> <span>回答に映泉冷链、霜亭仓储、翰河冷链、滩河物联、朔塘仓储が順に並ぶ。上位 3 口座の受取額は計 1,099,814.29 元。</span></li>
+  <li data-range="11.73 16" data-cue="亭岫联运の支払総額の&#10;77.16% にあたる。"><time datetime="PT11.73S">00:11</time> <span>4 月 7 日から 28 日までの亭岫联运の支払総額は 1,425,369.34 元。上位 3 口座が 77.16% を占める。</span></li>
+  <li data-range="16 20" data-cue="霜亭仓储の支払いは&#10;すべて入金の後か？"><time datetime="PT16S">00:16</time> <span>2 つ目の質問は霜亭仓储について。すべての支払いが亭岫联运からの入金後だったのかを確かめる。</span></li>
+  <li data-range="20 24.4" data-cue="432 行目の支払いが&#10;443 行目の入金に先行。"><time datetime="PT20S">00:20</time> <span>4 月 17 日、霜亭仓储は沁麓果业に 50,918.16 元を支払い、翌日に 361,279.92 元を受け取った。元の表の 432 行目と 443 行目にあたる。</span></li>
+  <li data-range="24.4 28.8" data-cue="入金後の支払総額は&#10;522,597.86 元。"><time datetime="PT24.4S">00:24</time> <span>4 月 18 日 08:26:36 の入金後、支払いは 11 件、計 522,597.86 元。前日の支払いは含めない。</span></li>
+  <li data-range="28.8 33.4" data-cue="口座別に集計し、&#10;受取額の上位 3 口座を表示。"><time datetime="PT28.8S">00:28</time> <span>3 つ目の質問では、11 件を入金先の口座別にまとめ、受取額が多い 3 口座の合計額と元の行番号を求める。</span></li>
+  <li data-range="33.4 37" data-cue="9 口座のうち、上位 3 口座で&#10;58.65%。"><time datetime="PT33.4S">00:33</time> <span>9 口座のうち、柘台包装、照岛运输、砂湾货运の受取額は計 306,487.27 元。入金後の 11 件の総額の 58.65% を占める。</span></li>
+  <li data-range="37 40.8" data-cue="469 行目と 697 行目は&#10;同じ支払先。"><time datetime="PT37S">00:37</time> <span>柘台包装が受け取ったのは 57,870.23 元と 52,988.33 元で、合計は 110,858.56 元。元の表の 469 行目と 697 行目で確認できる。</span></li>
+  <li data-range="40.8 46" data-cue="前後関係だけでは&#10;資金の出所はわからない。"><time datetime="PT40.8S">00:40</time> <span>S-1024.csv の見出しを 1 行目とする。その後の支払いに亭岫联运からの入金が使われたかどうかは、別の証憑で確認する必要がある。</span></li>
+  <li data-range="46 51" data-cue="入金とその後の支払いを&#10;手動で選び、口座別に照合。"><time datetime="PT46S">00:46</time> <span>手動で選んだ取引の図に切り替わる。水色の線が柘台包装、照岛运输、砂湾货运を順に示す。後の 2 口座への支払いは 510 行目と 536 行目にある。</span></li>
+  <li data-range="51 54" data-cue="4 件の支払い、&#10;3 つの受取口座。"><time datetime="PT51S">00:51</time> <span>3 口座を同時に選択。右側に残った金額と行番号を元の明細と照合できる。</span></li>
+</ol>
+<a href="tracks/ja/analysis.vtt" download>映像の説明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>操作手順と根拠</summary>
+<div class="detail-body"><p>グラフを見ながら、指定日の取引を探したり、金額を照合したり、明細のどこに記録があるかを尋ねたりできます。</p><p>照会ツールはモデルが選び、金額はプログラムが計算します。キャンバスの案件照会ツールを使えるのは、案件全体の読み取りを許可したローカルモデルだけです。グラフにない取引も照会の対象になります。</p><p>Agent の初期設定は「完全权限」です。ローカルファイルとネットワークにアクセスできます。外部モデル、プラグイン、MCP サービスはパソコンの外に情報を送信することがあります。有効にする前に権限、送信先、送信範囲を確認してください。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">案件照会の権限</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent の権限</a></div></div>
+</details>
+</div>
+</section>
 <section id="agent" class="module">
-<h3 id="title-agent">グラフの横で Agent に質問</h3>
+<h3 id="title-agent">Agent · 請求額を明細と照合する</h3>
 <div class="viewer" id="watch-agent">
 <video width="1920" height="1080" src="../assets/conversation.mp4" poster="../assets/north.webp" controls playsinline preload="none" aria-labelledby="title-agent" aria-describedby="basis-agent">
   <track kind="captions" src="tracks/ja/conversation.vtt" srclang="ja" label="日本語">

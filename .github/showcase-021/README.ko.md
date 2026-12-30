@@ -2,15 +2,69 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>운송비 초안은 왜 320위안 더 많았을까요?</strong><br>내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</p>
+<p align="center"><strong>거래 데이터 분석과 자금 흐름 추적</strong><br>여러 거래 내역을 내 PC에서 하나의 그래프로 연결하세요. Agent에 질문하고 연결선을 따라 원본 거래를 한 건씩 확인할 수 있습니다.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>영&#8288;상</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> · <a href="assets/panorama.mp4?raw=1"><strong>영&#8288;상</strong></a></p>
 
-<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
+<p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="FundsTrace 창 전체입니다. 왼쪽 그래프에는 팅슈로 들어오는 화살표 다섯 개와 나가는 화살표 다섯 개가 보입니다. 오른쪽 Agent 답변에는 계좌별 수취액과 비중이 나옵니다." width="1200"></picture></a></p>
 
-<p align="center">화살표 하나가 두 건의 송금을 나타냅니다. Agent가 짚어 준 8행과 11행을 더하면 14,291.65위안입니다.<br>야간 운임에 상하차비가 포함돼 있었는데, 초안에서는 두 건에 각각 160위안을 더했습니다.<br><sub>중국어 앱 화면 · 가상 거래 명세서 · 미리 작성한 세 차례의 문답<br><a href="assets/north.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">세 번의 문답 보기 · 42초</a> &nbsp;·&nbsp; <a href="film.ko.md#agent">장면 설명 읽기</a></sub></p>
+<p align="center"><sub>중국어 화면 녹화 · 가상 거래 · 미리 작성한 Agent 대화 재생<br><a href="assets/payments.webp?raw=1">전체 창 보기</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">움직이는 화면 보기</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Agent와 나눈 세 문답 · 54초</a> &nbsp;·&nbsp; <a href="film.ko.md#analysis">장면별 설명</a></sub></p>
 
-## 그래프 옆에서 Agent에 질문하기
+## 자금의 행방
+
+계좌 1,024개가 연결된 그래프에서 송금 한 건을 골라 보세요. 돈을 받은 계좌로 옮겨 가면 입금 전후에 어떤 거래가 있었는지 살펴볼 수 있습니다.
+
+<p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="영상 첫 장면입니다. 가상 거래 내역 사이에 금색 띠가 361,279.92위안을 강조합니다." width="1200"></a></p>
+
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">〈자금의 행방〉 보기 · 33초</a> &nbsp;·&nbsp; <a href="film.ko.md#film">장면별 설명</a> &nbsp;·&nbsp; <a href="site/tracks/ko/panorama.vtt?raw=1">WebVTT</a><br>3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 가상 거래를 사용했으며 Agent 대화는 대본을 재생했습니다. 네 가지 파일은 미리 작성했습니다.</sub></p>
+
+## 그래프 옆에서 Agent에 이어서 질문하기
+
+**어느 계좌에 지급이 집중됐을까요?** 팅슈가 송금한 다섯 계좌 중 상위 세 곳이 받은 금액은 1,099,814.29위안입니다. 총지급액의 77.16%입니다.
+
+4월 18일 솽팅은 팅슈에서 361,279.92위안을 받았습니다. 이후 9개 계좌에 11회에 걸쳐 총 522,597.86위안을 보냈습니다.
+
+<p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="솽팅을 중심으로 왼쪽에서 화살표 하나가 들어오고 주변 아홉 계좌로 화살표가 나갑니다. 오른쪽에는 상위 세 계좌의 합계와 원본 행 번호가 나옵니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>상위 세 계좌의 수취액은 306,487.27위안으로 입금 후 지급액의 58.65%입니다. 연결선은 시연자가 직접 선택했습니다.<br><a href="assets/recipients.webp?raw=1">원본 정지 화면</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">움직이는 화면 보기</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Agent와 나눈 세 문답 · 54초</a></sub></p>
+
+**단일 수취액과 합계, 어느 쪽으로 볼까요?** 가장 큰 단일 송금액은 자오다오가 받은 99,056.67위안입니다. 계좌별로 합치면 두 차례에 걸쳐 110,858.56위안을 받은 저타이가 1위로 올라섭니다.
+
+화살표는 보내는 계좌에서 받는 계좌로 향합니다. 선을 선택하고 Enter 키를 누르면 그래프 옆에 건수와 합계, 개별 이체 내역이 표시됩니다. 「追踪核对」에서 「明细」를 열어 원본 파일 이름과 행 번호, 가져올 당시의 필드 값을 확인하세요.
+
+<a href="samples/S-1024.csv?raw=1">전체 내역 · 1,202건</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">두 계좌 발췌 · 23건</a> &nbsp;·&nbsp; <a href="samples/chronology.md">입출금 순서 메모</a>
+
+<details>
+<summary>거래 원본에서 확인하기</summary>
+
+두 파일 모두 통화 단위는 위안입니다. 발췌본 첫 열에는 원본 행 번호가 있습니다. 두 계좌 사이의 송금은 한 번만 나옵니다.
+
+S-1024.csv에서 TW-0418-65446을 찾으세요. 머리글을 1행으로 세면 입금은 443행에 있습니다. 432행의 지급은 전날이므로 입금 이후 합계에서 제외합니다.
+
+443행은 팅슈(亭岫联运) 계좌 기준이어서 출금(支出)으로 표시됩니다. 솽팅(霜亭仓储) 계좌에서 보면 같은 건이 입금입니다.
+
+469행의 57,870.23위안에 697행의 52,988.33위안을 더하면 저타이(柘台包装)의 수취액 합계를 확인할 수 있습니다.
+
+<p align="center"><a href="assets/folio/07.webp?raw=1"><img src="assets/folio/07.webp" alt="한 번에 가장 많이 받은 곳은 자오다오입니다. 두 번 받은 저타이가 계좌별 합계에서는 1위입니다." width="1200"></a></p>
+
+<p align="center"><sub><a href="assets/folio/07.webp?raw=1">두 순위 비교하기</a></sub></p>
+
+</details>
+
+거래 순서로 확인할 범위를 좁힐 수 있습니다. 이후 지급에 이 돈이 쓰였는지 확인하려면 별도의 증빙이 필요합니다.
+
+<details>
+<summary>계좌 1,024개 사이에서 같은 이체 찾기</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="가상의 물류망 계좌 1,024개가 순환형으로 배치된 FundsTrace 캔버스." width="1200"></a></p>
+
+<p align="center"><sub>거래 1,202건 · 계좌 1,024개 · 송금 방향별 계좌 쌍 1,065개</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="가운데에는 亭岫联运, 왼쪽에는 보낸 계좌 5개, 오른쪽에는 받은 계좌 5개가 있습니다." width="1200"></a></p>
+
+<p align="center"><sub>오른쪽 위 화살표를 따라가 보세요. 亭岫联运이 霜亭仓储에 361,279.92위안을 보냈습니다. 霜亭仓储를 중심에 놓으면 같은 거래가 왼쪽에서 들어오는 입금으로 표시됩니다.<br><a href="assets/relay.webp?raw=1">받은 쪽에서 이체 보기</a></sub></p>
+
+</details>
 
 그래프를 보면서 특정 날짜의 거래를 찾거나 이체 금액을 확인하고 원본에서 거래가 기록된 위치를 물어볼 수 있습니다.
 
@@ -20,14 +74,77 @@
 
 <p><a href="../../docs/case-database-tools.md">사건 조회 권한</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent 권한</a></p>
 
-## 여덟 번째 줄
+## 자금 흐름 그래프에서 분석 보고서까지
 
-<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="유리의 금빛 테두리가 가상 명세서 8행의 금액인 12,430.86위안을 비춥니다." width="1200"></a></p>
+보고서에서 판단 근거를 읽고 슬라이드에서 수취액 순위를 비교하세요. Excel에서는 건별 계산을 확인하고 보드에서는 두 계좌 집단의 관계를 따라갈 수 있습니다.
 
-<p align="center"><sub>계좌 1,024개의 거래망에서 별도의 운송비 명세서로 장면이 바뀝니다. 어떤 배차 전표 두 장을 보면 초안에 320위안이 더 청구된 이유를 알 수 있을까요?<br>3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 두 사례 모두 가상 데이터를 썼습니다. 대화는 대본에 따라 재생했고 검토서와 보드, 슬라이드는 미리 만들었습니다.<br><a href="assets/fundstrace.mp4?raw=1">〈여덟 번째 줄〉 보기 · 42초</a> &nbsp;·&nbsp; <a href="film.ko.md#film">장면 설명 읽기</a></sub></p>
+<p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="상단에 파일 탭 네 개가 있고 오른쪽에는 Agent 대화가 남아 있습니다. 슬라이드의 띠는 폭이 클수록 금액이 큽니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>네 가지 중국어 예시는 모두 사람이 미리 작성한 뒤 FundsTrace 작업 공간에서 열었습니다.<br><a href="assets/briefing-window.webp?raw=1">원본 정지 화면</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">파일 네 개를 전환하는 모습 보기</a></sub></p>
+
+<a href="samples/analysis.docx?raw=1">Word 보고서 · 8쪽</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 슬라이드 10장</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Excel 통합 문서 · 시트 8개</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Canvas 보드 · 노드 35개</a>
 
 <details>
-<summary>운임 지급 내역 두 건 대조하기</summary>
+<summary>원본 페이지 보기</summary>
+
+**Word 보고서 · 8쪽** · <a href="assets/report-window.webp?raw=1">작업 공간에서 보기</a>
+
+<p align="center"><a href="assets/folio/report.webp?raw=1"><img src="assets/folio/report.webp" alt="보고서 첫 페이지입니다. 상위 세 계좌의 비중, 입금 전 지급 한 건, 추가 확인할 증빙을 요약했습니다." width="580"></a></p>
+
+**PowerPoint · 슬라이드 10장** · <a href="assets/briefing-window.webp?raw=1">작업 공간에서 보기</a>
+
+<p align="center"><a href="assets/folio/04.webp?raw=1"><img src="assets/folio/04.webp" alt="팅슈는 다섯 계좌에서 돈을 받고 다른 다섯 계좌에 보냈습니다. 금액이 클수록 띠가 굵습니다." width="1200"></a></p>
+
+ - [01쪽](assets/folio/01.webp?raw=1) · 지급 집중도. 상위 세 계좌가 팅슈 지급액의 77.16%를 받았습니다.
+ - [02쪽](assets/folio/02.webp?raw=1) · 날짜별 비교. 4월 16일은 총액이, 4월 21일은 건수가 가장 많았습니다.
+ - [03쪽](assets/folio/03.webp?raw=1) · 입금액과 출금액을 더한 순위는 팅슈가 1위, 솽팅이 2위입니다.
+ - [04쪽](assets/folio/04.webp?raw=1) · 팅슈는 다섯 계좌에서 돈을 받고 다른 다섯 계좌에 보냈습니다. 금액이 클수록 띠가 굵습니다.
+ - [05쪽](assets/folio/05.webp?raw=1) · 수취 계좌 다섯 곳 중 솽팅은 361,279.92위안으로 2위입니다.
+ - [06쪽](assets/folio/06.webp?raw=1) · 친루는 두 번 받았습니다. 432행은 솽팅의 입금 전, 956행은 입금 후입니다.
+ - [07쪽](assets/folio/07.webp?raw=1) · 한 번에 가장 많이 받은 곳은 자오다오입니다. 두 번 받은 저타이가 계좌별 합계에서는 1위입니다.
+ - [08쪽](assets/folio/08.webp?raw=1) · 여덟 번째 지급 후 누적액이 380,710.07위안에 이르러 처음으로 입금액을 넘어섰습니다.
+ - [09쪽](assets/folio/09.webp?raw=1) · 입금 후 아홉 계좌가 받은 총액은 522,597.86위안입니다. 상위 세 계좌의 비중은 58.65%입니다.
+ - [10쪽](assets/folio/10.webp?raw=1) · 집계 범위가 다릅니다. 팅슈는 전체 기간의 지급, 솽팅은 입금 후 지급만 계산합니다.
+
+**Excel 통합 문서 · 시트 8개** · <a href="assets/workbook-window.webp?raw=1">작업 공간에서 보기</a>
+
+<p align="center"><a href="assets/folio/summary.webp?raw=1"><img src="assets/folio/summary.webp" alt="통합 문서 첫 페이지입니다. 두 계좌의 입출금, 입금 전후 지급, 수취액 순위를 원본 행 번호와 함께 구분해 표시합니다." width="1200"></a></p>
+
+**Canvas 보드 · 노드 35개** · <a href="assets/board-window.webp?raw=1">작업 공간에서 보기</a>
+
+<p align="center"><a href="assets/folio/board.webp?raw=1"><img src="assets/folio/board.webp" alt="보드 전체입니다. 두 계좌 집단의 지급 화살표와 확인 근거를 잇는 선을 구분했습니다." width="1200"></a></p>
+
+</details>
+
+## 위키의 인용을 따라 원문으로
+
+팅슈의 입출금 내역에서 인용 링크 세 개를 따라가면 8번 슬라이드가 나옵니다. 솽팅의 누적 지급액은 입금 후 여덟 번째 지급에서 처음으로 입금액을 넘어섰습니다.
+
+<p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="지식 그래프에서 입출금 범위, 거래 순서, 여덟 번째 지급, 누적 지급액 그래프를 잇는 항목 네 개가 강조되어 있습니다." width="1200"></picture></a></p>
+
+<p align="center"><sub>오프라인 읽기 전용 화면입니다. 메모는 직접 정리했습니다. 지식 그래프의 연결선은 인용 관계를 나타냅니다.<br><a href="assets/references.webp?raw=1">원본 정지 화면</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">움직이는 화면 보기</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">메모 읽기</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">8번 슬라이드의 누적 그래프 보기</a></sub></p>
+
+지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.
+
+위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다. <a href="../../docs/knowledge/background-lookup.md">인용 확인</a>
+
+<details>
+<summary>지식 베이스와 Wiki의 인용 확인 과정</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>
+
+</details>
+
+## 다른 기능 살펴보기
+
+다음 시연은 별도의 가상 거래 내역을 사용합니다. 계좌와 금액은 소개 영상과 별개입니다.
+
+<details>
+<summary>Agent · 거래 내역과 청구 비용 대조하기</summary>
+
+<p align="center"><a href="assets/conversation.mp4?raw=1"><img src="assets/north.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
+
+<p align="center"><sub>중국어 앱 화면 · 가상 거래 명세서 · 미리 작성한 세 차례의 문답<br><a href="assets/north.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">세 번의 문답 보기 · 42초</a> &nbsp;·&nbsp; <a href="film.ko.md#agent">장면 설명 읽기</a></sub></p>
 
 거래 명세서의 8행과 11행을 더해 보세요. 12,430.86위안과 1,860.79위안의 합계는 최종 청구액 14,291.65위안과 일치합니다.
 
@@ -35,21 +152,14 @@
 
 예시 자료는 중국어로 작성했습니다. 같은 가상 명세서를 바탕으로 검토 의견서와 화이트보드, 슬라이드를 미리 만들었습니다.
 
-<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Canvas의 카드 아홉 장과 연결선 여덟 개로 초안의 차액과 요율 근거, 입금 두 건을 검토 의견에 연결했습니다." width="1200"></a></p>
-
-<p align="center"><sub>검토서와 보드, 슬라이드 세 장 미리 보기<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
-
 </details>
 
-## Wiki 인용에서 원문까지
-
-지식 베이스 엔진을 설치하고 필요한 모델을 설정하면 사건 자료를 검색하고 Wiki 항목의 인용을 따라 원문을 확인할 수 있습니다.
+<details>
+<summary>Wiki 인용에서 원문까지</summary>
 
 <p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="오프라인 지식 베이스의 4월 운임 검토 메모에 입금 두 건과 차액이 나옵니다. 오른쪽에는 관련 항목이 보입니다." width="1200"></a></p>
 
 <p align="center"><sub>야간 운임에 상하차비가 포함될까요? 인용을 따라 운임표 원본을 확인합니다. 가상 문서 7개로 직접 작성한 항목을 오프라인 읽기 전용 화면에서 녹화했습니다.<br><a href="assets/library.mp4?raw=1">인용 원문 찾기 · 35초</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">지식 그래프 보기</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">운임표 원본 보기</a></sub></p>
-
-위치가 한 곳으로 특정되면 해당 행이나 셀을 엽니다. 그렇지 않으면 원본 파일에서 대조합니다. 공용 자료는 참고용입니다. Wiki에 정리된 내용은 원문과 별개의 독립적인 증거가 되지 않습니다. <a href="../../docs/knowledge/background-lookup.md">인용 확인</a>
 
 <details>
 <summary>4월 22일 배차 기록에서 최종 청구서까지</summary>
@@ -68,22 +178,14 @@
 
 </details>
 
-<details>
-<summary>지식 베이스와 Wiki의 인용 확인 과정</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/ko/wiki-dark.svg"><img src="assets/figures/ko/wiki.svg" width="710" alt="Wiki 인용 위치가 한 곳으로 특정되면 원본 행이나 셀을 열고 그렇지 않으면 원본 파일을 엽니다."></picture></p>
-
 </details>
 
-## 선 하나에 어떤 이체가 포함될까요?
-
-화살표는 보내는 계좌에서 받는 계좌로 향합니다. 선을 선택하고 Enter 키를 누르면 그래프 옆에 건수와 합계, 개별 이체 내역이 표시됩니다.
+<details>
+<summary>선 하나에 어떤 이체가 포함될까요?</summary>
 
 <p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="식품 회사에서 운송사로 향하는 화살표 위의 원형 메뉴에서 이후 출금 추적 항목이 강조됩니다." width="1200"></a></p>
 
 <p align="center"><sub>계좌를 우클릭하면 거래 내역을 볼 수 있고, 화살표를 우클릭하면 이후 출금을 확인할 수 있습니다. 12,430.86위안의 행선지는 아직 확정되지 않았습니다. 노란 점을 눌러 검토할 거래를 엽니다.<br><a href="assets/follow.mp4?raw=1">우클릭으로 추적하기 · 42초</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">계좌 메뉴</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">검토할 거래</a></sub></p>
-
-「追踪核对」에서 「明细」를 열어 원본 파일 이름과 행 번호, 가져올 당시의 필드 값을 확인하세요.
 
 <details>
 <summary>원본 행 보기</summary>
@@ -98,7 +200,10 @@
 
 </details>
 
-## 이 계좌와 직접 돈을 주고받은 계좌만 보기
+</details>
+
+<details>
+<summary>이 계좌와 직접 돈을 주고받은 계좌만 보기</summary>
 
 계좌를 두 번 클릭하면 해당 계좌와 직접 거래한 계좌만 남습니다. 자금 흐름에 따라 계층별로 배치하고 계좌를 여러 개씩 끌어 금액과 계좌 번호 사이에 여백을 만듭니다.
 
@@ -106,20 +211,10 @@
 
 <p align="center"><sub>가상 계좌 128개 중 하나를 선택했습니다. 왼쪽은 입금한 계좌 4개, 오른쪽은 송금받은 계좌 3개입니다.<br><a href="assets/coast.mp4?raw=1">캔버스 조작 보기 · 27초</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">계좌 128개 모두 보기</a></sub></p>
 
-<details>
-<summary>계좌 1,024개 사이에서 같은 이체 찾기</summary>
-
-<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="가상의 물류망 계좌 1,024개가 순환형으로 배치된 FundsTrace 캔버스." width="1200"></a></p>
-
-<p align="center"><sub>별도의 가상 예시에서 거래 1,202건이 계좌 1,024개를 연결합니다. 亭岫联运을 두 번 클릭하면 직접 거래한 상대 계좌 10개만 남습니다.</sub></p>
-
-<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="가운데에는 亭岫联运, 왼쪽에는 보낸 계좌 5개, 오른쪽에는 받은 계좌 5개가 있습니다." width="1200"></a></p>
-
-<p align="center"><sub>오른쪽 위 화살표를 따라가 보세요. 亭岫联运이 霜亭仓储에 361,279.92위안을 보냈습니다. 霜亭仓储를 중심에 놓으면 같은 거래가 왼쪽에서 들어오는 입금으로 표시됩니다.<br><a href="assets/relay.webp?raw=1">받은 쪽에서 이체 보기</a></sub></p>
-
 </details>
 
-## 돈을 받은 두 계좌는 어디에 송금했을까요?
+<details>
+<summary>돈을 받은 두 계좌는 어디에 송금했을까요?</summary>
 
 FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 모두 FT-8603에 돈을 보냈습니다. 16행은 3,340.96위안, 18행은 4,240.27위안입니다.
 
@@ -148,7 +243,36 @@ FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 �
 
 경로와 순환 검색에는 검색 범위와 경유 횟수, 결과 수 제한이 있습니다.
 
+</details>
+
+<details>
+<summary>형식에 따라 달라지는 내보내기 범위</summary>
+
+- PNG, PDF 및 대화형 HTML 그래프에는 현재 표시된 범위가 담깁니다.
+- Excel에는 숨긴 선에 해당하는 거래까지 이 캔버스에서 추적한 거래가 모두 포함됩니다.
+- 사건 전체의 HTML 보고서는 마지막으로 성공한 분석 설정을 사용해 다시 계산합니다.
+
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="PNG 내보내기 창에 필터를 통과한 계좌 16개 중 11개와 관계 17개 중 11개가 표시됩니다." width="1200"></a></p>
+
+<p align="center"><sub>5월 9일까지로 기간을 설정하면 그래프에 15건이 표시됩니다. Excel을 선택하면 이 캔버스에서 추적한 22건이 모두 포함됩니다.<br><a href="assets/scope.mp4?raw=1">내보내기 범위 비교 · 25초</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">기간 설정 보기</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Excel 범위 보기</a></sub></p>
+
+내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
+
+</details>
+
 캔버스마다 계좌를 묶고 메모를 추가하며 배치를 저장할 수 있습니다. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
+
+중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요. <a href="film.ko.md">모든 영상과 장면 설명</a>
+
+## Windows에서 사용하기
+
+<p><a href="https://fundstrace.cn/download.html">Windows 다운로드 안내</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">최신 배포 버전</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">시스템 요구 사항</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">설치 및 업그레이드</a></p>
+
+공식 사이트에서 Windows x64 시스템 요구 사항을 확인한 뒤 GitHub Releases에서 설치 파일을 선택하세요. 서명이 없는 설치 파일은 실행 전에 출처와 체크섬을 확인하세요.
+
+업그레이드 전에는 프로그램을 종료하고 데이터 폴더와 원본을 백업하세요. 0.2.1에서는 별도의 <code>data-v2</code> 폴더를 사용합니다. 기존 <code>data</code> 폴더의 사건은 자동으로 옮겨지지 않습니다.
+
+사건은 내 PC에 저장됩니다. <code>.fundcase</code> 파일에는 업로드한 원본이 들어 있지 않으므로 따로 백업하세요. 가져오기와 추적에는 모델이 필요 없습니다. 로컬 추론용 모델은 별도로 내려받거나 오프라인으로 가져올 수 있습니다. <a href="https://fundstrace.cn/docs.html#data">데이터와 백업</a>
 
 ## 두 거래 명세서에 기록된 한 건의 이체
 
@@ -182,30 +306,6 @@ FT-3917이 FT-8046과 FT-9381에 각각 송금했습니다. 이후 두 계좌 �
 프로그램이 원본을 다시 읽어 검증해야 결과를 반영할 수 있습니다. 결론을 내리지 못한 항목은 사람이 확인합니다.
 
 2+1은 Windows 빌드, 로컬 모델과 실행 환경 설정에 따라 달라집니다. 0.2.1 소스의 Windows 설정에서는 격리된 환경의 재검토가 기본으로 꺼져 있습니다. <a href="../../docs/decision-acceptance.md">재검토 조건</a>
-
-## 형식에 따라 달라지는 내보내기 범위
-
-- PNG, PDF 및 대화형 HTML 그래프에는 현재 표시된 범위가 담깁니다.
-- Excel에는 숨긴 선에 해당하는 거래까지 이 캔버스에서 추적한 거래가 모두 포함됩니다.
-- 사건 전체의 HTML 보고서는 마지막으로 성공한 분석 설정을 사용해 다시 계산합니다.
-
-<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="PNG 내보내기 창에 필터를 통과한 계좌 16개 중 11개와 관계 17개 중 11개가 표시됩니다." width="1200"></a></p>
-
-<p align="center"><sub>5월 9일까지로 기간을 설정하면 그래프에 15건이 표시됩니다. Excel을 선택하면 이 캔버스에서 추적한 22건이 모두 포함됩니다.<br><a href="assets/scope.mp4?raw=1">내보내기 범위 비교 · 25초</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">원본 크기로 보기</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">기간 설정 보기</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Excel 범위 보기</a></sub></p>
-
-내보낸 파일을 공유하기 전에 민감한 필드와 숨긴 선에 연결된 거래를 확인하세요. <a href="../../docs/workspace-guide.md">작업 공간 안내</a>
-
-중국어 화면은 FundsTrace 0.2.1 소스에서 앱을 실행하고 가상 데이터를 불러와 촬영했습니다. 설치 파일 버전은 GitHub Releases에서 확인하세요. <a href="film.ko.md">모든 영상과 장면 설명</a>
-
-## Windows에서 사용하기
-
-<p><a href="https://fundstrace.cn/download.html">Windows 다운로드 안내</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">최신 배포 버전</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">시스템 요구 사항</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">설치 및 업그레이드</a></p>
-
-공식 사이트에서 Windows x64 시스템 요구 사항을 확인한 뒤 GitHub Releases에서 설치 파일을 선택하세요. 서명이 없는 설치 파일은 실행 전에 출처와 체크섬을 확인하세요.
-
-업그레이드 전에는 프로그램을 종료하고 데이터 폴더와 원본을 백업하세요. 0.2.1에서는 별도의 <code>data-v2</code> 폴더를 사용합니다. 기존 <code>data</code> 폴더의 사건은 자동으로 옮겨지지 않습니다.
-
-사건은 내 PC에 저장됩니다. <code>.fundcase</code> 파일에는 업로드한 원본이 들어 있지 않으므로 따로 백업하세요. 가져오기와 추적에는 모델이 필요 없습니다. 로컬 추론용 모델은 별도로 내려받거나 오프라인으로 가져올 수 있습니다. <a href="https://fundstrace.cn/docs.html#data">데이터와 백업</a>
 
 ## 내 PC에서 실행되는 구조
 

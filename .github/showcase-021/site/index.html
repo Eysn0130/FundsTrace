@@ -7,16 +7,16 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="robots" content="noindex,nofollow">
-<title>循迹 FundsTrace · 资金追踪与案件分析</title>
-<meta name="description" content="本机分析资金流水，沿账户关系逐笔核对原始记录。">
-<meta property="og:title" content="循迹 FundsTrace · 资金追踪与案件分析">
-<meta property="og:description" content="本机分析资金流水，沿账户关系逐笔核对原始记录。">
+<title>循迹 FundsTrace · 资金数据分析与流向追踪</title>
+<meta name="description" content="在本机把多份流水汇成一张资金图。向 Agent 提问，沿连线逐笔核对原始记录。">
+<meta property="og:title" content="循迹 FundsTrace · 资金数据分析与流向追踪">
+<meta property="og:description" content="在本机把多份流水汇成一张资金图。向 Agent 提问，沿连线逐笔核对原始记录。">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="zh_CN">
-<meta property="og:image" content="../assets/share-day.jpg">
+<meta property="og:image" content="../assets/desk-flow.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="循迹 FundsTrace 图标与透光玻璃字标">
+<meta property="og:image:alt" content="设计配图。交易光带围绕循迹窗口，左侧是合成资金图，右侧 Agent 回放列出五户收款。">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../assets/icon.png">
 <link rel="alternate" hreflang="zh-CN" href="index.html">
@@ -36,60 +36,115 @@
 <header class="wrap mast"><nav aria-label="页面导航"><a href="https://fundstrace.cn/" class="official">fundstrace.cn</a><a href="https://fundstrace.cn/docs.html">指南</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a></nav><details class="language"><summary><img src="../assets/flags/cn.svg" width="20" height="15" alt=""><span>简体中文</span></summary><nav aria-label="选择语言"><a href="index.html" lang="zh-CN" hreflang="zh-CN" aria-current="page"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></details></header>
 <main id="main">
 <section class="hero">
-<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position"><span class="phrase">在本机看资金流向，</span><span class="phrase">沿连线查回原始账单。</span></p>
-<div class="actions"><a class="primary" href="#film" data-start="film"><span class="play" aria-hidden="true"></span>播放《第八行》 · 0:42</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 下载说明</a></div>
-<figure class="desktop"><a href="../assets/north.webp"><img src="../assets/north.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="3632" height="2168" fetchpriority="high"></a>
-<figcaption>合成账单 · 对话回放 <span class="dot">·</span> <a href="../assets/north.webp">查看原图</a></figcaption></figure>
+<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">资金数据分析与流向追踪</p>
+<div class="actions"><a class="primary" href="#film" data-start="film"><span class="play" aria-hidden="true"></span>看《资金的去向》 · 33 秒</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 下载说明</a></div>
+<figure class="desktop"><a href="../assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/payments-motion.webp"><img src="../assets/payments.webp" alt="循迹完整窗口。左侧五条箭头指向亭岫联运，另五条从它出发。右侧 Agent 回复列出五个收款账户的金额和占比。" width="3616" height="2034" fetchpriority="high"></picture></a>
+<figcaption>中文界面实拍 · 合成流水<span class="dot"> ·</span> <span class="replay">Agent 对话按脚本回放</span> <span class="dot">·</span> <a href="../assets/payments.webp">看整窗原图</a></figcaption></figure>
 </div>
-<div class="point"><h2><span class="phrase">初稿为什么多了</span> <span class="phrase">320 元？</span></h2><p>图上这条线代表两笔运费。Agent 找到第 8 行和第 11 行，合计 14,291.65 元。初稿却写着 14,611.65 元。</p><a class="onward" data-start="agent" href="#agent">看三轮问答 · 42 秒</a></div></section>
+<div class="point"><h2>支出集中在哪些账户？</h2><p>亭岫联运向五个账户付款，前三户合计收到 1,099,814.29 元，占总支出的 77.16%。</p><a class="onward" data-start="analysis" href="#analysis">看三轮问答 · 54 秒</a></div></section>
 <section class="cinema" id="film"><div class="wrap">
-<div class="opening"><div><div class="kicker">品牌短片 &nbsp; / &nbsp; 0:42</div><h2 id="title-film">第八行</h2></div><p>从 1,024 个账户的图谱切到另一份账单。北仓运费初稿多出的 320 元，能从哪两张派车单查清？</p></div>
+<div class="opening"><div><div class="kicker">品牌短片 &nbsp; / &nbsp; 0:33</div><h2 id="title-film">资金的去向</h2></div><p>从 1,024 个账户里选中一笔付款。换到收款方，看这笔钱入账前后发生了什么。</p></div>
 <div class="viewer" id="watch-film">
-<video width="1920" height="1080" src="../assets/fundstrace.mp4" poster="../assets/premiere.webp" controls playsinline preload="none" aria-labelledby="title-film" aria-describedby="basis-film">
-  <track kind="captions" src="tracks/zh-CN/fundstrace.vtt" srclang="zh-CN" label="简体中文">
-  <a href="../assets/fundstrace.mp4">看《第八行》 · 42 秒</a>
+<video width="1920" height="1080" src="../assets/panorama.mp4" poster="../assets/opening.webp" controls playsinline preload="none" aria-labelledby="title-film" aria-describedby="basis-film">
+  <track kind="captions" src="tracks/zh-CN/panorama.vtt" srclang="zh-CN" label="简体中文">
+<a href="../assets/panorama.mp4">看《资金的去向》 · 33 秒</a>
 </video>
-<div class="legend"><span id="basis-film">无声品牌片，结合三维动画与中文界面实拍。两组数据均为合成，对话按脚本回放，文稿、白板和简报预先编制。</span>
-<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/premiere.webp">静态原图</a> <a href="../assets/fundstrace.mp4" download>保存视频</a></div></div>
+<div class="legend"><span id="basis-film">无声短片，结合三维动画与中文界面实拍。交易均为合成数据，Agent 对话按脚本回放，四份文件预先编制。</span>
+<div class="resource"><time datetime="PT33S">0:33</time> <a href="../assets/opening.webp">静态原图</a> <a href="../assets/panorama.mp4" download>保存视频</a></div></div>
 <details class="words">
 <summary>分镜文字说明</summary>
 <ol class="cues" data-action="从这里播放">
-  <li data-range="0 3.267" data-cue="1,202 笔合成流水汇入循迹。"><time datetime="PT0S">00:00</time> <span>一条金边标出 361,279.92 元。镜头从 1,202 笔合成交易之间穿入循迹画布。</span></li>
-  <li data-range="3.267 6.9" data-cue="这笔 361,279.92 元，收付两端都能看到。"><time datetime="PT3.267S">00:03</time> <span>从 1,024 个账户里找到霜亭仓储，再看付款方亭岫联运。视角换了，361,279.92 元仍在画面中央。</span></li>
-  <li data-range="6.9 9.7" data-cue="切到北仓。初稿多了 320 元？"><time datetime="PT6.9S">00:06</time> <span>切换到另一组材料。输入「北仓四月运费为何多了 320 元？」。</span></li>
-  <li data-range="9.7 12.1" data-cue="对话回放。夜班运价已含装卸。"><time datetime="PT9.7S">00:09</time> <span>预写对话开始回放。4 月 22 日和 27 日均在夜间发车，运价已含装卸。初稿多列了两次 160 元。</span></li>
-  <li data-range="12.1 14.933" data-cue="两笔实付共 14,291.65 元。"><time datetime="PT12.1S">00:12</time> <span>核对定稿。账单第 8 行的 12,430.86 元和第 11 行的 1,860.79 元，合计 14,291.65 元。</span></li>
-  <li data-range="14.933 17.4" data-cue="请列出复核依据。"><time datetime="PT14.933S">00:14</time> <span>第三轮请 Agent 写复核意见。回复限定在这两笔，并列出核对依据。</span></li>
-  <li data-range="17.4 19.867" data-cue="预制的 Word 意见书列出差额。"><time datetime="PT17.4S">00:17</time> <span>从 Agent 的答复移到一份预先编制的 Word 复核意见。纸上写着初稿多列的费用和定稿的 14,291.65 元。</span></li>
-  <li data-range="19.867 22.167" data-cue="在 Canvas 看依据。"><time datetime="PT19.867S">00:19</time> <span>Canvas 白板上，连线把结算数字与计价、发车和到账依据联系起来。</span></li>
-  <li data-range="22.167 25.2" data-cue="三页简报对照发车时间与到账金额。"><time datetime="PT22.167S">00:22</time> <span>三页预制幻灯片依次展示差额、两次夜班的发车时间和实付总额。</span></li>
-  <li data-range="25.2 28.4" data-cue="在笔记里链接跨日签收的核对方法。"><time datetime="PT25.2S">00:25</time> <span>在 Wiki 复核笔记里输入双链，选中「跨日签收的核对方法」。本次以发车时间核价。</span></li>
-  <li data-range="28.4 30.9" data-cue="三步引用，从加派单到定稿。"><time datetime="PT28.4S">00:28</time> <span>切到知识图谱的「查关联」。从 4 月 22 日加派记录，经两次加派的汇总和复核笔记，找到定稿摘要。</span></li>
-  <li data-range="30.9 32.933" data-cue="双击岚汀食品，查看直接往来。"><time datetime="PT30.9S">00:30</time> <span>回到北仓资金图。双击岚汀食品，16 个账户里只留下它和直接往来的 5 个账户。</span></li>
-  <li data-range="32.933 35.2" data-cue="两家都给沐岸仓储付过款。"><time datetime="PT32.933S">00:32</time> <span>再依次双击汐桥冷运、沐岸仓储。图上能看到，汐桥冷运和泊川包材都给沐岸仓储付过款。仅凭这几笔记录，无法认定转出的是哪一笔来款。</span></li>
-  <li data-range="35.2 38.133" data-cue="回到账单，22 笔交易，22 张纸页。"><time datetime="PT35.2S">00:35</time> <span>镜头回到北仓账单。玻璃边缘的金光掠过 22 张扇形展开的纸页，每张对应一笔合成交易。</span></li>
-  <li data-range="38.133 40" data-cue="12,430.86 元，第 8 行。"><time datetime="PT38.133S">00:38</time> <span>透镜下是行号 08。5 月 7 日 17 时 34 分 31 秒，12,430.86 元。</span></li>
-  <li data-range="40 42" data-cue="循迹 FundsTrace"><time datetime="PT40S">00:40</time> <span>深色画面留下图标和「循迹 FundsTrace」。</span></li>
+  <li data-range="0 4.2" data-cue="1,202 笔合成流水&#10;1,024 个账户"><time datetime="PT0S">00:00</time> <span>金色标出 361,279.92 元。镜头从 1,202 笔合成流水退到循迹画布，图中有 1,024 个账户。</span></li>
+  <li data-range="4.2 8" data-cue="亭岫联运主要给谁付款？"><time datetime="PT4.2S">00:04</time> <span>图左五户向亭岫联运付款，图右五户收款。在右侧 Agent 面板输入问题，询问支出集中在哪些账户。</span></li>
+  <li data-range="8 12.2" data-cue="对话回放&#10;前三户占总支出的 77.16%。"><time datetime="PT8S">00:08</time> <span>预写的回复列出五个收款账户。前三户共收 1,099,814.29 元，占亭岫联运支出的 77.16%。</span></li>
+  <li data-range="12.2 15.2" data-cue="从左栏打开预制的 Word 专报。"><time datetime="PT12.2S">00:12</time> <span>在左栏选中资金流向专题研判报告。工作台显示 Word 专报，右侧保留问答。</span></li>
+  <li data-range="15.2 18.1" data-cue="简报看收付，表格核金额。"><time datetime="PT15.2S">00:15</time> <span>切到简报第 4 页，带宽代表金额。再切到 Excel 工作底稿，核对同一组账户的收支。</span></li>
+  <li data-range="18.1 21.5" data-cue="白板梳理关系，Wiki 记录依据。"><time datetime="PT18.1S">00:18</time> <span>白板把两组付款关系分开排列。离线 Wiki 笔记以霜亭仓储收到 361,279.92 元的时间为界。</span></li>
+  <li data-range="21.5 24" data-cue="沿三条引用找到累计支出图。"><time datetime="PT21.5S">00:21</time> <span>知识图谱中，从亭岫联运的收付范围出发，经过霜亭仓储的收付时序和第八笔付款，沿三条引用找到简报中的累计支出图。</span></li>
+  <li data-range="24 27.1" data-cue="有一笔付款早于这次入账。"><time datetime="PT24S">00:24</time> <span>回到资金图。第 432 行的付款发生在 4 月 17 日，比第 443 行的来款早。图中手动选取这笔来款和此后的 11 笔付款。</span></li>
+  <li data-range="27.1 31" data-cue="后续 11 笔支出，9 户收款。"><time datetime="PT27.1S">00:27</time> <span>按收款账户汇总后，依次选中金额最高的三户对应的连线。这三户共收后续支出的 58.65%。时序本身不能确定款项来源。</span></li>
+  <li data-range="31 33" data-cue="循迹 FundsTrace"><time datetime="PT31S">00:31</time> <span>光线掠过图标和「循迹 FundsTrace」字样。</span></li>
 </ol>
-<a href="tracks/zh-CN/fundstrace.vtt" download>画面说明 (VTT)</a>
+<a href="tracks/zh-CN/panorama.vtt" download>画面说明 (VTT)</a>
 </details>
 
 </div>
 </div></section>
-<section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">片中样张</div><h2>拿这两笔运费对一次账</h2><p>两次夜班，运价里都含装卸费。初稿各多列了 160 元。扣掉这 320 元，定稿和实付正好对上。</p><a class="subtle" href="../assets/original.webp">对照原始行</a></div><figure class="sum"><figcaption>实付合计 · CNY</figcaption><strong>14,291.65</strong><dl><div><dt>第 8 行</dt><dd>12,430.86</dd></div><div><dt>第 11 行</dt><dd>1,860.79</dd></div></dl></figure>
-<div class="bundle"><div class="documents" role="group" aria-label="下载样张"><a download href="../samples/北仓运费.csv"><span>22 笔账单（CSV）</span></a><a download href="../samples/review.docx"><span>复核意见（Word）</span></a><a download href="../samples/review.canvas"><span>核对依据（Canvas）</span></a><a download href="../samples/briefing.pptx"><span>三页简报（PPT）</span></a></div><p>中文合成样张。复核意见、白板和幻灯片按同一份账单预先编制。</p><details class="pages" id="sheets">
-<summary>翻看复核意见、白板与三页简报</summary>
-<div class="documents-proof"><figure><a href="../assets/sheets/review.webp"><img src="../assets/sheets/review.webp" alt="一页 Word 复核意见。计价依据、两张派车单与两笔入账并列，定稿 14,291.65 元。" width="1158" loading="lazy" decoding="async" height="1638"></a><figcaption>Word</figcaption></figure>
-<figure><a href="../assets/sheets/canvas.webp"><img src="../assets/sheets/canvas.webp" alt="Canvas 白板。九张卡片、八条连线，把初稿差额、计价依据和两笔付款连到复核意见。" width="2816" loading="lazy" decoding="async" height="1584"></a><figcaption>Canvas</figcaption></figure>
-<figure><a href="../assets/sheets/rate.webp"><img src="../assets/sheets/rate.webp" alt="简报第 1 页。20 趟车里有两趟夜班，装卸费合计调减 320 元。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 1</figcaption></figure>
-<figure><a href="../assets/sheets/dispatch.webp"><img src="../assets/sheets/dispatch.webp" alt="简报第 2 页。两次发车分别在 4 月 22 日 22:18 和 27 日 22:43，都在夜班时段。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 2</figcaption></figure>
-<figure><a href="../assets/sheets/paid.webp"><img src="../assets/sheets/paid.webp" alt="简报第 3 页。第 8 行与第 11 行相加，实付与定稿同为 14,291.65 元。" width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 3</figcaption></figure></div>
-</details></div></div></section>
+<section class="wrap ledgers" id="payments">
+<div class="opening"><div><div class="kicker">1,202 笔交易 · 1,024 个账户 · 1,065 组有向关系</div><h2>按笔看，还是按户看？</h2></div><p>4 月 18 日，霜亭仓储收到亭岫联运转来的 361,279.92 元。此后，霜亭仓储向 9 个账户付款 11 笔，合计 522,597.86 元。</p></div>
+<figure class="screenshot"><a href="../assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/recipients-motion.webp"><img src="../assets/recipients.webp" alt="画布切到霜亭仓储。左侧一条箭头表示来款，四周分布九个收款账户。右侧列出收款前三户的合计与原行。" width="3616" height="2034" loading="lazy" decoding="async"></picture></a><figcaption>前三户共收 306,487.27 元，占后续支出的 58.65%。图中连线由演示者手动选取。 <span class="dot">·</span> <a href="../assets/recipients.webp" aria-label="静态原图 · 按笔看，还是按户看？">静态原图</a> · <a href="../assets/recipients-motion.webp" aria-label="看动图 · 按笔看，还是按户看？">看动图</a></figcaption></figure>
+<div class="arithmetic"><div><p>按单笔金额排，照岛运输以 99,056.67 元居首。按账户汇总，柘台包装排在第一，两笔共收 110,858.56 元。</p><a class="onward" href="../assets/folio/07.webp">对照两种排名</a></div>
+<figure class="sum"><figcaption>柘台包装 · CNY</figcaption><strong>110,858.56</strong><dl><div><dt>第 469 行</dt><dd>57,870.23</dd></div><div><dt>第 697 行</dt><dd>52,988.33</dd></div></dl></figure></div>
+<details class="ledger-detail" id="original"><summary>回到原始流水</summary>
+<div class="detail-body"><p>在 <code>S-1024.csv</code> 中查找 <code>TW-0418-65446</code>。表头算第 1 行，这笔来款在第 443 行。第 432 行的付款发生在前一天，不计入后续支出。</p><p>第 443 行的本方是亭岫联运，所以收支标志是「支出」。换到收款方霜亭仓储看，同一笔转账就是来款。</p><p>把第 469 行的 57,870.23 元和第 697 行的 52,988.33 元相加，便是柘台包装两笔收款的合计。</p><p>收付顺序能划定核对范围。要确认后续付款是否用了这笔来款，还需查验其他凭证。</p><p>原表与摘录都以人民币元计。摘录首列保留原表行号，两户之间的转账只列一次。</p>
+<div class="links"><a download href="../samples/S-1024.csv"><span>完整流水 · 1,202 笔</span></a><a download href="../samples/selected.csv"><span>两户摘录 · 23 笔</span></a><a href="../samples/chronology.md">收付时序笔记</a></div></div></details>
+</section>
+<section class="evidence" id="samples"><div class="wrap">
+<div class="opening"><div><div class="kicker">专题样张</div><h2>从资金图到研判报告</h2></div><p>专报写明判断依据，简报对比收款排名。工作簿保留逐笔计算，白板串起两组账户关系。</p></div>
+<figure class="screenshot"><a href="../assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/work-motion.webp"><img src="../assets/briefing-window.webp" alt="循迹工作台显示同一组收付的材料，顶部列出四个文件标签，右侧保留 Agent 对话。简报用色带宽度表示金额。" width="3616" height="2034" loading="lazy" decoding="async"></picture></a><figcaption>四份中文样张均由人工预先编制，在循迹工作台内打开。 <span class="dot">·</span> <a href="../assets/briefing-window.webp" aria-label="静态原图 · 从资金图到研判报告">静态原图</a> · <a href="../assets/work-motion.webp">看四种文件切换</a></figcaption></figure>
+<div class="documents" role="group" aria-label="下载中文样张"><a download href="../samples/analysis.docx"><span>Word 专报 · 8 页</span></a><a download href="../samples/concentration.pptx"><span>PowerPoint 简报 · 10 页</span></a><a download href="../samples/transfers.xlsx"><span>Excel 底稿 · 8 张表</span></a><a download href="../samples/connections.canvas"><span>Canvas 白板 · 35 个节点</span></a></div>
+<details class="pages" id="sheets"><summary>查看文件原页</summary>
+<div class="documents-proof"><figure><a href="../assets/folio/report.webp"><img src="../assets/folio/report.webp" width="1262" height="1785" loading="lazy" decoding="async" alt="专报首页。摘要列出收款前三户的占比、入账前的一笔付款和待查凭证。"></a><figcaption>Word 专报 · 8 页 · <a href="../assets/report-window.webp" aria-label="在工作台中查看 · Word 专报 · 8 页">在工作台中查看</a></figcaption></figure><figure><a href="../assets/folio/summary.webp"><img src="../assets/folio/summary.webp" width="1785" height="1262" loading="lazy" decoding="async" alt="底稿首页。两户收付、来款前后和付款排名分区列示，可对照原始行号。"></a><figcaption>Excel 底稿 · 8 张表 · <a href="../assets/workbook-window.webp" aria-label="在工作台中查看 · Excel 底稿 · 8 张表">在工作台中查看</a></figcaption></figure><figure><a href="../assets/folio/board.webp"><img src="../assets/folio/board.webp" width="2840" height="1602" loading="lazy" decoding="async" alt="白板全图。两组账户关系并列，付款箭头和核查依据分开标示。"></a><figcaption>Canvas 白板 · 35 个节点 · <a href="../assets/board-window.webp" aria-label="在工作台中查看 · Canvas 白板 · 35 个节点">在工作台中查看</a></figcaption></figure></div>
+<div class="links"><a href="#slides">逐页看简报</a> <a href="../assets/briefing-window.webp" aria-label="在工作台中查看 · PowerPoint 简报 · 10 页">在工作台中查看</a></div></details></div></section>
+<section class="wrap collection" id="slides" aria-labelledby="slide-heading">
+<div><div class="kicker">PowerPoint 简报 · 10 页</div><h2 id="slide-heading">哪天交易额最高？</h2><p>4 月 16 日只有 5 笔交易，合计金额却是全期最高。笔数最多的是 4 月 21 日，共 169 笔。</p></div>
+<div class="flipbook" role="group" aria-label="逐页看简报">
+<div class="folio-buttons" hidden><button type="button" data-page="-1" aria-label="上一页"><span aria-hidden="true"></span></button><output aria-live="off">02 / 10</output><button type="button" data-page="1" aria-label="下一页"><span aria-hidden="true"></span></button></div>
+<ol class="folio-list" aria-live="polite" aria-atomic="true"><li><figure><a href="../assets/folio/01.webp" aria-label="第 1 页 · 打开高清原页"><img src="../assets/folio/01.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="收款集中度。亭岫联运向前三户支付的金额占总支出的 77.16%。"></a><figcaption>收款集中度。亭岫联运向前三户支付的金额占总支出的 77.16%。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/02.webp" aria-label="第 2 页 · 打开高清原页"><img src="../assets/folio/02.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="按天对比。4 月 16 日金额最高，4 月 21 日笔数最多。"></a><figcaption>按天对比。4 月 16 日金额最高，4 月 21 日笔数最多。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/03.webp" aria-label="第 3 页 · 打开高清原页"><img src="../assets/folio/03.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="账户排名。收支相加，亭岫联运排第一，霜亭仓储第二。"></a><figcaption>账户排名。收支相加，亭岫联运排第一，霜亭仓储第二。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/04.webp" aria-label="第 4 页 · 打开高清原页"><img src="../assets/folio/04.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="亭岫联运从五户收款，向另五户付款。色带越宽，金额越大。"></a><figcaption>亭岫联运从五户收款，向另五户付款。色带越宽，金额越大。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/05.webp" aria-label="第 5 页 · 打开高清原页"><img src="../assets/folio/05.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="五个收款账户中，霜亭仓储排第二，收到 361,279.92 元。"></a><figcaption>五个收款账户中，霜亭仓储排第二，收到 361,279.92 元。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/06.webp" aria-label="第 6 页 · 打开高清原页"><img src="../assets/folio/06.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="沁麓果业两次收款。第 432 行在入账前，第 956 行在入账后。"></a><figcaption>沁麓果业两次收款。第 432 行在入账前，第 956 行在入账后。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/07.webp" aria-label="第 7 页 · 打开高清原页"><img src="../assets/folio/07.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="单笔最高的是照岛运输。按户合计，柘台包装的两笔收款排在第一。"></a><figcaption>单笔最高的是照岛运输。按户合计，柘台包装的两笔收款排在第一。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/08.webp" aria-label="第 8 页 · 打开高清原页"><img src="../assets/folio/08.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="第八笔付款后，累计支出达到 380,710.07 元，首次超过来款金额。"></a><figcaption>第八笔付款后，累计支出达到 380,710.07 元，首次超过来款金额。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/09.webp" aria-label="第 9 页 · 打开高清原页"><img src="../assets/folio/09.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="入账后九户合计收款 522,597.86 元，前三户占 58.65%。"></a><figcaption>入账后九户合计收款 522,597.86 元，前三户占 58.65%。</figcaption></figure></li>
+<li><figure><a href="../assets/folio/10.webp" aria-label="第 10 页 · 打开高清原页"><img src="../assets/folio/10.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="两种范围。亭岫联运全期支出和霜亭仓储入账后支出分别计算。"></a><figcaption>两种范围。亭岫联运全期支出和霜亭仓储入账后支出分别计算。</figcaption></figure></li></ol>
+</div></section>
+<section class="source" id="wiki"><div class="wrap">
+<div class="opening"><div><div class="kicker">Wiki</div><h2>沿 Wiki 引用查回原文</h2></div><p>从亭岫联运的收付记录出发，沿三条引用找到简报第 8 页。霜亭仓储入账后，第八笔付款使累计支出首次超过这笔来款。</p></div>
+<figure class="screenshot"><a href="../assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/references-motion.webp"><img src="../assets/references.webp" alt="知识图谱高亮四个条目，从收付范围、收付时序、第八笔付款连到累计支出图。" width="3200" height="1800" loading="lazy" decoding="async"></picture></a><figcaption>离线只读实拍。笔记由人工整理，知识图谱的连线表示引用。 <span class="dot">·</span> <a href="../assets/references.webp" aria-label="静态原图 · 沿 Wiki 引用查回原文">静态原图</a> · <a href="../assets/references-motion.webp" aria-label="看动图 · 沿 Wiki 引用查回原文">看动图</a></figcaption></figure>
+<div class="actions"><a class="onward" href="../assets/timeline-note.webp">读笔记</a><a class="onward" href="../assets/reference-page.webp">看第 8 页的累计支出图</a></div>
+</div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>工作台实拍</h2><p>所有影片均无声。功能演示使用合成数据，部分操作经过剪辑或调速。</p></div>
-<div class="chooser" aria-label="工作台实拍"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">知识库</a><a id="tab-notes" href="#notes">笔记</a></span><span role="presentation"><a id="tab-trace" href="#trace">右键追踪</a><a id="tab-coast" href="#coast">画布</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">共同收款</a><a id="tab-export" href="#export">导出</a></span></div>
+<div class="chooser" aria-label="工作台实拍"><span role="presentation"><a id="tab-analysis" href="#analysis">收付分析</a><a id="tab-agent" href="#agent">费用核对</a></span><span role="presentation"><a id="tab-library" href="#library">知识库</a><a id="tab-notes" href="#notes">笔记</a></span><span role="presentation"><a id="tab-trace" href="#trace">右键追踪</a><a id="tab-coast" href="#coast">画布</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">共同收款</a><a id="tab-export" href="#export">导出</a></span></div>
+<section id="analysis" class="module">
+<h3 id="title-analysis">在资金图旁追问 Agent</h3>
+<div class="viewer" id="watch-analysis">
+<video width="1920" height="1080" src="../assets/analysis.mp4" poster="../assets/payments.webp" controls playsinline preload="none" aria-labelledby="title-analysis" aria-describedby="basis-analysis">
+  <track kind="captions" src="tracks/zh-CN/analysis.vtt" srclang="zh-CN" label="简体中文">
+<a href="../assets/analysis.mp4">看三轮问答 · 54 秒</a>
+</video>
+<div class="legend"><span id="basis-analysis">从付款方问到收款方，再按账户合并后续 11 笔付款。合成问答按脚本回放，画布由演示者手动切换，片中用时不代表模型速度。</span>
+<div class="resource"><time datetime="PT54S">0:54</time> <a href="../assets/payments.webp">静态原图</a> <a href="../assets/analysis.mp4" download>保存视频</a></div></div>
+<details class="words">
+<summary>分镜文字说明</summary>
+<ol class="cues" data-action="从这里播放">
+  <li data-range="0 4" data-cue="合成流水，三轮对话按脚本回放。"><time datetime="PT0S">00:00</time> <span>循迹完整窗口。左侧的青色箭头从亭岫联运指向霜亭仓储。右侧开始输入第一问。以下对话按脚本回放。</span></li>
+  <li data-range="4 7.87" data-cue="亭岫联运主要给谁付款？"><time datetime="PT4S">00:04</time> <span>亭岫联运本期向五个账户付款。第一问请 Agent 按收款金额列出主要收款方。</span></li>
+  <li data-range="7.87 11.73" data-cue="前三户合收 1,099,814.29 元。"><time datetime="PT7.87S">00:07</time> <span>回复逐行列出映泉冷链、霜亭仓储、翰河冷链、滩河物联和朔塘仓储。前三户共收 1,099,814.29 元。</span></li>
+  <li data-range="11.73 16" data-cue="占亭岫联运支出的 77.16%。"><time datetime="PT11.73S">00:11</time> <span>4 月 7 日至 28 日，亭岫联运支付 1,425,369.34 元。前三户占这笔总额的 77.16%。</span></li>
+  <li data-range="16 20" data-cue="霜亭仓储的付款都在来款之后吗？"><time datetime="PT16S">00:16</time> <span>第二问转向霜亭仓储。是否每笔支出都发生在收到亭岫联运的款项之后？</span></li>
+  <li data-range="20 24.4" data-cue="第 432 行付款，&#10;第 443 行才入账。"><time datetime="PT20S">00:20</time> <span>4 月 17 日，霜亭仓储向沁麓果业支付 50,918.16 元。次日才收到 361,279.92 元。原行分别为 432 和 443。</span></li>
+  <li data-range="24.4 28.8" data-cue="来款后又付出 522,597.86 元。"><time datetime="PT24.4S">00:24</time> <span>以 4 月 18 日 08:26:36 为界。此后 11 笔支出共 522,597.86 元，未计入前一天的付款。</span></li>
+  <li data-range="28.8 33.4" data-cue="按收款账户合并，列出前三户。"><time datetime="PT28.8S">00:28</time> <span>第三问要求把这 11 笔按收款账户合并，同时列出收款总额最高的三户和源表行号。</span></li>
+  <li data-range="33.4 37" data-cue="9 户收款，&#10;前三户占 58.65%。"><time datetime="PT33.4S">00:33</time> <span>这 9 户中，柘台包装、照岛运输和砂湾货运合收 306,487.27 元，占来款后 11 笔支出的 58.65%。</span></li>
+  <li data-range="37 40.8" data-cue="第 469、697 行是同一户。"><time datetime="PT37S">00:37</time> <span>柘台包装收到 57,870.23 元和 52,988.33 元，合计 110,858.56 元。两笔分别见第 469 和 697 行。</span></li>
+  <li data-range="40.8 46" data-cue="收付先后不能证明款项来源。"><time datetime="PT40.8S">00:40</time> <span>S-1024.csv 的表头记作第 1 行。后续付款是否使用了亭岫联运的来款，仍要另查凭证。</span></li>
+  <li data-range="46 51" data-cue="手选来款和后续付款，逐户核对。"><time datetime="PT46S">00:46</time> <span>画布切换到人工选定的交易。青色连线依次指向柘台包装、照岛运输和砂湾货运。后两户的付款见第 510、536 行。</span></li>
+  <li data-range="51 54" data-cue="四笔付款，三个收款账户。"><time datetime="PT51S">00:51</time> <span>三户同时选中。右侧保留各户的金额和行号，可以对照原始流水。</span></li>
+</ol>
+<a href="tracks/zh-CN/analysis.vtt" download>画面说明 (VTT)</a>
+</details>
+<details class="steps">
+<summary>查看操作与依据</summary>
+<div class="detail-body"><p>查某一天的流水、核对转账金额，或找出它在账单里的位置，都可以问循迹助手。</p><p>模型选择查询工具，程序负责计算金额。画布的案件查询工具只对获准读取全案的本机模型开放，查询可能包括图外流水。</p><p>助手初始设置为「完全权限」，可访问本机文件和网络。外部模型、插件和 MCP 服务可能把内容发出本机。启用前请核对权限、接收方和发送范围。</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">案件查询权限</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">助手权限</a></div></div>
+</details>
+</div>
+</section>
 <section id="agent" class="module">
-<h3 id="title-agent">图谱旁的 Agent</h3>
+<h3 id="title-agent">Agent · 按账单核对费用</h3>
 <div class="viewer" id="watch-agent">
 <video width="1920" height="1080" src="../assets/conversation.mp4" poster="../assets/north.webp" controls playsinline preload="none" aria-labelledby="title-agent" aria-describedby="basis-agent">
   <track kind="captions" src="tracks/zh-CN/conversation.vtt" srclang="zh-CN" label="简体中文">

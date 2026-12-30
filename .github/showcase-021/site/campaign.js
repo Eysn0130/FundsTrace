@@ -142,3 +142,38 @@ document.querySelectorAll("[data-start]").forEach(link => {
     playFrom(player, 0);
   });
 });
+
+// All slides are ordinary linked figures until there is a working page control.
+// Advance only on request. A change of slide never moves the keyboard focus out.
+document.querySelectorAll(".flipbook").forEach(book => {
+  const bar = book.querySelector(".folio-buttons");
+  const pages = [...book.querySelectorAll(".folio-list li")];
+  if (!bar || pages.length < 2) return;
+  const counter = bar.querySelector("output");
+  let index = 1;
+  function show(number) {
+    const moveFocus = pages[index].contains(document.activeElement);
+    index = (number + pages.length) % pages.length;
+    pages.forEach((page, position) => { page.hidden = position !== index; });
+    counter.value = String(index + 1).padStart(2, "0") + " / " + pages.length;
+    if (moveFocus) pages[index].querySelector("a").focus({preventScroll: true});
+  }
+  for (const button of bar.querySelectorAll("button")) {
+    button.addEventListener("click", () => show(index + Number(button.dataset.page)));
+  }
+  book.addEventListener("keydown", event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const destinations = {
+      ArrowLeft: index - 1,
+      ArrowRight: index + 1,
+      Home: 0,
+      End: pages.length - 1
+    };
+    if (!Object.hasOwn(destinations, event.key)) return;
+    event.preventDefault();
+    show(destinations[event.key]);
+  });
+  show(index);
+  book.setAttribute("data-ready", "");
+  bar.hidden = false;
+});

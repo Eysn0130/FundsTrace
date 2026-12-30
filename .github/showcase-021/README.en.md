@@ -2,15 +2,69 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/title-dark.webp"><img src="assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>Why was the draft freight bill CNY 320 too high?</strong><br>Trace payments on your PC, right back to the original statement.</p>
+<p align="center"><strong>Analyze transactions and trace the flow of funds</strong><br>Combine bank statements in one graph on your PC. Ask Agent about a payment, then follow the link back to the original transactions.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>Film</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/panorama.mp4?raw=1"><strong>Film</strong></a></p>
 
-<p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
+<p align="center"><a href="assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/payments-motion.webp"><img src="assets/payments.webp" alt="The full FundsTrace window. Five arrows lead into Tingxiu and five lead out. On the right, Agent lists each recipient’s amount and share." width="1200"></picture></a></p>
 
-<p align="center">One arrow covers two payments. The Agent points to rows 8 and 11, a total of CNY 14,291.65.<br>The night rate included handling. The draft added CNY 160 for each of the two trips.<br><sub>Chinese desktop app · Synthetic statement · Three scripted exchanges<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a> &nbsp;·&nbsp; <a href="film.en.md#agent">Read the visual transcript</a></sub></p>
+<p align="center"><sub>Chinese interface · Synthetic data · Scripted Agent replay<br><a href="assets/payments.webp?raw=1">See the full window</a> &nbsp;·&nbsp; <a href="assets/payments-motion.webp?raw=1">Play animation</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Three questions for Agent · 54 s</a> &nbsp;·&nbsp; <a href="film.en.md#analysis">Visual transcript</a></sub></p>
 
-## Ask the Agent
+## Where the money went
+
+Pick one transfer from a network of 1,024 accounts. Switch to the receiving account to see what happened before and after the money arrived.
+
+<p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/opening.webp" alt="Opening frame. A gold band picks out CNY 361,279.92 among rows of synthetic transfers." width="1200"></a></p>
+
+<p align="center"><sub><a href="assets/panorama.mp4?raw=1">Watch the film · 33 s</a> &nbsp;·&nbsp; <a href="film.en.md#film">Visual transcript</a> &nbsp;·&nbsp; <a href="site/tracks/en/panorama.vtt?raw=1">WebVTT</a><br>A silent film combining 3D animation and footage of the Chinese app. The transactions are synthetic, the Agent conversation is scripted and the four files were prepared in advance.</sub></p>
+
+## Ask Agent about the graph
+
+**Which accounts received the most money?** Tingxiu paid five accounts. The top three received CNY 1,099,814.29, or 77.16% of its total payments.
+
+On April 18, Shuangting received CNY 361,279.92 from Tingxiu. It then made 11 payments totaling CNY 522,597.86 to nine accounts.
+
+<p align="center"><a href="assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/recipients-motion.webp"><img src="assets/recipients.webp" alt="Shuangting is in the center. One arrow comes in from the left and nine point to recipients. On the right, the top three totals appear alongside the source rows." width="1200"></picture></a></p>
+
+<p align="center"><sub>The top three received CNY 306,487.27, or 58.65% of the later payments. The presenter selected the links by hand.<br><a href="assets/recipients.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/recipients-motion.webp?raw=1">Play animation</a> &nbsp;·&nbsp; <a href="assets/analysis.mp4?raw=1">Three questions for Agent · 54 s</a></sub></p>
+
+**Largest payment or highest total?** Zhaodao received the largest single payment, CNY 99,056.67. Group the payments by account and Zhetai comes first, with two transfers totaling CNY 110,858.56.
+
+An arrow points from the paying account to the receiving account. Select it and press Enter to see the count, total and individual transfers beside the graph. In 追踪核对, choose 明细 to check the source file, row number and original field values.
+
+<a href="samples/S-1024.csv?raw=1">Full CSV · 1,202 transfers</a> &nbsp;·&nbsp; <a href="samples/selected.csv?raw=1">Two accounts · 23 transfers</a> &nbsp;·&nbsp; <a href="samples/chronology.md">Timeline notes</a>
+
+<details>
+<summary>Check the source rows</summary>
+
+Both files use CNY. The extract keeps the original row numbers in the first column and lists the transfer between the two accounts only once.
+
+Find TW-0418-65446 in S-1024.csv. With the header as row 1, the transfer is on row 443. Row 432 is a payment from the previous day, so it falls outside the window.
+
+Row 443 shows a debit (支出) from Tingxiu (亭岫联运). The same transfer is a credit to Shuangting (霜亭仓储).
+
+Add CNY 57,870.23 on row 469 to CNY 52,988.33 on row 697 to check the total received by Zhetai (柘台包装).
+
+<p align="center"><a href="assets/folio/07.webp?raw=1"><img src="assets/folio/07.webp" alt="Zhaodao received the largest single payment. Zhetai’s two payments add up to the highest total." width="1200"></a></p>
+
+<p align="center"><sub><a href="assets/folio/07.webp?raw=1">Compare both rankings</a></sub></p>
+
+</details>
+
+Timing tells you which payments to examine. You need other records to establish whether the incoming funds paid for them.
+
+<details>
+<summary>Find the same payment among 1,024 accounts</summary>
+
+<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="FundsTrace arranges 1,024 synthetic logistics accounts in concentric rings." width="1200"></a></p>
+
+<p align="center"><sub>1,202 transfers · 1,024 accounts · 1,065 directed pairs</sub></p>
+
+<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="Five payers on the left and five recipients on the right surround 亭岫联运." width="1200"></a></p>
+
+<p align="center"><sub>Follow the upper-right arrow. 亭岫联运 paid 霜亭仓储 CNY 361,279.92. Center the graph on 霜亭仓储 and the same payment comes in from the left.<br><a href="assets/relay.webp?raw=1">View the payment from the recipient’s side</a></sub></p>
+
+</details>
 
 Keep the graph in view while you ask the assistant to find transfers by date, check amounts or locate source records.
 
@@ -20,14 +74,77 @@ The model selects a query. The software calculates the amounts. The canvas query
 
 <p><a href="../../docs/case-database-tools.md">Case query permissions</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Assistant permissions</a></p>
 
-## Row Eight
+## From payment graph to report
 
-<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="A gold edge lights up CNY 12,430.86 on glass, the amount on row 8 of the synthetic statement." width="1200"></a></p>
+Read the findings in Word, compare rankings in the slides, check the calculations in Excel and follow both sets of accounts on the board.
 
-<p align="center"><sub>From a network of 1,024 accounts, the film cuts to a separate freight bill. Which two dispatch slips explain the extra CNY 320 in the draft?<br>A silent film with 3D animation and footage of the Chinese interface. Both datasets are synthetic. The conversation is scripted. The report, board and slides were prepared in advance.<br><a href="assets/fundstrace.mp4?raw=1">Watch Row Eight · 42 s</a> &nbsp;·&nbsp; <a href="film.en.md#film">Read the visual transcript</a></sub></p>
+<p align="center"><a href="assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/work-motion.webp"><img src="assets/briefing-window.webp" alt="Four document tabs above the workspace. The width of each band on the slide represents an amount. The Agent conversation stays on the right." width="1200"></picture></a></p>
+
+<p align="center"><sub>All four Chinese samples were prepared by hand and opened in the FundsTrace workspace.<br><a href="assets/briefing-window.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/work-motion.webp?raw=1">Watch all four views</a></sub></p>
+
+<a href="samples/analysis.docx?raw=1">Word report · 8 pages</a> &nbsp;·&nbsp; <a href="samples/concentration.pptx?raw=1">PowerPoint · 10 slides</a> &nbsp;·&nbsp; <a href="samples/transfers.xlsx?raw=1">Excel workbook · 8 sheets</a> &nbsp;·&nbsp; <a href="samples/connections.canvas?raw=1">Canvas board · 35 nodes</a>
 
 <details>
-<summary>Reconcile the two freight payments</summary>
+<summary>View the original pages</summary>
+
+**Word report · 8 pages** · <a href="assets/report-window.webp?raw=1">View in the workspace</a>
+
+<p align="center"><a href="assets/folio/report.webp?raw=1"><img src="assets/folio/report.webp" alt="Report cover page. The summary identifies the top three recipients’ share, an earlier payment and supporting records still needed." width="580"></a></p>
+
+**PowerPoint · 10 slides** · <a href="assets/briefing-window.webp?raw=1">View in the workspace</a>
+
+<p align="center"><a href="assets/folio/04.webp?raw=1"><img src="assets/folio/04.webp" alt="Tingxiu received money from five accounts and paid five others. Wider bands mean larger amounts." width="1200"></a></p>
+
+ - [Page 01](assets/folio/01.webp?raw=1) · Payment concentration. Three accounts received 77.16% of Tingxiu’s payments by value.
+ - [Page 02](assets/folio/02.webp?raw=1) · Daily totals. April 16 leads by amount, April 21 by transaction count.
+ - [Page 03](assets/folio/03.webp?raw=1) · Tingxiu ranks first and Shuangting second by combined incoming and outgoing amounts.
+ - [Page 04](assets/folio/04.webp?raw=1) · Tingxiu received money from five accounts and paid five others. Wider bands mean larger amounts.
+ - [Page 05](assets/folio/05.webp?raw=1) · Shuangting ranks second among five recipients with CNY 361,279.92.
+ - [Page 06](assets/folio/06.webp?raw=1) · Qinlu was paid twice. Row 432 predates the incoming transfer and row 956 follows it.
+ - [Page 07](assets/folio/07.webp?raw=1) · Zhaodao received the largest single payment. Zhetai’s two payments add up to the highest total.
+ - [Page 08](assets/folio/08.webp?raw=1) · On the eighth payment, cumulative outflows reached CNY 380,710.07 and first exceeded the incoming amount.
+ - [Page 09](assets/folio/09.webp?raw=1) · After the transfer, nine accounts received CNY 522,597.86. The top three accounted for 58.65%.
+ - [Page 10](assets/folio/10.webp?raw=1) · Two different periods. Tingxiu’s payments cover the full period. Shuangting’s start after the incoming transfer.
+
+**Excel workbook · 8 sheets** · <a href="assets/workbook-window.webp?raw=1">View in the workspace</a>
+
+<p align="center"><a href="assets/folio/summary.webp?raw=1"><img src="assets/folio/summary.webp" alt="Workbook overview. Sections compare both accounts, payments before and after the transfer and rankings with source rows." width="1200"></a></p>
+
+**Canvas board · 35 nodes** · <a href="assets/board-window.webp?raw=1">View in the workspace</a>
+
+<p align="center"><a href="assets/folio/board.webp?raw=1"><img src="assets/folio/board.webp" alt="The full board separates payment arrows between the accounts from links to supporting records." width="1200"></a></p>
+
+</details>
+
+## Follow a Wiki citation to its source
+
+Three links lead from Tingxiu’s transactions to slide 8. Shuangting’s running total first exceeded the incoming amount on the eighth payment after the transfer.
+
+<p align="center"><a href="assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="assets/references-motion.webp"><img src="assets/references.webp" alt="The knowledge graph highlights four entries, connecting the account summary to a timeline, the eighth payment and the cumulative chart." width="1200"></picture></a></p>
+
+<p align="center"><sub>Offline, read-only view. The notes were written by hand. Lines on the knowledge graph represent citations.<br><a href="assets/references.webp?raw=1">Full-size still</a> &nbsp;·&nbsp; <a href="assets/references-motion.webp?raw=1">Play animation</a> &nbsp;·&nbsp; <a href="assets/timeline-note.webp?raw=1">Read the note</a> &nbsp;·&nbsp; <a href="assets/reference-page.webp?raw=1">See the chart on slide 8</a></sub></p>
+
+With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.
+
+A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source. <a href="../../docs/knowledge/background-lookup.md">Checking citations</a>
+
+<details>
+<summary>How citations in the knowledge base and Wiki work</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>
+
+</details>
+
+## More ways to use FundsTrace
+
+The following demos use different synthetic statements. Their accounts and amounts are separate from the main film.
+
+<details>
+<summary>Agent · Check charges against a statement</summary>
+
+<p align="center"><a href="assets/conversation.mp4?raw=1"><img src="assets/north.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
+
+<p align="center"><sub>Chinese desktop app · Synthetic statement · Three scripted exchanges<br><a href="assets/north.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/conversation.mp4?raw=1">Watch the three exchanges · 42 s</a> &nbsp;·&nbsp; <a href="film.en.md#agent">Read the visual transcript</a></sub></p>
 
 Add rows 8 and 11 in the statement. CNY 12,430.86 plus CNY 1,860.79 matches the final bill of CNY 14,291.65.
 
@@ -35,21 +152,14 @@ Add rows 8 and 11 in the statement. CNY 12,430.86 plus CNY 1,860.79 matches the 
 
 These samples are in Chinese. We prepared the review, board and slides from the same synthetic statement.
 
-<p align="center"><a href="assets/sheets/canvas.webp"><img src="assets/sheets/canvas.webp" alt="Nine cards and eight links on the Canvas board connect the discrepancy, rates and two payments to the review." width="1200"></a></p>
-
-<p align="center"><sub>Preview the memo, board and three slides<br><a href="assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
-
 </details>
 
-## From a Wiki citation to the original
-
-With the knowledge engine installed and the required models configured, search case materials and follow citations from Wiki entries.
+<details>
+<summary>From a Wiki citation to the original</summary>
 
 <p align="center"><a href="assets/library.mp4?raw=1"><img src="assets/library.webp" alt="The offline viewer shows the April freight review with two payments, a discrepancy and a list of related entries." width="1200"></a></p>
 
 <p align="center"><sub>Does the night rate include loading? Follow the reference to the original rate sheet. The read-only offline viewer shows hand-curated entries from seven synthetic files.<br><a href="assets/library.mp4?raw=1">Follow the citation · 35 s</a> &nbsp;·&nbsp; <a href="assets/library.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/library-links.webp?raw=1">Open the knowledge graph</a> &nbsp;·&nbsp; <a href="assets/library-source.webp?raw=1">Open the rate sheet</a></sub></p>
-
-A unique match opens the original row or cell. Otherwise, open the verified source document and check it there. The shared library provides background only. A Wiki summary is not independent evidence for its own source. <a href="../../docs/knowledge/background-lookup.md">Checking citations</a>
 
 <details>
 <summary>From the April 22 dispatch to the final bill</summary>
@@ -68,22 +178,14 @@ This contract uses departure time. In the knowledge graph, select “查关联�
 
 </details>
 
-<details>
-<summary>How citations in the knowledge base and Wiki work</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/figures/en/wiki-dark.svg"><img src="assets/figures/en/wiki.svg" width="710" alt="Citation diagram. After checking the case library version and source location, a Wiki citation leads to the original position or the document."></picture></p>
-
 </details>
 
-## From the total to the source row
-
-An arrow points from the paying account to the receiving account. Select it and press Enter to see the count, total and individual transfers beside the graph.
+<details>
+<summary>From the total to the source row</summary>
 
 <p align="center"><a href="assets/follow.mp4?raw=1"><img src="assets/trace.webp" alt="The radial menu on the arrow from the food company to the carrier highlights the option for tracing subsequent payments." width="1200"></a></p>
 
 <p align="center"><sub>Right-click an account to see its transactions or an arrow to check subsequent payments. The destination of this CNY 12,430.86 payment is still uncertain. The yellow dot opens the records to review.<br><a href="assets/follow.mp4?raw=1">Watch the right-click workflow · 42 s</a> &nbsp;·&nbsp; <a href="assets/trace.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/inquiry.webp?raw=1">Account menu</a> &nbsp;·&nbsp; <a href="assets/outbound.webp?raw=1">Records to review</a></sub></p>
-
-In 追踪核对, choose 明细 to check the source file, row number and original field values.
 
 <details>
 <summary>See the source row</summary>
@@ -98,7 +200,10 @@ In 追踪核对, choose 明细 to check the source file, row number and original
 
 </details>
 
-## Who paid this account, and whom did it pay?
+</details>
+
+<details>
+<summary>Who paid this account, and whom did it pay?</summary>
 
 Double-click an account to show just its direct connections. Switch to a layered flow layout, then drag groups of accounts apart to give amounts and labels room.
 
@@ -106,20 +211,10 @@ Double-click an account to show just its direct connections. Switch to a layered
 
 <p align="center"><sub>One account in a network of 128 synthetic accounts. Four payers sit on the left and three recipients on the right.<br><a href="assets/coast.mp4?raw=1">Watch the canvas in action · 27 s</a> &nbsp;·&nbsp; <a href="assets/coast.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/shore.webp?raw=1">See all 128 accounts</a></sub></p>
 
-<details>
-<summary>Find the same payment among 1,024 accounts</summary>
-
-<p align="center"><a href="assets/field.webp?raw=1"><img src="assets/field.webp" alt="FundsTrace arranges 1,024 synthetic logistics accounts in concentric rings." width="1200"></a></p>
-
-<p align="center"><sub>In this separate simulation, 1,202 transactions connect 1,024 accounts. Double-click 亭岫联运 to see just its 10 direct counterparties.</sub></p>
-
-<p align="center"><a href="assets/junction.webp?raw=1"><img src="assets/junction.webp" alt="Five payers on the left and five recipients on the right surround 亭岫联运." width="1200"></a></p>
-
-<p align="center"><sub>Follow the upper-right arrow. 亭岫联运 paid 霜亭仓储 CNY 361,279.92. Center the graph on 霜亭仓储 and the same payment comes in from the left.<br><a href="assets/relay.webp?raw=1">View the payment from the recipient’s side</a></sub></p>
-
 </details>
 
-## Who did both recipients pay?
+<details>
+<summary>Who did both recipients pay?</summary>
 
 FT-3917 paid FT-8046 and FT-9381. Both went on to pay FT-8603. Row 16 shows CNY 3,340.96 and row 18 shows CNY 4,240.27.
 
@@ -148,7 +243,36 @@ Replay transactions in time order. A separate cycle search finds paths that retu
 
 Path and cycle searches are limited by scope, hop count and a cap on results.
 
+</details>
+
+<details>
+<summary>What goes into each export?</summary>
+
+- PNG, PDF and interactive HTML graphs show the current view.
+- Excel includes all transactions traced on this canvas, even those behind hidden lines.
+- The case-wide HTML report reruns the analysis with the settings from the last successful run.
+
+<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="The PNG dialog shows the filtered view with 11 of 16 accounts and 11 of 17 relationships." width="1200"></a></p>
+
+<p align="center"><sub>The graph shows 15 transactions through May 9. Switch to Excel and the scope still includes all 22 transactions tracked on this canvas.<br><a href="assets/scope.mp4?raw=1">Compare export scopes · 25 s</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">Time window</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Excel scope</a></sub></p>
+
+Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
+
+</details>
+
 Each canvas keeps its own account groups, notes and layout. <a href="../../docs/workspace-guide.md">Workspace guide</a>
+
+The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version. <a href="film.en.md">All videos and transcripts</a>
+
+## Using FundsTrace on Windows
+
+<p><a href="https://fundstrace.cn/download.html">Windows download guide</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Get the latest release</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">System requirements</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation and upgrades</a></p>
+
+Check the Windows x64 requirements on the official site, then choose an installer from GitHub Releases. For an unsigned installer, verify the source and checksum before running it.
+
+Before upgrading, quit the app and back up the data directory and original files. Version 0.2.1 keeps cases in a separate <code>data-v2</code> directory. It does not automatically migrate cases from <code>data</code>.
+
+Cases are stored locally. A <code>.fundcase</code> archive omits uploaded originals, so back up those files separately. Importing and tracing need no model. For local inference, download the models separately or import them offline. <a href="https://fundstrace.cn/docs.html#data">Data and backups</a>
 
 ## When both sides record a transfer
 
@@ -182,30 +306,6 @@ With 2+1 enabled, two local models independently assess eligible unresolved item
 FundsTrace must reread and verify the source before accepting a result. Anything still unresolved goes to manual review.
 
 2+1 depends on the Windows build, local models and runtime settings. The 0.2.1 Windows configuration leaves isolated review off by default. <a href="../../docs/decision-acceptance.md">Review requirements</a>
-
-## What goes into each export?
-
-- PNG, PDF and interactive HTML graphs show the current view.
-- Excel includes all transactions traced on this canvas, even those behind hidden lines.
-- The case-wide HTML report reruns the analysis with the settings from the last successful run.
-
-<p align="center"><a href="assets/scope.mp4?raw=1"><img src="assets/scope.webp" alt="The PNG dialog shows the filtered view with 11 of 16 accounts and 11 of 17 relationships." width="1200"></a></p>
-
-<p align="center"><sub>The graph shows 15 transactions through May 9. Switch to Excel and the scope still includes all 22 transactions tracked on this canvas.<br><a href="assets/scope.mp4?raw=1">Compare export scopes · 25 s</a> &nbsp;·&nbsp; <a href="assets/scope.webp?raw=1">Full size</a> &nbsp;·&nbsp; <a href="assets/interval.webp?raw=1">Time window</a> &nbsp;·&nbsp; <a href="assets/workbook.webp?raw=1">Excel scope</a></sub></p>
-
-Before sharing an export, check sensitive fields and transfers associated with hidden lines. <a href="../../docs/workspace-guide.md">Workspace guide</a>
-
-The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version. <a href="film.en.md">All videos and transcripts</a>
-
-## Using FundsTrace on Windows
-
-<p><a href="https://fundstrace.cn/download.html">Windows download guide</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">Get the latest release</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">System requirements</a> &nbsp;·&nbsp; <a href="../../docs/desktop-delivery.md">Installation and upgrades</a></p>
-
-Check the Windows x64 requirements on the official site, then choose an installer from GitHub Releases. For an unsigned installer, verify the source and checksum before running it.
-
-Before upgrading, quit the app and back up the data directory and original files. Version 0.2.1 keeps cases in a separate <code>data-v2</code> directory. It does not automatically migrate cases from <code>data</code>.
-
-Cases are stored locally. A <code>.fundcase</code> archive omits uploaded originals, so back up those files separately. Importing and tracing need no model. For local inference, download the models separately or import them offline. <a href="https://fundstrace.cn/docs.html#data">Data and backups</a>
 
 ## How FundsTrace runs locally
 

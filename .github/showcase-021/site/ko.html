@@ -7,16 +7,16 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="robots" content="noindex,nofollow">
-<title>循迹 FundsTrace · 자금 추적과 사건 분석</title>
-<meta name="description" content="내 컴퓨터에서 자금 흐름을 분석하고 계좌 사이의 연결을 따라 원본 거래를 확인하세요.">
-<meta property="og:title" content="循迹 FundsTrace · 자금 추적과 사건 분석">
-<meta property="og:description" content="내 컴퓨터에서 자금 흐름을 분석하고 계좌 사이의 연결을 따라 원본 거래를 확인하세요.">
+<title>循迹 FundsTrace · 거래 데이터 분석과 자금 흐름 추적</title>
+<meta name="description" content="여러 거래 내역을 내 PC에서 하나의 그래프로 연결하세요. Agent에 질문하고 연결선을 따라 원본 거래를 한 건씩 확인할 수 있습니다.">
+<meta property="og:title" content="循迹 FundsTrace · 거래 데이터 분석과 자금 흐름 추적">
+<meta property="og:description" content="여러 거래 내역을 내 PC에서 하나의 그래프로 연결하세요. Agent에 질문하고 연결선을 따라 원본 거래를 한 건씩 확인할 수 있습니다.">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="ko_KR">
-<meta property="og:image" content="../assets/share-day.jpg">
+<meta property="og:image" content="../assets/desk-flow.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="循迹 FundsTrace 아이콘과 반투명 유리 글자">
+<meta property="og:image:alt" content="소개용 일러스트입니다. 거래 내역이 띠를 이루며 창을 감쌉니다. 왼쪽에는 가상 거래 그래프가, 오른쪽에는 수취 계좌 다섯 곳을 정리한 Agent 대화 재생 화면이 보입니다.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="../assets/icon.png">
 <link rel="alternate" hreflang="zh-CN" href="index.html">
@@ -36,60 +36,115 @@
 <header class="wrap mast"><nav aria-label="페이지 탐색"><a href="https://fundstrace.cn/" class="official">fundstrace.cn</a><a href="https://fundstrace.cn/docs.html">가이드</a><a href="https://github.com/Eysn0130/FundsTrace/tree/codex/cloud-021-showcase">GitHub</a></nav><details class="language"><summary><img src="../assets/flags/kr.svg" width="20" height="15" alt=""><span>한국어</span></summary><nav aria-label="언어 선택"><a href="index.html" lang="zh-CN" hreflang="zh-CN"><img src="../assets/flags/cn.svg" width="16" height="12" alt="">&#160;简体中文</a><a href="en.html" lang="en" hreflang="en"><img src="../assets/flags/us.svg" width="16" height="12" alt="">&#160;English</a><a href="ja.html" lang="ja" hreflang="ja"><img src="../assets/flags/jp.svg" width="16" height="12" alt="">&#160;日本語</a><a href="fr.html" lang="fr" hreflang="fr"><img src="../assets/flags/fr.svg" width="16" height="12" alt="">&#160;Français</a><a href="ru.html" lang="ru" hreflang="ru"><img src="../assets/flags/ru.svg" width="16" height="12" alt="">&#160;Русский</a><a href="pt-BR.html" lang="pt-BR" hreflang="pt-BR"><img src="../assets/flags/br.svg" width="16" height="12" alt="">&#160;Português</a><a href="ko.html" lang="ko" hreflang="ko" aria-current="page"><img src="../assets/flags/kr.svg" width="16" height="12" alt="">&#160;한국어</a><a href="zh-TW.html" lang="zh-TW" hreflang="zh-TW"><img src="../assets/flags/tw.svg" width="16" height="12" alt="">&#160;繁體中文</a></nav></details></header>
 <main id="main">
 <section class="hero">
-<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</p>
-<div class="actions"><a class="primary" href="#film" data-start="film"><span class="play" aria-hidden="true"></span>〈여덟 번째 줄〉 재생 · 0:42</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 다운로드 안내</a></div>
-<figure class="desktop"><a href="../assets/north.webp"><img src="../assets/north.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="3632" height="2168" fetchpriority="high"></a>
-<figcaption>가상 명세서 · 대화 재생 <span class="dot">·</span> <a href="../assets/north.webp">원본 크기로 보기</a></figcaption></figure>
+<div class="wrap"><h1><img class="mark" src="../assets/icon.png" width="256" height="256" alt=""><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/name-dark.webp"><img src="../assets/name.webp" width="2304" alt="循迹 FundsTrace" height="336" fetchpriority="high"></picture></h1><p class="position">거래 데이터 분석과 자금 흐름 추적</p>
+<div class="actions"><a class="primary" href="#film" data-start="film"><span class="play" aria-hidden="true"></span>〈자금의 행방〉 보기 · 33초</a><a href="https://fundstrace.cn/download.html" class="onward">Windows 다운로드 안내</a></div>
+<figure class="desktop"><a href="../assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/payments-motion.webp"><img src="../assets/payments.webp" alt="FundsTrace 창 전체입니다. 왼쪽 그래프에는 팅슈로 들어오는 화살표 다섯 개와 나가는 화살표 다섯 개가 보입니다. 오른쪽 Agent 답변에는 계좌별 수취액과 비중이 나옵니다." width="3616" height="2034" fetchpriority="high"></picture></a>
+<figcaption>중국어 화면 녹화 · 가상 거래<span class="dot"> ·</span> <span class="replay">미리 작성한 Agent 대화 재생</span> <span class="dot">·</span> <a href="../assets/payments.webp">전체 창 보기</a></figcaption></figure>
 </div>
-<div class="point"><h2>청구서 초안에는 왜 320위안이 더 적혀 있었을까요?</h2><p>화살표 하나에 운송비 두 건이 묶여 있습니다. Agent가 찾은 8행과 11행의 합계는 14,291.65위안인데 초안에는 14,611.65위안이 적혀 있습니다.</p><a class="onward" data-start="agent" href="#agent">세 번의 문답 보기 · 42초</a></div></section>
+<div class="point"><h2>어느 계좌에 지급이 집중됐을까요?</h2><p>팅슈가 송금한 다섯 계좌 중 상위 세 곳이 받은 금액은 1,099,814.29위안입니다. 총지급액의 77.16%입니다.</p><a class="onward" data-start="analysis" href="#analysis">Agent와 나눈 세 문답 · 54초</a></div></section>
 <section class="cinema" id="film"><div class="wrap">
-<div class="opening"><div><div class="kicker">브랜드 영상 &nbsp; / &nbsp; 0:42</div><h2 id="title-film">여덟 번째 줄</h2></div><p>계좌 1,024개의 거래망에서 별도의 운송비 명세서로 장면이 바뀝니다. 어떤 배차 전표 두 장을 보면 초안에 320위안이 더 청구된 이유를 알 수 있을까요?</p></div>
+<div class="opening"><div><div class="kicker">브랜드 영상 &nbsp; / &nbsp; 0:33</div><h2 id="title-film">자금의 행방</h2></div><p>계좌 1,024개가 연결된 그래프에서 송금 한 건을 골라 보세요. 돈을 받은 계좌로 옮겨 가면 입금 전후에 어떤 거래가 있었는지 살펴볼 수 있습니다.</p></div>
 <div class="viewer" id="watch-film">
-<video width="1920" height="1080" src="../assets/fundstrace.mp4" poster="../assets/premiere.webp" controls playsinline preload="none" aria-labelledby="title-film" aria-describedby="basis-film">
-  <track kind="captions" src="tracks/ko/fundstrace.vtt" srclang="ko" label="한국어">
-  <a href="../assets/fundstrace.mp4">〈여덟 번째 줄〉 보기 · 42초</a>
+<video width="1920" height="1080" src="../assets/panorama.mp4" poster="../assets/opening.webp" controls playsinline preload="none" aria-labelledby="title-film" aria-describedby="basis-film">
+  <track kind="captions" src="tracks/ko/panorama.vtt" srclang="ko" label="한국어">
+<a href="../assets/panorama.mp4">〈자금의 행방〉 보기 · 33초</a>
 </video>
-<div class="legend"><span id="basis-film">3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 두 사례 모두 가상 데이터를 썼습니다. 대화는 대본에 따라 재생했고 검토서와 보드, 슬라이드는 미리 만들었습니다.</span>
-<div class="resource"><time datetime="PT42S">0:42</time> <a href="../assets/premiere.webp">원본 크기의 정지 화면</a> <a href="../assets/fundstrace.mp4" download>동영상 저장</a></div></div>
+<div class="legend"><span id="basis-film">3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 가상 거래를 사용했으며 Agent 대화는 대본을 재생했습니다. 네 가지 파일은 미리 작성했습니다.</span>
+<div class="resource"><time datetime="PT33S">0:33</time> <a href="../assets/opening.webp">원본 크기의 정지 화면</a> <a href="../assets/panorama.mp4" download>동영상 저장</a></div></div>
 <details class="words">
 <summary>장면 설명 읽기</summary>
 <ol class="cues" data-action="여기서 재생">
-  <li data-range="0 3.267" data-cue="가상 거래 1,202건이 FundsTrace로 모입니다."><time datetime="PT0S">00:00</time> <span>금빛 테두리가 361,279.92위안을 비춥니다. 카메라가 가상 거래 1,202건 사이를 지나 FundsTrace 그래프 안으로 들어갑니다.</span></li>
-  <li data-range="3.267 6.9" data-cue="보낸 쪽과 받은 쪽 모두&#10;361,279.92위안입니다."><time datetime="PT3.267S">00:03</time> <span>계좌 1,024개 중 먼저 수취 계좌 TW-12583을, 이어서 송금 계좌 TW-40244를 보여 줍니다. 두 화면 모두 중앙에 361,279.92위안이 보입니다.</span></li>
-  <li data-range="6.9 9.7" data-cue="다른 사례입니다. 왜 320위안이 더 나왔죠?"><time datetime="PT6.9S">00:06</time> <span>별도의 사례로 전환합니다. Agent 입력란에 북창의 4월 운송비 초안에 왜 320위안이 더 청구됐는지 묻는 문장이 나타납니다.</span></li>
-  <li data-range="9.7 12.1" data-cue="대화 재생. 야간 운임은 상하차비 포함."><time datetime="PT9.7S">00:09</time> <span>대본에 따른 대화가 재생됩니다. 4월 22일과 27일 모두 밤에 출발했습니다. 야간 요금에 상하차비가 포함돼 있는데 초안에서는 160위안씩 두 번 더했습니다.</span></li>
-  <li data-range="12.1 14.933" data-cue="두 건 합계 14,291.65위안."><time datetime="PT12.1S">00:12</time> <span>거래 내역 8행에 12,430.86위안, 11행에 1,860.79위안이 있습니다. 합계 14,291.65위안은 최종 명세서와 일치합니다.</span></li>
-  <li data-range="14.933 17.4" data-cue="근거를 정리해 주세요."><time datetime="PT14.933S">00:14</time> <span>세 번째 질문에서 검토 의견을 요청합니다. 답변에 근거 자료가 나열되고 검토 범위가 두 건으로 한정됩니다.</span></li>
-  <li data-range="17.4 19.867" data-cue="Word 예시 문서에 차액을 적었습니다."><time datetime="PT17.4S">00:17</time> <span>답변에서 미리 작성한 Word 검토서로 시선이 옮겨 갑니다. 초안에 과다 청구된 금액과 확정액 14,291.65위안이 적혀 있습니다.</span></li>
-  <li data-range="19.867 22.167" data-cue="Canvas의 근거 자료."><time datetime="PT19.867S">00:19</time> <span>Canvas 보드의 선을 따라가면 정산액의 근거가 되는 요율, 배차 내역, 입금 기록이 보입니다.</span></li>
-  <li data-range="22.167 25.2" data-cue="세 장으로 출발 시각과 입금을 대조합니다."><time datetime="PT22.167S">00:22</time> <span>미리 만든 슬라이드 세 장에서 차액과 두 차례의 출발 시각, 지급 총액을 차례로 확인합니다.</span></li>
-  <li data-range="25.2 28.4" data-cue="Wiki에 다음 날 인수 건의&#10;확인 방법을 연결합니다."><time datetime="PT25.2S">00:25</time> <span>Wiki 검토 노트에 다음 날 인수 서명을 받은 건의 확인 방법을 링크합니다. 이 사례에서는 출발 시각에 따라 요금이 정해집니다.</span></li>
-  <li data-range="28.4 30.9" data-cue="링크 세 개를 거쳐 최종 명세서로 갑니다."><time datetime="PT28.4S">00:28</time> <span>지식 그래프에 링크 세 개가 나타납니다. 4월 22일 배차 기록에서 추가 운행 두 건의 요약과 검토 노트를 거쳐 최종 명세서 요약으로 이어집니다.</span></li>
-  <li data-range="30.9 32.933" data-cue="FT-3917과 거래한 계좌입니다."><time datetime="PT30.9S">00:30</time> <span>운송비 그래프로 돌아가 FT-3917을 더블 클릭합니다. 16개 중 FT-3917과 그 입출금 상대 계좌 5개, 모두 6개만 남습니다.</span></li>
-  <li data-range="32.933 35.2" data-cue="두 계좌에서 FT-8603으로 송금했습니다."><time datetime="PT32.933S">00:32</time> <span>이어서 FT-8046과 FT-8603을 차례로 두 번 클릭합니다. FT-8046과 FT-9381 모두 FT-8603에 송금했습니다. 어느 입금액이 이체에 쓰였는지는 이 그림만으로 알 수 없습니다.</span></li>
-  <li data-range="35.2 38.133" data-cue="명세서로 돌아갑니다. 거래 22건, 종이 22장."><time datetime="PT35.2S">00:35</time> <span>운임 명세서로 돌아갑니다. 유리 가장자리에 금빛이 흐르며 종이 22장이 부채처럼 펼쳐집니다. 한 장이 가상 거래 한 건을 나타냅니다.</span></li>
-  <li data-range="38.133 40" data-cue="8행, 12,430.86위안."><time datetime="PT38.133S">00:38</time> <span>렌즈 아래 행 번호 08이 보입니다. 5월 7일 17시 34분 31초, 금액은 12,430.86위안입니다.</span></li>
-  <li data-range="40 42" data-cue="循迹 FundsTrace"><time datetime="PT40S">00:40</time> <span>어두운 배경에 아이콘과 ‘循迹 FundsTrace’만 남습니다.</span></li>
+  <li data-range="0 4.2" data-cue="가상 거래 1,202건과&#10;계좌 1,024개"><time datetime="PT0S">00:00</time> <span>금색 띠가 361,279.92위안을 가리킨다. 카메라가 가상 거래 1,202건에서 뒤로 빠지면 FundsTrace 화면에 계좌 1,024개를 연결한 그래프가 나타난다.</span></li>
+  <li data-range="4.2 8" data-cue="팅슈는 어느 계좌에&#10;가장 많이 보냈을까?"><time datetime="PT4.2S">00:04</time> <span>왼쪽 계좌 다섯 곳에서 팅슈(亭岫联运)로, 다시 팅슈에서 오른쪽 계좌 다섯 곳으로 화살표가 이어진다. 오른쪽 Agent 패널에 주요 수취 계좌를 묻는 질문이 입력된다.</span></li>
+  <li data-range="8 12.2" data-cue="답변 재생. 상위 세 계좌가&#10;전체의 77.16%를 받았다."><time datetime="PT8S">00:08</time> <span>미리 작성한 답변에 수취 계좌 다섯 개가 표시된다. 상위 세 계좌가 받은 돈은 총 1,099,814.29위안으로 팅슈가 지급한 금액의 77.16%다.</span></li>
+  <li data-range="12.2 15.2" data-cue="왼쪽 목록에서 미리 작성한&#10;Word 보고서를 연다."><time datetime="PT12.2S">00:12</time> <span>왼쪽에서 자금 흐름 분석 보고서를 선택하면 작업 공간에 Word 문서가 열린다. 오른쪽에는 대화가 그대로 남아 있다.</span></li>
+  <li data-range="15.2 18.1" data-cue="슬라이드로 흐름을,&#10;Excel로 금액을 확인한다."><time datetime="PT15.2S">00:15</time> <span>4번 슬라이드에서는 금액이 클수록 띠가 굵다. Excel로 전환하면 같은 계좌의 입출금 내역이 보인다.</span></li>
+  <li data-range="18.1 21.5" data-cue="Canvas에 관계를 정리하고&#10;위키에 근거를 남긴다."><time datetime="PT18.1S">00:18</time> <span>보드에 두 집단의 지급 관계가 나란히 놓여 있다. 오프라인 위키 메모는 솽팅(霜亭仓储)이 361,279.92위안을 받은 시각을 기준으로 삼는다.</span></li>
+  <li data-range="21.5 24" data-cue="세 링크를 거쳐&#10;누적 지급액 그래프로 간다."><time datetime="PT21.5S">00:21</time> <span>지식 그래프에서 팅슈의 입출금 내역, 솽팅의 거래 순서, 여덟 번째 지급 건을 거쳐 슬라이드의 누적 지급액 그래프에 도달한다.</span></li>
+  <li data-range="24 27.1" data-cue="한 건은 입금 전에 지급됐다."><time datetime="PT24S">00:24</time> <span>자금 흐름 화면으로 돌아온다. 432행의 4월 17일 지급은 443행의 입금보다 앞선다. 화면에는 이 입금과 이후 지급 11건을 직접 선택해 두었다.</span></li>
+  <li data-range="27.1 31" data-cue="이후 11건의 지급을 받은&#10;계좌는 총 9개다."><time datetime="PT27.1S">00:27</time> <span>수취액을 계좌별로 합산해 상위 세 계좌로 향하는 선을 차례로 선택한다. 세 계좌가 받은 금액은 입금 후 지급액의 58.65%다. 시간 순서만으로 자금 출처를 알 수는 없다.</span></li>
+  <li data-range="31 33" data-cue="循迹 FundsTrace"><time datetime="PT31S">00:31</time> <span>아이콘과 ‘循迹 FundsTrace’ 글자 위로 빛이 스친다.</span></li>
 </ol>
-<a href="tracks/ko/fundstrace.vtt" download>장면 설명 (VTT)</a>
+<a href="tracks/ko/panorama.vtt" download>장면 설명 (VTT)</a>
 </details>
 
 </div>
 </div></section>
-<section class="evidence" id="samples"><div class="wrap arithmetic"><div><div class="kicker">영상 속 자료</div><h2>운임 지급 내역 두 건 대조하기</h2><p>야간 운행 두 건 모두 운임에 상하차비가 포함돼 있었습니다. 초안에서 건당 160위안씩 더해진 320위안을 빼면 최종 청구액과 지급액이 일치합니다.</p><a class="subtle" href="../assets/original.webp">원본 행 대조</a></div><figure class="sum"><figcaption>지급 총액 · CNY</figcaption><strong>14,291.65</strong><dl><div><dt>8행</dt><dd>12,430.86</dd></div><div><dt>11행</dt><dd>1,860.79</dd></div></dl></figure>
-<div class="bundle"><div class="documents" role="group" aria-label="샘플 다운로드"><a download href="../samples/北仓运费.csv"><span>거래 22건(CSV)</span></a><a download href="../samples/review.docx"><span>검토 의견서(Word)</span></a><a download href="../samples/review.canvas"><span>대조 근거(Canvas)</span></a><a download href="../samples/briefing.pptx"><span>슬라이드 3장(PPT)</span></a></div><p>예시 자료는 중국어로 작성했습니다. 같은 가상 명세서를 바탕으로 검토 의견서와 화이트보드, 슬라이드를 미리 만들었습니다.</p><details class="pages" id="sheets">
-<summary>검토서와 보드, 슬라이드 세 장 미리 보기</summary>
-<div class="documents-proof"><figure><a href="../assets/sheets/review.webp"><img src="../assets/sheets/review.webp" alt="요율과 배차 전표 두 장, 입금 두 건을 정리한 한 페이지 분량의 Word 검토서입니다. 최종 청구액은 14,291.65위안입니다." width="1158" loading="lazy" decoding="async" height="1638"></a><figcaption>Word</figcaption></figure>
-<figure><a href="../assets/sheets/canvas.webp"><img src="../assets/sheets/canvas.webp" alt="Canvas의 카드 아홉 장과 연결선 여덟 개로 초안의 차액과 요율 근거, 입금 두 건을 검토 의견에 연결했습니다." width="2816" loading="lazy" decoding="async" height="1584"></a><figcaption>Canvas</figcaption></figure>
-<figure><a href="../assets/sheets/rate.webp"><img src="../assets/sheets/rate.webp" alt="슬라이드 1. 전체 20회 중 야간 운행은 두 번입니다. 상하차비 320위안이 차감되었습니다." width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 1</figcaption></figure>
-<figure><a href="../assets/sheets/dispatch.webp"><img src="../assets/sheets/dispatch.webp" alt="슬라이드 2. 4월 22일 22시 18분과 27일 22시 43분에 출발해 모두 야간 요금이 적용됩니다." width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 2</figcaption></figure>
-<figure><a href="../assets/sheets/paid.webp"><img src="../assets/sheets/paid.webp" alt="슬라이드 3. 8행과 11행의 합은 14,291.65위안으로 최종 명세서와 일치합니다." width="1867" loading="lazy" decoding="async" height="1050"></a><figcaption>PPT · 3</figcaption></figure></div>
-</details></div></div></section>
+<section class="wrap ledgers" id="payments">
+<div class="opening"><div><div class="kicker">거래 1,202건 · 계좌 1,024개 · 송금 방향별 계좌 쌍 1,065개</div><h2>단일 수취액과 합계, 어느 쪽으로 볼까요?</h2></div><p>4월 18일 솽팅은 팅슈에서 361,279.92위안을 받았습니다. 이후 9개 계좌에 11회에 걸쳐 총 522,597.86위안을 보냈습니다.</p></div>
+<figure class="screenshot"><a href="../assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/recipients-motion.webp"><img src="../assets/recipients.webp" alt="솽팅을 중심으로 왼쪽에서 화살표 하나가 들어오고 주변 아홉 계좌로 화살표가 나갑니다. 오른쪽에는 상위 세 계좌의 합계와 원본 행 번호가 나옵니다." width="3616" height="2034" loading="lazy" decoding="async"></picture></a><figcaption>상위 세 계좌의 수취액은 306,487.27위안으로 입금 후 지급액의 58.65%입니다. 연결선은 시연자가 직접 선택했습니다. <span class="dot">·</span> <a href="../assets/recipients.webp" aria-label="원본 정지 화면 · 단일 수취액과 합계, 어느 쪽으로 볼까요?">원본 정지 화면</a> · <a href="../assets/recipients-motion.webp" aria-label="움직이는 화면 보기 · 단일 수취액과 합계, 어느 쪽으로 볼까요?">움직이는 화면 보기</a></figcaption></figure>
+<div class="arithmetic"><div><p>가장 큰 단일 송금액은 자오다오가 받은 99,056.67위안입니다. 계좌별로 합치면 두 차례에 걸쳐 110,858.56위안을 받은 저타이가 1위로 올라섭니다.</p><a class="onward" href="../assets/folio/07.webp">두 순위 비교하기</a></div>
+<figure class="sum"><figcaption>저타이 · CNY</figcaption><strong>110,858.56</strong><dl><div><dt>469행</dt><dd>57,870.23</dd></div><div><dt>697행</dt><dd>52,988.33</dd></div></dl></figure></div>
+<details class="ledger-detail" id="original"><summary>거래 원본에서 확인하기</summary>
+<div class="detail-body"><p><code>S-1024.csv</code>에서 <code>TW-0418-65446</code>을 찾으세요. 머리글을 1행으로 세면 입금은 443행에 있습니다. 432행의 지급은 전날이므로 입금 이후 합계에서 제외합니다.</p><p>443행은 팅슈(亭岫联运) 계좌 기준이어서 출금(支出)으로 표시됩니다. 솽팅(霜亭仓储) 계좌에서 보면 같은 건이 입금입니다.</p><p>469행의 57,870.23위안에 697행의 52,988.33위안을 더하면 저타이(柘台包装)의 수취액 합계를 확인할 수 있습니다.</p><p>거래 순서로 확인할 범위를 좁힐 수 있습니다. 이후 지급에 이 돈이 쓰였는지 확인하려면 별도의 증빙이 필요합니다.</p><p>두 파일 모두 통화 단위는 위안입니다. 발췌본 첫 열에는 원본 행 번호가 있습니다. 두 계좌 사이의 송금은 한 번만 나옵니다.</p>
+<div class="links"><a download href="../samples/S-1024.csv"><span>전체 내역 · 1,202건</span></a><a download href="../samples/selected.csv"><span>두 계좌 발췌 · 23건</span></a><a href="../samples/chronology.md">입출금 순서 메모</a></div></div></details>
+</section>
+<section class="evidence" id="samples"><div class="wrap">
+<div class="opening"><div><div class="kicker">분석 자료 예시</div><h2>자금 흐름 그래프에서 분석 보고서까지</h2></div><p>보고서에서 판단 근거를 읽고 슬라이드에서 수취액 순위를 비교하세요. Excel에서는 건별 계산을 확인하고 보드에서는 두 계좌 집단의 관계를 따라갈 수 있습니다.</p></div>
+<figure class="screenshot"><a href="../assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/work-motion.webp"><img src="../assets/briefing-window.webp" alt="상단에 파일 탭 네 개가 있고 오른쪽에는 Agent 대화가 남아 있습니다. 슬라이드의 띠는 폭이 클수록 금액이 큽니다." width="3616" height="2034" loading="lazy" decoding="async"></picture></a><figcaption>네 가지 중국어 예시는 모두 사람이 미리 작성한 뒤 FundsTrace 작업 공간에서 열었습니다. <span class="dot">·</span> <a href="../assets/briefing-window.webp" aria-label="원본 정지 화면 · 자금 흐름 그래프에서 분석 보고서까지">원본 정지 화면</a> · <a href="../assets/work-motion.webp">파일 네 개를 전환하는 모습 보기</a></figcaption></figure>
+<div class="documents" role="group" aria-label="중국어 예시 다운로드"><a download href="../samples/analysis.docx"><span>Word 보고서 · 8쪽</span></a><a download href="../samples/concentration.pptx"><span>PowerPoint · 슬라이드 10장</span></a><a download href="../samples/transfers.xlsx"><span>Excel 통합 문서 · 시트 8개</span></a><a download href="../samples/connections.canvas"><span>Canvas 보드 · 노드 35개</span></a></div>
+<details class="pages" id="sheets"><summary>원본 페이지 보기</summary>
+<div class="documents-proof"><figure><a href="../assets/folio/report.webp"><img src="../assets/folio/report.webp" width="1262" height="1785" loading="lazy" decoding="async" alt="보고서 첫 페이지입니다. 상위 세 계좌의 비중, 입금 전 지급 한 건, 추가 확인할 증빙을 요약했습니다."></a><figcaption>Word 보고서 · 8쪽 · <a href="../assets/report-window.webp" aria-label="작업 공간에서 보기 · Word 보고서 · 8쪽">작업 공간에서 보기</a></figcaption></figure><figure><a href="../assets/folio/summary.webp"><img src="../assets/folio/summary.webp" width="1785" height="1262" loading="lazy" decoding="async" alt="통합 문서 첫 페이지입니다. 두 계좌의 입출금, 입금 전후 지급, 수취액 순위를 원본 행 번호와 함께 구분해 표시합니다."></a><figcaption>Excel 통합 문서 · 시트 8개 · <a href="../assets/workbook-window.webp" aria-label="작업 공간에서 보기 · Excel 통합 문서 · 시트 8개">작업 공간에서 보기</a></figcaption></figure><figure><a href="../assets/folio/board.webp"><img src="../assets/folio/board.webp" width="2840" height="1602" loading="lazy" decoding="async" alt="보드 전체입니다. 두 계좌 집단의 지급 화살표와 확인 근거를 잇는 선을 구분했습니다."></a><figcaption>Canvas 보드 · 노드 35개 · <a href="../assets/board-window.webp" aria-label="작업 공간에서 보기 · Canvas 보드 · 노드 35개">작업 공간에서 보기</a></figcaption></figure></div>
+<div class="links"><a href="#slides">슬라이드 넘겨 보기</a> <a href="../assets/briefing-window.webp" aria-label="작업 공간에서 보기 · PowerPoint · 슬라이드 10장">작업 공간에서 보기</a></div></details></div></section>
+<section class="wrap collection" id="slides" aria-labelledby="slide-heading">
+<div><div class="kicker">PowerPoint · 슬라이드 10장</div><h2 id="slide-heading">거래액이 가장 큰 날은?</h2><p>4월 16일에는 단 5건으로 하루 거래액이 가장 컸습니다. 거래 건수는 4월 21일이 169건으로 가장 많았습니다.</p></div>
+<div class="flipbook" role="group" aria-label="슬라이드 넘겨 보기">
+<div class="folio-buttons" hidden><button type="button" data-page="-1" aria-label="이전"><span aria-hidden="true"></span></button><output aria-live="off">02 / 10</output><button type="button" data-page="1" aria-label="다음"><span aria-hidden="true"></span></button></div>
+<ol class="folio-list" aria-live="polite" aria-atomic="true"><li><figure><a href="../assets/folio/01.webp" aria-label="1쪽 · 고해상도 원본 열기"><img src="../assets/folio/01.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="지급 집중도. 상위 세 계좌가 팅슈 지급액의 77.16%를 받았습니다."></a><figcaption>지급 집중도. 상위 세 계좌가 팅슈 지급액의 77.16%를 받았습니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/02.webp" aria-label="2쪽 · 고해상도 원본 열기"><img src="../assets/folio/02.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="날짜별 비교. 4월 16일은 총액이, 4월 21일은 건수가 가장 많았습니다."></a><figcaption>날짜별 비교. 4월 16일은 총액이, 4월 21일은 건수가 가장 많았습니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/03.webp" aria-label="3쪽 · 고해상도 원본 열기"><img src="../assets/folio/03.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="입금액과 출금액을 더한 순위는 팅슈가 1위, 솽팅이 2위입니다."></a><figcaption>입금액과 출금액을 더한 순위는 팅슈가 1위, 솽팅이 2위입니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/04.webp" aria-label="4쪽 · 고해상도 원본 열기"><img src="../assets/folio/04.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="팅슈는 다섯 계좌에서 돈을 받고 다른 다섯 계좌에 보냈습니다. 금액이 클수록 띠가 굵습니다."></a><figcaption>팅슈는 다섯 계좌에서 돈을 받고 다른 다섯 계좌에 보냈습니다. 금액이 클수록 띠가 굵습니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/05.webp" aria-label="5쪽 · 고해상도 원본 열기"><img src="../assets/folio/05.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="수취 계좌 다섯 곳 중 솽팅은 361,279.92위안으로 2위입니다."></a><figcaption>수취 계좌 다섯 곳 중 솽팅은 361,279.92위안으로 2위입니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/06.webp" aria-label="6쪽 · 고해상도 원본 열기"><img src="../assets/folio/06.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="친루는 두 번 받았습니다. 432행은 솽팅의 입금 전, 956행은 입금 후입니다."></a><figcaption>친루는 두 번 받았습니다. 432행은 솽팅의 입금 전, 956행은 입금 후입니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/07.webp" aria-label="7쪽 · 고해상도 원본 열기"><img src="../assets/folio/07.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="한 번에 가장 많이 받은 곳은 자오다오입니다. 두 번 받은 저타이가 계좌별 합계에서는 1위입니다."></a><figcaption>한 번에 가장 많이 받은 곳은 자오다오입니다. 두 번 받은 저타이가 계좌별 합계에서는 1위입니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/08.webp" aria-label="8쪽 · 고해상도 원본 열기"><img src="../assets/folio/08.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="여덟 번째 지급 후 누적액이 380,710.07위안에 이르러 처음으로 입금액을 넘어섰습니다."></a><figcaption>여덟 번째 지급 후 누적액이 380,710.07위안에 이르러 처음으로 입금액을 넘어섰습니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/09.webp" aria-label="9쪽 · 고해상도 원본 열기"><img src="../assets/folio/09.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="입금 후 아홉 계좌가 받은 총액은 522,597.86위안입니다. 상위 세 계좌의 비중은 58.65%입니다."></a><figcaption>입금 후 아홉 계좌가 받은 총액은 522,597.86위안입니다. 상위 세 계좌의 비중은 58.65%입니다.</figcaption></figure></li>
+<li><figure><a href="../assets/folio/10.webp" aria-label="10쪽 · 고해상도 원본 열기"><img src="../assets/folio/10.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="집계 범위가 다릅니다. 팅슈는 전체 기간의 지급, 솽팅은 입금 후 지급만 계산합니다."></a><figcaption>집계 범위가 다릅니다. 팅슈는 전체 기간의 지급, 솽팅은 입금 후 지급만 계산합니다.</figcaption></figure></li></ol>
+</div></section>
+<section class="source" id="wiki"><div class="wrap">
+<div class="opening"><div><div class="kicker">Wiki</div><h2>위키의 인용을 따라 원문으로</h2></div><p>팅슈의 입출금 내역에서 인용 링크 세 개를 따라가면 8번 슬라이드가 나옵니다. 솽팅의 누적 지급액은 입금 후 여덟 번째 지급에서 처음으로 입금액을 넘어섰습니다.</p></div>
+<figure class="screenshot"><a href="../assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/references-motion.webp"><img src="../assets/references.webp" alt="지식 그래프에서 입출금 범위, 거래 순서, 여덟 번째 지급, 누적 지급액 그래프를 잇는 항목 네 개가 강조되어 있습니다." width="3200" height="1800" loading="lazy" decoding="async"></picture></a><figcaption>오프라인 읽기 전용 화면입니다. 메모는 직접 정리했습니다. 지식 그래프의 연결선은 인용 관계를 나타냅니다. <span class="dot">·</span> <a href="../assets/references.webp" aria-label="원본 정지 화면 · 위키의 인용을 따라 원문으로">원본 정지 화면</a> · <a href="../assets/references-motion.webp" aria-label="움직이는 화면 보기 · 위키의 인용을 따라 원문으로">움직이는 화면 보기</a></figcaption></figure>
+<div class="actions"><a class="onward" href="../assets/timeline-note.webp">메모 읽기</a><a class="onward" href="../assets/reference-page.webp">8번 슬라이드의 누적 그래프 보기</a></div>
+</div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>실제 작업 화면</h2><p>모든 영상은 소리가 없습니다. 기능 시연에는 가상 데이터를 사용했으며 일부 장면을 편집하거나 재생 속도를 조정했습니다.</p></div>
-<div class="chooser" aria-label="실제 작업 화면"><span role="presentation"><a id="tab-agent" href="#agent">Agent</a><a id="tab-library" href="#library">지식 베이스</a><a id="tab-notes" href="#notes">노트</a></span><span role="presentation"><a id="tab-trace" href="#trace">추적</a><a id="tab-coast" href="#coast">캔버스</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">공통 수취인</a><a id="tab-export" href="#export">내보내기</a></span></div>
+<div class="chooser" aria-label="실제 작업 화면"><span role="presentation"><a id="tab-analysis" href="#analysis">입출금 분석</a><a id="tab-agent" href="#agent">비용 확인</a></span><span role="presentation"><a id="tab-library" href="#library">지식 베이스</a><a id="tab-notes" href="#notes">노트</a></span><span role="presentation"><a id="tab-trace" href="#trace">추적</a><a id="tab-coast" href="#coast">캔버스</a></span><span role="presentation"><a id="tab-meeting" href="#meeting">공통 수취인</a><a id="tab-export" href="#export">내보내기</a></span></div>
+<section id="analysis" class="module">
+<h3 id="title-analysis">그래프 옆에서 Agent에 이어서 질문하기</h3>
+<div class="viewer" id="watch-analysis">
+<video width="1920" height="1080" src="../assets/analysis.mp4" poster="../assets/payments.webp" controls playsinline preload="none" aria-labelledby="title-analysis" aria-describedby="basis-analysis">
+  <track kind="captions" src="tracks/ko/analysis.vtt" srclang="ko" label="한국어">
+<a href="../assets/analysis.mp4">Agent와 나눈 세 문답 · 54초</a>
+</video>
+<div class="legend"><span id="basis-analysis">송금 계좌에서 수취 계좌로 옮겨 간 뒤 이후 지급 11건을 계좌별로 합산합니다. 대화는 대본에 따라 재생하고 화면은 직접 전환했습니다. 영상 길이로 모델의 응답 속도를 판단할 수 없습니다.</span>
+<div class="resource"><time datetime="PT54S">0:54</time> <a href="../assets/payments.webp">원본 크기의 정지 화면</a> <a href="../assets/analysis.mp4" download>동영상 저장</a></div></div>
+<details class="words">
+<summary>장면 설명 읽기</summary>
+<ol class="cues" data-action="여기서 재생">
+  <li data-range="0 4" data-cue="가상 거래를 바탕으로 작성한&#10;세 차례의 문답을 재생한다."><time datetime="PT0S">00:00</time> <span>FundsTrace 창 전체가 보인다. 왼쪽의 하늘색 화살표는 팅슈(亭岫联运)에서 솽팅(霜亭仓储)을 향한다. 오른쪽에 첫 질문이 입력된다. 대화는 미리 작성한 내용을 재생한다.</span></li>
+  <li data-range="4 7.87" data-cue="팅슈는 어느 계좌에&#10;가장 많이 보냈을까?"><time datetime="PT4S">00:04</time> <span>이 기간에 팅슈가 송금한 계좌는 다섯 개다. 첫 질문에서 Agent에게 수취액이 많은 순서대로 계좌를 보여 달라고 한다.</span></li>
+  <li data-range="7.87 11.73" data-cue="상위 세 계좌의 수취액은&#10;총 1,099,814.29위안이다."><time datetime="PT7.87S">00:07</time> <span>답변에 잉취안, 솽팅, 한허, 탄허, 숴탕이 한 줄씩 나타난다. 상위 세 계좌의 수취액 합계는 1,099,814.29위안이다.</span></li>
+  <li data-range="11.73 16" data-cue="팅슈가 지급한 전체 금액의&#10;77.16%에 해당한다."><time datetime="PT11.73S">00:11</time> <span>4월 7일부터 28일까지 팅슈가 지급한 금액은 1,425,369.34위안이다. 상위 세 계좌의 비중은 77.16%다.</span></li>
+  <li data-range="16 20" data-cue="솽팅은 이 돈을 받은 뒤에만&#10;다른 계좌에 돈을 보냈을까?"><time datetime="PT16S">00:16</time> <span>두 번째 질문은 솽팅에 관한 것이다. 솽팅의 지급 건이 모두 팅슈의 송금을 받은 뒤에 발생했는지 묻는다.</span></li>
+  <li data-range="20 24.4" data-cue="432행의 지급은&#10;443행의 입금보다 빨랐다."><time datetime="PT20S">00:20</time> <span>4월 17일 솽팅은 친루에 50,918.16위안을 지급했다. 361,279.92위안을 받은 것은 이튿날이다. 각각 원본의 432행과 443행이다.</span></li>
+  <li data-range="24.4 28.8" data-cue="입금 후 지급액은&#10;총 522,597.86위안이다."><time datetime="PT24.4S">00:24</time> <span>4월 18일 08:26:36 입금 후 11건의 지급액을 합치면 522,597.86위안이다. 전날 지급한 금액은 제외했다.</span></li>
+  <li data-range="28.8 33.4" data-cue="계좌별로 합산하면&#10;상위 세 곳은 어디일까?"><time datetime="PT28.8S">00:28</time> <span>세 번째 질문에서는 지급 11건을 수취 계좌별로 묶어 상위 세 곳의 합계와 원본 행 번호를 알려 달라고 한다.</span></li>
+  <li data-range="33.4 37" data-cue="9개 계좌 가운데 상위 세 곳의&#10;비중은 58.65%다."><time datetime="PT33.4S">00:33</time> <span>수취 계좌 아홉 개 중 저타이, 자오다오, 사완이 받은 합계는 306,487.27위안이다. 입금 후 지급 11건의 총액 중 58.65%다.</span></li>
+  <li data-range="37 40.8" data-cue="469행과 697행의&#10;수취 계좌가 같다."><time datetime="PT37S">00:37</time> <span>저타이가 받은 57,870.23위안과 52,988.33위안을 더하면 110,858.56위안이다. 원본의 469행과 697행에서 확인할 수 있다.</span></li>
+  <li data-range="40.8 46" data-cue="거래 순서만으로는&#10;자금 출처를 알 수 없다."><time datetime="PT40.8S">00:40</time> <span>S-1024.csv에서 머리글을 1행으로 센다. 이후 지급에 팅슈가 보낸 돈이 쓰였는지는 다른 증빙 자료가 있어야 확인할 수 있다.</span></li>
+  <li data-range="46 51" data-cue="입금과 이후 지급을 직접 골라&#10;계좌별로 대조한다."><time datetime="PT46S">00:46</time> <span>직접 선택한 거래가 그래프에 표시된다. 하늘색 선이 저타이, 자오다오, 사완을 차례로 가리킨다. 뒤의 두 지급은 510행과 536행에 있다.</span></li>
+  <li data-range="51 54" data-cue="지급 4건, 수취 계좌 3개"><time datetime="PT51S">00:51</time> <span>세 계좌가 동시에 선택된다. 오른쪽에 각 계좌의 금액과 행 번호가 남아 있어 원본과 대조할 수 있다.</span></li>
+</ol>
+<a href="tracks/ko/analysis.vtt" download>장면 설명 (VTT)</a>
+</details>
+<details class="steps">
+<summary>절차와 근거</summary>
+<div class="detail-body"><p>그래프를 보면서 특정 날짜의 거래를 찾거나 이체 금액을 확인하고 원본에서 거래가 기록된 위치를 물어볼 수 있습니다.</p><p>모델이 조회 도구를 고르고 프로그램이 금액을 계산합니다. 캔버스의 사건 조회 도구는 사건 전체에 대한 읽기 권한을 받은 로컬 모델만 사용할 수 있습니다. 캔버스에 보이지 않는 거래도 조회 대상에 포함될 수 있습니다.</p><p>Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.</p><div class="links"><a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/docs/case-database-tools.md">사건 조회 권한</a> <a href="https://github.com/Eysn0130/FundsTrace/blob/codex/cloud-021-showcase/desktop/harness/policy/README.md">Agent 권한</a></div></div>
+</details>
+</div>
+</section>
 <section id="agent" class="module">
-<h3 id="title-agent">그래프 옆에서 Agent에 질문하기</h3>
+<h3 id="title-agent">Agent · 거래 내역과 청구 비용 대조하기</h3>
 <div class="viewer" id="watch-agent">
 <video width="1920" height="1080" src="../assets/conversation.mp4" poster="../assets/north.webp" controls playsinline preload="none" aria-labelledby="title-agent" aria-describedby="basis-agent">
   <track kind="captions" src="tracks/ko/conversation.vtt" srclang="ko" label="한국어">

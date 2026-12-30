@@ -45,3 +45,115 @@ analysis 00:46 短句	手选来款和后续付款，逐户核对。	在图上看
 analysis 00:46 说明	画布切换到人工选定的交易。青色连线依次指向柘台包装、照岛运输和砂湾货运。后两户的付款见第 510、536 行。	图中标出三条线。	选中三组关系。	写清是手选，避免把剪辑切换误解为自动执行。长版补足两户各自的原行。
 analysis 00:51 短句	四笔付款，三个收款账户。	给三户打款。	这里有四笔。	与前一镜的按户合并呼应，供读者对照来源。
 analysis 00:51 说明	三户同时选中。右侧保留各户的金额和行号，可以对照原始流水。	画面定格在三条线。	结果保留在右侧。	与前一镜的按户合并呼应，供读者对照来源。
+title	资金数据分析与流向追踪	把交易流水变成资金关系图	从多份账单，追到每一笔收付	第一行直接点明品类与用途。让产品承担标题，问题留给实拍。
+intro	在本机把多份流水汇成一张资金图。向 Agent 提问，沿连线逐笔核对原始记录。	在图上查收付，在右侧问 Agent。	从转账明细到资金全貌，都在同一张图上。	交代运行位置、可见形态与核对动作。先让人看见图，再说怎么用。
+question	支出集中在哪些账户？	这笔钱到了哪？	看收款账户排行	提出可以从右栏回放直接读出的问题，不许诺证明特定钱款的最终去向。
+answer	亭岫联运向五个账户付款，前三户合计收到 1,099,814.29 元，占总支出的 77.16%。	图上五条线，三条最重要。	前三户收款超过百万元。	读者无需放大就能得到付款方、分母、合计及比例。
+real	中文界面实拍 · 合成流水 · Agent 对话按脚本回放	图谱和回答实拍	合成演示	说明实拍范围和回答的来源，紧邻首图。
+heroAlt	循迹完整窗口。左侧五条箭头指向亭岫联运，另五条从它出发。右侧 Agent 回复列出五个收款账户的金额和占比。	左侧为资金图，右侧为对话。	图谱与收款排名。	说明方向、户数和右侧回复，静图和播放完成的动图同义。
+film	资金的去向	资金流向全景	一千个账户里的转账	简洁，影片题目围绕产品核心。涉及来源的判断交给正文。
+filmIntro	从 1,024 个账户里选中一笔付款。换到收款方，看这笔钱入账前后发生了什么。	从图谱开始，一路看到知识库。	追查收付款，整理四种报告。	一句确定视角，一句交代时间范围，避免把演示写成模块清单。
+filmBasis	无声短片，结合三维动画与中文界面实拍。交易均为合成数据，Agent 对话按脚本回放，四份文件预先编制。	合成数据演示。	片中所示为桌面实拍与概念动画。	说明声音、图像、交互和文件分别来自哪里。
+posterAlt	短片海报。环形交易带围绕循迹窗口，左侧展开资金关系，右侧 Agent 列出收款金额。	界面漂浮在深色背景中。	交易带与对话。	明确是海报，区分艺术构图与原生窗口。
+play	看《资金的去向》 · 33 秒	播放产品介绍	观看主片	带片名和时长，方便选择。
+watch	看三轮问答 · 54 秒	看问答录像	追问到账时间	把独立演示和主片区分开。
+tab	收付分析	三轮问答	收款方	短标签能区分另一支问答视频。
+analysisTitle	在资金图旁追问 Agent	图谱和智能助手	这一笔付款之后	题名包含特定功能与所在位置。
+analysisBasis	从付款方问到收款方，再按账户合并后续 11 笔付款。合成问答按脚本回放，画布由演示者手动切换，片中用时不代表模型速度。	三轮查询与切换画布。	在图旁追问，得出分析。	区分预写内容与人工操作，提示不能从影片推断性能。
+graphTitle	按笔看，还是按户看？	收款排名变了	查看后续支出	把两种统计单位做成读者可以自己检验的问题。
+cut	4 月 18 日，霜亭仓储收到亭岫联运转来的 361,279.92 元。此后，霜亭仓储向 9 个账户付款 11 笔，合计 522,597.86 元。	11 笔付款分给了九户。	以这笔来款为界再做分析。	同一句确定付款人和收款人，第二句说明后续范围，不将后续款项称为转付。
+ranking	按单笔金额排，照岛运输以 99,056.67 元居首。按账户汇总，柘台包装排在第一，两笔共收 110,858.56 元。	同一户可能收了两次。	单笔排序与合计排序不同。	让两个可复算的结果承担说明，示范按户合并的价值。
+rankAlt	画布切到霜亭仓储。左侧一条箭头表示来款，四周分布九个收款账户。右侧列出收款前三户的合计与原行。	青色高亮三个账户。	另一个账户的明细。	突出画布中心变化与右侧的核对入口。数目对应来款后的选取结果。
+rankCap	前三户共收 306,487.27 元，占后续支出的 58.65%。图中连线由演示者手动选取。	看三条连线。	按户高亮结果。	分母与首幅区分，说明手动选择。
+rowTitle	回到原始流水	查看依据	凭什么是这几笔？	可作为详情标题和实际操作入口。
+row	在 S-1024.csv 中查找 TW-0418-65446。表头算第 1 行，这笔来款在第 443 行。第 432 行的付款发生在前一天，不计入后续支出。	看第 443 行。	入账前的付款另计。	给出可搜索的编号、原表位置和一个需要排除的例子。
+verify	把第 469 行的 57,870.23 元和第 697 行的 52,988.33 元相加，便是柘台包装两笔收款的合计。	两笔合起来查。	也可以按行验算。	手机上直接读到两笔金额，读者可以用源表复核。
+limit	收付顺序能划定核对范围。要确认后续付款是否用了这笔来款，还需查验其他凭证。	付款在后不必然相关。	请勿据此断言资金性质。	点明时间可以回答的问题和不能证明的因果。
+csv	完整流水 · 1,202 笔	全部数据	下载 CSV	明确份量和用途。
+subset	两户摘录 · 23 笔	分析用小表	原行摘录	区别完整交易与复核子集。
+notes	收付时序笔记	查看结论	查看时间线	与对应原文的实际名称相近。
+workTitle	从资金图到研判报告	查完流水，怎样写报告？	材料工作台	由产品动作过渡到读者可带走的文件。
+workLead	专报写明判断依据，简报对比收款排名。工作簿保留逐笔计算，白板串起两组账户关系。	打开同一专题的四份文件。	文档、演示、表格和白板。	逐件说清读者能核对什么，不暗示自动生成。
+workBasis	四份中文样张均由人工预先编制，在循迹工作台内打开。	素材可供参考。	预制文档。	交代中文内容、人工预制、真实预览。
+workAlt	循迹工作台显示同一组收付的材料，顶部列出四个文件标签，右侧保留 Agent 对话。简报用色带宽度表示金额。	四种文件预览。	打开简报和白板。	描述共同布局及主要静态画面，覆盖减弱动态的分支。
+report	Word 专报 · 8 页	下载报告	查看正文	指出文件类型和页数。
+brief	PowerPoint 简报 · 10 页	下载幻灯片	收款排名	注明整份可下载，区别下方的单页浏览。
+book	Excel 底稿 · 8 张表	交易簿	Excel 明细	标明工作表数量，不与分页数混淆。
+board	Canvas 白板 · 35 个节点	关系概览	打开图	白板的节点不同于交易图账户。
+view	看整窗原图	原始画面	放大	强调全窗，和单页文档分开。
+still	静态原图	查看静态版本	打开	短而明确，兼容四个主要版块。
+motion	看动图	GIF 回放	动图版	不把 WebP 称为 GIF。
+switch	看四种文件切换	看工作台	看文档	指明动图的完整内容。
+clip	逐镜说明	字幕和分镜	文字版	链接到分镜说明页，可继续下载字幕。
+deck	逐页看简报	浏览演示文稿	图表目录	说明点开就能看，无需先打开 PowerPoint。
+prints	查看文件原页	展开图表	看大图	与整窗图区分。
+prev	上一页	往前翻	返回	描述位置，适合屏幕阅读器。
+next	下一页	向后翻	继续	和上一页形成明确对应。
+page	第 % 页	页面 %	% 号	与纸面页码保持一致。
+wikiTitle	沿 Wiki 引用查回原文	知识库与 Wiki	读一份笔记	直指从笔记到来源的动作。
+wikiLead	从亭岫联运的收付记录出发，沿三条引用找到简报第 8 页。霜亭仓储入账后，第八笔付款使累计支出首次超过这笔来款。	打开知识图谱查看原件。	三步找到阶梯图。	给出来源页和图表读法。把付款顺序和行号区分开。
+wikiAlt	知识图谱高亮四个条目，从收付范围、收付时序、第八笔付款连到累计支出图。	Wiki 展开一条线。	知识库查询关系。	四项真实名称说明三步引用的具体内容。
+wikiBasis	离线只读实拍。笔记由人工整理，知识图谱的连线表示引用。	知识库关系演示。	资料有 38 条连线。	说明使用状态和人工来源，避免把引用误当作付款。
+openNote	读笔记	看全文	打开条目	指向整窗笔记原图。
+openSource	看第 8 页的累计支出图	回到来源	查看幻灯片	读者点开就能复核，明确对应页。
+otherTitle	更多操作演示	试试更多功能	案例展示	向下收拢独立练习，不与主线争位置。
+other	以下演示使用其他合成账单，账户和金额与主片分开核对。	更多教学短片。	另一份材料。	分开运费练习、不同规模画布及主片数据。
+otherAgent	按账单核对费用	旧例	第二段对话	独立演示主题足够清楚，无须把差额当标题。
+otherTab	费用核对	旧版 Agent	对话	解释第二支演示的目的。
+art	设计配图。交易光带围绕循迹窗口，左侧是合成资金图，右侧 Agent 回放列出五户收款。	软件首页	环形资金图	指出艺术构图与真实窗口的边界。
+shareShort	在循迹里把多份流水连成一张资金图。看账户往来，向 Agent 提问，沿每条线查回原始交易。	本机追踪资金。	打开图看资金。	可独立发布，明确产品与主要动作。
+shareLong	循迹 FundsTrace 是一款在 Windows 本机运行的资金数据分析工具。把不同来源的流水放在一起，按时间和账户核对收付，沿图上的每条连线查看对应的原始记录。	循迹在桌面上分析案件。	在本机制作资金图谱。	交代平台、资料范围、图与原始记录的对应关系。
+shareHook	谁收得最多？按单笔排和按账户排，答案可能不同。看循迹如何在 1,202 笔合成流水里核对这两份排名。Agent 对话按脚本回放。	看图追踪账户。	收款最多意味着什么？	分享文案留一个可验证的问题，同时限定合成与回放。
+shareFile	下载配图	分享海报	整窗下载	与下方软件原图分开。
+samples	下载中文样张	示例数据	文件	直接标明文件语言，不推断软件支持八种语言。
+zoom	打开高清原页	放大细节	查看	告诉窄屏读者可另开原始页面。
+dataset	1,202 笔交易 · 1,024 个账户 · 1,065 组有向关系	一张大型交易图	完整账户网络	给出真实合成表的规模和方向口径，不引申容量或速度。
+folioTitle	哪天交易额最高？	核对交易日	单日交易概况	单日金额与笔数可以交叉检验，明确对比采用的数值。
+folioLead	4 月 16 日只有 5 笔交易，合计金额却是全期最高。笔数最多的是 4 月 21 日，共 169 笔。	两天的交易并不一样。	回到全表看交易规模。	文字可独立理解，给读者一个翻页理由。
+samplesGuide	原表与摘录都以人民币元计。摘录首列保留原表行号，两户之间的转账只列一次。	金额以元计。	请核对明细。	交代单位、来源行位置与去重范围。
+deskLink	在工作台中查看	实拍	查看文件位置	直接链接各材料的整窗实拍。
+p01	收款集中度。亭岫联运向前三户支付的金额占总支出的 77.16%。	封面与概览	五户的占比	先给出统计主体与分母，扇形面积的答案不留给视觉猜测。
+p02	按天对比。4 月 16 日金额最高，4 月 21 日笔数最多。	两个高峰	从交易日看付款	两张图使用相同日期，明确各自最大值落在何日。
+p03	账户排名。收支相加，亭岫联运排第一，霜亭仓储第二。	收支规模前五户	两家往来账户	强调按收付之和，防止误读为余额。
+p04	亭岫联运从五户收款，向另五户付款。色带越宽，金额越大。	收支流带图	同一个账户的两个方向	标明两组账户有别和宽度的含义。
+p05	五个收款账户中，霜亭仓储排第二，收到 361,279.92 元。	查看支出占比	第二大收款方	保留金额作为下页分界。
+p06	沁麓果业两次收款。第 432 行在入账前，第 956 行在入账后。	前一天与后一天	同户两笔对照	让看不见颜色的读者能核实两笔和时间关系。
+p07	单笔最高的是照岛运输。按户合计，柘台包装的两笔收款排在第一。	两组排名	不同口径	在标题里说清两次排名和原因。
+p08	第八笔付款后，累计支出达到 380,710.07 元，首次超过来款金额。	支出累计图	阶梯图里的分界线	给出累计额，避免误读为单笔。
+p09	入账后九户合计收款 522,597.86 元，前三户占 58.65%。	九户核查表	三个收款账户	指明是哪段支出和哪个分母。
+p10	两种范围。亭岫联运全期支出和霜亭仓储入账后支出分别计算。	集中度对比	结论与疑点	突出分母的不同，避免说成同笔钱的层层传递。
+rPage	专报首页。摘要列出收款前三户的占比、入账前的一笔付款和待查凭证。	Word 首页	研判报告摘要	告诉读者正式报告还包括待核项目。
+sPage	底稿首页。两户收付、来款前后和付款排名分区列示，可对照原始行号。	Excel 表格首页	收支分区	介绍工作簿的查阅顺序，明确第一页的范围。
+bPage	白板全图。两组账户关系并列，付款箭头和核查依据分开标示。	Canvas 原页	图中有 35 个节点	说清实线、核查关系的语义，不把节点数当成账户数。
+ctaRank	对照两种排名	查看第 7 页	合计怎么变了？	直接落到说明按笔按户差异的单页。
+paper	专题样张	文件集	下载	短标签，配合文件名与页码，不把预制原页当产品截图。
+frameAlt	影片首帧。合成交易记录之间，一条金色光带标出人民币 361,279.92 元。	三维画面的起点。	玻璃上出现一笔金额。	直接使用开片帧，保证金色数值能在图与文字中对应，且与首屏软件图形态不同。
+perspective	第 443 行的本方是亭岫联运，所以收支标志是「支出」。换到收款方霜亭仓储看，同一笔转账就是来款。	第 443 行按亭岫联运记账，收支标志为「支出」。把视角换到收款方霜亭仓储，就能在图上看到同一笔来款。	同一笔钱可以是支出，也可以是收入。	明确本方户名、字段原值与收款方向，读者可以在第 443 行亲自核实。
+en title	Analyze transactions and trace the flow of funds	Transaction analysis for desktop	Follow the money across accounts	Name the two activities in plain verbs. The first leaves out the graph and the second leaves out analysis.
+en question	Which accounts received the most money?	Who received the most?	Where did most payments go?	Specify accounts and money, so a reader won’t mistake the amount for the number of payments.
+en watch	Three questions for Agent · 54 s	Watch three questions about the payments · 54 s	Agent demo	Keep the count, the panel name and the time together on a phone.
+en shareHook	Who received the most? A single large transfer and a series of smaller payments can give you different answers. Compare both rankings in FundsTrace using 1,202 synthetic transactions and a scripted Agent conversation.	See a payment and its recipients.	Compare transfers with a graph.	Lead with a question whose answer changes with grouping. Identify the test data and replay.
+ja title	取引データの分析と資金の追跡	口座の取引を追う	お金の動きを図にする	取引の分析と資金の追跡の両方を明記した。
+ja question	どの口座に支払いが集中しているのか？	どの口座が上位？	送金先を比べてみる	どの口座に支払いが集中するかを尋ねると、図の右側にある集計の意味が伝わる。
+ja watch	Agent に 3 つの質問 · 54 秒	入出金を調べる · 54 秒	対話の録画	相手と質問数が見え、動画の長さも把握できる。
+ja shareHook	最も多く受け取ったのは誰でしょう。1 件ずつ比べたときと口座別に合計したときで、答えが変わることがあります。循迹 FundsTrace で架空の取引 1,202 件を調べます。Agent の対話は台本に沿った再生です。	口座の合計を見てみましょう。	振込の順位を比べましょう。	1 件ずつ比べる場合と口座ごとに合計する場合を区別し、架空の記録と台本の再生であることも示した。
+fr title	Analyse des transactions et suivi des flux financiers	Des relevés au graphe	Suivre les virements	Deux termes précis décrivent le travail sur les données et le suivi de l’argent.
+fr question	Qui a reçu le plus ?	Où va l’argent ?	Quels comptes figurent en tête du classement ?	La question brève invite à lire le montant juste dessous.
+fr watch	Trois questions à l’Agent · 54 s	Trois questions sur les versements · 54 s	Voir le dialogue	Le nom du panneau et la durée tiennent sur la même ligne.
+fr shareHook	Qui a reçu le plus ? Le plus gros virement et le cumul par compte ne donnent pas toujours le même classement. Comparez les deux dans FundsTrace, sur 1 202 opérations fictives. Le dialogue avec l’Agent est scénarisé.	Comparer les virements par compte.	Regardez un exemple de calcul.	L’accroche explique pourquoi on obtient deux classements et précise la nature de la démonstration.
+ru title	Анализ операций и отслеживание движения средств	Граф переводов	Работа с банковскими выписками	В заголовке есть обе задачи, анализ операций и отслеживание движения средств.
+ru question	Кому перечислили больше всего денег?	Какие счета в начале списка?	Куда ушли деньги?	Указана величина для сравнения. Ответ под графом поясняет долю трёх получателей.
+ru watch	Три вопроса Agent · 54 с	Вопросы о платежах · 54 с	Пример диалога	Сохранены название панели, число вопросов и длительность.
+ru shareHook	Кто получил больше всего денег? Ответ зависит от того, сравниваете ли вы отдельные платежи или итоги по счетам. В FundsTrace показаны оба расчёта на 1 202 вымышленных операциях. Диалог с Agent подготовлен заранее.	Проверьте счёт получателя.	Изучите список переводов.	Два способа сравнения сумм объясняют смысл примера. Указано, что данные и диалог подготовлены для показа.
+pt-BR title	Análise de transações e rastreamento do fluxo financeiro	Análise de extratos	O caminho das transferências	O texto nomeia tanto a análise dos dados quanto o rastreamento.
+pt-BR question	Quais contas receberam mais?	Quem recebeu o dinheiro?	Para onde foi o valor pago?	A pergunta identifica a conta como unidade de comparação e prepara a leitura das três maiores somas.
+pt-BR watch	Três perguntas ao Agent · 54 s	Três perguntas sobre os pagamentos · 54 s	Ver conversa	O rótulo inclui o nome do painel e a duração sem isolar a unidade de tempo.
+pt-BR shareHook	Quem recebeu mais? A resposta pode mudar quando se compara o maior pagamento com o total por conta. Veja os dois rankings no FundsTrace com 1.202 transações fictícias. A conversa com o Agent segue um roteiro.	Como comparar dois pagamentos?	Veja o gráfico das transferências.	O texto explica o que muda ao agrupar por conta e informa que a conversa segue um roteiro.
+ko title	거래 데이터 분석과 자금 흐름 추적	계좌 거래 살펴보기	그래프로 보는 자금 이동	분석 대상과 자금 흐름 추적이라는 용도를 모두 담았다.
+ko question	어느 계좌에 지급이 집중됐을까요?	돈은 어디로 갔을까요?	어느 거래가 가장 클까요?	지급액을 계좌별로 집계한 답변과 바로 이어진다.
+ko watch	Agent와 나눈 세 문답 · 54초	지급 내역을 놓고 세 가지 질문하기 · 54초	대화 영상	좁은 화면에서도 대화 상대와 문답 수, 재생 시간이 드러난다.
+ko shareHook	누가 가장 많이 받았을까요? 단일 송금액과 계좌별 합계를 비교하면 답이 달라질 수 있습니다. FundsTrace에서 가상 거래 1,202건으로 두 순위를 확인합니다. Agent 대화는 미리 작성한 내용을 재생했습니다.	누가 받았을까요?	거래 그래프를 살펴보세요.	거래 하나의 금액과 계좌별 합계를 구분하고 가상 자료와 사전 작성 대화를 밝혀 두었다.
+zh-TW title	資金資料分析與流向追蹤	查看帳戶間的交易	把明細畫成圖	「資金資料分析」明確指出用途，「流向追蹤」接到圖上的下一步。
+zh-TW question	款項主要付給哪些帳戶？	收款人有哪些？	帳戶往來一覽	聚焦於金額集中的帳戶，承接前三戶的占比。
+zh-TW watch	看三輪問答 · 54 秒	觀看三輪收付分析 · 54 秒	問答示範	表明有三輪問答並保留片長，手機不必拆開數字與單位。
+zh-TW shareHook	誰收得最多？逐筆比較和依帳戶加總，答案可能不同。看循迹 FundsTrace 如何在 1,202 筆模擬交易中核對兩種排名。Agent 對話依腳本重播。	看看交易排名。	下載示範帳單。	先引出單筆與加總的差別，再交代模擬交易與對話重播。

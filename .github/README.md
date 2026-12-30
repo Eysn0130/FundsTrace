@@ -2,15 +2,69 @@
 
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/title-dark.webp"><img src="showcase-021/assets/title.webp" width="1200" alt="循迹 FundsTrace"></picture></h1>
 
-<p align="center"><strong>运费差了 320 元，怎么查？</strong><br>在本机看资金流向，沿连线查回原始账单。</p>
+<p align="center"><strong>资金数据分析与流向追踪</strong><br>在本机把多份流水汇成一张资金图。向 Agent 提问，沿连线逐笔核对原始记录。</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="showcase-021/assets/fundstrace.mp4?raw=1"><strong>短&#8288;片</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="showcase-021/assets/panorama.mp4?raw=1"><strong>短&#8288;片</strong></a></p>
 
-<p align="center"><a href="showcase-021/assets/north.webp"><img src="showcase-021/assets/north-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
+<p align="center"><a href="showcase-021/assets/payments.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/payments-motion.webp"><img src="showcase-021/assets/payments.webp" alt="循迹完整窗口。左侧五条箭头指向亭岫联运，另五条从它出发。右侧 Agent 回复列出五个收款账户的金额和占比。" width="1200"></picture></a></p>
 
-<p align="center">图上一条线，账单两笔款。Agent 列出第 8 行和第 11 行，合计 14,291.65 元。<br>两趟夜班都含装卸费，初稿各多算 160 元。<br><sub>中文界面实拍 · 合成账单 · 三轮对话按脚本回放<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#agent">分镜文字说明</a></sub></p>
+<p align="center"><sub>中文界面实拍 · 合成流水 · Agent 对话按脚本回放<br><a href="showcase-021/assets/payments.webp?raw=1">看整窗原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/payments-motion.webp?raw=1">看动图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/analysis.mp4?raw=1">看三轮问答 · 54 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#analysis">逐镜说明</a></sub></p>
 
-## 图谱旁的 Agent
+## 资金的去向
+
+从 1,024 个账户里选中一笔付款。换到收款方，看这笔钱入账前后发生了什么。
+
+<p align="center"><a href="showcase-021/assets/panorama.mp4?raw=1"><img src="showcase-021/assets/opening.webp" alt="影片首帧。合成交易记录之间，一条金色光带标出人民币 361,279.92 元。" width="1200"></a></p>
+
+<p align="center"><sub><a href="showcase-021/assets/panorama.mp4?raw=1">看《资金的去向》 · 33 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#film">逐镜说明</a> &nbsp;·&nbsp; <a href="showcase-021/site/tracks/zh-CN/panorama.vtt?raw=1">WebVTT</a><br>无声短片，结合三维动画与中文界面实拍。交易均为合成数据，Agent 对话按脚本回放，四份文件预先编制。</sub></p>
+
+## 在资金图旁追问 Agent
+
+**支出集中在哪些账户？** 亭岫联运向五个账户付款，前三户合计收到 1,099,814.29 元，占总支出的 77.16%。
+
+4 月 18 日，霜亭仓储收到亭岫联运转来的 361,279.92 元。此后，霜亭仓储向 9 个账户付款 11 笔，合计 522,597.86 元。
+
+<p align="center"><a href="showcase-021/assets/recipients.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/recipients-motion.webp"><img src="showcase-021/assets/recipients.webp" alt="画布切到霜亭仓储。左侧一条箭头表示来款，四周分布九个收款账户。右侧列出收款前三户的合计与原行。" width="1200"></picture></a></p>
+
+<p align="center"><sub>前三户共收 306,487.27 元，占后续支出的 58.65%。图中连线由演示者手动选取。<br><a href="showcase-021/assets/recipients.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/recipients-motion.webp?raw=1">看动图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/analysis.mp4?raw=1">看三轮问答 · 54 秒</a></sub></p>
+
+**按笔看，还是按户看？** 按单笔金额排，照岛运输以 99,056.67 元居首。按账户汇总，柘台包装排在第一，两笔共收 110,858.56 元。
+
+箭头从付款账户指向收款账户。选中连线按 Enter，笔数、总额和明细就在图旁。沿「追踪核对」进入「明细」，就能对照原文件名、行号和当时的字段值。
+
+<a href="showcase-021/samples/S-1024.csv?raw=1">完整流水 · 1,202 笔</a> &nbsp;·&nbsp; <a href="showcase-021/samples/selected.csv?raw=1">两户摘录 · 23 笔</a> &nbsp;·&nbsp; <a href="showcase-021/samples/chronology.md">收付时序笔记</a>
+
+<details>
+<summary>回到原始流水</summary>
+
+原表与摘录都以人民币元计。摘录首列保留原表行号，两户之间的转账只列一次。
+
+在 S-1024.csv 中查找 TW-0418-65446。表头算第 1 行，这笔来款在第 443 行。第 432 行的付款发生在前一天，不计入后续支出。
+
+第 443 行的本方是亭岫联运，所以收支标志是「支出」。换到收款方霜亭仓储看，同一笔转账就是来款。
+
+把第 469 行的 57,870.23 元和第 697 行的 52,988.33 元相加，便是柘台包装两笔收款的合计。
+
+<p align="center"><a href="showcase-021/assets/folio/07.webp?raw=1"><img src="showcase-021/assets/folio/07.webp" alt="单笔最高的是照岛运输。按户合计，柘台包装的两笔收款排在第一。" width="1200"></a></p>
+
+<p align="center"><sub><a href="showcase-021/assets/folio/07.webp?raw=1">对照两种排名</a></sub></p>
+
+</details>
+
+收付顺序能划定核对范围。要确认后续付款是否用了这笔来款，还需查验其他凭证。
+
+<details>
+<summary>从 1,024 个账户中找出同一笔转账</summary>
+
+<p align="center"><a href="showcase-021/assets/field.webp?raw=1"><img src="showcase-021/assets/field.webp" alt="合成联运网络，1,024 个账户在循迹画布上排成同心圆。" width="1200"></a></p>
+
+<p align="center"><sub>1,202 笔交易 · 1,024 个账户 · 1,065 组有向关系</sub></p>
+
+<p align="center"><a href="showcase-021/assets/junction.webp?raw=1"><img src="showcase-021/assets/junction.webp" alt="亭岫联运在中间，左边是五个付款方，右边是五个收款方。" width="1200"></a></p>
+
+<p align="center"><sub>沿右上方的箭头看，亭岫联运付给霜亭仓储 361,279.92 元。切到霜亭仓储，同一笔钱出现在左边。<br><a href="showcase-021/assets/relay.webp?raw=1">从收款方看这笔转账</a></sub></p>
+
+</details>
 
 查某一天的流水、核对转账金额，或找出它在账单里的位置，都可以问循迹助手。
 
@@ -20,14 +74,77 @@
 
 <p><a href="../docs/case-database-tools.md">案件查询权限</a> &nbsp;·&nbsp; <a href="../desktop/harness/policy/README.md">助手权限</a></p>
 
-## 第八行
+## 从资金图到研判报告
 
-<p align="center"><a href="showcase-021/assets/fundstrace.mp4?raw=1"><img src="showcase-021/assets/premiere.webp" alt="玻璃上的金边照亮 12,430.86 元。这是合成账单第 8 行的金额。" width="1200"></a></p>
+专报写明判断依据，简报对比收款排名。工作簿保留逐笔计算，白板串起两组账户关系。
 
-<p align="center"><sub>从 1,024 个账户的图谱切到另一份账单。北仓运费初稿多出的 320 元，能从哪两张派车单查清？<br>无声品牌片，结合三维动画与中文界面实拍。两组数据均为合成，对话按脚本回放，文稿、白板和简报预先编制。<br><a href="showcase-021/assets/fundstrace.mp4?raw=1">看《第八行》 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#film">分镜文字说明</a></sub></p>
+<p align="center"><a href="showcase-021/assets/briefing-window.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/work-motion.webp"><img src="showcase-021/assets/briefing-window.webp" alt="循迹工作台显示同一组收付的材料，顶部列出四个文件标签，右侧保留 Agent 对话。简报用色带宽度表示金额。" width="1200"></picture></a></p>
+
+<p align="center"><sub>四份中文样张均由人工预先编制，在循迹工作台内打开。<br><a href="showcase-021/assets/briefing-window.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/work-motion.webp?raw=1">看四种文件切换</a></sub></p>
+
+<a href="showcase-021/samples/analysis.docx?raw=1">Word 专报 · 8 页</a> &nbsp;·&nbsp; <a href="showcase-021/samples/concentration.pptx?raw=1">PowerPoint 简报 · 10 页</a> &nbsp;·&nbsp; <a href="showcase-021/samples/transfers.xlsx?raw=1">Excel 底稿 · 8 张表</a> &nbsp;·&nbsp; <a href="showcase-021/samples/connections.canvas?raw=1">Canvas 白板 · 35 个节点</a>
 
 <details>
-<summary>拿这两笔运费对一次账</summary>
+<summary>查看文件原页</summary>
+
+**Word 专报 · 8 页** · <a href="showcase-021/assets/report-window.webp?raw=1">在工作台中查看</a>
+
+<p align="center"><a href="showcase-021/assets/folio/report.webp?raw=1"><img src="showcase-021/assets/folio/report.webp" alt="专报首页。摘要列出收款前三户的占比、入账前的一笔付款和待查凭证。" width="580"></a></p>
+
+**PowerPoint 简报 · 10 页** · <a href="showcase-021/assets/briefing-window.webp?raw=1">在工作台中查看</a>
+
+<p align="center"><a href="showcase-021/assets/folio/04.webp?raw=1"><img src="showcase-021/assets/folio/04.webp" alt="亭岫联运从五户收款，向另五户付款。色带越宽，金额越大。" width="1200"></a></p>
+
+ - [第 01 页](showcase-021/assets/folio/01.webp?raw=1) · 收款集中度。亭岫联运向前三户支付的金额占总支出的 77.16%。
+ - [第 02 页](showcase-021/assets/folio/02.webp?raw=1) · 按天对比。4 月 16 日金额最高，4 月 21 日笔数最多。
+ - [第 03 页](showcase-021/assets/folio/03.webp?raw=1) · 账户排名。收支相加，亭岫联运排第一，霜亭仓储第二。
+ - [第 04 页](showcase-021/assets/folio/04.webp?raw=1) · 亭岫联运从五户收款，向另五户付款。色带越宽，金额越大。
+ - [第 05 页](showcase-021/assets/folio/05.webp?raw=1) · 五个收款账户中，霜亭仓储排第二，收到 361,279.92 元。
+ - [第 06 页](showcase-021/assets/folio/06.webp?raw=1) · 沁麓果业两次收款。第 432 行在入账前，第 956 行在入账后。
+ - [第 07 页](showcase-021/assets/folio/07.webp?raw=1) · 单笔最高的是照岛运输。按户合计，柘台包装的两笔收款排在第一。
+ - [第 08 页](showcase-021/assets/folio/08.webp?raw=1) · 第八笔付款后，累计支出达到 380,710.07 元，首次超过来款金额。
+ - [第 09 页](showcase-021/assets/folio/09.webp?raw=1) · 入账后九户合计收款 522,597.86 元，前三户占 58.65%。
+ - [第 10 页](showcase-021/assets/folio/10.webp?raw=1) · 两种范围。亭岫联运全期支出和霜亭仓储入账后支出分别计算。
+
+**Excel 底稿 · 8 张表** · <a href="showcase-021/assets/workbook-window.webp?raw=1">在工作台中查看</a>
+
+<p align="center"><a href="showcase-021/assets/folio/summary.webp?raw=1"><img src="showcase-021/assets/folio/summary.webp" alt="底稿首页。两户收付、来款前后和付款排名分区列示，可对照原始行号。" width="1200"></a></p>
+
+**Canvas 白板 · 35 个节点** · <a href="showcase-021/assets/board-window.webp?raw=1">在工作台中查看</a>
+
+<p align="center"><a href="showcase-021/assets/folio/board.webp?raw=1"><img src="showcase-021/assets/folio/board.webp" alt="白板全图。两组账户关系并列，付款箭头和核查依据分开标示。" width="1200"></a></p>
+
+</details>
+
+## 沿 Wiki 引用查回原文
+
+从亭岫联运的收付记录出发，沿三条引用找到简报第 8 页。霜亭仓储入账后，第八笔付款使累计支出首次超过这笔来款。
+
+<p align="center"><a href="showcase-021/assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="showcase-021/assets/references-motion.webp"><img src="showcase-021/assets/references.webp" alt="知识图谱高亮四个条目，从收付范围、收付时序、第八笔付款连到累计支出图。" width="1200"></picture></a></p>
+
+<p align="center"><sub>离线只读实拍。笔记由人工整理，知识图谱的连线表示引用。<br><a href="showcase-021/assets/references.webp?raw=1">静态原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/references-motion.webp?raw=1">看动图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/timeline-note.webp?raw=1">读笔记</a> &nbsp;·&nbsp; <a href="showcase-021/assets/reference-page.webp?raw=1">看第 8 页的累计支出图</a></sub></p>
+
+安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
+
+引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
+
+<details>
+<summary>知识库与 Wiki 的引文路径示意</summary>
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>
+
+</details>
+
+## 更多操作演示
+
+以下演示使用其他合成账单，账户和金额与主片分开核对。
+
+<details>
+<summary>Agent · 按账单核对费用</summary>
+
+<p align="center"><a href="showcase-021/assets/conversation.mp4?raw=1"><img src="showcase-021/assets/north.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
+
+<p align="center"><sub>中文界面实拍 · 合成账单 · 三轮对话按脚本回放<br><a href="showcase-021/assets/north.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/conversation.mp4?raw=1">看三轮问答 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#agent">分镜文字说明</a></sub></p>
 
 打开账单，把第 8 行和第 11 行相加。12,430.86 元加 1,860.79 元，正好是定稿的 14,291.65 元。
 
@@ -35,21 +152,14 @@
 
 中文合成样张。复核意见、白板和幻灯片按同一份账单预先编制。
 
-<p align="center"><a href="showcase-021/assets/sheets/canvas.webp"><img src="showcase-021/assets/sheets/canvas.webp" alt="Canvas 白板。九张卡片、八条连线，把初稿差额、计价依据和两笔付款连到复核意见。" width="1200"></a></p>
-
-<p align="center"><sub>翻看复核意见、白板与三页简报<br><a href="showcase-021/assets/sheets/review.webp?raw=1">Word</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/canvas.webp?raw=1">Canvas</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/rate.webp?raw=1">PPT · 1</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/dispatch.webp?raw=1">PPT · 2</a> &nbsp;·&nbsp; <a href="showcase-021/assets/sheets/paid.webp?raw=1">PPT · 3</a></sub></p>
-
 </details>
 
-## 读完 Wiki，回到原文
-
-安装知识库引擎、配置所需模型后，可检索本案资料，沿 Wiki 条目的引文核对原文。
+<details>
+<summary>读完 Wiki，回到原文</summary>
 
 <p align="center"><a href="showcase-021/assets/library.mp4?raw=1"><img src="showcase-021/assets/library.webp" alt="离线知识库打开北仓四月运费复核笔记。正文列出两笔入账与差额，右侧列出相关条目。" width="1200"></a></p>
 
 <p align="center"><sub>夜班车费里含不含装卸费？沿引用打开计价附件，核对原页。七份合成材料，条目由人工编排，实拍离线只读版。<br><a href="showcase-021/assets/library.mp4?raw=1">看原文回查 · 35 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-links.webp?raw=1">查看知识图谱</a> &nbsp;·&nbsp; <a href="showcase-021/assets/library-source.webp?raw=1">查看计价原页</a></sub></p>
-
-引文能唯一定位时，打开对应原行或单元格。定位不唯一时，回到来源文件核对。通用库只供参考。Wiki 对原文的整理不算一份独立证据。 <a href="../docs/knowledge/background-lookup.md">引文核对</a>
 
 <details>
 <summary>从 4 月 22 日的派车单到结算定稿</summary>
@@ -68,22 +178,14 @@
 
 </details>
 
-<details>
-<summary>知识库与 Wiki 的引文路径示意</summary>
-
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="showcase-021/assets/figures/zh-CN/wiki-dark.svg"><img src="showcase-021/assets/figures/zh-CN/wiki.svg" width="710" alt="Wiki 引文能唯一定位时可查回原始行或单元格，无法唯一定位时回到来源文件。"></picture></p>
-
 </details>
 
-## 一条连线里，有哪几笔转账？
-
-箭头从付款账户指向收款账户。选中连线按 Enter，笔数、总额和明细就在图旁。
+<details>
+<summary>一条连线里，有哪几笔转账？</summary>
 
 <p align="center"><a href="showcase-021/assets/follow.mp4?raw=1"><img src="showcase-021/assets/trace.webp" alt="资金流向图上，岚汀食品与汐桥冷运之间的连线打开圆环菜单，选中「去向」。" width="1200"></a></p>
 
 <p align="center"><sub>右键点账户查流水，点连线选「去向」。这笔 12,430.86 元的去向还不能确定，点黄点查看待核对的记录。<br><a href="showcase-021/assets/follow.mp4?raw=1">看右键追踪 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/trace.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/inquiry.webp?raw=1">账户右键菜单</a> &nbsp;·&nbsp; <a href="showcase-021/assets/outbound.webp?raw=1">查看待核对项</a></sub></p>
-
-沿「追踪核对」进入「明细」，就能对照原文件名、行号和当时的字段值。
 
 <details>
 <summary>查看原始行</summary>
@@ -98,7 +200,10 @@
 
 </details>
 
-## 只看一个账户的直接往来
+</details>
+
+<details>
+<summary>只看一个账户的直接往来</summary>
 
 双击账户，画布只留下它和直接往来的账户。切换到「资金流向分层」，再成组拖动节点，把金额与账号分开。
 
@@ -106,20 +211,10 @@
 
 <p align="center"><sub>从 128 个合成账户中选出一个。左边 4 个账户向它付款，右边 3 个账户收到它的转账。<br><a href="showcase-021/assets/coast.mp4?raw=1">看画布操作 · 27 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/coast.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/shore.webp?raw=1">查看 128 账户全图</a></sub></p>
 
-<details>
-<summary>从 1,024 个账户中找出同一笔转账</summary>
-
-<p align="center"><a href="showcase-021/assets/field.webp?raw=1"><img src="showcase-021/assets/field.webp" alt="合成联运网络，1,024 个账户在循迹画布上排成同心圆。" width="1200"></a></p>
-
-<p align="center"><sub>另一个合成网络中，1,202 笔交易连起了 1,024 个账户。双击「亭岫联运」，只看和它有直接往来的 10 个账户。</sub></p>
-
-<p align="center"><a href="showcase-021/assets/junction.webp?raw=1"><img src="showcase-021/assets/junction.webp" alt="亭岫联运在中间，左边是五个付款方，右边是五个收款方。" width="1200"></a></p>
-
-<p align="center"><sub>沿右上方的箭头看，亭岫联运付给霜亭仓储 361,279.92 元。切到霜亭仓储，同一笔钱出现在左边。<br><a href="showcase-021/assets/relay.webp?raw=1">从收款方看这笔转账</a></sub></p>
-
 </details>
 
-## 两个收款方，后来都给谁付了款？
+<details>
+<summary>两个收款方，后来都给谁付了款？</summary>
 
 岚汀食品分别向汐桥冷运和泊川包材付款。沿两条线往下查，沐岸仓储都收到了款。第 16 行记着 3,340.96 元，第 18 行是 4,240.27 元。
 
@@ -148,7 +243,36 @@
 
 路径和环路的结果受搜索范围、跳数和结果上限约束。
 
+</details>
+
+<details>
+<summary>图谱和流水，导出范围有什么不同？</summary>
+
+- PNG、PDF 和交互式 HTML 图谱按当前显示范围导出。
+- Excel 包含这张画布追踪的全部流水，隐藏连线下的记录也在其中。
+- 全案 HTML 报告按上次分析成功时的参数重新计算。
+
+<p align="center"><a href="showcase-021/assets/scope.mp4?raw=1"><img src="showcase-021/assets/scope.webp" alt="PNG 导出窗口标明当前筛选范围，显示 16 个账户中的 11 个、17 组关系中的 11 组。" width="1200"></a></p>
+
+<p align="center"><sub>时间窗口截止到 5 月 9 日，图上有 15 笔。切到 Excel，范围仍是画布追踪的全部 22 笔。<br><a href="showcase-021/assets/scope.mp4?raw=1">看导出范围 · 25 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/scope.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/interval.webp?raw=1">查看时间窗口</a> &nbsp;·&nbsp; <a href="showcase-021/assets/workbook.webp?raw=1">查看 Excel 范围</a></sub></p>
+
+分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
+
+</details>
+
 每张画布都能单独整理账户、添加注释、保留布局。 <a href="../docs/workspace-guide.md">工作台指南</a>
+
+中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。 <a href="showcase-021/film.md">全部影片与说明</a>
+
+## 在 Windows 上使用
+
+<p><a href="https://fundstrace.cn/download.html">Windows 下载说明</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">获取已发布版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">设备要求</a> &nbsp;·&nbsp; <a href="../docs/desktop-delivery.md">安装与升级</a></p>
+
+先在官网核对 Windows x64 系统要求，再从 GitHub 的发布页选择安装包。遇到未签名的安装包，请先确认来源并核对校验值。
+
+升级前先退出程序，备份数据目录和原件。0.2.1 使用独立的 <code>data-v2</code> 目录，不会自动迁入旧 <code>data</code> 中的案件。
+
+案件保存在本机。<code>.fundcase</code> 案件包不含上传的原件，请另行备份。导入和追踪无需模型。本机推理所需的模型可另行下载或离线导入。 <a href="https://fundstrace.cn/docs.html#data">数据与备份</a>
 
 ## 两份账单，同一笔转账
 
@@ -182,30 +306,6 @@
 程序须回读原件并核证，才能采用结果。仍无定论的，留给人核对。
 
 2+1 取决于 Windows 版本、本机模型与运行配置。0.2.1 源码中的 Windows 配置默认关闭隔离复审。 <a href="../docs/decision-acceptance.md">复审条件</a>
-
-## 图谱和流水，导出范围有什么不同？
-
-- PNG、PDF 和交互式 HTML 图谱按当前显示范围导出。
-- Excel 包含这张画布追踪的全部流水，隐藏连线下的记录也在其中。
-- 全案 HTML 报告按上次分析成功时的参数重新计算。
-
-<p align="center"><a href="showcase-021/assets/scope.mp4?raw=1"><img src="showcase-021/assets/scope.webp" alt="PNG 导出窗口标明当前筛选范围，显示 16 个账户中的 11 个、17 组关系中的 11 组。" width="1200"></a></p>
-
-<p align="center"><sub>时间窗口截止到 5 月 9 日，图上有 15 笔。切到 Excel，范围仍是画布追踪的全部 22 笔。<br><a href="showcase-021/assets/scope.mp4?raw=1">看导出范围 · 25 秒</a> &nbsp;·&nbsp; <a href="showcase-021/assets/scope.webp?raw=1">查看原图</a> &nbsp;·&nbsp; <a href="showcase-021/assets/interval.webp?raw=1">查看时间窗口</a> &nbsp;·&nbsp; <a href="showcase-021/assets/workbook.webp?raw=1">查看 Excel 范围</a></sub></p>
-
-分享导出文件前，请检查隐藏连线涉及的流水和敏感字段。 <a href="../docs/workspace-guide.md">工作台指南</a>
-
-中文界面录自循迹 FundsTrace 0.2.1 源码的合成预览。安装包版本见 GitHub 发布页。 <a href="showcase-021/film.md">全部影片与说明</a>
-
-## 在 Windows 上使用
-
-<p><a href="https://fundstrace.cn/download.html">Windows 下载说明</a> &nbsp;·&nbsp; <a href="https://github.com/Eysn0130/FundsTrace/releases/latest">获取已发布版本</a> &nbsp;·&nbsp; <a href="https://fundstrace.cn/download.html#hardware">设备要求</a> &nbsp;·&nbsp; <a href="../docs/desktop-delivery.md">安装与升级</a></p>
-
-先在官网核对 Windows x64 系统要求，再从 GitHub 的发布页选择安装包。遇到未签名的安装包，请先确认来源并核对校验值。
-
-升级前先退出程序，备份数据目录和原件。0.2.1 使用独立的 <code>data-v2</code> 目录，不会自动迁入旧 <code>data</code> 中的案件。
-
-案件保存在本机。<code>.fundcase</code> 案件包不含上传的原件，请另行备份。导入和追踪无需模型。本机推理所需的模型可另行下载或离线导入。 <a href="https://fundstrace.cn/docs.html#data">数据与备份</a>
 
 ## 循迹怎样在本机运行
 

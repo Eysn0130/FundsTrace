@@ -5,40 +5,60 @@
 
 [Voltar ao FundsTrace](README.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html)
 
-[Filme de apresentação](#film) · [Agent](#agent) · [Acervo](#library) · [Notas](#notes) · [Rastrear](#trace) · [Grafo](#coast) · [Destino](#meeting) · [Exportar](#export) · [Cronologia](#time)
+[Filme de apresentação](#film) · [Pagamentos](#analysis) · [Despesas](#agent) · [Acervo](#library) · [Notas](#notes) · [Rastrear](#trace) · [Grafo](#coast) · [Destino](#meeting) · [Exportar](#export) · [Cronologia](#time)
 
 Todos os vídeos são silenciosos. As demonstrações usam dados fictícios. Algumas cenas foram editadas ou tiveram a velocidade alterada. As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub.
 
 <a name="film"></a>
 
-## Linha oito
+## O caminho do dinheiro
 
-[Assistir a Linha oito · 42 s](assets/fundstrace.mp4?raw=1) · [Imagem em tamanho real](assets/premiere.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/fundstrace.vtt?raw=1)
+[Assistir ao vídeo · 33 s](assets/panorama.mp4?raw=1) · [Imagem em tamanho real](assets/panorama.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/panorama.vtt?raw=1)
 
-Depois de uma rede com 1.024 contas, o filme passa a outro caso. Quais são as duas ordens de transporte que explicam os 320 CNY a mais na cobrança provisória de frete?
+Escolha uma transferência em uma rede de 1.024 contas. Passe para a conta de destino e veja o que aconteceu antes e depois do crédito.
 
-Filme sem som com animação 3D e gravações da interface em chinês. Os dois conjuntos de dados são fictícios. A conversa segue um roteiro. O parecer, o quadro e os slides foram preparados antes da gravação.
+Filme sem áudio com animação 3D e gravação da interface em chinês. As transações são fictícias, a conversa com o Agent segue um roteiro e os quatro arquivos foram preparados com antecedência.
 
-- `00:00` Um filete dourado destaca 361.279,92 CNY. A câmera passa entre 1.202 transações fictícias até entrar no grafo do FundsTrace.
-- `00:03` Entre 1.024 contas, vemos primeiro a que recebeu, TW-12583, e depois a que pagou, TW-40244. O valor de 361.279,92 CNY permanece no centro.
-- `00:06` O filme muda de caso. A pergunta digitada no painel do Agente é sobre os 320 CNY a mais na cobrança provisória de frete de abril.
-- `00:09` Começa a conversa roteirizada. Os caminhões saíram à noite nos dias 22 e 27 de abril. A tarifa já incluía carga e descarga, mas o rascunho acrescentou 160 CNY duas vezes.
-- `00:12` Na linha 8 constam 12.430,86 CNY e na linha 11, 1.860,79 CNY. Os 14.291,65 CNY pagos conferem com a fatura final.
-- `00:14` Na terceira pergunta, o pedido é um parecer. A resposta cita as fontes e limita a conclusão aos dois pagamentos.
-- `00:17` A câmera passa da resposta para o parecer em Word preparado para o filme. O texto mostra a cobrança a mais e o total final de 14.291,65 CNY.
-- `00:19` No quadro do Canvas, as linhas ligam o valor aos critérios de cobrança, às ordens de transporte e aos pagamentos.
-- `00:22` Três slides preparados para o filme apresentam a diferença, os dois horários de saída e o total pago.
-- `00:25` Uma nota na Wiki recebe um link para a conferência de entregas assinadas no dia seguinte. Neste caso, a hora de saída define a tarifa.
-- `00:28` Três links no grafo de conhecimento ligam a ordem do dia 22 de abril ao resumo da fatura final, passando pela síntese das duas viagens e pela nota de conferência.
-- `00:30` De volta ao grafo do frete, clique duas vezes em FT-3917. Das 16 contas, restam seis. São a conta selecionada e as cinco com transferências diretas para ela ou a partir dela.
-- `00:32` Dois cliques duplos mostram as relações de FT-8046 e, em seguida, as de FT-8603. Tanto FT-8046 quanto FT-9381 pagaram a FT-8603. Só o grafo não permite saber quais entradas financiaram esses pagamentos.
-- `00:35` Voltamos ao extrato do frete. Um reflexo dourado percorre a borda do vidro e 22 folhas se abrem em leque, uma para cada transação fictícia.
-- `00:38` A lente amplia a linha 08. Em 7 de maio, às 17h34min31s, o valor foi de 12.430,86 CNY.
-- `00:40` O ícone e o nome 循迹 FundsTrace ficam sobre um fundo escuro.
+<p align="center"><a href="assets/panorama.mp4?raw=1"><img src="assets/panorama.webp" alt="Pôster do filme. Faixas de transações envolvem a janela do FundsTrace, com o grafo à esquerda e os valores recebidos na resposta do Agent à direita." width="1200"></a></p>
+
+- `00:00` Uma faixa dourada destaca 361.279,92 CNY. A câmera recua e revela 1.202 transações fictícias e, no grafo do FundsTrace, 1.024 contas.
+- `00:04` Cinco contas à esquerda pagam à Tingxiu (亭岫联运), que paga a cinco contas à direita. No painel do Agent, a pergunta é sobre os principais destinatários.
+- `00:08` A resposta preparada lista os cinco destinatários. Os três primeiros receberam 1.099.814,29 CNY, ou 77,16% do total pago pela Tingxiu.
+- `00:12` Ao selecionar o relatório sobre o fluxo financeiro, o documento do Word aparece na área de trabalho. A conversa continua à direita.
+- `00:15` No slide 4, a largura das faixas representa o valor dos pagamentos. A planilha do Excel detalha entradas e saídas das mesmas contas.
+- `00:18` O quadro separa dois grupos de pagamentos. Uma nota na Wiki local toma como referência a hora em que a Shuangting (霜亭仓储) recebeu 361.279,92 CNY.
+- `00:21` O grafo de conhecimento parte das transações da Tingxiu, passa pela cronologia da Shuangting e pelo oitavo pagamento e chega ao gráfico de pagamentos acumulados na apresentação.
+- `00:24` De volta ao grafo financeiro, o pagamento de 17 de abril na linha 432 é anterior ao crédito da linha 443. A seleção manual inclui esse crédito e os 11 pagamentos seguintes.
+- `00:27` As linhas que apontam para os três maiores destinatários são destacadas em sequência. Juntos, eles receberam 58,65% do total pago após o crédito. A ordem das transações não comprova a origem dos recursos.
+- `00:31` A luz passa sobre o ícone e o nome 循迹 FundsTrace.
+
+<a name="analysis"></a>
+
+## Pergunte ao Agent sem sair do grafo
+
+[Três perguntas ao Agent · 54 s](assets/analysis.mp4?raw=1) · [Imagem em tamanho real](assets/payments.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/analysis.vtt?raw=1)
+
+Passe de quem pagou para quem recebeu e agrupe os 11 pagamentos seguintes por conta. A conversa segue um roteiro. A troca de visualização é manual. O tempo do vídeo não mede a velocidade do modelo.
+
+- `00:00` A janela aparece inteira. À esquerda, a seta azul-clara liga a Tingxiu (亭岫联运) à Shuangting (霜亭仓储). A primeira pergunta aparece à direita. A conversa segue um roteiro.
+- `00:04` A Tingxiu fez pagamentos para cinco contas no período. A primeira pergunta pede ao Agent que ordene os destinatários pelo valor recebido.
+- `00:07` A resposta lista Yingquan, Shuangting, Hanhe, Tanhe e Shuotang, linha por linha. Os três primeiros receberam, juntos, 1.099.814,29 CNY.
+- `00:11` De 7 a 28 de abril, a Tingxiu pagou 1.425.369,34 CNY. Os três primeiros destinatários ficaram com 77,16% desse total.
+- `00:16` A segunda pergunta trata da Shuangting. Todos os pagamentos ocorreram depois que a transferência da Tingxiu entrou na conta?
+- `00:20` Em 17 de abril, a Shuangting pagou 50.918,16 CNY à Qinlu. Só no dia seguinte recebeu 361.279,92 CNY. As duas transações estão nas linhas 432 e 443.
+- `00:24` O crédito entrou em 18 de abril às 08:26:36. Os 11 pagamentos seguintes somam 522.597,86 CNY. O pagamento da véspera fica de fora.
+- `00:28` A terceira pergunta pede para agrupar os 11 pagamentos por conta de destino e listar os três maiores totais com as linhas da tabela de origem.
+- `00:33` Entre as nove contas, Zhetai, Zhaodao e Shawan receberam juntas 306.487,27 CNY, ou 58,65% do total dos 11 pagamentos após o crédito.
+- `00:37` A Zhetai recebeu 57.870,23 CNY e 52.988,33 CNY, num total de 110.858,56 CNY. Confira as linhas 469 e 697.
+- `00:40` O cabeçalho de S-1024.csv conta como linha 1. Para saber se a Shuangting usou o dinheiro da Tingxiu nesses pagamentos, é preciso consultar outros comprovantes.
+- `00:46` O grafo mostra as transações selecionadas manualmente. As linhas em azul-claro apontam para Zhetai, Zhaodao e Shawan, nessa ordem. Os dois últimos pagamentos estão nas linhas 510 e 536.
+- `00:51` As três contas estão selecionadas ao mesmo tempo. À direita, os valores e os números das linhas permitem conferir as transações na tabela de origem.
+
+As demonstrações a seguir usam outros extratos fictícios. As contas e os valores são independentes dos que aparecem no filme.
 
 <a name="agent"></a>
 
-## O Agent ao lado do grafo
+## Agent · Confira as despesas no extrato
 
 [Ver as três perguntas e respostas · 42 s](assets/conversation.mp4?raw=1) · [Imagem em tamanho real](assets/north.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/conversation.vtt?raw=1)
 
