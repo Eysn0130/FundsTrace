@@ -13,6 +13,9 @@ from test_decisions_import_queue import COUNTER_ACCOUNT, DIRECTION, by_field, mo
 from test_folder_evidence import complete
 from test_import_column_decision import OPEN_ACCOUNTS, OPEN_DIRECTION, repreview
 
+# These tests need a remark column that is open to the models.
+pytestmark = pytest.mark.usefixtures("remark_headings_left_open")
+
 
 def imported_with_a_late_answer(client, case, rule):
     gate = threading.Event()

@@ -10,6 +10,9 @@ from test_decisions_import_queue import asked_column, attempts, models, staged  
 from test_folder_evidence import complete
 from test_import_column_decision import repreview
 
+# These tests need a remark column that is open to the models.
+pytestmark = pytest.mark.usefixtures("remark_headings_left_open")
+
 
 def _replies(rule, choices):
     def answer(_role, text):
