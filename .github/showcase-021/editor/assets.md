@@ -33,18 +33,20 @@ python3 -B .github/showcase-021/checks/verify_media.py --archive FundsTrace-site
 
 ## 本次独立交付的三个文件包
 
-网站和媒体采用修订 `03364c7b1261973120eb965b0a681d9e7a6805af`。下表是给本次接收方的文件核对值。压缩包和打印稿不放入仓库或发行列表。
+网站和影片采用修订 `47176acf08273d3b0090a208497c9d85075dd730`。主片在左栏选专报时轻推一次。[上一版的包和本机工具](https://github.com/Eysn0130/FundsTrace/blob/bead1b00a645ab76c67b09d1dae60ed8b02ef97b/.github/showcase-021/editor/assets.md)仍可核对。下表列出本次交付的校验值。压缩包和打印稿不放入仓库或发行列表。
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
-| `FundsTrace-site.zip` | 54,113,381 | `76fcccf1259d6e814ef809f99323b0f394d774b34f95366fbe712089630b15dd` |
-| `FundsTrace-press.zip` | 27,386,830 | `21385daf4cf0039ebabff769bf7fc6580d84c96474a8cb279f3cc05a457891d3` |
+| `FundsTrace-site.zip` | 57,000,132 | `ec626a9fd9b11ca1b2e07052283fda40e4a58f816865d55959ac2153beeaa40e` |
+| `FundsTrace-press.zip` | 30,274,496 | `ba0d733fbf4b733107dc6a2d8dc35924ba2283aff53704907827babba8b66f58` |
 | `FundsTrace-Materials.zip` | 4,705,655 | `6305739c972c7225fdd11f4fe6d3be6ecfec634af29ab7b2c2a8667ac0c6f0e3` |
 | 其中的 `FundsTrace-Portfolio.pdf` | 1,759,226 | `c2c8692c80eff5756afb9f00810172d71095d7e96bcfdd5aa77b4a03b2d105e5` |
 
 - **站点**　216 项。八种语言、九部无声影片、72 条外置字幕、13 幅文档原页、四份工作文件和两张 CSV，另有核查笔记、各类图像与说明。
 - **传播**　47 项。八套可复制短稿、六张静态卡片、四对动静窗口、两幅影片封面、两部 1080p 成片及 16 条字幕。元数据里的文件名只在包内使用。
 - **研判材料**　22 项。四种原件、两份 CSV、笔记和三张引用画面。100 页单独打印稿、白板整图与 26 页合订本供阅读。合订本按页插入专报、简报和六张工作表，另有带跳转目录的封面和白板页。打印稿来自独立排版，不能据此承诺应用内的自动生成或导出能力。
+
+三包也可一次下载。外层 `FundsTrace-Complete.zip` 共 97,514,691 字节，SHA-256 为 `d16625daeff27aa36721d779d6d135ba042828ff1022f04120174d37dd095f56`。解压最外层后，保留站点 ZIP 与配套预览工具在同一目录。另给的 5.8 秒节选只用于比较运镜，取自主片 11.0 至 16.8 秒，未加入网站影片列表。
 
 三包均附许可、第三方说明和文件摘要。读者可以用相同名称比对站点文件、传播素材和仓库原件。旗帜与嵌入字体按各自许可使用。
 

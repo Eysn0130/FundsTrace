@@ -14,8 +14,8 @@ from zipfile import ZipFile
 
 
 NAME = "FundsTrace-site.zip"
-SIZE = 54_113_381
-SHA256 = "76fcccf1259d6e814ef809f99323b0f394d774b34f95366fbe712089630b15dd"
+SIZE = 57_000_132
+SHA256 = "ec626a9fd9b11ca1b2e07052283fda40e4a58f816865d55959ac2153beeaa40e"
 TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
