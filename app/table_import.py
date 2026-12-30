@@ -7918,7 +7918,7 @@ _LABELLED_OTHERWISE = re.compile(r"^\s*((?:本方|银行|客户|查询)?(?:[账�
 
 
 # Words of an account in a label nobody listed (账户代码, 存折号, 卡片编号); 对账单编号 and 记账号 number something else.
-_ACCOUNT_IN_LABEL = re.compile(r"[账帐卡折]")
+_ACCOUNT_IN_LABEL = re.compile(r"[账帐卡折]|(?<![a-z])(?:account|acct|a/c|card)", re.I)
 _NOT_OF_AN_ACCOUNT = re.compile(r"对[账帐]|[账帐][单期页簿目龄]|[记入到挂过销报][账帐]|发卡|卡种|折[扣算合旧]|[账帐]务")
 _LABEL_AND_NUMBER = re.compile(r"\s*([^\d:：]{2,20}?)\s*(?:[:：为是]|[【\[(（〔])?\s*(\d[\d \-]{6,28}\d)\s*[】\])）〕]?\s*")
 
@@ -7955,6 +7955,9 @@ def _labelled_in_other_words(block, digits):
     texts[column] = ""
     texts[place] = "账号：" + key
     return [*block[:at], (block[at][0], texts), *block[at + 1:]], label
+
+
+_BALANCE_RUNS_ON = "balance"
 
 
 def _of_an_unsaid_label(account):
@@ -8004,8 +8007,11 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
         entries += 1
         if block:
             worded = None
-            if (not strict and entries > 1 and table_structure_reading.clocks_and_parties() and not says(block) and not _balance_goes_on(paid, row, candidates)
-                    and (worded := _labelled_in_other_words(block, _account_digits(current)))):
+            if (not strict and entries > 1 and table_structure_reading.clocks_and_parties() and not says(block)
+                    and (worded := _labelled_in_other_words(block, _account_digits(current)))
+                    # A word for an account begins one wherever the balance stands: two that meet at 0.00 join by chance (ruling of
+                    # 2026-12-30). A word nobody knows does where the balance does not run on across it.
+                    and (_ACCOUNT_IN_LABEL.search(worded[1]) and not _NOT_OF_AN_ACCOUNT.search(worded[1]) or not _balance_goes_on(paid, row, candidates))):
                 block = worded[0]
             labelled += entries > 1 and says(block)
             numbered += entries > 1 and names(block)
@@ -8021,6 +8027,11 @@ def _own_segments(rows, header_no, candidates, stated, profile, headers, above=(
             if worded and isinstance(account, dict):
                 own = account["candidates"]["self_account"]
                 account = {**account, "candidates": {**account["candidates"], "self_account": [{**item, "unsaid_label": worded[1]} for item in own]}}
+            elif (isinstance(account, dict) and entries > 1 and current and not strict and table_structure_reading.clocks_and_parties()
+                    and _account_digits(account) != _account_digits(current) and _balance_goes_on(paid, row, candidates)):
+                # The line says another account, the balance says the same one: the line counts, and is asked about once.
+                account = {**account, "candidates": {**account["candidates"], "self_account": [
+                    {**item, "unsaid_label": _BALANCE_RUNS_ON} for item in account["candidates"].get("self_account", ())]}}
             if account is not _GOES_ON:
                 current = found[number] = account
                 known = _known_names(account)
@@ -15125,7 +15136,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "any_interest": table_amount_sign.names_interest(text, book.get("type")),
         "repaid": any(table_amount_sign.repayment_only(words) for words in (text, book.get("type"))),
         "retail": "零售交易" in (book.get("type") or "") and table_amount_sign.spending(book.get("type")) == "spend",
-        "card_named": bool(book.get("card")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "kind_states_way": table_structure_reading.remark_columns() is False or table_amount_sign.kind_states_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
+        "card_named": bool(book.get("card")), "loan_named": bool(book.get("loan")), "kind_way": table_amount_sign.kind_way(book.get("kinds", ())), "kind_states_way": table_structure_reading.remark_columns() is False or table_amount_sign.kind_states_way(book.get("kinds", ())), "balance_kind": book.get("kind"),
         "by_card": _card_heading(notes.get("source_account_column")) if fields.get("self_account") else bool(card_number), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         # What says that the balance is no money held on this account (owed_tables).
@@ -15195,6 +15206,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
 OWN_PAIR_REASON = "本表一列里几个号码轮流出现，余额跨这些号码连续变动：像是同一户的账户和它的卡，也可能是往来对方的号码；各行已照这些都是本方的计入，全表只问这一次"
 UNSAID_LABEL_REASON = "表内两笔之间有一行写着一个号码，它的说明不是程序认识的本方账号写法；以下各行已照这个号码是本方账号计入，全表只问这一次"
 UNSAID_OWN_REASON = "这一列的列名没有说明号码是谁的，只有余额在各号码下连续变动；表上方没有写明本方账号，或写明的是另一个号码。各行已照这一列是本方账号计入，全表只问这一次"
+RUNS_ON_REASON = "表内两笔之间有一行写明另一个账号，而余额跨过这一行仍连续变动：两者互相矛盾。以下各行已照新写明的账号是本方账号计入，全表只问这一次"
 NAMED_OWN_REASON = "本方账号只写在文件名或工作表名里，表内没有写明；名称里的号码也可能是单号、批次号或往来对方的账号。各行已照这个号码是本方账号计入，全文件只问这一次"
 OTHER_ACCOUNT_REASON = "表上方写有账号，而本表像是往来账或明细账：看不出这是该账号自己的流水，还是与该账号的户主往来的账；各行已照该账号是本方账号计入，全表只问这一次"
 COLUMN_OF_OTHERS_REASON = "用户指明这些号码不是本方的；本方账号未知，未计入资金统计"
@@ -20816,6 +20828,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "table": sign_book["table"] if same else index,
                                  "kind": kind or (sign_book["kind"] if same else None),
                                  "card": table_amount_sign.names_card(sign_notes) or same and sign_book["card"],
+                                 "loan": table_amount_sign.names_loan([*sign_notes, *region_header]) or same and sign_book["loan"],
                                  "titled": owed_tables.title(sign_notes, region_header, sheet["name"]) or same and sign_book["titled"] or None,
                                  "bank": owed_tables.names_bank((*(cell for cell in sign_notes if cell not in region_header), sheet["name"]), region_header) or same and sign_book["bank"],
                                  "subject": owed_tables.subject_column(region_header),
@@ -21717,7 +21730,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 stated_owns.add(table_structure_reading.number_key(result["self_account"]))
             whose, pair = None, next((item["own_pair"] for item in candidates.get("trade_time", ()) if "own_pair" in item), None)
             if pair is None and _of_an_unsaid_label(own_account):
-                pair = "label"
+                pair = "runs_on" if any(item.get("unsaid_label") == _BALANCE_RUNS_ON for item in own_account["candidates"]["self_account"]) else "label"
             if pair is None and table_structure_reading.clocks_and_parties() and (in_name := _of_a_name(own_account)):
                 pair = "named"
             if reason == "missing_identity" and (_table_account(sheet["path"], document["header_rows"])
@@ -21732,7 +21745,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     named_owns[account_table] = in_name
                 named_others[account_table] += (not pair and bool(result.get("payer_account") and result.get("payee_account")))
                 whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
-                    {"statement", "dealings"}, _question_cells(row, candidates), {True: OWN_PAIR_REASON, "unsaid": UNSAID_OWN_REASON, "label": UNSAID_LABEL_REASON, "named": NAMED_OWN_REASON}.get(pair, OTHER_ACCOUNT_REASON), field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
+                    {"statement", "dealings"}, _question_cells(row, candidates), {True: OWN_PAIR_REASON, "unsaid": UNSAID_OWN_REASON, "label": UNSAID_LABEL_REASON, "named": NAMED_OWN_REASON, "runs_on": RUNS_ON_REASON}.get(pair, OTHER_ACCOUNT_REASON), field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
             if unsaid and disposition == "accepted" and result is not None and table_amount_sign.PARTY_FIELD not in details and (
                     cut := unsaid.damaged(sheet["path"], row, row_candidates)):
                 details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
