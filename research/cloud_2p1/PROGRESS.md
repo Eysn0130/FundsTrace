@@ -1082,3 +1082,9 @@ Next verify native_stage fourth and the decision, then start only the untouched 
 Verified 17ddf78f2836a5bae7c3a3e9a5e257b1b33a951b. The fourth checkpoint and treatment decision passed independent readback. The fifth one-use position has started. No other model or application study is running. native_transport_spec rejected all 52 public control violations, including invented completeness, rule bypass, invalid counts and promotion. NATIVE_TRANSPORT.md fixes the reporting boundaries. The new readers are outside the frozen build and have no access to truth through their commands. No transport result from these readers yet.
 
 Next follow the fifth attempt to completion without repeating any request. Recheck and publish the next stage receipt. Bind all actual records after the sixth position, require the original denial and withhold scoring.
+
+### Confirmation hint investigation · 2026-12-30 05:41 UTC
+
+Verified 2c50a9c10ff1fae479f99bddcba9f127a43e092e. The fifth position is still active. No other model or application has started. See HINT_SCOPE.md for a separate public diagnostic. Checked eight new inputs with 144 signed movements, integer cents, a separate Decimal reconciliation and both opening positions. The code-pair control permits two opposite histories. All public source commitments match 8aaa78980fe4f47f61f3976a3f6ae5761d9c48a4b85e4daec148444a3d2a08f3. Importing the diagnostic opened no application or database.
+
+Next keep the native run isolated. After the remaining registered lifecycle checks run only the new demonstration previews and verify their original bytes, physical questions, live scope, refusals and empty financial state. Do not infer an answer for any private observation or count a shape check as proof.
