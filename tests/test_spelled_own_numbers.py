@@ -85,11 +85,24 @@ def test_a_batch_beside_two_accounts_of_one_mask_joins_nothing(client, make_case
     (NUMBER, "000" + NUMBER, ({}, {"holder": "王五"}), {}),
     (NUMBER, "000" + NUMBER, ({}, {}), {"times": 2}),
     (NUMBER, "000" + NUMBER, ({}, {}), {"serial": lambda n: f"QX{50301001 + 7919 * n}{n:03}"}),
-    (NUMBER, "000" + NUMBER, ({}, {}), {"serial": lambda n: ""}),
-    (NUMBER, "6230000000009999", ({}, {}), {}),
-], ids=["two currencies named", "rows of two currencies", "two holders", "other sums", "other numbers", "no numbers", "another number"])
+], ids=["two currencies named", "rows of two currencies", "two holders", "other sums", "other numbers"])
 def test_what_tells_two_accounts_apart_is_not_asked(client, make_case, one, other, cells, book):
     assert _case(client, make_case, [(one, _cells(_book(0, 8), **cells[0]))], [(other, _cells(_book(0, 8, **book), **cells[1]))]) == (16, 0)
+
+
+@pytest.mark.parametrize("other,serial", [("000" + NUMBER, ""), ("6230000000009999", None)], ids=["no numbers", "another number"])
+def test_equal_rows_too_few_to_prove_one_book_are_asked(client, make_case, other, serial):
+    """Nothing written tells the rows apart, and nothing proves them one: both count, each is asked (2026-12-29)."""
+    rows = _cells(_book(0, 8) if serial is None else _book(0, 8, serial=lambda n: serial))
+    assert _case(client, make_case, [(NUMBER, rows)], [(other, rows)]) == (16, 8)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_only_one_of_the_short_books_lacks_transaction_numbers(client, make_case, reverse):
+    # The original one-sided absence differs from two entirely unnumbered books.
+    left = [(NUMBER, _cells(_book(0, 8)))]
+    right = [("000" + NUMBER, _cells(_book(0, 8, serial=lambda n: "")))]
+    assert _case(client, make_case, *((right, left) if reverse else (left, right))) == (16, 8)
 
 
 def test_two_balances_that_differ_are_two_postings(client, make_case):

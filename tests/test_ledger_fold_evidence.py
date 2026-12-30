@@ -239,8 +239,7 @@ def test_withdrawing_the_long_export_leaves_too_few_rows_to_join(client, make_ca
 @pytest.mark.parametrize("conflict,reverse", [(True, False), (True, True), (False, True)])
 def test_a_masked_middle_export_cannot_join_incompatible_holders(client, make_case, conflict, reverse):
     cid = make_case()
-    rows = [(START + timedelta(days=0 if i < 60 else 1 if i == 60 else 2, minutes=i), *row[1:])
-            for i, row in enumerate(_busy(121))]
+    rows = _busy(121)
     books = [(ACCOUNT, rows[:61], "合成甲"), (THIRD, rows[60:], "合成乙" if conflict else "合成甲"),
              (CARD, rows, "合成*")]
     for key, entries, holder in books[::-1] if reverse else books:

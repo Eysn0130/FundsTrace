@@ -2,6 +2,7 @@
 
 Two books pay an outsider and B the same amounts at the same minutes, B's inside a larger sum. Every number is synthetic.
 """
+from collections import Counter
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -76,11 +77,12 @@ def _balanced(book, moves):
 
 # D says it paid A long before; A's book is whole there.
 SAID = ("2041-02-15 10:00:00", "出", A, "77.00")
+ITS_ROW = (("2041-02-15 10:00:01", "进", "", "77.00"),)
 
 
 @pytest.mark.parametrize("own,folded", [
     ((), 0),  # A's book has no such row.
-    ((("2041-02-15 10:00:01", "进", "", "77.00"),), 4),
+    (ITS_ROW, 4),
     ((("2041-02-17 10:00:01", "进", "", "77.00"),), 4),  # Booked two days later.
     ((("2041-02-15 10:00:01", "进", "", "76.50"),), 4),  # Less a fee.
     ((("2041-02-15 10:00:01", "进", "", "50.00"),), 0),
@@ -90,9 +92,17 @@ def test_a_book_that_leaves_out_a_transfer_others_name_proves_nothing(client, ma
              *((clock, "出", N, amount) for book, clock, amount in PAYMENTS if book == A), ("2041-03-25 10:00:00", "进", SHOP, "5.00")]
     members = [one for one in _members() if A[-3:] not in one[0]]
     cid = _case(client, make_case, _balanced(A, moves), *members, _book(D, "", SAID))
-    rules, _, waiting = _state(client, cid)
-    # What A and D write of each other is a question of its own where A's row may be it.
-    assert len(rules) == folded and waiting >= 4 - folded
+    rules, counted, waiting = _state(client, cid)
+    # What A and D write of each other is a question of its own where A's row may be it. D names A, A's book is whole and
+    # holds one such row a second later: that is the transfer, by the rule for a named book.
+    named = own == ITS_ROW
+    assert Counter(rules) == Counter(["number"] * folded + ["named"] * named) and waiting >= 4 - folded
+    if named:
+        assert counted == 8
+        pair = db.q_raw("""select f.self_account own,f.amount from mirror_pairs p
+            join flows f on f.id=p.flow_id and f.case_id=p.case_id
+            where p.case_id=? and p.rule='named'""", [cid])
+        assert sorted((r["own"], r["amount"]) for r in pair) == sorted([(A, Decimal("77.00")), (D, Decimal("77.00"))])
 
 
 def test_a_book_whose_balances_do_not_tell_is_not_said_to_leave_out(client, make_case):

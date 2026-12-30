@@ -302,7 +302,8 @@ def test_real_biff28_public_profile_and_portable_precision(client, make_case, mo
     package = client.get(f"/api/cases/{cid}/export")
     with zipfile.ZipFile(io.BytesIO(package.content)) as packed:
         meta = json.loads(packed.read("meta.json"))
-        assert layered(meta) == 6 and "readings" in meta["layers"] and meta["source_files"] == "not_included"
+        # The payment at 10:00:00 may be the print to the minute of one written with a fraction: that question is packed too.
+        assert layered(meta) == (9 if accepted == 6 else 6) and "readings" in meta["layers"] and meta["source_files"] == "not_included"
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     assert flows(client, restored.json()["case_id"])["funds"] == page["funds"]

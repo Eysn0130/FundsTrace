@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app import table_import
+from app import account_identity, table_import
 from funds_assertions import unresolved_funds
 from test_automatic_table_import import preview
 from test_canvas_management import create_canvas
@@ -195,6 +195,9 @@ def test_historical_package_recomputes_unknown_owner_graph_without_rewriting_his
     })
     track(client, case_id, ids)
     track(client, case_id, ids, named)
+    # The rows came in beside every import: compare them, as the restored case has, or their amounts wait to be confirmed.
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(60)
     before = case_state(client, database, case_id)
     assert_edge(graph(client, case_id), 2, "200.00")
     content = exported(client, case_id)

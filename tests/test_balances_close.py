@@ -181,6 +181,11 @@ def test_a_disproved_direction_does_not_come_back_through_a_second_number(client
     the holder. In no order does it count as paid without a question, nor does the other number's ledger show it so."""
     second = "6222000000000091"
     proof, _ = _opposite()
+    # Dealings at several hours with several parties: less than that proves no one book under two numbers (2026-12-29).
+    for n, line in enumerate(proof[:24]):
+        day = n // 2
+        line[0] = f"2030-05-{1 + day:02d} {8 + day % 6 + n % 2:02d}:{7 * day % 60:02d}:00"
+        line[4], line[5] = f"62220000000001{40 + 7 * (day % 5)}", "合成" + "乙丙丁戊己"[day % 5]
     # Numbers a bank issued, not a counter.
     proof = [[*line[:10], f"SYNREF{20301001 + 7919 * n:010d}", *line[11:]] for n, line in enumerate(proof)]
     # Every other row: with gaps in its balances the second file proves no direction.

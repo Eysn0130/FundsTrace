@@ -40,7 +40,8 @@ def _passed_on(days=20):
     ``(time, counterparty, side, amount, balance, serial)``."""
     rows, balance = [], Decimal(5000)
     for day in range(days):
-        at, amount, spent = START + timedelta(days=day), Decimal(301 + 17 * day), Decimal(5 + day)
+        # Many hours of the day: a book whose rows keep to two is asked about (ruling of 29 December).
+        at, amount, spent = START + timedelta(days=day, hours=day % 7), Decimal(301 + 17 * day), Decimal(5 + day)
         for hours, party, side, moved, serial in ((0, PAYER, "贷", amount, 1), (0, PAYEE, "借", -amount, 1), (3, "", "借", -spent, 2)):
             balance += moved
             rows.append((at + timedelta(hours=hours), f"{party[:-4]}{int(party[-4:]) + 31 * day:04d}" if party else "", side, abs(moved), balance,

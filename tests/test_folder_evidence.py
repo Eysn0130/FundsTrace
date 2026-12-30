@@ -718,8 +718,12 @@ def test_closed_native28_directory_preserves_normalized_direction_after_reopen(d
         funds = reopened.get(f"{task}/report", params={"member_path": member})
         assert funds.status_code == 200, funds.text
         report = funds.json()
+        # All of it is confirmed, nothing is open (``confirmed_totals``).
+        sure = lambda count, amount: {"state": "settled", "open": {"cnt": 0, "amount_totals": []}, "confirmed": {
+            "cnt": count, "amount_totals": [{"currency": "CNY", "amount": amount, "count": None}]}}
         assert report["summary"] == {
             "in_count": 6, "out_count": 2, "in_amount": "61.50", "out_amount": "20.50",
+            "in_certainty": sure(6, "61.50"), "out_certainty": sure(2, "20.50"),
             "net_amount": "41.00", "transaction_count": 8, "amount": "82.00",
         }
         assert report["accounts"]["total"] == report["relations"]["total"] == 1

@@ -192,8 +192,16 @@ def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, d
     for place in order:
         steps[place]()
     # One moment to the second, one balance after it: the print without the number is the numbered row's own.
-    # The three pairs are on record as judged one; none is left to ask about.
-    assert database.q_raw("select judged,count(*) n from same_side_group_pairs where case_id=? group by 1", [cid]) == [{"judged": "same", "n": 3}]
+    # The three pairs are on record as judged one, others may be as counted once; none is left to ask about.
+    judged = {row["judged"]: row["n"] for row in database.q_raw("select judged,count(*) n from same_side_group_pairs where case_id=? group by 1", [cid])}
+    assert judged["same"] == 3 and judged.keys() <= {"same", "counted"}
+    pairs = database.q_raw("""select a.trade_time, a.amount, b.trade_time other_time, b.amount other_amount,
+            a.currency, b.currency other_currency, a.id one_id, b.id other_id
+        from same_side_group_pairs p join flows a on p.case_id=a.case_id and p.left_id=a.id
+        join flows b on p.case_id=b.case_id and p.right_id=b.id where p.case_id=?""", [cid])
+    assert len({frozenset((p["one_id"], p["other_id"])) for p in pairs}) == len(pairs)
+    assert all((p["trade_time"], p["amount"], p["currency"]) ==
+               (p["other_time"], p["other_amount"], p["other_currency"]) for p in pairs)
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["undecided_groups"] == []
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
     # Without the numbered print the other two state what they state alone.
