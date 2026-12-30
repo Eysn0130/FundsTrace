@@ -150,3 +150,25 @@ def test_the_company_in_one_export_and_the_shop_in_the_other_is_one_question(cli
     account_identity.ensure_all()
     assert account_identity.wait_idle(120) and state(restored, {"own": OWN})["own"] == (15, 0)
     assert answer(client, restored, "open", OWN, OWN) == (200, 4, None) and state(restored, {"own": OWN})["own"] == (19, 4)
+
+
+def test_an_answer_decides_the_pairs_it_was_shown_with_and_a_file_that_names_nobody_changes_nothing(client, make_case):
+    """Rulings of 2026-12-30: a print without a counterparty speaks neither for nor against, whether it comes before the answer or
+    after; a payment that a later file adds is asked, and taking the answer back leaves that question alone."""
+    case, (company, shop) = make_case("three exports"), exports(balance=False)
+    rows = [line.split(",") for line in company[OWN].splitlines()]
+    nobody = {OWN: "\n".join(",".join([*row[:5], "", "", *row[7:]] if turn else row) for turn, row in enumerate(rows)) + "\n"}
+    later = [{OWN: text[OWN] + ",".join([OWN, "虚构甲", str(DAY + timedelta(days=30, hours=3, seconds=5)), "87.65", "", *party, "消费"]) + "\n"}
+             for text, party in ((company, COMPANY), (shop, SHOPS[0]))]
+
+    def now():
+        return state(case, {"own": OWN})["own"]
+    brought(client, case, company, shop)
+    assert now() == (19, 4)
+    brought(client, case, nobody)
+    assert now() == (19, 4)
+    assert answer(client, case, "same", OWN, OWN, 2) == (200, 4, None) and now() == (15, 0)
+    brought(client, case, {OWN: nobody[OWN].replace("虚构甲", "虚构甲 ")}, *later)
+    assert now() == (17, 1)
+    assert answer(client, case, "open", OWN, OWN, 1) == (200, 4, None) and now() == (21, 5)
+    assert answer(client, case, "separate", OWN, OWN, 4) == (200, 5, None) and now() == (21, 0)
