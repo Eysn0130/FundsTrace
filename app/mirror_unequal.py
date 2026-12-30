@@ -249,10 +249,14 @@ def _figures(case_id, rows, classes):
     prints = {other: key for key in rows for other in classes.of(key)}
     if not prints:
         return
-    for found in db.q_raw("""select s.flow_id,json_extract_string(r.details_json,?) figures from flow_sources s
-            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-            where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and contains(r.details_json,?)""",
-                          ["$." + printed_figures.FIELD, case_id, sorted(prints), f'"{printed_figures.FIELD}"']):
+    sources = [row["source_id"] for row in db.q_raw(
+        "select distinct source_id from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(prints)])]
+    noted = db.noted_sql(case_id, sources, f"json_extract_string(details_json,'$.{printed_figures.FIELD}') figures",
+                         f"contains(details_json,'\"{printed_figures.FIELD}\"')")
+    for found in db.q_raw(f"""with noted as materialized ({noted}) select s.flow_id,n.figures from flow_sources s
+            join noted n on n.source_id=s.source_id and n.record_no=s.source_row
+            where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) order by s.flow_id,s.source_id,s.source_row""",
+                          [case_id, sorted(prints)]):
         for entry in printed_figures.read(found["figures"]) or ():
             row = rows[prints[found["flow_id"]]]
             (row.fees if entry["kind"] == printed_figures.FEE else row.rates).add(printed_figures.figure(entry["raw"]))
