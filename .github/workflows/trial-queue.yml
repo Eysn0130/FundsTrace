@@ -1,0 +1,70 @@
+name: Trial of the queue
+on:
+  push:
+    branches: [claude/queue-for-trains-trial]
+permissions:
+  contents: read
+concurrency:
+  group: trial-queue
+  cancel-in-progress: true
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
+    steps:
+      - name: Leave machines to a train that is running
+        id: lane
+        # GitHub has no order of precedence. While a train's run is unfinished, the parts of all other
+        # PRs wait in one line per part number. This only decides when they run: every part still runs.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/pull-request.yml/runs?event=pull_request&per_page=100
+        run: |
+          trains=$(gh api "$RUNS" --jq '[.workflow_runs[] | select(.status != "completed" and (.head_branch | startswith("train/")))] | length') || trains=0
+          if [ "$trains" -gt 0 ]; then lane=shared; else lane=own-$GITHUB_RUN_ID; fi
+          echo "lane=$lane" | tee -a "$GITHUB_OUTPUT"
+
+  a:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    concurrency:
+      group: trial-${{ needs.plan.outputs.lane }}-${{ matrix.part }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: sleep 15
+  b:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    concurrency:
+      group: trial-${{ needs.plan.outputs.lane }}-${{ matrix.part }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: sleep 15
+  c:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    concurrency:
+      group: trial-${{ needs.plan.outputs.lane }}-${{ matrix.part }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: sleep 15
