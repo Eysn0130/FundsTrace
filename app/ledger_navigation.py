@@ -402,7 +402,9 @@ def _covered_debt(case_id, account, anchor):
     return -own[place - 1]["balance"] if rows and len(rows) == 2 else None
 
 
-_RETURN_WORDS = re.compile("退汇|退回|退票|退款|退货|返还|冲正|冲销|撤销|撤消|抹账|拒付")
+_RETURN_WORDS = re.compile("退汇|退回|退票|退款|退货|退还|返还|冲正|冲销|撤销|撤消|抹账|拒付|失败|不符")
+# What the bank itself sends back or takes back: it may come from an account of the bank's own, whoever was paid.
+_SENT_BACK = re.compile("退汇|退回|退票|冲正|冲销|撤销|撤消|抹账|拒付|失败|不符")
 _NUMBER_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])[0-9A-Za-z]*[0-9][0-9A-Za-z]*(?![0-9A-Za-z])")
 
 
@@ -424,10 +426,14 @@ def _returns_of(case_id):
     return dict(found)
 
 
+def _numbers_in(text):
+    return {found for found in _NUMBER_IN_TEXT.findall(text) if len(found) >= 6}
+
+
 def _returned(case_id, account, payments):
     """{payment: its return, or None where one only may be}. The return names the payment's own number, which no other
     payment of the account has, and gives back its whole amount, from the same party where both rows name one. One
-    without such a number that fits otherwise proves nothing, nor does a number beside another amount or party."""
+    without such a number that fits otherwise (``_may_return``) proves nothing, nor does a number beside another amount or party."""
     found = {}
     for paid in db.q_raw("select * from effective_flows_among(?,?) order by id", [case_id, sorted({int(row["id"]) for row in payments})]):
         if paid["trade_time"] is None:
@@ -436,7 +442,7 @@ def _returned(case_id, account, payments):
         for back in returns(case_id, account):
             if back["trade_time"] < paid["trade_time"] or back["id"] == paid["id"] or back["currency"] != paid["currency"]:
                 continue
-            numbers = {text for text in _NUMBER_IN_TEXT.findall(back["summary"]) if len(text) >= 6}
+            numbers = _numbers_in(back["summary"])
             fits = back["amount"] == paid["amount"]
             party = not back["payer_account"] or not paid["payee_account"] or back["payer_account"] == paid["payee_account"]
             if len(number) >= 6 and number in numbers:
@@ -445,9 +451,25 @@ def _returned(case_id, account, payments):
                 named = [other for other in returns(case_id, account) if number in _NUMBER_IN_TEXT.findall(other["summary"])]
                 found[int(paid["id"])] = back if fits and party and alone and len(named) == 1 and back["trade_time"] > paid["trade_time"] else None
                 break
-            if fits and party and back["payer_account"] and not numbers:
+            if fits and _may_return(case_id, account, paid, back, numbers):
                 found.setdefault(int(paid["id"]), None)
     return found
+
+
+def _may_return(case_id, account, paid, back, numbers):
+    """Whether a receipt of the payment's amount whose text speaks of a return may be that payment's, its number unsaid.
+
+    A number in the text (a date, a batch, an account) speaks against it only where it is another payment's of the account.
+    So does a sender the payment did not go to, unless the words are the bank's own or the account never paid it as much:
+    then nothing else explains the receipt."""
+    paid_out = f"from {_flows(case_id, account)} where case_id=? and self_account=? and payer_account=? and id<>?"
+    if numbers and db.q_raw(f"select 1 {paid_out} and trim(trade_no) in (select unnest(?::varchar[])) limit 1",
+                            [case_id, account, account, paid["id"], sorted(numbers)]):
+        return False
+    sender = back["payer_account"]
+    return (not sender or not paid["payee_account"] or sender == paid["payee_account"] or bool(_SENT_BACK.search(back["summary"]))
+            or not db.q_raw(f"select 1 {paid_out} and payee_account=? and currency=? and amount>=? and trade_time<=? limit 1",
+                            [case_id, account, account, paid["id"], sender, back["currency"], back["amount"], back["trade_time"]]))
 
 
 def _past_returns(case_id, account, anchor, decision):
@@ -485,7 +507,7 @@ def return_note(case_id, account, payments):
             continue
         back = next((back for back in later if back["trade_time"] > row["trade_time"] and back["payer_account"] == row["payee_account"]
                      and back["amount"] == row["amount"] and back["currency"] == row["currency"]
-                     and not any(len(text) >= 6 for text in _NUMBER_IN_TEXT.findall(back["summary"]))), None)
+                     and _may_return(case_id, account, row, back, _numbers_in(back["summary"]))), None)
         found += bool(back) and db.q_raw(f"""select count(*) n from {_flows(case_id, account)} where case_id=? and self_account=? and payer_account=?
             and payee_account=? and amount=? and currency=? and trade_time<=?""",
             [case_id, account, account, row["payee_account"], row["amount"], row["currency"], back["trade_time"]])[0]["n"] == 1

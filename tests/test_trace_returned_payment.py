@@ -55,9 +55,52 @@ def test_a_return_that_does_not_settle_it_is_asked_about(client, make_case, sent
     assert detail["decision"] == {"status": "pending", "rule": "payment_returned"} and detail["picked_ids"] == []
 
 
-@pytest.mark.parametrize("text", ["退汇 原流水" + OTHER, "转账", "原流水" + SENT + "7 退汇"], ids=["another_number", "no_return", "longer_number"])
-def test_a_receipt_that_speaks_of_no_such_return_changes_nothing(client, make_case, text):
-    _, found, detail = step(client, make_case, *START, CAME, PAID, back(text), on(), END)
+BANK = "6222000099990009"
+
+
+@pytest.mark.parametrize("sent_back", [
+    # A number the account knows no other payment by speaks against nothing (ruling of 2026-12-30).
+    back("退汇 原流水" + OTHER), back("原流水" + SENT + "7 退汇"),
+    back("退汇", party=""), back("退汇", party=BANK), back("退汇 20260525"), back("退汇 2026-05-25 10:00:00"), back("退汇 账号" + C),
+    back("退汇 业务编号8801234567"), back("退还款项"), back("户名账号不符"), back("转账失败入账"), back("转账失败入账", party=BANK),
+    back("户名账号不符", party=""), back("退款", party=BANK), back("退款", party="")],
+    ids=["unknown_number", "longer_number", "no_sender", "the_bank", "date", "date_and_time", "its_account", "batch", "given_back",
+         "name_differs", "failed", "failed_from_the_bank", "name_differs_no_sender", "refund_through_another",
+         "refund_no_sender"])
+def test_whatever_may_be_the_return_is_asked_about(client, make_case, sent_back):
+    _, _, detail = step(client, make_case, *START, CAME, PAID, sent_back, on(), END)
+    assert detail["decision"] == {"status": "pending", "rule": "payment_returned"} and detail["picked_ids"] == []
+
+
+@pytest.mark.parametrize("word", ["冲正", "撤销", "抹账"])
+def test_a_written_reversal_takes_the_payment_away_and_the_trace_goes_past_it(client, make_case, word):
+    cid, found, detail = step(client, make_case, *START, CAME, PAID, back(word, party=BANK), on(), END)
+    from app import db
+    counted = {str(row["id"]) for row in db.q_raw("select id from effective_flows where case_id=?", [cid])}
+    assert found[A, C, "100.00"] not in counted and len(counted) == 5 and detail["picked_ids"] == [found[A, D, "100.00"]]
+
+
+# E was paid 100.00 the day before, by a number of its own: what E sends back, or what names that number, is that payment's.
+EARLIER = (("2026-05-24 08:00:00", D, "进", "100.00", "202509070000000021", "转账", "100.00"),
+           ("2026-05-24 09:00:00", E, "出", "100.00", OTHER, "转账", "0.00"))
+
+
+@pytest.mark.parametrize("earlier, received", [
+    ((), back("转账")), (EARLIER, back("退汇 原流水" + OTHER, party=E)), (EARLIER, back("退汇 原流水" + OTHER)), (EARLIER, back("退款", party=E)),
+    ((), back("上笔转账失败 补款", amount="90.00", balance="90.00")), ((), back("户名不符 补款", party=E, amount="110.00", balance="110.00")),
+    ((), back("货款", party=E))],
+    ids=["no_return", "another_payments_number", "another_payments_number_same_party", "the_other_party_was_paid", "failed_another_sum",
+         "differs_another_sum", "another_party_no_word"])
+def test_a_receipt_that_speaks_of_no_such_return_changes_nothing(client, make_case, earlier, received):
+    left = received[-1]
+    _, found, detail = step(client, make_case, *earlier, *START, CAME, PAID, received, on(left), END)
+    assert detail["decision"] == {"status": "proven", "rule": "exact_amount"} and detail["picked_ids"] == [found[A, C, "100.00"]]
+
+
+@pytest.mark.parametrize("text", ["退汇", "转账失败入账", "户名账号不符"])
+def test_a_return_before_the_payment_is_none_of_it(client, make_case, text):
+    before = ("08:45:00", C, "进", "100.00", "202509070000000005", text, "100.00"), ("08:50:00", E, "出", "100.00", "202509070000000008", "转账", "0.00")
+    _, found, detail = step(client, make_case, *START, *before, CAME, PAID, END)
     assert detail["decision"] == {"status": "proven", "rule": "exact_amount"} and detail["picked_ids"] == [found[A, C, "100.00"]]
 
 
