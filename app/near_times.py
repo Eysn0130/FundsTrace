@@ -25,7 +25,7 @@ of them should list both payments.
 
 A row that says 冲正 and nothing else of it, and repeats the way, number and balance of a payment, is no late print of that
 payment: ``case_reversals`` finds which one it takes back, or asks. The same holds for 冲账 with a minus and the payment's
-own number, which prove it there. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stands on payments as well and stays
+own number, which prove it there, and for any wording of either beside the balance that stood before the payment. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stands on payments as well and stays
 asked, and so does a pair where another earlier row may be the payment (``_taken_back``)."""
 import re
 from collections import defaultdict, deque
@@ -186,10 +186,19 @@ def _plain(text):
         _AGAIN.search(cell) or not _PLAIN.fullmatch(cell) and (sign.reversal(cell) or sign.offset(cell)) for cell in cells)
 
 
+def _undone(first, second):
+    """Whether the balance after the second row is the one before the first: the account moved and came back."""
+    return None not in (first["written"], second["written"]) and second["written"] == first["written"] + (
+        first["amount"] if first["paid"] else -first["amount"])
+
+
 def _taken_back(slot, books, one, other):
     """Whether the later of two rows takes a payment back, and of all rows before it only the earlier may be that payment.
-    Where the two write one number, that is what tells which rows may be, however long before."""
+    Where the two write one number, that is what tells which rows may be, however long before. A row that says in any way that
+    it reverses or offsets takes back the payment whose balance it undoes."""
     first, second = (one, other) if one["moment"] <= other["moment"] else (other, one)
+    if first["back"] is None and second["back"] is not None and _undone(first, second):
+        return True
     number = second["number"] if first["number"] == second["number"] else ""
     if first["back"] or not (second["back"] == "word" or second["back"] == "minus" and number):
         return False
@@ -450,7 +459,7 @@ def _in_turn(left, right, told):
 
 def _backs(case_id, rows):
     """{flow: how a file writes that it takes a payment back}: "word" for 冲正 and nothing else of it, "minus" for 冲账 with
-    a minus, "" for any other wording of a reversal."""
+    a minus, "" for any other wording of a reversal, no entry for a row that says none."""
     found = {}
     for row in db.q_raw(f"""
             select fs.flow_id,json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting
@@ -486,7 +495,7 @@ def pairs(case_id, bank=None):
     bank.read({row["own"] for row in rows.values() if row["number"]})
     backs = _backs(case_id, rows)
     for row in rows.values():
-        row["back"] = backs.get(row["id"], "")
+        row["back"], row["written"] = backs.get(row["id"]), row["balance"]
         number = import_posting_overlap.stated_trade_no({"trade_no": row["number"]})
         row["stated"] = number if number.strip("0") else ""
         row["number"] = row["stated"] if row["id"] not in vouched else ""
