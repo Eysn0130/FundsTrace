@@ -25,19 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M93 Preserve incomplete M22 campaign without reveal
-Verified parent 599ae56c694eb572662f23087a26cb4ed0ee5ad1.
-No live jobs. M92 599ae56c retained. Twelve sealed, one incomplete,
-67 unstarted. No failed marker. Stamps digest 1d7214ca, commitment
-4b1dae63. No timeout classification or outcome. No replacement,
-resume or reveal. See RESULTS.md M93 and ft25/panel_boundary.py.
-Three metadata tests passed. Peer 33d7c96e30e504655d13b05681f22133dc5c9e7c
-and public replay unchanged. V9 edits remain separate. Original copy
-saved in scratch. Offline 13 Rust and nine Python checks, formatting and
-Clippy passed on the idle host. Next review and pin V9 source, reproduce
-both clean builds, then run V6, V7, V8 and the separate registered V9.
-Preserve pilot reveal failure, outer CPU discrepancy, pressure, mixed
-replies, cuts, missed abstentions and earlier timeouts.
+### M94 Isolate V9 first-judge dispatch and cancellation
+Verified parent 8b466095d87e66b4e862f78bc9b67648cac84587.
+Source is the commit carrying this record. New lock 359ec8a2.
+No jobs live. Preserved recovered V9 files in scratch and verified
+unchanged. Thirteen Rust tests, Clippy, formatting and nine Python
+controls passed. See ft25/LANES.md. No native claims yet.
+Peer a13e3cd89da739f405b075fff265a5b3aab9205d with unchanged replay.
+Next run lanes_build.py inspect and build first, compare both native
+outputs and staged executable. Verify M69 and run V6, V7, V8 in order,
+then V9 process controls and separate CPU trials. Keep M92 unopened.
+M93 8b466095 records the incomplete thirteenth position. Preserve
+that stop, pilot misses and reveal failure, pressure, denials and cuts.
 
 ## Permanent priority · ordinary Windows laptops
 

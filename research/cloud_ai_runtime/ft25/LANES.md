@@ -86,3 +86,57 @@ zero-output judge timing generative speed. Report any throughput and
 tail tradeoff. A diagnostic proposal never establishes correctness of
 a business decision. There is no authority to adopt or write. Leave
 the ordinary path unchanged and omit V9 to roll back.
+
+## Isolated controller and build procedure
+
+The [Rust controller](lanes/src/lib.rs) accepts a wave of three or six
+independent sessions from the trusted host. The [executable](lanes/src/main.rs)
+emits a per-process challenge and its own SHA-256. A wave binds this
+challenge, the strictly increasing sequence, common monotonic origin
+and expiry, and each original scope, source, permission, request and ID.
+A callback must match the single outstanding request in that slot. Each
+pair is consumed once. The two native replies remain distinct. The
+[wire reader](lanes/src/receipt.rs) checks zero output tokens and the
+full rival set. D1 uses top probability and D3 uses normalized entropy.
+A 90/10 D3 reply with confidence 0.9 is ineligible on this build.
+
+Each [worker](lanes/src/process.rs) starts the unmodified Python adapter
+in its own process group. Each group exposes one b12548 server with
+an attested birth, parent, model and launch profile. The controller
+rechecks identity, quota, the cold envelope and hard live pressure.
+A separate bounded input writer keeps the clock owner responsive
+when a pipe fills. Revocation, cancellation, lost ownership, missed
+deadline or worker failure ends that controller. The trusted host
+must also verify the returned data, clock and current permission
+before accepting either leg. No supervisor can authorize a posting.
+
+The recovered source, saved separately before testing, matched the
+files tested. On the idle VM 13 offline Rust tests, formatting, Clippy
+with warnings denied and nine Python plan and release controls passed.
+The [schedule tests](lanes/tests/controller.rs) cover opposite arrival
+orders, 160 six-owner schedules, expiry, pressured profiles, stale
+callbacks, cancellation after one leg, rebind, wrong confidence and
+rival loss. These are software controls. They establish no timing claim.
+The [lockfile](lanes/Cargo.lock) adds the local package only to the
+M69 dependency set, SHA-256
+`359ec8a2d8ab66d967eb6a63c34c49132a91383900fabb0751f224143661ac5a`.
+
+Use [the release driver](lanes_build.py) with the exact source revision
+on an idle host. It checks all 34 build inputs, the original batch
+receipt, 24 pinned registry archives, virtual paths and compiler tools.
+It requires two fresh private sources, registries and target directories.
+Use an unused label and never replace an existing target. Each root
+must pass release build, formatting, all tests and Clippy offline.
+Verify the two ELF files and the separate staged copy byte for byte.
+The program has no production entry point.
+
+```sh
+set -eC
+python3 -B "$P/ft25/test_lane_plan.py"
+python3 -B "$P/ft25/test_lanes_build.py"
+script="$P/ft25/lanes_build.py"
+python3 -B "$script" inspect "$revision"
+python3 -B "$script" build "$revision" "$R" first
+file="$R/ft25/clean_lanes_first/verified"
+python3 -B "$script" verify "$revision" "$file" "$receipt_sha256" "$R" first
+```
