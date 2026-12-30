@@ -265,3 +265,57 @@ python3 -B "$P/ft25/qcpu_box.py" run "$R" "$host"
 python3 -B "$P/ft25/qcpu_box.py" boundary "$R" "$host"
 python3 -B "$P/ft25/qcpu_observe.py" "$R" "$host" > "$R/ft25/qcpu.public"
 ```
+
+## V10 first series · no completed reviews
+
+**All 16 offers failed in the blind stage.** Retain the [complete
+first series](../evidence/ft25_qcpu.json) at checksum
+`2fb8f77ffa451ba368aa229dad71468f171f503f2ae0d2c6ffb315b8af266199`. Source
+`7f23112d0ec2244d400a75e4a63bcdd14ab36f7e` fixed 29 input identities
+with aggregate `c8611ce26939953c5083d01bca6f27ddc4578a2e08910200610e3904d32f8c0e`.
+All eight mounted launch probes rejected the malformed frame, with
+zero model calls during probing. The series itself closed in both
+orders with no retry, partial position or survivor. Its last stamp
+was `640791fc071350fa0a0fd833d4ab24fdcfe9a43eac32dd9805cafce888a748cd`.
+
+Every offer completed the two real M22 first calls with unchanged
+M88 digests, choice, confidence, tokens and disagreement. Each
+then reached the registered Qwen worker. The [failure reader](qcpu_first_failure.py)
+verified all 16 original local traces. Rust admitted, attached
+and began blind review. The CLI host recorded four MCP setup
+exchanges per position and reported `CLI failed`. There was **no
+Qwen dispatch**, tool delivery or completed review. The original
+host did not retain the CLI diagnostic. No root cause is established
+by these observations. This is separate from a native timeout,
+stream refusal, financial hold or failed model prediction.
+
+| Profile | First / reverse wall s through failure | Both visits CPU s | Peak tree KiB | Memory maximum events |
+| --- | ---: | ---: | ---: | ---: |
+| stock | 44.633 / 35.247 | 156.53 | 9655912 | 0 |
+| release | 38.242 / 41.635 | 160.78 | 9680656 | 0 |
+| ik | 41.414 / 31.686 | 153.87 | 6977844 | 0 |
+| mmap | 38.128 / 36.224 | 140.65 | 9662644 | 0 |
+| read | 40.892 / 41.070 | 150.47 | 6980864 | 16189 |
+| flash | 44.948 / 47.542 | 185.75 | 9653172 | 0 |
+| q8 | 37.662 / 37.163 | 152.68 | 9161900 | 0 |
+| q4 | 43.144 / 43.524 | 182.23 | 8904244 | 0 |
+
+Total wall 643.154 s, outer collection 645.451 s and CPU 1282.967 s.
+The read-loading positions recorded 6,992 and 9,197 maximum events,
+peak anonymous memory 6,875,776 KiB. No OOM or kill. Other profiles
+failed too. No causal attribution to memory. Zero verified recoveries
+per minute. No cost per correct result, business verification or
+measured write. There is no selection for the V11 rule on this
+series. No response, parser correction or later trial can replace
+these 16 results. Diagnose startup with separate controls first.
+
+```sh
+host=7f23112d0ec2244d400a75e4a63bcdd14ab36f7e
+python3 -B "$P/ft25/qcpu_verify.py" "$P/evidence/ft25_qcpu.json" "$host" \
+  2fb8f77ffa451ba368aa229dad71468f171f503f2ae0d2c6ffb315b8af266199
+python3 -B "$P/ft25/qcpu_first_failure.py"
+```
+
+Append `"$R"` to the last command only with the 16 sealed local
+positions and both original releases. Public-only verification
+leaves the additional setup checks unknown.
