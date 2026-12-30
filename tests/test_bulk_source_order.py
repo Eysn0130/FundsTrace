@@ -61,6 +61,32 @@ def test_a_first_receipt_proves_no_equal_payment_where_older_money_or_no_balance
     assert result["detail"][0]["picked"] == 0
 
 
+_FITS = {"it follows": [("5.00", "5.00", 5, 3)], "no balance": [("5.00", "", 5, 3)], "no balance, then it follows": [("5.00", "", 5, 3), ("2.00", "7.00", 6, 4)],
+         "one moment, both follow": [("2.00", "7.00", 5, 4), ("5.00", "5.00", 5, 3)],
+         # 5.00 right after 0.00 proves the order by the balances alone, whatever the numbers or later rows say.
+         "the balances prove it": [("5.00", "5.00", 5, 2)], "a break after that": [("5.00", "5.00", 5, 3), ("2.00", "107.00", 5, 4)]}
+_CONTRADICTS = {"another counter": [("5.00", "105.00", 5, 2)], "paid first": [("5.00", "105.00", 5, 3)],
+                "no balance, then paid first": [("5.00", "", 5, 3), ("2.00", "107.00", 6, 4)],
+                "no balance beside it, paid first": [("5.00", "", 5, 3), ("2.00", "107.00", 5, 4)],
+                "only a later one fits": [("5.00", "105.00", 5, 3), ("2.00", "2.00", 6, 4)],
+                "a number twice in a day": [("5.00", "", 5, 2)], "a number twice later on": [("5.00", "", 5, 3), ("2.00", "", 6, 3)]}
+
+
+@pytest.mark.parametrize("direction", ["source", "target"])
+@pytest.mark.parametrize("name", [*_FITS, *_CONTRADICTS])
+def test_the_next_printed_balance_must_follow_from_the_rows_the_numbers_order(client, make_case, name, direction):
+    """105.00 after 100.00 and 0.00 in one second: the payment came first, and the 100.00 is still there."""
+    cid = make_case("Synthetic row after")
+    imported = import_books(client, cid, [
+        book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "IN"), book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT"),
+        *(book_row("B", "EXT", "B", amount, balance, minute, number, f"LATE{at}")
+          for at, (amount, balance, minute, number) in enumerate({**_FITS, **_CONTRADICTS}[name]))])
+    anchor = imported["SYN-B1-IN" if direction == "target" else "SYN-B1-OUT"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
+    result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])], "direction": direction, "x": 5}).json()
+    assert result["detail"][0]["picked"] == (1 if name in _FITS else 0)
+
+
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("direction", ["source", "target"])
 def test_bulk_cannot_compare_missing_or_unrelated_source_orders(client, make_case, split, direction):
