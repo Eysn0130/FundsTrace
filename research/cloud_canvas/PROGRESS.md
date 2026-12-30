@@ -279,3 +279,9 @@ The single-projection header checks are active. Next validate every control and 
 [Each single-projection header sequence](PAGING.md#testing-movement-on-one-projection) exposed the two blocked centers and restored the original obstruction twice. All 16 suppressed inputs left the previous pixels unchanged. At 600 the moves also left them unchanged. The first moves at 7999, 8000 and 8001 changed only the bitmap, by 5526, 6336 and 5750 pixels respectively. Each change persisted through all remaining inputs. All three strict failures remain. No article verification is claimed for this observer.
 
 The serial V6 edit matrix started with the natural 320-edit series. Next audit its stages, usability, scene, control and memory evidence, then the stable-order, full-index and motion series. Additional gesture, runtime, duration, offline, viewport, discovery and regression tests remain.
+
+## M98 · 2026-12-30 UTC · stage handover
+
+The [interim handover](HANDOVER.md) records the verified branch, V6 inputs, earlier controls, reproduction, fallback and separate source, visual, interaction, latency and memory results. M76 reconciled `05b3a32c` and its diagnostics. M97 was documentation only. The original 8000 evidence, strict failures and reverse profiles remain intact.
+
+Closeout supersedes the pending experiment list. The only active workload is the submitted serial edit matrix, including its preset 8002 control. The queue is guarded against starting more browser runs. Next audit that matrix and its two existing reports once, record all available results and any missing work in the final handover, verify the remote and stop.
