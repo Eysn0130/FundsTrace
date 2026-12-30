@@ -1,0 +1,370 @@
+/* Borrow the full work area only while this rail page is selected. Preserve
+   the dock iframe, its width and the user's folded/expanded preference. */
+body:has(#navTransfer[aria-current="page"])
+  :is(#agentPreviewDock, #agentPreviewSplitter, #agentPreviewReopen) {
+  display:none !important;
+  transition:none !important;
+}
+
+/* Page-local presentation. Theme, accent, toolbar, focus and buttons come from
+   the workbench. The white QR quiet zone is part of the optical signal. */
+.ft-send {
+  position:absolute; inset:0; display:flex; flex-direction:column;
+  background:var(--surface); color:var(--text-primary); container:transfer / size;
+}
+#appPageHost > .ft-send.page-outgoing[hidden] { display:flex!important; }
+.ft-send .send-tools,.ft-send .send-commands {
+  display:flex;align-items:center;gap:12px;min-width:0;
+}
+.ft-send .send-tools {position:absolute;top:calc(clamp(16px,3cqw,40px) + 14px);left:calc(clamp(16px,3cqw,40px) + 16px);z-index:1}
+.ft-send #sendComputer {font-size:var(--font-size-meta)}
+.ft-send :is(button,input):focus-visible,.ft-send [tabindex]:focus-visible {
+  outline:var(--focus-width) solid var(--focus-ring);outline-offset:var(--focus-offset)
+}
+.ft-send .send-body {--inset:clamp(16px,3cqw,40px);display:grid;flex:1;min-height:0;grid-template-columns:minmax(0,1fr) clamp(345px,32%,440px)}
+.ft-send .send-main {display:flex;min-width:0;min-height:0;padding:var(--inset) 24px var(--inset) var(--inset);overflow:auto}
+.ft-send .send-drop {
+  position:relative;flex:1;min-width:0;min-height:min-content;
+  display:grid;place-content:center;grid-template-columns:minmax(0,1fr);gap:16px;
+  padding:36px 18px;border-radius:16px;isolation:isolate;background:var(--surface-raised);
+}
+.ft-send .send-drop::before {
+  content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;
+  background:radial-gradient(ellipse at 50% 43%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 61%);
+  border:1px dashed color-mix(in srgb,var(--accent-link) 31%,var(--border));
+  transition:background-color var(--motion-fast),border-color var(--motion-fast)
+}
+.ft-send .send-pick,.ft-send .send-review {display:flex;align-items:center;flex-direction:column;text-align:center;gap:10px;min-width:0}
+.ft-send .send-art {display:block;width:min(72%,304px);max-height:25cqh;min-height:88px;object-fit:contain;margin:0 0 8px;user-select:none}
+.ft-send :is(.send-pick,.send-review) h2 {font-size:clamp(21px,2cqw,26px);font-weight:620;line-height:1.4;letter-spacing:-.02em;overflow-wrap:anywhere;max-width:min(100%,520px)}
+.ft-send p {font-size:14px;line-height:1.6;color:var(--muted)}
+.ft-send .send-types {font-size:var(--font-size-meta);color:var(--muted);line-height:1.7;max-width:100%;margin-top:9px}
+.ft-send .send-primary {display:inline-flex;align-items:center;justify-content:center;gap:9px;margin-top:15px;min-width:144px;min-height:40px;font-size:14px;font-weight:560;border-radius:8px}
+.ft-send svg {width:18px;height:18px;stroke:currentColor;fill:none;stroke-linejoin:round;stroke-linecap:round;stroke-width:1.7}
+.ft-send .send-link {padding:6px 7px;color:var(--accent-link);font:inherit;border:0;border-radius:6px;background:transparent;cursor:pointer;flex:none}
+.ft-send :is(.btn,.send-link) {transition:var(--workbench-transition),transform 100ms ease-out}
+.ft-send :is(.btn,.send-link):active:not(:disabled) {transform:scale(.97)}
+.ft-send .send-link:hover:not(:disabled) {background:var(--workbench-hover)}
+.ft-send .send-link:disabled {cursor:default;opacity:.55}
+.ft-send .send-drag {
+  position:absolute;inset:0;display:grid;place-items:center;font-size:20px;font-weight:600;border:2px dashed var(--accent);
+  border-radius:inherit;pointer-events:none;background:color-mix(in srgb,var(--surface) 92%,var(--accent));color:var(--accent-link)
+}
+.ft-send #sendError {text-align:center;color:var(--state-danger);max-width:440px;margin:0 auto;overflow-wrap:anywhere}
+.ft-send #sendNotice:empty {display:none}
+.ft-send #sendNotice {font-size:var(--font-size-body);color:var(--muted)}
+.ft-send .send-review .btn {height:38px;min-width:112px;border-radius:7px}
+.ft-send .send-commands {justify-content:center;flex-wrap:wrap;gap:9px}
+.ft-send .send-upload {display:flex;align-items:center;gap:16px;width:min(320px,100%);font-variant-numeric:tabular-nums}
+.ft-send progress {flex:1;min-width:0;height:10px;accent-color:var(--accent)}
+.ft-send .send-log {
+  min-width:0;min-height:0;border-radius:16px;overflow:hidden;padding:0 22px;
+  margin:var(--inset) var(--inset) var(--inset) 0;
+  display:flex;flex-direction:column;position:relative;background:color-mix(in srgb,var(--surface) 95%,var(--text-primary))
+}
+.ft-send .send-log header {display:flex;align-items:center;justify-content:space-between;flex:none;min-height:72px}
+.ft-send .send-log h2 {font-size:var(--workbench-subheading);font-weight:600}
+.ft-send #sendEmpty {flex:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;color:var(--muted);padding:8px 0 58px}
+.ft-send #sendEmpty svg {width:44px;height:44px;stroke-width:2.4;color:var(--text-subtle);opacity:.7}
+html[data-ft-theme="light"] .ft-send .send-log {background:#f0f3f8}
+.ft-send .send-open,.ft-send .send-remove {
+  display:grid;place-items:center;flex:none;width:32px;height:32px;border:0;background:transparent;
+  color:var(--muted);border-radius:8px;cursor:pointer;opacity:0;
+}
+.ft-send .send-remove::before {content:"";grid-area:1/1;width:17px;height:17px;background:currentColor;mask:url("/static/ui-icons/trash.svg") no-repeat center / contain}
+.ft-send .send-remove:hover {background:color-mix(in srgb,var(--state-danger) 11%,transparent);color:var(--state-danger)}
+.ft-send .send-row :is(.send-remove,.send-open) {position:absolute;right:0;pointer-events:none}
+.ft-send .send-row .send-open {right:37px;width:46px;padding:0;font:inherit;font-size:13px;font-weight:500;white-space:nowrap;color:var(--accent-link)}
+.ft-send .send-row-end {min-width:83px;justify-items:end}
+.ft-send .send-open:hover {color:var(--accent-link);background:color-mix(in srgb,var(--accent-link) 12%,transparent)}
+.ft-send .send-open:active {transform:scale(.92)}
+.ft-send .send-row:has(.send-remove):is(:hover,:focus-within) .send-row-end {opacity:0}
+.ft-send :is(.send-row,.send-selected):is(:hover,:focus-within) :is(.send-remove,.send-open) {opacity:1;pointer-events:auto}
+.ft-send .send-remove:active {transform:scale(.92)}
+.ft-send .send-selected {border-radius:10px;padding:6px 0 6px 8px}
+.ft-send .send-selected:hover,.ft-send .send-selected:focus-within {background:var(--workbench-hover)}
+.ft-send .send-selected::before {content:"";width:24px;flex:none}
+@media (hover:none) {
+  .ft-send .send-selected::before {display:none}
+  .ft-send :is(.send-remove,.send-open) {opacity:1}
+  .ft-send .send-row :is(.send-remove,.send-open) {position:static;pointer-events:auto}
+  .ft-send .send-row .send-row-end {min-width:0}
+  .ft-send .send-row:has(.send-remove):is(:hover,:focus-within) .send-row-end {opacity:1}
+}
+.ft-send #sendHistory {overflow:auto;scrollbar-width:thin;flex:1;min-height:0}
+.ft-send #sendHistory ul {list-style:none}
+.ft-send .send-row {display:flex;align-items:center;gap:12px;padding:18px 0;border-bottom:1px solid var(--workbench-divider);position:relative}
+.ft-send .send-row-body {display:grid;gap:5px;min-width:0;flex:1}
+.ft-send .send-row strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550;min-width:0}
+.ft-send .send-row-meta,.ft-send .send-row-end {font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.ft-send .send-row-end {text-align:right;flex:none;display:grid;gap:5px}
+.ft-send .send-row-end span {color:var(--text-primary)}
+.ft-send .send-row-end [data-active=true] {color:var(--accent-link)}
+.ft-send .send-row-end [data-failed=true] {color:var(--state-danger)}
+.ft-send .send-paper {
+  --sheet-color:var(--action-fill);position:relative;isolation:isolate;flex:none;width:34px;height:41px;
+  display:flex;justify-content:center;align-items:flex-end;padding-bottom:6px;
+  font:bold 10px/1.2 var(--font-family-ui);color:white;letter-spacing:-.05em;
+  border-radius:5px;background:linear-gradient(150deg,color-mix(in srgb,var(--sheet-color) 82%,white),var(--sheet-color) 75%);
+  clip-path:polygon(0 0,70% 0,100% 26%,100% 100%,0 100%)
+}
+.ft-send .send-paper::after {content:"";position:absolute;right:0;top:0;width:30%;height:26%;background:#ffffff75;border-radius:0 0 0 3px}
+.ft-send .send-paper[data-kind=pdf] {--sheet-color:#c03c37}
+.ft-send .send-paper:is([data-kind=xlsx],[data-kind=csv]) {--sheet-color:#187b63}
+.ft-send .send-paper[data-kind=txt] {--sheet-color:#586a84}
+.ft-send .send-paper:is([data-kind=jpg],[data-kind=png],[data-kind=jpeg]) {--sheet-color:#7060ba}
+.ft-send .send-selected {display:flex;align-items:center;gap:10px;margin:8px 0;max-width:100%;min-width:0}
+.ft-send .send-selected strong {font-weight:560;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ft-send #sendSize {white-space:nowrap;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.ft-send #sendFileIcon {width:27px;height:33px;font-size:9px;padding-bottom:4px}
+.ft-send #sendNotice {max-width:min(95%,460px);text-wrap:balance}
+.ft-send[data-phase="review"] #sendNotice[data-privacy] {
+  display:inline-flex;align-items:center;gap:6px;line-height:20px;
+  font-size:12px;font-weight:400;color:var(--muted);
+}
+.ft-send[data-phase="review"] #sendNotice[data-privacy]::before {
+  content:"";width:15px;height:15px;flex:none;background:currentColor;
+  mask:url("/static/ui-icons/eye-off.svg") center / contain no-repeat;
+}
+.ft-send .send-review {container:ftReview / inline-size;min-width:0;max-width:100%;align-self:center;justify-self:center;width:min(100%,548px)}
+.ft-send #sendNow {height:40px;min-width:156px}
+.ft-send #sendCancel {color:var(--muted)}
+.ft-send .send-review .send-commands {margin:10px 0 0}
+.ft-send .send-guide {
+  --phone-size:min(260px,53cqw);--entry-size:min(40cqw,204px);--entry-gap:clamp(12px,6cqw,34px);
+  display:flex;align-items:center;justify-content:center;gap:var(--entry-gap);width:100%;margin-bottom:8px;
+}
+/* The original square JPEG is kept byte for byte. Alpha follows luminance
+   on the dot field only. The two colour marks use their original pixels. */
+.ft-send .send-entry {position:relative;width:var(--entry-size);aspect-ratio:1;flex:none;user-select:none}
+.ft-send #sendMiniCode {display:block;width:100%;height:auto;filter:url(#ftPale)}
+html[data-ft-theme="light"] .ft-send #sendMiniCode {filter:url(#ftNavy)}
+.ft-send .send-guide:not(.has-code) .send-entry {display:none}
+.ft-send .send-ink {width:0;height:0;position:absolute}
+.ft-send .send-entry::before,.ft-send .send-entry::after {
+  content:"";position:absolute;inset:0;z-index:1;
+  background:url("/static/transfer-mini-code.jpg") center / 100% 100% no-repeat;pointer-events:none;
+}
+.ft-send .send-entry::before {clip-path:inset(31.5% 31.7% 31.7% 31.55% round 8.4%)}
+.ft-send .send-entry::after {clip-path:circle(9.24% at 80.05% 80.05%)}
+.ft-send .wx-guide {position:relative;z-index:2;width:var(--phone-size);max-width:100%;pointer-events:none;user-select:none}
+.ft-send .wx-phone {
+  position:relative;width:100%;height:231px;border-radius:28px 28px 0 0;
+  padding:9px 8px 0;overflow:hidden;background:#ededed;isolation:isolate;
+  color:#151515;font-size:12px;line-height:1.25;box-shadow:inset 0 1px 0 #fff;
+  mask-image:linear-gradient(black 0 76%,transparent 100%);
+}
+.ft-send .wx-status {display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-size:10px}
+.ft-send .wx-status b {color:#161616;font-weight:600}
+.ft-send .wx-status svg {width:44px;height:12px}
+.ft-send .wx-bar {position:relative;display:grid;place-items:center;height:33px;font-weight:600;font-size:13px}
+.ft-send .wx-plus {position:absolute;right:3px;display:grid;place-items:center;width:20px;height:20px}
+.ft-send .wx-plus svg {width:16px;height:16px;stroke-width:1.4}
+.ft-send .wx-search {position:relative;display:flex;gap:4px;align-items:center;justify-content:center;background:#fff;border-radius:5px;color:#989898;font-size:11px;height:23px;margin:3px 0 7px}
+.ft-send .wx-search b {display:none;font-weight:500;color:#1b1b1b}
+.ft-send .wx-search svg {width:12px;height:12px}
+.ft-send .wx-list {display:grid;padding-inline:5px}
+.ft-send .wx-list i {position:relative;display:block;height:42px;border-top:1px solid #00000008}
+.ft-send .wx-list i::before,.ft-send .wx-list i::after {content:"";position:absolute;left:0;top:7px;border-radius:5px;width:28px;height:28px;background:#d2dbe4}
+.ft-send .wx-list i:nth-child(2)::before {background:#d1ded6}
+.ft-send .wx-list i:nth-child(3)::before {background:#e4d9ce}
+.ft-send .wx-list i::after {top:12px;left:37px;width:55px;height:5px;background:#bdc4cd;box-shadow:0 12px #d5d9dd,18px 12px #d5d9dd,38px 12px #d5d9dd}
+.ft-send .wx-list i:nth-child(2)::after {width:78px}
+.ft-send .wx-list i:nth-child(3)::after {width:43px}
+.ft-send .wx-results {position:absolute;inset:86px 8px auto;background:#fff;display:flex;border-radius:7px;box-shadow:0 2px 10px #00000008;align-items:flex-start;gap:9px;padding:14px;text-align:left}
+.ft-send .wx-results span {color:#151515}
+.ft-send .send-guide:not(.has-code) .wx-list {opacity:.38}
+.ft-send .wx-results img {width:32px;height:32px;border-radius:8px}
+.ft-send .wx-results small {display:block;font-size:10px;color:#767676;margin-top:3px}
+.ft-send .wx-popup {position:absolute;right:7px;top:54px;background:#464646;color:white;border-radius:7px;box-shadow:0 4px 16px #0002;transform-origin:90% top;padding:0 11px;font-size:12px}
+.ft-send .wx-popup::before {content:"";position:absolute;top:-4px;right:10px;width:9px;height:9px;transform:rotate(45deg);background:inherit}
+.ft-send .wx-popup span {position:relative;display:flex;align-items:center;gap:10px;height:33px;width:84px}
+.ft-send .wx-popup span+span::before {content:"";position:absolute;inset:0 0 auto 23px;height:1px;background:#ffffff15}
+.ft-send .wx-popup svg {width:15px;height:15px}
+.ft-send .wx-scan {color:#fff}
+.ft-send .send-guide:not(.has-code) .wx-popup,.ft-send .has-code .wx-results {display:none}
+.ft-send .send-guide:not(.has-code) .wx-search span {display:none}
+.ft-send .send-guide:not(.has-code) .wx-search b {display:block}
+.ft-send .has-code .wx-plus::after,.ft-send .wx-scan::after,.ft-send .send-guide:not(.has-code) .wx-search::after,.ft-send .wx-results::after {
+  content:"";position:absolute;aspect-ratio:1;width:23px;border:1.5px solid #07c160;border-radius:50%;
+  background:#07c16021;box-shadow:0 0 0 5px #07c16020;
+}
+.ft-send .wx-scan::after {right:2px;width:13px;background:#07c16080;border-color:#61eb97}
+.ft-send .wx-results::after {left:90px;top:22px;width:18px}
+.ft-send .send-guide:not(.has-code) .wx-search::after {opacity:0}
+.ft-send[data-playing] .send-main {padding:12px}
+.ft-send[data-playing] .send-drop {border-radius:10px;padding:0;min-height:min-content;background:var(--surface)}
+.ft-send[data-playing] .send-drop::before {display:none}
+.ft-send .send-screen {display:flex;align-items:center;justify-content:center;flex-direction:column;gap:16px;min-width:0}
+.ft-send .send-code-box {position:relative;--send-size:min(100%,870px,max(250px,100cqh - 103px));width:var(--send-size);padding:7px;background:white;border-radius:11px;box-shadow:0 3px 16px var(--shadow-color)}
+.ft-send #sendCode {display:block;width:100%;height:auto;image-rendering:pixelated;aspect-ratio:1}
+.ft-send #sendBatch {font-size:var(--font-size-meta);line-height:1.5;text-align:center;color:var(--muted)}
+.ft-send #sendBatch[hidden] {display:none}
+.ft-send .send-screen[data-batch] {gap:10px}
+.ft-send .send-screen[data-batch] .send-code-box {max-height:100%;width:min(100%,344px,max(216px,100cqh - 138px))}
+.ft-send .send-screen[data-preparing] #sendCode {visibility:hidden}
+.ft-send .send-screen[data-preparing] .send-code-box {background:var(--panel);box-shadow:none}
+.ft-send .send-screen[data-preparing] .send-code-box::after {content:"正在准备下一批…";position:absolute;inset:0;display:grid;place-items:center;font-size:var(--font-size-meta);color:var(--muted)}
+.ft-send .send-part-actions {display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+.ft-send .send-part-actions [hidden] {display:none}
+.ft-send .send-screen[data-part] {gap:10px}
+.ft-send .send-screen[data-part] .send-code-box {--send-size:min(100%,870px,max(240px,100cqh - 137px));width:var(--send-size)}
+@container transfer (width < 880px) {
+  .ft-send .send-screen[data-part] .send-code-box {--send-size:min(100%,870px,max(210px,100cqh - 189px));width:var(--send-size)}
+  .ft-send .send-part-actions {max-width:100%;row-gap:6px}
+}
+.ft-send .send-screen[data-part][data-preparing] .send-code-box::after {content:"正在准备分片…"}
+.ft-send .send-screen[data-part] #sendBatch {font-size:var(--font-size-body);line-height:1.55;max-width:100%}
+.ft-send .send-screen[data-part] .btn {min-height:38px;min-width:92px;border-radius:8px}
+.ft-send .send-screen[data-part] #sendEnd {min-width:104px;color:var(--muted)}
+.ft-send #sendEnd {min-height:36px;min-width:124px;border-radius:8px}
+.ft-send[data-ticket] .send-code-box {max-width:344px}
+@container transfer (width < 940px) {
+  .ft-send .send-body {grid-template-columns:minmax(0,1fr) clamp(244px,35%,316px)}
+  .ft-send .send-main {padding:14px}
+  .ft-send .send-log {margin:14px 14px 14px 0;padding-inline:14px}
+  .ft-send .send-drop {padding:18px 12px}
+  .ft-send .send-row {gap:8px}
+  .ft-send .send-selected {gap:7px}
+}
+@container transfer (width < 700px) {
+  .ft-send .send-body {grid-template-columns:1fr;grid-template-rows:minmax(min-content,1fr) auto;overflow:auto}
+  .ft-send .send-main {overflow:visible}
+  .ft-send .send-log {margin:0 14px 14px;max-height:36cqh;padding-inline:16px}
+  .ft-send .send-log header {min-height:44px}
+  .ft-send #sendEmpty {flex-direction:row;gap:8px;padding:0 0 20px}
+  .ft-send #sendEmpty svg {width:23px;height:23px}
+  .ft-send .send-tools {gap:6px}
+  .ft-send .send-art {max-height:min(140px,19cqh)}
+  .ft-send .send-code-box {--send-size:min(100%,max(240px,100cqh - 166px));width:var(--send-size)}
+  .ft-send .send-screen[data-part] .send-code-box {--send-size:min(100%,max(220px,100cqh - 177px));width:var(--send-size)}
+  .ft-send .send-part-actions {gap:6px}
+  .ft-send .send-screen[data-part] .btn {padding-inline:10px;min-width:76px}
+}
+/* Keep the portrait optical raster and the part controls visible together.
+   The width is quantized below in whole physical modules. Height follows
+   the canvas ratio, so each cell has the same pitch in both directions. */
+.ft-send .send-screen[data-grid="181"] #sendCode {aspect-ratio:181 / 317}
+.ft-send .send-screen[data-grid="181"] .send-code-box {
+  --band-reserve:126px;
+  --send-size:min(100%,max(var(--send-step), (100cqh - var(--band-reserve)) * 181 / 317) + 14px);
+  box-sizing:border-box;
+  width:var(--send-size);
+}
+@container transfer (width < 880px) {
+  .ft-send .send-screen[data-grid="181"] .send-code-box {--band-reserve:178px}
+}
+/* Three protected groups in a single portrait raster. The measured
+   size overrides the fallback on hosts without CSS round() as well. */
+.ft-send .send-screen[data-grid="188"] #sendCode {
+  aspect-ratio:188 / 353;
+  height:var(--tile-height,auto);
+}
+.ft-send .send-screen[data-grid="188"] .send-code-box {
+  --send-size:min(100%,max(var(--send-step), (100cqh - 126px) * 188 / 353) + 14px);
+  box-sizing:border-box;
+  width:var(--tile-width,var(--send-size));
+  flex:none;
+}
+/* FTS4 is one square raster. All nine regions share the same quiet zone.
+   CSS never stretches a portrait buffer to fill this box. */
+.ft-send .send-screen[data-grid="212"] #sendCode {aspect-ratio:1;height:auto}
+.ft-send .send-screen[data-grid="212"] .send-code-box {
+  box-sizing:border-box;
+  width:var(--tile-width,min(100%,max(212px,100cqh - 126px)));
+  flex:none;
+}
+/* One line beneath a square code where this makes another complete
+   display pixel per cell possible. The four-cell quiet zone in the actual
+   image is untouched. Large type and narrow windows keep the stacked footer. */
+.ft-send[data-playing] .send-main:has(.send-screen[data-grid="212"][data-wide-footer]) {
+  padding-block:2px;
+}
+.ft-send .send-screen[data-grid="212"][data-wide-footer] {
+  display:grid;grid-template-columns:max-content max-content;place-items:center;
+  gap:4px 16px;justify-content:center;align-content:center;
+}
+.ft-send .send-screen[data-grid="212"][data-wide-footer] .send-code-box {
+  grid-column:1/-1;padding:3px;width:calc(var(--tile-height) + 6px);
+}
+.ft-send .send-screen[data-grid="212"][data-wide-footer] #sendBatch {
+  white-space:nowrap;max-width:none;justify-self:end;font-variant-numeric:tabular-nums;
+}
+.ft-send .send-screen[data-grid="212"][data-wide-footer] .send-part-actions {
+  justify-self:start;flex-wrap:nowrap;
+}
+.ft-send .send-screen[data-grid="212"][data-wide-footer] .send-part-actions :is(.btn,#sendEnd) {
+  min-height:32px;padding-block:4px;
+}
+.ft-send .send-screen[data-grid="212"][data-wide-footer] button:focus-visible {
+  outline-offset:0;
+}
+/* Four quiet-zone cells on each edge are included in the pitch.
+   The additional 14 pixels are the white frame, not part of the raster. */
+@supports (width:round(down,100%,1px)) {
+  .ft-send .send-screen[data-grid]:not([data-grid="188"]):not([data-grid="212"]) .send-code-box {
+    box-sizing:border-box;
+    width:min(100%,round(down,max(var(--send-step),var(--send-size) - 14px),var(--send-step)) + 14px);
+  }
+}
+@container transfer (height < 612px) {
+  .ft-send .send-review {gap:5px}
+  .ft-send .send-guide {margin:0}
+  .ft-send .wx-phone {height:208px}
+  .ft-send .send-drop {padding-block:12px}
+  .ft-send .send-review h2 {font-size:19px}
+}
+/* Reserve both widths from the start. Two independently centered layers
+   separate only after the tap demonstration. No controls move with them. */
+.ft-send .has-code .wx-guide {
+  animation:ft-open-space 1.2s 3.2s cubic-bezier(.38,0,.16,1) both;
+}
+.ft-send .has-code .send-entry {
+  animation:ft-entry 1.34s 3.42s cubic-bezier(.33,0,.18,1) both;
+}
+@keyframes ft-open-space {
+  from {transform:translateX(calc((var(--entry-size) + var(--entry-gap))/2))}
+  to {transform:none}
+}
+@keyframes ft-entry {
+  0% {opacity:0;visibility:hidden;transform:translateX(calc((var(--phone-size) + var(--entry-gap))/-2))}
+  1% {opacity:0;visibility:visible}
+  100% {opacity:1;visibility:visible;transform:none}
+}
+@media (prefers-reduced-motion:reduce) {
+  /* Retain the two stages without intermediate movement or pulsing. */
+  .ft-send .has-code :is(.wx-guide,.send-entry) {animation-duration:0s;animation-delay:3.2s}
+  .ft-send .has-code .wx-plus::after {display:none}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .ft-send .send-pick,.ft-send .send-review,.ft-send .send-drag {animation:ft-send-in .22s var(--interaction-ease)}
+  .ft-send .send-row-end,.ft-send .send-open,.ft-send .send-remove,.ft-send .send-selected {transition:opacity .15s ease-out,color .14s ease-out,background .14s ease-out,transform .14s ease-out}
+  .ft-send .wx-popup,.ft-send .wx-results {animation:ft-menu 3.6s cubic-bezier(.2,.76,.16,1) 1 both}
+  .ft-send .has-code .wx-plus::after,.ft-send .send-guide:not(.has-code) .wx-search::after {animation:ft-touch 3.6s ease-out 1 both}
+  .ft-send .wx-results::after {animation:ft-choose 3.6s ease-out 1 both}
+  .ft-send .wx-scan::after {animation:ft-target 1.85s 1.16s ease-in-out infinite both}
+  .ft-send .wx-scan-ray {animation:ft-scan 1.85s 1.16s ease-in-out infinite both}
+  @keyframes ft-target {
+    0% {opacity:0;transform:scale(1.23)}
+    25% {opacity:1;transform:scale(.81)}
+    54% {opacity:.83;transform:scale(1.04)}
+    92%,100% {opacity:0;transform:scale(1.23)}
+  }
+  @keyframes ft-scan {
+    0%,100% {transform:translateY(0);stroke:currentColor}
+    22% {transform:translateY(-5px);stroke:#86ebb6}
+    67% {transform:translateY(5px);stroke:#86ebb6}
+  }
+  .ft-send .send-guide:not(.has-code) .wx-search b {animation:ft-query 3.6s ease 1 both}
+  @keyframes ft-send-in {from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+  @keyframes ft-touch {0%,8%{opacity:0;transform:scale(1.5)}18%{opacity:1;transform:scale(.85)}30%,100%{opacity:0;transform:scale(1.6)}}
+  @keyframes ft-menu {0%,21%{transform:scale(.93) translateY(-6px);opacity:0}29%,100%{transform:none;opacity:1}}
+  @keyframes ft-choose {0%,34%{opacity:0;transform:scale(1.4)}46%{opacity:1;transform:scale(.8)}64%,100%{opacity:.75;transform:scale(1.08)}}
+  @keyframes ft-query {0%,16%{clip-path:inset(0 100% 0 0)}21%{clip-path:inset(0 50% 0 0)}27%,100%{clip-path:inset(0)}}
+}
+@container ftReview (width < 365px) {
+  .ft-send .wx-phone {height:206px}
+  .ft-send .wx-status {padding-inline:8px}
+  .ft-send .send-selected::before {display:none}
+  .ft-send #sendInstruction {font-size:18px}
+}

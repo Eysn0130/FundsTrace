@@ -192,6 +192,7 @@ function selectCase(caseId) {
   caseWorkspace?.revoke();
   resetNodeWorkspace();
   cancelGraphLayout();
+  window.FundsFileTransfer?.revoke();
   state.caseId = Number(caseId);
   state.caseGeneration += 1;
   state.canvasId = 0;

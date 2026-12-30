@@ -1,5 +1,12 @@
 'use strict';
 
+// Only Main consumes this launch credential. Remove it before starting any
+// child or loading a module that could inherit the launch environment.
+const synthetic = process.argv.includes('--synthetic');
+const modelTrial = process.argv.includes('--model-trial');
+const transferUploadKey = synthetic || modelTrial ? '' : process.env.FT_TRANSFER_UPLOAD_KEY || '';
+delete process.env.FT_TRANSFER_UPLOAD_KEY;
+
 const { app, BrowserWindow, Menu, dialog, session, screen, ipcMain, nativeTheme, shell, webFrameMain } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
@@ -18,10 +25,10 @@ const { createStartup, waitForWorkbench, agentStartup } = require('./startup.cjs
 const { createWindowShell, HEIGHT: TITLEBAR_HEIGHT } = require('./window-shell.cjs');
 const appearance = require('./appearance.cjs');
 const sourceCopies = require('./source-copies.cjs');
+const transfers = require('./file-transfer.cjs');
 const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
-const synthetic = process.argv.includes('--synthetic');
 // The Agent panel ships with the installed app and has no off switch in settings (it collapses; maintainer 12-10).
 // --no-agent remains available for one recovery start if the bundled runtime is damaged.
 // Synthetic development runs opt in with --agent-workbench.
@@ -32,7 +39,6 @@ function agentPanelWanted() {
   return AGENT_PANEL_DEFAULT;
 }
 let agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
-const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
 const isolatedRoot = trialRoot || (agentWorkbench && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
 if (isolatedRoot) {
@@ -50,7 +56,7 @@ app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
 let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
-let sourceCopyService, modelService, harnessSettings, workbenchStartHost, notifyHarnessChangeSoon;
+let sourceCopyService, modelService, harnessSettings, workbenchStartHost, notifyHarnessChangeSoon, transferHost;
 // The Harness tree's unpacking (runtime-unpack.cjs), stopped first on quit so its tar never outlives the app.
 let harnessUnpack;
 const owned = new Set();
@@ -184,6 +190,7 @@ else {
       // Stop the Harness tree's unpacking first; whatever it does, the rest of the shutdown still runs.
       try { harnessUnpack?.close?.(); } catch (error) { console.error('[agent-workbench] unpack stop failed:', error?.message); }
       try {
+        await transferHost?.dispose();
         await preparation?.catch(() => {});
         // File close was approved above. Let the windows release their
         // renderers before stopping the servers those renderers still use.
@@ -228,6 +235,12 @@ else {
       } : preferenceStore(app.getPath('userData'));
       const savedWindow = readWindowState(preferences.getItem('fund_window_state'));
       let origin, token, backendOrigin;
+      transferHost = transfers.createTransferHost({
+        uploadKey: transferUploadKey,
+        profileDirectory: synthetic || modelTrial ? null : app.getPath('userData'),
+        allowed: event => !quitting && updates.allowed(event, origin, owned),
+      });
+      ipcMain.handle(transfers.CHANNEL, transferHost.handle);
       let startup;
       const savedAppearance = () => appearance.readAppearance(preferences.getItem('fund_appearance')) || appearance.DEFAULT;
       const resolvedAppearance = () => appearance.resolveAppearance(savedAppearance(), nativeTheme?.shouldUseDarkColors ?? true);
@@ -387,6 +400,7 @@ else {
           contents.once('destroyed', () => agentGateway?.forget(contentsId));
         }
         windows.add(win); owned.add(contentsId);
+        transferHost.watch(contents);
         let displayId = display.id, fitting = false;
         let normalBounds = savedBounds || Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, initialBounds[key]]));
         let maximized = remember && savedWindow?.maximized === true;

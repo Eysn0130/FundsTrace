@@ -164,6 +164,100 @@ test('workspace list waits for the Host and discards a switch away and back whil
   assert.equal(state.loaded,true);
 });
 
+function transferPreview(id, preview, harness) {
+  const source = fs.readFileSync(path.join(__dirname, '../../docs/prototypes/agent-workbench/outputs.js'), 'utf8');
+  const methods = source.slice(source.indexOf('function openTransfer('), source.indexOf('// Mount only the current case'));
+  const makeFrame = () => ({ contentDocument:{}, contentWindow:{}, hasAttribute:()=>false, removeAttribute(){} });
+  const caseFrame = makeFrame(), toolsFrame = makeFrame();
+  class File { constructor(name){ this.name = name; } }
+  const context = {caseId:id, generation:1};
+  const calls = [];
+  const state = {
+    caseFrame, toolsFrame, frame:caseFrame, caseId:id, generation:1, caseContext:()=>context,
+    nav:{page:'transfer'}, window:{fundsTransfer:{previewPath:file=>'/synthetic/'+file.name}},
+    meta:{diff:{}}, File, sync(){}, finishOpening(){}, enter(){state.nav.page='outputs';},
+    sessionFor:()=>null, page:{hasAttribute:()=>false}, body:{}, gone:{}, view:null, fileSession:null,
+    preparing(){}, cancelPrewarm:null, previousFile:null, fullScreen(){}, setTimeout(){}, TOOL_TABS:new Set(),
+    fileAddress:(session,path)=>session+path, unavailable:()=>calls.push('unavailable'),
+    dock:()=>({previewSession:preview, harnessPath:()=>{calls.push('case');return harness();},
+      toolsPath:()=>{calls.push('tools');return '/tools';}}),
+  };
+  const methodsUnderTest = vm.runInNewContext(methods+';({openTransfer,transferAddress})',state);
+  function open(name) {
+    state.nav.page='transfer';
+    assert(methodsUnderTest.openTransfer(new File(name)));
+  }
+  return {calls, context, state, open, address:methodsUnderTest.transferAddress, caseFrame, toolsFrame};
+}
+
+test('a cold case resolves the original only inside its own host, never the tools document', async () => {
+  const t=transferPreview('A',async()=>null,async()=>'/case-A/');
+  t.open('first.csv');
+  await new Promise(setImmediate);
+  assert.deepEqual(t.calls,['case']);
+  assert(t.caseFrame.src.startsWith('/case-A/'));
+  assert(!t.caseFrame.src.includes('first.csv'));
+  assert.equal(t.toolsFrame.src,undefined);
+  assert.equal(t.address(t.toolsFrame.contentWindow,1,'tool'),null);
+  assert.equal(t.address(t.caseFrame.contentWindow,1,'worker'),'worker/synthetic/first.csv');
+  t.context.caseId='B';
+  assert.equal(t.address(t.caseFrame.contentWindow,1,'worker'),null);
+  t.context.caseId='A';
+  t.context.generation+=2;
+  assert.equal(t.address(t.caseFrame.contentWindow,1,'worker'),null);
+});
+
+test('late session and host lookups lose the original across a switch back or a new Open', async () => {
+  for (const waitFor of ['session','path']) {
+    let resume;
+    const gate=new Promise(resolve=>{resume=resolve;});
+    const t=transferPreview('A',async()=>waitFor==='session'?gate:'S',async()=>gate);
+    t.open('old.txt');
+    await new Promise(setImmediate);
+    t.context.generation+=2;
+    resume(waitFor==='session'?'S':'/case-A/');
+    await new Promise(setImmediate);
+    assert.equal(t.caseFrame.src,undefined);
+    assert.equal(t.toolsFrame.src,undefined);
+    assert.equal(t.address(t.caseFrame.contentWindow,1,'S'),null);
+  }
+  const t=transferPreview('A',async()=>'S',async()=>'/case-A/');
+  t.open('first.csv');
+  await new Promise(setImmediate);
+  t.open('second.csv');
+  assert.equal(t.address(t.caseFrame.contentWindow,1,'S'),null);
+  await new Promise(setImmediate);
+  assert.equal(t.address(t.caseFrame.contentWindow,2,'different'),null);
+  assert.equal(t.address(t.caseFrame.contentWindow,2,'S'),'S/synthetic/second.csv');
+});
+
+test('only a file selected without an active case can use the tools session', async () => {
+  const t=transferPreview('',async()=>assert.fail('no case'),async()=>assert.fail('no case'));
+  t.open('public.txt');
+  await new Promise(setImmediate);
+  assert.deepEqual(t.calls,['tools']);
+  assert(t.toolsFrame.src.startsWith('/tools#'));
+  assert.equal(t.address(t.caseFrame.contentWindow,1,'S'),null);
+  assert.equal(t.address(t.toolsFrame.contentWindow,1,'S'),'S/synthetic/public.txt');
+  t.context.caseId='A';
+  assert.equal(t.address(t.toolsFrame.contentWindow,1,'S'),null);
+});
+
+test('URL launch restores only a registered transfer page, never an empty document host',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../../static/app-navigation.js'),'utf8');
+  const start=source.lastIndexOf('const requested=');
+  const boot=source.slice(start,source.indexOf('\n  });',start));
+  assert(start>0 && boot.includes('show('));
+  for(const [requested,registered,expected] of [
+    ['home',true,'home'],['transfer',true,'transfer'],['transfer',false,'home'],
+    ['outputs',true,'home'],['analysis',false,'analysis'],['accounts',false,'accounts']]){
+    let actual;
+    vm.runInNewContext(boot,{window:{FundsEarlyNavigation:{take:()=>requested}},
+      extraPages:new Set(registered?['transfer','outputs']:[]),show:s=>{actual=s;}});
+    assert.equal(actual,expected);
+  }
+});
+
 test('publishing a binding never reads a browser error document through its WindowProxy', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../docs/prototypes/agent-workbench/dock.js'), 'utf8');
   const start = source.indexOf('  function publish()');
@@ -276,6 +370,7 @@ test('cancelled quit keeps the live gateway and an approved update waits for the
     quitting:false,checkingQuit:false,quitApproved:false,shutdownComplete:false,installUpdate:true,
     previewFrame:()=>true,confirmAllFileWindows:async()=>false,preparation:null,temporaryRoot:null,
     agentGateway:{dispose:async()=>calls.push('gateway')},harnessUnpack:null,sourceCopyService:null,modelService:null,
+    transferHost:{dispose:async()=>calls.push('transfers')},
     harnessSettings:{dispose:async()=>{calls.push('settings');return true;}},
     backend:{stop:async()=>{calls.push('backend');return true;}},
     updateService:{snapshot:()=>({phase:'installing'}),install:()=>calls.push('install')},
@@ -286,10 +381,10 @@ test('cancelled quit keeps the live gateway and an approved update waits for the
   assert.deepEqual(calls,[]);
   ctx.quitApproved=true;
   await quit();
-  assert.deepEqual(calls,['close']);
+  assert.deepEqual(calls,['transfers','close']);
   contents.emit('destroyed');
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(calls,['close','gateway','settings','backend','install']);
+  assert.deepEqual(calls,['transfers','close','gateway','settings','backend','install']);
 });
 
 test('only the current live Session lends a canvas, and folding leaves the same registration alone', () => {

@@ -215,6 +215,53 @@ test('the workbench preserves business request identities and cannot act as Main
   }
 });
 
+test('only the desktop transfer worker GET forwards its exact worker destination', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const worker = '/static/transfer-worker.js';
+  const api = http.createServer((req,res) => {
+    if (req.url === '/api/cases') return res.end(JSON.stringify([{id:1,created_at:'SYN'}]));
+    res.setHeader('x-test-destination',req.headers['sec-fetch-dest'] ?? 'absent');
+    res.setHeader('x-test-route',req.headers['x-ft-harness'] ? 'host' : 'desktop');
+    res.end();
+  });
+  await new Promise(resolve => api.listen(0,'127.0.0.1',resolve));
+  const backendOrigin = 'http://127.0.0.1:' + api.address().port;
+  const startHost = async () => ({port:api.address().port,peer:'SYN',stop:async()=>{}});
+  const gateway = await createGateway({backendOrigin,bootstrap:'SYN-only',startHost});
+  const owner = gateway.headersFor(7);
+  // Keep the request target verbatim (including query and percent encoding).
+  function request(method,path,dest,headers=owner) {
+    const fields = dest === undefined ? headers : {...headers,'Sec-Fetch-Dest':dest};
+    return new Promise((resolve,reject) => {
+      http.request(gateway.origin,{method,path,headers:fields},res => {
+        res.on('error',reject);
+        res.on('end',()=>resolve([res.statusCode,res.headers['x-test-route'],res.headers['x-test-destination']]));
+        res.resume();
+      }).on('error',reject).end();
+    });
+  }
+  try {
+    const binding = await gateway.open(7,'1');
+    assert.deepEqual(await request('GET',worker,'worker'),[200,'desktop','worker']);
+    for (const [method,path,dest] of [
+      ['GET',worker,undefined], ['GET',worker,'Worker'], ['GET',worker,'script'],
+      ['GET',worker,'sharedworker'], ['GET',worker,['worker','worker']],
+      ['HEAD',worker,'worker'], ['POST',worker,'worker'],
+      ['GET',worker+'?v=1','worker'], ['GET',worker+'/','worker'],
+      ['GET','/static/%74ransfer-worker.js','worker'], ['GET','/static/transfer-engine.wasm','worker'],
+      ['GET','/api/graph','worker']
+    ]) {
+      assert.deepEqual(await request(method,path,dest),[200,'desktop','absent'],method+' '+path+' '+dest);
+    }
+    assert.deepEqual(await request('GET',binding+worker.slice(1),'worker'),[200,'host','absent']);
+    assert.equal((await request('GET',worker,'worker',{}))[0],403);
+    assert.equal((await request('GET',worker,'worker',{...owner,'Sec-Fetch-Site':'cross-site'}))[0],403);
+  } finally {
+    await gateway.dispose();
+    await new Promise(resolve => api.close(resolve));
+  }
+});
+
 test('an upstream close applies only to the proxy hop and a reused connection checks each request', async () => {
   const {createGateway} = await import('../harness/workbench/gateway.mjs');
   const api = http.createServer((req, res) => {

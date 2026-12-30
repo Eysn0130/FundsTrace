@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/static/desktop-models.css">
 <link rel="stylesheet" href="/static/navigation.css?v=canvas-panes-1">
 <link rel="stylesheet" href="/static/appearance.css">
+<link rel="stylesheet" href="/static/file-transfer.css">
 <link rel="stylesheet" href="/static/conversation-settings.css">
 <link rel="stylesheet" href="/static/entity-picker.css">
 <link rel="stylesheet" href="/static/entity-search.css">
@@ -55,6 +56,12 @@
     <span class="app-rail-glyph" aria-hidden="true">
       <svg viewBox="0 0 24 24" focusable="false"><use href="/static/ui-icons/rail-navigation.svg#analysis"></use></svg>
       <svg class="app-rail-solid" viewBox="0 0 24 24" focusable="false"><use href="/static/ui-icons/rail-navigation.svg#analysis-solid"></use></svg>
+    </span>
+  </button>
+  <button type="button" id="navTransfer" data-nav-page="transfer" aria-label="文件传输" title="文件传输">
+    <span class="app-rail-glyph" aria-hidden="true">
+      <svg viewBox="0 0 24 24" focusable="false"><use href="/static/ui-icons/rail-navigation.svg#transfer"></use></svg>
+      <svg class="app-rail-solid" viewBox="0 0 24 24" focusable="false"><use href="/static/ui-icons/rail-navigation.svg#transfer-solid"></use></svg>
     </span>
   </button>
   <div class="rail-spacer"></div>
@@ -504,7 +511,97 @@
     <div class="batch-menu node-menu" id="nodeMenu" role="menu" aria-label="账户操作" hidden><button id="ndRemove" type="button" role="menuitem">从图谱移出</button></div>
   </aside>
 </main>
-</div><iframe id="casesFrame" title="案件与导入" hidden></iframe><iframe id="analysisFrame" title="全案分析" hidden></iframe>
+</div>
+<section id="transferPage" class="ft-send" aria-label="文件传输" hidden>
+  <div class="send-tools" id="sendRoute">
+      <button id="sendComputer" type="button" class="btn" hidden>本机二维码</button>
+  </div>
+  <div class="send-body">
+    <main class="send-main">
+      <div id="sendDrop" class="send-drop">
+        <div id="sendPick" class="send-pick">
+          <img class="send-art" src="/static/transfer-art.svg" alt="" draggable="false">
+          <h2>发送到手机</h2>
+          <p>拖放文件到这里，或从电脑选择</p>
+          <button type="button" id="sendBrowse" class="btn primary send-primary">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v2M3 9h18c.8 0 1.2.6 1 1.5L20.6 18a2 2 0 0 1-2 1.6H5.5a2 2 0 0 1-2-1.6L2 10.5Q1.7 9 3 9Z"/></svg>选择文件
+          </button>
+          <span class="send-types">PDF、DOCX、XLSX、CSV、TXT、PNG、JPG · 单个文件最大 80 MiB</span>
+        </div>
+        <input id="sendPicker" type="file" accept=".pdf,.docx,.xlsx,.csv,.txt,.jpg,.jpeg,.png" hidden>
+        <div id="sendReview" class="send-review" hidden>
+          <div id="sendGuide" class="send-guide">
+            <div class="wx-guide" aria-hidden="true">
+              <div class="wx-phone">
+                <div class="wx-status"><b>9:41</b><svg viewBox="0 0 56 12"><path d="M2 10V9m4 1V7m4 3V5m4 5V2" stroke-width="2.6"/><path d="M20 4q7-6 14 0m-12 2.5q5-4 10 0M25 9q2-2 4 0m-2 1h.01" stroke-width="2"/><rect x="38" y="2" width="15" height="9" rx="2" stroke-width="1"/><path d="M41 6.5h9" stroke-width="5" stroke-linecap="square"/><path d="M55 5.5v2"/></svg></div>
+                <div class="wx-bar">微信<span class="wx-plus"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M7 12h10M12 7v10"/></svg></span></div>
+                <div class="wx-search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>搜索</span><b>循迹</b></div>
+                <div class="wx-list"><i></i><i></i><i></i><i></i></div>
+                <div class="wx-results"><img src="/static/logo.png" alt=""><span>循迹<small>小程序</small></span></div>
+                <div class="wx-popup">
+                  <span><svg viewBox="0 0 24 24"><path d="M5 18a9.4 8.5 0 1 1 4 2l-5 2z"/><path d="M8 11h.1m4 0h.1m4 0h.1" stroke-width="2.4"/></svg>发起群聊</span>
+                  <span><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20v-2c0-5 14-5 14 0v2M19 6v7m-3.5-3.5h7"/></svg>添加朋友</span>
+                  <span class="wx-scan"><svg viewBox="0 0 24 24"><path d="M8 3H5Q3 3 3 5v3m13-5h3q2 0 2 2v3M3 16v3q0 2 2 2h3m13-5v3q0 2-2 2h-3"/><path class="wx-scan-ray" d="M4 12h16"/></svg>扫一扫</span>
+                  <span><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m9 9 3 3 3-3m-6 4h6m-3-1v4"/></svg>收付款</span>
+                </div>
+              </div>
+            </div>
+            <div class="send-entry">
+              <svg width="0" height="0" aria-hidden="true" class="send-ink"><defs>
+                <filter id="ftPale" color-interpolation-filters="sRGB" x="0" y="0" width="1" height="1">
+                  <feColorMatrix type="matrix" values="0 0 0 0 .86  0 0 0 0 .92  0 0 0 0 1  -.32 -.64 -.14 0 1.09"/>
+                </filter>
+                <filter id="ftNavy" color-interpolation-filters="sRGB" x="0" y="0" width="1" height="1">
+                  <feColorMatrix type="matrix" values="0 0 0 0 .02  0 0 0 0 .10  0 0 0 0 .23  -.32 -.64 -.14 0 1.09"/>
+                </filter>
+              </defs></svg>
+              <img id="sendMiniCode" src="/static/transfer-mini-code.jpg" width="1280" height="1280" draggable="false" alt="循迹小程序码">
+            </div>
+          </div>
+          <h2 id="sendInstruction">在微信搜索「循迹」小程序</h2>
+          <div class="send-selected">
+            <span id="sendFileIcon" class="send-paper" aria-hidden="true"></span>
+            <strong id="sendName" dir="auto"></strong>
+            <span id="sendSize"></span>
+            <button type="button" class="send-remove" id="sendRemove" title="移除文件" aria-label="移除已选文件，返回文件传输首页"></button>
+          </div>
+          <div id="sendUpload" class="send-upload" hidden>
+            <progress max="100" aria-label="上传进度"></progress><output></output>
+          </div>
+          <p id="sendNotice"></p>
+          <div class="send-commands">
+            <button type="button" class="btn primary" id="sendNow">开始传输</button>
+          </div>
+          <button type="button" class="send-link" id="sendCancel">取消</button>
+        </div>
+        <div id="sendScreen" class="send-screen" hidden>
+          <div class="send-code-box">
+            <canvas id="sendCode" width="1" height="1" role="img" aria-label="手机接收码"></canvas>
+          </div>
+          <div id="sendBatch" role="status" aria-live="polite" hidden></div>
+          <div class="send-part-actions">
+            <button type="button" class="btn" id="sendPrevPart" aria-describedby="sendBatch" hidden>上一片</button>
+            <button type="button" class="btn primary" id="sendNextPart" aria-describedby="sendBatch" hidden>下一片</button>
+            <button type="button" class="btn" id="sendEnd">结束并返回</button>
+          </div>
+        </div>
+        <div class="send-drag" hidden>松开以选择文件</div>
+        <div id="sendError" role="alert" hidden></div>
+      </div>
+    </main>
+    <aside class="send-log" aria-labelledby="sendLogHeading">
+      <header>
+        <h2 id="sendLogHeading">传输记录</h2>
+      </header>
+      <div id="sendEmpty">
+        <svg aria-hidden="true" viewBox="0 0 48 48"><path d="M11 13a17 17 0 1 1-3 16M6 8l1 10 10-1M24 14v11l7 4"/></svg>
+        <span>暂无传输记录</span>
+      </div>
+      <div id="sendHistory" hidden><ul></ul></div>
+    </aside>
+  </div>
+</section>
+<iframe id="casesFrame" title="案件与导入" hidden></iframe><iframe id="analysisFrame" title="全案分析" hidden></iframe>
 <div id="pageOpening" role="status" hidden><div class="ft-loading-mark"><span>正在打开页面</span></div><span>页面响应较慢，可先返回主页</span></div>
 </div></div>
 <div hidden id="legacyActions">
@@ -870,7 +967,8 @@
 <script src="/static/account-workspace.js"></script>
 <script src="/static/feedback-dialogs.js"></script>
 <script src="/static/feedback-workspace.js"></script>
-<script src="/static/app-navigation.js?v=canvas-panes-1"></script>
+<script src="/static/app-navigation.js?v=transfer-1"></script>
+<script src="/static/file-transfer.js"></script>
 <script src="/static/ui-dialogs.js?v=export-workspace-1"></script>
 <script src="/static/unified-import.js"></script>
 <script src="/static/workflow-ui.js?v=multi-import-1"></script>
