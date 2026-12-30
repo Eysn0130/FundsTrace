@@ -654,9 +654,10 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
                             "details": {"sheet": "", "source_row": str(position), "source_role": role,
                                         "financial_effect": "not_a_flow" if valid or uneven else "undetermined",
                                         "reason": detail, **contract_details}})
-            if valid and evidence:
+            if valid and (evidence or role == "account" and table_import.table_structure_reading.listed_cards()):
                 from . import evidence_resolution
-                value = evidence_resolution.auxiliary_evidence(header, cells, role, native_observations=native_observations)
+                value = (evidence_resolution.auxiliary_evidence(header, cells, role, native_observations=native_observations)
+                         if evidence else evidence_resolution.listed_card(header, cells))
                 if value:
                     records[-1]["details"][evidence_resolution.DETAIL_FIELD] = value
     except (UnicodeError, csv.Error, StopIteration, feedback_import.FeedbackImportError):

@@ -314,9 +314,12 @@ STANDALONE_MEASURE_FEEDBACK_PROFILE = "funds-trace-table-v133"
 AMBIGUOUS_CSV_SOURCE_PROFILE = "funds-trace-table-v185"
 STANDALONE_ACCOUNT_FEEDBACK_PROFILE = "funds-trace-table-account-feedback-v1"
 STANDALONE_SOURCE_AUXILIARY_PROFILE = "funds-trace-table-source-auxiliary-v1"
+# A bank's account list on its own, whose rows state whose their cards are; before, it was kept as the one above.
+STANDALONE_ACCOUNT_LIST_PROFILE = "funds-trace-table-account-list-v1"
+STANDALONE_SOURCE_PROFILES = frozenset({STANDALONE_SOURCE_AUXILIARY_PROFILE, STANDALONE_ACCOUNT_LIST_PROFILE})
 STANDALONE_SOURCE_ROLES = frozenset({"account", "client", "subaccount", "manifest"})
 STANDALONE_MATERIAL_PROFILES = frozenset({STANDALONE_FEEDBACK_PROFILE, STANDALONE_SUBACCOUNT_PROFILE,
-    STANDALONE_SOURCE_AUXILIARY_PROFILE,
+    *STANDALONE_SOURCE_PROFILES,
     STANDALONE_ACCOUNT_FEEDBACK_PROFILE,
     CHECKED_SUBACCOUNT_PROFILE, REPORTED_SUBACCOUNT_FIELDS_PROFILE, STANDALONE_REPORTED_GROUPS_PROFILE, *STANDALONE_ADDRESS_FEEDBACK_PROFILES,
     STANDALONE_MEASURE_FEEDBACK_PROFILE, REPORTED_PERSONNEL_FEEDBACK_PROFILE, SCOPED_CLIENT_FEEDBACK_PROFILE})
@@ -6644,14 +6647,16 @@ def _bytes(source):
 
 
 def _standalone_source_role(header):
-    from . import table_archive
+    from . import feedback_import, table_archive
     signature = frozenset(cell.strip() for cell in header)
-    role = table_archive._SOURCE_AUXILIARY.get(signature)
+    accounts = (table_archive.AUXILIARY_SCHEMAS["account"], feedback_import.SCHEMAS["account"])
+    role = table_archive._SOURCE_AUXILIARY.get(signature) or ("account" if signature in map(frozenset, accounts) else None)
     return role if role in STANDALONE_SOURCE_ROLES and len(signature) == len(header) else None
 
 
-def standalone_source_auxiliary(source, suffix):
-    """Register a closed CSV as reported material only, without binding identities."""
+def standalone_source_auxiliary(source, suffix, profile=None):
+    """Register a closed CSV as reported material only. The rows of an account list also state whose their cards are
+    (evidence_resolution.listed_card), unless the file was registered before they did (``profile``)."""
     if suffix != ".csv":
         return None
     from . import table_archive
@@ -6673,11 +6678,18 @@ def standalone_source_auxiliary(source, suffix):
         role = _standalone_source_role(rows[0])
         if not role or len(rows) < 2 or _locate_header(rows, VOUCHER_REFERENCE_PROFILE)[0] is not None:
             return None
-    profile = STANDALONE_SOURCE_AUXILIARY_PROFILE
-    plan = table_archive._auxiliary(raw, "table.csv", rows[0], encoding, role, delimiter=delimiter,
-                                    checked_rows=islice(rows, 1, None))
+    profile = profile or (STANDALONE_ACCOUNT_LIST_PROFILE if role == "account" else STANDALONE_SOURCE_AUXILIARY_PROFILE)
+    listed = profile == STANDALONE_ACCOUNT_LIST_PROFILE
+    if listed and role != "account":
+        return None
+    with table_structure_reading.reading(listed):
+        plan = table_archive._auxiliary(raw, "table.csv", rows[0], encoding, role, delimiter=delimiter,
+                                        checked_rows=islice(rows, 1, None))
     plan["documents"][0].update(columns=_columns(rows[0], profile), header_rows=[1], source_rows=len(rows))
     plan.update(profile=profile, sheet="")
+    if listed:
+        from . import evidence_resolution
+        evidence_resolution.bind_families(plan)
     return refresh_stats(plan)
 
 

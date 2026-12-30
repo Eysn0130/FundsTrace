@@ -1281,10 +1281,10 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
     standalone_auxiliary, standalone_roles = {}, {}
-    if table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE in source_profiles.values():
+    if not table_import.STANDALONE_SOURCE_PROFILES.isdisjoint(source_profiles.values()):
         for source_id, filename, digest, mode, mapping, sheet in check.execute(
-                "select source_id,filename,sha256,mode,mapping_json,sheet from import_sources where parser_version=?",
-                [table_import.STANDALONE_SOURCE_AUXILIARY_PROFILE]).fetchall():
+                "select source_id,filename,sha256,mode,mapping_json,sheet from import_sources where parser_version in (?,?)",
+                sorted(table_import.STANDALONE_SOURCE_PROFILES)).fetchall():
             if mode != "B" or sheet or json.loads(mapping) or Path(filename).suffix.lower() not in ("", ".csv"):
                 _invalid("独立辅助资料不能声明资金映射或其他载体")
             standalone_auxiliary[source_id] = digest
@@ -2125,7 +2125,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
             if evidence_resolution.DETAIL_FIELD in details:
                 evidence = evidence_resolution.validate_evidence(details[evidence_resolution.DETAIL_FIELD])
                 expected_role = details.get("source_role") if role == "auxiliary" else "transaction"
-                if evidence["role"] != expected_role:
+                if evidence["role"] != expected_role and (evidence["role"], expected_role) != (evidence_resolution.MENTION, "account"):
                     _invalid("自动表格身份声明与来源角色不一致")
                 if flow_id is not None:
                     original = dict(zip(flow_fields, facts))

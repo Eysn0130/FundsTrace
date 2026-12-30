@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import db, mirror_blank_end, mirror_pairs
+from app import account_identity, db, mirror_blank_end, mirror_pairs
 from test_cross_source_support import register
 from test_ledger_identity import ACCOUNT, CARD, _busy
 from test_mirror_mutual import A, B, NAMES, OTHER, _rules
@@ -110,7 +110,7 @@ def test_a_third_row_of_the_number_takes_the_fold_back(client, make_case):
     ("邮储银行", "中国邮政储蓄银行股份有限公司", False), ("合成乙银行 合成支行", "合成乙银行", False), ("", "合成乙银行", False), ("建行", "合成乙银行", False),
     ("中国农业银行", "中国农业发展银行", True), ("浦发银行", "上海浦东发展银行", False), ("合成乙银行", "合成乙村镇银行", True)])
 def test_two_banks_are_told_apart_only_for_certain(one, other, two):
-    assert mirror_blank_end._two_banks(one, other) is mirror_blank_end._two_banks(other, one) is two
+    assert account_identity.two_banks(one, other) is account_identity.two_banks(other, one) is two
 
 
 @pytest.mark.parametrize("written,rules", [("合成丙银行", []), ("合成乙银行合成支行", ["serial"]), ("", ["serial"])])

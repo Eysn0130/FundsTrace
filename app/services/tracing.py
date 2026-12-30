@@ -2412,7 +2412,7 @@ def _journal_changes(case_id, batch_id):
         select distinct unnest(json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),['$.account','$.card'])) account
         from import_records r join import_source_operations o on r.case_id=o.case_id and r.source_id=o.source_id
         where r.case_id=? and o.batch_id=? and r.disposition in ('auxiliary','removed')
-          and json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),'$.role')='account'""",
+          and json_extract_string(json_extract_string(r.details_json,'$.resolution_evidence'),'$.role') in ('account','account_mention')""",
         [case_id, batch_id]) if row["account"]}
     change = {"clock": None, "own": None, "zoned": False}
     found = [{**change, "accounts": accounts}] if accounts else []

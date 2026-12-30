@@ -382,7 +382,8 @@ def _withheld_segments(case_id, segments, statements):
         return set()
     ids = sorted({flow_id for items in candidates.values() for _, covered in items for flow_id in covered})
     issuers = {}
-    for row in db.q_raw("""select s.flow_id,json_extract_string(e.details_json,'$.bank') issuer
+    for row in db.q_raw("""select s.flow_id,case when json_extract_string(e.details_json,'$.bank_listed') is null
+                then json_extract_string(e.details_json,'$.bank') end issuer
             from resolved_endpoints s
             join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id and e.kind='account'
             where s.case_id=? and s.role='self' and s.flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):

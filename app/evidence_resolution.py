@@ -25,7 +25,7 @@ import unicodedata
 import zlib
 
 from . import account_keys, analysis_snapshot, counterparty, db, table_direction_recheck, table_quotes, table_tiered_headers
-from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
+from .table_import import PAYMENT_SOURCE_PROFILE, STANDALONE_ACCOUNT_LIST_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
 CARD_PROJECTION = "endpoint-cards-v13-repeated-card"
@@ -35,7 +35,7 @@ TRIAL_LEAF_OCCURRENCE_PREFIX = "trial-leaf:"
 TABLE_PROFILE = "funds-trace-table-v20"
 ARCHIVE_PROFILE = "funds-trace-table-archive-v6"
 FEEDBACK_PROFILE = "funds-trace-bank-feedback-v6"
-PROFILES = frozenset((PAYMENT_SOURCE_PROFILE, TRIAL_MEMBER_ARCHIVE_PROFILE, *CSV_TAIL_FINANCIAL_PROFILES, *TRIAL_TABLE_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, table_tiered_headers.PROFILE, "funds-trace-table-archive-v66", "funds-trace-table-archive-v67", "funds-trace-table-archive-v68",
+PROFILES = frozenset((PAYMENT_SOURCE_PROFILE, STANDALONE_ACCOUNT_LIST_PROFILE, TRIAL_MEMBER_ARCHIVE_PROFILE, *CSV_TAIL_FINANCIAL_PROFILES, *TRIAL_TABLE_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, table_tiered_headers.PROFILE, "funds-trace-table-archive-v66", "funds-trace-table-archive-v67", "funds-trace-table-archive-v68",
                      "funds-trace-table-v78", "funds-trace-table-v79", "funds-trace-table-v80",
                      "funds-trace-table-v186", "funds-trace-table-v187", "funds-trace-table-v188",
                      "funds-trace-table-archive-v63", "funds-trace-table-archive-v64", "funds-trace-table-archive-v65",
@@ -44,11 +44,14 @@ PROFILES = frozenset((PAYMENT_SOURCE_PROFILE, TRIAL_MEMBER_ARCHIVE_PROFILE, *CSV
 _PROFILE_SQL = ",".join("?" for _ in PROFILES)
 # Neutral source endpoints participate in identity replay without changing the
 # ordinary profiles' financial occurrence identity or historical CSV bridge.
-OCCURRENCE_PROFILES = PROFILES - {PAYMENT_SOURCE_PROFILE, *CSV_TAIL_FINANCIAL_PROFILES, *TRIAL_TABLE_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, table_tiered_headers.PROFILE, "funds-trace-table-archive-v66", "funds-trace-table-v78", "funds-trace-table-v79",
+OCCURRENCE_PROFILES = PROFILES - {PAYMENT_SOURCE_PROFILE, STANDALONE_ACCOUNT_LIST_PROFILE, *CSV_TAIL_FINANCIAL_PROFILES, *TRIAL_TABLE_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, table_tiered_headers.PROFILE, "funds-trace-table-archive-v66", "funds-trace-table-v78", "funds-trace-table-v79",
                                   "funds-trace-table-v186", "funds-trace-table-v187",
                                   "funds-trace-table-archive-v63", "funds-trace-table-v75", "funds-trace-table-v76",
                                   "funds-trace-table-v69", "funds-trace-table-v110", "funds-trace-table-v72", "funds-trace-table-v70", "funds-trace-table-v73", "funds-trace-table-v66", "funds-trace-table-v67", "funds-trace-table-archive-v57", "funds-trace-table-archive-v60"}
 _MAX_TEXT = 512
+# ``scope_eligible`` of a row of an account list that stands for itself (listed_card), bound to no request.
+LISTED = "listed"
+MENTION = "account_mention"
 WRITE_CHUNK = 50_000
 # A number stated as an account in one place and only as a card or mixed column in another is that account.
 _KIND_RANK = {"account": 0, "card": 1, "identifier": 2, "subaccount": 3}
@@ -171,6 +174,24 @@ def auxiliary_evidence(headers, cells, role, *, native_observations=False):
     return _json(value)
 
 
+def listed_card(headers, cells):
+    """What one row of a bank's account list states by itself, whatever package it lies in: whose card a number is.
+
+    It takes nothing from the package, so no complete family is needed and no request is ever bound to it. It proves the
+    tie (role account) where the row prints the bank and both numbers whole. Any other row that writes a card and another
+    account is a MENTION: it ties nothing, and only takes a card from being one account's alone. A row without its card
+    or its account states nothing, nor does one that writes the card again as the account and proves nothing."""
+    value = auxiliary_evidence(headers, cells, "account")
+    data = _projection_evidence(json.loads(value)) if value else {}
+    if not data.get("account") or not data["card"]:
+        return None
+    # A list may join an account and a running number with an underscore: that is no number any statement writes.
+    proved = bool(data["bank"]) and all(_whole_number(data[key]) and "_" not in data[key] for key in ("account", "card"))
+    if not proved and data["account"] == data["card"]:
+        return None
+    return _json({**data, "role": "account" if proved else MENTION, "scope_eligible": LISTED})
+
+
 def transaction_evidence(headers, cells, candidates, result, pair_reader, *, own_side="", include_counter=False,
                          excluded_account_fallback=()):
     endpoints = {}
@@ -249,10 +270,11 @@ def validate_evidence(value):
         raise ValueError("invalid identity evidence")
     role = data.get("role")
     expected = ({"role", "endpoints", "own_side"} if role == "transaction" else
-                {"role", "account", "card", "bank", "name", "currency"} if role == "account" else
+                {"role", "account", "card", "bank", "name", "currency"} if role in ("account", MENTION) else
                 {"role", "parent", "account", "bank", "currency"} if role == "subaccount" else {"role", "request", "bank"} if role == "manifest" else set())
     expected |= {"scope_eligible"} if expected else set()
-    if not expected or set(data) != expected or data.get("scope_eligible") not in {"yes", "no"}:
+    if not expected or set(data) != expected or data.get("scope_eligible") not in (
+            {LISTED} if role == MENTION else {"yes", "no", LISTED} if role == "account" else {"yes", "no"}):
         raise ValueError("invalid identity evidence role")
     values = [data]
     if role == "transaction":
@@ -1095,13 +1117,15 @@ def _project(evidence, collect_endpoints, staging):
         beside[card] |= ledgers - {card}
     beside = {card: ledgers for card, ledgers in beside.items() if ledgers}
     card_targets, scoped_card_targets, parent_claims = defaultdict(set), defaultdict(set), []
-    declarations = []
+    declarations, doubted = [], defaultdict(set)
     explicit_accounts, stated_accounts, source_conflicts = set(), set(), 0
     has_scoped_card = False
     for source_id, position, flow_id, data in evidence:
         source_conflicts += bool(data.get("_source_scope_conflict"))
         if data["role"] == "account":
             declarations.append((source_id, data))
+        elif data["role"] == MENTION:
+            doubted[data["card"]].add(data["account"])
         elif data["role"] == "subaccount":
             parent_claims.append((source_id, data))
         elif data["role"] == "transaction":
@@ -1128,9 +1152,17 @@ def _project(evidence, collect_endpoints, staging):
     card_ledgers = defaultdict(set)
     for (_, card), ledgers in card_targets.items():
         card_ledgers[card].update(ledgers)
+    for card in card_ledgers.keys() & doubted.keys():
+        # A list that names one more account of the card, however incompletely: the card is no single one's.
+        card_ledgers[card].update(doubted[card] - {card})
+    for card in card_ledgers.keys() - {item["card"] for _, item in declarations if item["scope_eligible"] != LISTED}:
+        # Nor is a card the rows of several accounts print beside their own that of the one a list gives it to.
+        if len(prints := beside.get(card, set()) | typed_cards.get(card, set())) > 1:
+            card_ledgers[card].update(prints - {card})
     # A subaccount table may write the main account by its card. Where the register gives that card to one account
     # and holds no account of its number, the account is meant; the card names no main account of the account itself.
-    declared = {item["account"] for _, item in declarations}
+    # A list that writes the card again as the account says of neither what it is.
+    declared = {item["account"] for _, item in declarations if item["scope_eligible"] != LISTED or item["account"] != item["card"]}
     main_cards = {card: next(iter(ledgers)) for card, ledgers in card_ledgers.items()
                   if len(ledgers) == 1 and card not in declared and all(map(_whole_number, (card, *ledgers)))}
     parents, subaccounts, parent_accounts, incomplete_parents = defaultdict(set), set(), set(), set()
@@ -1167,7 +1199,9 @@ def _project(evidence, collect_endpoints, staging):
         for parent in values:
             children_by_parent[bank, parent].add(child)
     # The bank texts of a node in the registers and its own ledger, and those other ledgers write beside it.
-    entities, banks, other_banks = {}, defaultdict(set), defaultdict(set)
+    # ``listed_banks``: what a list that stands for itself prints. It may write the branch, so it settles no bank text
+    # that is stated otherwise, and parts two numbers only where it names two banks for certain (account_identity).
+    entities, banks, other_banks, listed_banks = {}, defaultdict(set), defaultdict(set), defaultdict(set)
     # A declared subaccount is one, too, whatever bank text stands beside it, where its declarations
     # agree on its parent.
     child_parent = defaultdict(set)
@@ -1201,7 +1235,7 @@ def _project(evidence, collect_endpoints, staging):
     # A ledger recurs as both self and one side of many observations. Cache
     # only within this replay: the mutable targets belong to these declarations.
     @lru_cache(maxsize=128)
-    def entity(bank, kind, number, others=False):
+    def entity(bank, kind, number, others=False, listed=False):
         if not number:
             raise ValueError("empty typed entity identifier")
         # One number is one account, whichever file, column or bank text states it
@@ -1221,7 +1255,7 @@ def _project(evidence, collect_endpoints, staging):
             declared = "resolved" if stated else "unscoped"
             target["status"] = min(target["status"] or declared, declared, key=_STATE_RANK.__getitem__)
         if stated and (numbered or child):
-            (other_banks if others else banks)[key].add(stated)
+            (listed_banks if listed else other_banks if others else banks)[key].add(stated)
         if numbered:
             if _KIND_RANK[kind] < _KIND_RANK[target["kind"]]:
                 target["kind"] = kind
@@ -1231,7 +1265,8 @@ def _project(evidence, collect_endpoints, staging):
         possible = {item["bank"]} if item["bank"] else {"unscoped:" + scope}
         bank = next(iter(possible)) if len(possible) == 1 else "unscoped:" + scope
         if item["account"]:
-            target = entity(bank, "subaccount" if (bank, item["account"]) in subaccounts else "account", item["account"])
+            target = entity(bank, "subaccount" if (bank, item["account"]) in subaccounts else "account", item["account"],
+                            listed=item["scope_eligible"] == LISTED)
             if item["card"]:
                 target["cards"].add(item["card"])
                 if (not bank.startswith("unscoped:") and not item.get("_source_scope_conflict")
@@ -1404,13 +1439,15 @@ def _project(evidence, collect_endpoints, staging):
             if projection["card_state"] == "confirmed" and projection["entity_id"] in entities:
                 entities[projection["entity_id"]]["reliable_cards"].add(projection["endpoint_card"])
         projection = None  # Do not retain the final streamed endpoint during later passes.
-    for key in banks.keys() | other_banks.keys():
+    for key in banks.keys() | other_banks.keys() | listed_banks.keys():
         # Bank texts that differ are kept with their records, never chosen between; what another ledger writes
         # beside the number does not take away the one the account's own register or ledger states.
-        stated = banks[key] or other_banks[key]
+        stated = banks[key] or other_banks[key] or listed_banks[key]
         entities[key]["bank"] = next(iter(stated)) if len(stated) == 1 else ""
-        if len(every := banks[key] | other_banks[key]) > 1:
+        if len(every := banks[key] | other_banks[key] | listed_banks[key]) > 1:
             entities[key]["banks"] = sorted(every)
+        if listed_banks[key] and not (banks[key] or other_banks[key]):
+            entities[key]["bank_listed"] = sorted(listed_banks[key])
     for target in entities.values():
         target["cards"] = sorted(target["cards"])
         number = target["account_number"]
@@ -1829,6 +1866,7 @@ def registry(case_id):
         for item in items:
             item.pop("reliable_cards", None)
             item.pop("banks", None)
+            item.pop("bank_listed", None)
             item.pop("held_cards", None)
         return {"case_id": str(cid), "resolution": summary(cid), "entities": items}
 

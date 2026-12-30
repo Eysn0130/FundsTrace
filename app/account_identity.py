@@ -1350,6 +1350,16 @@ def _abridges(short, long):
     return all(character in rest for character in short)
 
 
+def two_banks(one, other):
+    """Whether the two name two banks for certain: neither name, up to 银行, is the other with characters left out."""
+    one, other = ("".join(unicodedata.normalize("NFKC", text or "").split()).partition("银行") for text in (one, other))
+    if not (one[1] and other[1]):
+        return False
+    one, other = sorted((one[0], other[0]), key=len)
+    # 中国银行 is one bank, and no short form of 中国工商银行; nor is 农业银行 one of 农业发展银行, as 浦发银行 is of 浦东发展银行.
+    return one != other and ("中国" in (one, other) or not one or "发展" in other and "发" not in one or ("村镇" in one) != ("村镇" in other) or not _abridges(one, other))
+
+
 def strangers(left, right):
     """Whether no name of one side can be the other's, however it was cut short, transcribed or left unsettled.
     One wrong character cannot be told from another holder."""
@@ -1958,7 +1968,8 @@ def _joined(case_id, withheld):
     keys = sorted(parent)
     issued, references, issuers = _references(case_id, keys)
     entities = {row["entity_id"]: row for row in _query("""
-        select entity_id,kind,bank,json_extract_string(details_json,'$.status') status
+        select entity_id,kind,bank,json_extract_string(details_json,'$.status') status,
+            json_extract_string(details_json,'$.bank_listed[*]') listed
         from resolution_entities where case_id=? and entity_id in (select unnest(?::varchar[]))""", [case_id, keys])}
     # What rows of other books write of a number (one cell for card or account, say) puts the number in conflict, and
     # says nothing of the book its own rows state: they do, where every one of them names it without a doubt.
@@ -1966,7 +1977,7 @@ def _joined(case_id, withheld):
         and entity_id in (select unnest(?::varchar[])) group by entity_id
         having bool_and(state='resolved' and card_state<>'conflict')""", [case_id, keys])}
     for key, item in entities.items():
-        if item["bank"]:
+        if item["bank"] and not item["listed"]:
             issuers.setdefault(key, set()).add(balance_chain._issuer(item["bank"]))
     parts = {root: number for number, root in enumerate(sorted({find(key) for key in keys}))}
     cards = {row["own_card"] for row in _query(
@@ -2074,7 +2085,10 @@ def _joined(case_id, withheld):
             typed = [entities[key] for key in (left, right) if key in entities]
             if (any(item["kind"] not in ("account", "card") or item["status"] == "conflict" and item["entity_id"] not in sound
                     for item in typed)
-                    or len(issuers.get(left, set()) | issuers.get(right, set())) > 1):
+                    or len(said := issuers.get(left, set()) | issuers.get(right, set())) > 1
+                    # An account list may write the branch: it speaks only where it names two banks for certain.
+                    or any(two_banks(bank, other) for item in typed for bank in item["listed"] or ()
+                           for other in (*said, *(name for one in typed for name in one["listed"] or ())))):
                 return "ledger_scope_differs"
             if any((key, unit) in blocked and other in slots[unit]
                    for key, other in ((left, right), (right, left)) for unit in slots):
