@@ -390,6 +390,18 @@ def _runs_on(plan, by_position, first, rest, tail):
                                       and lines[place + step][2] + lines[place][1] == lines[place][2] for place in held)
         if not (runs(-1) or runs(1)) or not sum(lines[place][1] for place in places):
             return False
+    # A payment, its return and the payment again may be printed again whole, or by their last row alone with a return and a
+    # payment that were made after it: where the first rows of the tail are its last ones too and what stands behind them adds
+    # up to nothing, the balances run on either way.
+    facts, moved = [_facts(by_position[pos]) for pos in tail], {pos: (key, change) for key, lines in ledgers.items() for pos, change, _ in lines}
+    for many in range(1, len(tail)):
+        if facts[:many] == facts[-many:]:
+            left = defaultdict(int)
+            for pos in tail[many:]:
+                key, change = moved[pos]
+                left[key] += change
+            if not any(left.values()):
+                return False
     return True
 
 
@@ -1963,7 +1975,8 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
         return alike.get(first, -first) if equal(pos, first) else -pos
 
     def equal(*positions):
-        same = {original_cells(actual.get((records[at].member, records[at].number))) for at in positions}
+        # A row told before the others to be a print, of a table or a page, was compared there in every cell and is not among them.
+        same = {original_cells(actual.get((records[at].member, records[at].number))) for at in positions if at in records}
         return len(same) == 1 and None not in same
     for pos in sorted((*by_position, *unposted)) if members else ():
         if (key := ledger(pos))[0] not in members or not key[1]:
