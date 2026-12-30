@@ -897,6 +897,16 @@ def names_card(cells):
                                                  for text in cells if isinstance(text, str) and text)
 
 
+_LOAN = re.compile(r"贷款|[房车]贷(?!记)|助学贷|公积金贷|信用贷(?!记)|\bloans?\b", re.I)
+_CREDIT_CARD = re.compile(r"信用卡|贷记卡|credit\s*card", re.I)
+
+
+def names_loan(cells):
+    """Whether the header or preamble says that the balance is owed on a loan, and speaks of no credit card."""
+    texts = [_BANK_NAME.sub("", _stated(text)) for text in cells if isinstance(text, str) and text]
+    return balance_kind(cells) == "owed" and any(map(_LOAN.search, texts)) and not any(map(_CREDIT_CARD.search, texts))
+
+
 # F6: flag writings whose meaning is unique.
 FLAG_IN = frozenset(("存", "存款", "汇入", "来账", "+"))
 FLAG_OUT = frozenset(("取", "汇出", "往账", "-"))
@@ -4315,7 +4325,10 @@ def flagged_books(facts):
                     and _deposit_interest(ledger, moved))
         turnable = meaning == "held" and solvent and (both or one_flag) and starting * 5 < len(against)
         if meaning == "owed" and same * 10 <= len(against):
-            verdict = "owing" if against or shown else "unshown"
+            # 贷 on what repays a loan is the bank's side of it, or the customer's: its title says that the balance is a debt,
+            # not whose side the flags take. They count as written and the book asks once (ruling of 2026-12-30).
+            lent = _later_words() and against and any(fact.get("loan_named") for fact in ledger)
+            verdict = "question" if lent else "owing" if against or shown else "unshown"
         elif not against:
             verdict = "stand"
         elif len(against) < 3 or len(proved) * 2 < len(spoken) and (same or meaning != "held"):
@@ -5857,8 +5870,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 outcomes[key] = (*outcomes[key][:3], False, f"{TURNED_DOUBT_REASON}。{likely[key]}")
         for key in against_flag.keys() & outcomes.keys():
             if outcomes[key][:3] == ("direction", by_key[key]["flag"], "explicit_direction") and not any(outcomes[key][4:]):
-                whole, beside = against_flag[key]
-                outcomes[key] = (*outcomes[key][:3], True, f"{ROWS_DOUBT_REASON if whole else ROW_DOUBT_REASON}。{beside}")
+                whole, doubt = against_flag[key]
+                outcomes[key] = (*outcomes[key][:3], True, f"{ROWS_DOUBT_REASON if whole else ROW_DOUBT_REASON}。{doubt}")
     # A row that writes no direction and that its neighbours in print do not read: the ledger rebuilt from its
     # balances may still have one place for it, as where rows of one moment are printed the other way round. What
     # an unknown code means is asked of the file. Any other question may have moved either way.

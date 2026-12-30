@@ -106,15 +106,16 @@ def test_interest_shows_a_deposit_only_at_a_deposits_rate(client, make_case, tim
     assert not _undecided(records) and len(_asked(records)) == (0 if read else 1)
 
 
-@pytest.mark.parametrize("title,expected", [("个人活期账户明细", "open"), ("个人贷款账户明细", "kept"), ("存贷款明细", "open")])
-def test_a_title_settles_a_debt_and_turns_no_flag(client, make_case, title, expected):
-    """A title that names a deposit is no proof: only the postings are (2026-12-23)."""
+@pytest.mark.parametrize("title,expected", [("个人活期账户明细", "open"), ("个人贷款账户明细", "open"), ("存贷款明细", "open")])
+def test_a_title_turns_no_flag_and_takes_no_question_away(client, make_case, title, expected):
+    """A title that names a deposit is no proof: only the postings are (2026-12-23). One that names a loan says what the
+    balance is, not whose side the flags take: they count as written and the book asks once (ruling of 2026-12-30)."""
     movements = [("in", "20.00", "转账"), ("out", "5.00", "转账"), ("in", "9.00", "转账"), ("out", "2.00", "转账"),
                  ("in", "4.00", "转账")]
     rows = _book(A, movements, wrong=True)
     case_id, records = _read(client, make_case, rows, body=(title + ",,,,,,,\n").encode() + _csv(HEADERS, rows))
     assert _money_flows(client, case_id) == _as_written(A, movements)
-    assert _asked(records) == {"open": [4], "kept": []}[expected]
+    assert _asked(records) == {"open": [4]}[expected]
 
 
 @pytest.mark.parametrize("last", [("in", "125.00"), ("out", "125.00")])
