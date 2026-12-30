@@ -65,7 +65,7 @@ def undecided_groups(case_id):
 
 @analysis_snapshot.beside_writes("case_counts")
 def _case_counts(cid):
-    from app import funds_projection, statement_support
+    from app import statement_support
     with db.read_lock():
         if status := statement_support.stale(cid):
             return {"ledgers_unread": status}
@@ -74,8 +74,9 @@ def _case_counts(cid):
         key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)
         held = _COUNTS.get(key)
         if held is None or held[0] != revision:
-            _, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [cid], unique=True)
-            held = _COUNTS[key] = revision, {"flow_count": fields["cnt"], "account_count": account_count(cid),
+            (_, fields, _), accounts = case_summary(cid)
+            held = _COUNTS[key] = revision, {"flow_count": fields["cnt"],
+                                             "account_count": account_count(cid) if accounts is None else accounts,
                                              "undecided_groups": undecided_groups(cid)}
         # A recheck can finish without changing the analysis revision.
         from app import account_identity
@@ -101,6 +102,76 @@ def create_case(name):
     return case_json(row)
 
 
+# A plan choice only. Above the page limit, fall back to both full
+# projections. Neither account identities nor decisions are cached.
+_LARGE_COUNTS = 32768
+_EXTRA_ROWS = 4096
+
+
+def _extra_accounts(case_id):
+    """Endpoints outside the ordinary fact representatives, or None at scale.
+
+    visible_ledger_index can add either end and the account itself.
+    Unknown internal transfers can add the latter and resolved counters
+    their entity. Project these rows normally: the ledger can still
+    rename an endpoint or disprove the apparent internal transfer.
+    """
+    rows = raw_query(f"""select flow_id from visible_ledger_index where case_id=?
+        union all select flow_id from own_transfers where case_id=? and direction='unknown' and own
+        union all select flow_id from resolved_endpoints where case_id=? and role='counter'
+            and coalesce(entity_id,'')<>'' limit {_EXTRA_ROWS + 1}""", [case_id]*3)
+    if len(rows) > _EXTRA_ROWS:
+        return None
+    if not rows:
+        return []
+    ids = sorted({row["flow_id"] for row in rows})
+    return [row["account"] for row in raw_query(_extra_account_sql("visible_flow_rows(?,?::bigint[])"),
+                                                [case_id, ids, case_id])]
+
+
+def _extra_account_sql(source):
+    return f"""select distinct account from (
+                select unnest([case when l.flow_id is not null then f.payer_account end,
+                               case when l.flow_id is not null then f.payee_account end,
+                               case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
+                               f.source_counter_id]) account
+                from {source} f left join visible_ledger_index l
+                  on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
+            where coalesce(account,'')<>''"""
+
+
+def _count_projected(case_id, supplements):
+    # Count in the engine. Only the bounded set above crosses Python.
+    # totals_cte retains all event and fold competition and avoids
+    # ordering rows which cannot belong to any such group.
+    from app import funds_projection
+    sql = funds_projection.totals_cte("select * from effective_flows where case_id=?")
+    [total] = raw_query(sql + """
+        select count(distinct account) n from (
+            select unnest([payer_account,payee_account]) account from ordinary_facts
+            union all select unnest(?::varchar[]) account)
+        where coalesce(account,'')<>''""", [case_id, supplements])
+    return total["n"]
+
+
+def _supplements(case_id):
+    from app import native
+    if native.core is not None and raw_query(f"select 1 from flows where case_id=? limit 1 offset {_LARGE_COUNTS-1}",
+                                             [case_id]):
+        return _extra_accounts(case_id)
+    return None
+
+
+def case_summary(case_id):
+    """The caller holds one snapshot or the writers' lock."""
+    from app import funds_projection
+    extra = _supplements(case_id)
+    if extra is not None:
+        return funds_projection.case_totals(case_id, extra)
+    return funds_projection.summaries(
+        "select * from effective_flows where case_id=?", [case_id], unique=True), None
+
+
 def account_count(case_id):
     """Count the original ordinary/source account set in one read view.
 
@@ -110,20 +181,15 @@ def account_count(case_id):
     """
     from app import funds_projection
     with db.read_lock():
+        extra = _supplements(case_id)
+        if extra is not None:
+            return _count_projected(case_id, extra)
         accounts = {row["account"] for row in raw_query(funds_projection.cte(
             """select case_id,id,amount,currency,balance,payer_account,payee_account
                from (select * from effective_flows where case_id=?) _funds_input""", unique=True) + """
             select distinct account from (select unnest([payer_account,payee_account]) account from ordinary_facts)
             where coalesce(account,'')<>''""", [case_id])}
-        accounts.update(row["account"] for row in raw_query("""
-            select distinct account from (
-                select unnest([case when l.flow_id is not null then f.payer_account end,
-                               case when l.flow_id is not null then f.payee_account end,
-                               case when l.flow_id is not null or f.own_transfer='unknown' then f.self_account end,
-                               f.source_counter_id]) account
-                from effective_visible_flows f left join visible_ledger_index l
-                  on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
-            where coalesce(account,'')<>''""", [case_id]))
+        accounts.update(row["account"] for row in raw_query(_extra_account_sql("effective_visible_flows"), [case_id]))
         return len(accounts)
 
 
@@ -141,8 +207,7 @@ def stats(case_id):
     from app import account_identity, evidence_resolution, event_resolution, funds_projection
     with db.read_lock():
         cid = require_case(case_id)
-        source = "select * from effective_flows where case_id=?"
-        funds, fields, currency_counts = funds_projection.summaries(source, [cid], unique=True)
+        (funds, fields, currency_counts), accounts = case_summary(cid)
         bounds = raw_query(funds_projection.cte("""select case_id,id,amount,currency,balance,trade_time,trade_time_utc
             from (select * from effective_flows where case_id=?) _funds_input""", unique=True)
             + f"select {transaction_time.sql_bounds()} from ordinary_facts", [cid])[0]
@@ -152,7 +217,7 @@ def stats(case_id):
         row["flows"] = fields["cnt"]
         from app import source_ledger
         row["source_ledger"] = source_ledger.summary(cid)
-        row["accounts"] = account_count(cid)
+        row["accounts"] = account_count(cid) if accounts is None else accounts
         coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
         resolution = evidence_resolution.summary(cid)
         return {"case_id": case_id, "funds": funds, "event_summary": event_resolution.summary(cid),

@@ -13,7 +13,7 @@ from uuid import uuid4
 from . import db, financial_membership, native
 
 _KEYS = ContextVar("ledger_comparison_keys", default=None)
-_MIN_ROWS = 32768
+_MIN_ROWS = 64
 
 
 def _eligible(connection, case_id):

@@ -35,13 +35,30 @@ def _eligible(cid):
     return row["n"] >= _MIN_LEDGER and row["n"] * 132 + row["chars"] <= min(budget // 6, 384 * 1024**2)
 
 
-def _probe(books, cid):
+def _probe_plan(books, cid):
     """Only for amount, holder and direction probes. Include any map
-    private to the comparison by using its ordinary source in that case."""
-    from .financial_membership import unmapped
+    private to the comparison by using its ordinary source in that case.
+
+    Without substitutions, standing ledger keys, restated sides or
+    own movements, the scoped physical projection already has the final
+    endpoints. Inline its narrow scans rather than materializing all
+    holder names, IDs, amounts and both roles at once. Check the live
+    relations at each probe, even twice inside one rebuild.
+    """
+    from .financial_membership import scoped, unmapped
     if not books and (keys := unmapped(cid, mirror=True)):
-        return keys, []
-    return mirror_relations.comparison_source(books, cid)
+        if not db.q_raw("""select 1 from standing_ledger_identities where case_id=?
+                union all select 1 from standing_ledger_leg_folds where case_id=?
+                union all select 1 from own_transfers where case_id=? limit 1""", [cid] * 3):
+            return scoped(cid, "scoped_source_rows"), [], "not materialized"
+        return keys, [], "materialized"
+    source, params = mirror_relations.comparison_source(books, cid)
+    return source, params, "materialized"
+
+
+def _probe(books, cid):
+    source, params, _ = _probe_plan(books, cid)
+    return source, params
 
 
 def _sparse(books, cid):
@@ -68,10 +85,10 @@ def _sparse(books, cid):
         where f.case_id=? limit {limit}""", [cid, cid])
     if len(numbered) >= limit:
         return
-    source, params = _probe(books, cid)
+    source, params, plan = _probe_plan(books, cid)
     # Each selected key supplies at least two rows. Hitting any bound
     # chooses the full pass, never a prefix of the competitive domain.
-    data = db.q_raw(f"""with entries as materialized (
+    data = db.q_raw(f"""with entries as {plan} (
             select f.id,f.self_account as account,trim(f.self_name) as holder,f.amount,f.currency,
                    f.self_account=f.payer_account as paid,f.self_account=f.payee_account as received
             from {source} f where f.case_id=? and coalesce(f.self_account,'')<>''),

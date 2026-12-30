@@ -134,3 +134,104 @@ def test_revision_and_account_set_share_the_caller_view(database, make_case, pri
         future.result(timeout=3)
     assert cases.account_count(cid) == len(expected) + 2
     assert analysis_snapshot.revision(cid) != before
+
+
+@pytest.mark.parametrize("ledger,extra", [(False, False), (True, False), (True, True)])
+def test_bounded_account_count_preserves_event_and_source_authority(database, make_case, monkeypatch, ledger, extra):
+    from app import native
+
+    cid, expected = account_case(database, make_case, ledger=ledger, nonrepresentative=extra)
+    assert cases.account_count(cid) == len(expected)
+    monkeypatch.setattr(cases, "_LARGE_COUNTS", 1)
+    for reader in (database.read_lock, database.read_snapshot):
+        with reader():
+            added = cases._extra_accounts(cid)
+            assert set(added) == {"A", "CounterOnly"} | ({"LP", "LQ", "LS"} if ledger else set()) | (
+                {"HIDDEN", "GHOST"} if extra else set())
+            assert cases._count_projected(cid, added) == len(expected)
+            assert cases.account_count(cid) == frozen_account_count(cid) == len(expected)
+    if native.core is not None:
+        with monkeypatch.context() as check:
+            planned = []
+            actual = cases._count_projected
+
+            def record(case, other):
+                planned.append(case)
+                return actual(case, other)
+
+            check.setattr(cases, "_count_projected", record)
+            assert cases.account_count(cid) == len(expected)
+            assert planned == [cid]
+
+    monkeypatch.setattr(cases, "_EXTRA_ROWS", 1)
+    with database.read_lock():
+        assert cases._extra_accounts(cid) is None
+        assert cases.account_count(cid) == len(expected)
+
+
+def test_supplements_after_internal_moves_and_both_folds(database, make_case, monkeypatch):
+    cid = int(make_case("SYN projected counts"))
+    flow(database, cid, 11, payer="A", payee="B")
+    flow(database, cid, 12, payer="X", payee="Y")
+    flow(database, cid, 13, payer="G", payee="H")
+    flow(database, cid, 14, payer="INTERNAL", payee="INTERNAL")
+    flow(database, cid, 15, payer="both", payee="C")
+    original = cases.account_count(cid)
+    assert original == 9
+    with database.read_lock():
+        assert cases._extra_accounts(cid) == []
+        assert cases._count_projected(cid, []) == 9
+    with database.transaction():
+        database.x("insert into own_transfers values (?,14,'unknown',true)", [cid])
+        database.x("insert into same_side_folds values (?,11,11),(?,12,11)", [cid, cid])
+        database.x("insert into mirror_pairs values (?,11,11,13,'user'),(?,13,11,11,'user')", [cid, cid])
+        database.x("""insert into resolved_endpoints(case_id,flow_id,role,entity_id,state,reason)
+            values (?,13,'counter','both','resolved','SYN visible'),(?,12,'counter','Y','resolved','SYN visible')""",
+            [cid, cid])
+    expected = {"A", "B", "Y", "INTERNAL", "both", "C"}
+    assert cases.account_count(cid) == len(expected)
+    monkeypatch.setattr(cases, "_LARGE_COUNTS", 1)
+    with database.read_snapshot():
+        added = cases._extra_accounts(cid)
+        assert set(added) == {"Y", "INTERNAL", "both"}
+        assert cases._count_projected(cid, added) == len(expected)
+        assert cases.account_count(cid) == len(expected)
+
+
+@pytest.mark.parametrize("surface", ["legacy", "v1", "list"])
+def test_large_case_summary_and_accounts_match_separate_queries(
+        client, database, make_case, monkeypatch, surface):
+    from app import native
+    cid, expected = account_case(database, make_case, ledger=True, nonrepresentative=True)
+    flow(database, cid, 7, "101.29", payer="USD", payee="A")
+    flow(database, cid, 8, "0.11", payer="CNY", payee="USD")
+    with database.transaction():
+        database.x("update flows set currency='USD' where case_id=? and id=7", [cid])
+        database.x("update flows set currency='other' where case_id=? and id=8", [cid])
+        analysis_snapshot.invalidate(cid, refresh_source_index=False)
+
+    def response():
+        if surface == "list":
+            cases._COUNTS.pop((str(database.DB_PATH), int(cid)), None)
+            payload = client.get("/api/v1/cases?with_counts=true").raise_for_status().json()
+            return next(item for item in payload["items"] if item["id"] == str(cid))
+        url = f"/api/stats?case_id={cid}" if surface == "legacy" else f"/api/v1/cases/{cid}/stats"
+        return client.get(url).raise_for_status().json()
+
+    separate = response()
+    assert separate["account_count" if surface == "list" else "accounts"] == len(expected | {"USD", "CNY"})
+    selected = []
+    project = funds_projection.case_totals
+
+    def observed(case, extras):
+        if int(case) == int(cid):
+            selected.append(len(extras))
+        return project(case, extras)
+
+    monkeypatch.setattr(funds_projection, "case_totals", observed)
+    monkeypatch.setattr(cases, "_LARGE_COUNTS", 1)
+    assert response() == separate
+    assert len(selected) == int(native.core is not None)
+    monkeypatch.setattr(cases, "_EXTRA_ROWS", 1)
+    assert response() == separate
+    assert len(selected) == int(native.core is not None)

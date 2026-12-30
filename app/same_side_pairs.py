@@ -681,13 +681,14 @@ def _groups(case_id):
     # Different clocks never enter the exact-moment index. Use the full
     # bank books here, keeping the original identity view of every leg.
     from . import booking_clocks, statement_questions
-    prints, isolated, bands, wide = statement_questions.questions(case_id, rows)
+    questions_for, clocks_for = statement_questions.scopes(case_id)
+    prints, isolated, bands, wide = statement_questions.questions(case_id, rows, questions_for)
     if prints:
         copies = {flow for pair in prints for side in pair for flow in side}
         if missing := copies - rows.keys():
             rows.update(_rows(case_id, missing))
         involved.update(copies)
-    clocks, runs = booking_clocks.compare(case_id)
+    clocks, runs = booking_clocks.compare(case_id, clocks_for)
     synchronized, repeated = set(), []
     if clocks:
         missing = {flow for pair in clocks for key in pair for flow in runs.get(key, (key,)) if flow not in rows}

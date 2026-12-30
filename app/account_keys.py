@@ -96,6 +96,44 @@ def _clusters(spellings):
     return clusters + [cluster for cluster in plain if cluster not in clusters]
 
 
+def _forms(spellings, cache):
+    """Scan the raw domain once. It includes every nonempty payment
+    endpoint, plus own and card values. Extra values can only force the
+    exact reader. This says nothing about the current alias or verdict.
+    """
+    from itertools import islice
+    from . import counterparty, native
+
+    if native.core is None:
+        for raw in spellings:
+            yield raw, spelling_key(raw)
+        return
+    source = iter(spellings)
+    maybe = [] if cache is not None and not any(c in "123456789" for word in counterparty.WORDS for c in word) else None
+    partial = False
+    while page := list(islice(source, 4096)):
+        try:
+            forms, check, masked = native.core.account_forms(page)
+        except native.core.Declined:
+            forms, check, masked = [None]*len(page), [], True
+            maybe = None
+        if maybe is not None:
+            if len(maybe) + len(check) > 4096:
+                maybe = None
+            else:
+                maybe.extend(page[i] for i in check)
+        partial |= masked
+        for raw, key in zip(page, forms, strict=True):
+            yield raw, spelling_key(raw) if key is None else key or None
+    if cache is not None:
+        cache["partial_possible"] = partial
+        if maybe is not None and "placeholders" not in cache:
+            test = counterparty.sql_is_placeholder("value_")
+            if not maybe or not db.q_raw(f"""select 1 from (select unnest(?::varchar[]) value_)
+                    where {test} limit 1""", [maybe]):
+                cache["placeholders"] = False
+
+
 def _spelling_readings(case_id):
     """``({spelling: account}, {(spelling, account it may be)})``: the spellings read as another, and the
     spellings of one key that do not join, each with the accounts of the others."""
@@ -106,10 +144,9 @@ def _spelling_readings(case_id):
         return dict(known), set(open_pairs)
     spellings = _spellings(case_id)
     groups = defaultdict(dict)
-    for raw, names in spellings.items():
-        key = spelling_key(raw)
+    for raw, key in _forms(spellings, cache):
         if key is not None:
-            groups[key][raw] = names
+            groups[key][raw] = spellings[raw]
     found, maybe = {}, set()
     for key, members in groups.items():
         if len(members) < 2:
@@ -216,10 +253,12 @@ def _partials(case_id):
     """``{(flow_id, raw): (account, basis, matches)}`` for the partial numbers of the case's records, and for
     each record a "same" answer reads on an own account (mirror_pairs.judged_readings)."""
     import bisect
-    from . import mirror_pairs
+    from . import financial_membership, mirror_pairs
     judged = mirror_pairs.judged_readings(case_id)
-
-    rows = db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,
+    cache = financial_membership.source_cache(case_id)
+    # The original spelling set includes every payer and payee. A row
+    # without a possible mask or exponent can still have a user reading.
+    rows = [] if cache is not None and cache.get("partial_possible") is False else db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,
             trim(coalesce(f.payer_name,'')) payer_name,trim(coalesce(f.payee_name,'')) payee_name,
             trim(coalesce(f.self_name,'')) self_name
         from flows f where f.case_id=?

@@ -1565,7 +1565,7 @@ def interrupt(owner):
             connection.interrupt()
 
 
-def con():
+def con(*, _opening_indexes=None):
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
     if not _lock._is_owned():
@@ -1617,7 +1617,7 @@ def con():
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
-                source_ledger.install_source_views(candidate)
+                rebuilt_indexes = source_ledger.install_source_views(candidate)
                 def source_effective_sql(case=None, rows="flows", *, cancellations=True):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
                     every lookup started from that case's rows (the same rows as filtering the whole);
@@ -1983,6 +1983,10 @@ def con():
                 raise
             _start_ckpt()
             _read_ready = (_con, DB_PATH)
+            # Only the caller that actually opened this connection can
+            # reuse that work, before it releases the writer lock.
+            if _opening_indexes is not None:
+                _opening_indexes.update(rebuilt_indexes)
         return _con
 
 

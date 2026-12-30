@@ -13,7 +13,7 @@ from threading import get_ident
 
 from . import native
 
-_MIN_ROWS = 32_768
+_MIN_ROWS = 64
 _MAX_EXCLUDED = 65_536
 _MAX_COINCIDING = 65_536
 _SCOPE = ContextVar("frozen_financial_membership", default=None)
@@ -104,10 +104,13 @@ def unmapped(case_id, *, mirror=False):
     snapshot = _binding(case_id)
     if not snapshot or not native.core:
         return
+    # The card view can emit nothing without either an original card
+    # or a live mirror alias. Test both before building its joins.
     if db.q_raw("""select 1 from account_spellings where case_id=?
              union all select 1 from account_partials where case_id=?
              union all select 1 from resolved_endpoints where case_id=?
-             union all select 1 from card_account_aliases where case_id=? limit 1""", [case_id] * 4):
+             union all select 1 from mirror_card_aliases where case_id=?
+             union all select 1 from flow_source_cards where case_id=? limit 1""", [case_id] * 5):
         return
     if "placeholders" not in snapshot.cache:
         # A non-zero ASCII digit survives removal of punctuation. It

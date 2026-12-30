@@ -15,6 +15,7 @@ from . import account_identity, db, native
 from .services import import_posting_overlap as overlap
 
 DAY = timedelta(days=1)
+ISSUER_DIGITS = 8
 NEAR = timedelta(minutes=15)
 MICROSECOND = timedelta(microseconds=1)
 _WALLET = ("支付宝·", "微信支付·", "支付机构·")
@@ -69,11 +70,15 @@ def _placed(case_id, only=False):
         """
 
 
-def _slots(case_id, documents):
+def _slots(case_id, documents, owners=None):
     """Keep whole overlapping windows. Include a same-time print that
     can disqualify a different-time match. The exact limit is applied later.
     """
-    sql = _placed(case_id) + """, close_rows as (
+    # Reach, moving balances, twins and returns all partition by owner.
+    params = [*documents, case_id, case_id]
+    if owners is not None:
+        params.append(owners)
+    sql = _placed(case_id, owners is not None) + """, close_rows as (
             select *, count(*) over book n, min(balance) over book low, max(balance) over book high
               from placed
               window book as (partition by own,doc,currency,utc),
@@ -85,7 +90,7 @@ def _slots(case_id, documents):
             from close_rows group by all
            order by own,paid,currency,amount,utc,moment,id"""
     slots = []
-    with db.raw_rows(sql, [*documents, case_id, case_id]) as stream:
+    with db.raw_rows(sql, params) as stream:
         for _, entries in groupby(stream, lambda r: (r["own"], r["paid"], r["currency"], r["amount"], r["utc"])):
             slot = list(entries)
             if not slot[0]["currency"] or slot[0]["own"].startswith(_WALLET):
@@ -105,7 +110,7 @@ def _serial_family(text, moment):
         return
     pieces = re.findall(r"[0-9]+", text)
     digits = "".join(pieces)
-    if len(digits.lstrip("0")) < 8:
+    if len(digits.lstrip("0")) < ISSUER_DIGITS:
         return
     day = f"{moment.year:04}{moment.month:02}{moment.day:02}"
     stamp = day + f"{moment.hour:02}{moment.minute:02}{moment.second:02}"
@@ -396,12 +401,14 @@ def _prints(slot, runs):
     return list(seen.values())
 
 
-def compare(case_id):
+def compare(case_id, owners=None):
     """Find candidates only across files. Never match by nearest time
     or consume a competitor because it came first in a scan.
     """
+    if owners == []:
+        return {}, {}
     documents = _documents(case_id)
-    if not documents or not (slots := _slots(case_id, documents)):
+    if not documents or not (slots := _slots(case_id, documents, owners)):
         return {}, {}
     _midnight(case_id, slots)
     issued, returns = _context(case_id, documents, slots)

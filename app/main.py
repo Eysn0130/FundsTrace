@@ -55,6 +55,36 @@ _CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
     (select 1 from analysis_state a where a.case_id=c.id)"""
 
 
+def _initial_revisions():
+    """The first generation of a case does not itself change the journal.
+
+    A cold open may have just rebuilt both source indexes. The same lock
+    spans the opening, any further catalog upgrades, the final eligibility
+    check and the insertion of this generation. Keep the normal revision
+    path for an already open connection or any changed source or projection.
+    """
+    from . import analysis_snapshot, own_transfers, source_ledger
+    from .services import book_scope
+
+    rebuilt, pending = set(), []
+    with db._lock:
+        connection = db.con(_opening_indexes=rebuilt)
+        for row in db.q_raw(_CASES_WITHOUT_REVISION):
+            case = row["id"]
+            if book_scope.active is not None and case != book_scope.active.case_id:
+                continue
+            if case in rebuilt:
+                with db.transaction():
+                    if source_ledger.current_index(connection, case):
+                        own_transfers.refresh(connection, case)
+                        analysis_snapshot.invalidate(case, refresh_source_index=False)
+                        continue
+            pending.append(case)
+    for case in pending:
+        with db.transaction():
+            analysis_snapshot.revision(case)
+
+
 @asynccontextmanager
 async def application_lifespan(application):
     from .services import tracing
@@ -62,12 +92,8 @@ async def application_lifespan(application):
     try:
         # Even the empty default case can be the first one opened. Initialize only
         # missing generations before recovery or refresh can take the writer lock.
-        from . import analysis_snapshot
-        from .services import book_scope, case_database
-        for row in db.q_raw(_CASES_WITHOUT_REVISION):
-            if book_scope.active is None or row["id"] == book_scope.active.case_id:
-                with db.transaction():
-                    analysis_snapshot.revision(row["id"])
+        from .services import case_database
+        _initial_revisions()
         import_service.recover_interrupted()
         # What the last run left of the cases it read for questions.
         case_database.sweep_orphans()
@@ -271,8 +297,8 @@ def _stats(case_id):
     statement_support.require(case_id)
     # Missing generations initialize the source index before any facts are read.
     revision = analysis_snapshot.revision(case_id) if db.q_raw("select 1 from cases where id=?", [case_id]) else None
-    funds, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [case_id], unique=True)
-    # Accounts are counted below (account_count).
+    from .services.cases import account_count, case_summary, undecided_groups
+    (funds, fields, _), accounts = case_summary(case_id)
     result = {"flows": fields["cnt"], "accounts": 0,
               "batches": db.q_raw("select count(*) n from batches where case_id=?", [case_id])[0]["n"]}
     result["import_coverage"] = import_coverage(case_id)
@@ -290,8 +316,7 @@ def _stats(case_id):
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
-    from .services.cases import account_count, undecided_groups
-    result["accounts"] = account_count(case_id)
+    result["accounts"] = account_count(case_id) if accounts is None else accounts
     result["undecided_groups"] = undecided_groups(case_id)
     return result
 

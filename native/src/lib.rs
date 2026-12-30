@@ -8,6 +8,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use pyo3::prelude::*;
 
+mod account_keys;
 mod analysis;
 mod audit;
 mod balances;
@@ -22,12 +23,14 @@ mod independent;
 mod ledger_index;
 mod mirror;
 mod page;
+mod pair_history;
 mod payment;
 mod physical;
 mod reference_keys;
 mod sheet;
 mod staged;
 mod statement;
+mod statement_scope;
 mod texts;
 mod trace_windows;
 
@@ -54,6 +57,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("Declined", m.py().get_type::<Declined>())?;
     // The digest of native/ this binary was built from (scripts/build_native.py).
     m.add("SOURCES", env!("FUNDS_TRACE_NATIVE_SOURCES"))?;
+    account_keys::register(m)?;
     analysis::register(m)?;
     audit::register(m)?;
     identity::register(m)?;
@@ -67,11 +71,13 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     evidence::register(m)?;
     ledger_index::register(m)?;
     mirror::register(m)?;
+    pair_history::register(m)?;
     payment::register(m)?;
     physical::register(m)?;
     reference_keys::register(m)?;
     staged::register(m)?;
     statement::register(m)?;
+    statement_scope::register(m)?;
     trace_windows::register(m)?;
     sheet::register(m)
 }

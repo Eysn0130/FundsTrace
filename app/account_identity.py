@@ -2400,6 +2400,9 @@ def _print(case_id, originals=None):
 
 
 def _marked_print(case_id, books):
+    """Select every record touching a marked number before multiplying
+    by its source links. Preserve unlinked records and all occurrences.
+    """
     from . import db
     keys = db.ledger_keys(case_id)
     rows = db.q_raw(f"""with marked as (
@@ -2416,10 +2419,10 @@ def _marked_print(case_id, books):
                  f.self_account, f.amount, f.balance, f.currency, f.payer_name, f.payee_name, f.self_name,
                  f.trade_time_utc,fs.source_id,fs.source_row,
                  f.id in (select unnest(?::bigint[])))::hugeint) digest
-        from {keys} f
-        left join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
-        where f.case_id=? and (f.self_account in (select number from marked)
-          or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
+        from (select * from {keys} where case_id=? and
+            (self_account in (select number from marked) or payer_account in (select number from marked)
+             or payee_account in (select number from marked))) f
+        left join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id""",
         [case_id, case_id, case_id, case_id, sorted(_covered_balances(case_id)), case_id])
     return f"{rows[0]['records']}:{rows[0]['digest']}" + books
 

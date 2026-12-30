@@ -8,23 +8,68 @@ from bisect import bisect_right
 from collections import defaultdict
 from itertools import chain, groupby
 
-from . import account_identity, booking_clocks as clocks, counterparty, db, listed_books
+from . import account_identity, booking_clocks as clocks, counterparty, db, listed_books, native
 from .services import import_posting_overlap as overlap
 
 
-def _possible(case, documents):
+_SHORT = 3
+_SCAN_ROWS = 32_768
+
+
+def scopes(case):
+    """Find owners which must still go through either full comparison.
+
+    Only use one fixed reading of the same keys as _placed. Include even
+    ineligible documents and both directions. An exception in this larger
+    set just keeps an extra owner. Registrations select a plan only.
+    """
+    unrestricted = None, None
+    if native.core is None or not (db.in_read_snapshot() or db._lock._is_owned()):
+        return unrestricted
+    if any(c.isdigit() for word in overlap._PLACEHOLDERS for c in word):
+        return unrestricted
+    sizes = db.q_raw("""select s.parser_version,sum(m.row_count) n
+            from import_members m join import_sources s using(case_id,source_id)
+            semi join import_source_operations op on op.case_id=m.case_id and op.source_id=m.source_id and op.active
+            where m.case_id=? group by s.parser_version""", [case])
+    if sum(r["n"] for r in sizes if overlap.same_side_kind(r["parser_version"])) < _SCAN_ROWS:
+        return unrestricted
+    book = db.ledger_keys(case)
+    sql = f"""select f.self_account,coalesce(f.currency,''),trim(coalesce(f.trade_no,'')),
+                     cast(cast(f.balance as decimal(22,2))*100 as hugeint)
+                from {book} f
+               where f.case_id=? and coalesce(f.self_account,'')<>'' and f.amount>0 and f.trade_time is not null
+               order by 1,2"""
+    try:
+        scan = native.core.StatementScan(clocks.ISSUER_DIGITS, _SHORT)
+        with db.raw_rows(sql, [case], batches=True) as pages:
+            for page in pages:
+                scan.extend(page)
+        return scan.finish()
+    except native.core.Declined:
+        return unrestricted
+
+
+def _possible(case, documents, owners=None):
     """Read complete day buckets across owners or documents. Another copy
     of an existing observation alone cannot open a question.
     """
-    sql = clocks._placed(case) + """, candidates as (
+    # Preserve the cross-owner and document multiplicity windows, including
+    # out-of-scope accounts. Apply the filter only to their output.
+    params = [*documents, case, case]
+    selected = ""
+    if owners is not None:
+        params.append(owners)
+        selected = "where own in (select unnest(?::varchar[]))"
+    sql = clocks._placed(case) + f""", candidates as (
         select id,own,owner_name,paid,currency,amount,utc,moment,serial,peer,named,balance,doc,cast(moment as date) day_
         from placed where currency<>''
         window day_book as (partition by paid,currency,amount,utc,cast(moment as date))
         qualify min(own) over day_book<>max(own) over day_book
                 or (min(doc) over day_book<>max(doc) over day_book and min(id) over day_book<>max(id) over day_book))
         select id,own,owner_name,paid,currency,amount,utc,moment,serial,peer,named,balance,day_,list(doc) documents
-        from candidates group by all order by paid,currency,amount,utc,day_,id"""
-    with db.raw_rows(sql, [*documents, case, case]) as rows:
+        from candidates {selected} group by all order by paid,currency,amount,utc,day_,id"""
+    with db.raw_rows(sql, params) as rows:
         for _, found in groupby(rows, lambda r: (r["paid"], r["currency"], r["amount"], r["utc"], r["day_"])):
             yield found
 
@@ -38,7 +83,7 @@ def _support(row):
         return "blank"
     if clocks._serial_family(value, row["moment"]):
         return "number"
-    if len(value) <= 3 and value.isascii() and value.isdigit():
+    if len(value) <= _SHORT and value.isascii() and value.isdigit():
         return "short"
 
 
@@ -49,14 +94,14 @@ def _compatible(a, b):
             and clocks._party(a, b) != "apart")
 
 
-def _collect(case, documents):
+def _collect(case, documents, owners=None):
     """Reduce identical observations to blocks before comparing them.
     Keep different statements, parties, balances and occurrences separate.
     """
     issued = {}
     partial = []
     series = defaultdict(lambda: defaultdict(list))
-    for found in _possible(case, documents):
+    for found in _possible(case, documents, owners):
         exact = defaultdict(lambda: defaultdict(dict))
         day = defaultdict(lambda: defaultdict(list))
         numbers = defaultdict(list)
@@ -340,13 +385,13 @@ def _issued(case, documents, candidates):
     return valid
 
 
-def _prepare(case, documents, rows, existing):
+def _prepare(case, documents, rows, existing, include=None):
     """Supplementary evidence never borrows a different registration's
     number. Exclude conflicting scope, related references and wallet rows.
     """
     from . import same_side_pairs as side
 
-    numbers, possible, series = _collect(case, documents)
+    numbers, possible, series = _collect(case, documents, include)
     claims = {key: (a["id"], b["id"]) for key, (a, b) in numbers.items()}
     valid = listed_books.unchallenged(case, claims)
     if valid:
@@ -567,13 +612,15 @@ def _index(complete, existing, blocks, limit):
     return complete, set(), [], _Wide(blocks, complete, existing)
 
 
-def questions(case, rows):
+def questions(case, rows, owners=None):
     complete = listed_books.questions(case)
+    if owners == []:
+        return complete, set(), [], None
     documents = clocks._documents(case, single=True)
     if not documents:
         return complete, set(), [], None
     existing = {flow for pair in complete for side in pair for flow in side}
-    blocks, count = _prepare(case, documents, rows, existing)
+    blocks, count = _prepare(case, documents, rows, existing, owners)
     if not blocks:
         return complete, set(), [], None
     # Bound both the input incidence list and any splits caused by

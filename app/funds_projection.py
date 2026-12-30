@@ -685,6 +685,38 @@ def summaries(source_sql, params=None, *, unique=False):
             from ordinary_facts) group by grouping sets ((),(source_currency))"""
     with db.read_lock():
         ledger = db.q_raw(query, params)
+    return _decode_summaries(ledger)
+
+
+def case_totals(case_id, extras):
+    """Count endpoints and money on the same representative rows.
+
+    Input is unique per physical ID. Materialize only the narrow
+    columns used by the two aggregates. No change to the rank,
+    unresolved observations or per-currency arithmetic. Extra accounts
+    from visible records have already been bounded under the same lock.
+    """
+    query = totals_cte("select * from effective_flows where case_id=?") + f"""
+        , selected_totals as materialized (
+            select case_id,amount,currency,fact_status,observation_count,fact_time_pending,fact_pair_pending,
+                   payer_account,payee_account from ordinary_facts
+        ), totals as (
+            select grouping(source_currency) is_total,source_currency,{_ONE_CASE},{_LEDGER},{_BOUNDS} from (
+                select *,coalesce(currency,'') source_currency,
+                       case when currency in {_CURRENCIES_SQL} then currency end funds_currency
+                from selected_totals) group by grouping sets ((),(source_currency))
+        ), accounts as (
+            select count(distinct account) account_count from (
+                select unnest([payer_account,payee_account]) account from selected_totals
+                union all select unnest(?::varchar[]) account)
+            where coalesce(account,'')<>''
+        ) select * from totals cross join accounts"""
+    with db.read_lock():
+        ledger = db.q_raw(query, [case_id, extras])
+    return _decode_summaries(ledger), ledger[0]["account_count"]
+
+
+def _decode_summaries(ledger):
     bounds = {}
     with localcontext() as context:
         context.prec = 50

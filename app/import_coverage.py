@@ -128,6 +128,43 @@ def _header_resolution_pairs(case_id):
     return resolved
 
 
+_LARGE_CASE = 32768
+
+
+def _simple_coverage(case_id, rankings, excluded):
+    """Prove each occurrence has exactly one assessment before adding it.
+
+    A repeated member, duplicate physical position, conflict or unknown
+    disposition takes the full classification below. Nothing uses the
+    member's declared row count as proof. Unsupported parsers still leave
+    every position in doubt, including removed and non-monetary rows.
+    """
+    [result] = db.q_raw(f"""
+        with {rankings},
+        files as (
+            select source_id,member_path,count(*) over (partition by member_path,sha256) copies
+            from import_members where case_id=?
+        ), per_file as (
+            select source_id,member_path,count(*) n,
+                count(distinct source_row) positions,
+                count(*) filter(where disposition='non_monetary') informational,
+                count(*) filter(where disposition='review') questioned,
+                bool_and((disposition in ('imported','duplicate','removed','non_monetary','review')
+                    and reason_code not in ('own_identity_conflict','cancellation_historical_conflict')) is true) ordinary
+            from import_records where case_id=? group by source_id,member_path
+        )
+        select bool_and(t.ordinary and t.positions=t.n and f.copies is not distinct from 1
+                   and s.standing is not null) certain,
+            sum(case when s.unsupported_rule then t.n else t.questioned end) unresolved_records,
+            sum(case when s.unsupported_rule then 0 else t.informational end) non_monetary_records
+        from per_file t
+        left join files f on t.source_id=f.source_id and t.member_path=f.member_path
+        left join sources s on s.source_id=t.source_id""", [case_id]*3)
+    if not result.pop("certain"):
+        return None
+    return dict(result, table_proofs=0, cancelled_records=0, excluded_flows=excluded)
+
+
 def import_coverage(case_id, *, known_excluded=None):
     """Count each physical source occurrence once using its strongest evaluation.
 
@@ -153,7 +190,7 @@ def import_coverage(case_id, *, known_excluded=None):
                            "select null::varchar,null::varchar,null::bigint where false")
         pair_values = ("values " + ",".join("(?,?,?)" for _ in resolution_pairs) if resolution_pairs else
                        "select null::varchar,null::varchar,null::varchar where false")
-        return db.q_raw(f"""
+        prefix = f"""
             with recursive {table_cancellation_links.ctes(scoped=True)},
               conflicts(member_path,sha256,source_row) as (
                 {conflict_values}
@@ -183,7 +220,8 @@ def import_coverage(case_id, *, known_excluded=None):
                   -- A worksheet region proof cannot stand in for the old source-wide mapping.
                   and json_extract_string(nr.details_json,'$.tiered_header_binding') is null
                   and json_extract_string(nr.details_json,'$.tiered_direction_binding') is null
-              ), sources as materialized (
+              ), """
+        rankings = f"""sources as materialized (
               -- What a source's parser version says of its records, and which source of a row is believed first.
               select source_id,parser_version,unsupported_rule,row_number() over (
                 order by unsupported_rule desc,priority desc,imported_at desc nulls last,source_id desc) standing
@@ -383,7 +421,17 @@ def import_coverage(case_id, *, known_excluded=None):
                     when 'funds-trace-bank-feedback-v2' then 2
                     when 'funds-trace-bank-feedback-v1' then 1 else 9 end as priority
               from import_sources s where s.case_id=? and s.row_kind in ('archive_record','table_record'))
-            ), places as materialized (
+            )"""
+        if not conflicts and not resolution_pairs:
+            from . import native
+            # Estimate the work in this same snapshot. A ledger can have
+            # few effective payments and many registered observations.
+            if native.core is not None and db.q_raw(f"""select 1 from import_records
+                    where case_id=? limit 1 offset {_LARGE_CASE - 1}""", [case_id]):
+                simple = _simple_coverage(case_id, rankings, excluded)
+                if simple is not None:
+                    return simple
+        return db.q_raw(prefix + rankings + f""", places as materialized (
               select m.source_id,m.member_path,m.sha256,dense_rank() over (order by m.member_path,m.sha256) place
               from import_members m join sources s on s.source_id=m.source_id where m.case_id=?
             ), conflicting as (

@@ -181,13 +181,17 @@ def _profiles(*, unoriented=False, extended=False):
     return ",".join("'" + item + "'" for item in sorted(profiles))
 
 
+def _eligible_source():
+    from .table_cancellation_links import active_support_sql
+    return f"p.parser_version in ({_profiles()}) and {active_support_sql('p')}"
+
+
 def _ledger_records_sql(*, page=False):
     """Use the same active sources, members and parser permissions for both readers."""
-    from .table_cancellation_links import active_support_sql
     eligible = f"""_ledger_active_sources as materialized (
             select p.case_id,p.source_id,p.parser_version from import_sources p
             where {"p.case_id=? and p.source_id=? and" if page else ""}
-                p.parser_version in ({_profiles()}) and {active_support_sql('p')}
+                {_eligible_source()}
         )"""
     inputs = f"""from import_records r join _ledger_active_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
@@ -264,7 +268,7 @@ def install_source_views(connection):
         where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
     connection.execute("""create table if not exists source_index_marks (
         case_id bigint primary key,program varchar not null,inputs varchar not null,outputs varchar not null)""")
-    _refresh_stale(connection)
+    rebuilt = _refresh_stale(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
     connection.execute("""create or replace view flow_source_card_aliases as
@@ -300,6 +304,7 @@ def install_source_views(connection):
     # in one aggregate: a large case states a card per record, and ranking them
     # through the alias view for every page took most of its budget.
     connection.execute("create or replace view flow_source_card_projection as" + card_projection_sql())
+    return rebuilt
 
 
 # The texts of the views over cards and visible records. Each takes the relations it reads by name, so that one
@@ -346,6 +351,25 @@ def card_projection_sql(flows="flows", cards="flow_source_cards", endpoints="res
                 when 'payer' then f.payer_account when 'payee' then f.payee_account when 'self' then f.self_account end
             group by c.case_id,c.flow_id))
         where coalesce(payer_card,payee_card,stated_self) is not null"""
+
+
+def _index_pages(connection, case_id, source_id):
+    """The view can never produce a row from a different parser or
+    a withdrawn source. Decide that once per source, before paging
+    its journal. Other journal consumers have their own permissions.
+    """
+    filters = [_eligible_source()]
+    params = []
+    if case_id is not None or source_id is not None:
+        filters.append("p.case_id=?")
+        params.append(case_id)
+    if source_id is not None:
+        filters.append("p.source_id=?")
+        params.append(source_id)
+    sources = connection.execute(f"""select p.case_id,p.source_id from import_sources p
+        where {" and ".join(filters)} order by p.case_id,p.source_id""", params).fetchall()
+    for cid, sid in sources:
+        yield from _source_record_pages(connection, cid, sid)
 
 
 def _source_record_pages(connection, case_id, source_id=None):
@@ -446,6 +470,7 @@ def _refresh_stale(connection):
     Reading every record's evidence again takes about as long as importing it into the
     index did, so a case with the same program, inputs and index is left as it stands.
     """
+    rebuilt = set()
     marks, facts = _index_marks(connection), _index_facts(connection)
     for case in sorted(marks.keys() | facts.keys()):
         if not _is_marked(marks.get(case), facts.get(case, ("", ""))):
@@ -453,6 +478,14 @@ def _refresh_stale(connection):
             # competition outside the set of statement registrations.
             connection.execute("update statement_reversal_sources set policy='' where case_id=?", [case])
             refresh_index(connection, case)
+            rebuilt.add(case)
+    return rebuilt
+
+
+def current_index(connection, case_id):
+    """Check both the complete source inputs and both derived projections."""
+    return _is_marked(_index_marks(connection, case_id).get(case_id),
+                      _index_facts(connection, case_id).get(case_id, ("", "")))
 
 
 def refresh_index(connection, case_id=None, source_id=None):
@@ -466,7 +499,7 @@ def refresh_index(connection, case_id=None, source_id=None):
         connection.execute("delete from source_ledger_index" + scope, parameters)
     from . import journal_index
     if not journal_index.refresh(connection, case_id, source_id):
-        _ledger_pages(connection, _source_record_pages(connection, case_id, source_id))
+        _ledger_pages(connection, _index_pages(connection, case_id, source_id))
         refresh_cards(connection, case_id, source_id)
     if whole:
         _mark_index(connection, case_id)
@@ -503,7 +536,7 @@ def refresh_cards(connection, case_id=None, source_id=None):
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from flow_source_cards" + scope, parameters)
-    _card_pages(connection, _source_record_pages(connection, case_id, source_id))
+    _card_pages(connection, _index_pages(connection, case_id, source_id))
 
 
 def _card_pages(connection, pages):

@@ -87,6 +87,11 @@ def _facts(connection, parts, case_id):
             for case, count, digest in cache[stamp]:
                 facts[case].append(f"{name} {count} {digest}")
             continue
+        # effective_main_accounts starts from declarations. Their
+        # absence needs no joins over the flows, even after a key change.
+        if (native.core and table == "effective_main_accounts"
+                and not connection.execute(f"select 1 from main_accounts {scope} limit 1", parameters).fetchone()):
+            continue
         if table == "source_effective_flows" and case_id is not None:
             table = db.case_source_flows(case_id)
         measured = connection.execute(f"""select case_id,count(*),sum(hash({values})::hugeint)
@@ -136,6 +141,15 @@ def _reported(connection, case_id):
     # then apply the existing precedence and placeholder rules unchanged.
     counter = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + cell)} then c.{cell} end"
                                       for cell in ("account_value", "card_value", "joined_value")) + ")"
+    # With no card in the requested scope, no original can be named
+    # by a card. The other two sources of an own movement still apply.
+    card_mentions = ""
+    if not native.core or connection.execute(
+            "select 1 from flow_source_cards f where true" + where + " limit 1", scope).fetchone():
+        card_mentions = f"""            union select s.case_id,s.source_id,s.source_row from bare join flow_sources s using(case_id,source_id)
+              join flows f on f.case_id=s.case_id and f.id=s.flow_id
+              join flow_source_cards c on c.case_id=f.case_id and c.flow_id=f.id and c.own_account=f.self_account
+              where {_whole('c.own_card')} and c.own_card=case when f.payer_account=f.self_account then f.payee_account else f.payer_account end"""
     connection.execute(f"""create or replace temp table _own_reported as
         with matches as materialized (
             select c.case_id,c.source_id,c.record_no,c.account_value,c.card_value,c.joined_value,
@@ -157,10 +171,7 @@ def _reported(connection, case_id):
             -- A bank table read by its own rules, whose record says so itself; its numbers may be read with their banks.
             union select f.case_id,f.source_id,f.record_no from import_records f
               where (contains(f.details_json,'"own_account_direction"') or contains(f.details_json,?)){where}
-            union select s.case_id,s.source_id,s.source_row from bare join flow_sources s using(case_id,source_id)
-              join flows f on f.case_id=s.case_id and f.id=s.flow_id
-              join flow_source_cards c on c.case_id=f.case_id and c.flow_id=f.id and c.own_account=f.self_account
-              where {_whole('c.own_card')} and c.own_card=case when f.payer_account=f.self_account then f.payee_account else f.payer_account end
+            {card_mentions}
         ) select distinct s.case_id,s.flow_id from flow_sources s
           join told c on c.case_id=s.case_id and c.source_id=s.source_id and c.record_no=s.source_row
           where true {where.replace("f.case_id", "s.case_id")}""", [*scope, _LEFT_OUT, *scope, *scope])
@@ -168,6 +179,40 @@ def _reported(connection, case_id):
         records = connection.execute("select flow_id from _own_reported limit 65537").fetchall()
         if len(records) <= 65536:
             cache["raw_own_mentions"] = [row[0] for row in records]
+
+
+_RAW_PROBE_MIN = 32_768
+_PROBE_CARDS = 4096
+
+
+def _distinct_ends(connection, case_id):
+    """Can no two live keys of one posting name the same nonempty account?
+
+    Before any substitutions, the ledger only filters physical rows and
+    can blank a placeholder. Neither can create a nonempty loop. Without
+    any spelling, partial, typed or decided map the only remaining change
+    is a raw number that names a source card. Check both sides, including
+    cards that are disputed or no longer eligible. No result is cached.
+    """
+    where, args = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
+    if connection.execute("select count(*) from flows" + where, args).fetchone()[0] < _RAW_PROBE_MIN:
+        return False
+    for table in ("account_spellings", "account_partials", "resolved_endpoints", "mirror_card_aliases"):
+        if connection.execute(f"select 1 from {table}{where} limit 1", args).fetchone():
+            return False
+    if connection.execute("""select 1 from flows where payer_account=payee_account and payer_account<>''"""
+                          + (" and case_id=?" if args else "") + " limit 1", args).fetchone():
+        return False
+    cards = f"select case_id,own_card from flow_source_cards{where}"
+    n = connection.execute(f"select count(*) from ({cards} limit {_PROBE_CARDS + 1})", args).fetchone()[0]
+    if n > _PROBE_CARDS:
+        return False
+    if n:
+        for column in ("payer_account", "payee_account"):
+            if connection.execute(f"""select 1 from flows f semi join ({cards}) c
+                    on f.case_id=c.case_id and f.{column}=c.own_card limit 1""", args).fetchone():
+                return False
+    return True
 
 
 def _find(connection, case_id=None):
@@ -183,8 +228,9 @@ def _find(connection, case_id=None):
     # timestamp and balance into a writable temporary relation.
     _reported(connection, case_id)
     if (native.core and not connection.execute("select 1 from _own_reported limit 1").fetchone()
-            and not connection.execute(f"""select 1 from {db.ledger_keys(case_id)} f
-                where f.payer_account=f.payee_account and f.payer_account<>''{where} limit 1""", scope).fetchone()):
+            and (_distinct_ends(connection, case_id)
+                 or not connection.execute(f"""select 1 from {db.ledger_keys(case_id)} f
+                     where f.payer_account=f.payee_account and f.payer_account<>''{where} limit 1""", scope).fetchone())):
         changed = connection.execute("select 1 from _own_before limit 1").fetchone() is not None
         connection.execute("drop table _own_before")
         connection.execute("drop table _own_reported")

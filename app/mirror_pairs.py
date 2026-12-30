@@ -3066,8 +3066,12 @@ class _Rules:
     summary order numbers, see _numbers_contradict) contradict."""
 
     def __init__(self, tables, apart=frozenset()):
-        self.tables, self.apart = tuple(table for table in tables if table), frozenset(apart)
-        self.members = {flow_id for pair in self.apart for flow_id in pair}
+        self.tables = tuple(table for table in tables if table)
+        if isinstance(apart, _ReviewApart):
+            self.apart, self.members = apart, apart.members
+        else:
+            self.apart = frozenset(apart)
+            self.members = {flow_id for pair in self.apart for flow_id in pair}
 
     def __bool__(self):
         return bool(self.tables or self.apart)
@@ -4524,6 +4528,105 @@ def _by_time(row):
     return row["trade_time"], row.get("_order", ()), row["id"]
 
 
+class _SeparateHistory:
+    """Reference for a history too wide to expand even for comparison."""
+
+    def __init__(self, events):
+        self.events = [(apart, set(left), set(right)) for apart, left, right in reversed(events)]
+
+    def separate(self, a, b):
+        for apart, left, right in self.events:
+            if a in left and b in right or a in right and b in left:
+                return apart
+        return False
+
+    def members(self, ids):
+        chosen, result = set(ids), set()
+        replaced = defaultdict(set)
+        for apart, left, right in self.events:
+            if apart:
+                a, b = left & chosen, right & chosen
+                for side, other in ((a, b), (b, a)):
+                    for key in side:
+                        if key not in result and not other.issubset(replaced.get(key, ())):
+                            result.add(key)
+            else:
+                x, = left
+                y, = right
+                replaced[x].add(y)
+                replaced[y].add(x)
+        return result
+
+
+def _review_history(case_id, selected):
+    """Only the surviving 'separate' facts are needed to display pairs.
+
+    The last decision naming two records decides this one bit. An answer
+    'same' displaced later by a different pair never revives the earlier
+    'separate'. Rebinding, model eligibility and earlier whole-group
+    matchings must still use the complete case and decision history.
+    """
+    from . import native
+    decisions = _decisions(case_id)
+    if not decisions or not selected:
+        return frozenset()
+    rows = None
+    if not native.core or any(d["verdict"] == "same" and len(d["sides"]) > 2 for d in decisions.values()):
+        rows = _present(case_id, {key for d in decisions.values() for key in d["sides"]})
+    if not native.core and sum(len(d["sides"])**2 for d in decisions.values() if d["verdict"] == "separate") <= SUGGEST_LIMIT:
+        return frozenset(pair for pair, (relation, _) in pair_facts(case_id, decisions, rows).items()
+                         if relation == "separate" and pair <= rows.keys())
+
+    events = []
+    for item in sorted(decisions.values(), key=lambda d: d["seq"]):
+        sides = item["sides"]
+        payers = [key for key in sides if sides[key] == "payer"]
+        payees = [key for key in sides if sides[key] == "payee"]
+        if not payers or not payees:
+            continue
+        if item["verdict"] == "separate":
+            left = [key for key in payers if key in selected]
+            right = [key for key in payees if key in selected]
+            if left and right:
+                events.append((True, left, right))
+            continue
+        if len(payers) == len(payees) == 1:
+            pairs = [(payers[0], payees[0])]
+        else:
+            # Historical 'same' over a whole group. Never infer these
+            # pairs by matching only those still on the current page.
+            members = [rows.get(key) for key in (*sorted(payers), *sorted(payees))]
+            if any(row is None or not row["shaped"] for row in members):
+                continue
+            pairs = _group(members[:len(payers)], members[len(payers):], _precision(case_id, members))["pairs"]
+        events.extend((False, [a], [b]) for a, b in pairs if a in selected and b in selected)
+    if not events:
+        return frozenset()
+    return native.core.PairHistory(events) if native.core else _SeparateHistory(events)
+
+
+class _ReviewApart:
+    """A membership query for a single oversized group, never its product."""
+
+    def __init__(self, history, members):
+        self.history, self.members = history, members
+
+    def __contains__(self, pair):
+        return len(pair) == 2 and pair <= self.members and self.history.separate(*pair)
+
+    @classmethod
+    def for_group(cls, history, rows):
+        from itertools import combinations
+        if isinstance(history, frozenset):
+            return frozenset(pair for pair in history if pair <= rows.keys())
+        members = frozenset(history.members(list(rows)))
+        if not members:
+            return frozenset()
+        if len(rows) <= GROUP_LIMIT:
+            return frozenset(frozenset((a, b)) for a, b in combinations(members, 2) if history.separate(a, b))
+        return cls(history, members)
+
+
 class _PairRows:
     """The case's rows a `_GroupPairs` stands on, read once for the groups of one read."""
 
@@ -4535,7 +4638,7 @@ class _PairRows:
         for key, row in self.rows.items():
             row["_order"] = self.keys.get(key, ())
         self.references = event_resolution.declared_references(case_id, list(self.rows))
-        self.standing, _ = _standing_facts(case_id)
+        self.history = _review_history(case_id, self.rows)
 
 
 class _GroupPairs:
@@ -4559,7 +4662,7 @@ class _GroupPairs:
         self.ranges, _ = _index(self.payees, self.dated)
         self.references = defaultdict(lambda: defaultdict(set), {key: read.references[key] for key in rows if key in read.references})
         self.orders = _order_numbers(list(rows.values()))
-        self.apart = frozenset(pair for pair, (relation, _) in read.standing.items() if relation == "separate" and pair <= set(rows))
+        self.apart = _ReviewApart.for_group(read.history, rows)
         self._suggested = None
 
     def suggested(self):

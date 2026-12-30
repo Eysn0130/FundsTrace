@@ -174,3 +174,13 @@ out=$(mktemp -d)
 FUNDS_TRACE_NATIVE=1 .venv/bin/python -B scripts/test.py -q tests/test_ledger_reference_filter.py tests/test_unresolved_statement_rival.py
 FUNDS_TRACE_NATIVE=0 .venv/bin/python -B scripts/test.py -q tests/test_ledger_reference_filter.py tests/test_unresolved_statement_rival.py
 ```
+
+### 同账问题的范围与旧决定
+
+`app/statement_questions.py` 在固定读取中把整案账本按户主号码及币种排序，分批送入 `native/src/statement_scope.rs`。每批至多 8192 行。余额先用十进制换算成分，保留正负和缺值。读取器只求比较不可缺少的条件，不决定哪两行同笔。可能有短序号、发行号、空值、异常拼写的账户保留给问题规则。可能有相同编号或相同非零余额的账户保留给时钟规则。前导零、字母或分隔符造成的额外碰撞只扩大复核范围。某一币种保留就复查该户所有币种。数字集合到 65536 后留整户，名单超过 4096 户则不限范围。缺少固定视图、页序错误或规则占位值出现数字均回原读取。跨户及跨文档重数在过滤之前计算。
+
+`native/src/account_keys.rs` 每页至多 4096 个不同的原始拼写。只处理规范化不变的 ASCII 子集，其余仍按原规则解包装及规范化。字符判断不得替代同名冲突、缺位号码、持卡和主体认定。限定复用的只是同一事务内固定的来源，随时重查映射、镜像别名、卡和用户决定。大案首开只有在同次开库已重建且所有来源及两份产物仍吻合时才可复用索引，初次分析修订仍须提交。账本统计复用事实代表，额外账号超过范围、来源重复、位置冲突或处置不明仍按全量查询。分币种精确聚合保留在 DuckDB。
+
+`native/src/pair_history.rs` 把“分开”两侧各存一次，按记录号索引出现次序，显式同笔另存。只展开页所需成员。后来同笔再被第三条取代，也不能复活更早的“分开”。整组同笔的原始成员、顺序和时钟须在完整范围重放后才能投影。编号的含义、撤回、同侧代表、模型资格和支付结论留在应用规则中。
+
+分别设 `FUNDS_TRACE_NATIVE=1` 和 `0`，运行 `.venv/bin/python scripts/test.py tests/test_statement_scope.py tests/test_initial_source_indexes.py tests/test_linear_coverage.py tests/test_mirror_projection_scope.py tests/test_mirror_selection.py tests/test_own_transfer_probe.py tests/test_stats_account_count.py`。大账首开初始代、已有分析修订重开、同账采用、来源重读和补报是不同入口。时间与未过的门槛见[阶段记录](research/62d3-compatibility.md#活动原件窗口与限域读取合用)。
