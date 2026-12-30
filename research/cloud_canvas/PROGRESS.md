@@ -231,3 +231,9 @@ The 8001 walks are active. Next verify them and run the targeted exchange of ini
 The [full 8001 walks](ORDER.md#full-crossed-page-walks) matched all checked pages and articles. The equal-order test failed only after closing the fan drawer on both walks. That frame differed by 11163 pixels on A and 13854 on B. With different input order, the first two edge model differences narrowed to one before selecting the fan. One of the original keys also appeared among the 160 active differences.
 
 The [opening controls](ORDER.md#exchanging-only-two-items-at-opening) passed two new tests, the prior 18 tests and the invalid-option check. The neighboring-camera pilot is running. Two 8000 opening exchanges, the larger hover and both access tests and natural direct pan runs are queued. Next verify them independently before the edit, input, offline, duration, regression and discovery experiments.
+
+## M90 · 2026-12-30 UTC · local reading order
+
+At 1001 with a real pointer exit and a visible counterparty, the [four-arm comparison](ORDER.md#camera-with-a-local-counterparty) failed. A single extra hover draw introduced the same 7941 differing pixels against the viewport on both renderers. Both off arms matched the viewport. Repeating the raw draw alone would have missed this regression. All equal-setting pairs matched on all six views.
+
+The 8000 opening exchanges are active. Next check passive model state against both controls, finish the serial centered, direct access and pan tests, then evaluate a separate guarded viewport draw and retain the original as a control. The V6 edit, interaction, export, duration, discovery and regression checks remain independent.
