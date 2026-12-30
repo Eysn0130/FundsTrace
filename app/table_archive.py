@@ -17,7 +17,7 @@ import struct
 import zipfile
 import zlib
 
-from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, table_xls, unit_captions
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -2360,7 +2360,7 @@ def _note_rows(payload, suffix):
 
 
 def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, unit_statement=None,
-          source_name="", **options):
+          **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2374,12 +2374,12 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     package's own notes and defaulted members under UPLOAD_NOTES_KEY.
 
     ``structure_reading`` reads an ordinary member like the same table alone
-    (table_structure_reading); trial members keep their own rules. ``source_name`` is the package's own file name.
+    (table_structure_reading); trial members keep their own rules.
     """
     enabled = (profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members") and structure_reading)
-    with (table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers),
-          table_import.unit_statement_reading.reading(unit_statement), table_import.table_structure_reading.packed_in(source_name)):
+    with (table_import.table_structure_reading.reading(enabled, days=options.get("amount_sign")), table_import.long_number_reading.reading(long_numbers),
+          table_import.unit_statement_reading.reading(unit_statement)):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
         unit_read = table_import.unit_statement_reading.version()
     if isinstance(plan, dict):
@@ -2391,8 +2391,6 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
 
 
 # Stand among the noted members of an upload for how its members write D and J; no path holds a NUL.
-# 单位：万元 in a file without payments (说明.csv), as one note of the upload: the file and the unit.
-UNIT_NOTE = "\0unit\0"
 LETTER_NOTES = {"pair": "\0dj", "debit": "\0dc"}
 
 
@@ -2406,11 +2404,10 @@ def _letters_elsewhere(facts):
 
 
 def _parse_with_notes(source, profile, upload_notes=None, **options):
-    found = {"notes": {}, "defaulted": set(), "letters": {}, "units": {}}
-    told_units = [tuple(note[len(UNIT_NOTE):].split("\0")) for note in upload_notes or () if note.startswith(UNIT_NOTE)]
+    found = {"notes": {}, "defaulted": set(), "letters": {}}
     told = frozenset(fact for fact, note in LETTER_NOTES.items() if note in (upload_notes or ()))
-    upload_notes = None if upload_notes is None else [path for path in upload_notes if path not in LETTER_NOTES.values() and not path.startswith(UNIT_NOTE)]
-    with _letters_elsewhere(told), unit_captions.elsewhere(told_units):
+    upload_notes = None if upload_notes is None else [path for path in upload_notes if path not in LETTER_NOTES.values()]
+    with _letters_elsewhere(told):
         plan = _parse(source, profile, _collect=found, **options)
     notes = list(found["notes"]) if upload_notes is None else [
         *upload_notes, *(path for path in found["notes"] if path not in upload_notes)]
@@ -2420,17 +2417,16 @@ def _parse_with_notes(source, profile, upload_notes=None, **options):
     facts = frozenset().union(told, *found["letters"].values())
     lone = [path for path, own in found["letters"].items() if "lone" in own]
     turned = bool(lone and "pair" in facts and any(facts - {"lone"} - told - found["letters"][path] for path in lone))
-    units = [*told_units, *(note for note in found["units"].items() if note not in told_units)]
-    collected = {"notes": [*found["notes"], *(f"{UNIT_NOTE}{path}\0{unit}" for path, unit in found["units"].items()), *(note for fact, note in LETTER_NOTES.items() if fact in facts - told)],
+    collected = {"notes": [*found["notes"], *(note for fact, note in LETTER_NOTES.items() if fact in facts - told)],
                  "defaulted": sorted(found["defaulted"]), "lone": lone}
-    if not needed and not turned and units == told_units:
+    if not needed and not turned:
         plan[UPLOAD_NOTES_KEY] = collected
         return plan
     if plan.get("_details_pool") is not None:
         plan["_details_pool"].close()
     if plan.get("_plan_store") is not None:
         plan["_plan_store"].close()
-    with _letters_elsewhere(facts if turned else told), unit_captions.elsewhere(units):
+    with _letters_elsewhere(facts if turned else told):
         plan = _parse(source, profile, _member_notes=needed, **options)
     plan[UPLOAD_NOTES_KEY] = collected
     return plan
@@ -2774,16 +2770,12 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True
                                 _collect["letters"][path] = part.pop("_pinyin", frozenset())
-                                if unit := part.pop("_unit_note", None):
-                                    _collect["units"][path] = unit
                                 if part.pop("_default_cny", False):
                                     _collect["defaulted"].add(path)
                             elif _collect is not None and suffix in {".csv", ".tsv", ".txt"}:
                                 # Auxiliary members (account lists, notes) are read whole.
-                                if table_import._preamble_withholds_cny(note := _note_rows(payload, suffix)):
+                                if table_import._preamble_withholds_cny(_note_rows(payload, suffix)):
                                     _collect["notes"][path] = True
-                                if table_import.table_structure_reading.clocks_and_parties() and (found := unit_captions.of_notes(note)):
-                                    _collect["units"][path] = found[1]
                             if role and profile in table_import.AUXILIARY_ROWS_ARCHIVE_PROFILES:
                                 part["documents"][0]["columns"] = table_import._columns(header, profile)
                             if role and member_retention == MEMBER_RETENTION_POLICY:
@@ -2798,7 +2790,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                     with table_import.member_scope(path), localcontext() as context:
                                         context.prec = max(context.prec, 50)
                                         again = member_parse(_decoded_csv=None, _amount_sign_overrides=overrides)
-                                    for key in ("_currency_note", "_default_cny", "_unit_note"):
+                                    for key in ("_currency_note", "_default_cny"):
                                         again.pop(key, None)
                                     return again
                                 try:

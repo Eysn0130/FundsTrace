@@ -114,8 +114,7 @@ NEAR_SYNONYMS = {
     "trade_time": ["业务日期时间", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间",
                    "动账日期", "动账时间", "动账日"],
     "amount": ["账面数额", "交易数额", "发生数额", "本次数额", "本笔数额", "本次金额", "本笔金额", "本笔交易金额",
-               "本笔交易数额", "本次交易数额", "动账金额", "收支金额", "打印交易金额"],
-    "direction": ["收款付款标志"],
+               "本笔交易数额", "本次交易数额", "动账金额", "收支金额"],
     "income_amt": ["存入数额", "转入数额", "收入数额", "入账数额", "贷方数额", "存入额", "收入额", "转入额"],
     "expense_amt": ["取出数额", "转出数额", "支出数额", "出账数额", "借方数额", "取出额", "支取数额", "支取额", "支出额", "转出额"],
 }
@@ -124,7 +123,7 @@ NEAR_SYNONYMS = {
 # “业务流水、系统流水”一类可能只是逐行编的号，读作流水号会把两份导出里的同一笔算成两笔；“当前余额、账面余额”可能是导出当日的余额。
 # 这些仍须询问，不在此列。
 PLAIN_SYNONYMS = {
-    "balance": ["本次余额", "结存余额", "交易后金额"],
+    "balance": ["本次余额", "结存余额"],
 }
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
@@ -917,7 +916,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v18", "table-structure-reading-v19",
                                             "table-structure-reading-v20", "table-structure-reading-v21",
                                             "table-structure-reading-v22", "table-structure-reading-v23",
-                                            "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26"}),
+                                            "table-structure-reading-v24", "table-structure-reading-v25"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -935,7 +934,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v18+unmapped-source-reference-v5",
                                                   "posting-identity-v19+unmapped-source-reference-v5",
                                                   "posting-identity-v20+unmapped-source-reference-v5",
-                                                  "posting-identity-v21+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v21+unmapped-source-reference-v5",
+                                                  "posting-identity-v22+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -950,7 +950,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                                              "amount-sign-reading-v24", "amount-sign-reading-v25",
                                              "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28",
-                                             "amount-sign-reading-v29", "amount-sign-reading-v30"}),
+                                             "amount-sign-reading-v29"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read

@@ -18,7 +18,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, rar_archive, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -1855,8 +1855,6 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 if isinstance(details, dict) and any(field in details and not sign.valid_question(details[field])
                                                      for field in (sign.QUESTION, sign.PARTY_FIELD)):
                     _invalid("收付方向待决问题无效")
-                if isinstance(details, dict) and sign.DIRECTION_ASKED_BY in details and not re.fullmatch(r"[1-9]\d{0,8}", str(details[sign.DIRECTION_ASKED_BY])):
-                    _invalid("代为提问的原行无效")
                 if isinstance(details, dict) and sign.ANSWER in details and not sign.answered(details[sign.ANSWER]):
                     _invalid("用户指定的收付方向无效")
                 if isinstance(details, dict) and sign.OPEN_ROW in details and sign.open_facts(details[sign.OPEN_ROW]) is None:
@@ -1900,6 +1898,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD, table_import.table_amount_sign.ANSWER} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
+            if printed_figures.FIELD in details and printed_figures.read(details[printed_figures.FIELD]) is None:
+                _invalid("原件所印手续费或汇率的登记无效")
             if source_ledger.OWN_CARD_FIELD in details:
                 try:
                     source_ledger.validate_own_card(details[source_ledger.OWN_CARD_FIELD])
@@ -3305,7 +3305,7 @@ def delete_package_case(case_id):
                         shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "default_canvas_layouts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "default_canvas_layouts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v26).
+"""Ordinary statement structures read by rule (table-structure-reading-v25).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -121,8 +121,8 @@ import re
 import unicodedata
 
 
-VERSION = 26
-POLICY = "table-structure-reading-v26"
+VERSION = 25
+POLICY = "table-structure-reading-v25"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -172,7 +172,7 @@ PLAN_FLAG = "_table_structure_read"
 # unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # v23 reads a table whose cells hold bare quotation marks (bare_quotes, table_quotes); before, the file was refused.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 26))
+_REPLAYED = tuple(range(2, 25))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -182,7 +182,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
-            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", POLICY)
+            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -273,6 +273,12 @@ def exported_codes():
     return _since(15)
 
 
+def day_before_clock():
+    """Whether 2026年3月2日10:00:00 is the 2nd, and 2026-3-112:05, the 1st or the 11th, no time (F91). A replay of an
+    earlier version reads the 21st and the 11th, as it did."""
+    return _since(15) if _ACTIVE.get() else _DAYS.get()
+
+
 def original_currency():
     """F92."""
     return _since(15)
@@ -302,11 +308,6 @@ def clocks_and_parties():
     """Whether a clock is read in the spellings statements write it, or named where it is no time of the payment, and
     the cells tell a party's number from its name where the heading leaves that open."""
     return _since(25)
-
-
-def words_beside():
-    """Whether a column of direction words that no heading names is heard where the balances alone tell the direction."""
-    return _since(26)
 
 
 def bare_quotes():
@@ -467,15 +468,22 @@ _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
 # of headers, totals and notes: a source of one records them with the
 # amount-sign reading (table_amount_sign), which reads the same layouts. False, or the version read: True, 12-20.
 _FIXED = ContextVar("table_fixed_headings", default=False)
+# Whether a parse outside this reading (a closed bank layout, a layout the user confirmed) reads a day apart from the clock
+# right behind it, as F91 does: such a source records it with the amount-sign reading (table_amount_sign, 29).
+_DAYS = ContextVar("table_day_before_clock", default=False)
+# Whether a parse runs at all: _ACTIVE is off both inside one that keeps its own reading and where none runs.
+_PARSING = ContextVar("table_structure_parsing", default=False)
 
 
 @contextmanager
-def reading(enabled, source_name="", fixed=None):
+def reading(enabled, source_name="", fixed=None, days=False):
     """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name.
 
-    ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading."""
+    ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading; ``days`` does so for
+    a day and the clock right behind it (``day_before_clock``)."""
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
-              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)))
+              (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)),
+              (_DAYS, _DAYS.set(bool(days))), (_PARSING, _PARSING.set(True)))
     try:
         yield
     finally:
@@ -487,30 +495,18 @@ def source_name():
     return _SOURCE_NAME.get()
 
 
-_PACKAGE_NAME = ContextVar("table_structure_package_name", default="")
-
-
-@contextmanager
-def packed_in(name):
-    """The name of the package whose members are read inside the block."""
-    token = _PACKAGE_NAME.set(name or "")
-    try:
-        yield
-    finally:
-        _PACKAGE_NAME.reset(token)
-
-
-def package_name():
-    return _PACKAGE_NAME.get()
-
-
 def active():
     """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
+def parsing():
+    """Whether a parse, or a replay of one, decides how a cell is read."""
+    return _PARSING.get() or bool(_ACTIVE.get())
+
+
 def pause(fixed=False):
-    """Stop the reading for the rest of the enclosing ``reading`` block; ``fixed`` keeps F84 and F85."""
+    """Stop the reading for the rest of the enclosing ``reading`` block; ``fixed`` keeps F84 and F85, and a day stays read as the block states."""
     _ACTIVE.set(False)
     _FIXED.set(fixed and _FIXED.get())
 
@@ -540,10 +536,6 @@ def plain(text):
 
 PENDING_FIELD = "pending_mapping"
 OWN_ACCOUNT_BASIS = "own_account_above_header"
-SHOP_STATEMENT = "各行同一商户、不同卡号，可能是商户的收款流水，卡号是顾客的；无法证明这是谁的流水，请指定本方账号"
-LISTED_NUMBERS = "本表没有对方列，这些账号可能是本方的，也可能是对方的（如代发工资、收费名单）；请确认：是本方账号，还是对方账号"
-LISTED_ONE_BOOK = "本表没有对方列，余额跨不同账号连续变动，像是同一本账，这些账号很可能是对方的；请确认：是本方账号，还是对方账号"
-ONE_BOOK_ACROSS = "余额跨这一列的不同号码连续变动，像是同一本账，这些号码不像本方账号；请确认：是本方账号，还是对方账号"
 PENDING_OWN_ACCOUNT = "表头上方写有多个或遮蔽的本方账号、卡号，本方账号待选定"
 # v6: an exact own-account or own-card heading of importer.OWN_IDENTITY_SYNONYMS.
 OWN_IDENTITY_BASIS = "own_identity_heading"
@@ -833,11 +825,6 @@ def beside_own_numbers(rows, text):
             for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
 
 
-def without_written_times(text):
-    """A text whose days, clocks and spans are taken out, so that no figure of theirs reads as a number."""
-    return _WRITTEN_TIME.sub("；", _INVISIBLE.sub("", _DASHES.sub("-", text)))
-
-
 def states_own_number(row, text):
     """Whether a line states an own or query number by its label."""
     return any(_stated_numbers([row], text, kind) for kind in ("account", "query"))
@@ -883,6 +870,19 @@ def _stated(rows, text, kind):
     return found
 
 
+_LATER_NUMBER = re.compile(r"(?:(?:新|现|变更后|更换后|换卡后)的?(?:客户|存款|银行)?(?:[账帐][号户]|卡)[账帐]?号?|变更为|更换为):?\s*([0-9][0-9 \-]{6,}[0-9])")
+
+
+def _replaced_number(rows, text, number):
+    """The (row, column, value) above the header that states a newer number of the account than ``number`` (新账号), else None."""
+    for line, row in enumerate(rows, 1):
+        for column, cell in enumerate(row or (), 1):
+            for match in _LATER_NUMBER.finditer(unicodedata.normalize("NFKC", text(cell))):
+                if _number_key(match[1]) != number:
+                    return {"row": line, "column": column, "value": match[1].strip()}
+    return None
+
+
 def own_account(rows, text):
     """The own account that the rows above a header state, or None without one.
 
@@ -918,6 +918,9 @@ def own_account(rows, text):
             numbers = {_number_key(cells[0]["value"])}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
+    if clocks_and_parties() and not query and (newer := _replaced_number(rows, text, next(iter(numbers)))):
+        # 账号：B（已销户） 新账号：A: which of the two the payments below belong to is not said.
+        return {"status": "pending", "cells": [{key: cells[0][key] for key in ("row", "column", "value")}, newer]}
     names = _stated(rows, text, "name")
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}

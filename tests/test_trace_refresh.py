@@ -11,12 +11,12 @@ import pytest
 
 from app import foreground
 from app.services import tracing
-from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, closed, drawn_by_amount, graph, imported, rows_by, statement, trace
 
 
 def traced_case(client, make_case, name):
     cid = make_case(name)
-    imported(client, cid, statement(A, ("2026-06-10 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-06-10 09:00:00", B, "进", "100.00"),
                                     ("2026-06-10 10:00:00", D, "出", "100.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["status"] == "proven"
@@ -184,7 +184,7 @@ def test_a_restored_case_still_waits_when_its_source_waited_for_a_re_decision(cl
     """High 1 (a): the re-decision after an import failed; the package keeps that, and both cases end alike."""
     from test_proven_destinations import C
     cid = make_case("SYN waiting decision")
-    imported(client, cid, statement(A, ("2026-06-14 09:00:00", B, "进", "100.00"), ("2026-06-14 10:00:00", D, "出", "100.00"),
+    imported(client, cid, closed(A, ("2026-06-14 09:00:00", B, "进", "100.00"), ("2026-06-14 10:00:00", D, "出", "100.00"),
                                     ("2026-06-14 12:00:00", E, "出", "100.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["rule"] == "several_exact_amounts"
@@ -208,7 +208,7 @@ def test_a_restored_case_still_owes_the_drawing_its_source_owed(client, database
     seed_c(client, cid)
     working = tracing.between_mains
     monkeypatch.setattr(tracing, "between_mains", broken)
-    imported(client, cid, statement(B, ("2026-06-15 09:00:00", A, "进", "100.00"),
+    imported(client, cid, closed(B, ("2026-06-15 09:00:00", A, "进", "100.00"),
                                     ("2026-06-15 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
     monkeypatch.setattr(tracing, "between_mains", working)
     restored = restored_from(client, cid)
@@ -224,7 +224,7 @@ def test_a_package_with_no_tracing_rule_version_waits(client, make_case, undecid
     import duckdb
     from test_destination_verification import rewrite
     cid = make_case("SYN unknown version")
-    imported(client, cid, statement(A, ("2026-06-16 09:00:00", B, "进", "100.00"), ("2026-06-16 10:00:00", D, "出", "100.00")), "a.csv")
+    imported(client, cid, closed(A, ("2026-06-16 09:00:00", B, "进", "100.00"), ("2026-06-16 10:00:00", D, "出", "100.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])
     package = rewrite(client.get(f"/api/cases/{cid}/export").content,
@@ -244,7 +244,7 @@ def chain_import(client, cid, monkeypatch=None):
     from test_proven_destinations import C
     if monkeypatch is not None:
         monkeypatch.setattr(tracing, "between_mains", broken)
-    imported(client, cid, statement(B, ("2026-06-17 09:00:00", A, "进", "100.00"),
+    imported(client, cid, closed(B, ("2026-06-17 09:00:00", A, "进", "100.00"),
                                     ("2026-06-17 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
 
 
@@ -348,24 +348,26 @@ def settled(client, cid, seconds=120):
         time.sleep(.2)
 
 
-def test_a_batch_past_the_step_limit_is_drawn_in_the_background_as_small_imports_would(client, database, make_case):
+def test_a_batch_past_the_step_limit_is_drawn_in_the_background_as_small_imports_would(client, database, make_case, monkeypatch):
     """Ruling on 88545dc: eleven steps exceed the import's limit of ten; the receipt says so, and without
-    any refresh asked for, the background draws the canvas that the same rows imported a few at a time draw."""
+    any refresh asked for, the background draws the canvas that the same rows imported a few at a time draw.
+    By the amount, as before v38: what the balances prove across several files is another question."""
     pairs = [(f"2026-06-23 {9 + index // 2:02d}:{30 * (index % 2):02d}:00", f"2026-06-23 {9 + index // 2:02d}:{30 * (index % 2) + 10:02d}:00",
               f"{100 + index}.00") for index in range(11)]
     rows = [row for paid, sent, amount in pairs for row in ((paid, A, "进", amount), (sent, C, "出", amount))]
-    small = make_case("SYN a few at a time")
-    seed_c(client, small)
-    for start in range(0, len(rows), 6):
-        job = imported(client, small, statement(B, *rows[start:start + 6]), f"b{start}.csv", mark_own=True)
-        assert "trace_skipped" not in job["result"]
-    large = make_case("SYN all at once")
-    seed_c(client, large)
-    job = imported(client, large, statement(B, *rows), "b.csv", mark_own=True)
-    assert job["result"]["trace_skipped"] == {"steps": 11, "limit": tracing.BATCH_STEP_LIMIT} == {"steps": 11, "limit": 10}
-    settled(client, large)
-    assert canvas(client, database, large) == canvas(client, database, small)
-    assert len(canvas(client, database, large)[0]) == 22
+    with drawn_by_amount(monkeypatch):
+        small = make_case("SYN a few at a time")
+        seed_c(client, small)
+        for start in range(0, len(rows), 6):
+            job = imported(client, small, statement(B, *rows[start:start + 6]), f"b{start}.csv", mark_own=True)
+            assert "trace_skipped" not in job["result"]
+        large = make_case("SYN all at once")
+        seed_c(client, large)
+        job = imported(client, large, statement(B, *rows), "b.csv", mark_own=True)
+        assert job["result"]["trace_skipped"] == {"steps": 11, "limit": tracing.BATCH_STEP_LIMIT} == {"steps": 11, "limit": 10}
+        settled(client, large)
+        assert canvas(client, database, large) == canvas(client, database, small)
+        assert len(canvas(client, database, large)[0]) == 22
 
 
 def test_an_automatic_step_taken_off_by_new_data_is_reported_and_keeps_why(client, database, make_case):
@@ -388,7 +390,7 @@ def two_waiting_cases(client, database, make_case, name):
     cid = make_case(name)
     seed_c(client, cid)
     chain_import(client, cid)
-    imported(client, cid, statement(A, ("2026-06-20 09:00:00", B, "进", "100.00"), ("2026-06-20 10:00:00", D, "出", "100.00"),
+    imported(client, cid, closed(A, ("2026-06-20 09:00:00", B, "进", "100.00"), ("2026-06-20 10:00:00", D, "出", "100.00"),
                                     ("2026-06-20 11:00:00", E, "出", "100.00"), ("2026-06-21 09:00:00", D, "进", "40.00"),
                                     ("2026-06-21 10:00:00", E, "出", "40.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
@@ -479,9 +481,9 @@ def test_a_withdrawal_that_takes_an_automatic_step_off_says_so(client, database,
     and the anchor's review names why, not the bare status."""
     cid = make_case("SYN withdrawal notice")
     seed_c(client, cid)
-    imported(client, cid, statement(B, ("2026-06-24 09:00:00", A, "进", "100.00")), "b1.csv", mark_own=True)
-    batch = imported(client, cid, statement(B, ("2026-06-24 10:00:00", C, "出", "100.00")), "b2.csv",
-                     mark_own=True)["result"]["batch_id"]
+    came = ("2026-06-24 09:00:00", A, "进", "100.00")
+    imported(client, cid, closed(B, came), "b1.csv", mark_own=True)
+    batch = imported(client, cid, closed(B, came, ("2026-06-24 10:00:00", C, "出", "100.00")), "b2.csv", mark_own=True)["result"]["batch_id"]
     assert chain_rows(client, database, cid) == {(A, B, "100.00"), (B, C, "100.00")}
     answer = client.delete(f"/api/batches/{batch}", params={"case_id": cid})
     assert answer.status_code == 200, answer.text
@@ -549,8 +551,8 @@ def test_a_package_exported_while_a_withdrawal_owes_drawing_restores_and_ends_al
                f"{200 + index}.00") for index in range(11)]
     between = imported(client, cid, statement(B, *[(middle, E, "进", "1.00") for _, middle, _, _ in groups]), "between.csv",
                        mark_own=True)["result"]["batch_id"]
-    imported(client, cid, statement(B, *[row for paid, _, sent, amount in groups
-                                         for row in ((paid, A, "进", amount), (sent, C, "出", amount))]), "main.csv", mark_own=True)
+    imported(client, cid, closed(B, *[row for paid, _, sent, amount in groups
+                                      for row in ((paid, A, "进", amount), (sent, C, "出", amount))]), "main.csv", mark_own=True)
     withdrawn(client, cid, between)
     owed = database.q_raw("select batch_id from trace_unfinished where case_id=?", [cid])
     assert 0 in {row["batch_id"] for row in owed}
@@ -642,19 +644,20 @@ def test_an_account_marked_main_again_in_another_spelling_gets_its_chain_back(cl
 def test_steps_marked_again_keep_what_they_draw_when_a_later_step_goes(client, database, make_case):
     """B→C is drawn by the step of B; C→D by the step of C, new with this import: only C→D goes with D."""
     from test_proven_destinations import C
-    from test_trace_follows_ledger import bilateral
     cid, day = make_case("SYN marked again then another unmarked"), "2026-06-17 "
 
     def marks(method, *accounts):
         for account in accounts:
             assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
 
-    imported(client, cid, bilateral((day + "09:00:00", A, B, "100.00"), (day + "10:00:00", B, C, "100.00"),
-                                    ("2026-05-01 10:00:00", E, D, "7.00")), "t.csv")
+    imported(client, cid, statement(D, ("2026-05-01 10:00:00", E, "进", "7.00")), "d.csv")
+    imported(client, cid, closed(B, (day + "09:00:00", A, "进", "100.00"), (day + "10:00:00", C, "出", "100.00"),
+                                 ("2026-06-19 10:00:00", E, "进", "9.00")), "b.csv")
     marks("DELETE", *tracing.main_accounts(cid))
     marks("POST", B, D, C)
     marks("DELETE", C)
-    imported(client, cid, bilateral((day + "11:00:00", C, D, "100.00"), ("2026-06-20 10:00:00", E, C, "9.00")), "c1.csv", mark_own=True)
+    imported(client, cid, closed(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00"),
+                                 ("2026-06-20 10:00:00", E, "进", "9.00")), "c1.csv", mark_own=True)
     chain = {(A, B, "100.00"), (B, C, "100.00")}
     assert chain < chain_rows(client, database, cid)
     marks("DELETE", D)
@@ -664,15 +667,17 @@ def test_steps_marked_again_keep_what_they_draw_when_a_later_step_goes(client, d
 def test_a_payment_two_steps_draw_stays_when_the_one_that_drew_it_first_goes(client, database, make_case):
     """The step of C draws its inflow B→C and C→D; B, main later, draws B→C too: with D unmarked only C→D goes."""
     from test_proven_destinations import C
-    from test_trace_follows_ledger import bilateral
     cid, day = make_case("SYN drawn by two steps"), "2026-06-17 "
 
     def marks(method, *accounts):
         for account in accounts:
             assert client.request(method, "/api/main-accounts", json={"case_id": cid, "account": account}).status_code == 200
 
-    imported(client, cid, bilateral((day + "09:00:00", A, B, "100.00"), (day + "10:00:00", B, C, "100.00"),
-                                    (day + "11:00:00", C, D, "100.00"), ("2026-05-01 10:00:00", E, D, "7.00")), "t.csv")
+    imported(client, cid, statement(D, ("2026-05-01 10:00:00", E, "进", "7.00")), "d.csv")
+    imported(client, cid, closed(B, (day + "09:00:00", A, "进", "100.00"), (day + "10:00:00", C, "出", "100.00"),
+                                 ("2026-06-19 10:00:00", E, "进", "9.00")), "b.csv")
+    imported(client, cid, closed(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00"),
+                                 ("2026-06-19 10:00:00", E, "进", "9.00")), "c.csv")
     marks("DELETE", *tracing.main_accounts(cid))
     marks("POST", D, C, B)
     chain = {(A, B, "100.00"), (B, C, "100.00")}
@@ -685,7 +690,7 @@ def test_drawing_that_failed_is_completed_for_an_account_spelled_otherwise(clien
     from test_proven_destinations import C
     cid, day = make_case("SYN failed and spelled otherwise"), "2026-06-17 "
     imported(client, cid, statement(D, ("2026-05-01 08:00:00", E, "进", "3.00")), "d0.csv", mark_own=True)
-    imported(client, cid, statement(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00")), "c0.csv")
+    imported(client, cid, closed(C, (day + "10:00:00", B, "进", "100.00"), (day + "11:00:00", D, "出", "100.00")), "c0.csv")
     assert C not in tracing.main_accounts(cid)
     spelled = "-".join(C[at:at + 4] for at in range(0, len(C), 4)).encode()
     with monkeypatch.context() as failing:
@@ -893,45 +898,48 @@ def test_answers_beside_an_import_still_draw_the_first_steps_of_a_large_case(cli
     from test_folder_evidence import accepted
     from test_mirror_cards import A as PAYER, B as PAYEE, D as THIRD, E as PAYER_2, SHOP, _book
     PAYEE_2 = "7000000000000505"
-    cid = make_case("SYN answers beside an import")
-    accepted(client, cid, [member for payer, payee, card, amount in (
-        (PAYER, PAYEE, "6222000077770005", "300.00"), (PAYER_2, PAYEE_2, "6222000077770112", "500.00")) for member in (
-        _book(payer, "", ("09:00:00", "进", SHOP, amount), ("10:00:00", "出", card, amount)),
-        _book(payee, "", ("10:00:02", "进", payer, amount)))], scope_bank=None)
-    for account in (PAYER, PAYEE, PAYER_2, PAYEE_2):
-        client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
-    assert not tracing._traced(cid) and not tracing.needs_refresh(cid)
+    # The books have no balances: drawn by the amount, as before v38.
+    with drawn_by_amount(monkeypatch):
+        cid = make_case("SYN answers beside an import")
+        accepted(client, cid, [member for payer, payee, card, amount in (
+            (PAYER, PAYEE, "6222000077770005", "300.00"), (PAYER_2, PAYEE_2, "6222000077770112", "500.00")) for member in (
+            _book(payer, "", ("09:00:00", "进", SHOP, amount), ("10:00:00", "出", card, amount)),
+            _book(payee, "", ("10:00:02", "进", payer, amount)))], scope_bank=None)
+        for account in (PAYER, PAYEE, PAYER_2, PAYEE_2):
+            client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
+        assert not tracing._traced(cid) and not tracing.needs_refresh(cid)
 
-    def answer(amount):
-        [key] = {row["group_key"] for row in database.q_raw("""select m.group_key from mirror_group_members m
-            join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and f.amount=?""", [cid, amount])}
-        members = [row["flow_id"] for row in database.q_raw(
-            "select flow_id from mirror_group_members where case_id=? and group_key=?", [cid, key])]
-        mirror_pairs.decide(cid, key, members, "same", analysis_snapshot.revision(cid))
-    written = threading.Event()
-    writer = threading.Thread(target=written.wait, args=(90,), name="import-0123abcd", daemon=True)
-    writer.start()
-    monkeypatch.setattr(upgrade_reread, "large_write", lambda _case_id, **_: True)
-    try:
-        answer(300)
-        assert graph(client, cid)["trace_stale"] is True
-        if then == "import":
-            accepted(client, cid, [_book(THIRD, "")], scope_bank=None)
-        else:
-            assert tracing.stop(5)
-            tracing._reach.clear()
-            tracing.begin()
-        answer(500)
-    finally:
-        written.set()
-        writer.join()
-    assert tracing.refresh(cid, wait=60) is True
-    assert len(canvas(client, database, cid)[0]) == 4 and graph(client, cid)["trace_stale"] is False
+        def answer(amount):
+            [key] = {row["group_key"] for row in database.q_raw("""select m.group_key from mirror_group_members m
+                join flows f on f.case_id=m.case_id and f.id=m.flow_id where m.case_id=? and f.amount=?""", [cid, amount])}
+            members = [row["flow_id"] for row in database.q_raw(
+                "select flow_id from mirror_group_members where case_id=? and group_key=?", [cid, key])]
+            mirror_pairs.decide(cid, key, members, "same", analysis_snapshot.revision(cid))
+        written = threading.Event()
+        writer = threading.Thread(target=written.wait, args=(90,), name="import-0123abcd", daemon=True)
+        writer.start()
+        monkeypatch.setattr(upgrade_reread, "large_write", lambda _case_id, **_: True)
+        try:
+            answer(300)
+            assert graph(client, cid)["trace_stale"] is True
+            if then == "import":
+                accepted(client, cid, [_book(THIRD, "")], scope_bank=None)
+            else:
+                assert tracing.stop(5)
+                tracing._reach.clear()
+                tracing.begin()
+            answer(500)
+        finally:
+            written.set()
+            writer.join()
+        assert tracing.refresh(cid, wait=60) is True
+        assert len(canvas(client, database, cid)[0]) == 4 and graph(client, cid)["trace_stale"] is False
 
 
 @pytest.mark.parametrize("kept", [2000, 6])
 def test_owed_steps_are_found_once_for_all_chunks_until_the_case_changes(client, database, make_case, monkeypatch, kept):
-    """The canvas is the one of a drawing that finds its steps anew for every chunk, also where the ledger changes between two."""
+    """The canvas is the one of a drawing that finds its steps anew for every chunk, also where the ledger changes between two.
+    By the amount, as before v38: the payment that comes later stands in a file of its own."""
     rows = [row for index in range(17) for row in (
         (f"2026-06-23 {8 + index // 2:02d}:{30 * (index % 2):02d}:00", A, "进", f"{100 + index}.00"),
         (f"2026-06-23 {8 + index // 2:02d}:{30 * (index % 2) + 10:02d}:00", C, "出", f"{100 + index}.00"))]
@@ -961,7 +969,42 @@ def test_owed_steps_are_found_once_for_all_chunks_until_the_case_changes(client,
         assert chunks >= 3 and cid not in tracing._found
         return canvas(client, database, cid), searches
 
-    once, early = drawn("SYN found once", anew=False)
-    anew, early_anew = drawn("SYN found anew", anew=True)
+    with drawn_by_amount(monkeypatch):
+        once, early = drawn("SYN found once", anew=False)
+        anew, early_anew = drawn("SYN found anew", anew=True)
     assert once == anew and len(once[0]) == 36
     assert early == 1 and early_anew == 2
+
+
+# An equal amount alone is no proof (trace-window-v38) ---------------------------
+
+@pytest.mark.parametrize("held, dots_after", [("0.00", []), ("100.00", []), (None, ["equal_sum_alone"])],
+                         ids=["proved", "older money", "no balance"])
+def test_a_step_an_equal_amount_drew_is_decided_again_and_said(client, database, make_case, monkeypatch, held, dots_after):
+    """A case traced by the rule before: what the balances prove stays, the rest leaves the canvas with one notice.
+    What the user put there stays."""
+    from app import ledger_navigation
+    rows = [row for day in ("10", "11") for row in (
+        (f"2026-07-{day} 09:00:00", B, "进", f"{day}0.00"), (f"2026-07-{day} 10:00:00", D, "出", f"{day}0.00"))]
+    if held == "100.00":
+        held = "200.00"  # more than either receipt
+    cid = make_case("SYN traced by an equal amount")
+    imported(client, cid, closed(A, *rows, held=held) if held else statement(A, *rows), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = {key: int(value) for key, value in rows_by(client, cid).items()}
+    came, paid = ([ids[pair[0], pair[1], f"{day}0.00"] for day in ("10", "11")] for pair in ((B, A), (A, D)))
+    client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [paid[1]]}).raise_for_status()
+    with monkeypatch.context() as former:
+        former.setattr(tracing, "TRACE_POLICY", "trace-window-v37")
+        former.setattr(ledger_navigation, "_by_balances", lambda case_id, account, anchor, decision, direction: decision)
+        for anchor in came:
+            assert trace(client, cid, anchor)["decision"] == {"status": "proven", "rule": "exact_amount"}
+        assert set(graph(client, cid)["tracked_ids"]) == {*came, *paid}
+    assert graph(client, cid)["trace_stale"] is True
+    answer = client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status().json()
+    proved = held == "0.00"
+    assert answer.get("trace_withdrawn") == (None if proved else {"steps": 1})
+    value = graph(client, cid)
+    assert set(value["tracked_ids"]) == {*came, *paid} - (set() if proved else {paid[0]})
+    assert [dot["reason"] for dot in value["trace_pending"]] == dots_after * 2
+    assert client.post("/api/track/refresh", json={"case_id": cid}).json().get("trace_withdrawn") is None

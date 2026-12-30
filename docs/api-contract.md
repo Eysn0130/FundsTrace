@@ -8,7 +8,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 | 方法与路径 | 请求 | 响应 |
 | --- | --- | --- |
-| `GET /cases` | `with_counts=false` | `CaseList`；`with_counts=true` 时每案另有 `flow_count`、`account_count`、`undecided_groups`，大案首次读取需数秒，界面应先出列表再补数 |
+| `GET /cases` | `with_counts=false` | `CaseList`；`with_counts=true` 时每案另有 `flow_count`、`account_count`、`undecided_groups`、`certainty`，大案首次读取需数秒，界面应先出列表再补数 |
 | `POST /cases` | `CaseCreate`，`name` | 201 `Case`；名称唯一冲突 409 |
 | `GET /cases/{case_id}/stats` | 无 | `CaseStats`，流水数、账户数、批次数、金额合计，`currency_counts`、`tmin/tmax/time_basis`、`undecided_groups`、`undecided_rows`（收付方向未定的原行，按币种给条数和金额，同一张表重复打印的只计首次打印的一行）、`answered_rows`（用户已指定方向的条数），后两项没有时不出现 |
 | `GET /cases/{case_id}/row-directions` | `page=1`，每页 50 | `RowDirectionPage`，收付方向未定或由用户指定的原行，未定的在前。照标志或按余额计入、同时出题的行已计入，不在此列，回答后才列出 |
@@ -42,6 +42,8 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 **筛选、排序与缺值。** `sort` 取 `time_desc`（默认）、`time_asc`、`amount_desc`、`amount_asc`。各种排序都以流水 ID 收尾，修订不变时翻页不漏不重；翻页途中 `analysis_revision` 变化须从第一页重读。带时区的记录先于无时区记录，两种时钟不互相比较。缺时间或缺金额的记录在相应排序中升降序都排最后；设了时间条件就不含缺时间的记录，设了金额条件就不含缺金额的记录。上下限都含等号，只写日期的 `time_to` 含当天全天，只能证明到日期的记录按该日期选入。时间条件与旧 `/api/flows` 同一规则：不带偏移比来源壁钟，带偏移只比 UTC，范围内没有带时区记录时返回 422 `time_basis_incomparable`。`currency` 按登记值精确匹配，`__none__` 表示未标注币种，省略或传空即不筛。按金额排序而所选范围有多个币种时须指定币种，否则 422 `currency_required`，不跨币种比较。金额格式或区间有误为 422 `invalid_amount_range`，时间有误为 `invalid_time_range`。
 
 `cnt` 与 `amount_totals` 是筛选范围内按当前认定计的笔数和分币种金额，口径同案件统计。`total` 是列出的行数，可以大于 `cnt`：已认定同笔的两行都列出但只计一次；资金影响未确定的来源记账行也列出，但不计入 `cnt` 和金额。这类来源记账行同样参与筛选、排序和多币种判断，因此案件统计只有一个币种时，按金额排序仍可能要求指定币种。筛选先于折计，只选中同笔一侧时按一笔计。某币种有金额未知的记录时该币种合计为 `null`，不补零。
+
+`certainty`（案件、统计、流水列表；账户另有 `in_certainty`、`out_certainty`、`questions_elsewhere`）把已计的合计分成 `confirmed` 和 `open` 两部分，各给 `cnt` 和分币种的 `amount_totals`，相加等于已计合计，算法见 [money-contract](money-contract.md) 的“已确认与待认定”。`state` 为 `pending`（流水还在比对）或 `failed`（没有比对完成）时两部分都是 `null`，不得把已计合计当作已确认。比对完成而没有发现时 `analysis_revision` 不变，等待中的界面须看 `state`，不能只看修订。
 
 `tmin`、`tmax` 只取有时间的记录，缺时间的记录仍计笔数。`time_basis=mixed` 表示带时区与不带时区的记录并存，两种时钟不可比，首尾均为 `null`；没有任何记录带时间时首尾为 `null`，`time_basis` 为 `unqualified`。`undecided_groups` 为全案待认定组数，按币种列出，只列不为 0 的币种，未标注币种写作 `""`；与画布导出工作簿的“待认定组数”同一算法，范围由画布换成全案。其中同笔组仍按原始记录分别计，还没有扣除可能重复的部分；登记了疑问而未定的原行每条计一组，照常计入的可能不该计，未计入的可能该计（见[金额契约](money-contract.md)“登记了疑问的原行”）。
 
@@ -91,7 +93,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 扩展字段按待判列的原表头单独列出。明确属于其他交易、开户或账户用途的文字不能作为本笔交易的摘要或渠道。没有相容选项时，以 `column_role_conflict` 保留原位待核。核实全空的可选列和提前排除的列不占用模型题额。出题前通读该列在本表区的全部流水行，原值与某用途矛盾的，不列该选项：有值的格全部读不成该用途，或读不成的超过一格且多于五分之一（摘要和渠道只在全部读不成时排除）。没有剩余选项的列不出题，记 `answer_shape_mismatch`。只有少数格读不成的保留选项，并在题面写明有值格数、读不成的格数和前三处原格。空格与“-”“无”一类占位不计。公式、工作簿里以序号存的日期时刻等判不了的格不作排除依据。整区读不回时只看前几行，全部读不成才排除。选项缩减的题按 `import-column-roles-v13` 同时绑定原表区候选集和实际选项，不能借用单字段标定。
 
-两路独立单选。分歧或一致但把握度未过线时调用官方 Harness 复审。复审先独立答题，可再用本案只读工具查证。无效首答需重试，双方均明确弃权时保留待核。两首高信一致但程序核证不通过时也保留待核。未标定的复审意见记录为 `review_vote_unmeasured`，不获得写回资格。发起复审调用才计入 `review_asked`，程序否决本身不计调用。未定事项在原列标小黄点，`field_rule_only` 表示交给规则及用户，`new_column_suggested` 表示建议保留为新增列。
+两路独立单选。分歧或一致但把握度未过线时调用官方 Harness 复审；两首都答 NEW（新增列）或 NONE（无法判断）时，把握度再高也复审，这样多问的复审没有做完时两首原来的结果照旧。复审先独立答题，可再用本案只读工具查证。无效首答需重试，复审也弃权时保留待核。两首高信一致但程序核证不通过时也保留待核。未标定的复审意见记录为 `review_vote_unmeasured`，不获得写回资格。发起复审调用才计入 `review_asked`，程序否决本身不计调用。未定事项在原列标小黄点，`field_rule_only` 表示交给规则及用户，`new_column_suggested` 表示建议保留为新增列。
 
 映射表与汇总按当前预览或已提交回执的 `table_summary.mapping_evidence` 显示实际采用的字段，按成员、表头行和物理列定位。`rule_verified`、`model_verified` 和 `model_agreed` 同样显示“已识别”。`decided`、暂存建议、自动采用资格或单独的冻结回执都不足以表示当前映射已采用。处理中显示进度，建议保留待确认操作，只有最终未决的位置标小黄点。后台 `model_mapping`、原有依据码及修订不变，撤回仍须匹配该格的有效回执。详见[三域决策与验收](decision-acceptance.md#用户看到的结果)。
 
@@ -111,7 +113,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 收付字样的含义（0.2.1）：重预览可带 `direction_values`（至多 64 项，每项为 `member_path`、`header_row`、`column` 和 `values`，后者把字样对到 `in` 或 `out`）。它是用户指定的全部含义，少写一项即撤回该项，`[]` 全部撤回，省略则沿用。只接受当前预览 `table_summary.documents[].direction_values` 列出的字样，否则 422 `direction_values_invalid` 且不改会话。含义冻结在会话里，提交和重做按同样含义读，不再是方向列时自动失效；带有它的导入不自动提交，程序更新后须人工核对。
 
-对方信息列的含义（0.2.1）：重预览可带 `party_columns`（至多 64 项，每项为 `member_path`、`header_row`、`column` 和 `use`，`use` 为 `account`、`name`、`both` 或 `none`）。规则与 `direction_values` 相同：是用户指定的全部含义，`[]` 全部撤回，省略则沿用，带有它的导入不自动提交。只接受当前预览 `table_summary.documents[].party_columns` 列出的列，否则 422 `party_columns_invalid` 且不改会话。该项各列为 `header_row`、`column`、`heading`、`rows`（写有内容的行）、`waiting`（仍打点的行）和 `use`（未答为 null）。表头写收付方账号一类、没说是哪一方的列，值像对方账号时另带 `suggested`（`use` 与列内不同号码数 `numbers`），只作提示，由用户指定。
+对方信息列的含义（0.2.1）：重预览可带 `party_columns`（至多 64 项，每项为 `member_path`、`header_row`、`column` 和 `use`，`use` 为 `account`、`name`、`both` 或 `none`）。规则与 `direction_values` 相同：是用户指定的全部含义，`[]` 全部撤回，省略则沿用，带有它的导入不自动提交。只接受当前预览 `table_summary.documents[].party_columns` 列出的列，否则 422 `party_columns_invalid` 且不改会话。该项各列为 `header_row`、`column`、`heading`、`rows`（写有内容的行）、`waiting`（仍打点的行）和 `use`（未答为 null）。
 
 已入账来源采用晚到建议（0.2.1，“确认后直接采用”）：`POST /api/v1/cases/{case_id}/imports/{import_id}/column-decisions/apply`（`ColumnApplyRequest`：一至 64 条 `column_decisions`，同重预览；`ColumnApplyResult`）。只收该导入已提交预览修订上仍为 `suggested` 的建议，整批全有或全无：晚到建议须带 `confirmed_by_user=true`（`admission=auto` 且核证为 `assessed_column` 的除外，见下段），历史三票暂存也须本人确认，不收 `rejected_by_user`（422 `column_decision_invalid`）；未确认 422 `column_decision_unproven`；建议已不在 409 `column_apply_stale`。来源须仍有效、原件留存（否则 404 `column_apply_source_missing`），是按普通上传预览的 v1 来源（否则 409 `column_apply_unsupported`），且已按本程序读法读过（待升级重读的 409 `column_apply_reread_first`）。导入请求含用户手动决定（原列用途改选、版式确认、引用策略、手动映射、入账行选择、收支方向确认等）时 409 `column_apply_needs_review`（未经用户点击的采用遇到用户确认过的列，也按此拒绝），同一来源已有替换在解析或导入中时 409 `column_apply_in_progress`，均零写入、不留会话。入口按升级重读核对的替换路径把留存原件当作替换该登记的新上传预览：须与入账时同方式且无须用户确认；先把该导入自带的冻结列原样重放，此时映射须与入账时相同，否则 409 `column_apply_needs_review`、零写入、不留会话；再把本批建议暂存到新预览修订，经写回入口冻结（全部护栏同上）。仅在未要求 `preview_only`、本批只有用户本人的确认或 `assessed_column` 且新预览可准备行数与入账时相同时，服务端直接提交（`committed` 为真，用户点一次即完成），新登记在导入自身的写入事务里替换旧登记（画布引用、同侧认定随原行跟过去），失败时旧登记原样保留；请求仅预览，或行数与入账时不同（`changed` 为 `rows_changed`）时不提交，返回新预览等用户点“导入”。提交前任何一步失败都撤掉新会话与原件副本。旧登记被撤回或替换后不再接收、也不再显示晚到建议（`GET .../column-decisions` 409 `ready_evidence_stale`）。撤销按同一机制反向办理（撤回该来源后重导，或日后的反向入口）。
 

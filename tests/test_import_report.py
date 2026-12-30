@@ -62,6 +62,9 @@ def test_report_full_member_precision_rank_timeline_and_drilldown(client,make_ca
     assert len(result['top_in'])==5
     assert sum(bucket['in_count'] for bucket in result['timeline'])==30
     assert result['periods']==[{'first_time':'2026-11-13 09:00:00','last_time':'2026-11-13 09:59:00','time_basis':'unqualified'}]
+    for way in ('in_certainty','out_certainty'):
+        # The answer writes an empty count beside a sum that is of one currency anyway.
+        assert [total.pop('count') for total in result['summary'][way]['confirmed']['amount_totals']]==[None]
     assert direct['summary']==result['summary']
     first=result['top_in'][0]
     drill=client.get(base+'/report/records',params={'member_path':'table.csv','expected_revision':result['analysis_revision'],'counterparty':first['account'],'direction':'in','currency':'CNY','page_size':2})
