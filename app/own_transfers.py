@@ -92,8 +92,20 @@ def _facts(connection, parts, case_id):
         if (native.core and table == "effective_main_accounts"
                 and not connection.execute(f"select 1 from main_accounts {scope} limit 1", parameters).fetchone()):
             continue
-        if table == "source_effective_flows" and case_id is not None:
-            table = db.case_source_flows(case_id)
+        if table == "source_effective_flows":
+            if case_id is not None:
+                table = db.case_source_flows(case_id)
+            # A bound selection has already proved its exact membership.
+            # At startup the connection is still being constructed. Use
+            # that same transaction to check the scope, including other
+            # cases when producing marks together. The two readers below
+            # retain returns and non-financial records as exclusions.
+            if native.core and cache is None:
+                where = "" if case_id is None else " and case_id=?"
+                if not connection.execute("select 1 from import_records where disposition='cancelled'"
+                                          + where + " limit 1", parameters).fetchone():
+                    table = ("uncancelled_source_flows" if case_id is None
+                             else f"case_uncancelled_flows({int(case_id)})")
         measured = connection.execute(f"""select case_id,count(*),sum(hash({values})::hugeint)
                 from {table} {scope} group by case_id""", parameters).fetchall()
         if stamp:
@@ -141,6 +153,13 @@ def _reported(connection, case_id):
     # then apply the existing precedence and placeholder rules unchanged.
     counter = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + cell)} then c.{cell} end"
                                       for cell in ("account_value", "card_value", "joined_value")) + ")"
+    # A qualifying value is the first given cell, not the first one
+    # matching the other side. Keep just that value in the materialized
+    # matches. Otherwise the plan expands the same three placeholder
+    # checks at every use in _whole and again in the equality test.
+    fields = "c.account_value,c.card_value,c.joined_value"
+    if native.core:
+        fields, counter = f"{counter} as first_given", "c.first_given"
     # With no card in the requested scope, no original can be named
     # by a card. The other two sources of an own movement still apply.
     card_mentions = ""
@@ -152,7 +171,7 @@ def _reported(connection, case_id):
               where {_whole('c.own_card')} and c.own_card=case when f.payer_account=f.self_account then f.payee_account else f.payer_account end"""
     connection.execute(f"""create or replace temp table _own_reported as
         with matches as materialized (
-            select c.case_id,c.source_id,c.record_no,c.account_value,c.card_value,c.joined_value,
+            select c.case_id,c.source_id,c.record_no,{fields},
                    o.account_value as a,o.card_value as b,o.joined_value as j
             from import_identity_cells c join import_identity_cells o
               on o.case_id=c.case_id and o.source_id=c.source_id and o.record_no=c.record_no and o.side='self'
@@ -181,7 +200,6 @@ def _reported(connection, case_id):
             cache["raw_own_mentions"] = [row[0] for row in records]
 
 
-_RAW_PROBE_MIN = 32_768
 _PROBE_CARDS = 4096
 
 
@@ -193,16 +211,17 @@ def _distinct_ends(connection, case_id):
     any spelling, partial, typed or decided map the only remaining change
     is a raw number that names a source card. Check both sides, including
     cards that are disputed or no longer eligible. No result is cached.
+    Small books use exactly the same proof, without an initial row count.
     """
     where, args = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
-    if connection.execute("select count(*) from flows" + where, args).fetchone()[0] < _RAW_PROBE_MIN:
+    # An explicit loop alone already requires resolved keys. In that
+    # case the proof needs no auxiliary mapping tables.
+    if connection.execute("""select 1 from flows where payer_account=payee_account and payer_account<>''"""
+                          + (" and case_id=?" if args else "") + " limit 1", args).fetchone():
         return False
     for table in ("account_spellings", "account_partials", "resolved_endpoints", "mirror_card_aliases"):
         if connection.execute(f"select 1 from {table}{where} limit 1", args).fetchone():
             return False
-    if connection.execute("""select 1 from flows where payer_account=payee_account and payer_account<>''"""
-                          + (" and case_id=?" if args else "") + " limit 1", args).fetchone():
-        return False
     cards = f"select case_id,own_card from flow_source_cards{where}"
     n = connection.execute(f"select count(*) from ({cards} limit {_PROBE_CARDS + 1})", args).fetchone()[0]
     if n > _PROBE_CARDS:

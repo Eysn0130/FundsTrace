@@ -1758,6 +1758,8 @@ def con(*, _opening_indexes=None):
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {chosen}"""
                 candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                candidate.execute("create or replace view uncancelled_source_flows as "
+                                  + source_effective_sql(cancellations=False))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
                                   + scoped_flows.qualified(candidate, source_effective_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "

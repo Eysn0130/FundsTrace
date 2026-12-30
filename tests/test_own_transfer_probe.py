@@ -26,7 +26,6 @@ def test_distinct_raw_ends_need_no_alias_view_before_the_first_read(database, ma
     with database.transaction() as con:
         _add(con, _rows(case) + [(other, 7, "SYN-A", "SYN-A", "SYN-A")])
         con.execute("insert into flow_source_cards values(?,1,'payer','SYN-A','SYN-CARD')", [case])
-        monkeypatch.setattr(own_transfers, "_RAW_PROBE_MIN", 1, raising=False)
         looked = []
         lookup = database.ledger_keys
 
@@ -45,9 +44,8 @@ def test_distinct_raw_ends_need_no_alias_view_before_the_first_read(database, ma
 
 @pytest.mark.parametrize("alteration", ["direct", "payer", "payee", "spelling", "partial", "typed", "judged"])
 def test_each_live_origin_of_equal_ends_still_requires_the_regular_lookup(
-        database, make_case, monkeypatch, alteration):
+        database, make_case, alteration):
     case = int(make_case("SYN live aliases"))
-    monkeypatch.setattr(own_transfers, "_RAW_PROBE_MIN", 1)
     with database.transaction() as con:
         _add(con, _rows(case))
         assert own_transfers._distinct_ends(con, case)
@@ -73,7 +71,6 @@ def test_each_live_origin_of_equal_ends_still_requires_the_regular_lookup(
 
 def test_last_card_and_oversize_scope_are_not_samples(database, make_case, monkeypatch):
     case = int(make_case("SYN bounded card book"))
-    monkeypatch.setattr(own_transfers, "_RAW_PROBE_MIN", 1)
     monkeypatch.setattr(own_transfers, "_PROBE_CARDS", 2)
     with database.transaction() as con:
         _add(con, _rows(case))

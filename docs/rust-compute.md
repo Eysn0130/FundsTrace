@@ -204,3 +204,9 @@ FUNDS_TRACE_NATIVE=0 .venv/bin/python -B scripts/test.py -q tests/test_ledger_re
 列表的来源可见性与资金成员资格分别判断。旧接口和 v1 的明细共用 `source_ledger.visible_page`。仅在启用原生模块且 `financial_membership.fixed` 已在本次锁或读快照内核完排除项时，才可从原行排序取页。冲正与非资金记录仍可见。若有旧式取消，每个被排除的编号还要核对本案的 `visible_ledger_index`。逐行内容一律按列示时的投影还原。涉及账号等映射的筛选仍从完整投影选择。
 
 统计与明细各自使用所在读快照的资金范围，不在请求之间传递结果。账户补集与排除项分别设有容量界限，溢出时回到完整规则。金额按币种保持定点精度。关闭原生模块可重走原读法。这里改变的是数据库查询计划，不把 SQL 计作 Rust 计算。检查见 `tests/test_source_book_page.py`。
+
+### 内部调动的首开检查
+
+`own_transfers` 的输入摘要按同一事务中的实际范围检查取消登记。库级须查所有案件，案件级只查本案。没有取消登记时仍要排除冲正和非资金原行。原始本方与对方证据先按原优先级固定对方的首个有效格，随后才核号码完整及是否等于本方。不改占位词、科学记数、遮号和原文声明的判定。
+
+原行两端已相同就须核实完整键。即使很小的案也须查到最后一行，查过所有可能的改写及关联卡，原件也无本方声明，才可省去全套键联查。旧的内部调动仍须撤销并向调用方报告变化。用 `tests/test_opening_account_keys.py`、`tests/test_own_mention_order.py`、`tests/test_own_transfer_probe.py` 和 `tests/test_own_account_transfers.py` 中原限大表检查。关闭原生模块可走完整投影和原格表达式。
