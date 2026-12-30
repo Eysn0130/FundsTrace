@@ -260,3 +260,27 @@ Both runs used the combined V6 candidate after removing and adding one payment. 
 ### First header results at 7999 and 8000
 
 The same commands with `--header-controls` both exited 1 in the verification of an active move. The browser reported `rendering or geometry changed` before either series could report its total. Neither run reached direct pointer or original-article verification with the controls moved. This check includes pixels, model digests, camera, visible text, bounds, picks, order and legend text. It does not establish which field changed. The earlier 600-account result does not extend to these two runs.
+
+### Header input without moving the controls
+
+```bash
+python -B "$R/test_header_check.py"
+python -B "$R/ledger_access_lab.py" --wasm "$W" --n 600 --size 501 --rounds 2 --header-controls --header-input-only
+for n in 7999 8000
+do
+  python -B "$R/ledger_access_lab.py" --wasm "$W" --n "$n" --size 501 --rounds 4 --header-controls --header-input-only
+  python -B "$R/ledger_access_lab.py" --wasm "$W" --n "$n" --size 501 --rounds 20 --header-controls --articles
+done
+```
+
+After the original failures the observer reported the changed fields and a second observation two frames later. In a separate browser the control accepted trusted Enter and pointer activation but stopped the click before the action could move any elements. This test checks focus, original DOM structure, controls, geometry, complete graph checks and images. It deliberately has zero visits and no article or timing claim. Both activations at 600 and all four activations at each large size left the checked state unchanged.
+
+At 7999 the repeat with movement ran before the control. At 8000 it ran after. Both repeats exited 1 on the first Enter activation. The only differing field was `scene.bitmap`. All model, camera, order, text, bounds, legend and sampled G6 pick digests agreed. The additional geometry and publication check passed. Two frames later the image remained different from the initial one, with no additional changes. These profiles use different natural orders.
+
+### Testing movement on one projection
+
+```bash
+python -B "$R/ledger_access_lab.py" --wasm "$W" --n 600 --size 501 --header-controls --header-cycle
+```
+
+This separate experiment alternates suppressed and real inputs in one camera. For each of Enter and click, it checks a suppressed input at home, a move, a suppressed input while moved and a return. It checks actual exposure of the two initially blocked targets and the DOM state. It counts canvas calls and compares all nine live images with both the initial and preceding image. Only after the final return does it compare the saved images to repeated raw and viewport draws. The command retains a failure if any signature changes, even for just one input. This test is untimed.

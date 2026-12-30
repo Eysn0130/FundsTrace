@@ -1,6 +1,7 @@
 """Move the native controls outside the same rendering and test real input."""
 
 from interaction_lab import idle
+from lab import HERE
 from ledger_perf_lab import emit, measures
 from terminal_lab import check_original
 
@@ -121,7 +122,7 @@ CHECK = """async inputOnly=>{
     }
     return {...timing,size,font};
   }
-  window.headerCheck={positions,arm,verify,home};
+  window.headerCheck={positions,arm,verify,home,signature,compare};
   return {targets:positions,overlays:initial.overlays.length};
 }""".replace('__COMPARE_FIELDS__', DIFFERENCE)
 
@@ -233,6 +234,38 @@ def restore_checks(page):
     enable()
 
 
+def cycle(page, shots):
+    """Observe no-op and real inputs together. Reject any changed signature."""
+    assert not shots
+    toggle = page.locator('#labHeaderToggle')
+    page.add_script_tag(path=HERE / 'header_cycle.js')
+    rows = []
+    try:
+        for step in range(9):
+            active = step % 4 in (2, 3)
+            if step:
+                page.evaluate('s=>headerCycle.arm(s)', step % 2 == 1)
+                if step <= 4:
+                    toggle.press('Enter')
+                else:
+                    toggle.click()
+            observed = page.evaluate('active=>headerCycle.observe(active)', active)
+            emit(header=step, **observed)
+            rows.append(observed)
+        refs = page.evaluate('headerCycle.finish()')
+        emit(reference=refs)
+    finally:
+        page.evaluate('headerCycle.dispose()')
+    assert len(refs['raw']) == len(refs['viewport']) == len(rows) == 9
+    for i, r in enumerate(rows):
+        assert r['used'] == i
+        assert bool(r['delta']) == ('scene.bitmap' in r['changed'])
+        if i % 2 == 1:
+            assert r['blocked'] == rows[i - 1]['blocked']
+    assert not any(r['changed'] or r['prior'] for r in rows), 'Preserved header differences'
+    return 0, 0
+
+
 def run(page, args, records, edges, key):
     page.mouse.move(100, 18)
     page.evaluate("pagingProbe.focus('fan')")
@@ -242,6 +275,8 @@ def run(page, args, records, edges, key):
     data = page.evaluate(CHECK, args.header_input_only)
     targets = data['targets']
     assert data['overlays'] and (targets or args.size == 51), data['overlays']
+    if args.header_cycle:
+        return cycle(page, args.shots)
     if args.header_input_only:
         for i in range(args.rounds):
             move(page, False, i)

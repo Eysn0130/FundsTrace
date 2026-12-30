@@ -261,3 +261,9 @@ Three direct pan checks are running unchanged. Next identify which header fields
 [The three large pan comparisons](PAN.md#natural-projections-at-7999-8000-and-8001) reached every target, with zero measured translation error on 528 gestures. All six read passes verified the 1022 expected row appearances. Three centered captions touched other text in every pass. Each size had 83 pixel mismatches across 96 paired views. Strict totals were 409, 514 and 514. The candidate had higher p95 input queue time in all six comparisons.
 
 The header comparison now reports changed field names and checks again two frames later without discarding the initial failure. A separate input-only control stops the trusted activation before the move. The difference test, invalid-flag check and two suppressed inputs at 600 passed. Next compare move and input-only checks at 7999 and 8000. Then check opening identities at 7999 and 8001, the frozen V6 edit and input suites, duration and offline work, separate interventions and regressions.
+
+## M95 · 2026-12-30 UTC · isolating the header failure
+
+[Ten input-only checks](PAGING.md#header-input-without-moving-the-controls) passed at 600, 7999 and 8000. Moving controls failed on the first activation in both large reruns. Only the bitmap differed and the difference persisted through two more frames. Geometry, publication, models, camera, labels and G6 picks remained stable. The test for the new single-projection observer rejects even a transient difference. Both unit tests and the invalid-option check passed.
+
+The remaining opening exchanges are running. Next verify them and run the new header cycle separately before the frozen V6 series. Preserve the original activation failures. The edit, motion, offline, duration, discovery and guarded viewport experiments remain separate.

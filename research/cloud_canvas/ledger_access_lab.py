@@ -250,7 +250,7 @@ def run(args):
 
                     total, visited = check_header(page, args, records, edges, key)
                     after = full(page, records, nodes, edges, False)
-                    if args.header_input_only:
+                    if args.header_input_only or args.header_cycle:
                         assert before == after and total == visited == 0
                     else:
                         assert after['updates'] == before['updates'] + 2
@@ -285,8 +285,17 @@ if __name__ == '__main__':
         action='store_true',
         help='In a separate header control, suppress moving the elements on trusted activation',
     )
+    parser.add_argument(
+        '--header-cycle',
+        action='store_true',
+        help='An untimed sequence of no-op and live moves on one projection',
+    )
     parser.add_argument('--browser', default='/usr/bin/chromium')
     args = parser.parse_args()
+    if args.header_cycle and (
+        args.header_input_only or not args.header_controls or args.articles or args.capture
+    ):
+        parser.error('The header cycle requires --header-controls alone')
     if args.header_input_only and (not args.header_controls or args.articles or args.capture):
         parser.error('Input-only requires --header-controls without article or capture options')
     if not 5 <= args.size <= 1000 or args.n < args.size + 16 or args.rounds < 1:
