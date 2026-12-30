@@ -1384,16 +1384,17 @@ def _catch_up(case_id, *, report=True, end=None):
     return not waiting
 
 
-# What a step reads of a record beside its written facts: its ends, its clock, what it is counted with, and the
-# original rows that state it (their precision and order).
-_STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
-        m.kept_id,s.kept_id own_kept,p.rule='mutual_group' grouped,e.event_id,coalesce(l.links,0) links
-    from {flows} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
+# What a step reads of a record beside its written facts: its ends, its clock, what it is counted with or answered
+# one payment with, and the original rows that state it (their precision and order).
+_STANDING = f"""select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
+        m.kept_id,s.kept_id own_kept,p.rule='mutual_group' grouped,e.event_id,a.unit answered,coalesce(l.links,0) links
+    from {{flows}} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
     left join mirror_pairs p on p.case_id=m.case_id and p.flow_id=f.id
     left join same_side_folds s on s.case_id=m.case_id and s.flow_id=f.id
     left join (select flow_id,sum(hash(source_id,source_row,disposition)) links from flow_sources
                where case_id=? group by flow_id) l on l.flow_id=f.id
     left join event_members e on e.case_id=? and e.flow_id=f.id and e.status='confirmed'
+    left join {ledger_navigation.ANSWERED_ONE} a on a.case_id=f.case_id and a.flow_id=f.id
     where f.self_account in (select unnest(?::varchar[])) or f.payer_account in (select unnest(?::varchar[]))
        or f.payee_account in (select unnest(?::varchar[]))"""
 
@@ -1822,8 +1823,11 @@ def _ledger_end(case_id, account, anchor, direction, others_kind=frozenset()):
                 join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id where m.case_id=? and w.self_account=?
             union all select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
                 join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id
-                where m.case_id=? and w.self_account=? and m.status='confirmed' and o.status='confirmed')""",
-        [case_id, account, account, edge, *ids, case_id, account, case_id, account]))
+                where m.case_id=? and w.self_account=? and m.status='confirmed' and o.status='confirmed'
+            union all select m.flow_id from {ledger_navigation.ANSWERED_ONE} m join {ledger_navigation.ANSWERED_ONE} o
+                on o.case_id=m.case_id and o.unit=m.unit and o.side<>m.side
+                join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id where m.case_id=? and w.self_account=?)""",
+        [case_id, account, account, edge, *ids, case_id, account, case_id, account, case_id, account]))
     if any((row["currency"] or currency) == currency for row in others):
         return {"state": "elsewhere"}
     rows_held, unread = _held_rows(case_id, account, zoned)
@@ -2168,8 +2172,10 @@ def _reachable(case_id, requests, changed, gone):
     for row in db.q(f"""select a.flow_id anchor_id,m.flow_id from {ledger_navigation.SAME_PAYMENT} a join {ledger_navigation.SAME_PAYMENT} m
                 on m.case_id=? and m.kept_id=a.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))
             union select a.flow_id,m.flow_id from event_members a join event_members m on m.case_id=? and m.event_id=a.event_id
-                where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'""",
-                    [*ids, *ids]):
+                where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'
+            union select a.flow_id,m.flow_id from {ledger_navigation.ANSWERED_ONE} a join {ledger_navigation.ANSWERED_ONE} m
+                on m.case_id=? and m.unit=a.unit and m.side<>a.side where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))""",
+                    [*ids, *ids, *ids]):
         own_payment.setdefault(row["anchor_id"], set()).add(row["flow_id"])
     # The step of what another ledger books is read from the account's own record of it (ledger_navigation.own_record).
     stated = {}

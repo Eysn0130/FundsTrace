@@ -221,7 +221,8 @@ def own_record(case_id, account, anchor):
     """The record a step of ``account`` is read from, and whether its place in the account's ledger is known.
 
     That is ``anchor`` itself where the account's ledger states it, or where the case holds no ledger of the account;
-    otherwise the one record of that ledger known to be the same payment (``SAME_PAYMENT``, a confirmed event)."""
+    otherwise the one record of that ledger known to be the same payment (``SAME_PAYMENT``, a confirmed event, or
+    ``ANSWERED_ONE``: from there on the step goes by what that record says arrived or was paid, not by the anchor's amount)."""
     if not {"self_account", "payer_account", "payee_account"} <= anchor.keys():
         [stated] = db.q("select * from effective_flows_among(?,[?::bigint])", [case_id, int(anchor["id"])]) or [
             dict.fromkeys(("self_account", "payer_account", "payee_account"))]
@@ -233,9 +234,11 @@ def own_record(case_id, account, anchor):
           and f.id in (select m.flow_id from {SAME_PAYMENT} m join {SAME_PAYMENT} a on a.case_id=m.case_id and a.kept_id=m.kept_id
                        where a.case_id=? and a.flow_id=?
                        union all select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
-                           and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')
+                           and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed'
+                       union all select m.flow_id from {ANSWERED_ONE} m join {ANSWERED_ONE} a on a.case_id=m.case_id and a.unit=m.unit
+                           and a.side<>m.side where a.case_id=? and a.flow_id=?)
           and not {counterparty.SQL_REPEATED_IN_LEDGER.format('f')}
-        order by f.id limit 2""", [case_id, account, *key, *key])
+        order by f.id limit 2""", [case_id, account, *key, *key, *key])
     if len(rows) == 1:
         [own] = rows
         written = own.pop("_written")
@@ -913,7 +916,8 @@ def _without_own_twin(case_id, account, rows, zoned):
           and f.payer_account is distinct from f.payee_account and not {counterparty.SQL_REPEATED_IN_LEDGER.format("f")}
           and f.amount in (select cast(unnest(?::varchar[]) as decimal(38,8)))""",
         [case_id, account, sorted({str(key[2]) for key in asked})]) if ends(row) in asked and (row["trade_time_utc"] is not None) == zoned] if asked else []
-    joined = {row["mine"] for table, key, confirmed in (("fact_fold_members", "kept_id", "true"), ("event_members", "event_id", "status='confirmed'"))
+    joined = {row["mine"] for table, key, confirmed in (("fact_fold_members", "kept_id", "true"), ("event_members", "event_id", "status='confirmed'"),
+                                                            (ANSWERED_ONE, "unit", "true"))
               for row in db.q_raw(f"""with mine as (select flow_id,{key} from {table}
                       where case_id=? and flow_id in (select unnest(?::bigint[])) and {confirmed})
                   select distinct mine.flow_id mine from mine join (select * from {table} where case_id=? and {confirmed}) other using({key})
@@ -1004,7 +1008,10 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, ba
             where m.case_id=? and o.flow_id in (select id from own)
             union all
             select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
-            where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
+            where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own)
+            union all
+            select m.flow_id from {ANSWERED_ONE} m join {ANSWERED_ONE} o on o.case_id=m.case_id and o.unit=m.unit and o.side<>m.side
+            where m.case_id=? and o.flow_id in (select id from own))
         select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from related f
         where (coalesce(f.self_account,'')<>'' and f.self_account<>?{apart})
         and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
@@ -1012,7 +1019,7 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount, *, ba
         -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
         and (f.trade_time is null or ((? is null or cast({clock} as date)>=cast(? as date))
              and (? is null or cast({clock} as date)<=cast(? as date))))""",
-        [case_id, account, account, account, shown, account, shown, case_id, case_id, account, account, account,
+        [case_id, account, account, account, shown, account, shown, case_id, case_id, case_id, account, account, account,
          anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []), *margins(low, high)])
 
 
@@ -2256,6 +2263,10 @@ def _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dat
 # Records counted as one that are known to be one payment (fact_fold_members without the groups whose payments and
 # receipts are equal in number but not told apart: there kept_id only counts, and names no record's other side).
 GROUPED = "mutual_group"
+# The records of one payment two books write in unlike amounts, answered "one payment" (covered_payments), every print of
+# each. The receipts say what arrived; what they leave of the payment's own row stays with the payer.
+ANSWERED_ONE = """(select c.case_id,coalesce(s.flow_id,c.flow_id) flow_id,c.unit,c.side from covered_payments c
+        left join same_side_folds s on s.case_id=c.case_id and s.kept_id=c.flow_id)"""
 SAME_PAYMENT = f"""(select s.case_id,s.flow_id,coalesce(p.kept_id,s.kept_id) kept_id from same_side_folds s
         left join mirror_pairs p on p.case_id=s.case_id and p.flow_id=s.kept_id and p.rule<>'{GROUPED}'
     union all select p.case_id,p.flow_id,p.kept_id from mirror_pairs p where p.rule<>'{GROUPED}'
@@ -2311,12 +2322,14 @@ class _StepLedger:
                 others.append({"id": row["id"], "trade_time_utc": row["trade_time_utc"],
                                "stamp": clock, "amount": row["amount"]})
         self.own.sort(key=lambda item: (item[0], item[1]["id"]))
-        # An opposing row in a confirmed event or fold needs the complete SQL
+        # An opposing row in a confirmed event, a fold or an answered payment needs the complete SQL
         # membership check, including own records outside this account's endpoints.
         ids = [row["id"] for row in others]
-        if not ids or not db.q_raw("""select 1 from fact_fold_members where case_id=? and flow_id in (select unnest(?::bigint[]))
+        if not ids or not db.q_raw(f"""select 1 from fact_fold_members where case_id=? and flow_id in (select unnest(?::bigint[]))
                 union all select 1 from event_members where case_id=? and status='confirmed'
-                and flow_id in (select unnest(?::bigint[])) limit 1""", [case_id, ids, case_id, ids]):
+                and flow_id in (select unnest(?::bigint[]))
+                union all select 1 from {ANSWERED_ONE} where case_id=? and flow_id in (select unnest(?::bigint[])) limit 1""",
+                [case_id, ids] * 3):
             self.others = others
 
     def records(self, kind, comparison, at, *, until=None, order="asc", limit=None, other_currency=False, full=False):
