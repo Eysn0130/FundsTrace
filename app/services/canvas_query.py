@@ -192,7 +192,7 @@ class _Task:
         if "against" in found:
             return found
         # A payment both ledgers state is one row, with where it stands in each.
-        places = canvas_flows.located(self.case_id, [(one["source_id"], one["record_no"]) for row in found["rows"] for one in row[10]])
+        places = canvas_flows.located(self.case_id, [(one["source_id"], one["record_no"]) for row in found["rows"] for one in row[10]], for_office=True)
         rows = []
         for flow, when, payer, payer_account, payee, payee_account, currency, amount, summary, trade, stands, conflicted, pending in found["rows"]:
             stamp = "" if when is None else str(when.date() if flow in found["midnight"] else when.replace(microsecond=0))

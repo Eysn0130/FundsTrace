@@ -6,7 +6,7 @@ const WORDS = [
   ['时间', '(?:付款|收款|交易|转账|到账)?(?:时间|日期)'], ['付款账号', '付款(?:方|人)?(?:账[号户]|卡号)'], ['收款账号', '收款(?:方|人)?(?:账[号户]|卡号)'],
   ['付款方', '付款(?:方|人|户名|单位)(?:名称|姓名|户名)?'], ['收款方', '收款(?:方|人|户名|单位)(?:名称|姓名|户名)?'], ['币种', '币种|货币'],
   ['笔数', '(?:付款|收款|交易|转账)?(?:笔数|次数)'], ['金额', '(?:付款|收款|交易|转账|支付)?(?:金额|数额)|(?:付款|收款)?总(?:金)?额|合计金额'], ['摘要', '摘要|附言'],
-  ['交易流水号', '(?:交易)?流水号'], ['合计', '合计|总计']];
+  ['交易流水号', '(?:交易)?流水号'], ['原件位置', '原件位置'], ['合计', '合计|总计']];
 const ANY = WORDS.map(([, words]) => words).join('|'), of = word => WORDS.find(([, words]) => new RegExp(`^(?:${words})$`).test(word))?.[0];
 const LIST = new RegExp(`(?:${ANY})(?:(?:以及|[、,和及与/])(?:${ANY}))+`, 'g');
 
@@ -29,12 +29,12 @@ export function columnsAsked(text) {
   }).map(one => one[0].split(/以及|[、,和及与/]/).map(word => [of(word), word]));
   if (found.length !== 1) return null;
   // 时间、收款方、金额、合计: the last is the row below them.
-  const list = found[0].some(([name]) => ['时间', '摘要', '交易流水号'].includes(name)) || found[0].some(([name]) => name === '金额') ? found[0].filter(([name]) => name !== '合计') : found[0];
+  const list = found[0].some(([name]) => ['时间', '摘要', '交易流水号', '原件位置'].includes(name)) || found[0].some(([name]) => name === '金额') ? found[0].filter(([name]) => name !== '合计') : found[0];
   return list.length > 1 && new Set(list.map(([name]) => name)).size === list.length ? list : null;
 }
 /** rows or sums where the request says plainly which of the two it wants, or null. */
 export function kindAsked(text) {
-  const words = flat(text).replace(/\s+/g, ''), rows = /每一?笔|逐笔|各笔|明细|清单|逐条/.test(words) || !!columnsAsked(text)?.some(([name]) => ['时间', '摘要', '交易流水号'].includes(name));
+  const words = flat(text).replace(/\s+/g, ''), rows = /每一?笔|逐笔|各笔|明细|清单|逐条/.test(words) || !!columnsAsked(text)?.some(([name]) => ['时间', '摘要', '交易流水号', '原件位置'].includes(name));
   const sums = /汇总|按照?[^，。]{0,6}(?:统计|合计|分组)|(?:每一?个|各个?)[^，。]{0,6}(?:合计|总额)/.test(words);
   return rows === sums ? null : rows ? 'rows' : 'sums';
 }

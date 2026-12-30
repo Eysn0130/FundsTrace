@@ -65,3 +65,39 @@ def test_a_change_to_a_file_is_not_answered_with_nothing_found():
     facts = canvas_flows.Facts(used=True, question="把 台账.docx 里的甲方改成乙方")
     assert canvas_answer.answer(facts, "", False) == canvas_answer.NOTHING
     assert canvas_answer.answer(facts, "文件已存好：借款合同.docx（12 KB）。", True) == "文件已存好：借款合同.docx（12 KB）。\n\n以上内容没有和本案流水核对，不能当作查账结果。"
+
+
+def test_equal_payments_in_distinct_sheets_keep_their_exact_source(client, desktop, make_case):  # noqa: F811
+    import io
+    from openpyxl import Workbook
+    from app import analysis_snapshot
+    from app.services import case_database, canvas_flows
+    from test_automatic_table_import import complete, preview
+
+    cid = make_case("Synthetic location twins")
+    book, image = Workbook(), io.BytesIO()
+    originals = {f"SYN-{i}": name for i, name in enumerate(
+        ("南\x60区", "南'区", "南%60区", "南|区", "南¦区", "南<区", "南＜区"), 1)}
+    for number, (trade, sheet) in enumerate(originals.items(), 1):
+        page = book.active if number == 1 else book.create_sheet()
+        page.title = sheet
+        page.append(["交易流水号", "交易时间", "本方账号", "付款账号", "收款账号", "交易金额", "交易币种"])
+        page.append([trade, f"2026-03-0{number} 09:00:00", "SYN-A", "SYN-A", "SYN-B", "41.07", "CNY"])
+    book.save(image)
+    done = complete(client, cid, preview(client, cid, image.getvalue(), "双表.xlsx"))
+    assert done["stage"] == "done", done
+    scope = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}
+    grant = register(desktop, binding(client, scope))
+    try:
+        reply = export(desktop, grant, conditions={})
+        assert reply["count"] == len(reply["rows"]) == len(originals)
+        assert [(row[5], Decimal(row[6])) for row in reply["rows"]] == [("CNY", Decimal("41.07"))] * len(originals)
+        assert {row[8]: row[9] for row in reply["rows"]} == {
+            trade: f"双表.xlsx · {sheet} 第 2 行" for trade, sheet in originals.items()}
+        tool = canvas_flows.Flows(canvas_flows.Facts(), lambda *_: None)
+        text = tool.read(case_database.snapshot(cid), {"order": "时间从早到晚"})
+        lines = [line.split(" | ")[-1] for line in text.splitlines() if "双表.xlsx" in line]
+        assert len(set(lines)) == len(originals) and all(not set("\x60<|").intersection(label.rstrip("| ")) for label in lines)
+    finally:
+        send(desktop, {"method": "revoke", "grant": grant})
+        case_database.release(cid)

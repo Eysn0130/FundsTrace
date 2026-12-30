@@ -278,7 +278,13 @@ def _linked(words, flow):
     return f"[{words}](ftrow:{flow})"
 
 
-def located(case_id, records):
+# A sheet may literally be named with a quote, a backtick or a vertical bar. Retain the
+# original text in Office. In Markdown escape reserved characters, including the escape
+# marker itself, without collapsing two distinct source names into one display label.
+_LOCATION_ESCAPES = str.maketrans({c: f"%{ord(c):02X}" for c in "%|<`\r\n"})
+
+
+def located(case_id, records, *, for_office=False):
     """{(source, record): where it stands}, as whoever imported it knows it: the file's own name, the member of an
     archive, the sheet, and the row. The case's own label for a file, and the names a lone table and a folder are kept
     under, say nothing."""
@@ -302,7 +308,7 @@ def located(case_id, records):
         shown = re.sub(r"(?:^|/)worksheets/\d{4}$", "", shown.get(row["member_path"], shown.get(path, path)))
         parts = [*([row["filename"]] if row["filename"] != imports._DIRECTORY_ORIGINAL else []), *([shown] if path and path not in ("table.csv", row["filename"]) else []), None if row["page"] else row["sheet"]]
         found[row["source_id"], row["record_no"]] = " · ".join(
-            database._cell(part, 120).replace("<", "＜").replace("`", "'") for part in parts if part) + (
+            part if for_office else part.translate(_LOCATION_ESCAPES) for part in parts if part) + (
                 f" 第 {row['page']} 页第 {row['line']} 笔" if row["page"] else f" 第 {row['source_row']} 行")
     return found
 

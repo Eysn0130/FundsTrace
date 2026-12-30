@@ -683,6 +683,9 @@ test('a file holds the direction, the columns and the total of the request, what
 
 test('columns, kind, name and number of files are read from the request', async () => {
   const { columnsAsked, kindAsked, nameAsked, severalAsked, plainName } = await load('office-asked'), names = text => columnsAsked(text)?.map(([name]) => name) ?? null;
+  assert.deepEqual(names('金额,原件位置'), ['金额', '原件位置']);
+  assert.equal(kindAsked('金额,原件位置'), 'rows');
+  assert.equal(names('不需要原件位置'), null);
   assert.deepEqual(names(SINGLE), ['时间', '收款方', '金额']); assert.equal(names(SUMMED), null);
   assert.equal(names('列出时间、收款方、金额、备注'), null); assert.equal(names('不要时间、摘要'), null);
   assert.deepEqual([SUMMED, SINGLE, '林合成的付款做成表'].map(kindAsked), ['sums', 'rows', null]);
@@ -1028,4 +1031,28 @@ test('the answer says which amounts are not from the books, whatever tool wrote 
   await ask('列出林合成的付款，做成 d.xlsx，再用脚本写一份说明 e.docx'); await use('make_office_file', { file: 'd.xlsx', sections: [{ case_flows: { payer: '林合成' } }] }); await script(() => fs.writeFile(path.join(root, 'e.docx'), build.buildDocx([{ kind: 'text', text: '合计 88,888.88 元' }]))); assert.match(await answer('已存好 d.xlsx 和 e.docx。'), /文件里有的金额没有和本案流水核对/);
   // A file of an earlier request under another name: what the program wrote is still the books'.
   await ask('把 a.xlsx 改名为 甲.xlsx'); await script(() => fs.rename(path.join(root, 'a.xlsx'), path.join(root, '甲.xlsx'))); assert.doesNotMatch(await answer('已改名为 甲.xlsx。'), /没有和/);
+});
+
+test('a requested original location survives projection and readback beside each payment', async t => {
+  const { createOfficeFile, deps, cells, read } = await setup(t);
+  const positions = ["双表.xlsx · 南\x60区 第 2 行", "双表.xlsx · 南'区 第 2 行"];
+  const source = books(), carry = async args => {
+    const result = await source(args);
+    if (result.rows) for (const [i, position] of positions.entries()) result.rows[i][9] = position;
+    return result;
+  };
+  for (const [n, list] of ['时间,金额,原件位置', '时间，金额，原件位置', '时间、金额、原件位置'].entries()) {
+    const name = '原件' + n + '.xlsx', last = '把林合成的每笔付款做成 Excel，列出' + list + '。';
+    const made = await createOfficeFile({ file: name, sections: [{ case_flows: { payer: '林合成', columns: ['时间', '金额'] } }] }, deps(last, { last, carry }));
+    assert.deepEqual(made.holds.tables[0].columns, ['时间', '金额', '原件位置']);
+    const sheet = await cells(name);
+    assert.deepEqual(['C1', 'C2', 'C3'].map(ref => sheet.get(ref)?.value), ['原件位置', ...positions]);
+    assert.deepEqual(['B2', 'B3'].map(ref => sheet.get(ref)?.value), ['100000.00', '28000.00']);
+  }
+  const last = '把林合成的每笔付款做成 Word，列出时间,金额,原件位置。';
+  let word;
+  await assert.rejects(createOfficeFile({ file: '原件.docx', sections: [{ case_flows: { payer: '林合成' } }] }, deps(last, {
+    last, carry, convert: async bytes => { word = JSON.stringify(read.readDocx(bytes)); throw Error('word read back'); }
+  })), /word read back/);
+  for (const label of ['原件位置', ...positions]) assert.ok(word.includes(label), label);
 });
