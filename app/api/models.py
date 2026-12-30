@@ -1034,6 +1034,16 @@ class RowDirection(ContractModel):
     direction: Literal["in", "out"] | None
 
 
+class RowStatusChoice(ContractModel):
+    """Whether a row counts, as the user says; ``value`` null where the row asks. ``candidates``: what may be said, of the
+    row alone or also of the other one its question names. ``against``: what the original, as it is read now, says otherwise.
+    ``reason``: why the row asks."""
+    value: Literal["counted", "not_counted", "both_counted", "neither_counted", "other_not_counted"] | None
+    candidates: list[Literal["counted", "not_counted", "both_counted", "neither_counted", "other_not_counted"]]
+    against: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class RowDirectionItem(ContractModel):
     source_id: str
     record_no: int
@@ -1046,10 +1056,12 @@ class RowDirectionItem(ContractModel):
     summary: str
     note: str
     direction: Literal["in", "out"] | None
+    # Where the original leaves open whether the row counts, and not its direction.
+    row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RowDirectionPage(ContractModel):
-    """The rows whose direction their original leaves open, the ones the user answered among them."""
+    """The rows whose direction their original leaves open, or whether they count, the ones the user answered among them."""
     case_id: Identifier
     page: int
     page_size: int
@@ -1059,6 +1071,20 @@ class RowDirectionPage(ContractModel):
 
 class RowDirectionsRequest(ContractModel):
     rows: list[RowDirection] = Field(min_length=1, max_length=256)
+
+
+class ImportAnswer(ContractModel):
+    """What the user says of a table at the original row that asks for it; null takes it back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    field: Annotated[str, Field(min_length=1, max_length=32)]
+    value: Annotated[str, Field(min_length=1, max_length=64)] | None
+
+
+class ImportAnswersRequest(ContractModel):
+    answers: list[ImportAnswer] = Field(min_length=1, max_length=256)
+    # The one direction given holds for this many own accounts of the table that ask the same.
+    accounts: Annotated[int, Field(ge=2)] | None = None
 
 
 class RepreviewRequest(ContractModel):
@@ -1980,11 +2006,19 @@ class RowDirectionChoice(ContractModel):
     """How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row."""
     direction: Literal["in", "out"] | None
     answered: bool
+    accounts: int | None = Field(default=None, exclude_if=lambda value: value is None)  # own accounts of its table one answer may settle together
+
+
+class TableAccountChoice(ContractModel):
+    """Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks."""
+    value: Literal["statement", "dealings"] | None
 
 
 class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
     row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    table_account: TableAccountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):

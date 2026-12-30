@@ -371,13 +371,18 @@ from .cases import ServiceError
 #      (89 to 95 were trials.)
 #  96  Days and times are stored as an import reads them (882). Four silent import faults (907): a row wider than its
 #      heading, one that only names a balance, and own accounts stated above the table.
-REREAD_GENERATION = 96
+#  97  amount-sign-reading-v30: a table whose balance is a debt or whose title names a ledger between two companies waits
+#      with one question; formerly every payment of it was counted the other way round. A card's table that names itself
+#      and whose rows prove it (消费 raises the balance, 还款 lowers it) is read as a card's. No other table changes.
+#  99  A row that reads like a balance and waits (结转, 余额, 合计) asks whether it counts, so that one answer takes it in.
+#      Whatever the user says of a row this way holds against every later reading. (98 is another request's.)
+REREAD_GENERATION = 99
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {96: "e775592417cf7ef61038c9e96ce6591e"}
+READINGS_PINNED = {99: "c82548209c10b1a14b5f124a219dd0ec"}
 
 
 def readings_digest():
