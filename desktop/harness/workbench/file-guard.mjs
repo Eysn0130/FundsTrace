@@ -189,6 +189,7 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
       lines.push('有一份后来保存的文件未能核对，程序仍保留恢复记录。');
       return null;
     });
+    if (late?.unresolved) lines.push('有一份后来保存的文件未能核对，程序仍保留恢复记录。');
     for (const {id,copy} of late?.files ?? []) lines.push(id + ' 后来又保存了一份，已单独保留在：' + copy + '。');
     const message = lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
     return late ? {text:message, settle:sent => late.settle(sent).catch(() => report('Editor notice remains pending', {}))} : message;

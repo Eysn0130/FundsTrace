@@ -665,3 +665,139 @@ test('cancelled notice is redelivered once and a second save has separate eviden
   } finally { await held?.close(); }
   assert.doesNotMatch(await (await start()).answer(), /另次保存/);
 });
+
+// Recovery must not depend on a displaced editor handle staying at a particular
+// version. A visible sibling belongs to the user as soon as it appears.
+for (const situation of ['edited', 'deleted', 'legacy']) {
+  test('two late versions and an independent notice survive a sibling that is ' + situation, async t => {
+    const {get, put, word, file, names, run, answer, start, interruptAnswer, base} = await setup(t);
+    const ids = ['写入一.docx', '写入二.docx'], before = word('原稿');
+    const u = word('写入一：甲'), v = word('写入一：乙'), w = word('写入二：丙'), edited = word('用户修订');
+    const held = [];
+    async function save(handle, value) {
+      await handle.truncate(0);
+      await handle.write(value, 0, value.length, 0);
+      await handle.sync();
+    }
+    try {
+      for (const id of ids) await put(id, before);
+      await run('bash', {}, async () => {
+        for (const id of ids) {
+          await put(id, 'bad');
+          held.push(await fs.open(file(id), 'r+'));
+        }
+      });
+      for (const id of ids) if (!(await get(id)).equals(before)) {
+        assert.equal(process.platform, 'win32');
+        t.skip('Windows did not permit displacement of an open handle');
+        return;
+      }
+      await answer();
+      await save(held[0], u);
+      const interrupted = await interruptAnswer();
+      const [old] = (await names()).filter(n => n.includes('另次保存'));
+      assert.ok(old && interrupted.includes(old));
+      if (situation === 'deleted') await fs.unlink(file(old));
+      else await put(old, edited);
+      if (situation === 'legacy') {
+        // Prior clients stored only the receipt and the mutable displaced handle.
+        const store = path.join(base, 'file-copies');
+        for (const dir of (await fs.readdir(store)).filter(n => n.startsWith('restore-'))) {
+          for (const name of await fs.readdir(path.join(store, dir))) {
+            if (/^pending-[a-f0-9]{64}$/.test(name)) await fs.unlink(path.join(store, dir, name));
+          }
+        }
+      }
+      await save(held[0], v);
+      await save(held[1], w);
+      const fresh = await start();
+      const notice = await fresh.answer();
+      const mentioned = (await names()).filter(n => n.includes('另次保存') && notice.includes(n));
+      const values = await Promise.all(mentioned.map(get));
+      for (const expected of (situation === 'legacy' ? [v, w] : [u, v, w]))
+        assert.equal(values.filter(b => b.equals(expected)).length, 1, notice);
+      assert.equal(values.length, situation === 'legacy' ? 2 : 3);
+      if (situation !== 'deleted') {
+        assert.deepEqual(await get(old), edited);
+        assert.ok(!notice.includes(old));
+      }
+      if (situation === 'legacy') assert.match(notice, /未能核对/);
+      else assert.doesNotMatch(notice, /未能核对/);
+      for (const id of ids) assert.deepEqual(await get(id), before);
+      assert.doesNotMatch(await fresh.answer(), /另次保存/);
+      assert.doesNotMatch(await (await start()).answer(), /另次保存/);
+    } finally {
+      for (const handle of held) await handle.close();
+    }
+  });
+}
+
+for (const phase of ['retention', 'publication', 'acknowledgment']) {
+  test('a full disk during late-save ' + phase + ' can be retried without replacing an edit', async t => {
+    const {answer, base, file, get, names, put, run, start, word} = await setup(t);
+    const native = require('node:fs'), {syncBuiltinESMExports} = require('node:module');
+    const {rename, copyFile} = native.promises;
+    const restore = () => { Object.assign(native.promises, {rename, copyFile}); syncBuiltinESMExports(); };
+    const id = '出错恢复.docx', original = word('原始'), u = word('版本一'), v = word('版本二');
+    let held;
+    try {
+      await put(id, original);
+      await run('bash', {}, async () => { await put(id, 'bad'); held = await fs.open(file(id), 'r+'); });
+      if (!(await get(id)).equals(original)) {
+        assert.equal(process.platform, 'win32');
+        t.skip('Windows refused to move a document still open');
+        return;
+      }
+      await answer();
+      const save = async bytes => {
+        await held.truncate(0);
+        await held.write(bytes, 0, bytes.length, 0);
+        await held.sync();
+      };
+      await save(u);
+      let failed = false;
+      const fail = () => { failed = true; throw Object.assign(Error('test volume full'), {code:'ENOSPC'}); };
+      native.promises.copyFile = (from, ...args) => {
+        if (phase === 'retention' && path.basename(from) === 'displaced') fail();
+        return copyFile(from, ...args);
+      };
+      native.promises.rename = async (from, to) => {
+        if (path.basename(to).startsWith('saved-')) {
+          const delivered = JSON.parse(await fs.readFile(from, 'utf8')).delivered === true;
+          if ((phase === 'publication' && !delivered) || (phase === 'acknowledgment' && delivered)) fail();
+        }
+        await rename(from, to);
+      };
+      syncBuiltinESMExports();
+      const first = await answer();
+      restore();
+      assert.ok(failed);
+      assert.match(first, phase === 'acknowledgment' ? /另次保存/ : /未能核对/);
+      const [sibling] = (await names()).filter(file => file.includes('另次保存'));
+      if (phase === 'retention') {
+        assert.equal(sibling, undefined);
+      } else {
+        assert.deepEqual(await get(sibling), u);
+        await put(sibling, 'user edit');
+        await save(v);
+      }
+      const next = await start();
+      const notice = await next.answer();
+      const delivered = (await names()).filter(name => name.includes('另次保存') && notice.includes(name));
+      const copies = await Promise.all(delivered.map(get));
+      for (const expected of phase === 'retention' ? [u] : [u, v])
+        assert.equal(copies.filter(copy => copy.equals(expected)).length, 1);
+      if (sibling) assert.equal(String(await get(sibling)), 'user edit');
+      assert.deepEqual(await get(id), original);
+      assert.doesNotMatch(await (await start()).answer(), /另次保存/);
+      const store = path.join(base,'file-copies');
+      for (const dir of (await fs.readdir(store)).filter(name => name.startsWith('restore-'))) {
+        assert.equal((await fs.readdir(path.join(store,dir))).filter(name => name.startsWith('pending-')).length, 0);
+        assert.deepEqual(await fs.readFile(path.join(store,dir,'displaced')), phase === 'retention' ? u : v);
+      }
+    } finally {
+      restore();
+      await held?.close();
+    }
+  });
+}
