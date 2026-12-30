@@ -2279,6 +2279,14 @@ def q(sql, params=None):
     return clean(rows)
 
 
+def noted_sql(case_id, source_ids, columns, where="true"):
+    """The records of these originals with ``columns`` taken from their notes (details_json), for a materialized CTE. A
+    join that carries the notes themselves needs room for all of them: several GB in a case of over a million records."""
+    named = ",".join("'" + str(source_id).replace("'", "''") + "'" for source_id in sorted(source_ids)) or "null"
+    return (f"select source_id,record_no,member_path,source_row,{columns} from import_records"
+            f" where case_id={int(case_id)} and source_id in ({named}) and {where}")
+
+
 def case_flows(case_id):
     """``effective_flows`` of one case, computed from that case's rows alone (``case_effective_flows``)."""
     return f"case_effective_flows({int(case_id)})"
