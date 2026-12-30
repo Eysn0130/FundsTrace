@@ -88,7 +88,8 @@ from .services.import_posting_overlap import vector_relation
 # v34 (the same day): numbers under headings of unlike kinds show no two payments (``_two_of_a_kind``).
 # v35 (the same day): all of them together.
 # v37 (the same day): the same rules in train 4, whose trials also bore v36.
-POLICY = "same-side-pending-v37"
+# v38 (the same day): asked about, too, are two own numbers that one row writes beside each other, 账号 and 主账号 (``_own_numbers_of_one_row``).
+POLICY = "same-side-pending-v38"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -2095,8 +2096,10 @@ def _numbers_apart(case_id):
                 partial.add(pair)
             continue
         told = {posting_prints.agree(left, right) for left in here for right in there}
-        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there):
-            # Two holders and no whole account number of both: nothing proves one posting, and nothing is silent.
+        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there) or any(
+                import_reprints.two_customers(left, there, row["issued"], [other_row["issued"] for other_row in rows[other["id"]]])
+                for left in here for row in rows[one["id"]]):
+            # Two holders and no whole account number of both, or that number under two 主账号: nothing proves one posting, and nothing is silent.
             if told - {None}:
                 partial.add(pair)
             continue
@@ -2724,6 +2727,22 @@ def _copied_rows(case_id, bank):
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
+def _own_numbers_of_one_row(case_id, owns):
+    """The pairs of ``owns`` that a row of the case writes beside each other as its own accounts: 账号 beside another 主账号.
+    They stay two accounts; another file may write a payment of the one under the other."""
+    by_key = defaultdict(set)
+    for own in owns:
+        by_key[account_keys.spelling_key(own) or own].add(own)
+    pairs = set()
+    for row in db.q_raw("""select distinct account_value own,others_json from import_identity_cells
+            where case_id=? and side='self' and account_value<>'' and contains(others_json,'"account"')""", [case_id]):
+        for other in json.loads(row["others_json"]):
+            if other["kind"] == "account" and other["value"] != row["own"] and all(map(account_keys.whole_number, (row["own"], other["value"]))):
+                ends = [by_key.get(account_keys.spelling_key(value) or value, ()) for value in (row["own"], other["value"])]
+                pairs |= {(min(left, right), max(left, right)) for left in ends[0] for right in ends[1] if left != right}
+    return pairs
+
+
 def _one_number_written_two_ways(case_id):
     """``(pairs, rows)``: rows of two tables that bear one transaction number, amount, side, currency and day, under two own
     numbers that one export may write for the other (``account_keys.one_by_writing``: the digits
@@ -2733,7 +2752,7 @@ def _one_number_written_two_ways(case_id):
     from . import account_identity
     owns = [row["own"] for row in db.q_raw(f"""select distinct self_account own from {_spelled(case_id, "flows")}
         where case_id=? and coalesce(self_account,'')<>''""", [case_id])]
-    if not (near := account_keys.one_by_writing(owns)):
+    if not (near := {*account_keys.one_by_writing(owns), *_own_numbers_of_one_row(case_id, owns)}):
         return set(), {}
     known = {(row["left_key"], row["right_key"]): row["verdict"] for row in db.q_raw(
         "select left_key,right_key,verdict from standing_ledger_identity_pairs where case_id=?", [case_id])}
