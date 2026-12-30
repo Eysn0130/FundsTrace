@@ -66,6 +66,8 @@ def test_a_row_at_the_edge_of_its_book_is_one_transfer_with_the_other(client, ma
     (WHOLE_A, WHOLE_B[1:], ([_row(C, OTHER, -1, "2041-03-20 09:00:00", "0.50")],)),
     ([_given(row, "SYNFILL999999") for row in WHOLE_A], [_given(row, "SYNFILL999999") for row in WHOLE_B[1:]], ()),
     (WHOLE_A, [_got(), _given(B_AFTER, "SYN-Z006")], ()),
+    # Both books count their rows, and begin with the transfer.
+    ([_given(row, f"SYN-W2-{n}") for n, row in enumerate(WHOLE_A[1:])], [_given(row, f"SYN-W2-{n}") for n, row in enumerate(WHOLE_B[1:])], ()),
     # The book at whose edge the row stands does not follow its balances; or another row of that very second stands there.
     (WHOLE_A, [_got(), _row(B, OTHER, -1, "2041-03-16 11:00:00", "3.00", "35.00", "SYN-Z009")], ()),
     (WHOLE_A, [_got(), _row(B, OTHER, 1, LATER, "6.00", "49.00", "SYN-Z011"), _row(B, OTHER, -1, "2041-03-16 11:00:00", "3.00", "46.00", "SYN-Z009")], ()),
@@ -88,7 +90,7 @@ def test_a_row_at_the_edge_of_its_book_is_one_transfer_with_the_other(client, ma
     # a third book writes the number, or either of the two writes another number twice.
     ([A_BEFORE, _paid(ONCE)], [_got(ONCE), B_AFTER], ([_row(C, OTHER, -1, "2041-03-20 09:00:00", "5.00", number=ONCE)],)),
     ([_row(A, OTHER, 1, "2041-03-13 09:00:00", "100.00", "500.00", "SYN-Z001"), A_BEFORE, _paid(ONCE)], [_got(ONCE), B_AFTER], ()),
-], ids=["again", "came-back", "larger", "much-later", "third-book-fee", "filler", "own-counts", "gap", "tie", "gap-in-the-whole-book", "no-balance", "another-name", "both-first-no-name", "one-row-no-name", "late-start-early-end",
+], ids=["again", "came-back", "larger", "much-later", "third-book-fee", "filler", "own-counts", "both-count-their-rows", "gap", "tie", "gap-in-the-whole-book", "no-balance", "another-name", "both-first-no-name", "one-row-no-name", "late-start-early-end",
         "short", "day-and-count", "counter", "passed-on-no-name", "half-a-minute", "third-book", "numbers-reused"])
 def test_what_keeps_a_pair_at_the_edge_waiting(client, make_case, ours, theirs, others):
     cid = _case(client, make_case, ours, theirs, *others)

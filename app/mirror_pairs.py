@@ -3433,7 +3433,10 @@ def _closed_at_edges(case_id, pairs, dated, classes):
                                                    and abs(other["clock"] - _clock(row)) <= TOLERANCE)
                    for row in pair for other in bearing[row["trade_no"].strip()])
     counting = mirror_same_number._own_counts(case_id, [pair for pair, _ in asked], classes)
-    pairs = [pair for pair, _ in asked if not another(pair) and (pair[0]["self_account"], pair[1]["self_account"]) not in counting]
+    counted = _counted_books(case_id, [pair for pair, _ in asked], book)
+    # Of two books that each count their own rows, the first rows bear one number, and the last.
+    pairs = [pair for pair, _ in asked if not another(pair) and (pair[0]["self_account"], pair[1]["self_account"]) not in counting
+             and not {book(row["self_account"]) for row in pair} <= counted]
     if not pairs:
         return [], frozenset()
     written = {row["id"]: row for row in db.q_raw(f"""select id,payer_name,payee_name,if(self_account=payer_account,payer_name,payee_name) self_name
@@ -3474,6 +3477,21 @@ def _closed_at_edges(case_id, pairs, dated, classes):
             crossed.append(pair)
     once = _given_once(case_id, crossed, numbers, book)
     return found + [pair for pair in crossed if pair[0]["id"] in once], frozenset(once)
+
+
+def _counted_books(case_id, pairs, book):
+    """The books of these pairs of which every number is one more than another's, without a gap: they may count their own rows."""
+    if not pairs:
+        return set()
+    counts = defaultdict(list)
+    for row in db.q_raw("""select coalesce(i.ledger,f.self_account) book,trim(f.trade_no) number from ledger_key_flows f
+                left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
+            where f.case_id=? and coalesce(i.ledger,f.self_account) in (select unnest(?::varchar[])) and coalesce(trim(f.trade_no),'')<>''
+                and f.id not in (select flow_id from same_side_folds where case_id=? and flow_id<>kept_id)""",
+                        [case_id, sorted({book(row["self_account"]) for pair in pairs for row in pair}), case_id]):
+        counts[row["book"]].append(re.fullmatch(r"(.*?)([0-9]*)", row["number"], re.S).groups())
+    return {one for one, numbers in counts.items() if len(numbers) > 1 and len({head for head, _ in numbers}) == 1 and all(tail for _, tail in numbers)
+            and len({int(tail) for _, tail in numbers}) == len(numbers) == max(int(tail) for _, tail in numbers) - min(int(tail) for _, tail in numbers) + 1}
 
 
 def _given_once(case_id, pairs, numbers, book):
