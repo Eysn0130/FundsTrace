@@ -3371,8 +3371,8 @@ def _as_defined(headers, region_rows, profile):
         cells = [text for row in paid if (text := _text(row[index])) and not _no_entry(text)]
         if not cells:
             continue
-        if name == "工作时间":  # A clock, where the day stands in a column of its own.
-            if any(other in _ALIASES["trade_time"] and "日期" in other for other in names) and not taken & _CLOCK_HEADERS and all(
+        if name == "工作时间":  # A clock, where the day stands in a column of its own; beside 工作日期 it is that day's.
+            if "工作日期" not in taken and any(other in _ALIASES["trade_time"] and "日期" in other for other in names) and not taken & _CLOCK_HEADERS and all(
                     re.fullmatch(r"\d{1,2}[:：]?\d{2}[:：]?\d{2}(?:\.\d+)?|\d{1,2}[:：]\d{2}", cell) for cell in cells):
                 give(index, "交易时间")
         elif name == "往来标志":
