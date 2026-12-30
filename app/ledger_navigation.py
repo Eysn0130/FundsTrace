@@ -2480,7 +2480,7 @@ def _proof(case_id, account, anchor, decision, direction):
         return unverified()
     # A credit that opens the ledger states by its own balance what was there before it.
     rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False,
-                                     opening=None if before else own_id)
+                                     opening=chosen if before else own_id)
     if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:
@@ -2502,7 +2502,7 @@ def _proof(case_id, account, anchor, decision, direction):
     entries = [{"id": str(row["id"]), "direction": "in" if amount > 0 else "out", "amount": abs(amount),
                 "post_balance": balance} for row, amount, balance in zip(rows, signed, balances)]
     # The earlier neighbour's balance opens the interval, or what the ledger's first record found.
-    neighbour = 0 if not before and position[own_id] == 0 else 1
+    neighbour = 0 if (min(position[key] for key in chosen) if before else position[own_id]) == 0 else 1
     opening, entries = balances[0] - (0 if neighbour else signed[0]), entries[neighbour:]
     places = sorted(position[key] - neighbour for key in chosen)
     # The chosen records lie past the anchor (before it, for a source); an anchor reached through a

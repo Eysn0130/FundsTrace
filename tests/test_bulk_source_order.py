@@ -32,10 +32,8 @@ def test_bulk_respects_explicit_order_independently_of_file_rows(client, make_ca
 @pytest.mark.parametrize("direction", ["source", "target"])
 def test_bulk_includes_proven_same_time_neighbor(client, make_case, reverse, direction):
     cid = make_case("Synthetic ordered neighbor")
-    # Nothing was in the account before the 100.00: no older money can have paid the equal amount (2026-12-29).
-    rows = [book_row("B", "EXT", "B", "3.00", "3.00", 0, 1, "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 1, 2, "EARLY-OUT"),
-            book_row("B", "EXT", "B", "100.00", "100.00", 2, 3, "IN"),
-            book_row("B", "B", "C", "100.00", "0.00", 2, 4, "OUT")]
+    rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "IN"),
+            book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT")]
     imported = import_books(client, cid, rows[::-1] if reverse else rows)
     incoming, outgoing = imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": incoming["self_account"]}).status_code == 200
@@ -45,6 +43,22 @@ def test_bulk_includes_proven_same_time_neighbor(client, make_case, reverse, dir
     assert result["detail"][0]["picked"] == 1
     assert result["detail"][0]["picked_ids"] == [str(outgoing["id"] if direction == "target" else incoming["id"])]
     assert set(result["tracked_ids"]) == {int(incoming["id"]), int(outgoing["id"])}
+
+
+@pytest.mark.parametrize("held,moves,numbers", [
+    ("150.00", "50.00", (1, 2)), ("100.00", "", (1, 2)), ("100.00", "0.00", ("", "")), ("100.00", "0.00", (1, 3)), ("100.00", "0.00", (2, 1))],
+    ids=["older money", "balance missing", "no numbers", "a number missing", "paid first"])
+@pytest.mark.parametrize("direction", ["source", "target"])
+def test_a_first_receipt_proves_no_equal_payment_where_older_money_or_no_balance_stands(client, make_case, held, moves, numbers, direction):
+    """The balance after the first receipt says what was there before it: 50.00 could have paid a part. 100.00 and 0.00 in
+    one second also fit a book that held 100.00, paid it and then received it: only the source's numbers tell."""
+    cid = make_case("Synthetic first receipt")
+    imported = import_books(client, cid, [book_row("B", "EXT", "B", "100.00", held, 0, numbers[0], "IN"),
+                                          book_row("B", "B", "C", "100.00", moves, 0, numbers[1], "OUT")])
+    anchor = imported["SYN-B1-IN" if direction == "target" else "SYN-B1-OUT"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
+    result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])], "direction": direction, "x": 5}).json()
+    assert result["detail"][0]["picked"] == 0
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -69,11 +83,10 @@ def test_bulk_cannot_compare_missing_or_unrelated_source_orders(client, make_cas
 
 def test_bulk_counter_observation_uses_only_confirmed_own_order_and_same_currency(client, make_case):
     cid = make_case("Synthetic opposite observation")
-    rows = [book_row("A", "A", "B", "100.00", "0.00", 1, 99, "IN"),
-            book_row("B", "EXT", "B", "3.00", "3.00", 0, 1, "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 0, 2, "EARLY-OUT"),
-            book_row("B", "A", "B", "100.00", "100.00", 1, 3, "IN"),
-            book_row("B", "B", "C", "100.00", "0.00", 1, 4, "OUT"),
-            {**book_row("B", "B", "D", "100.00", "0.00", 2, 5, "USD"), "交易币种": "USD"}]
+    rows = [book_row("A", "A", "B", "100.00", "0.00", 0, 99, "IN"),
+            book_row("B", "A", "B", "100.00", "100.00", 0, 1, "IN"),
+            book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT"),
+            {**book_row("B", "B", "D", "100.00", "0.00", 1, 3, "USD"), "交易币种": "USD"}]
     imported = import_books(client, cid, rows)
     anchor, own, outgoing = imported["SYN-A1-IN"], imported["SYN-B1-IN"], imported["SYN-B1-OUT"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": own["self_account"]}).status_code == 200

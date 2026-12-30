@@ -747,9 +747,10 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
     before the earlier neighbour only starts the segment). The rows come
     with the earlier neighbour first; read-only.
 
-    ``opening``: a record that needs no earlier neighbour where the ledger has none. Its written balance less its amount
+    ``opening``: a record (or records, one of them) that needs no earlier neighbour where the ledger has none. Its written balance less its amount
     is what the account held before it, whatever came earlier. It must be the first in posting order, with its way stated
-    by its original and its balance an ordinary one, since no row before it confirms either (as ``closed_from``)."""
+    by its original and its balance an ordinary one, since no row before it confirms either (as ``closed_from``).
+    There the posting numbers the source prints order the rows as well (``_numbered``)."""
     found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None)
     if found is None:
         return None
@@ -759,17 +760,49 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
         if max(earlier, later) > NEIGHBOUR_TIES or after and not later:
             return None
         if not earlier:
-            rows = _closed(found, ledger_evidence(case_id, found)) if found else None
-            return rows if rows and _opens(case_id, rows[0], int(opening)) else None
+            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, found)) if found else None
+            return rows if rows and _opens(case_id, rows[0], opening) else None
     return _closed(found, ledger_evidence(case_id, found))
 
 
+def _numbered(case_id, found):
+    """The first records of a ledger in the order of the posting numbers their source prints, where every balance follows
+    from the one before, else None. Balances of so short a book may close both ways (0, 100, 0 as well as 100, 0, 100), so
+    they prove no order (``analyse``); beside numbers without a gap they show that no row is missing."""
+    from . import event_resolution
+    notes = event_resolution.ledger_metadata(case_id, list(found))
+    read = [notes.get(str(key)) or {} for key in found]
+    if not all(note.get("posting_order") and note.get("order_scopes") and note.get("order_basis") != BASIS
+               and not note.get("conflict") and not note.get("chain_break") for note in read) or not set.intersection(
+                   *(set(note["order_scopes"]) for note in read)):
+        return None
+    ranked = sorted((int(note["posting_order"]), key) for key, note in zip(found, read))
+    if [rank for rank, _ in ranked] != list(range(ranked[0][0], ranked[0][0] + len(ranked))):
+        return None
+    rows = [found[key] for _, key in ranked]
+    moves = [_moves(row) for row in rows]
+    if any(row["balance"] is None or len(move) != 1 for row, move in zip(rows, moves)) or any(
+            late["trade_time"] < early["trade_time"] or Decimal(early["balance"]) + move[0] != Decimal(late["balance"])
+            for early, late, move in zip(rows, rows[1:], moves[1:])):
+        return None
+    return rows
+
+
 def _opens(case_id, row, opening):
-    """Whether a ledger's first record says by itself what the account held before it, none of it owed."""
-    moves = _moves(row)
-    return (int(row["id"]) == opening and row["balance"] is not None and len(moves) == 1
+    """Whether a ledger's first record says by itself what the account held before it, none of it owed. Its way is stated
+    by a flag or column, or by the payer, the payee and the own account written side by side."""
+    moves, key = _moves(row), int(row["id"])
+    return (key in ({int(opening)} if isinstance(opening, (int, str)) else set(opening)) and row["balance"] is not None and len(moves) == 1
             and Decimal(row["balance"]) - moves[0] >= 0
-            and opening in _written_ways(case_id, [opening])[0] and not off_chain(case_id, [opening]))
+            and (key in _written_ways(case_id, [key])[0] or _parties_written(case_id, key)) and not off_chain(case_id, [key]))
+
+
+def _parties_written(case_id, flow_id):
+    from . import db
+    found = {row["basis"] for row in db.q_raw("""select json_extract_string(r.details_json,'$.direction_basis') basis
+        from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        where s.case_id=? and s.flow_id=?""", [case_id, flow_id])}
+    return found == {"explicit_parties"} and not read_from_balances(case_id, [flow_id])
 
 
 # Records at the nearest time outside an interval, read whole: past this many the span is not read as closed.
