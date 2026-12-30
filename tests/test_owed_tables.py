@@ -220,14 +220,41 @@ def test_titles():
     assert [owed_tables.title([text]) for text in other] == [None] * len(other)
     assert owed_tables.title(["往来款", "应收账款"], ["往来款", "应收账款"]) is None
     assert owed_tables.title(["借记白金卡明细"]) is None and owed_tables.title(["Platinum Card Statement"]) == owed_tables.CARD
-    own = ["银行存款日记账", "合成贸易有限公司 银行存款明细账", "合成贸易有限公司银行存款日记账", "科目：1002 银行存款", "现金日记账", "银行存款明细帐", "银行日记账", "存款日记账", "中国银行日记账"]
+    own = ["银行存款日记账", "合成贸易有限公司 银行存款明细账", "合成贸易有限公司银行存款日记账", "科目：1002 银行存款", "现金日记账", "银行存款明细帐", "银行日记账", "存款日记账", "中国银行日记账",
+           "本单位银行存款明细账", "人民币银行存款明细账", "工程项目银行存款明细账", "2025年度银行存款明细账", "我司银行存款明细账", "基本户银行存款明细账",
+           "财务部银行存款总账", "本单位银行存款日记账", "募集资金专用银行存款账", "美元银行存款明细账", "2025年1-12月银行存款明细账",
+           "城南花园项目部银行存款明细账", "编制单位：合成贸易有限公司 2025年度银行存款总账"]
     assert [owed_tables.title([text]) for text in own] == [owed_tables.OWN] * len(own)
-    bank = ["中国银行存款明细账", "对公账户明细账", "招商银行银行存款账户明细账", "银行存款对账单", "分户账"]
+    either = ["中国银行存款明细账", "建设银行存款明细账", "合成贸易有限公司招商银行存款总账", "杭州银行存款账", "某某银行存款明细账", "HSBC银行存款明细账", "临溪银行股份有限公司银行存款账", "西部银行存款总账",
+              "日本银行存款明细账", "合成贸易有限公司临溪银行存款明细账", "银行存款", "本单位银行存款明细"]
+    assert [owed_tables.title([text]) for text in either] == [owed_tables.BOOK] * len(either)
+    assert not any(owed_tables.names_bank([text]) for text in (*own, *either))
+    assert owed_tables.title(["张三银行存款明细账", "户名：张三"]) == owed_tables.OWN and owed_tables.title(["张三银行存款明细账"]) == owed_tables.BOOK
+    assert owed_tables.title(["临溪银行存款明细账", "单位名称：临溪银行"]) == owed_tables.BOOK
+    assert owed_tables.title(["付款方式：银行存款"]) is None and owed_tables.title(["银行存款对账单"]) is None
+    bank = ["对公账户明细账", "招商银行银行存款账户明细账", "银行存款对账单", "分户账"]
     assert not {owed_tables.title([text]) for text in bank} & {owed_tables.OWN, owed_tables.DIARY, owed_tables.BOOK}
     assert owed_tables.title(["日记账"]) == owed_tables.DIARY and owed_tables.title(["明细账"]) == owed_tables.BOOK
 
 
 SIDES = ("借方", "贷方")
+
+
+@pytest.mark.parametrize("title,own", [
+    ("本单位银行存款明细账", True), ("人民币银行存款明细账", True), ("工程项目银行存款明细账", True), ("2025年度银行存款明细账", True),
+    ("建设银行存款明细账", False), ("某某银行存款明细账", False), ("中国银行存款明细账", False), ("银行存款", False), ("本单位银行存款明细", False)])
+def test_the_words_before_a_companys_bank_ledger_never_turn_it_in_silence(client, make_case, title, own):
+    """借 is money received in a company's ledger, where nothing before 银行存款 can be a bank's name; anything else leaves it open, and
+    the word 银行存款 alone never shows that a bank printed the table."""
+    headers, rows = _split(PLAIN, balance=False)
+    headers = [*headers, "对方户名", "对方账号", "凭证号"]
+    rows = [[*row, "北屿纺织有限公司", "8203612129589877", f"记-{number}"] for number, row in enumerate(rows, 1)]
+    ways, waits, _, records, _ = _read(client, make_case, [[title], ["公司：临溪纺织有限公司", f"银行账号：{OWN}"]], headers, rows)
+    asked = [json.loads(question)["reason"] for item in records.values() if (question := item["details"].get(table_amount_sign.QUESTION))]
+    if own:
+        assert waits == [] and ways == _truth(PLAIN) and asked == []
+    else:
+        _counted_with_one_question(ways, waits, records, _truth(PLAIN), owed_tables.WAITS[owed_tables.BOOK])
 
 
 def _split(moves, received="借方", headings=SIDES, extra=(), **options):
@@ -251,7 +278,8 @@ def _split(moves, received="借方", headings=SIDES, extra=(), **options):
     ("日记账", "借方", {}), ("银行日记账", "借方", {}), ("基本存款账户", "借方", {}),
     ("分户账", "贷方", {}), ("对公账户明细账", "贷方", {}), ("中国银行存款明细账", "贷方", {}), ("银行存款对账单", "贷方", {"newest": True}),
     ("明细账", "贷方", {}), ("银行存款日记账", "贷方", {}), ("", "贷方", {}),
-    ("分户账", "贷方", {"balance": False}), ("中国银行存款明细账", "贷方", {"balance": False}), ("银行存款对账单", "贷方", {"balance": False}),
+    ("分户账", "贷方", {"balance": False}), ("银行存款对账单", "贷方", {"balance": False}),
+    ("中国银行存款明细账", "借方", {}),
 ])
 def test_the_balance_or_the_title_tells_which_side_is_money_received(client, make_case, title, received, options):
     ways, waits, *_ = _read(client, make_case, [[title], [f"账号：{OWN}"]], *_split(PLAIN, received, **options))
