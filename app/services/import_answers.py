@@ -145,7 +145,11 @@ def _answer_status(case_id, source_id, given):
         at = {place: tuple(kept[place]["of"]) if kept.get(place, {}).get("of") else place for place in given}
         for place, lead in at.items():
             if place != lead and kept[lead].get("other") == place[1] and given[place] is not None:
-                given[place] = {"counted": "both_counted", "not_counted": "other_not_counted"}.get(given[place])
+                # Said of this row alone: what was said of the first one stays, and no answer brings that one back.
+                neither = kept[lead]["value"] == "neither_counted"
+                if neither and given[place] == "counted":
+                    raise ServiceError(409, "answer_elsewhere", f"原第 {lead[1]} 行已指定两行都不计入，请在原第 {lead[1]} 行修改")
+                given[place] = {"counted": "both_counted", "not_counted": "neither_counted" if neither else "other_not_counted"}.get(given[place])
                 if given[place] is None:
                     raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
         if len(set(at.values())) != len(at):

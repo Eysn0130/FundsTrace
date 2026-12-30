@@ -21,7 +21,8 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
     that names no currency.
 *   A counted row whose own registered question is open (``source_ledger.open_questions``) is open where the answer
     changes the sum: whether money moved, or in which currency, everywhere; which way or whose, in an account's sums.
-    So is a row that may be one payment with a row a reversal has taken back, and one whose direction the open question of another row of its table decides (``source_ledger.directions_asked_elsewhere``).
+    So is a row that may be one payment with a row a reversal has taken back, and one whose direction the open question of another row of its table decides (``source_ledger.directions_asked_elsewhere``),
+    and one the open question of another row names beside its own (``rows_named_by_questions``).
 *   While the statements of a case are being compared, or could not be, nothing is confirmed (``state``).
 """
 from bisect import bisect_right
@@ -68,6 +69,7 @@ class Questions:
                 pairs += [((int(one),), (int(other),)) for one, other in group["open_pairs"]]
         questions = source_ledger.open_questions(case_id)
         asked = dict.fromkeys(source_ledger.directions_asked_elsewhere(case_id, questions), "direction")
+        asked |= dict.fromkeys(source_ledger.rows_named_by_questions(case_id, questions), "status")
         asked |= {int(item["flow_id"]): item["field"] for item in questions if item["state"] == "counted"}
         # A reversal of another file took one of the two back: the other counts, and leaves with it if they are one payment.
         taken = {row["flow_id"] for row in db.q_raw(

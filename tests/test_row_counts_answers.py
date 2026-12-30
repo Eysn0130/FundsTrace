@@ -259,6 +259,12 @@ def _earlier(database, case, row, value):
     upgrade_reread.run_pending()
 
 
+def _certain(client, case):
+    profile = client.get("/api/account-registry/profile", params={"case_id": case, "account": OWN}).json()
+    return {way: tuple(next((item["amount"] for item in profile[f"{way}_certainty"][part]["amount_totals"]), "0.00")
+                       for part in ("confirmed", "open")) for way in ("in", "out")}
+
+
 @pytest.mark.parametrize("row,other", [(3, 4), (4, 3)])
 def test_a_counted_row_later_read_as_half_of_a_reversal_counts_with_the_other_half_and_asks(client, database, make_case, monkeypatch, row, other):
     case, _ = _import(client, make_case, REVERSED)
@@ -273,6 +279,7 @@ def test_a_counted_row_later_read_as_half_of_a_reversal_counts_with_the_other_ha
     choice = _review(client, database, case)[row]["row_status"]
     assert (choice["value"], choice["candidates"]) == (None, sorted(sign.PAIR_ANSWERS)) and f"第 {other} 行" in choice["reason"] and "冲正" in choice["against"]
     assert [item["state"] for item in source_ledger.open_questions(int(case))] == ["counted"]
+    assert _certain(client, case) == {"in": ("1000.00", "100.00"), "out": ("30.00", "100.00")}   # Either answer may take both out.
     restored = _restore(client, _package(client, case))
     assert restored.status_code == 200, restored.text
     assert {at: item[:4] for at, item in _journal(database, restored.json()["case_id"]).items()} == {at: item[:4] for at, item in after.items()}
@@ -281,8 +288,15 @@ def test_a_counted_row_later_read_as_half_of_a_reversal_counts_with_the_other_ha
     settled, shown = _journal(database, case), _review(client, database, case)
     assert [settled[at][0] for at in (3, 4)] == ["imported"] * 2 and source_ledger.open_questions(int(case)) == []
     assert shown[row]["row_status"]["value"] == "both_counted" and shown[other]["row_status"]["value"] == "counted"
+    assert _certain(client, case) == {"in": ("1100.00", "0.00"), "out": ("130.00", "0.00")}
+    assert _say(client, database, case, other, "counted").json()["error"]["code"] == "answer_unchanged"
     _told(client, database, case, row, "neither_counted")
-    assert {_journal(database, case)[at][:2] for at in (3, 4)} <= {("non_transaction", sign.PAIRED), ("non_transaction", table_status.LEFT_OUT)}
+    left = _journal(database, case)
+    assert {left[at][:2] for at in (3, 4)} <= {("non_transaction", sign.PAIRED), ("non_transaction", table_status.LEFT_OUT)}
+    # What is said at the other row never brings this one back.
+    for value, code in (("counted", "answer_elsewhere"), ("not_counted", "answer_unchanged")):
+        refused = _say(client, database, case, other, value)
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == code and _journal(database, case) == left
 
 
 def test_a_counted_row_later_read_as_a_total_counts_and_asks_until_said_again(client, database, make_case, monkeypatch):
