@@ -25,6 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M113 Register V11 paired foreground order
+Verified parent 026ffb6d243af821a8e23a000b7b3930eae8eacf.
+V10.1 f8c2d600 and receipt f5cc7433 select flash and read.
+Plan d6d777fb binds M84 aa66e111, M22 4cc957b0, both grants
+and all 80 positions before release. Four controls passed.
+Preserve the memory pressure finding, 16 V10 setup failures
+and sealed M22 partial. No active job. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
+See ft25/GROUNDED.md. Next implement and test the V11 Rust
+worker bridge with M22 embeddings, then independently build,
+check isolation and collect the fixed sequence. V12 follows.
+
 ### M112 Verify V10.1 recovery and retain the ik confidence drift
 Verified parent f8c2d600e32835c6e606b35cf65ba2e1816845cf.
 Host f8c2d600, Rust fcd6255e, M22 4cc957b0. Receipt f5cc7433.
