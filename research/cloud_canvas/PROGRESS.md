@@ -219,3 +219,9 @@ At 1000 and 1001 relationships [the centered comparison](ORDER.md#centered-fan-r
 [All 12 equal-order camera pairs](ORDER.md#drawing-controls-across-the-transfer-boundary) matched across renderers. Each natural comparison failed. Before selection, matching edge traversal removed the full-draw differences at all three sizes. At 8000 and 8001 four selection-style objects still differed on the first and initially passive identities. After selection exactly 160 edges changed measured paint. Matching drawing order left 173403, 183384 and 185209 differing pixels at 7999, 8000 and 8001 respectively.
 
 The full page and article walks have started at 7999. Next compare all three sizes through close without controlled draws. Check the first-item hypothesis by exchanging only two background slots, then run the additional hover and access controls, V6 edit, gesture, offline, lifetime and regression suites and the separate membership experiment.
+
+## M88 · 2026-12-30 UTC · full walks at 7999 and 8000
+
+Each [full crossed comparison](ORDER.md#full-crossed-page-walks) covered 632 pages, 28088 row appearances and 16 original articles. The declared checks, full published row objects and table bodies agreed. Both common projection orders still failed on the post-close fan image in both walks. At 8000 this meant 79157 changed pixels on A and 13152 on B. Across natural orders, 162 edge models still differed on the second mixed view with no change to measured shapes or pixels.
+
+The 8001 walks are active. Next verify them and run the targeted exchange of initial G6 identities, local direction and accessibility checks. Keep the test-only repaint controls separate from all subsequent V6 measurements.

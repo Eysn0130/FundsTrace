@@ -124,3 +124,48 @@ The following changes are relative to each browser’s native full draw. Travers
 | 8000 | selected | 1 / 572 | 0 / 572 | 0 / 38386 | 0 / 0 | 0 / 38386 | 54967 / 54141 | 7331 / 7436 |
 | 8001 | fan | 1 / 572 | 0 / 537 | 0 / 25108 | 0 / 0 | 0 / 25108 | 42542 / 42498 | 19 / 19 |
 | 8001 | selected | 1 / 572 | 0 / 537 | 0 / 32131 | 0 / 0 | 0 / 32131 | 53694 / 53828 | 7365 / 7343 |
+
+## Full crossed page walks
+
+```bash
+for n in 7999 8000 8001
+do
+  python -B "$R/focus_order_lab.py" --wasm "$W" --n "$n" --size 501 --strict --all-pages
+done
+```
+
+If the shell stops on a strict failure, run each size as an individual command. For each size the four fresh browsers each complete two full walks. That is 632 page views, 28088 row appearances and 16 original articles **per size**. Every publication is checked against declared membership and values. The crossed comparisons also cover all published row fields and rendered table bodies. This is an untimed observation, independent of the 20-walk profiles in [the latency report](BOUNDARY.md).
+
+At 7999 and 8000 all those page and original comparisons matched. Both strict tests failed on each equal-order comparison. Of ten paired cameras within an order, only the selected fan images after each drawer close differed. Before selection the live difference across the two natural sequences was identical on both walks in all three cross-order comparisons. After close, that difference depended on which renderer was used. The following columns are pixels per walk, with Before taken before selecting the fan and the other columns after drawer close.
+
+| N | Before | A JS to B Rust | JS A to B | Rust A to B | A JS to A Rust | B JS to B Rust |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7999 | 13598 | 179423 | 176682 | 173618 | 30648 | 16916 |
+| 8000 | 10579 | 200232 | 201874 | 183382 | 79157 | 13152 |
+
+The model and shape counts below compare JS A against Rust B. They also reproduce on JS A against JS B and Rust A against Rust B. The labels use the [same definitions as the earlier controls](#at-the-dense-direction-threshold). Fan A and B count active fan directions. The last column counts differing pixels in the live canvas. Other fields include different projection and G6 group order at every camera.
+
+| N | Visit | MN | ME | SN | SE | Fan A | Fan B | Focus Δ | Pixels |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 7999 | 1 mixed | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 7999 | 1 edge | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 7999 | 1 fan | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 13598 |
+| 7999 | 1 fan selected | 0 | 160 | 0 | 160 | 80 | 80 | 160 | 179423 |
+| 7999 | 1 unknown | 0 | 160 | 0 | 154 | 77 | 77 | 154 | 0 |
+| 7999 | 2 mixed | 0 | 160 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 7999 | 2 edge | 0 | 160 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 7999 | 2 fan | 0 | 160 | 0 | 0 | 0 | 0 | 0 | 13598 |
+| 7999 | 2 fan selected | 0 | 160 | 0 | 160 | 80 | 80 | 160 | 179423 |
+| 7999 | 2 unknown | 0 | 160 | 0 | 154 | 77 | 77 | 154 | 0 |
+| 8000 | 1 mixed | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8000 | 1 edge | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8000 | 1 fan | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 10579 |
+| 8000 | 1 fan selected | 2 | 162 | 0 | 160 | 80 | 80 | 160 | 200232 |
+| 8000 | 1 unknown | 2 | 162 | 0 | 154 | 77 | 77 | 154 | 0 |
+| 8000 | 2 mixed | 2 | 162 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8000 | 2 edge | 2 | 162 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8000 | 2 fan | 2 | 162 | 0 | 0 | 0 | 0 | 0 | 10579 |
+| 8000 | 2 fan selected | 2 | 162 | 0 | 160 | 80 | 80 | 160 | 200232 |
+| 8000 | 2 unknown | 2 | 162 | 0 | 154 | 77 | 77 | 154 | 0 |
+
+With selection held after fan close, 77 directions in each order were still active at the unknown camera, giving 154 changed fan shape descriptions. The unknown account itself acquired no edge. The next mixed account visit had no changed shape descriptions or pixels. A `style.selected` object was still present on one side and absent on the other on 160 fan links. At 8000 this also applied to the active, inactive, disable and highlight presets, in addition to the four initial model differences. Those model differences survived the return to a common focus set.
