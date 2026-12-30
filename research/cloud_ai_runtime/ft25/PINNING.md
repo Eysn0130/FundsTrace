@@ -226,3 +226,132 @@ original V9 handshake, rejected the unsupported three-copy launch
 and left zero survivors. No inference. The 30 bound sources include
 the observer and probe. Request, oracle, source, inventory and
 population digests match the V9 development commitment.
+
+## V12 development results
+
+**No placement family qualified for fresh confirmation.** Use the
+original serial path as the reference. The fastest placement, far0,
+was 20.54% ahead of serial in pooled correct pairs per minute. Its
+mirror was 4.56% behind. The first ambient visit also beat far0.
+The test did not establish a transferable CPU placement or a cause
+for the visit-to-visit variability. Do not pick a winning CPU number
+after seeing the answers. Keep both faster and slower observations.
+
+The [closed receipt](../evidence/ft25_pin_development.json) has SHA-256
+`e2a94ccd4ef786e68612090cd0a574f113e9dd29bf6f30c0f2051ac4e1a20bc2`.
+All fourteen positions closed without a partial or retry. The last
+chain value before reveal was
+`26b47729b6f57a9fe5e16957b29b9dd00eaa1ad2cfca5e56d13559ee9e497f1e`.
+The operator, source and binary were
+`6b3248c31d1127220c4ff01d3aaed4c8fac3ebbc`,
+`f0557f4ccf3d0f6e6c0df5d6c7eec0dd009e1d1a` and
+`1bf2b16b20d875155fd216cbea7f3458e5ba03f661074d845c9bf99ae7d1f8fa`.
+The reference binaries remained M22 `4cc957b0` and V9 `95bf5ac6`.
+
+### Correctness and exact amounts
+
+All 336 offers returned in budget, representing the same 24 questions
+in fourteen positions. Every comparison matched both role responses,
+choices, probabilities, confidence, input tokens, routes, threshold
+crossings and correctness. All 47 comparisons agreed with the
+registered expectations for parity. All positions also matched the
+earlier development role digests. The original count of transactions
+is taken once. Scale two is unchanged.
+
+| Currency | Originals | Exact minor units |
+| --- | ---: | ---: |
+| CNY | 16 | 4000000000000089068 |
+| EUR | 15 | 4000000000000067035 |
+| USD | 5 | 1000000000000022499 |
+
+Per profile the two visits gave D1 36 correct, D3 28 and 28 jointly
+correct out of 48 offers. Only 16 of 36 required abstentions were
+jointly correct. D3 changed its choice on four reversals. D1 changed
+none. At each original cut there were twelve source-consistent
+proposals, zero incorrect proposals, twelve disagreements and eight
+weak routes. At 0.75 there were fourteen abstain and two weak abstain
+routes. At 0.9204599109258311 there were four abstain and twelve
+weak abstain routes. These repeated development results do not erase
+the [earlier errors on independent inputs](LANES.md#v9-separate-fresh-results--three-owners-per-wave).
+No formal adoption, settlement, business verification or measured write.
+
+### Complete costs
+
+| Policy | Correct pairs/min forward / reverse | Pooled | Charged s | CPU s/correct pair | Peak tree / anonymous GiB | Verified P50 / P95 / max s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| serial | 3.313 / 3.265 | 3.289 | 510.852 | 65.115 | 4.491 / 1.063 | 40.180 / 64.047 / 70.300 |
+| two | 3.125 / 3.631 | 3.359 | 500.168 | 44.209 | 7.136 / 1.326 | 40.469 / 70.165 / 89.152 |
+| ambient | 3.893 / 2.833 | 3.279 | 512.275 | 45.777 | 7.136 / 1.326 | 38.344 / 72.591 / 81.735 |
+| near0 | 3.613 / 4.135 | 3.856 | 435.666 | 39.752 | 7.139 / 1.326 | 35.022 / 60.114 / 66.993 |
+| far0 | 3.794 / 4.150 | 3.964 | 423.811 | 39.091 | 7.136 / 1.325 | 34.541 / 57.041 / 63.425 |
+| far1 | 3.149 / 3.128 | 3.139 | 535.243 | 52.320 | 7.136 / 1.326 | 44.238 / 68.388 / 68.902 |
+| near1 | 3.119 / 3.146 | 3.132 | 536.345 | 52.358 | 7.143 / 1.326 | 43.430 / 68.658 / 69.567 |
+
+The original two-copy strategy still reversed, losing 5.67% then
+gaining 11.21% against serial. Its P95 increased 9.55%. With the
+new checks and the same unrestricted placement, ambient gained 17.52%
+then lost 13.23% against serial. Lower CPU use did not ensure lower
+wall time. The largest tree RSS increase against serial was 59.05%.
+Shared mapped pages may appear in more than one process. Each V12
+arm kept at least 3,889 MiB above its reservation including the 2 GiB
+guard. The entire collection cost 3,454.101 s. Rates also charge each
+position for source preparation and independent readback. Total
+charged CPU was 9,481.431 s.
+
+### Timing and fairness
+
+| Policy | Arrival to first native P50 / P95 s | First judge P50 / P95 s | Cold wave P50 / max s | Warm verified P50 / P95 s | D3 native P95 s | Overlap across owners s | Max overtaken |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| serial | 29.034 / 54.334 | 31.025 / 56.152 | 40.234 / 70.300 | 32.359 / 62.716 | 9.639 | 0 | 0 |
+| two | 15.521 / 33.816 | 20.485 / 41.571 | 43.552 / 89.152 | 36.132 / 68.623 | 30.890 | 450.185 | 1 |
+| ambient | 16.375 / 38.859 | 22.340 / 46.483 | 40.316 / 81.735 | 36.692 / 72.591 | 32.774 | 443.577 | 1 |
+| near0 | 15.273 / 27.327 | 20.968 / 32.362 | 37.378 / 53.648 | 32.846 / 62.758 | 21.397 | 405.842 | 1 |
+| far0 | 15.765 / 27.467 | 20.857 / 32.615 | 37.568 / 63.425 | 32.780 / 56.535 | 19.881 | 399.767 | 1 |
+| far1 | 21.408 / 46.140 | 32.483 / 56.271 | 43.002 / 68.902 | 44.238 / 68.040 | 42.572 | 487.297 | 3 |
+| near1 | 21.674 / 44.803 | 32.963 / 53.107 | 43.364 / 69.567 | 43.430 / 68.075 | 43.040 | 489.945 | 2 |
+
+Serial internal queue P50 / P95 was 29.027 / 54.331 s. The other
+controllers expose issue and native arrival offsets. Every profile
+used 9,816 D1 and 19,728 D3 input tokens. First judges return zero
+output tokens. No decoding rate, generative first text or cache benefit
+is implied. Each serial visit launched two native workers, each
+other visit three. The receipt separates worker verification and
+load, measured native service, host checks, cleanup and readback.
+No pressure event, timeout, surviving process or skipped owner.
+
+The two far0 workers each served 24 D3 calls. With far1 the first
+served 16 and the second 32. The largest native durations in that
+pair were 46.134 and 17.791 s. The same imbalance appeared in near1
+with maxima of 43.418 and 17.719 s. Even though the first D1 worker
+kept CPU 4 throughout the fixed placements, its median native time
+also rose from about 5.18 s in near0 and far0 to 8.52 s in their
+mirrors. These observations cannot isolate physical topology from
+time order, service variance and changing CPU contention. No fresh
+draw was generated.
+
+Across 40 worker groups the independent host checked 672 legs.
+The controller recorded 30 attachment checks and 480 each at issue,
+callback and delivery. The summed extra host mask checks took
+326.505 ms, the longest 6.793 ms. All 2,142 observations matched.
+The public `birth` and `host` entries in `effective.slots[].checks`
+are bounded counts of observations, with no process birth value or
+machine identifier. Both fields were checked at every occurrence
+before publication.
+
+### Recheck the development projection
+
+Run from the dedicated checkout root with `P=research/cloud_ai_runtime`.
+The verifier checks the published positions and the exact commitment
+at collection revision `33691bf50276911264d1ccaa553a9609c521026f`.
+No model, unpublished label or mounted worker is needed.
+
+```sh
+python3 -B "$P/ft25/pin_verify.py" "$P/evidence/ft25_pin_development.json" \
+  e2a94ccd4ef786e68612090cd0a574f113e9dd29bf6f30c0f2051ac4e1a20bc2 \
+  "$P/evidence/ft25_pin_development_frozen.json" \
+  f9f22c4651258b20da900aa66b93fec8951a3b7480b8c0986489a2241bd1e3a4 \
+  33691bf50276911264d1ccaa553a9609c521026f
+```
+
+The verified summary including newline hashes to
+`2a5a33c0c817e0a7c50d3cd9b807bf4f8520fcaf0dfaeaadc3336ba39df294c8`.
