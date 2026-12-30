@@ -56,7 +56,7 @@ from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
-POLICY = "same-side-pending-v10+62d3-print-2"
+POLICY = "same-side-pending-v10+62d3-print-5"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -77,7 +77,7 @@ VERDICTS = ("same", "separate", "open")
 # v10: one unused optional description cannot hide a B1 number question.
 RELATIONS = {"possible": "编号写法可能相同", "shared": "流水号还写在别的交易上，不能证明是不是同一笔", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行",
-             "statement": "两段明细的本方账号不同，逐行相符，仍需核对是否为同一笔",
+             "statement": "两段明细有相符的交易信息，请核对本方、对方和流水号是否指向同一笔",
              "clock": "不同原件的记账时刻有差异，请核对流水号、余额和交易对方"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
@@ -622,6 +622,8 @@ class _Classes:
         self.runs = {}
         self.comparisons = set()
         self.prints = {}
+        self.bands = {}
+        self.wide = None
         self.movements = set()
         # Uncontested automatic matches have no pending group. Any
         # pair affected by a person's verdict stays visible for withdrawal.
@@ -678,8 +680,8 @@ def _groups(case_id):
         rows.setdefault(flow_id, found)
     # Different clocks never enter the exact-moment index. Use the full
     # bank books here, keeping the original identity view of every leg.
-    from . import booking_clocks, listed_books
-    prints = listed_books.questions(case_id)
+    from . import booking_clocks, statement_questions
+    prints, isolated, bands, wide = statement_questions.questions(case_id, rows)
     if prints:
         copies = {flow for pair in prints for side in pair for flow in side}
         if missing := copies - rows.keys():
@@ -755,8 +757,20 @@ def _groups(case_id):
                            "relation": {pair: value for pair, value in relation.items() if pair[0] in shown},
                            "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                            "links": {}, "rule": set()})
-    if full or partial or repeated or prints:
-        groups = _with_links(groups, full, partial, rows, repeated, prints)
+    if full or partial or repeated or prints or bands or wide:
+        groups = _with_links(groups, full, partial, rows, repeated, prints, bands, wide)
+        if wide:
+            isolated.update(wide.singles.items())
+            involved.update(wide.later)
+        if isolated:
+            # Only this new question, with neither a competing row nor
+            # an independent rule or pending reason, can be superseded
+            # by a proof from the entire ledgers. Check answers below.
+            for group in groups:
+                if (len(group["members"]) == 2 and tuple(group["members"]) in isolated
+                        and not group["rule"] and not group["links"]
+                        and not group["relation"] and not group.get("runs")):
+                    group["awaiting_ledger"] = True
         if proved:
             for group in groups:
                 pair = tuple(group["members"])
@@ -768,13 +782,14 @@ def _groups(case_id):
             for group in groups:
                 members = tuple(group["members"])
                 if (not group["rule"] and not group["relation"] and not group.get("runs") and not group.get("prints")
+                        and not group.get("bands") and not group.get("wide")
                         and all(pair in synchronized for pair in combinations(members, 2))):
                     group["automatic"] = members
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
 
-def _with_links(groups, full, partial, rows, repeated=(), prints=()):
+def _with_links(groups, full, partial, rows, repeated=(), prints=(), bands=(), wide=None):
     """Groups joined by related-number links (F47): each connected set of flows is one group.
 
     Signatures keep the fact group they came from, so two flows of two fact
@@ -791,7 +806,8 @@ def _with_links(groups, full, partial, rows, repeated=(), prints=()):
     # Repeated identical clocks use a second, independent signature
     # index. A cell relation always joins the same instant. A clock
     # relation always joins two different instants, so they cannot overlap.
-    # Equal clocks on different own keys form a third, disjoint axis.
+    # Questions across owners or about complementary cells form the
+    # third axis. Keep the original positions in each statement block.
     axes = []
     for sets, reason in ((repeated, "clock"), (prints, "statement")):
         blocks = {block[0]: block for pair in sets for block in pair}
@@ -801,6 +817,19 @@ def _with_links(groups, full, partial, rows, repeated=(), prints=()):
         for left, right in sets:
             joined.union(left[0], right[0])
         axes.append((sets, blocks, reason))
+    if wide:
+        wide.connect(joined, bands)
+    # Many accounts can report the same movements. Keep each visit
+    # under its own account and do not build the complete pair matrix.
+    for band in bands:
+        for block in band:
+            for flow in block:
+                joined.union(band[0][0], flow)
+    decks = defaultdict(dict)
+    for band in bands:
+        root = joined.find(band[0][0])
+        for block in band:
+            decks[root].update(dict.fromkeys(block, (band[0][0], block[0])))
     parts = defaultdict(list)
     for index, group in enumerate(groups):
         parts[joined.find(group["members"][0])].append((index, group))
@@ -820,7 +849,8 @@ def _with_links(groups, full, partial, rows, repeated=(), prints=()):
         return labels, relations
 
     (runs, comparisons), (books, movements) = (index(*axis) for axis in axes)
-    for root in (*linked, *ruled, *runs, *books):
+    overflow = {joined.find(flow) for flow in wide.later} if wide else set()
+    for root in (*linked, *ruled, *runs, *books, *decks, *overflow):
         parts.setdefault(root, [])
     merged = []
     for root, found in parts.items():
@@ -835,9 +865,15 @@ def _with_links(groups, full, partial, rows, repeated=(), prints=()):
         merged.append({"members": members, "signature": signature, "relation": relation,
                        "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
                        "links": linked.get(root, {}), "rule": ruled.get(root, set()),
+                       "bands": decks.get(root, {}), "wide": wide if root in overflow else None,
                        "prints": books.get(root, {}), "movements": movements.get(root, {}),
                        "runs": runs.get(root, {}), "comparisons": comparisons.get(root, {})})
     return merged
+
+
+def _across(labels, left, right):
+    return (labels and left in labels and right in labels
+            and labels[left][0] == labels[right][0] and labels[left][1] != labels[right][1])
 
 
 def _pair_relation(group, left, right, rows=None):
@@ -847,7 +883,9 @@ def _pair_relation(group, left, right, rows=None):
             (group["comparisons"].get((group["runs"].get(left), group["runs"].get(right)))
              if group.get("runs") else None) or
             (group["movements"].get((group["prints"].get(left), group["prints"].get(right)))
-             if group.get("prints") else None))
+             if group.get("prints") else None) or
+            ("statement" if _across(group.get("bands"), left, right)
+             or group.get("wide") and group["wide"].includes(left, right) else None))
 
 
 def _decisions(case_id):
@@ -1011,6 +1049,8 @@ def _conflicts(rows, classes, left, right, apart):
             if (frozenset((x, y)) not in classes.linked
                     and (classes.runs.get(x), classes.runs.get(y)) not in classes.comparisons
                     and (classes.prints.get(x), classes.prints.get(y)) not in classes.movements
+                    and not _across(classes.bands, x, y)
+                    and not (classes.wide and classes.wide.includes(x, y))
                     and _flow_relation(rows[x], rows[y]) == "distinct"):
                 roots = {classes.find(left), classes.find(right)}
                 return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
@@ -1036,6 +1076,9 @@ def _resolve(case_id, groups, rows):
         classes.runs.update(group.get("runs", {}))
         classes.comparisons.update(group.get("comparisons", {}))
         classes.prints.update(group.get("prints", {}))
+        classes.bands.update(group.get("bands", {}))
+        if group.get("wide"):
+            classes.wide = group["wide"]
         classes.movements.update(group.get("movements", {}))
         for left, right in sorted(group.get("rule", ())):
             classes.union(left, right)
@@ -1106,6 +1149,11 @@ def _open_left(group, rows, classes, apart):
             return False
     if any(_judged(rows, classes, *sorted(pair), apart) is None for pair in group.get("links", ())):
         return True
+    if wide := group.get("wide"):
+        for flow in group["members"]:
+            if any(flow < other and _judged(rows, classes, flow, other, apart) is None
+                   for other in wide.neighbours(flow)):
+                return True
     for signature, relation in _axes(group):
         by_label = defaultdict(set)
         for root, members in roots.items():
@@ -1173,7 +1221,17 @@ def ledger_conflicts(case_id, legs, renumbered=frozenset()):
     if not legs:
         return set()
     blocked, seen = set(), set()
-    for row in db.q_raw("select group_key,flow_id from same_side_group_members where case_id=?", [case_id]):
+    # A complete proof already found both observations to be the same
+    # leg. The supplemental question alone must neither create that
+    # proof nor block it. Keep decisions, old groups, and competing
+    # memberships as vetoes. Check every issued number below as usual.
+    for row in db.q_raw("""select m.group_key,m.flow_id from same_side_group_members m
+              where m.case_id=? and not exists (
+                select 1 from same_side_groups g join same_side_group_pairs p using(case_id,group_key)
+                where g.case_id=m.case_id and g.group_key=m.group_key and g.awaiting_ledger
+                  and g.policy=? and not g.oversize and not g.settled
+                  and p.relation='statement' and p.judged is null and m.flow_id in (p.left_id,p.right_id))""",
+              [case_id, POLICY]):
         if (leg := legs.get(row["flow_id"])) is not None:
             key = row["group_key"], leg
             if key in seen:
@@ -1258,15 +1316,16 @@ def rebuild(case_id):
                 folds += [(flow_id, kept) for flow_id in found]
         if group["key"] in classes.automatic:
             continue
-        if not group["relation"] and not group["links"] and not group.get("runs") and not group.get("prints"):
+        if (not group["relation"] and not group["links"] and not group.get("runs")
+                and not group.get("prints") and not group.get("bands") and not group.get("wide")):
             # Only observations a related number links by rule (F47): counted
             # once, nothing to ask, no group stored.
             continue
         members += [(group["key"], flow_id) for flow_id in group["members"]]
         if oversize:
-            stored.append((group["key"], True, not _open_left(group, rows, classes, apart)))
+            stored.append((group["key"], True, not _open_left(group, rows, classes, apart), False))
             continue
-        stored.append((group["key"], False, False))
+        stored.append((group["key"], False, False, bool(group.get("awaiting_ledger"))))
         for index, left in enumerate(group["members"]):
             for right in group["members"][index + 1:]:
                 relation = _pair_relation(group, left, right, rows)
@@ -1281,13 +1340,13 @@ def rebuild(case_id):
             "select group_key,left_id,right_id,relation,judged from same_side_group_pairs where case_id=?", [case_id])},
         {(row["flow_id"], row["kept_id"]) for row in db.q_raw(
             "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])},
-        {(row["group_key"], bool(row["settled"])) for row in db.q_raw(
-            "select group_key,coalesce(settled,false) settled from same_side_groups where case_id=?", [case_id])})
+        {(row["group_key"], bool(row["settled"]), bool(row["awaiting_ledger"])) for row in db.q_raw(
+            "select group_key,settled,awaiting_ledger from same_side_groups where case_id=?", [case_id])})
     for table in ("same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds"):
         db.x(f"delete from {table} where case_id=?", [case_id])
     if stored:
-        db.x("""insert into same_side_groups(case_id,group_key,oversize,settled,policy)
-                select ?,unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[]),?""",
+        db.x("""insert into same_side_groups(case_id,group_key,oversize,settled,awaiting_ledger,policy)
+                select ?,unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[]),unnest(?::boolean[]),?""",
              [case_id, *map(list, zip(*stored)), POLICY])
         db.x("""insert into same_side_group_members(case_id,group_key,flow_id)
                 select ?,unnest(?::varchar[]),unnest(?::bigint[])""", [case_id, *map(list, zip(*members))])
@@ -1303,7 +1362,7 @@ def rebuild(case_id):
     db.x("""insert into same_side_state(case_id,policy,numbers_version) values (?,?,'')
             on conflict(case_id) do update set policy=excluded.policy""", [case_id, POLICY])
     after = ({(key, flow_id) for key, flow_id in members}, set(pairs), set(folds),
-             {(key, settled) for key, _, settled in stored})
+             {(key, settled, awaiting) for key, _, settled, awaiting in stored})
     changed = sorted({flow_id for flow_id, _ in before[2] ^ after[2]})
     if changed and db.q_raw("""select 1 from own_transfers where case_id=? and flow_id in (select unnest(?::bigint[]))
             limit 1""", [case_id, changed]):
@@ -1590,6 +1649,9 @@ def _axes(group):
         yield group["runs"], group["comparisons"]
     if group.get("prints"):
         yield group["prints"], group["movements"]
+    if group.get("bands"):
+        from . import statement_questions
+        yield from statement_questions.axes(group["bands"])
 
 
 def _oversize_page(group, anchor, offset, limit):
@@ -1614,11 +1676,17 @@ def _oversize_page(group, anchor, offset, limit):
     # A related voucher or a different clock connects two particular
     # originals. It may already be represented by the cell signatures.
     extra = defaultdict(list)
-    if group.get("links"):
+    wide = group.get("wide")
+    if wide or group.get("links"):
         rank = {flow: index for index, flow in enumerate(order)}
+    if wide:
+        total += sum(wide.later.get(flow, 0) for flow in order)
+        anchored = wide.neighbours(anchor) if anchor in rank else ()
+    if group.get("links"):
         for a, b in group["links"]:
-            if not any(b in signature and a in signature and signature[b] in partners[signature[a]]
-                       for signature, partners, _ in axes):
+            if not (wide and wide.includes(a, b)) and not any(
+                    b in signature and a in signature and signature[b] in partners[signature[a]]
+                    for signature, partners, _ in axes):
                 i, j = sorted((rank[a], rank[b]))
                 extra[i].append(j)
                 total += 1
@@ -1629,9 +1697,18 @@ def _oversize_page(group, anchor, offset, limit):
         if index in extra:
             mine.append(sorted(extra[index]))
         later = sum(len(found) - bisect_right(found, index) for found in mine)
+        if wide:
+            # Moving the anchor to the front reverses its pairs with
+            # earlier members only. Keep the order of every other pair.
+            if left == anchor:
+                later += len(anchored)
+            else:
+                later += wide.later.get(left, 0) - int(left in anchored and left < anchor)
         if skip >= later:
             skip -= later
             continue
+        if wide:
+            mine.append(sorted(rank[other] for other in wide.neighbours(left)))
         for position in islice(heapq.merge(*(found[bisect_right(found, index):] for found in mine)), skip, None):
             page.append((left, order[position]))
             if len(page) == limit:
@@ -1895,7 +1972,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        if verdict == "open" and group.get("prints"):
+        if verdict == "open" and (group.get("prints") or group.get("bands") or group.get("wide")):
             # Withdrawing the last judgment may restore an independent
             # whole-book proof. Retire the old questions atomically.
             from . import account_identity, event_resolution

@@ -1156,6 +1156,9 @@ create table if not exists same_side_groups (
 );
 -- An oversized group stores no pairs: ``settled`` when every pair is judged.
 alter table same_side_groups add column if not exists settled boolean default false;
+-- Only a new isolated cross-owner question can await the comparison
+-- of the entire ledgers. No historical group gains that property.
+alter table same_side_groups add column if not exists awaiting_ledger boolean default false;
 create table if not exists same_side_group_members (
     case_id integer not null, group_key varchar not null, flow_id bigint not null,
     primary key (case_id, flow_id)

@@ -100,6 +100,9 @@ router = APIRouter(prefix="/api/v1", tags=["v1"], route_class=ContractRoute, res
 CaseId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 ImportId = Annotated[str, Path(pattern=r"^[0-9a-f]{12,32}$")]
 IntakeEntryId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
+# A page skips whole ranges by count. Even two lists of 1001 entries
+# exceed a million pairs. Keep offsets exact in the JavaScript client.
+_PAIR_OFFSET_MAX = 2**53 - 1
 
 
 @router.get("/cases", response_model=CaseList, response_model_exclude_unset=True, operation_id="v1_list_cases")
@@ -179,7 +182,7 @@ def mirror_decision(case_id: CaseId, body: MirrorDecisionRequest):
 @router.get("/cases/{case_id}/mirror-groups/{group_key}/pairs", response_model=MirrorPairPage,
             operation_id="v1_mirror_group_pairs")
 def mirror_group_pairs(case_id: CaseId, group_key: str = Path(pattern=r"^[0-9a-f]{32}$"),
-                       offset: int = Query(0, ge=0, le=1_000_000), limit: int = Query(20, ge=1, le=64),
+                       offset: int = Query(0, ge=0, le=_PAIR_OFFSET_MAX), limit: int = Query(20, ge=1, le=64),
                        anchor: str | None = Query(None, pattern=r"^[1-9][0-9]{0,18}$")):
     """Candidate pairs of one pending same-pair group, a page at a time."""
     from app import analysis_snapshot, db, mirror_pairs
@@ -202,7 +205,7 @@ def same_side_decision(case_id: CaseId, body: SameSideDecisionRequest):
 @router.get("/cases/{case_id}/same-side-groups/{group_key}/pairs", response_model=SameSidePairPage,
             operation_id="v1_same_side_group_pairs")
 def same_side_group_pairs(case_id: CaseId, group_key: str = Path(pattern=r"^[0-9a-f]{32}$"),
-                          offset: int = Query(0, ge=0, le=1_000_000), limit: int = Query(20, ge=1, le=64),
+                          offset: int = Query(0, ge=0, le=_PAIR_OFFSET_MAX), limit: int = Query(20, ge=1, le=64),
                           anchor: str | None = Query(None, pattern=r"^[1-9][0-9]{0,18}$")):
     """Pairs of one same-side pending group, a page at a time."""
     from app import analysis_snapshot, db, same_side_pairs

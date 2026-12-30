@@ -21,7 +21,7 @@ _WALLET = ("支付宝·", "微信支付·", "支付机构·")
 _SHEET = re.compile(r"(?:^|/)worksheets/[0-9]{4}$")
 
 
-def _documents(case_id):
+def _documents(case_id, *, single=False):
     # Sheets of one workbook are not independent files. Byte-for-byte
     # reuploads do not multiply the weight of an observation either.
     documents = {}
@@ -36,7 +36,9 @@ def _documents(case_id):
         sheet = _SHEET.search(path)
         key = (row["original"], path[:sheet.start()]) if sheet else row["sha256"]
         members.append((row["source_id"], path, documents.setdefault(key, len(documents))))
-    return list(map(list, zip(*members))) if len(documents) > 1 else None
+    # The two lists of a single statement can raise a cross-owner
+    # question. They never form two independent clock witnesses.
+    return list(map(list, zip(*members))) if len(documents) >= (1 if single else 2) else None
 
 
 def _placed(case_id, only=False):
@@ -53,7 +55,8 @@ def _placed(case_id, only=False):
               join documents d on r.source_id=d.source_id and r.member_path=d.member_path
              where l.case_id=? and r.disposition in ('imported','duplicate')),
         placed as (
-            select f.id, f.self_account own, d.doc, f.currency, f.amount, f.balance,
+            select f.id, f.self_account own, trim(coalesce(f.self_name,'')) owner_name,
+                   d.doc, f.currency, f.amount, f.balance,
                    coalesce(f.payer_account=f.self_account,false) paid, f.trade_time_utc is not null utc,
                    coalesce(f.trade_time_utc,f.trade_time) moment, trim(coalesce(f.trade_no,'')) serial,
                    coalesce(if(f.payer_account=f.self_account,f.payee_account,f.payer_account),'') peer,

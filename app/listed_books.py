@@ -238,6 +238,44 @@ def _serial(text):
     return overlap._merged(overlap._number_reading(text))
 
 
+def unchallenged(case, claims):
+    """Only a claim's own observations can repeat its reference.
+
+    Check all mapped flows and all active numbered cells, including
+    unresolved positions. Native filtering rejects only impossible matches.
+    The caller decides what an uncontested claim can establish.
+    """
+    from . import db, native
+    active = dict(claims)
+    if not active:
+        return []
+    check = None
+    if native.core:
+        check = native.core.ReferenceFilter(["".join(word for _, word in key) for key in active])
+    for query in ("""select id,trade_no from flows where case_id=? and coalesce(trade_no,'')<>''""",
+                  """select l.flow_id,c.literal from source_number_cells c
+                     join import_source_operations o using(case_id,source_id)
+                     join import_records r on r.case_id=c.case_id and r.source_id=c.source_id
+                         and r.member_path=c.member_path and r.source_row=c.source_row
+                     left join flow_sources l on l.case_id=c.case_id and l.source_id=c.source_id
+                         and l.source_row=r.record_no
+                     where c.case_id=? and o.active and c.literal<>''"""):
+        with db.raw_rows(query, [case], batches=True) as pages:
+            for page in pages:
+                eligible = (check.possible([(flow or 0, text) for flow, text in page])
+                            if check is not None else range(len(page)))
+                for i in eligible:
+                    flow, value = page[i]
+                    key = _serial(value)
+                    if key in active and flow not in active[key]:
+                        del active[key]
+                if not active:
+                    break
+        if not active:
+            break
+    return list(active.values())
+
+
 def _competing_ids(case_id, indexed, known, query, step):
     """Scan just (id, serial). Release the read lock between ID ranges.
 
