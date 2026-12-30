@@ -163,7 +163,7 @@ def account_count(case_id):
     with db.read_lock():
         accounts = {row["account"] for row in raw_query(funds_projection.cte(
             """select case_id,id,amount,currency,balance,payer_account,payee_account
-               from (select * from effective_flows where case_id=?) _funds_input""", unique=True) + """
+               from (select * from effective_flows where case_id=?) _funds_input""", unique=True, totals=True) + """
             select distinct account from (select unnest([payer_account,payee_account]) account from ordinary_facts)
             where coalesce(account,'')<>''""", [case_id])}
         accounts.update(row["account"] for row in raw_query("""

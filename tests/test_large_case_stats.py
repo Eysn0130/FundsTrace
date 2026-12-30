@@ -56,3 +56,36 @@ def test_both_statistics_of_a_large_case_fit_the_budget_of_its_size(client, data
     assert database.q_raw("""select count(*) n from (select id from effective_flows where case_id=$1) a
         full join (select id from source_effective_flows where case_id=$1) b using(id) where a.id is null or b.id is null""", [cid])[0]["n"] == 0
     assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid])[0]["n"] == old["funds"]["observation_count"]
+
+
+def test_account_count_keeps_the_same_book_endpoints_in_a_bounded_read(database, make_case, monkeypatch):
+    """A full rank of the postings used 600 MiB. Only the endpoints of the counted facts are needed."""
+    from app.services import cases
+    import test_large_case_pages as pages
+    import test_large_case_stats as stats
+
+    size = 320_000
+    for module in (pages, stats):
+        monkeypatch.setattr(module, "ROWS", size)
+    cid = imported_case(database, make_case)
+    database.x("checkpoint")
+    # Each twentieth record and the next share an event. On every 1600th
+    # ledger-only record its partner stands for the event. Rows 51, 151, ...
+    # have already been paired with the earlier print. Count the ledger too.
+    endpoints = set()
+    for i in range(1, size + 1):
+        if i % 100 == 51 or (i % 20 == 1 and (i - 1) % 1600):
+            continue
+        endpoints.update((f"SYN62230000000000{i % 400:06d}", f"SYN6217{i * 17 % 9000:08d}"))
+    connection = database.con()
+    limit = database._current_limit(connection)
+    threads = database.q_raw("select current_setting('threads') n")[0]["n"]
+    try:
+        connection.execute("set threads=1")
+        database._set_memory_limit(connection, 464 * 1024**2)
+        monkeypatch.setattr(database, "memory_headroom", lambda *_, **__: nullcontext())
+        assert cases.account_count(cid) == len(endpoints) == 8882
+        assert database._current_limit(connection) == 464 * 1024**2
+    finally:
+        connection.execute(f"set threads={threads}")
+        database._set_memory_limit(connection, limit)
