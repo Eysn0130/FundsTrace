@@ -3433,8 +3433,36 @@ def _own_by_balance(headers, found, region_rows):
             "basis": table_structure_reading.OWN_IDENTITY_BASIS}
     rows = list(_region_payments(*region_rows[:2], len(headers)))
     numbers, alone, _across = _runs_on(rows, found, [item])
-    if numbers and all(_party_number(key[0]) and alone.get(key) and all(alone[key]) for key in numbers):
-        found["self_account"] = [item]
+    if not (numbers and all(_party_number(key[0]) and alone.get(key) and all(alone[key]) for key in numbers)):
+        return
+    keys = {table_structure_reading.number_key(key[0]) for key in numbers}
+    stated = _own_stated_beside(found, region_rows)
+    # 6200****0019 above is the number it leaves room for; one cut short or split otherwise is none that can be compared.
+    keys_above = {key for key in keys if any(re.fullmatch(re.sub(r"(?:\\\*)+", r"\\d+", re.escape(number)), key) for number in stated)}
+    stated = stated - {number for number in stated if "*" in number and keys_above} | keys_above
+    if len(keys) == 1 and stated and not keys & stated:
+        return  # The number the statement prints as its own goes before one that a single running balance allows as well.
+    found["self_account"] = [item]
+    if stated and not stated <= keys or len(keys) == 1 and not stated:
+        found["trade_time"][0]["own_pair"] = "unsaid"  # Counts, and asks once whose the number is.
+
+
+def _own_stated_beside(found, region_rows):
+    """The own numbers written outside the rows of payments: above the heading or on a line between the rows, else a line
+    of a name and a number, else in the name of the sheet or the file."""
+    rows, first = region_rows[:2]
+    paid = lambda row: bool(row) and any(_time(_value(row, item)) is not None for item in found["trade_time"])
+    lines = [row for row in rows[:first - 1] if not paid(row)], [row for row, _words in _region_rows(rows, first) if row and not paid(row)]
+    if stated := set().union(*(table_structure_reading.stated_own_numbers(some, _text) for some in lines)):
+        return stated
+    if stated := {table_structure_reading.number_key(cell["value"]) for some in lines
+                  if (found_above := table_structure_reading.own_account(some, _text)) and found_above["status"] != "one" for cell in found_above["cells"]}:
+        return stated
+    if pair := table_unseen_headings.holder_and_number(rows[:first - 1], _text):
+        return {table_structure_reading.number_key(pair[1]["value"])}
+    names = [region_rows[2]] if len(region_rows) > 2 else []
+    return {number["value"] for name in (*names, table_structure_reading.source_name())
+            for number in table_structure_reading.named_accounts(name) if not number["doubtful"]}
 
 
 def _not_the_own_account(headers, found, region_rows):
@@ -3621,7 +3649,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and (
             told := table_structure_reading.SHOP_STATEMENT if _shop_statement(headers, found, region_rows) else _listed_numbers(headers, found, region_rows)):
         if told == table_structure_reading.LISTED_ONE_BOOK and _numbers_come_back(headers, found, region_rows):
-            if not _says_own(headers, found):
+            if not _says_own(headers, found, region_rows):
                 found["trade_time"][0]["own_pair"] = True  # Counts, and asks once for the table.
         else:
             found["trade_time"][0]["others_numbers"] = told, next(
@@ -3631,7 +3659,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     elif defined and region_rows is not None and not query_owner:
         _own_by_balance(headers, found, region_rows)
         if _not_the_own_account(headers, found, region_rows) and _numbers_come_back(headers, found, region_rows):
-            if not _says_own(headers, found):
+            if not _says_own(headers, found, region_rows):
                 found["trade_time"][0]["own_pair"] = True
         elif _not_the_own_account(headers, found, region_rows):
             found["trade_time"][0]["others_numbers"] = table_structure_reading.ONE_BOOK_ACROSS, next(
@@ -3971,8 +3999,14 @@ def _shop_statement(headers, found, region_rows):
     return not any(re.sub(r"\D", "", number) in above for found_numbers in numbers.values() for number in found_numbers)
 
 
-def _says_own(headers, found):
-    """Whether the heading says whose the numbers are (本方账号), so that an account beside its card asks nothing."""
+def _says_own(headers, found, region_rows):
+    """Whether an account beside its card asks nothing: the heading says whose the numbers are (本方账号), or a column of
+    its own writes one account on every row while the cards take turns beside it."""
+    own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
+    if len(own) > 1:
+        paid = list(islice(_region_payments(*region_rows[:2], len(headers)), 5000))
+        if any(len({_text(_value(row, item)) for row in paid}) == 1 and _text(_value(paid[0], item)) for item in found.get("self_account", ()) if "index" in item and paid):
+            return True
     return any(_SAID_OWN.search(_norm(_text(headers[item["index"]]))) for field in ("self_account", "self_card")
                for item in found.get(field, ()) if "index" in item)
 
@@ -15047,7 +15081,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
 
 
 OWN_PAIR_REASON = "本表一列里几个号码轮流出现，余额跨这些号码连续变动：像是同一户的账户和它的卡，也可能是往来对方的号码；各行已照这些都是本方的计入，全表只问这一次"
+UNSAID_OWN_REASON = "这一列的列名没有说明号码是谁的，只有余额在各号码下连续变动；表上方没有写明本方账号，或写明的是另一个号码。各行已照这一列是本方账号计入，全表只问这一次"
 OTHER_ACCOUNT_REASON = "表上方写有账号，而本表像是往来账或明细账：看不出这是该账号自己的流水，还是与该账号的户主往来的账；各行已照该账号是本方账号计入，全表只问这一次"
+COLUMN_OF_OTHERS_REASON = "用户指明这一列的号码不是本方的；本方账号未知，未计入资金统计"
 DEALINGS_REASON = "用户指明表上方的账号不是本方的，本表是与其户主往来的账；本方账号未知，未计入资金统计"
 OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"
 
@@ -21163,7 +21199,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and (any("own_pair" in item for item in candidates.get("trade_time", ())) or not any(
                             item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())))):
                     result, disposition, reason = None, "unresolved", "missing_identity"
-                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": DEALINGS_REASON}
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": COLUMN_OF_OTHERS_REASON if any("own_pair" in item for item in candidates.get("trade_time", ())) else DEALINGS_REASON}
                 if result is not None and (conflict := withdrawal_conflicts.get(index)):
                     header, column, note_row, note_column = conflict
                     if header != document["header_rows"][-1] or actual_mode != "B":
@@ -21548,17 +21584,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if (disposition == "accepted" and table_amount_sign.QUESTION not in details
                     and (asking := ((amount_sign_overrides or {}).get("asked_by") or {}).get((sheet["path"], index)))):
                 details[table_amount_sign.DIRECTION_ASKED_BY] = str(asking)
-            whose, pair = None, any("own_pair" in item for item in candidates.get("trade_time", ()))
+            whose, pair = None, next((item["own_pair"] for item in candidates.get("trade_time", ()) if "own_pair" in item), None)
             if reason == "missing_identity" and _table_account(sheet["path"], document["header_rows"]) == "dealings":
-                details["reason"] = DEALINGS_REASON
+                details["reason"] = COLUMN_OF_OTHERS_REASON if pair else DEALINGS_REASON
             if (disposition == "accepted" and sign_book and result.get("self_account")
                     and (pair or owed_tables.another_account(sign_book))
                     and not _table_account(sheet["path"], document["header_rows"])
                     and (pair or not any(item.get("index") is not None for name in ("self_account", "self_card") for item in candidates.get(name, ())))):
                 account_table = sheet["path"], *document["header_rows"][-1:]
-                named_others[account_table] += not pair and bool(result.get("payer_account") and result.get("payee_account"))
+                named_others[account_table] += (not pair and bool(result.get("payer_account") and result.get("payee_account")))
                 whose = "" if len(open_accounts[account_table]) >= 50 else table_amount_sign.question(
-                    {"statement", "dealings"}, _question_cells(row, candidates), OWN_PAIR_REASON if pair else OTHER_ACCOUNT_REASON, field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
+                    {"statement", "dealings"}, _question_cells(row, candidates), {True: OWN_PAIR_REASON, "unsaid": UNSAID_OWN_REASON}.get(pair, OTHER_ACCOUNT_REASON), field="account", table=document["header_rows"][-1] if document["header_rows"] else None)
             if unsaid and disposition == "accepted" and result is not None and table_amount_sign.PARTY_FIELD not in details and (
                     cut := unsaid.damaged(sheet["path"], row, row_candidates)):
                 details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(

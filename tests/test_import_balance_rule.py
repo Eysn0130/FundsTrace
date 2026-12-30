@@ -548,7 +548,8 @@ def test_a_balance_alone_is_still_named_beside_the_original_amount(client, make_
     raw = ledger(f"交易时间,{amount},收付标志,账号,对方,账面余额,原币金额,币种",
                  extra=lambda n, a, side, balance: _seven(a, (None, "USD")))
     view = preview(client, make_case(amount), raw)
-    assert evidence(view, "balance") == [(6, "rule_verified")]
+    # 账面余额 is read by its name where its cells change from row to row.
+    assert [index for index, _basis in evidence(view, "balance")] == [6]
     assert set(view["table_summary"]["currency_totals"]) == {"CNY"}
 
 
