@@ -149,7 +149,7 @@ from .table_import import _ISO_CURRENCIES
 # one bank number the neighbour a row at the edge of its book has not is no objection (_closed_at_edges).
 # v83: nothing two books with a relation may have between them is counted twice in silence, and all of it is one question of the
 # couple (mirror_couples). A card the account table alone gives to one account with a book here names that book for mirror_named.
-POLICY = "ledger-mirror-pairs-v83"
+POLICY = "ledger-mirror-pairs-v85"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)

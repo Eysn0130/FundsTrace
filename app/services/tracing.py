@@ -67,7 +67,8 @@ BATCH_STEP_LIMIT = 10
 # v38: a waiting or reversed row stands at the time its cell writes, as an import reads it: 2026年3月2日10:00:00 was the 21st.
 # v39: an equal amount or sum is proven only where the balances show that the whole of it came from the anchor.
 # v41: the same rules in train 4, whose trials also bore v40.
-TRACE_POLICY = "trace-window-v41"
+# v42: a receipt that is the first record of its ledger states by its own balance what was there before it.
+TRACE_POLICY = "trace-window-v42"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

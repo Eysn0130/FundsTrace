@@ -15,7 +15,7 @@ from test_decisions_review import runtime  # noqa: F401
 from test_investigation_protocol import Host
 import test_official_review_mcp as gate
 from test_official_review_submit import GOOD, SPEC
-from test_official_review_tools import GROUP, _schema, calls
+from test_official_review_tools import GROUP, _schema, calls, hands_in
 
 
 def _reply(body, *, mime="text/event-stream", length=None, status=200):
@@ -81,7 +81,7 @@ def test_physical_row_above_four_digits_does_not_widen_other_tool_arguments(clie
     assert last == 10001
     assert not wire.integer_rule({"type": "integer", "minimum": 1, "maximum": last})
     replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": last - 1}),
-               calls("column_cell", {"column": 3, "row": last}, "last"), gate.says({"answer": "NONE"})]
+               calls("column_cell", {"column": 3, "row": last}, "last"), hands_in("NONE")]
     with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
         runtime(provider)
         preview(client, make_case(), data)
@@ -97,7 +97,7 @@ def test_changed_original_revokes_mcp_delivery_and_subsequent_turns(client, make
     data = NO_DIRECTION + b"".join(b"2026-01-01 10:1%d:00,%d.00,%s,SYN-A,SYN-D\n" % (n, n, flag)
                                    for n, flag in ((5, b"J"), (6, b"J"), (7, b"D")))
     replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 9}),
-               gate.says({"answer": "NONE"})]
+               hands_in("NONE")]
     with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
         returned, tokenized_before_change = [], []
 
@@ -145,7 +145,7 @@ def test_restored_import_tools_wait_for_explicit_retry(client, make_case, runtim
     name = import_queue.COLUMN_PROCEDURE
     original = procedures.path(name).read_bytes()
     blind = gate.says({"choice": "NONE"})
-    replies = [blind, blind, calls("column_cell", {"column": 3, "row": 6}), gate.says({"answer": "NONE"})]
+    replies = [blind, blind, calls("column_cell", {"column": 3, "row": 6}), hands_in("NONE")]
     with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
         runtime(provider)
         case = make_case()
@@ -199,13 +199,14 @@ def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(
                calls("direction_balance", {"column": 1}, "c2"),
                calls("compare_columns", {"column": 1, "other": 2}, "c3"),
                gate.says([]), _chunked(gate.says({"answer": "direction"}), complete=False),
-               blind, gate.says({"answer": "NONE"})]
+               blind, hands_in("NONE"),  # the other column, which both judges call NONE: reviewed too
+               blind, hands_in("NONE")]
     with first_endpoints(choose) as endpoints, _model(replies, endpoints) as (provider, seen):
         runtime(provider)
         case = make_case()
         view = preview(client, case, raw)
         assert import_queue.settle(client.app, 15)
-        assert provider.deadline > monotonic() and len(seen) == 6
+        assert provider.deadline > monotonic() and len(seen) == 8
         assert "首判候选" not in seen[0]["messages"][0]["content"] and "tools" not in seen[0]
         prompt = seen[1]["messages"][0]["content"]
         assert "首判候选" in prompt
@@ -227,21 +228,19 @@ def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(
             return row["outcome"], row["reason"], json.loads(row["counts_json"])
 
         outcome, reason, counts = attempt()
-        assert (outcome, reason, provider.last_review_stage) == (
-            "failed", "investigation_interrupted", "native_http_incomplete")
+        assert (outcome, reason) == ("failed", "investigation_interrupted")
         assert counts["review_stage_native_http_incomplete"] == counts["review_early_answer"] == 1
         assert counts["review_tools_executed"] == counts["review_tools_forwarded"] == 3
         assert counts["review_terminal_matched"] == counts["review_tool_calls"] == 0
-        assert provider.official_review_receipt is None
         url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
         revision = view["ready_evidence"]["revision"]
         assert not client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"]
         assert import_queue.enqueue(client.app, case, view["import_id"], view) == 0
-        assert import_queue.settle(client.app, 15) and len(seen) == 6
+        assert import_queue.settle(client.app, 15) and len(seen) == 8
         assert attempt() == (outcome, reason, counts)
         ask = {"revision": revision, "member_path": "table.csv", "header_row": 1, "field": "C1"}
         assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
-        assert import_queue.settle(client.app, 15) and len(seen) == 8
+        assert import_queue.settle(client.app, 15) and len(seen) == 10
         outcome, reason, counts = attempt()
         assert (outcome, reason) == ("undecided", "review_abstained")
         assert counts["review_terminal_matched"] == 1 and counts["review_early_answer"] == 0

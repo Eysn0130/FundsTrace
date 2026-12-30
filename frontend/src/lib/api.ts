@@ -4,6 +4,7 @@ import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowCom
 import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { CommitStarted, ImportAnswersRequest, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
+import type { ColumnSuggestionValues } from '../../../contracts/api-v1';
 
 import type { Certainty } from './certainty';
 
@@ -100,6 +101,8 @@ export const api = {
     if (!value) throw new ApiError('network_error', '字段进度读取中断，请稍后从导入记录查看。');
     return value;
   },
+  columnValues: (id: string, importId: string, revision: string, positions: string[], signal?: AbortSignal) =>
+    request<ColumnSuggestionValues>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions/values?${new URLSearchParams([['revision', revision], ...positions.map(position => ['position', position])])}`, { signal }),
   askColumn: (id: string, importId: string, body: ColumnUseAskRequest, signal?: AbortSignal) =>
     request<ColumnUseAsked>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions`, { ...json(body), signal }),
   previewLateColumns: (id: string, importId: string, body: ColumnApplyRequest | ColumnMappingReview, signal?: AbortSignal) =>
@@ -209,5 +212,5 @@ export const api = {
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'caseCounts' | 'answerImport' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'rowDirections' | 'answerRowDirections' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'caseCounts' | 'answerImport' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'rowDirections' | 'answerRowDirections' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember' | 'columnValues';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

@@ -1118,6 +1118,55 @@
         "title": "ColumnMemoryEntry",
         "type": "object"
       },
+      "ColumnOriginalValue": {
+        "additionalProperties": false,
+        "properties": {
+          "excerpt": {
+            "title": "Excerpt",
+            "type": "boolean"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_row",
+          "value",
+          "excerpt"
+        ],
+        "title": "ColumnOriginalValue",
+        "type": "object"
+      },
+      "ColumnOriginalValues": {
+        "additionalProperties": false,
+        "properties": {
+          "position": {
+            "title": "Position",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnOriginalValue"
+            },
+            "maxItems": 3,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "position",
+          "values"
+        ],
+        "title": "ColumnOriginalValues",
+        "type": "object"
+      },
       "ColumnQuestionState": {
         "additionalProperties": false,
         "description": "Where one planned background question of this preview stands, for its\noriginal mapping cell: `deciding` (queued, running or not yet answered;\nthe cell shows the busy hint), `decided` (an answer is staged or frozen)\nor `undecided` (the attempt ended without one). Only a final unresolved\nposition gets a yellow dot. Leave the mapped field blank and retain the\nsource location. The question carries the program's reason code and its\nclass: `improvable` (a rule, tool or material is missing), `undecidable`\n(the original cannot settle it) or `unfinished` (models unavailable, out\nof time or budget, or not investigated to the end). Cells past the\nquestion limit are listed (`question_limit`) and cannot be asked again in\n0.2.1. Remembered suggestions are not listed here. Reopening a committed\nreceipt can show terminal questions without restoring a runnable plan.",
@@ -1220,6 +1269,29 @@
           "state"
         ],
         "title": "ColumnQuestionState",
+        "type": "object"
+      },
+      "ColumnSuggestionValues": {
+        "additionalProperties": false,
+        "description": "The first different values the original writes in the columns asked for, on their posting rows.\nRead from the retained original on request; kept in no table, log, receipt, export or case package.\nA column that is not listed was not read this time: ask again. An empty list is final.",
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnOriginalValues"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "columns"
+        ],
+        "title": "ColumnSuggestionValues",
         "type": "object"
       },
       "ColumnUseAskRequest": {
@@ -1453,6 +1525,16 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ColumnUseScope"
+          },
+          "shown_rows": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "title": "Shown Rows",
+            "type": "array"
           },
           "status": {
             "default": "suggested",
@@ -17151,6 +17233,146 @@
           }
         },
         "summary": "Apply Column Use",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{import_id}/column-decisions/values": {
+      "get": {
+        "description": "What the original writes in the columns suggested on this preview revision, for the user to see before confirming.",
+        "operationId": "v1_column_suggestion_values",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Revision",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "position",
+            "required": true,
+            "schema": {
+              "items": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "title": "Position",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnSuggestionValues"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Column Suggestion Values",
         "tags": [
           "v1"
         ]

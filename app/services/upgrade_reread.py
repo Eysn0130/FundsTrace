@@ -401,13 +401,17 @@ from .cases import ServiceError
 #      reversal so written leave the count together; formerly both counted. A closed bank layout (31 and 37 columns)
 #      records no structure reading, so only this generation has it read again: there 红冲, 反交易 and 冲红 counted as well,
 #      and the charge 冲正手续费 left the count with its payment. 冲借, 冲贷, 账务调整 and 调账 count and ask beside a payment they may undo.
-REREAD_GENERATION = 98
+#  98  posting-identity-v22: the rows a page prints again under its repeated header, right after they stood at the end of
+#      the page before, count once where the running balance proves it, and are one question for the page where it
+#      does not. Formerly they counted twice, without a question where no balance is written. (97 stands on other branches.)
+#  100  the readings of 97 to 99 of both branches together (938, 948 and 952).
+REREAD_GENERATION = 100
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {98: "91c9abb0536cb851c0e0299b23ed2980"}
+READINGS_PINNED = {100: "1ca24389eaea46d55a057b3d6302760e"}
 
 
 def readings_digest():
@@ -2082,6 +2086,10 @@ def _reread_pass(case_id, gives_way, left):
                     lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
                         where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
                           and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
+                    from .import_posting_overlap import PAGE_ANSWER_REASON
+                    # An answer that stands although the original speaks against it.
+                    lost += db.q_raw("""select count(*) n from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
+                        and contains(details_json->>'reason',?)""", [case_id, new_ids, PAGE_ANSWER_REASON])[0]["n"]
             except BaseException as error:
                 _release(error)
                 raise
