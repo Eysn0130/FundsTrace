@@ -138,7 +138,7 @@ def read(case_id, book, standing, bank):
             [compared[flow_id]] = around
 
     def apart(one, other):
-        ends = [{"own": row["own"], "number": importer._posting_key(row)[0], "moment": row["moment"]} for row in (one, other)]
+        ends = [{"id": row["id"], "own": row["own"], "number": importer._posting_key(row)[0], "moment": row["moment"]} for row in (one, other)]
         return (one["balance"] is not None and other["balance"] is not None and one["balance"] != other["balance"]
                 or account_identity.same_party(_party(one), _party(other)) == "apart"
                 or all(end["number"] for end in ends) and bank.two(*ends))
@@ -149,6 +149,10 @@ def read(case_id, book, standing, bank):
         number = importer._posting_key(row)[0]
         return bool(row["balance"] and row["balance"] != row["amount"] and (clocked or number)
                     or number and bank.issued(row["own"], number, row["moment"]))
+
+    # What the headings call the numbers that ``apart`` may compare, read at once.
+    shared = slots.keys() & {_slot(rows[flow_id]) for flow_id in open_rows}
+    bank.read_kinds(flow_id for flow_id in (*open_rows, *foreign) if _slot(rows[flow_id]) in shared and importer._posting_key(rows[flow_id])[0])
 
     # One to one: the rows alike in every field first, then those that nothing tells apart.
     pairs, exact, taken = set(), set(), set()
