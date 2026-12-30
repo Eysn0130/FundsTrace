@@ -1131,14 +1131,20 @@ def _by_cells(case, plan, by_position, session, snapshot, excluded):
     return found
 
 
+def _party_account(row):
+    """The other party's account of a row. A cell that stands for none (an exported null, 无, -) names nobody, as a blank one."""
+    account = row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or ""
+    return account if counterparty.given(account) else ""
+
+
 def _written(row, still=frozenset()):
     """What a row writes beside its own account, moment, amount and side (``posting_prints.agree``)."""
     other = "payee" if _own_side(row) == "payer" else "payer"
     balance, number = row.get("balance"), overlap._number_reading(overlap.stated_trade_no(row))
     # A cell that stands for none (an exported null, 无, -) names nobody, as a blank one (counterparty.given).
-    account, name = row.get(other + "_account") or "", row.get(other + "_name") or ""
+    name = row.get(other + "_name") or ""
     return {"own": {own_of(row)}, "instruction": row.get("_instruction_fields", ()),
-            "number": number, "digits": overlap._merged(number), "account": account if counterparty.given(account) else "", "name": name if counterparty.given(name, name=True) else "",
+            "number": number, "digits": overlap._merged(number), "account": _party_account(row), "name": name if counterparty.given(name, name=True) else "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
@@ -1245,7 +1251,7 @@ def candidates(case, incoming, history, replays):
                [row.get("trade_time_utc") or row["trade_time"] for row in wanted], [row["amount"] for row in wanted],
                [importer._currency_or(row.get("currency"), "CNY") for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
-               [row.get("payee_account" if payer else "payer_account") or "" for row, payer in zip(wanted, paid)],
+               [_party_account(row) for row in wanted],
                paid, [overlap.stated_trade_no(row) for row in wanted]]
     asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                      unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
@@ -1254,6 +1260,7 @@ def candidates(case, incoming, history, replays):
     booked = """(v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
               and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own and (v.payer_account=v.self_account)=w.paid"""
     there = "case when w.paid then v.payee_account else v.payer_account end"
+    there = f"(case when {counterparty.sql_given(f'({there})')} then {there} else '' end)"
     # A crowd: rows and flows of one account, moment, amount and side that could make more pairs than are compared.
     # They are never paired in the database, whose work would grow with the square of their number.
     crowds = {row["crowd"]: row["rows_of"] for row in db.q_raw(f"""
