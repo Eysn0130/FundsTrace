@@ -39,7 +39,13 @@ async function setup(t) {
       for await (const chunk of hooks['llm/stream']({ sessionId: 's1' }, async function* () { yield { type: 'finish', reason: { kind: 'stop' } }; })) if (chunk.type === 'text-delta') out += chunk.text;
       return out;
     };
-    return { begin, run, answer };
+    const interruptAnswer = async () => {
+      for await (const chunk of hooks['llm/stream']({sessionId:'s1'}, async function* () {
+        yield {type:'finish', reason:{kind:'stop'}};
+      })) if (chunk.type==='text-delta') return chunk.text;
+      return '';
+    };
+    return { begin, run, answer, interruptAnswer };
   }
   const file = name => path.join(root, name), put = (name, bytes) => fs.writeFile(file(name), bytes), get = name => fs.readFile(file(name));
   return { ...await start(), start, jobs, root, base, file, put, get, word, said, engine, zip, textTargets, names: async () => (await listOutputs(root)).map(one => one.id).sort() };
@@ -566,4 +572,96 @@ test('an in-place save to an already published restoration remains readable afte
   assert.deepEqual(await get(result.copy), original);
   await reopened.rest();
   assert.equal(await fileCopies(root, store).resume(), false);
+});
+
+test('the mounted guard finds a displaced editor save without a restart or a duplicate notice', async t => {
+  const {get, put, word, file, names, run, answer, start} = await setup(t);
+  const id = '旧窗口.docx', before = word('起始内容'), late = word('用户后续保存的版本');
+  await put(id, before);
+  let held;
+  try {
+    await run('bash', {}, async () => { await put(id, 'bad'); held = await fs.open(file(id), 'r+'); });
+    if (!(await get(id)).equals(before)) {
+      assert.equal(process.platform, 'win32');
+      return;
+    }
+    assert.match(await answer(), /已恢复/);
+    await held.truncate(0);
+    await held.write(late, 0, late.length, 0);
+    await held.sync();
+  } finally { await held?.close(); }
+  await run('bash', {}, async () => {});
+  const notice = await answer();
+  assert.match(notice, /另次保存/);
+  const copies = (await names()).filter(name => name.includes('另次保存'));
+  assert.equal(copies.length, 1);
+  assert.ok(notice.includes(copies[0]));
+  assert.deepEqual(await get(copies[0]), late);
+  assert.deepEqual(await get(id), before);
+  assert.doesNotMatch(await answer(), /另次保存/);
+  const next = await start();
+  assert.doesNotMatch(await next.answer(), /另次保存/);
+});
+
+test('an editor save awaiting delivery is recovered after restart, even if the first copy changed', async t => {
+  const {root, base, file, names, put, word, get, start} = await setup(t);
+  const {fileCopies}=await load('file-copies');
+  const store=path.join(base,'file-copies'), id='重开.docx';
+  const original=word('根文件'), latest=word('后来另存'), edited=word('另一次手动修改');
+  const holder=fileCopies(root,store);
+  await put(id,original); await holder.take(); await put(id,'bad');
+  const handle=await fs.open(file(id),'r+');
+  try {
+    const [one]=await holder.settle();
+    if (one.failed) { assert.equal(process.platform,'win32'); return; }
+    assert.ok(one.restored);
+    await holder.rest();
+    await handle.truncate(0); await handle.write(latest,0,latest.length,0); await handle.sync();
+  } finally {await handle.close();}
+  // Stop after saving a recovery receipt and before emitting a final message.
+  assert.ok(await fileCopies(root,store).resume());
+  const prior=(await names()).filter(n=>n.includes('另次保存'));
+  assert.equal(prior.length,1);
+  await put(prior[0],edited);
+  const next=await start();
+  const text=await next.answer();
+  const all=(await names()).filter(n=>n.includes('另次保存'));
+  assert.equal(all.length,2);
+  const other=all.find(n=>n!==prior[0]);
+  assert.ok(text.includes(other));
+  assert.deepEqual(await get(prior[0]),edited);
+  assert.deepEqual(await get(other),latest);
+  assert.deepEqual(await get(id),original);
+  assert.doesNotMatch(await (await start()).answer(),/另次保存/);
+});
+
+test('cancelled notice is redelivered once and a second save has separate evidence', async t => {
+  const {get, put, word, file, names, run, answer, start, interruptAnswer} = await setup(t);
+  const id = '同一窗口.docx', before = word('起始内容');
+  let held;
+  try {
+    await put(id, before);
+    await run('bash', {}, async () => { await put(id, 'bad'); held = await fs.open(file(id), 'r+'); });
+    if (!(await get(id)).equals(before)) {
+      assert.equal(process.platform, 'win32');
+      return;
+    }
+    await answer();
+    for (const [index, text] of ['保存一', '保存二'].entries()) {
+      const value = word(text);
+      await held.truncate(0);
+      await held.write(value, 0, value.length, 0);
+      await held.sync();
+      const part = await interruptAnswer();
+      assert.match(part, /另次保存/);
+      assert.equal(await answer(), part);
+      assert.doesNotMatch(await answer(), /另次保存/);
+      const all = (await names()).filter(name => name.includes('另次保存'));
+      assert.equal(all.length, index + 1);
+      const [mentioned] = all.filter(name => part.includes(name));
+      assert.deepEqual(await get(mentioned), value);
+      assert.deepEqual(await get(id), before);
+    }
+  } finally { await held?.close(); }
+  assert.doesNotMatch(await (await start()).answer(), /另次保存/);
 });

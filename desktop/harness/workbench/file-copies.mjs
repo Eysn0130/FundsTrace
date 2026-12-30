@@ -272,8 +272,25 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   // A writer may legitimately keep its original handle after a name
   // change. Reconcile a later save even after the tool marker was retired.
   // The displaced file itself remains private and is never an agent output.
-  const lateNotices = [];
-  async function lateSaves() {
+  // Publishing a verified sibling and delivering the notice are independent.
+  // Only completed displacements need watching. A new host also replays any
+  // unacknowledged notices retained by its predecessor, including older saves.
+  const journals = new Map(), notices = new Map(), delivering = new Set();
+  let inventoryNeeded = true;
+
+  async function publishNotice(receipt, value) {
+    const fresh = path.join(path.dirname(receipt), randomUUID() + '.partial');
+    await durable(fresh, value);
+    await rename(fresh, receipt);
+  }
+
+  const localCopy = copy => typeof copy === 'string' && copy && copy !== '.' && copy !== '..'
+    && !/[/\\:\0]/.test(copy) && path.basename(copy) === copy;
+  async function matches(file, hash) {
+    const prior = await detailsOf(file);
+    return !!prior && await digest(file) === hash && await detailsOf(file) === prior;
+  }
+  async function inventory() {
     let dirs;
     try { dirs = await readdir(store, {withFileTypes:true}); }
     catch (error) { if (error?.code === 'ENOENT') return; throw error; }
@@ -281,29 +298,76 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
       if (!entry.isDirectory() || !/^restore-[a-f0-9-]{36}$/i.test(entry.name)) continue;
       const dir = path.join(store, entry.name), displaced = path.join(dir, 'displaced');
       const result = path.join(dir, 'result.json'), plan = path.join(dir, 'plan.json');
-      if (!await detailsOf(result) || !await detailsOf(plan) || !await detailsOf(displaced)) continue;
+      if (journals.has(dir) || !await detailsOf(result) || !await detailsOf(plan) || !await detailsOf(displaced)) continue;
       const {id, token} = JSON.parse(await readFile(plan, 'utf8'));
       const state = JSON.parse(await readFile(result, 'utf8'));
-      if (typeof id !== 'string' || !id || jobFolder(token) !== dir ||
-          id.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part)))
+      if (typeof id !== 'string' || !id || jobFolder(token) !== dir || !/^[0-9a-f]{64}$/.test(state.final)
+          || id.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part)))
         throw Error('Cannot identify a retained editor save');
-      // If the held file was linked back to the live name, it is not an
-      // independent copy and subsequent ordinary edits are not lost saves.
-      const live = await detailsOf(at(id)), stat = await detailsOf(displaced);
-      if (live && stat && live.split(':').slice(0, 2).join(':') === stat.split(':').slice(0, 2).join(':')) continue;
+      for (const name of await readdir(dir)) {
+        if (!/^saved-[0-9a-f]{64}$/.test(name)) continue;
+        const receipt = path.join(dir, name);
+        if (!await detailsOf(receipt)) continue;
+        const previous = JSON.parse(await readFile(receipt, 'utf8'));
+        if (name !== 'saved-' + previous.actual || !localCopy(previous.copy)) throw Error('Invalid editor receipt');
+        if (previous.delivered !== true) notices.set(receipt, {id, actual:previous.actual, copy:previous.copy});
+      }
+      journals.set(dir, {id, final:state.final, displaced});
+    }
+    inventoryNeeded = false;
+  }
+  async function lateSaves() {
+    if (inventoryNeeded) await inventory();
+    for (const [dir, job] of journals) {
+      const {id, displaced} = job, stat = await detailsOf(displaced);
+      if (!stat || job.checked === stat && !fresh(stat)) continue;
+      const live = await detailsOf(at(id));
+      if (live && live.split(':').slice(0,2).join(':') === stat.split(':').slice(0,2).join(':')) continue;
       const actual = await digest(displaced);
-      if (actual === state.final) continue;
-      const receipt = path.join(dir, 'saved-' + actual);
-      if (await detailsOf(receipt)) continue;
-      // Save at the top level so that a renamed or missing parent cannot
-      // redirect the copy. A later update of the same handle is seen again.
-      const copy = await beside(path.basename(id), displaced, actual, '另次保存');
-      if (await digest(at(copy)) !== actual || !await detailsOf(displaced) || await digest(displaced) !== actual)
-        throw Error('An editor save changed during recovery');
-      await durable(receipt, {copy, actual});
-      lateNotices.push({id, late:true, copy});
+      if (stat !== await detailsOf(displaced)) continue;
+      if (actual === job.final) { job.checked = stat; continue; }
+      const receipt = path.join(dir,'saved-' + actual);
+      if (!await detailsOf(receipt)) {
+        const copy = await beside(path.basename(id), displaced, actual, '另次保存');
+        if (!await matches(at(copy), actual) || !await matches(displaced, actual))
+          throw Error('An editor save changed during recovery');
+        await publishNotice(receipt, {copy, actual});
+        notices.set(receipt, {id, copy, actual});
+      }
+      job.checked = stat;
+    }
+    for (const [receipt, record] of notices) {
+      if (delivering.has(receipt) || await matches(at(record.copy), record.actual)) continue;
+      const job = journals.get(path.dirname(receipt));
+      // Never overwrite an edited sibling. The original save must still
+      // be independently verifiable before another copy can be offered.
+      if (!job || !await matches(job.displaced, record.actual)) throw Error('Retained save needs review');
+      const copy = await beside(path.basename(record.id), job.displaced, record.actual, '另次保存');
+      if (!await matches(at(copy), record.actual)) throw Error('Editor copy changed during publication');
+      await publishNotice(receipt, {copy, actual:record.actual});
+      record.copy = copy;
     }
   }
+
+  const reportLate = () => inTurn(async () => {
+    if (await interrupted()) return null;
+    await lateSaves();
+    const pending = [...notices].filter(([receipt]) => !delivering.has(receipt));
+    if (!pending.length) return null;
+    for (const [receipt] of pending) delivering.add(receipt);
+    return {
+      files: pending.map(([, {id,copy}]) => ({id,copy})),
+      settle: sent => inTurn(async () => {
+        try {
+          if (sent) for (const [receipt, {copy,actual}] of pending) {
+            if (!await matches(at(copy),actual)) continue;
+            await publishNotice(receipt, {copy, actual, delivered:true});
+            notices.delete(receipt);
+          }
+        } finally { for (const [receipt] of pending) delivering.delete(receipt); }
+      })
+    };
+  });
 
   async function interrupted() {
     let job;
@@ -357,6 +421,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     const completed = path.join(dir, randomUUID() + '.partial');
     await durable(completed, {live, final, restored, copy, extra});
     await rename(completed, path.join(dir, 'result.json'));
+    inventoryNeeded = true;
     await unlink(repair);
     // "ready" can now alias a live document. It is never a separate backup.
     await unlink(ready).catch(() => {});
@@ -450,7 +515,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
    * Returns [{id, restored, why, copy, gone, change}]; `failed` is set where a file could not be dealt with.
    */
   const settle = ({certain = true, mayDrop = false, mentions = () => false} = {}) => inTurn(async () => {
-    const done = lateNotices.splice(0);
+    const done = [];
     const job = await interrupted();
     if (job) {
       const result = await finish(job);
@@ -468,6 +533,8 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
         if (await interrupted()) return done;
       }
     }
+    if (!await interrupted()) await lateSaves();
+    for (const {id,copy} of notices.values()) done.push({id,late:true,copy});
     // Files that are new since the copies were taken. `invalid`: not what their names say.
     const changed = new Set(done.map(file => file.id)), copies = new Set(done.flatMap(file => [file.copy, file.extra]));
     for (const {id} of await listOutputs(root)) {
@@ -510,7 +577,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
       if (!used.has(name) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\.partial)?$/i.test(name))
         await unlink(path.join(store, name)).catch(() => {});
     }
-    return kept.size > 0 || lateNotices.length > 0;
+    return kept.size > 0 || notices.size > 0;
   });
-  return {take, settle, rest, resume};
+  return {take, settle, rest, resume, reportLate};
 }

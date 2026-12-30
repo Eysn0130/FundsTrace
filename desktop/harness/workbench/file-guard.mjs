@@ -46,12 +46,17 @@ export function atTheEnd(ctx, isAgentLoopRequest, words) {
         if (chunk.type === 'block-end' && chunk.block.type === 'text') parts.set(chunk.index, chunk.block.text);
         if (chunk.type === 'tool-call-delta' || (chunk.block?.type ?? chunk.blockType) === 'tool-call') calls = true;
         if (chunk.type === 'finish' && !calls && ['stop', 'max-tokens'].includes(chunk.reason.kind)) {
-          const text = await words(request.sessionId, [...parts.values()].join('\n'));
+          const note = await words(request.sessionId, [...parts.values()].join('\n'));
+          const text = typeof note === 'string' ? note : note?.text;
           if (text) {
             const index = last + 1;
-            yield {type:'block-start', index, blockType:'text'};
-            yield {type:'text-delta', index, text};
-            yield {type:'block-end', index, block:{type:'text', text}};
+            let sent = false;
+            try {
+              yield {type:'block-start', index, blockType:'text'};
+              yield {type:'text-delta', index, text};
+              yield {type:'block-end', index, block:{type:'text', text}};
+              sent = true;
+            } finally { if (note?.settle) await note.settle(sent); }
           }
         }
         yield chunk;
@@ -101,8 +106,8 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
     if (!open || running.size) return [];
     const lines = [], results = await copies.settle({certain, mentions, mayDrop:REMOVES.test(agent ? said(agent) : '')});
     for (const one of results) {
+      if (one.late) continue; // claimed at the user-visible end, independently of tool delivery
       const person = one.failed ? `${one.id} 没能核对，改之前的内容程序仍留着，请关闭正在使用它的程序。`
-        : one.late ? `${one.id} 后来又保存了一份，已单独保留在：${one.copy}。`
         : one.separate ? `${one.id} 所在磁盘不能安全恢复原文件，已保留现有文件，改之前的版本在：${one.copy}。`
         : one.concurrent ? `${one.id} 在核对时又有改动，改之前的文件在：${one.copy}。${one.extra ? `另一份改动在：${one.extra}` : ''}`
         : one.restored ? `${one.id} 改后${one.why}，已恢复成改之前的文件。${one.copy ? `没有采用的一份在：${one.copy}` : ''}`
@@ -180,7 +185,13 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
     if (agent) lines.push(...await results.closing(agent, answer).catch(error => { report('An answer could not be held to the files', error); return []; }));
     if (agent) lines.push(...declined(agent, answer));
     notes.delete(id); notes.delete('');
-    return lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
+    const late = running.size || working() ? null : await copies.reportLate().catch(() => {
+      lines.push('有一份后来保存的文件未能核对，程序仍保留恢复记录。');
+      return null;
+    });
+    for (const {id,copy} of late?.files ?? []) lines.push(id + ' 后来又保存了一份，已单独保留在：' + copy + '。');
+    const message = lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
+    return late ? {text:message, settle:sent => late.settle(sent).catch(() => report('Editor notice remains pending', {}))} : message;
   });
   ctx.on('agent/disposed', ({agent}) => { results.forget(agent.session.id); });
   ctx.on('agent/status', ({agent, status}) => { if (status === 'idle') void look(agent).catch(() => {}); });
