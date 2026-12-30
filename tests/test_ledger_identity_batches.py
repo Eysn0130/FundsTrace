@@ -93,8 +93,8 @@ def test_a_loan_listed_twice_is_asked_beside_its_payer(client, make_case):
     folded = {row["flow_id"] for row in db.q("select flow_id from mirror_pairs where case_id=?", [case])}
     asked = {row["flow_id"] for row in db.q("select flow_id from mirror_group_members where case_id=?", [case])}
     paid = {row["id"] for row in db.q("select id from flows where case_id=? and self_account=?", [case, payer])}
-    assert len(paid) == 16 and paid <= folded | asked
-    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 32 + len(paid - folded)
+    assert len(paid) == 16 and len(paid - folded) == 2 and paid <= folded | asked
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 34
 
 
 @pytest.mark.parametrize("dealings", [True, False], ids=["a holder's dealings", "a loan"])
