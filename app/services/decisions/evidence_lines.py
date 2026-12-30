@@ -62,12 +62,22 @@ def spec(found, needs, *, abstain=(HEADING,)):
     from .investigate import VerdictSpec
 
     codes = dict.fromkeys(line.code for lines in found.values() for line in lines)
-    return VerdictSpec((*codes, HEADING), (), {answer: needs(lines) for answer, lines in found.items()}, abstain=abstain)
+    return VerdictSpec((*codes, HEADING), (), {answer: needs(lines) for answer, lines in found.items()}, abstain=abstain,
+                       citable={answer: (HEADING, *(line.code for line in lines if line.stands == FOR)) for answer, lines in found.items()})
 
 
 def cited_counts(cited):
     """The codes an answer rests on, as counts of its attempt: who looks later sees which evidence carried it."""
     return {f"review_cited_{code.lower()}": 1 for code in cited}
+
+
+def adoptable(basis, corrected=False):
+    """Whether an answer of the review may be adopted without the user, as far as its basis goes.
+
+    Never on the heading alone: on 90 practice looks at money headings (2026-12-29) all 14 wrong answers that passed
+    rested on it. Nor where the basis was ``corrected``: what the review names after a hand-in came back is no evidence
+    of its own. Such an answer still stands as an offer, which the user confirms."""
+    return bool(set(basis) - {HEADING}) and not corrected
 
 
 def refusal(lines, cited, needed):

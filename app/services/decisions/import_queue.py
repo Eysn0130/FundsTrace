@@ -545,7 +545,9 @@ def plan(case_id, import_id, preview, *, layout=None):
                     if cell["column"] in seen:
                         seen[cell["column"]].add(row, cell["value"])
             if last is not None and last > header:
-                wanted[member, header] = last, {n: uses for n, (_named, uses) in possible.items()}
+                # The other open columns only for the rows a remembered suggestion shows of them.
+                wanted[member, header] = last, {**{n: () for n in headings if n not in scope["decided"]},
+                                                **{n: uses for n, (_named, uses) in possible.items()}}
             opened.append((member, header, prefix, columns, scope, headings, possible, seen, all_status_held))
     whole = import_options.survey(session, wanted, lambda: _live(case_id, import_id, revision))
     if not _live(case_id, import_id, revision):
@@ -555,6 +557,8 @@ def plan(case_id, import_id, preview, *, layout=None):
         read = whole.get((member, header))
         spread = _spread(session, regions[(member, header)], profile, columns, scope, read, possible,
                          (reserved.get((member, header), {}), fixed.get((member, header), {}))) if read else {}
+        # Rows only, never what they hold.
+        scope["shown_rows"] = {n: column.first_rows for n, column in (read or {}).items()}
         for n, (named, uses) in possible.items():
             position, key, column = prefix + f"c{n}", (member, header, f"C{n}"), (read or seen)[n]
             choices = tuple(field for field in uses if column.allows(field, whole=read is not None)
@@ -632,6 +636,7 @@ def _party_asks(case_id, import_id, preview, session, manifest, revision, member
         asks.append((f"{revision[:12]}:{members.index(member)}:{header}:c{column}", (member, header, f"C{column}"), columns, {
             **scope, "sample_rows": sample, "first": len(sample), "readings": readings, "decided": set(decided), "unread": {},
             "region_fields": (PARTY_FIELD,), "fields": (PARTY_FIELD,),
+            "shown_rows": {column: import_options.first_rows(region.rows, region.cells[column])},
             "second_book": {name: check.facts[0].numbers[name] for name in ("rows", "parties", "silent")}}, {item.column: item.heading or "" for item in columns}))
     return asks
 
@@ -801,7 +806,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         reviews_calibrated = calibration.reviews_measured(*unit)
 
     # The whole-column check of each answer that reached it, and the calibrated entry it passed.
-    checks, granted = {}, {}
+    checks, granted, barred = {}, {}, set()  # barred: measured fields whose basis allows an offer only
     settled_by = {}  # the judges' own answer, where only `always` asks for a review
     unit = calibrated = reviews_calibrated = None
     rebind()
@@ -846,6 +851,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         return import_assessed.check(case_id, region, field, target_column, policy)
 
+    def may_adopt(result):
+        """Whether what the review rests on allows more than an offer (`evidence_lines.adoptable`)."""
+        return evidence_lines.adoptable(result.verdict.basis if result.verdict else (), any(
+            result.counts.get(code) for code in ("review_handed_back_basis_unsupported", "review_basis_added")))
+
     def reviewed(result):
         """Whether the reviewer's answer may stand: its unit's own review threshold, the target column
         read in the investigation and the program's whole-column check. Otherwise the answer keeps the
@@ -858,6 +868,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return check
         found = calibration.checked_unit(DOMAIN, check, *unit[1:])
         if found is None or found.review_threshold is None or result.confidence < found.review_threshold:
+            return False
+        if not may_adopt(result):
+            barred.add(result.answer)
             return False
         granted[result.answer] = found
         return True
@@ -1016,8 +1029,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             result = investigate.left_unread(result)
             reason, counts = result.reason, {**counts, **result.counts}
         if not reason and gate.passed and not decision.gate.passed and not named_as["recovered"]:
-            granted[PARTY_FIELD] = entry_
+            if may_adopt(result):
+                granted[PARTY_FIELD] = entry_
+            else:
+                barred.add(PARTY_FIELD)
         accepts = heading_meaning.HELD_OUT and heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
+        if accepts and not may_adopt(result):  # what the path would write, and this it would only offer
+            accepts, counts = False, {**counts, "review_path_offer_only": 1}
         return path_ended(decision, reason, counts, accepts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
                           else import_columns.ABSTAIN)
 
@@ -1209,6 +1227,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # A question cut after its answers is asked again: what an earlier attempt passed is not this one's.
         checks.clear()
         granted.clear()
+        barred.clear()
         settled_by.clear()
         decision = answered(provider, evidence)
         if isinstance(decision, str):
@@ -1281,6 +1300,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         decision = replace(decision, counts={**decision.counts, **claims.counts(check),
                                              "claim_supported": int(check.supported)})
         payload = {**decision.payload, "assessed_reason": check.reason or (
+            "review_basis_offer_only" if field in barred and not decision.gate.passed else
             "first_vote_unmeasured" if decision.gate.passed or not scope.get("second_book") else "review_vote_unmeasured")}
         entry_ = granted.get(field)
         if entry_ is None and decision.gate.passed and decision.gate.choice == field:
@@ -1326,6 +1346,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
+            **_shown_rows(scope, column),
             **material(decision),
             "basis": "model_header_choice",
             "proof": decision.payload.get("proof", {"kind": "none"}),
@@ -1521,6 +1542,12 @@ def _field_shape(field, column, region, profile):
     return "fits"
 
 
+def _shown_rows(scope, column):
+    """Where the values the user sees beside a suggestion stand in the original (import_shown_values)."""
+    rows = scope.get("shown_rows", {}).get(column)
+    return {"shown_rows": rows} if rows else {}
+
+
 def _stage(case_id, import_id, revision, position, staged):
     with db.transaction() as con:
         con.execute("delete from import_column_decisions where import_id=? and preview_revision<>?",
@@ -1568,6 +1595,7 @@ def _remembered(case_id, import_id, revision, position, field, scope, headings):
                                               "region_last_row", "preview_revision")},
         "field": field, "column": column, "heading_sha256": rows[0]["heading_sha256"], "header_sha256": header,
         "basis": REMEMBERED, "proof": {"kind": "none"}, "admission": "confirm_required",
+        **_shown_rows(scope, column),
         "first": [], "review": None, "material_sha256": header, "material_counts": {},
         "runtime_revision": None, "gate": {}})
     return column

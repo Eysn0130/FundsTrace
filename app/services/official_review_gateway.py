@@ -119,7 +119,12 @@ class _ReviewExchange:
         self.submit = next((tool for tool in self.tools if tool.name == wire.SUBMIT), None)
         self.verdict = None
         self.verdict_refused = 0
+        self.first_basis = None  # the codes of the first hand-in that was read, whatever became of it
         self.verdict_refusal = None
+        # A hand-in with text beside it before any original was read: nothing is accepted until one is (`_submit`).
+        self.read_owed = False
+        # The hand-ins given back without spending the one correction, by code: each at most once.
+        self.handed_back = []
         self.verdict_deduped = 0
         self.comment_dropped = False
         # Lent tools' calls refused for their arguments (answered with one fixed line; `wire.CORRECTIONS_IN_A_ROW`
@@ -540,6 +545,14 @@ class _ReviewExchange:
                 # No evidence tool is replayed and no rejected content is forwarded.
                 entry["mixed_submission"] = True
                 return body, None
+            if (isinstance(exc, wire.MixedSubmission) and self.submit is not None and not self.original_delivered
+                    and not self.read_owed and not self.verdict_refused and approved.get("tools")):
+                # The same, but no original was read yet: the hand-in is given back once with the request to read
+                # (`_submit`), whatever it says. The text beside it is dropped as beside an evidence call.
+                body, text = wire.without_text(body)
+                entry["text_dropped"] = self.read_owed = True
+                self._trace("text_dropped", turn=len(self.requests), text=text)
+                return body, wire.terminal(body, self.provider.protocol)
             self.terminal_failure = exc.stage
             self._trace("refused", stage=exc.stage, why=str(exc))
             raise
@@ -577,7 +590,7 @@ class _ReviewExchange:
         """The receipt's fields on how the review went, available whether or not it ended with an answer."""
         return {"tool_refused": self.tool_refused, "verdict_refused": self.verdict_refused,
                 "tool_withheld": self.tool_withheld, "tool_unavailable": self.tool_unavailable,
-                "tool_repeated": self.tool_repeated,
+                "tool_repeated": self.tool_repeated, "verdict_handed_back": list(self.handed_back),
                 "tool_failures": [list(failure) for failure in self.tool_failures],
                 "final_round_constrained": bool(self.tools) and self.answer_constrained,
                 "native_turns": [{key: entry[key] for key in ("withdrawn_because", "reasoning_budget_tokens",
@@ -611,11 +624,13 @@ class _ReviewExchange:
         """Only page reads and evidence runs spend the budget. Submissions have their own limit."""
         # The current result also counts, including plugin image pages. An accepted
         # submission goes straight to the synthetic closing turn, before this check.
-        return len(self.rounds) + (self.call is not None) - self.tool_refused - self.verdict_refused
+        return len(self.rounds) + (self.call is not None) - self.tool_refused - self.verdict_refused - len(self.handed_back)
 
     def _final_text(self, answer):
         """The last turn's text answer, read by the final answer's own rules; one that does not hold ends the
         review (there is no turn left to try again)."""
+        if self.read_owed and not self.original_delivered:
+            self._refuse("native_stream_rejected", "Final answer without the original it was asked to read")
         accepted, code, repeats = wire.read_submission(self.submit, answer)
         if accepted is None:
             self.verdict_refused += 1
@@ -946,12 +961,28 @@ class _ReviewExchange:
 
     def _submit(self):
         """The final-answer call: accepted once, refused (and answered with its fixed code text) once more at
-        most. The text depends only on what was handed in and the question's own structure."""
+        most. The text depends only on what was handed in and the question's own structure.
+
+        Two hand-ins are given back besides, each once: one that came with text before any original was read, and
+        one whose basis doesn't carry its answer by the question's own lines (`investigate.unsupported`). The
+        second time such a basis is taken as it is, and the domain refuses the answer. A basis that also breaks the
+        question's own structure still has its one ordinary correction after that."""
         from .decisions import investigate
 
         arguments = dict(self.call.target)
         answer, code, repeats = wire.read_submission(self.submit, arguments)
-        if answer is not None:
+        back = ("read_first" if self.read_owed and not self.original_delivered else
+                "basis_unsupported" if (code == "contradiction" and self.submit.submission.spec.citable is not None
+                                        or answer is not None and investigate.unsupported(answer, self.submit.submission)) else None)
+        if back == "read_first" and back in self.handed_back:
+            self._refuse("native_stream_rejected", "Final answer without the original it was asked to read")
+        if self.first_basis is None and back != "read_first":
+            named = arguments.get("basis")
+            self.first_basis = {code for code in named if isinstance(code, str)} if isinstance(named, list) else set()
+        if back is not None and back not in self.handed_back:
+            self.handed_back.append(back)
+            answer, code, text = None, back, investigate.HANDED_BACK[back]
+        elif answer is not None:
             self.verdict, self.verdict_deduped = answer, repeats
             # A comment that did not fit is dropped from the accepted answer (never handed back).
             self.comment_dropped = "comment" in arguments and "comment" not in answer
@@ -1085,8 +1116,13 @@ class _ReviewExchange:
             # Whether the answer was handed in through the final-answer tool, its digest, and the refused calls.
             proof["terminal_tool"] = self.verdict is not None and not self.answer_constrained
             proof["verdict_refused"] = self.verdict_refused
+            if self.handed_back:
+                proof["verdict_handed_back"] = list(self.handed_back)
             if self.verdict_refusal is not None:
                 proof["verdict_first_refusal"] = self.verdict_refusal
+            # A basis named only after a hand-in was refused, whatever the refusal said and however the answer came then.
+            if self.verdict is not None and self.first_basis is not None and set(self.verdict.get("basis") or ()) - self.first_basis:
+                proof["verdict_basis_added"] = True
             if self.verdict is not None:
                 proof["verdict_sha256"] = investigate.verdict_digest(self.verdict)
                 proof["comment_chars"] = len(self.verdict.get("comment") or "")

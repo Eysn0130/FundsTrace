@@ -642,7 +642,8 @@ def import_party(client, app, question, folder, recorder, timeout):
                  for item in (staged.json().get("decisions") or [])]
     # The column the program itself took as the other party's account: by a model question (the staged decision,
     # whether written at once or held for the unit's measurement), else by rule (the preview's own mapping).
-    taken = sorted({item["column"] for item in decisions if item["field"] == "counter_account"})
+    taken = sorted({item["column"] for item in decisions
+                    if item["field"] == "counter_account" and not offer_only(item, attempts)})
     if len(taken) > 1:
         raise RuntimeError("two columns were taken as the other party's account")
     by_rule = (view.get("mapping") or {}).get("counter_account")
@@ -682,6 +683,14 @@ def import_party(client, app, question, folder, recorder, timeout):
 
 # The reasons with which the review itself said no: it named another meaning, or said it cannot tell.
 REVIEW_SAID_NO = ("review_disagree", "review_abstained")
+
+
+def offer_only(item, attempts):
+    """Whether a staged decision came from a review whose basis allows an offer and nothing more, also once its unit is
+    measured (`review_path_offer_only`). Such a column is not what the program gives. Where the first models agreed,
+    the column is theirs and stays."""
+    return item["agreement"] in ("review_vote_unmeasured", "review_basis_offer_only") and any(
+        attempt["position"] == f"c{item['column']}" and attempt["counts"].get("review_path_offer_only") for attempt in attempts)
 
 
 def review_line(counts, column):
