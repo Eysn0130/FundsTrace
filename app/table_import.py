@@ -9771,7 +9771,7 @@ def _sign_words(row, candidates):
     cells = [(_norm(item.get("source_name", "")), text) for field in ("summary", "channel") for item in candidates.get(field, ())
              if _told_by_remark(item, text := _text(_value(row, item)))]
     if table_structure_reading.clocks_and_parties():  # 归还，冲销借款: what a payer writes takes no payment back.
-        cells = [cell for cell in cells if not table_amount_sign.customers_sentence(*cell)]
+        cells = [cell for cell in cells if not table_amount_sign.customers_sentence(*cell) and not table_amount_sign.speaks_of_a_reversal(*cell)]
     if _remarks_disagree(row, candidates):
         cells = [cell for cell in cells if not table_amount_sign.reversal(cell[1])]
     return "；".join(text for heading, cell in cells
@@ -13911,6 +13911,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
         "adjusts": table_amount_sign.adjusts(text), "label": next((label for field in ("summary", "channel") for item in candidates.get(field, ()) if (
             label := table_amount_sign.label_of_two(_norm(item.get("source_name", "")), _text(_value(row, item))))), ""),
+        "mentions": next((said for field in ("summary", "channel") for item in candidates.get(field, ()) if table_amount_sign.speaks_of_a_reversal(
+            _norm(item.get("source_name", "")), said := _text(_value(row, item)))), ""),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,

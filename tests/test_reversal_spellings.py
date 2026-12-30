@@ -475,3 +475,36 @@ def test_a_long_table_under_one_label_marks_every_open_row(client):
     asked = {at: record["details"][sign.SUSPECT_REASON_FIELD] for at, record in records.items() if sign.SUSPECT_REASON_FIELD in record["details"]}
     assert sorted(asked) == open_rows
     assert f"{len(open_rows)} 行" in asked[open_rows[0]] and all(f"原第 {first + open_rows[0]} 行所提" in asked[at] for at in open_rows[1:])
+
+
+# Only the bank's word alone states a reversal (ruling of 2026-12-29) ------------------------------------------------
+
+@pytest.mark.parametrize("heading", ["摘要", "备注", "交易类型"])
+def test_a_refund_whose_words_come_close_to_a_reversal_stays(told, heading):
+    def read(text, day=6, between=False):
+        return told(_day((3, "09:00", "出", "1722.29", SERIAL(1), "货款", "甲"), *([(3, "11:00", "出", "3.00", SERIAL(4), "餐费", "丙")] if between else []),
+                         (day, "10:00", "进", "1722.29", SERIAL(2), text, "甲"), heading=heading))
+    for text in ("诉讼撤销退费", "撤销担保退保证金", "红冲重开发票款", "冲正器退货", "补上次冲正差额", "借款冲销", "货款冲销"):
+        assert read(text) == ["counts", "asks"], text
+        assert read(text, between=True) == ["counts", "counts", "asks"], text
+    # Even directly after its payment, a refund is one.
+    assert read("诉讼撤销退费", day=3) == ["counts", "asks"]
+    # Without an equal payment before it nothing is asked.
+    assert told(_day((3, "09:00", "出", "5.00", SERIAL(1), "货款", "甲"), (6, "10:00", "进", "1722.29", SERIAL(2), "诉讼撤销退费", "甲"), heading=heading)) == ["counts"] * 2
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注", "交易类型"])
+def test_the_banks_word_with_its_own_additions_states_a_reversal(told, heading):
+    def read(text, party="甲", between=False, day=3):
+        return told(_day((3, "09:00", "出", "10.00", SERIAL(1), "货款", "甲"), *([(3, "09:30", "出", "3.00", SERIAL(4), "餐费", "丙")] if between else []),
+                         (day, "10:00", "进", "10.00", SERIAL(2), text, party), heading=heading))
+    for text in ("冲正", "撤消", "撤单", "沖正", "抹账", "反交易", "当日冲正", "交易撤销", "系统冲正", "自动冲正交易", "错账冲正", "冲销原交易", "REVERSAL", "消费撤销",
+                 "记账差错冲正", f"冲正 原流水号{SERIAL(1)}", f"撤销 原交易流水号：{SERIAL(1)}"):
+        assert read(text) == ["pair", "pair"], text
+        assert read(text, between=True) == ["pair", "counts", "pair"], text
+    # 记账差错，冲回 …: the pair, or a question; never silence.
+    assert read(f"记账差错，冲回{SERIAL(1)}", between=True)[-1] in ("pair", "asks")
+    # Directly after the payment of the day with the balance back, a longer text is one too; not to another party.
+    assert read("撤单 重新下单") == ["pair", "pair"]
+    assert read("撤单 重新下单", party="丁") == ["counts", "asks"]
+    assert read("撤单 重新下单", between=True) == ["counts", "counts", "asks"]

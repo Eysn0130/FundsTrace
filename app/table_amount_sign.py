@@ -317,6 +317,8 @@ LABEL_FOLLOWS = "类别「{label}」兼指冲正和别的业务；本行可能�
 # One question for 冲账, 冲借, 冲贷, 账务调整, 调账 and a label of two kinds (消费撤销/退货), wherever the original isn't proven.
 UNDOES_BESIDE = ("本行写有冲账、冲借、调账或撤销与退货并列一类字样，没有写明是不是冲掉前面的一笔；"
                  "之前七天内同一账户有金额相同、收付相反的{}，可能是把{}冲掉，各行已照常计入")
+SPEAKS_BESIDE = ("本行的文字里提到冲正、撤销一类字样，又写有别的话，看不出是银行冲正还是另一笔收付；"
+                 "之前七天内同一账户有金额相同、收付相反的{}，可能是把{}冲掉，各行已照常计入")
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
@@ -583,6 +585,31 @@ def customers_sentence(heading, text):
     for pattern in (words, _REVOKED, _OFFSET, _LATER_REVERSAL, _LATER_OFFSET, _NEUTRAL):
         left = pattern.sub(" ", left)
     return bool(left.strip())
+
+
+_BESIDE_THE_WORD = re.compile(r"[冲沖衝][回正][了的]?|回冲|记账|記賬|入账|账务|賬務|更正|调整|调账|差额|错误|失误|重复|隔日|次日|日终|批量|联机|柜员|终端|银联|渠道|全额|部分|ATM|POS|CRS|EPAY", re.I)
+_COUNTER_WORDS = re.compile("货款|貨款|工资")
+
+
+def speaks_of_a_reversal(heading, text):
+    """Whether a cell of any heading writes a reversal among words that are not the bank's (诉讼撤销退费, 冲正器退货, 借款冲销; v25):
+    a sentence states none. The row counts, and asks beside a payment it may undo (``mentions``). 冲正 alone, or with the
+    bank's own additions (当日冲正, 错账冲正, 冲正 原流水号 …), states one."""
+    if not _later_words() or not text or not (reversal(text) or offset(text)) or label_of_two(heading, text) or customers_sentence(heading, text):
+        return False
+    words, *_rest = _words()
+    for cell in _SPREAD.sub(r"\1\2", _one_spelling(text)).split("；"):
+        if not (reversal(cell) or offset(cell)):
+            continue
+        left = _NUMBER_NAMED.sub(" ", cell) if original_number(cell) else cell
+        # 货款冲销 may settle a debt; 冲正-货款 names what the bank took back.
+        if not _BANKS_WORD.match(cell) and _COUNTER_WORDS.search(left):
+            return True
+        for pattern in (words, _REVOKED, _OFFSET, _LATER_REVERSAL, _LATER_OFFSET, _BESIDE_THE_WORD, _NEUTRAL):
+            left = pattern.sub(" ", left)
+        if left.strip():
+            return True
+    return False
 
 
 def denies_reversal(text):
@@ -3441,6 +3468,27 @@ def _before(fact, ledgers, excluded=()):
             yield other
 
 
+# A sentence that gives money back or makes up for something speaks of a payment of its own.
+_GIVES_BACK = re.compile("[退还還返补補]")
+
+
+def _settle_sentences(facts, ledgers, taken):
+    """{(path, row): its partner's row} of the rows whose text only speaks of a reversal and that stand directly after a
+    payment of the day to the same party with the balance back where it was: that payment came back (ruling of 2026-12-29)."""
+    found, taken = {}, set(taken)
+    for fact in sorted((fact for fact in facts if fact.get("mentions") and not _says(fact) and not fact.get("label") and _pairable(fact)
+                        and (fact["path"], fact["row"]) in ledgers.line), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))):
+        other = None if (fact["path"], fact["row"]) in taken or _GIVES_BACK.search(fact["mentions"]) else next(_before(fact, ledgers, taken), None)
+        if (other and ledgers.place(fact) - ledgers.place(other) == 1 and other["time"][:10] == fact["time"][:10] and _one_party(other, fact)
+                and ledgers.balance(other) is not None and ledgers.returned(other, fact)
+                and not any(min(other["row"], fact["row"]) < row < max(other["row"], fact["row"]) for row in ledgers.loose.get(fact["path"], ()))):
+            fact["reversal"] = True
+            pair = {(fact["path"], fact["row"]): other["row"], (fact["path"], other["row"]): fact["row"]}
+            found.update(pair)
+            taken.update(pair)
+    return found
+
+
 def _issued(fact):
     """The serial the bank printed on a row, or ""."""
     return "" if fact.get("row_number") or placeholder_number(fact["number"]) else fact["number"]
@@ -3509,12 +3557,12 @@ def _adjusted_beside(facts, paired, ledgers):
     found = _labels_beside(facts, paired, ledgers)
     for fact in facts:
         key = fact["path"], fact["row"]
-        if fact.get("label") or not (fact.get("adjusts") or fact.get("offset") and _later_words()) or fact.get("reversal") or key in paired or not _pairable(fact):
+        if fact.get("label") or not (fact.get("adjusts") or fact.get("mentions") or fact.get("offset") and _later_words()) or fact.get("reversal") or key in paired or not _pairable(fact):
             continue
         fitting = [other["row"] for other in _before(fact, ledgers, paired)]
         if fitting:
             named = "、".join(str(row) for row in sorted(fitting)[-20:])
-            found[key] = UNDOES_BESIDE.format(f"原第 {named} 行" + (f"等 {len(fitting)} 笔" if len(fitting) > 20 else ""),
+            found[key] = (SPEAKS_BESIDE if fact.get("mentions") else UNDOES_BESIDE).format(f"原第 {named} 行" + (f"等 {len(fitting)} 笔" if len(fitting) > 20 else ""),
                                               "那一笔" if len(fitting) == 1 else "其中一笔")
     return found
 
@@ -5210,6 +5258,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     if PAIRS:
         # After the rows that say it plainly: a payment one of them took back is not free any more.
         paired |= _settle_labels(unwatched, ledgers, {*settled, *held_never, *apart, *paired}, beside=False)
+        paired |= _settle_sentences(unwatched, ledgers, {*settled, *held_never, *apart, *paired})
     left, undone = of_told(_undone(facts, idle, {**paired, **never, **held_never}, lambda fact: (
         not watched(fact) and (fact["path"], fact["row"]) not in apart), owing) if idle and PAIRS else {})
     paired |= left
