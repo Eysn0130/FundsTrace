@@ -151,3 +151,9 @@ A separate fresh service is running both 8000 blocks from the beginning to keep 
 [The new drawing test](PAGING.md#separate-drawing-order-control) compares the untouched live fan camera with full G6 draws that independently vary edge and node traversal. The same-order model and source comparisons stay separate. Ten field and pixel tests plus five projection tests passed. Syntax, formatting and the conflicting-option check passed. The live G6 test is still pending. No evidence from a controlled repaint replaces the natural frame.
 
 Reading the previous 7999 log reproduced all six published tables exactly. The separate fresh two-block 8000 run is active and the 8001 run follows in the same serial queue. Next check these profiles and their strict comparisons. Then run the crossed-order and camera-only diagnostics and continue the independent account, direct pan, accessibility, edit, memory and regression checks.
+
+## M78 · 2026-12-30 UTC · fresh 8000 first block
+
+[Both fresh profiles](BOUNDARY.md#fresh-8000-series-by-block) completed all declared member and source checks. The first pair again had 170 order and visual differences, including all fan images. Later-page p95 was 2951.4 ms on full JS and 4043.6 ms on Rust. Foreground waits covered a median 91.89% and 92.37% of later page time respectively. Server times also rose in the Rust profile. The longest measured frame gaps were 508.3 and 698.3 ms. These numbers are separate from the interrupted trial and do not isolate the renderer.
+
+The reversed pair is active. Next verify it, then the two 8001 blocks and the independent drawing, source, accessibility, gesture, edit, memory and regression checks. Leave the measured code unchanged through the series.

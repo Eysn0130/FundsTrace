@@ -141,3 +141,14 @@ All 23 saved visits are listed as Enter / whole visit in ms. The partial run lac
 | 4 | 15829.4 / 45916.6 | 1692.4 / 30027.1 | 5468.7 / 48569.0 | 6217.1 / 18923.1 |
 | 5 | 17525.6 / 54100.7 | 1553.6 / 32188.5 | 4788.2 / 47465.7 | 5627.3 / 19998.9 |
 | 6 | 21968.3 / 60842.6 | 1742.7 / 42669.3 | 6421.8 / 58820.7 | — |
+
+## Fresh 8000 series by block
+
+The separate fresh run used the same V6 binary and [protocol](PAGING.md) on a new isolated case. The first two complete profiles each checked the 9001 tracked IDs, 910 inputs, 790 page views, 35110 appearances and 20 originals. Counts and foreground bytes matched. The order and visual comparison again found 170 differences in block one, comprising 40 each for projection order, G6 order, node model and edge model plus every fan bitmap. This is a new observation, separate from the interrupted comparison.
+
+The following are subsets of the fresh measurements. Each profile has 750 post-opening page actions, ten mixed openings, 810 foreground ID requests and 120 foreground exact-account requests. Coverage is the median of each action’s fraction of time in the union of its completed foreground request intervals. Outside is the p95 time outside those intervals. ID and account server times measure through response headers.
+
+| Block | Arm | Mixed coverage | Later coverage | Later outside p95 ms | ID server p95 ms | Account server p95 ms | Later p95 ms | Worst gap ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Full JS | 98.53% | 91.89% | 190.5 | 1552.0 | 1579.9 | 2951.4 | 508.3 |
+| 1 | Rust | 98.76% | 92.37% | 273.8 | 2174.0 | 2671.6 | 4043.6 | 698.3 |
