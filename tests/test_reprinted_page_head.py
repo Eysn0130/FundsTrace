@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from app import account_identity, confirmed_totals, db
-from app.services import import_reprints
+from app.services import import_posting_overlap as overlap, import_reprints, upgrade_reread
 from test_mirror_pending_groups import export_import
 from test_near_times import DAY, account, brought, payment
 from test_unproved_copies import HEAD, answer, lines, questions
@@ -154,3 +154,28 @@ def test_a_line_nobody_read_between_the_pages_may_be_a_payment(client, make_case
 
 def test_the_most_rows_that_stand_at_both_ends():
     assert [import_reprints._overlap(*map(list, pair)) for pair in (("abcab", "abd"), ("aaa", "aa"), ("ab", "ba"), ("abc", "xbc"), ("a", "a"), ("ab", "babab"))] == [2, 2, 1, 0, 1, 1]
+
+
+def test_an_answer_given_before_the_update_stays_and_is_to_be_confirmed(client, make_case, monkeypatch):
+    """The earlier version asked about every row; the user called one of the two reprinted rows a payment of its own."""
+    case, own = make_case("answered"), account(1)
+    pages = forms()["two rows"][:2]
+    with monkeypatch.context() as earlier:
+        earlier.setattr(import_reprints, "page_heads", lambda *_: ({}, {}))
+        earlier.setattr(overlap, "POSTING_IDENTITY_VERSION", 20)
+        earlier.setattr(overlap, "POSTING_IDENTITY_READING", f"posting-identity-v20+{overlap.SOURCE_REFERENCE_POLICY}")
+        brought(client, case, {own: printed(own, *pages)})
+    assert state(case, {"it": own}) == {"it": (10, 2)}
+    assert answer(client, case, "separate", own, own)[0] == 200 and state(case, {"it": own}) == {"it": (10, 1)}
+    db.x("update case_rereads set generation=1 where case_id=?", [case])
+    assert upgrade_reread.run_pending()["reread"] == 1
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    # The other row is told by the balance; the answered one counts as answered, says why it is doubted, and can be taken back.
+    assert state(case, {"it": own}) == {"it": (9, 0)}
+    status = upgrade_reread.status(case)
+    assert status["summary"]["verdicts_to_confirm"] == 1 and "其中 1 笔原有认定需重新确认" in status["message"]
+    said = [row["reason"] for row in db.q_raw("""select r.details_json->>'reason' reason from import_records r join import_source_operations o
+        on o.case_id=r.case_id and o.source_id=r.source_id and o.active where r.case_id=? and r.disposition='imported'""", [case])]
+    assert sum(overlap.PAGE_ANSWER_REASON in (reason or "") for reason in said) == 1
+    assert answer(client, case, "open", own, own)[0] == 200 and state(case, {"it": own}) == {"it": (9, 1)}

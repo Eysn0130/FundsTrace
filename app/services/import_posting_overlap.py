@@ -670,6 +670,8 @@ CARD_QUESTION_REASON = "同一账户的两行卡号写得不同（或只有一�
 SHEET_QUESTION_REASON = "同一工作簿的另一张表有一行时间、金额、方向都相同，两行都没有写流水号和交易后余额，不能证明是同一笔还是两笔；本行照计"
 ROW_QUESTION_REASON = "同表另有一行时间、金额、方向和交易后余额都相同，没有编号能证明是同一笔还是两笔；本行照计"
 PAGE_QUESTION_REASON = "重复表头下面开头的行与表头上面末尾的行逐格相同，几行合计为 0、可能只重印了其中几行，或余额没写、接不上，不能证明是换页重印还是又发生了一次；本行照计"
+# Counted among the answers to confirm (``upgrade_reread``).
+PAGE_ANSWER_REASON = "已认定与重复表头上面的那一行是两笔，照此各计；但交易后余额显示账户只变动过一次，像是换页重印，请再确认这项认定"
 NUMBER_QUESTION_REASON = "交易流水号在原件里还写在别的交易上，或由凭证号顶替，两行又没有都写明交易后余额（整张表都写 0 的按没写看），不能证明与已登记的一笔是不是同一笔；本行照计"
 
 
@@ -3327,6 +3329,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         unbound = {row["_source_row"]: row for row in rows if row["_source_row"] not in bound}
         twice = import_reprints.same_tables(plan, unbound, sheets_of)
         reprinted, page_questions = import_reprints.page_heads(plan, unbound, sheets_of, twice)
+        # An answer of the user's is not taken back: both count as answered, and the row says what speaks against it.
+        kept_apart = import_reprints.told_two(case, plan, {(pos, kept) for pos, (kept, _) in reprinted.items()})
+        for pos, kept in kept_apart:
+            del reprinted[pos]
+            details = plan["records"][pos - 1]["details"]
+            if PAGE_ANSWER_REASON not in details.get("reason", ""):
+                details["reason"] = (details.get("reason", "") + " " + PAGE_ANSWER_REASON).strip()
         twice |= reprinted
     for key, group in list(incoming.items()):
         incoming[key] = [row for row in group if row["_source_row"] not in twice]
