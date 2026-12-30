@@ -434,3 +434,36 @@ The first strict ledger audit failed on reconstruction of a physical payment row
 * Tracing covered 40 postings, including 24 later debits. Four windows remained unresolved. In the other four, independent checks covered 12 targets and 28 nonempty subsets. Three windows had prior funds. Eight subset bounds were unique and 20 ambiguous. In three subsets, an exact gross match did not force that level of exposure.
 
 The per-position strict pass counts are 8, 6 and 8 of eight in the respective domains per arm. Retain the two template refusals per arm. The supplementary accounting check cannot identify a correct decision from the closed reference, add an adoption, or claim zero incorrect adoptions.
+
+## Six separate native controls · interrupted registered study
+
+[Design](ACCEPTANCE.md) · [original exit](native_stop.json) · [scoped recovery](NATIVE_RECOVERY.md) · [complete recovery chain](native_stage_sixth.json) · [transport method](NATIVE_TRANSPORT.md) · [binding](native_incident_bindings.json) · [counts](native_incident_transport.json).
+
+**The original registered study did not pass.** Its measure stage exited 1 after two complete positions. The original guard in `measure._two` fired on the third paired decision. A passed review gate or assessed proof can trigger it. The unrecorded value remains unknown. The partial clock shows two distinct first workers, eight chat sends, six tool endings and one missing worker stop. That is insufficient to verify a terminal, proof or delivered tool history. The workspace and a byte-checked snapshot remain frozen. A separate disposable restoration verified cold state, three publication rollbacks, two preview-only cases and two real source withdrawals. Each untouched position then ran once in its own cold store. No repetition, replacement, score or timing comparison across processes.
+
+The binding was independently verified at `9daaa4ca58d6054dc03c5412b88661ed2ff1180c` before the following label-free counts. The unchanged original publisher still refuses the stage. The rules application used a distinct store with no model input.
+
+| Domain | Positions | Rule application actions | Withheld | Eligible native questions | Saved singles | Saved pairs | Verified terminal votes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Import | 2 | 1 | 1 | 2 | 2 | 1 | 0 |
+| Same payment | 2 | 1 | 1 | 2 | 2 | 2 | 0 |
+| Tracing | 2 | 1 | 1 | 0 | 0 | 0 | 0 |
+
+The import pair with a receipt agreed above gate. The interrupted import pair remains in the denominator. Tracing had one rule already present and one unavailable question. Neither generated a request. Both payment pairs agreed below gate and proceeded through independent blind review. The business actions passed physical-source, readback, cold repeat, stale and rollback checks. Seven sources were retired and six financial states reopened empty. **Zero model write credit.** No unblinding. Correctness against the author ledger, avoidable abstentions, verified DSH corrections and incremental autonomy remain unscored.
+
+## Payment review deadlines on the six controls
+
+These are separate from the two public development timeouts and the eight original comparison failures before chat. See [deadline evidence](issuer_deadline.json), [limits](NATIVE_LIMITS.md) and [strict comparison](native_limit_checks.json). Use `python -B -m research.cloud_2p1.phase2.know_v1.issuer_deadline` to verify against the retained receipts. No retry or runtime change.
+
+| Review request | Total HTTP time across the two investigations in seconds | Complete timely replies under the actual grant |
+| --- | ---: | ---: |
+| Blind | 318.730 | 2 |
+| First investigative request | 1478.186 | 2 |
+| Following the first tool | 742.095 | 2 |
+| Following the second tool | 789.575 | 0 |
+
+Both requests to each pair of first judges matched exactly. Three role identities per paired attempt were independently bound. The first investigative tool was schema in both cases. One second tool was a query, the other a summary. The summary is the only permitted value of `tool_2_other` in the supplemental reader. All four result digests matched and were forwarded, with no repeated argument or result inside either attempt. Neither attempt recorded an original row, citation or delivered knowledge text. Knowledge was offered twice. The four tools used 7.732 seconds in total. No elapsed-time inference demonstrates the model used a result.
+
+Both final sends were tool-free, below the combined reserve. Both hosts recorded explicit timeout flags with absent exit codes. Neither produced a verified terminal. The combined decision duration including timeout handling was 3605.460 seconds. All six investigative grants exceeded the separate written durations and all six responses reached or exceeded those durations. Preserve both `native_http_timeout` results and withhold acceptance. No scope, placement or inference authority follows.
+
+The [published runtime decision](runtime_decision.json) binds peer `f1e13934d72eae13b83617d538afa0f7cc1d0fa7`. The report still has SHA256 `f64d529729f47d6d83519818b6cf0666f719d26a0b7cec98cf0301a38eb77397` at `a5d63090eb386d0d200c2c5dca77a1b52eea9815`. Keep the existing registered default. No new controller comparison qualifies. The public [direction hint checks](HINT_SCOPE.md) and [readback](hint_scope.json) establish limits of the physical shape veto independently of any model response.

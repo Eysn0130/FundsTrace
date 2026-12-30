@@ -1134,3 +1134,11 @@ Verified 624594d34766b5c37d3f979881d3704aebdec2ef. native_limits check confirmed
 Both columns passed the shape test with conflicting opening movements, indistinguishable flags and opaque J/D codes with no balance evidence. For two later timed conflicts the veto distinguished the candidate columns. The application balance check and the prior isolated rule withheld all eight cases including four with exactly one fully reconciled column. One opening conflict was the last physical row. No claim about the private missing paired decision.
 
 Next recheck these public originals cold and isolate the reason for the four conservative refusals. Do not repeat an upload or edit the earlier rule, test or receipt. Check stage evidence of the two new issuer timeouts separately.
+
+### Payment review deadline audit · 2026-12-30 06:27 UTC
+
+Verified 2c0485f0a44f21e81d073ddc6b1c02fc41006c74. The cold hint_scope check returned the original digest. All eight 18-row cases have at most 16 linked steps across two streams. The application's floor is 20, with five distinct amounts, both signs and consistent order. Do not lower it or change those public refusals.
+
+The first additional issuer timing reader expected a host exit field and failed with KeyError. Preserved that reader and its failure. The two actual timeout receipts have no exit code. issuer_deadline --record confirmed explicit timeout flags, two schema results, one query and a second category independently narrowed to a summary. Every delivery matched. No original row or citation. The four tools consumed 7.732 seconds combined. Both final requests were below the reserve and timed out. No vote credit. The first recheck of the narrower reader reached the publication barrier before this new aggregate was in Git. No publication requirement bypassed. See DSH_REPLAY.md for all stage totals and the registered interruption.
+
+Next run the readback again after publication. Explore an explicit opening-balance check on separate longer public ledgers, with the same proof thresholds on both sides and every physical rival retained. Keep the original candidate and controls unchanged.
