@@ -94,3 +94,33 @@ python -B "$R/fan_close_lab.py" --wasm "$W" --n 1001 --size 501 --neighbor --str
 ```
 
 In the earlier centered dense camera, the only visible node group was the source. The application can instead bring local directions to the front when their targets are in the camera. This additional test zooms and translates the **camera only** after drawer close, bringing the source and a named counterparty to 16% and 84% of the canvas width. It moves a real pointer to the fan and away, then checks the resulting live image before redrawing. It requires the target to be in the direction set, the same visible groups in both draws and at least one changed traversal slot. The test reports failure if it cannot exercise this case.
+
+## Drawing controls across the transfer boundary
+
+All three strict camera tests rejected the natural differences. Both same-order renderer comparisons matched before and after selection at each size. The change from A to B on JS alone and Rust alone reproduced the same fields and pixel counts as the full JS A to Rust B comparison. This includes all 12 equal-order camera pairs. Every live frame still differed from its own full draw. These tests have no page or latency samples.
+
+Before selection, matching only the order of the G6 edge groups eliminated all full-draw pixel differences at each size. At 7999 there were no changed model fields. At 8000 and 8001 the only model differences were on two nodes and two edges. Each pair coincided with the two identities that exchanged first and passive status at initial construction. On opening there were respectively 0, 7999 and 8000 passive items per kind. By the measured camera there were none. On those keys the `style.selected` object contained or lacked shadow blur, shadow color and text-shape fields. A fill field also differed on the nodes and a line-width field on the edges. Current measured shapes, caption positions and center hits were equal. This association motivates varying only the first items at opening.
+
+After selection, the first 80 fan links in each projection received direction detail. Those two subsets were disjoint at each size. Exactly those 160 edges changed in the measured shape description. At 7999 the change was in paint. At 8000 and 8001 it included arrow attributes and shape bounds. The 160 models changed stroke, line width, end arrow and the presence of a selection preset. The larger two sizes also changed active, inactive, disabled (`disable`) and highlight presets. No manual positions, control points, visible text, camera matrices or center picks changed. Matching both traversals left **173403, 183384 and 185209** differing pixels respectively. The model differences cannot be reduced to a painter-order difference.
+
+The columns follow the [threshold control](#at-the-dense-direction-threshold). Each row represents a separate camera comparison of A and B from the indicated run.
+
+| N | Camera | Focus Δ | MN | ME | SN | SE | Live | Native | Match edges | Match nodes | Match both | Reverse |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 7999 | fan | 0 | 0 | 0 | 0 | 0 | 17781 | 17781 | 0 | 17781 | 0 | 17970 |
+| 7999 | selected | 160 | 0 | 160 | 0 | 160 | 179330 | 179338 | 173403 | 179338 | 173403 | 179227 |
+| 8000 | fan | 0 | 2 | 2 | 0 | 0 | 30709 | 30709 | 0 | 30709 | 0 | 30656 |
+| 8000 | selected | 160 | 2 | 162 | 0 | 160 | 197331 | 197497 | 183384 | 197497 | 183384 | 197527 |
+| 8001 | fan | 0 | 2 | 2 | 0 | 0 | 25108 | 25108 | 0 | 25108 | 0 | 24969 |
+| 8001 | selected | 160 | 2 | 162 | 0 | 160 | 197180 | 197281 | 185209 | 197281 | 185209 | 197309 |
+
+The following changes are relative to each browser’s native full draw. Traversal counts are the viewport’s group arrays. A group in this traversal need not contribute any pixels within the canvas. All 501 incident keys remained present.
+
+| N | Camera | Traversal N / E | Moved N / E | Match edges | Match nodes | Match both | Reverse | Live vs full |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 7999 | fan | 1 / 502 | 0 / 502 | 0 / 17781 | 0 / 0 | 0 / 17781 | 28039 / 28112 | 19 / 19 |
+| 7999 | selected | 1 / 502 | 0 / 502 | 0 / 28535 | 0 / 0 | 0 / 28535 | 42246 / 44060 | 6125 / 6069 |
+| 8000 | fan | 1 / 572 | 0 / 572 | 0 / 30709 | 0 / 0 | 0 / 30709 | 42506 / 42510 | 19 / 19 |
+| 8000 | selected | 1 / 572 | 0 / 572 | 0 / 38386 | 0 / 0 | 0 / 38386 | 54967 / 54141 | 7331 / 7436 |
+| 8001 | fan | 1 / 572 | 0 / 537 | 0 / 25108 | 0 / 0 | 0 / 25108 | 42542 / 42498 | 19 / 19 |
+| 8001 | selected | 1 / 572 | 0 / 537 | 0 / 32131 | 0 / 0 | 0 / 32131 | 53694 / 53828 | 7365 / 7343 |
