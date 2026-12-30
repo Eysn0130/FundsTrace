@@ -134,3 +134,21 @@ it('says the same for every account of the table that asks, and takes all of the
   await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:4,field:'direction',value:null}],accounts:12},expect.any(AbortSignal)));
   expect(own.answerRowDirections).not.toHaveBeenCalled();
 });
+
+it('takes whether a row counts, or which row of a pair, and shows what the original says against the answer',async()=>{
+  const rows=[{...record(3,'imported'),row_status:{value:null,candidates:['counted' as const,'not_counted' as const]}},record(4,'imported'),
+    {...record(5,'non_transaction'),row_status:{value:'not_counted' as const,candidates:['counted' as const,'not_counted' as const],against:'原件现在照常计入'}},
+    {...record(6,'imported'),row_status:{value:null,candidates:['both_counted' as const,'neither_counted' as const,'other_not_counted' as const]}},
+    {...record(7,'non_transaction'),original:null}];
+  const answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true})),replaced=vi.fn();
+  render(<ImportReview client={client({answerImport,importReview:vi.fn(async(source:string)=>review(source,rows))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const asks=await screen.findByRole('combobox',{name:'原始第 3 行是否计入'}) as HTMLSelectElement;
+  expect(screen.getAllByRole('combobox')).toHaveLength(3);
+  expect([...asks.options].map(item=>item.text)).toEqual(['待定','计入','不计入']);
+  expect([...(screen.getByRole('combobox',{name:'原始第 6 行是否计入'}) as HTMLSelectElement).options].map(item=>item.text)).toEqual(['待定','两行都计入','两行都不计入','只计入本行']);
+  expect(screen.getByText('原件现在照常计入').closest('tr')?.getAttribute('data-record')).toBe('4');
+  expect(screen.getAllByText('原始单元格不可用')).toHaveLength(1);
+  fireEvent.change(screen.getByRole('combobox',{name:'原始第 5 行是否计入'}),{target:{value:''}});
+  await waitFor(()=>expect(replaced).toHaveBeenCalledTimes(1));
+  expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:5,field:'status',value:null}]},expect.any(AbortSignal));
+});

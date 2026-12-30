@@ -561,6 +561,7 @@ REASONS = {
     table_amount_sign.PAIRED: table_amount_sign.PAIRED_REASON,
     table_status.LIMIT_CHANGE: table_status.LIMIT_REASON,
     table_status.INSTRUCTION: table_status.INSTRUCTION_REASON,
+    table_status.LEFT_OUT: table_status.LEFT_OUT_REASON,
     table_amount_sign.CONFLICT: table_amount_sign.CONFLICT_REASON + "，原据不足以认定方向，未计入资金统计",
     "missing_direction": "缺少可确定的收支方向，未计入资金统计",
     "invalid_direction": "方向枚举尚未适配，未计入资金统计",
@@ -12046,6 +12047,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if amount_sign is not None:
         status_override = amount_sign.get("status_override")
         # A row that failed, read for what it would say had it happened (_parse).
+        told = amount_sign.get("told") == "counted"    # The user's word, whatever its status or type says.
         supposed = status_override == "supposed"
         if supposed:
             status_override = "counted"
@@ -12118,10 +12120,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             return None, "non_transaction", "failed_transaction", {
                 "financial_effect": "not_a_flow", "reported_status": "explicit_failure",
                 **({source_transaction_status.DETAIL_FIELD: transaction_status_policy} if literal else {})}
-        if status_reading == "instruction":
+        if status_reading == "instruction" and not told:
             return None, "non_transaction", table_status.INSTRUCTION, {
                 "financial_effect": "not_a_flow", "reason": table_status.INSTRUCTION_REASON}
-        if hold_type == "limit" and mode != "B" and not amount_sign.get("balances"):
+        if hold_type == "limit" and mode != "B" and not amount_sign.get("balances") and not told:
             # The bank's own type of the row is a hold, and the table has
             # neither a balance nor a direction that says money moved.
             return None, "non_transaction", table_status.LIMIT_CHANGE, _typed_hold(row, candidates, amount_sign)
@@ -12981,7 +12983,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           mark=reading.get("mark"),
                           doubt=doubt, state=state, success=success, standing=status_override == "pending", limit_type=bool(hold_type),
                           status_columns=status_places)
-    if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances"):
+    if hold_type == "limit" and issues == ["missing_direction"] and not amount_sign.get("balances") and amount_sign.get("told") != "counted":
         # Nothing on the row says that money moved, or which way.
         return None, "non_transaction", table_status.LIMIT_CHANGE, _typed_hold(row, candidates, amount_sign)
     if amount_sign is not None and issues == ["invalid_currency"] and amount and (
@@ -14872,7 +14874,8 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None):
+    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None, row_counts=None):
+        self.row_counts = dict(row_counts or {})
         self.table_accounts = dict(table_accounts or {})
         self.party_uses = dict(party_uses or {})
         # What the user said the flags of a direction column mean; it applies while that column is the direction.
@@ -14997,7 +15000,7 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 @contextlib.contextmanager
 def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
-                    table_accounts=None):
+                    table_accounts=None, row_counts=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -15011,12 +15014,14 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     left open as the other party's holds (PARTY_USES).
     ``table_accounts``: {(member_path, header_row): "statement" or "dealings"}, the user's word on whether the account
     printed above a table is the holder's own (OTHER_ACCOUNT_REASON); under "dealings" its rows have no own account.
+    ``row_counts``: {(member_path, source row): ("counted" or "not_counted", the row it was said at if another)}, the
+    user's word on whether a row counts, whatever a later reading makes of it; no other row is read otherwise for it.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts else None)
     try:
         yield
     finally:
@@ -15152,6 +15157,27 @@ def _row_answers(facts):
         return {}
     return {(fact["path"], fact["row"]): way for fact in facts
             if (way := readings.row_directions.get((_member_path(fact["path"]), fact["row"])))}
+
+
+def _row_count(path, row):
+    """(Whether the user says this row counts, the row where they said it if another), or (None, None)."""
+    readings = _REGION_READINGS.get()
+    return readings.row_counts.get((_member_path(path), row), (None, None)) if readings else (None, None)
+
+
+def _counts_told(facts, directions):
+    """Whether the user said of any row that it counts or not, which only the second pass reads, so that the first
+    decides every other row as without it. A row that had no direction to ask for until then takes its answer here."""
+    readings = _REGION_READINGS.get()
+    if not readings or not readings.row_counts:
+        return False
+    if readings.row_directions and (counted := {at for at, (value, _) in readings.row_counts.items() if value == "counted"}):
+        paths = {path: _member_path(path) for path in {fact["path"] for fact in facts}}
+        known = {(paths[fact["path"]], fact["row"]) for fact in facts}
+        for at in counted - known:
+            if way := readings.row_directions.get(at):
+                directions[at] = "direction", way, table_amount_sign.ANSWER_BASIS
+    return True
 
 
 def _table_account(path, header_rows):
@@ -18707,7 +18733,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             return waits, frozenset(line for line in waits.values() if isinstance(line, int)), again, beside
 
         for index, row in enumerate(raw_rows, start=1):
-            one_code = None
+            one_code = counts = stands = None
             interpreted = summable = False
             above, above_row = above_row, row
             if not index % 1024:
@@ -19239,6 +19265,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 sign_notes = []
                 sign_status = (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index))
                 one_code = (sheet["path"], *sign_status) if isinstance(sign_status, tuple) else None
+                counts, counts_there = _row_count(sheet["path"], index) if amount_sign_overrides is not None else (None, None)
+                standing_status = "counted" if one_code in asked_codes else None if one_code else sign_status
                 # A book whose balance may be money held or owed: no chain reads it.
                 unread_book = (sheet["path"], index) in (amount_sign_overrides or {}).get("unread", ())
                 posting_kinds = [_text(row[column]) for column in _posting_kind_columns(headers) if column < len(row)]
@@ -19252,7 +19280,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      sign_book["side"][1] or owed_tables.marks_debt(marked))},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
-                                 "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
+                                 "told": counts, "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
                                  "plus_written": _plus_written(
@@ -19275,7 +19303,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      candidates, headers, flag_pairs, sheet["path"], row, whole=True),
                                  "stated_flags": {} if _row_answered(sheet["path"], index) else _stated_flags(
                                      sheet["path"], first_header(headers), candidates),
-                                 "status_override": "counted" if one_code in asked_codes else None if one_code else sign_status,
+                                 "status_override": "supposed" if counts == "counted" else standing_status,
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
@@ -19801,10 +19829,39 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
                                               islice(raw_rows, index, None), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else ())
+                    if doubt:
+                        doubt_question = table_amount_sign.question(
+                            {"counted", "not_counted"}, _question_cells(row, candidates, ()),
+                            doubt, field="status")
+                if counts and sign_options is not None:
+                    # What the rows beside it go by is how the original has it stand, not what the user says of it.
+                    if doubt:
+                        stands, doubtful, summable = (None, "unresolved", table_row_doubts.BALANCE_LINE_REASON), True, False
+                    else:
+                        found = result, disposition, reason, parsed_details
+                        if counts == "counted":
+                            sign_options = {**sign_options, "told": None, "status_override": standing_status, "used": set()}
+                            found = read_row(money_row)[0]
+                        # Counted either way, it stands in the currency and amount it is booked in.
+                        stands, doubtful = (result, disposition, reason) if found[1] == "accepted" else found[:3], bool(one_code or found[3].get(OPEN_STATUS) or json.loads(
+                            found[3].get(table_amount_sign.QUESTION) or "{}").get("field") == "status")
+                        if counts == "counted" and disposition == "accepted" and found[3].get(OPEN_STATUS):
+                            asked_states.add(sheet["path"])   # The one question of its member is answered.
+                    if counts == "counted":
+                        doubt = None
+                        if stands[1] == "non_transaction" and not doubtful:
+                            parsed_details[table_amount_sign.ANSWER_AGAINST] = table_status.AGAINST_COUNTED.format(
+                                found[3].get("reason") or REASONS[stands[2]])
+                    elif doubt or disposition in ("accepted", "unresolved") or reason == table_status.LIMIT_CHANGE:
+                        result, disposition, reason, own_side, doubt = None, "non_transaction", table_status.LEFT_OUT, "", None
+                        parsed_details = {"financial_effect": "not_a_flow",
+                                          "reason": table_status.LEFT_OUT_THERE.format(counts_there) if counts_there else table_status.LEFT_OUT_REASON,
+                                          **({table_amount_sign.ANSWER_AGAINST: table_status.AGAINST_LEFT_OUT}
+                                             if stands[1] == "accepted" and not doubtful and not counts_there else {})}
                 if doubt:
                     # After the signs are read: the row's balance still serves the rows beside it.
                     result, disposition, reason, own_side = None, "unresolved", table_row_doubts.BALANCE_LINE_REASON, ""
-                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": doubt,
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason, "reason": doubt, table_amount_sign.QUESTION: doubt_question,
                                       **({balance_chain.PENDING_FIELD: facts} if balance_reading_on() and not unread_book and (
                                           facts := _pending_row_facts(money_row, row_candidates, headers, None)) else {})}
                     summable = False
@@ -20046,8 +20103,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details[table_amount_sign.OPEN_ROW] = _open_row_facts(
                     money_row, row_candidates, headers, precision_candidates.get((sheet["path"], index)),
                     ((amount_sign_overrides or {}).get("again") or {}).get((sheet["path"], index)))
-            if disposition == "accepted" and one_code and (asked := details.get(table_amount_sign.QUESTION)) and not json.loads(asked)["reason"].startswith(
-                    table_amount_sign.UNREACHED_REASON):
+            if disposition == "accepted" and one_code and (counts == "counted" or (
+                    asked := details.get(table_amount_sign.QUESTION)) and not json.loads(asked)["reason"].startswith(table_amount_sign.UNREACHED_REASON)):
                 asked_codes[one_code] = None
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
@@ -20057,12 +20114,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
             section, stated, line = document["header_rows"][-1] if document["header_rows"] else None, row or (), None
-            evidence = (frozenset(), {}) if disposition == "accepted" else _row_evidence(row or (), candidates, reason)
+            # A row the user spoke of stands below as its original has it: their word moves no other row.
+            stood, stood_as, stood_for = stands or (result, disposition, reason)
+            evidence = (frozenset(), {}) if stood_as == "accepted" else _row_evidence(row or (), candidates, reason)
             if section is not None and section != index:
                 # A transaction's own words set nothing for the table (sheet_statements).
                 if layout is None or layout[0] != section:
                     layout = section, Section(headers)
-                line = PAYMENT if disposition == "accepted" else layout[1].kind(stated, *evidence)
+                line = PAYMENT if stood_as == "accepted" else layout[1].kind(stated, *evidence)
                 stated = layout[1].stated(stated, line, evidence[1])
             if posting_evidence is not None:
                 bound_scale = (tuple(col for pos, col in covered_units if pos == index)
@@ -20085,7 +20144,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 asked_codes[one_code] = record
             if sign_reading and (not interpreted or sum(map(_cell_present, row or ())) <= 2):
                 sign_notes = [*sign_notes, *(_text(cell) for cell in stated if cell is not None and _cell_present(cell))]
-            if _block_currency_read() and header_no is not None and index > header_no + 1 and record["disposition"] != "accepted":
+            if _block_currency_read() and header_no is not None and index > header_no + 1 and stood_as != "accepted":
                 if index == document["header_rows"][-1]:
                     block_lines.append((index, None))
                 else:
@@ -20098,27 +20157,27 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     lines_since.clear()
                 elif record["reason_code"] != "blank_record":
                     lines_since.append((index, record, [_text(cell) for cell in row]))
-            if (structure and (own_account or statement_own) and region_header is not None and record["disposition"] != "accepted"
+            if (structure and (own_account or statement_own) and region_header is not None and stood_as != "accepted"
                     and index != document["header_rows"][-1]):
                 # Kept to prove a reprinted header continues the statement (F75).
                 since_header.append((record, [_text(cell) for cell in (
                     sheet["rows"][index - 1] if index in open_lines else row) or ()], interpreted))
             if structure and header_no is not None and index > header_no + 1:
-                if record["disposition"] in ("accepted", "unresolved") and record["reason_code"] not in _TOTAL_REASONS:
+                if stood_as in ("accepted", "unresolved") and stood_for not in _TOTAL_REASONS:
                     if table_structure_reading.stated_totals_and_parties():
                         _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
                     previous_entry = _entry_cells(row, candidates)
                     if table_structure_reading.clocks_and_parties():
                         last_entry.setdefault("book_rows", {})[_book_key(own_account, region_header, row, candidates)] = previous_entry
-                if table_structure_reading.both_sides() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
+                if table_structure_reading.both_sides() and stood_as in ("accepted", "unresolved", "non_monetary"):
                     _watch_moves(last_entry.setdefault("moves", {}), record, row, candidates, headers)
-                if table_structure_reading.party_accounts() and record["disposition"] in ("accepted", "unresolved", "non_monetary"):
+                if table_structure_reading.party_accounts() and stood_as in ("accepted", "unresolved", "non_monetary"):
                     _settle_zero(last_entry.setdefault("zero", {}), record, _balance_entry(row, candidates, headers))
                 # Rows are summed once their disposition is final: a row
                 # downgraded for its currency, unit or direction is not counted,
                 # and every detail row not counted holds a timed total (F75).
-                counted = record["disposition"] == "accepted"
-                closing = record["reason_code"] in _TOTAL_REASONS
+                counted = stood_as == "accepted"
+                closing = stood_for in _TOTAL_REASONS
                 if page_sums.block and not closing:
                     page_sums.restart()
                 page_sums.block = page_sums.block or closing
@@ -20134,25 +20193,25 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # 累计 or 总计 counted as a transaction (X23 ruling) is
                     # summed and kept apart: a later total may include it or not.
                     _add_to_sums(page_sums, row, candidates,
-                                 (result.get("currency") or "CNY") if counted and result is not None
+                                 (stood.get("currency") or "CNY") if counted and stood is not None
                                  else _written_currency(row, candidates) or "CNY", index, counted,
                                  # A later total may hold the row or leave it out, one that names a kind too (F90).
                                  running=of_kind or counted and _total_candidate(
                                      row, candidates, table_structure_reading.running_total_cell),
-                                 booked=_booked_money(result) if counted and result is not None else None)
-                if (counted and summable and result is not None and table_structure_reading.exported_codes()
-                        and (currency := result.get("currency")) and currency not in _ISO_CURRENCIES):
+                                 booked=_booked_money(stood) if counted and stood is not None else None)
+                if (counted and summable and stood is not None and table_structure_reading.exported_codes()
+                        and (currency := stood.get("currency")) and currency not in _ISO_CURRENCIES):
                     written = [(value, _sum_category(row, candidates, field)) for field in _FOOTER_MONEY_FIELDS
                                for item in candidates.get(field, ()) if (value := _money(_value(row, item), item)[0]) is not None]
-                    money = _booked_money(result)
+                    money = _booked_money(stood)
                     numbers, added = page_sums.open_rows.setdefault(currency, ([], {}))
                     numbers.append(index)
                     for basis, cells in (("booked", [money] if money else [(abs(value), side) for value, side in written]),
                                          ("signed", written)):
                         for value, side in cells:
                             added[basis, side] = added.get((basis, side), Decimal(0)) + value
-                if not counted and record["reason_code"] != table_row_doubts.BALANCE_LINE_REASON and ((
-                        not closing and record["disposition"] in ("unresolved", "non_monetary"))
+                if not counted and stood_for != table_row_doubts.BALANCE_LINE_REASON and ((
+                        not closing and stood_as in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)
                 for asked in (table_structure_reading.TIME_QUESTION_FIELD, table_structure_reading.TAIL_QUESTION_FIELD):
@@ -20264,6 +20323,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
                     overrides[name] = {**overrides[name], **found}
+            directions = {}
+            if counts_told := _counts_told(sign_facts, directions):
+                overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
+                overrides["direction"] = {**overrides["direction"], **directions}
             fallback, held_marks, rescue, postings, prints = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
                 if overrides else None for name in ("fallback", "held_marks", "rescue", "postings", "prints"))
@@ -20281,7 +20344,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      "marks": overrides.get("marks", {})},
                             "extra": fallback or {}, "marks": held_marks or {},
                             "rescue": rescue or {}, "postings": postings or {}, "prints": prints or {}}
-            if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
+            if overrides and (counts_told or overrides["direction"] or overrides["status"] or overrides.get("marks") or overrides.get("asked")
                               or overrides.get("unread") or overrides.get("again") or overrides.get("asked_by")):
                 plan["rows"].clear()
                 plan["records"].clear()

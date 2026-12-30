@@ -4455,8 +4455,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
-                from . import import_row_direction_answer
+                from . import import_answers, import_row_direction_answer
                 import_row_direction_answer.require_counted(session["case_id"], import_id, request)
+                import_answers.require_status(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
@@ -5955,6 +5956,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                     item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
                 if (whose := import_answers.account_choice(item['details'])) is not None:
                     item['table_account'] = whose
+                if (counted := import_answers.status_choice(item['details'])) is not None:
+                    item['row_status'] = counted
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}

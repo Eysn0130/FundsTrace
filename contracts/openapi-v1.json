@@ -8472,6 +8472,16 @@
               }
             ]
           },
+          "row_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowStatusChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_row": {
             "title": "Source Row",
             "type": "integer"
@@ -12956,6 +12966,61 @@
           "rows"
         ],
         "title": "RowDirectionsRequest",
+        "type": "object"
+      },
+      "RowStatusChoice": {
+        "additionalProperties": false,
+        "description": "Whether a row counts, as the user says; ``value`` null where the row asks. ``candidates``: what may be said, of the\nrow alone or also of the other one its question names. ``against``: what the original, as it is read now, says otherwise.",
+        "properties": {
+          "against": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against"
+          },
+          "candidates": {
+            "items": {
+              "enum": [
+                "counted",
+                "not_counted",
+                "both_counted",
+                "neither_counted",
+                "other_not_counted"
+              ],
+              "type": "string"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "counted",
+                  "not_counted",
+                  "both_counted",
+                  "neither_counted",
+                  "other_not_counted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "candidates"
+        ],
+        "title": "RowStatusChoice",
         "type": "object"
       },
       "SameSideDecisionRequest": {

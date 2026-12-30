@@ -3,7 +3,8 @@
 One kind of thing with several fields: ``{member_path, source_row, field, value}``, value None taking the answer back.
 ``direction`` ("in", "out") is read with the original again and may turn the other rows of its table
 (``import_row_direction_answer``). So is ``account``: whether the account printed above a table is the holder's own
-("statement") or another party's ("dealings"), whose rows then wait for want of an own account. Every other field is a ``Field`` that its own module registers: its answer changes
+("statement") or another party's ("dealings"), whose rows then wait for want of an own account. And so is ``status``: whether
+one row counts ("counted", "not_counted"), or which of the two its question names (``table_amount_sign.PAIR_ANSWERS``). Every other field is a ``Field`` that its own module registers: its answer changes
 nothing in the import, is kept and is read by ``told``. All stand in one list of the import's request
 (``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
 details of the row it was given at (``FIELD``), so that a case package holds it.
@@ -12,14 +13,15 @@ import json
 from typing import Callable, NamedTuple
 
 from app import db
-from app.table_amount_sign import QUESTION, USER_ANSWERS as FIELD
+from app.table_amount_sign import ANSWER_AGAINST, PAIR_ANSWERS, QUESTION, USER_ANSWERS as FIELD, valid_question
 
 from . import import_column_decision, import_row_direction_answer, imports
 from .cases import ServiceError
 
 DIRECTION = "direction"
 ACCOUNT = import_column_decision.ACCOUNT
-READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings")}
+STATUS = import_column_decision.STATUS
+READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings"), STATUS: ("counted", "not_counted", *PAIR_ANSWERS)}
 
 
 class Field(NamedTuple):
@@ -46,6 +48,8 @@ def answer(case_id, source_id, items, accounts=None):
             {"member_path": item["member_path"], "source_row": item["source_row"], "direction": item["value"]} for item in items], accounts)
     if field == ACCOUNT:
         return _answer_account(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
+    if field == STATUS:
+        return _answer_status(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     with db.transaction():
         _, request = import_row_direction_answer.original(case_id, source_id)
         given = {(item["member_path"], item["source_row"]): item["value"] for item in items}
@@ -99,6 +103,124 @@ def _answer_account(case_id, source_id, given):
         import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + others,
                                             [(path, row, "") for path, row in sorted(given)])
     return import_row_direction_answer.started(case_id, new_id)
+
+
+def status_choice(details):
+    """What a row says of whether it counts: {"value", "candidates", "against"}, ``value`` None where it asks, or None.
+    ``against``: what its original says otherwise, as it is read now."""
+    asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
+    said = next((item for item in json.loads(details.get(FIELD) or "[]") if item["field"] == STATUS), None)
+    if said is None and asked.get("field") != STATUS:
+        return None
+    pair = said["value"] in PAIR_ANSWERS if said else bool(asked.get("other"))
+    return {"value": said and said["value"], "candidates": sorted(PAIR_ANSWERS) if pair else ["counted", "not_counted"],
+            "against": details.get(ANSWER_AGAINST)}
+
+
+def _status_rows(case_id, source_id, places):
+    """{place: (disposition, details)} of the rows at ``places``."""
+    return {place: (row["disposition"], json.loads(row["details_json"])) for row in db.q_raw(
+        """select member_path,source_row,disposition,details_json from import_records where case_id=? and source_id=?
+           and source_row in (select unnest(?::bigint[]))""", [case_id, source_id, sorted({row for _, row in places})])
+        if (place := (row["member_path"], int(row["source_row"]))) in places}
+
+
+def _answer_status(case_id, source_id, given):
+    """Say whether rows count, or take it back. Every other print of a payment in this import takes its answer too
+    (``of``: the row it was said at), so that none of them counts on by itself."""
+    with db.transaction():
+        old, _ = import_row_direction_answer.original(case_id, source_id)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = import_row_direction_answer.original(case_id, source_id)
+        rows = list(request.get(import_column_decision.ROWS, ()))
+        kept = {(item["member_path"], item["source_row"]): item for item in rows if item.get("field") == STATUS}
+        others = [item for item in rows if item.get("field") != STATUS]
+        # An answer that came with that of another print of the payment is changed where it was given.
+        at = {place: tuple(kept[place]["of"]) if kept.get(place, {}).get("of") else place for place in given}
+        if len(set(at.values())) != len(at):
+            raise ServiceError(422, "answer_invalid", "一次只能回答同一类问题，同一原行只能回答一次")
+        given = {at[place]: value for place, value in given.items()}
+        found, changed, out = _status_rows(case_id, source_id, set(given)), set(given), set()
+        copied = import_row_direction_answer._copies(case_id, source_id, given)
+        now = import_row_direction_answer.now()
+        for place, value in given.items():
+            before = kept.pop(place, None)
+            details = found[place][1] if place in found else {}
+            asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
+            if before is None and asked.get("field") != STATUS:
+                raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            other = before.get("other") if before else asked.get("other")
+            if value is not None and value not in (PAIR_ANSWERS if other else ("counted", "not_counted")):
+                raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
+            if value == (before or {}).get("value"):
+                raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
+            for copy in [copy for copy, item in kept.items() if tuple(item.get("of") or ()) == place]:
+                kept.pop(copy)
+                changed.add(copy)
+            if value is None:
+                continue
+            said = {"field": STATUS, "at": now}
+            kept[place] = {"member_path": place[0], "source_row": place[1], "value": value, **said, **({"other": other} if other else {})}
+            gone = {place} if value in ("not_counted", "neither_counted") else set()
+            if value in ("neither_counted", "other_not_counted"):
+                gone.add((place[0], other))
+            out |= gone
+            prints = {**copied, **import_row_direction_answer._copies(case_id, source_id, gone - {place})}
+            asking = _status_rows(case_id, source_id, set(prints.get(place, ()))) if place not in gone else {}
+            for row in {place, *gone}:
+                for copy in prints.get(row, ()):
+                    if copy in given or copy == place:
+                        raise ServiceError(422, "answer_invalid", "同一笔的两行不能分别回答")
+                    # A print that asks nothing counts by itself, which an answer that it counts leaves as it is.
+                    if row in gone or (json.loads(asking[copy][1].get(QUESTION) or "{}")).get("field") == STATUS:
+                        kept[copy] = {"member_path": copy[0], "source_row": copy[1], "value": "not_counted" if row in gone else "counted",
+                                      **said, "of": list(place)}
+                        changed.add(copy)
+        if shared := _counts_elsewhere(case_id, source_id, out | {place for place in changed if kept.get(place, {}).get("value") == "not_counted"}):
+            raise ServiceError(409, "answer_shared", f"“{shared}”里也有这一笔，那一份没有疑问，仍会计入。请先核对或撤回那一份导入，再指定不计入")
+        import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + others,
+                                            [(path, row, "") for path, row in sorted(changed)])
+    return import_row_direction_answer.started(case_id, new_id)
+
+
+def _counts_elsewhere(case_id, source_id, places):
+    """The name of another import whose print of one of these rows counts and asks nothing about it, or None: that one is
+    no doubt of the row's, and would count on. One that asks as well is answered in its own import."""
+    for row in db.q_raw("""select r.member_path,r.source_row,s.filename,m.details_json from import_records r
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flow_sources other on other.case_id=l.case_id and other.flow_id=l.flow_id and other.source_id<>l.source_id
+            join import_source_operations o on o.case_id=other.case_id and o.source_id=other.source_id and o.active
+            join import_sources s on s.case_id=other.case_id and s.source_id=other.source_id
+            join import_records m on m.case_id=other.case_id and m.source_id=other.source_id and m.record_no=other.source_row
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[])) order by s.filename""",
+                        [case_id, source_id, sorted({row for _, row in places})]) if places else ():
+        if (row["member_path"], int(row["source_row"])) in places and (status_choice(json.loads(row["details_json"])) or {"value": ""})["value"] is not None:
+            return row["filename"]
+    return None
+
+
+def said_to_count(request):
+    """The rows an answer that is just being written says count."""
+    given = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way == ""}
+    return {place for item in request.get(import_column_decision.ROWS, ()) if item.get("field") == STATUS
+            and item["value"] in ("counted", "both_counted", "other_not_counted") and (place := (item["member_path"], item["source_row"])) in given}
+
+
+def require_status(case_id, source_id, request):
+    """Inside the write: a row just said to count does, or asks what else it lacks; one said not to is out."""
+    given = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way == ""}
+    items = [item for item in request.get(import_column_decision.ROWS, ()) if item.get("field") == STATUS
+             and (item["member_path"], item["source_row"]) in given]
+    counted = said_to_count(request)
+    left = ({(item["member_path"], item["source_row"]) for item in items} - counted) | {
+        (item["member_path"], item["other"]) for item in items if item["value"] in ("neither_counted", "other_not_counted")}
+    if not items:
+        return
+    for place, (disposition, details) in _status_rows(case_id, source_id, counted | left).items():
+        if place in counted and disposition not in ("imported", "duplicate") and not (disposition == "unresolved" and QUESTION in details):
+            raise ServiceError(409, "answer_unread", "这一行另有内容读不出，按所选答案仍不能计入，原记录未改动")
+        if place in left and disposition in ("imported", "duplicate", "unresolved"):
+            raise ServiceError(409, "answer_unread", "按所选答案仍会计入这一行，原记录未改动")
 
 
 def write(case_id, source_id, request, places=()):

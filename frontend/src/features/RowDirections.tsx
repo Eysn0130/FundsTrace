@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ImportJob, RowDirectionPage } from '../../../contracts/api-v1';
+import type { ImportJob, RowDirectionPage, RowStatusChoice } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 import { Modal } from '../components/Modal';
@@ -26,6 +26,14 @@ export type TableAccount = 'statement' | 'dealings' | null;
 export async function settleTableAccount(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, value: TableAccount, signal: AbortSignal): Promise<ImportJob> {
   if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
   return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'account', value }] }, signal)).import_id, '本方账号', signal);
+}
+
+export type RowStatus = RowStatusChoice['value'];
+
+/** Say whether one original row counts, or which of the two its question names, or take it back. */
+export async function settleRowStatus(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, value: RowStatus, signal: AbortSignal): Promise<ImportJob> {
+  if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+  return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'status', value }] }, signal)).import_id, '是否计入', signal);
 }
 
 async function finished(client: FundsCaseClientV1, importId: string, what: string, signal: AbortSignal): Promise<ImportJob> {
@@ -68,6 +76,16 @@ export function TableAccountSelect({ value, place, disabled, onChange }: { value
     onChange={event => onChange((event.target.value || null) as TableAccount)}>
     <option value="">待定</option><option value="statement">本方账号</option><option value="dealings">对方账号</option>
   </select>;
+}
+
+const statusNames: Record<NonNullable<RowStatus>, string> = { counted: '计入', not_counted: '不计入', both_counted: '两行都计入', neither_counted: '两行都不计入', other_not_counted: '只计入本行' };
+
+/** ``choice.against``: what the original says otherwise, shown beside the answer that stands. */
+export function RowStatusSelect({ choice, place, disabled, onChange }: { choice: RowStatusChoice; place: string; disabled: boolean; onChange: (value: RowStatus) => void }) {
+  return <><select className="ft-row-direction" aria-label={`${place}是否计入`} aria-description={choice.against ?? undefined} value={choice.value ?? ''} disabled={disabled}
+    onChange={event => onChange((event.target.value || null) as RowStatus)}>
+    <option value="">待定</option>{choice.candidates.map(value => <option key={value} value={value}>{statusNames[value]}</option>)}
+  </select>{choice.against && <small>{choice.against}</small>}</>;
 }
 
 /** Every row of the case whose direction its original leaves open, the answered ones included. */

@@ -165,6 +165,7 @@ OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
 USER_ANSWERS = "user_answers"     # on the row that asks: what the user said of its table beside a direction (services.import_answers)
 DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question decides its direction or its account too
+ANSWER_AGAINST = "user_answer_against"     # beside the user's word on whether a row counts: what the original, as it is read now, says otherwise
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
 FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)
@@ -320,7 +321,7 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY, USER_ANSWERS))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY, USER_ANSWERS, ANSWER_AGAINST))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
@@ -1345,10 +1346,12 @@ def of_table(asked, header):
     return json.dumps({**json.loads(asked), "table": header}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+# What may be said of a row and the one its question names: both count, neither does, or only the other is out.
+PAIR_ANSWERS = frozenset(("both_counted", "neither_counted", "other_not_counted"))
 TWO_ENDED_REASON = "两端式表的负数没有本方一侧作参照，收付方向原据不足"
 
 
-def question(candidates, cells, reason, field="direction", table=None):
+def question(candidates, cells, reason, field="direction", table=None, other=None):
     """The registered 2+1 question: the cells it needs and the directions it may choose.
 
     field "direction" chooses the own account's in/out; "orientation" chooses
@@ -1356,8 +1359,9 @@ def question(candidates, cells, reason, field="direction", table=None):
     "currency" whether the money is CNY; "account" whose the rows are, the
     account's of the part above or the one stated between the two, or whether the
     table is a statement of the account above it or lists dealings with its holder
-    (``table``: its header row); "party" which column's number is the other party's own."""
-    return json.dumps({"policy": QUESTION_POLICY, **({"table": table} if table else {}), "field": field, "candidates": sorted(candidates),
+    (``table``: its header row); "party" which column's number is the other party's own; "status" whether the row counts, or, where the reason
+    names a second row (``other``: its original row), which of the two (``PAIR_ANSWERS``)."""
+    return json.dumps({"policy": QUESTION_POLICY, **({"table": table} if table else {}), **({"other": other} if other else {}), "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1435,7 +1439,7 @@ def valid_question(value):
     except (TypeError, ValueError):
         return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
-               "status": {"counted", "not_counted"}, "currency": {"cny", "other"},
+               "status": PAIR_ANSWERS if isinstance(item, dict) and type(item.get("other")) is int else {"counted", "not_counted"}, "currency": {"cny", "other"},
                "account": {"above", "stated", "statement", "dealings"}}.get(
         item.get("field") if isinstance(item, dict) else None)
     if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
