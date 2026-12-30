@@ -19,9 +19,8 @@ from math import prod
 import datetime as dt
 import json
 
-from app import balance_chain, counterparty, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
+from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
-from app.table_printed_party import clearer
 from . import import_posting_overlap as overlap
 
 PLAN_KEY = "_relisted_rows"
@@ -35,8 +34,6 @@ OWN_NAME = "own_name"
 OWN_NUMBER = "own_number"
 # Marks a row that writes another party than its posting was booked with, or a blank (counterparty_copies).
 PARTY = "party"
-# Columns that number the pages of a statement.
-PAGE_NUMBERS = frozenset(("页码", "页号", "页次", "页数", "页"))
 # Of one written time: how many ways to count its batches are all tried, and balances it may have opened with.
 WALKS_TRIED, OPENINGS_TRIED = 64, 4
 
@@ -210,23 +207,6 @@ def _tables_of(plan, by_position):
     return tables, headed, lines
 
 
-def _lines(rows, ordinals=()):
-    """What each line of a sheet writes, but for the columns ``ordinals``."""
-    lines = [tuple("" if index in ordinals else (table._text(cell), getattr(cell, "formula", False), table._text(getattr(cell, "stored", None)))
-                   for index, cell in enumerate(line)) for line in rows]
-    # Blank lines and cells at the end say nothing.
-    lines = [line[:max((place + 1 for place, cell in enumerate(line) if cell and cell[0]), default=0)] for line in lines]
-    while lines and not lines[-1]:
-        lines.pop()
-    return lines
-
-
-def _ordinals(rows, header, numbers):
-    """The columns of a table that only count its rows (``numbers``: their lines)."""
-    return {index for index, name in enumerate(overlap._row_numbers_named(tuple(map(table._text, rows[header - 1])), rows, header, (), numbers))
-            if table._norm(name) in overlap._ROW_ORDINAL}
-
-
 def same_tables(plan, by_position, sheets_of):
     """``{position: (position, note)}``: the rows of a table the upload holds twice, the same in every cell.
 
@@ -262,7 +242,17 @@ def same_tables(plan, by_position, sheets_of):
     wanted = {name for group in whole for name, _ in group} | {name[0] for group in parts for name, _ in group}
     if not wanted:
         return {}
-    said, written = {}, _lines
+    said = {}
+
+    def written(rows, ordinals=()):
+        lines = [tuple("" if index in ordinals else (table._text(cell), getattr(cell, "formula", False), table._text(getattr(cell, "stored", None)))
+                       for index, cell in enumerate(line)) for line in rows]
+        # Blank lines and cells at the end say nothing.
+        lines = [line[:max((place + 1 for place, cell in enumerate(line) if cell and cell[0]), default=0)] for line in lines]
+        while lines and not lines[-1]:
+            lines.pop()
+        return lines
+
     for member, rows in sheets_of(wanted):
         said[member] = written(rows)
         ends = [0]
@@ -274,7 +264,9 @@ def same_tables(plan, by_position, sheets_of):
             # What closes the table before stands above the next one's title.
             if start and tail and above[:len(tail)] == tail:
                 above = above[len(tail):]
-            ordinals = _ordinals(rows, header, [*map(row_of, tables.get((member, header), ()))])
+            ordinals = {index for index, name in enumerate(overlap._row_numbers_named(
+                tuple(map(table._text, rows[header - 1])),
+                rows, header, (), [*map(row_of, tables.get((member, header), ()))])) if table._norm(name) in overlap._ROW_ORDINAL}
             while above and not above[0]:
                 above.pop(0)
             said[member, header] = above, written(rows[header:end], ordinals)
@@ -292,142 +284,6 @@ def same_tables(plan, by_position, sheets_of):
                         found[pos] = first, (f"本行与同一次导入内{note}第{row_of(first)}行逐格相同，是同一张表再列一遍，"
                                              "与该行是同一笔，不新增资金。")
     return found
-
-
-def _overlap(first, second):
-    """How many of the last of ``first`` are the first of ``second``, in the same order: the most that are."""
-    joined = [*second, None, *first[-len(second):]]
-    lengths = [0]
-    for item in joined[1:]:
-        length = lengths[-1]
-        while length and joined[length] != item:
-            length = lengths[length - 1]
-        lengths.append(length + (joined[length] == item))
-    return lengths[-1]
-
-
-def page_heads(plan, by_position, sheets_of, taken):
-    """``(proved, asked)`` of the first rows under a repeated header that are the last rows before it once more, the same in
-    every cell and in the same order (coordinator rulings of 2026-12-29): a page that begins with the end of the page before.
-
-    ``proved``: ``{position: (position, note)}``. The balances run on through these rows, and together the rows move the account:
-    paid once more, they would leave other balances. They count once, whatever their clock. ``asked``: ``{position:
-    (position, header row)}``, where the rows add up to nothing or no balance tells: both count, and one question is asked for the
-    page. Rows equal to earlier ones that do not stand right before the header are not looked at. ``taken``: rows of a table told
-    to be another's copy.
-    """
-    if all(len(document.get("header_rows") or ()) < 2 for document in plan["documents"]):
-        return {}, {}
-    tables, headed, lines_of = _tables_of(plan, by_position)
-    found = []
-    for member, headers in headed.items():
-        for before, header in zip(headers, headers[1:]):
-            first, second = (tables.get((member, at), ()) for at in (before, header))
-            if not first or not second or not taken.keys().isdisjoint((first[-1], second[0])):
-                continue
-            facts = [[(by_position[pos].get("_occurrence_scope") if overlap._declared(by_position[pos].get("_occurrence_scope")) else "",
-                       _facts(by_position[pos])) for pos in positions] for positions in (first[-len(second):], second)]
-            if many := _overlap(*facts):
-                found.append((member, before, header, first, second, many))
-    if not found:
-        return {}, {}
-    sheets, unread = dict(sheets_of({member for member, *_ in found})), defaultdict(list)
-    for record in plan["records"]:
-        if record["disposition"] in ("unresolved", "review") and record["source_row"] is not None:
-            unread[record["member_path"]].append(record["source_row"])
-    headings = defaultdict(list)
-    for column in plan.get("mapping_evidence") or ():
-        if column.get("field") == "balance":
-            headings[column.get("member_path")].append(column.get("column"))
-    proved, asked = {}, {}
-    for member, before, header, first, second, many in found:
-        tail, head, told = first[-many:], second[:many], True
-        if rows := sheets.get(member):
-            if _lines([rows[before - 1]]) != _lines([rows[header - 1]]):
-                continue
-            aside = set().union(*(_ordinals(rows, at, [lines_of[pos] for pos in positions]) for at, positions in ((before, first), (header, second))))
-            aside |= {index for index, cell in enumerate(rows[header - 1]) if table._norm(table._text(cell)) in PAGE_NUMBERS}
-            told = all(_lines([rows[lines_of[pos] - 1]], aside) == _lines([rows[lines_of[kept] - 1]], aside) for pos, kept in zip(head, tail))
-        # A line nobody read between them may be a payment, but for one that writes a single cell, as a page's number.
-        missing = any(lines_of[tail[0]] < line < lines_of[head[-1]] and (not rows or sum(bool(cell[0]) for cells in _lines([rows[line - 1]]) for cell in cells) > 1)
-                      for line in unread[member])
-        proof = (not missing and bool(headings[member]) and all(map(balance_chain.eligible_heading, headings[member]))
-                 and _runs_on(plan, by_position, first, second[many:], tail))
-        if proof and told and rows:
-            proved.update({pos: (kept, f"本行是重复表头下面再印的上一页末行，与同表第{lines_of[kept]}行逐格相同，交易后余额也相同，账户只变动过一次，"
-                                 "与该行是同一笔，不新增资金。") for pos, kept in zip(head, tail)})
-        elif proof or told:
-            # A cell nobody read that differs shows two rows, unless the balance says that the account moved once.
-            asked.update({pos: (kept, header) for pos, kept in zip(head, tail)})
-    return proved, asked
-
-
-def told_two(case, plan, pairs):
-    """Those of ``pairs`` (positions of two rows of the upload) that the user's standing answer calls two payments."""
-    if not pairs:
-        return set()
-    from app import same_side_pairs
-    decisions = same_side_pairs._decisions(case)
-    replaced = {decision["supersedes"] for decision in decisions}
-    decisions = [decision for decision in decisions if decision["decision_id"] not in replaced and decision["actor"] == "user"]
-    digests = {member["member_path"]: member["sha256"] for member in plan["members"]} if decisions else {}
-    found = set()
-    for pair in pairs:
-        one, other = ((digests.get(entry["member_path"]), entry["source_row"]) for pos in pair for entry in [plan["records"][pos - 1]])
-        said = None
-        for decision in decisions:
-            left, right, group = ({identity[3:] for identity in decision[side]} for side in ("left", "right", "group"))
-            if one in left and other in right or one in right and other in left:
-                said = decision["verdict"]
-            elif {one, other} <= group and decision["verdict"] == "separate":
-                said = "separate"
-        if said == "separate":
-            found.add(pair)
-    return found
-
-
-def _runs_on(plan, by_position, first, rest, tail):
-    """Whether the balances prove that the rows ``tail``, the last of ``first``, were not paid a second time right after.
-
-    ``rest``: the rows that follow the repeated ones. Of every account the balance after each row of the tail is the
-    one before it, moved by its amount, in one of the two orders a statement is printed in: a bank that prints the balance of the day
-    beside each row proves nothing. And the tail moves the account, so that rows paid once more would start from another balance."""
-    ledgers, wanted = defaultdict(list), set(tail)
-    for pos in (*first, *rest):
-        row, details = by_position[pos], plan["records"][pos - 1]["details"]
-        change, balance = same_ledger_repeat.movement(row), same_ledger_repeat.decimal(row.get("balance"))
-        if change is not None and details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK:
-            change = -change    # The balance states what is owed.
-        if pos in wanted and (not change or balance is None or not row.get("self_account")):
-            return False
-        ledgers[row.get("self_account") or "", row.get("currency") or ""].append((pos, change, balance))
-    for lines in ledgers.values():
-        places = [place for place, (pos, *_) in enumerate(lines) if pos in wanted]
-        if not places:
-            continue
-
-        def runs(step):
-            """Whether the row at ``place + step`` left the balance each row starts from. One without such a row, the first of
-            the statement, is told by the row that goes on from it."""
-            held = [place for place in places if 0 <= place + step < len(lines)] or [
-                place for place in (places[0] - step,) if 0 <= place < len(lines)]
-            return bool(held) and all(None not in (lines[place][1], lines[place][2], lines[place + step][2])
-                                      and lines[place + step][2] + lines[place][1] == lines[place][2] for place in held)
-        if not (runs(-1) or runs(1)) or not sum(lines[place][1] for place in places):
-            return False
-    # A payment, its return and the payment again may be printed again whole, or by their last row alone with a return and a
-    # payment that were made after it: where the first rows of the tail are its last ones too and what stands behind them adds
-    # up to nothing, the balances run on either way.
-    facts, moved = [_facts(by_position[pos]) for pos in tail], {pos: (key, change) for key, lines in ledgers.items() for pos, change, _ in lines}
-    for many in range(1, len(tail)):
-        if facts[:many] == facts[-many:]:
-            left = defaultdict(int)
-            for pos in tail[many:]:
-                key, change = moved[pos]
-                left[key] += change
-            if not any(left.values()):
-                return False
-    return True
 
 
 def _holders(case, accounts):
@@ -1053,19 +909,12 @@ def _by_cells(case, plan, by_position, session, snapshot, excluded):
     return found
 
 
-def _party_account(row):
-    """The other party's account of a row. A cell that stands for none (an exported null, 无, -) names nobody, as a blank one."""
-    account = row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or ""
-    return account if counterparty.given(account) else ""
-
-
 def _written(row, still=frozenset()):
     """What a row writes beside its own account, moment, amount and side (``posting_prints.agree``)."""
     other = "payee" if _own_side(row) == "payer" else "payer"
     balance, number = row.get("balance"), overlap._number_reading(overlap.stated_trade_no(row))
-    name = row.get(other + "_name") or ""
     return {"own": {own_of(row)},
-            "number": number, "digits": overlap._merged(number), "account": _party_account(row), "name": name if counterparty.given(name, name=True) else "",
+            "number": number, "digits": overlap._merged(number), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
@@ -1166,10 +1015,8 @@ def candidates(case, incoming, history, replays):
                [row.get("trade_time_utc") or row["trade_time"] for row in wanted], [row["amount"] for row in wanted],
                [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
-               [_party_account(row) for row in wanted],
+               [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
                [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
-    named = lambda row: (row.get("payee_name" if _own_side(row) == "payer" else "payer_name") or "")
-    companies = {row["_source_row"] for row in wanted if named(row) and clearer(named(row))}
     asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                      unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
                      unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
@@ -1177,7 +1024,6 @@ def candidates(case, incoming, history, replays):
     booked = """(v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
               and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own and (v.payer_account=v.self_account)=w.paid"""
     there = "case when w.paid then v.payee_account else v.payer_account end"
-    there = f"(case when {counterparty.sql_given(f'({there})')} then {there} else '' end)"
     # A crowd: rows and flows of one account, moment, amount and side that could make more pairs than are compared.
     # They are never paired in the database, whose work would grow with the square of their number.
     crowds = {row["crowd"]: row["rows_of"] for row in db.q_raw(f"""
@@ -1189,12 +1035,10 @@ def candidates(case, incoming, history, replays):
         apart = [[value for pos, value in zip(columns[0], column) if pos in crowded] for column in columns]
         columns = [[value for pos, value in zip(columns[0], column) if pos not in crowded] for column in columns]
         pairs = _crowd_pairs(
-            # The payment company one of the two names is no other counterparty (posting_prints.agree): as if it were not written.
-            crowds, {row["pos"]: {**row, "other": "" if row["pos"] in companies else row["other"]} for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
-            [{**row, "other": "" if row["name"] and clearer(row["name"]) else row["other"]} for row in db.q_raw(f"""
-                         with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
-                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number,case when w.paid then v.payee_name else v.payer_name end "name"
-                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case])])
+            crowds, {row["pos"]: row for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
+            db.q_raw(f"""with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
+                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number
+                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case]))
         flows = {row["id"]: row for row in db.q_raw(
             f"select id,{','.join(FIELDS)} from flows where case_id=? and id in (select unnest(?::bigint[]))",
             [case, sorted({flow for _, flow in pairs})])} if pairs else {}
@@ -1203,16 +1047,12 @@ def candidates(case, incoming, history, replays):
     if columns[0]:
         for row in db.q_raw(f"""
                 with {asked}
-                select w.pos,v.id,(w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal) meets,
-                       {",".join("v." + name for name in FIELDS)}
+                select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
                 from flows v join w on {booked}
                 where v.case_id=? and (v.balance is null or w.bal is null or v.balance=w.bal)
-                  and (w.other='' or {there} in ('',w.other) or v.balance=w.bal or w.number<>'' and v.trade_no=w.number)""",
+                  and (w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)""",
                             [*columns, case]):
-            pos, meets, name = row.pop("pos"), row.pop("meets"), named(row)
-            # The payment company one of the two names is no other counterparty, beside one number or balance (posting_prints.agree).
-            if meets or bool(name and clearer(name)) != (pos in companies):
-                found[pos][row["id"]] = row
+            found[row.pop("pos")][row["id"]] = row
     return found
 
 
@@ -1678,13 +1518,6 @@ def one_by_balance(case, pairs, vouched=()):
     return {pair for pair in pairs if written.keys() >= set(pair) and one(*pair)}
 
 
-def unmoved(case, accounts):
-    """Own accounts of the case whose written balance never follows their postings (``still_accounts``)."""
-    return {row["own"] for row in db.q_raw("""select self_account own from flows where case_id=? and self_account in (select unnest(?::varchar[]))
-        and balance is not null and amount<>0 group by 1 having min(balance)=max(balance) and (max(balance)=0
-          or count(distinct (trade_time_utc is not null,coalesce(trade_time_utc,trade_time),amount,payer_account=self_account))>1)""", [case, sorted(accounts)])}
-
-
 def balance_tells_nothing(case, by_position, positions, excluded=()):
     """Of these rows, those whose balance proves no one posting: their account's never moves, or the same amount moved
     the other way at the written time (a day where the row writes the day alone), here or among the registered flows."""
@@ -2023,8 +1856,7 @@ def relisted(plan, incoming, by_position, actual, records, roles, prints, moved,
         return alike.get(first, -first) if equal(pos, first) else -pos
 
     def equal(*positions):
-        # A row told before the others to be a print, of a table or a page, was compared there in every cell and is not among them.
-        same = {original_cells(actual.get((records[at].member, records[at].number))) for at in positions if at in records}
+        same = {original_cells(actual.get((records[at].member, records[at].number))) for at in positions}
         return len(same) == 1 and None not in same
     for pos in sorted((*by_position, *unposted)) if members else ():
         if (key := ledger(pos))[0] not in members or not key[1]:

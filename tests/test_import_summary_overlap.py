@@ -20,6 +20,8 @@ from test_import_summary_agreement import _ledger, _offers, _submit, measured  #
 from test_mirror_pending_groups import export_import
 from test_posting_prints import asked, counted
 
+pytestmark = pytest.mark.usefixtures("remark_headings_left_open")
+
 
 def _data(heading=None, *, first="100101", known=False, ending="\n"):
     data = _ledger("摘要" if known else "业务附言").decode().splitlines()

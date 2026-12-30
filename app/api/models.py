@@ -1499,11 +1499,9 @@ class SameSidePairCandidate(ContractModel):
     kept: Literal["left", "right", "other"] | None = None
     amount_difference: Amount | None = None
     # Where one table lists the same rows under two own numbers, one answer
-    # (or taking it back) holds for this many rows of these two numbers. No
-    # accounts: two files list them. The amounts of one side, by currency.
+    # (or taking it back) holds for this many rows of these two numbers.
     covers_rows: int | None = None
     covers_accounts: list[str] | None = None
-    covers_amounts: dict[str, Amount] | None = None
 
 
 class SameSidePairPage(ContractModel):

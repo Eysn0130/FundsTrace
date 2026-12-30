@@ -327,35 +327,16 @@ def first_page(case_id):
                  sort="time_desc")
 
 
-def _unread_columns(case_id, rows):
-    """What the tables of these original rows hold in columns no rule reads, one sentence each. The first payment of a table
-    keeps the list (``table_unseen_headings.UNREAD_COLUMNS``), so an exported case that is opened again says it too."""
-    from app.table_unseen_headings import UNREAD_COLUMNS, read_unread_note
-
-    notes = []
-    for source, path, at in dict.fromkeys((row["source_id"], row["member_path"], row["source_row"]) for row in rows if row["member_path"] is not None):
-        found = raw_query(f"""select arg_max(json_extract_string(details_json,'$.{UNREAD_COLUMNS}'),record_no) said from import_records
-            where case_id=? and source_id=? and member_path=? and record_no<=? and contains(details_json,'"{UNREAD_COLUMNS}"')""",
-                          [case_id, source, path, at])[0]["said"]
-        columns, total = (read_unread_note(found) if found else None) or ((), 0)
-        if columns:
-            names = list(dict.fromkeys(f"「{heading}」" if heading else f"第 {column} 列" for column, heading in columns))
-            notes.append("所在表未读取的列：" + "、".join(names[:12]) + (f" 等 {total} 列" if len(names) > 12 or total > len(columns) else "") + "。")
-    return notes
-
-
 def _reading_notes(row):
     """What the reading of one original row left out of the payment, one sentence each: a clock that is not its time,
-    a 同上 that names nobody, a party printed elsewhere, and another own number the row writes (identity_complement)."""
-    from app import identity_complement, table_printed_party
+    a 同上 that names nobody, and another own number the row writes (identity_complement)."""
+    from app import identity_complement
 
     details = json.loads(row["details_json"] or "{}")
     place = f"原第 {row['member_row']} 行：" if row["member_row"] is not None else ""
     notes = []
     read = json.loads(details.get("table_structure_basis") or "{}")
     notes += [read[kind] for kind in ("clock", "ditto") if read.get(kind)]
-    if party := details.get(table_printed_party.NOTE):
-        notes.append(party)
     marks = json.loads(details.get(identity_complement.CONFLICT_FIELD) or "[]")
     others = dict.fromkeys(mark["heading"] for mark in marks if mark.get("kind") == "differs" and mark.get("heading")
                            and not re.search("对方|对手|对端|付款|收款|转出|转入", mark["heading"]))
@@ -445,7 +426,6 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
                                     if row["current_event_reason"] == "time_basis_incomparable" else
                                     {"current_event_state": "conflict"} if row["current_event_state"] == "conflict" else {})})
         from .. import account_keys
-        readings = [*account_keys.readings(cid, observed), *dict.fromkeys(note for row in rows for note in _reading_notes(row)),
-                    *dict.fromkeys(_unread_columns(cid, rows))]
+        readings = [*account_keys.readings(cid, observed), *dict.fromkeys(note for row in rows for note in _reading_notes(row))]
     return {"case_id": case_id, "flow_id": flow_id, "items": items, "total": total, "page": page, "page_size": page_size,
             "account_readings": readings}
