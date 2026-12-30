@@ -1044,6 +1044,8 @@ to {
   padding-top: var(--space-12)
 }
 :where(.funds-trace) .row-directions-dialog td { vertical-align: middle }
+:where(.funds-trace) .row-directions-dialog td small { display: block; white-space: normal }
+:where(.funds-trace) .row-direction-cells > span { display: block; overflow-wrap: anywhere }
 :where(.funds-trace) .row-directions-dialog { width: min(1040px,calc(100vw - 32px)) }
 :where(.funds-trace) .row-directions-dialog .table-scroll { max-height: min(60vh,560px); overflow: auto }
 :where(.funds-trace) .ft-row-direction {
@@ -1051,6 +1053,7 @@ to {
   padding: 0 var(--space-8);
   font-size: var(--font-size-body)
 }
+:where(.funds-trace) .ft-row-status > small { display: block; padding-block: var(--space-4); white-space: normal }
 :where(.funds-trace) .ft-table-account > span { display: block; padding-block: var(--space-4) }
 :where(.funds-trace) .verification-dialog .source-empty { padding-block: var(--space-8) }
 :where(.funds-trace) .verification-dialog .modal-footer { margin-top: var(--space-8) }

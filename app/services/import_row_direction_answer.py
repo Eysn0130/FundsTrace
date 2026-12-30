@@ -486,9 +486,10 @@ def require_counted(case_id, source_id, request):
 
 
 def draw(case_id, source_id, request):
-    """Put the rows just given a direction on every canvas that holds all the other records of their import, which
+    """Put the rows just given a direction, or said to count, on every canvas that holds all the other records of their import, which
     named them only as waiting (``open_rows``). A canvas the user chose some records for is left as chosen."""
-    places = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way}
+    from . import import_answers
+    places = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way} | import_answers.said_to_count(request)
     if not places:
         return
     answered = {row["flow_id"] for row in db.q_raw("""select r.member_path,r.source_row,f.flow_id from import_records r
@@ -560,10 +561,16 @@ PAGE_SIZE = 50
 
 
 def listed(case_id, page=1):
-    """One page of the case's rows whose direction the original leaves open: those that wait, then those answered."""
+    """One page of the case's rows whose direction, or whether they count (``row_status``), the original leaves open:
+    those that wait, those that count meanwhile (``counted_as``, ``covers``), then those the user decided."""
     with db.read_lock():
-        items = [*({**row, "direction": None} for row in source_ledger.open_rows(case_id)), *source_ledger.answered_rows(case_id)]
+        items = [*({**row, "direction": None} for row in [*source_ledger.open_rows(case_id), *source_ledger.counted_rows(case_id)]),
+                 *source_ledger.answered_rows(case_id)]
     fields = ("source_id", "record_no", "member_path", "source_row", "filename", "trade_time", "amount", "currency", "summary",
-              "note", "direction")
-    return {"case_id": str(case_id), "page": page, "page_size": PAGE_SIZE, "total": len(items),
-            "items": [{key: item[key] for key in fields} for item in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]}
+              "note", "direction", "party")
+    return {"case_id": str(case_id), "page": page, "page_size": PAGE_SIZE, "total": len(items), "items": [{
+        **{key: item[key] for key in fields},
+        "cells": [{"heading": cell["heading"], "raw": cell["raw"]} for cell in item.get("cells", ()) if cell["raw"]],
+        **{key: item[key] for key in ("counted_as", "covers") if key in item},
+        **({"row_status": {"value": item.get("value"), "candidates": ["counted", "not_counted"], "reason": item["note"]}}
+           if item.get("field") == "status" else {})} for item in items[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]]}
