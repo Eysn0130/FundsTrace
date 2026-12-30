@@ -1220,3 +1220,9 @@ Verified 3089324bd6bff424c58550f767e50a1ce87f92ba. opening_history reproduced it
 dual_checks --record verified 36 public arithmetic controls, including twelve ties resolved by the additional rule, six retained stock decisions, eighteen holds and 24 public matrix denials. Digest e625d7547871a9e0dbda39aaa8c781f7293f13911048cbf63a0d2b7794819b05. A preliminary file-count probe expected 24 and 27 entries and failed. Direct enumeration established 26 distinct public dependencies and three additional publications for the subsequent lock. Verified all source paths and required call signatures. No study enrolled yet.
 
 Next verify the public controls, then commit the public four-book plan. Require the actual application, observation publication and scoring workflow to pass on those open cases before any separate draw.
+
+### Public dual-currency enrollment · 2026-12-30 07:13 UTC
+
+Verified 9e18fc7543bc9b01729a38238c4225a826661173. dual_checks reproduced the exact 36-book arithmetic controls and 24 matrix denials. dual_public --prepare created one four-book enrollment. Matched each of its 26 pinned dependencies, the existing Rust executable and all product trees against the published files. Plan digest 3423535a16c48d188fb80a241297bf01d10a7e9fbe0b785f7e1508396a918751. No real or simulated model use.
+
+Run dual_public --run apply once after remote verification. Continue cold, retire and empty once each. Require --observe, remote verification, --verify and --report. Never start dual_new until the entire public workflow passes.
