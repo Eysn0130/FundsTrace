@@ -94,3 +94,27 @@ def test_a_card_whose_days_show_the_order_asks_nothing():
         lines.append([f"2026-05-0{at + 1}", amount, held, f"60009900000000005{at:02d}"])
     owns, _, asked = read(lines)
     assert len(owns) == 6 and not asked
+
+
+THEIRS = "6200990000000000500"
+
+
+@pytest.mark.parametrize("above, own", [
+    ([["对方户名", "虚构乙", "账号", THEIRS]], None), ([["收款人：虚构乙", f"账号：{THEIRS}"]], None), ([[f"对方户名：虚构乙 账号：{THEIRS}"]], None),
+    ([["收款人：虚构乙"], ["开户行：虚构银行"], [f"账号：{THEIRS}"]], None), ([["对方信息"], ["户名：虚构乙", f"账号：{THEIRS}"]], None),
+    ([["Payee: Yi", f"Account No: {THEIRS}"]], None), ([["付款方：虚构公司", f"账号：{THEIRS}"]], None),
+    ([[f"户名：虚构甲 账号：{OWN} 对方户名：虚构乙 账号：{THEIRS}"]], OWN), ([["对方户名：虚构乙", f"账号：{THEIRS}", "户名：虚构甲", f"账号：{OWN}"]], OWN),
+    ([[f"对方户名：虚构乙 对方账号：{THEIRS} 账号：{OWN}"]], OWN), ([["对方信息"], ["户名：虚构乙", f"账号：{THEIRS}"], ["户名：虚构甲", f"账号：{OWN}"]], OWN),
+    ([["收款：100.00 付款：200.00"], [f"账号：{OWN}"]], OWN), ([["客户名称：对方科技有限公司", f"账号：{OWN}"]], OWN), ([[f"账号：{OWN}", "收款人：虚构乙"]], OWN),
+    ([["付款人：虚构甲"], ["查询期间：2026-01-01至2026-02-01"], [f"账号：{OWN}"]], OWN)])
+def test_the_number_of_the_other_party_above_the_table_is_never_the_own_account(above, own):
+    held, lines = 5000, [*above, ["交易时间", "交易金额", "收付标志", "对方账号", "账户余额"]]
+    for at in range(6):
+        held += 100 + at if at % 3 else -(100 + at)
+        lines.append([f"2026-05-0{at + 1} 08:01:02", 100 + at, "收" if at % 3 else "付", f"60009900000000005{at:02d}", held])
+    out = io.StringIO()
+    csv.writer(out).writerows(lines)
+    plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    assert [row["self_account"] for row in plan["rows"]] == ([own] * 6 if own else [])
+    asked = plan["documents"][0].get(table_import.COLUMN_QUESTIONS) or []
+    assert [(question["reason_code"], question["rows"]) for question in asked] == ([] if own else [("unknown_table", 6)])

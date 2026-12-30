@@ -957,6 +957,59 @@ def _replaced_number(rows, text, number):
     return None
 
 
+_OTHER_PARTY_LABEL = (r"(?:交易)?(?:对方|对手|对端)(?:方|单位|客户)?(?:账户)?(?:户名|名称|姓名|全称)?|(?:收款|付款|往来|汇款)(?:方|人|单位|客户)(?:账户)?(?:户名|名称|姓名|全称)?"
+                      r"|(?:收款|付款|汇款)(?:账户)?(?:户名|名称|姓名)|(?:payee|payer|beneficiary|counter\s?-?party|remitter)(?:'s)?(?:\s*name)?")
+_PARTY_STEP = re.compile(
+    rf"(?P<theirs>(?:交易)?(?:对方|对手|对端|收款|付款|往来|汇款)(?:方|人|单位|客户)?(?:银行)?(?:[账帐卡][户戶]?号码?))\s*[:]?\s*[\d*][\d* \-]{{6,}}[\d*]"
+    rf"|(?P<section>(?:交易)?(?:对方|对手|对端|收款|付款|往来)(?:方|人|单位|客户)?(?:账户)?(?:信息|资料))"
+    rf"|(?P<other>(?<![^\W\d_])(?:{_OTHER_PARTY_LABEL}))(?=\s*(?::|$)|\s)"
+    rf"|(?P<own>(?:本方|我方|本户|本人|户主|持卡人|开户人|申请人)|(?P<name>(?:客户|账户|单位|公司)(?:名称?|姓名)|户名))"
+    rf"|(?P<number>(?<![\d*])[\d*](?:[ \-]?[\d*]){{7,}}(?![\d*]))", re.I)
+_OF_A_BANK_ONLY = re.compile(r"\s*(?:开户|所属|收款|付款)?(?:银?行|网点|机构)(?:名称?|行?号|地址)?\s*(?::.*)?", re.S)
+
+
+def without_other_party(rows, text):
+    """``rows`` in the same places, without the numbers that stand behind another party's name (ruling of 2026-12-30).
+
+    对方户名：虚构乙 账号：6000…, 收款人：虚构乙 with 账号：6000… beside or below it, 对方信息 above 户名 and 账号: 账号 alone does
+    not say there whose it is, the name before it does. The holder's own name (户名, 本方) ends it, and so does a number
+    that itself says 对方账号."""
+    kept, state, taken = [], None, False
+    for row in rows:
+        cells = [unicodedata.normalize("NFKC", text(cell)) for cell in row or ()]
+        written = [cell for cell in cells if cell.strip()]
+        if state and (taken or not written):
+            state, taken = None, False
+        carried, changed, steps = state, None, 0
+        for column, cell in enumerate(cells):
+            cut = []
+            for found in _PARTY_STEP.finditer(cell):
+                steps += 1
+                if found["theirs"]:
+                    state, taken = None, False
+                elif found["section"]:
+                    state, taken = "section", False
+                elif found["other"]:
+                    alone = len(written) == 1 and not cell[found.end():].strip(": ")
+                    state, taken = "section" if alone else "name", False
+                elif found["own"]:
+                    if state == "name" or not found["name"]:
+                        state, taken = None, False
+                elif state:
+                    taken = True
+                    cut.append(found.span())
+            if cut:
+                changed = changed or list(row)
+                for start, end in reversed(cut):
+                    cell = cell[:start] + cell[end:]
+                changed[column] = cell
+        if carried == "name" and state == "name" and not taken and not (
+                steps and any(found["other"] for cell in cells for found in _PARTY_STEP.finditer(cell))) and not all(map(_OF_A_BANK_ONLY.fullmatch, written)):
+            state = None  # Another line of words stands between: what follows is no longer that party's.
+        kept.append(changed or row)
+    return kept
+
+
 def own_account(rows, text):
     """The own account that the rows above a header state, or None without one.
 
@@ -966,6 +1019,8 @@ def own_account(rows, text):
     count only where no own account is labelled; the caller decides whether
     the table lets a query condition be the own one (F48).
     """
+    if clocks_and_parties():
+        rows = without_other_party(rows, text)
     stated = _stated_numbers if whole_own_number() else _stated
     cells = stated(rows, text, "account")
     query = not cells
@@ -1025,6 +1080,8 @@ def split_own_number(text):
 
 def stated_own_numbers(rows, text):
     """The own or query numbers some lines state whole, each by its key (number_key)."""
+    if clocks_and_parties():
+        rows = without_other_party(rows, text)
     return frozenset(_number_key(cell["value"]) for kind in ("account", "query", *(("later account",) if clocks_and_parties() else ())) for cell in _stated_numbers(rows, text, kind)
                      if cell["whole"])
 
