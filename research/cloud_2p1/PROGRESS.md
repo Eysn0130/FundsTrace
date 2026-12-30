@@ -1024,3 +1024,11 @@ Next keep the v1 failure binding. Use a separate read-only population check of t
 Verified 3610359dfe135c34cdb4910962575b7ca6e237ca. Preserved the first interrupted ledger check and all unchanged data. The public posting_diagnosis_spec test initially failed because an unrelated strict-reader refusal returned before the independent money check. Public probes reproduced that early return. The separate reader now always checks payment postings, including refused positions. The original reader is unchanged. Final public result 34 rejected changes and 20 independently preserved template failures. No trial data in test design or enrollment.
 
 POSTING_DIAGNOSIS.md fixes literal coverage, eligibility and the reporting sequence. No key or new product operation. Next run the diagnostic once against the protected published comparison. Retain strict refusals separately from payment accounting and never substitute this observation for a frozen result.
+
+### Financial accounting results · 2026-12-30 04:08 UTC
+
+Verified 3ae857afb8ba9647ba188a7b9e72a56849e4e99c. posting_diagnosis --record passed. Aggregate SHA-256 3ce1bf48728fc7774fcd4e4020ddbb36c1ce017d11dc4a1f0d2e5ed2b18b04d0. Per arm, 22 unchanged strict checks passed and two issuer checks refused because declared fields on two physical rows differed from reconstructed values. The affected groups were withheld. The v1 aggregate still failed. The independent literal check reconciled 36 observations in each arm, four folds, 32 retained and 16 after withdrawing the first book. No missing unit here. Keep the four earlier currency discrepancies.
+
+Each arm also covered 34 import movements and 40 tracing postings. Four applied tracing windows had 12 targets and 28 subset checks, eight unique and 20 ambiguous. Three subsets showed that gross equality alone did not force that exposure. The original truth remains locked. No additional actions from this reader.
+
+Next verify this aggregate after remote publication. Then start the separate registered six-position native measurement once with the unchanged product leases and deadlines. The public report at e2ecb95b68d978f1018e100de1b9b6a96e9d9ce3 has not changed.

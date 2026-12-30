@@ -422,3 +422,15 @@ The digest receipt at `b9248ef4ab3fdddb47f2065f8e834ca785aab289` preceded the la
 * One tracing position had no live question. Six paired attempts retain the exact original guard refusal, two partial transports each and no chat. The remaining paired measurement reached blind and investigative sends. Four chat requests included two tool-result deliveries, then a timeout with no matched terminal. Do not infer model use, a proof, or even the absence of a specific source from delivery counts alone.
 
 Across 24 inputs, 23 singles completed and nine first pairs completed. Of those nine, one investigation timed out. Fourteen paired transports failed before chat. No terminal or model write earned credit. There is no measured improvement in the application readbacks. The [original comparison](BLIND_EVIDENCE.md) remains incomplete and its truth locked. Correctness, false adoptions, avoidable abstentions and genuine unknowns for this population remain unscored. None of these counts changes the historical public timeout pair or the separate six-position study.
+
+### Financial consistency of those readbacks
+
+[Strict failure and protocol](INCIDENT_LEDGER.md) · [Independent follow-up](POSTING_DIAGNOSIS.md) · [Aggregate](posting_diagnosis.json).
+
+The first strict ledger audit failed on reconstruction of a physical payment row. There is no successful v1 report. The separate diagnostic applied the original check to all 72 financial observations and compared literal source cells separately. Each arm produced the same counts on the same inputs.
+
+* Import covered 34 posted movements from four actions and four unresolved columns. Both the exact unit totals and physical before and after changes were checked.
+* Payment kept both original strict denials per arm. Two physical rows carried declarations that differed from the constructor's reconstruction. Both affected groups were withheld. No decision was credited from a mismatched declaration. Of 36 physical observations, four were folded and 32 retained. Sixteen survived the first withdrawal. All amounts reconciled to explicit units in this cohort. This finding cannot resolve the four earlier currency discrepancies in [the separate regression](UNIT_SCOPE.md).
+* Tracing covered 40 postings, including 24 later debits. Four windows remained unresolved. In the other four, independent checks covered 12 targets and 28 nonempty subsets. Three windows had prior funds. Eight subset bounds were unique and 20 ambiguous. In three subsets, an exact gross match did not force that level of exposure.
+
+The per-position strict pass counts are 8, 6 and 8 of eight in the respective domains per arm. Retain the two template refusals per arm. The supplementary accounting check cannot identify a correct decision from the closed reference, add an adoption, or claim zero incorrect adoptions.
