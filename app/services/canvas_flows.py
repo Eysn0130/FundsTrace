@@ -606,6 +606,10 @@ def _unseen(db, value):
                           "payer_name,payer_account,payee_name,payee_account,peer_name,peer_account)),lower(?))", [value]).fetchone()[0]
 
 
+# The numbers no record of the case names, under whichever end they were read.
+_NAMELESS = """select key from parties where account is not null
+    and party not in (select q.party from party_names n join parties q using(key) where n.name<>'')
+    and key not in (select key from party_names where (whole,coalesce(number,key)) in (select whole,coalesce(number,key) from party_names where name<>''))"""
 # A day whose time of day the original leaves open is kept as its midnight, which is no hour (`_clockless`).
 _CLOCKED = "(flow_no not in (select flow_no from clockless)"
 
@@ -1673,6 +1677,9 @@ class Flows:
         for name, words in (("payer", "付款方"), ("payee", "收款方"), ("party", "对方")):
             if name in given and (name != "party" or given[name] not in OWN_WORDS):
                 test(words, {name}, "kind is null" if given[name] in OWN_WORDS else "payer_key is null or payee_key is null" if name == "party" else f"{name}_key is null")
+                if given[name] not in OWN_WORDS and not re.fullmatch(r"[\dA-Za-z*＊\s-]*\d[\dA-Za-z*＊\s-]*", given[name]):
+                    # Asked for by name: a number that has a name anywhere in the case goes by that (`canvas_sums.ask`).
+                    test(words + "户名", {name}, " or ".join(f"{side}_key in ({_NAMELESS})" for side in (("payer", "payee") if name == "party" else (name,))))
         if not tests:
             return []
         fixed, values, _ = _where({key: value for key, value in given.items() if not any(key in names for _, names, *_ in tests)})

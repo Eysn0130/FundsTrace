@@ -57,6 +57,26 @@ def test_what_else_the_original_does_not_state_stands_beside_the_sum(case):
     assert "没有写明" not in ask(case, payer="合成甲") and "没有写明" not in ask(case)
 
 
+def test_a_number_nobody_names_stands_beside_a_sum_asked_for_by_name(client, make_case):
+    """Named by another record of the case it is that person's or another's, and is counted or left out by that."""
+    nobody = ("6222000000000091", "")
+    rows = [(B, "100.00"), ((B[0], ""), "20.00"), (C, "3.00"), ((C[0], ""), "0.40"), (nobody, "7000.00"), (nobody, "500.00")]
+    made = int(make_case("Synthetic nameless"))
+    accepted(client, made, [("a.csv", csv_rows([{
+        "交易流水号": f"NOB{n:04}", "交易时间": f"2026-06-0{n} 10:00:00", "本方账号": OWN[0], "本方户名": OWN[1], "付款账号": OWN[0], "付款人名称": OWN[1],
+        "收款账号": who[0], "收款人名称": who[1], "交易金额": amount, "交易币种": "CNY", "摘要": "货款"} for n, (who, amount) in enumerate(rows, 1)]))], scope_bank=None)
+    beside = "另有 2 笔 CNY 7,500.00 原件没有写明{}户名，不能确定是否符合，没有计入。"
+    try:
+        for given, word in (({"payee": "合成乙"}, "收款方"), ({"party": "合成乙"}, "对方"), ({"payer": "本方", "payee": "合成乙", "order": "时间从早到晚", "limit": 10}, "收款方")):
+            said = ask(made, **given)
+            assert "2 笔" in said and "120.00" in said and beside.format(word) in said and said.count("没有写明") == 1 and "| 7,000.00 |" not in said, (given, said)
+        # Asked for by number, or not at all, no name is missing.
+        for given in ({"payee": B[0]}, {"payer": "本方"}, {}, {"payer": "合成甲"}):
+            assert "没有写明" not in ask(made, **given), given
+    finally:
+        case_database.release(made)
+
+
 def test_the_answer_to_the_question_has_the_payments_whose_hour_is_stated(client, case, desktop):  # noqa: F811
     held = {"case_id": case, "analysis_revision": analysis_snapshot.revision(case)}
     for tool, target in (("case_db_summary", {"payer": "本方", "clock_from": "22:00", "clock_to": "01:00"}), ("case_db_query", {
