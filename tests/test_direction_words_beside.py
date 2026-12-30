@@ -3,7 +3,7 @@ import io
 
 import pytest
 
-from app import table_import
+from app import table_amount_sign, table_import
 
 OWN = "6200990000000000001"
 
@@ -121,3 +121,25 @@ def test_the_code_of_cash_or_transfer_denies_no_direction():
 def test_one_word_on_receipts_and_payments_alike_is_the_side_of_the_balance(heading):
     """贷 beside every balance of an ordinary account, with more payments than receipts (found with PR 914's tests)."""
     assert counts(read(heading, ("贷", "贷"))) >= 11 and counts(read(heading, ("贷", "贷"), debt=False)) >= 11
+
+
+def test_a_flag_a_balance_contradicts_leaves_the_words_of_another_table_heard():
+    """One table's row in doubt took the place of the words beside the other: the whole file was refused (2026-12-30)."""
+    def lines(own, flags):
+        balance = 50000
+        for number, flag in enumerate(flags):
+            into, amount = number % 3 == 0, 200 + number * 7
+            balance += amount if into else -amount
+            yield f"2024-03-{number + 1:02d} 09:30:05,{amount}.00,{flag or ('收' if into else '付')},{own},60009900000000000{number % 4 + 11},{balance}.00"
+    # The seventh row says 付 and its balance rises.
+    flagged = "\n".join(["交易时间,交易金额,收付标志,账号,对方账号,余额", *lines("6200990000000000027", [*[None] * 6, "付", *[None] * 5])])
+    denied, balance = ["交易时间,交易金额,标记,账号,对方账号,余额"], 80000
+    for number in range(12):
+        into, amount = number % 3 == 0, 100 + number * 7
+        balance += -amount if into else amount
+        denied.append(f"2024-04-{number + 1:02d} 09:30:05,{amount}.00,{'收' if into else '付'},{OWN},60009900000000000{number % 4 + 11},{balance}.00")
+    for text in (flagged + "\n\n" + "\n".join(denied), "\n".join(denied) + "\n\n" + flagged):
+        plan = table_import.parse(io.BytesIO((text + "\n").encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+        doubted = [record for record in plan["records"] if table_amount_sign.ROW_DOUBT_REASON in str(record["details"])]
+        assert len(doubted) == 1 and doubted[0]["disposition"] == "accepted"
+        assert {row["self_account"] for row in plan["rows"]} == {"6200990000000000027"} and len(plan["rows"]) == 12
