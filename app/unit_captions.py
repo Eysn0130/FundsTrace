@@ -8,8 +8,10 @@ with the question about the unit. 元 changes no figure and holds nothing.
 import re
 import unicodedata
 from bisect import bisect_right
+from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 
 from . import table_import as source
 
@@ -61,6 +63,7 @@ def _flat(cell):
     text = source._raw(cell)
     # (精确到分) says how the sums are written, 合计 23 笔 how many rows there are.
     text = re.sub(r"[(（\[【]\s*精确到分\s*[)）\]】]", "", re.sub(r"[‘’`]", "'", unicodedata.normalize("NFKC", text)).strip() if isinstance(text, str) else "")
+    text = re.sub(r"([单單単]位|(?<![a-z])unit)\s*;", r"\1:", text, flags=re.I)  # 单位；万元 is written for 单位：万元.
     return re.sub(r"(合计|总计|共计)\s*[:：]?\s*(\d{1,7})\s*([笔条])", r"\1\2\3", text)
 
 
@@ -272,6 +275,40 @@ def unread_lines(rows, header_rows=()):
         if found := unread_beside(row, below):
             return number, *found
     return None
+
+
+# A sum in words of a larger unit: 合计：4,290.22 万元, 收入合计 3000千元.
+_TOTAL = re.compile(r"(?:合计|总计|共计|小计|总额|余额|结余)[^\d]{0,12}(?:\d{1,7}[笔条][^\d]{0,6})?([\d,]+(?:\.\d+)?)\s*((?:[十百千]?万|[万萬]?[亿億]|[百千])[元圆圓])")
+
+
+def total_in_another_unit(rows):
+    """(line, unit, text) of a total written in 万元 whose figure is the plain sum of a column, of one side of it, or its
+    last balance: the column is then counted in 万元 as well, though no line says so. 合计：0.43 万元 of 4,290.22 is not."""
+    totals, lines = [], []
+    for number, row in enumerate(rows, 1):
+        if any(source._time(cell) is not None for cell in row or ()):
+            lines.append([source._text(cell) for cell in row])
+            continue
+        for cell in row or ():
+            totals += [(number, found[2], found[0], Decimal(found[1].replace(",", ""))) for found in _TOTAL.finditer(_flat(cell))
+                       if Decimal(found[1].replace(",", ""))]
+    if not totals:
+        return None
+    sums = set()
+    for column in range(max(map(len, lines), default=0)):
+        cells = [(line, Decimal(text)) for line in lines if column < len(line)
+                 and re.fullmatch(r"[-+]?\d{1,15}(?:\.\d+)?", text := line[column].replace(",", "").lstrip("¥￥"))]
+        if not cells:
+            continue
+        sums |= {abs(sum(figure for _, figure in cells)), sum(abs(figure) for _, figure in cells), abs(cells[0][1]), abs(cells[-1][1]),
+                 sum(figure for _, figure in cells if figure > 0), -sum(figure for _, figure in cells if figure < 0)}
+        for other in range(max(map(len, lines))):  # 收入合计 beside one column of amounts and another that writes 收 or 付.
+            sides = defaultdict(Decimal)
+            for line, figure in cells:
+                sides[line[other] if other < len(line) else ""] += abs(figure)
+            if len(sides) == 2:
+                sums |= set(sides.values())
+    return next(((number, unit, text) for number, unit, text, figure in totals if figure in sums), None)
 
 
 def of_notes(rows):
