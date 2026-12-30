@@ -439,7 +439,7 @@ def holder_and_number(rows, text):
     return ({"row": at, "column": first, "value": name, "label": "户名"}, {"row": at, "column": second, "value": number, "label": "账号"})
 
 
-_NO_HOLDER = re.compile(r"号|编码|代码|流水|电话|手机|凭证|税|证件|合计|笔|金额|余额|日期|时间|对方|对手|查询|打印|明细|清单|对[账帐]单|no\.?$|number|\bid\b", re.I)
+_NO_HOLDER = re.compile(r"号|^(?:(?:交易|业务|支付|商户|借款|贷款)?(?:订单|合同|批次|文件|任务|工单|案件|单据|票据|标识))$|编码|代码|流水|电话|手机|凭证|税|证件|合计|笔|金额|余额|日期|时间|对方|对手|查询|打印|明细|清单|对[账帐]单|no\.?$|number|\bid\b", re.I)
 
 
 _A_BANK = re.compile("银行|銀行|支行|分行|营业[部厅室]|營業[部廳]|网点|網點|分理处|储蓄所|信用社|信用联社|农商行|邮储|bank|branch", re.I)
