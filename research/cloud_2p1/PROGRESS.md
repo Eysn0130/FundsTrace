@@ -1184,3 +1184,9 @@ Next perform the single cold read, retire and final empty processes on this same
 Verified ca0b5e2a5a2b9c217b1acf22369b90703d72a309. opening_trial --run cold completed all twenty positions. Reverified the apply and cold witnesses and all file digests in a private recovery copy of the closed synthetic application. The copy contains no reference and is not an execution target. Public aggregate review in progress, four groups of historical inconsistency checks passed. No new authority or score.
 
 Next run retire and empty on the original enrolled store in fresh processes. Rebuild all four receipt sets and publish the aggregate bindings before any synthetic reference comparison.
+
+### Registered retirement · 2026-12-30 07:02 UTC
+
+Verified 4357c6e5ee97abd679c86a00b69e15e089796740. opening_trial --run retire completed all twenty books and exited zero on the original registered store. The retained snapshot was never opened by the application. The public Git review independently reconciled every historical position against the original proof and application sets. No change to the original scorer or reference access.
+
+Next run the separate empty stage once. Require exact operation coverage, closed evidence grants and an empty financial state before publishing the stage commitments. The enrollment remains locked.
