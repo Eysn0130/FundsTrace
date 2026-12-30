@@ -49,8 +49,8 @@ def before(monkeypatch, database=None):
                        lambda: bool(table_structure_reading.active()) and table_structure_reading._since(15))
         yield
     if database is not None:
-        database.x("""update import_sources set readings_json=replace(readings_json,
-            'amount-sign-reading-v29','amount-sign-reading-v28')""")
+        database.x("update import_sources set readings_json=regexp_replace(readings_json,'amount-sign-reading-v[0-9]+','amount-sign-reading-v28')")
+        assert not database.q_raw("select 1 from import_sources where readings_json is null or not contains(readings_json,'amount-sign-reading-v28')")
 
 
 def times(client, cid):
