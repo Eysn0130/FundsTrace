@@ -2,7 +2,7 @@
 
 ## Persistent goal and ownership
 
-Active research goal · implementation and verification in progress. Read the newest entry at the end for current results and the next step. Earlier checkpoints are linked below.
+The 2026-12-30 stage is closed. Read the [final handover](HANDOVER.md#final-handover) and M99 for measured results, limits and resumption conditions. The earlier plans below are historical.
 
 Build and exercise an independent Rust crate for incremental indexing and scene updates in the actual G6 4.8.19 workspace. Use an isolated adapter, browser harness and existing authoritative reads. Leave financial computation and decisions with the application. Evaluate Wasm or a Worker on matched evidence, including copy and scheduling costs.
 
@@ -285,3 +285,11 @@ The serial V6 edit matrix started with the natural 320-edit series. Next audit i
 The [interim handover](HANDOVER.md) records the verified branch, V6 inputs, earlier controls, reproduction, fallback and separate source, visual, interaction, latency and memory results. M76 reconciled `05b3a32c` and its diagnostics. M97 was documentation only. The original 8000 evidence, strict failures and reverse profiles remain intact.
 
 Closeout supersedes the pending experiment list. The only active workload is the submitted serial edit matrix, including its preset 8002 control. The queue is guarded against starting more browser runs. Next audit that matrix and its two existing reports once, record all available results and any missing work in the final handover, verify the remote and stop.
+
+## M99 · 2026-12-30 UTC · stage closed
+
+[The final handover](HANDOVER.md#final-handover) records the measured code and interim checkpoint, reproduction steps, rollback, latency, input, memory, source and visual results. The frozen V6 serial series completed all 240 boundary edits and 80 preset control edits. Independent checks of the completed records reproduced the latency summaries, stage medians for indexing and rendering, worst gaps and combined RSS maxima. The V6 digest and four existing drawer log digests matched.
+
+Strict parity exited 1. Both cross-arm and same-arm reports had 40 failures in 160 comparisons, all at 7999 with different G6 order. Of those 40, pixels differed in 23 cross-arm and 17 repeat pairs. All edit camera model digests, hit identities and label positions matched across arms. The independent pan series still differed on 83 of 96 images at each size. Natural selection and drawer-close differences, source limitations and slower p95 results remain recorded. No production adoption is recommended.
+
+The queue stopped at its next preflight without starting another browser. No further experiments are scheduled. A separately authorized continuation should begin from this handover and the saved failing positions at 7999. Keep source authority, captions, selection and cold reopen as independent checks.
