@@ -278,13 +278,15 @@ def summary(case_id, groups):
             continue
         beside = {row for one in held for row in one["facts"].get("beside", ())}
         sums = Counter()
-        for one in held:
+        # Number and sum are of what "the same" would write, and of nothing else.
+        answerable = [one for one in held if not one["oversize"] and even(one["facts"]) and not one["facts"].get("answer_contradicted")]
+        for one in answerable:
             sums[one["facts"]["currency"]] += mirror_pairs.Decimal(one["facts"]["amount"]) * one["facts"]["pair_count"]
-        found[key] = {"id": held[0]["key"], "questions": len(held), "payments": sum(one["facts"]["pair_count"] for one in held),
+        found[key] = {"id": held[0]["key"], "questions": len(held), "payments": sum(one["facts"]["pair_count"] for one in answerable),
                       "sums": [{"currency": currency, "amount": format(amount, ".2f")} for currency, amount in sorted(sums.items())],
                       "leaning": not any(one["facts"].get("only_amount_and_time") for one in held),
                       "beside": len(beside - in_question(beside)),
-                      "uneven": sum(one["oversize"] or not even(one["facts"]) for one in held), "oversize": sum(bool(one["oversize"]) for one in held)}
+                      "uneven": len(held) - len(answerable), "oversize": sum(bool(one["oversize"]) for one in held)}
     answers = _given(case_id) if any(group["verdict"] for group in groups) else {}
     for group in groups:
         if group["verdict"] and (held := answers.get(_step_of(answers, map(int, group["member_ids"])))) and len(held) > 1:

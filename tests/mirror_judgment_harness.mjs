@@ -786,7 +786,7 @@ test('the questions of two books are answered together once, and each stays by i
   assert.deepEqual([same.verdict, same.locked, apart.verdict, apart.locked, more.length], ['same', false, 'separate', false, 0]);
   for (const text of ['待定 7 处', '可能重复 8 笔', 'CNY 900.00', '1 处两侧条数不同，仍须逐笔认定']) assert.ok(same.html.includes(text), text);
   assert.ok(markupHtml([coupled('g1', COUPLE), coupled('g2', COUPLE)]).match(/data-group="g2"/), 'the single questions are still listed');
-  assert.deepEqual(coupleButtons([coupled('g1', { ...COUPLE, uneven: 7 })]).map(one => one.locked), [true, false]);
+  assert.deepEqual(coupleButtons([coupled('g1', { ...COUPLE, uneven: 7, payments: 0, sums: [] })]).map(one => one.verdict), ['separate']);
   assert.deepEqual(coupleButtons([coupled('g1', { answered: 7 }, { verdict: 'separate' })]).map(one => one.verdict), ['open']);
   assert.equal(coupleButtons([coupled('g1', undefined)]).length, 0);
   const vague = coupleButtons([coupled('g1', { ...COUPLE, uneven: 0, beside: 3, leaning: false })])[0].html;

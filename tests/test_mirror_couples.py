@@ -125,7 +125,8 @@ def test_a_payment_without_its_counterpart_stays_as_it_is_and_an_uneven_question
     two[-1:-1] = [_row(B, A, 1, "2041-03-21 10:00:30", "88.00", "", "SYN-TWR", account=Y)]
     cid = _case(client, make_case, one, two)
     rows, couple = _asked(cid)
-    assert rows == 15 and couple["questions"] == 7 and couple["uneven"] == 1
+    # The number and the sum are of what one answer writes.
+    assert rows == 15 and couple["questions"] == 7 and couple["uneven"] == 1 and couple["payments"] == 6 and couple["sums"][0]["amount"] == "345.00"
     _answer(client, cid, "same").raise_for_status()
     assert len(_rules(cid)) == 6
     [left] = _open(cid)
