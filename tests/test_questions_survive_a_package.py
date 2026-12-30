@@ -112,6 +112,10 @@ CASES = {
                                               ("2030-01-02 09:00:00", OWN, "消费", "出", "100.00", "900.00"))],
     "rows, perhaps of another table": ["\n".join(map(",".join, [another_table.HEAD, *another_table.ledger(another_table.OWN), another_table.UNKNOWN["words"],
                                                                 *another_table.ledger(another_table.LATER, 7000)])) + "\n"],
+    "status, a total that fits nothing": [_lines(("交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "摘要", "交易状态"),
+                                                 ("2026-01-05 10:00:00", OWN, PEER, "出", "60.00", "CNY", "消费", "成功"),
+                                                 ("2026-01-06 10:00:00", OWN, PEER, "出", "40.00", "CNY", "消费", "失败"),
+                                                 ("2026-01-07 00:00:00", OWN, "", "出", "90.00", "CNY", "合计", "成功"))],
     "direction, a debt": ["\n".join(["贷款账户明细", *loans._table()]) + "\n"],
     "account": [_accounts()],
     "account, printed above a ledger": [_lines(("供应商往来明细账", *[""] * 4), (f"开户银行：中国银行  账号：{OWN}", *[""] * 4),
@@ -267,6 +271,10 @@ def test_every_kind_of_question_has_an_example(written):
             plan = table_import.parse(io.BytesIO(raw), suffix=suffix, _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True,
                                       _structure_reading=True, _amount_sign=True, _source_name="流水" + suffix)
             kept |= {key for record in plan["records"] for key in record["details"] if key.endswith("_question")}
+    # Asked only of a row the user had said counts (test_row_counts_answers takes this one through a package).
+    with table_import.region_readings(row_counts={("table.csv", 4): ("counted", None)}):
+        table_import.parse(io.BytesIO(CASES["status, a total that fits nothing"][0].replace("90.00", "60.00").encode()), suffix=".csv",
+                           _structure_reading=True, _amount_sign=True, _source_name="流水.csv")
     assert _writing_places() - written == set(), "add a case to CASES that is asked at each of these lines"
     assert _kept_fields() - kept == set(), "add a case to CASES whose row keeps each of these"
 
