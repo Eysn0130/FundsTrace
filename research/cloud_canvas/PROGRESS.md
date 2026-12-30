@@ -165,3 +165,11 @@ The reversed pair is active. Next verify it, then the two 8001 blocks and the in
 Subsequent page p95 was 3408.1 ms on full JS and 3985.7 ms on Rust. Maximum observed frame gaps were 827.4 and 698.3 ms. Combined RSS reached 1863.12 and 1870.33 MiB respectively. Foreground counts and bytes matched but service tails differed. The original interrupted log still has its recorded digest. These series stay separate.
 
 Both 8001 blocks are next in the same serial queue. Verify source coverage, input and frame tails, memory and strict differences. Then compare actual item and shape fields on crossed orders, use the isolated drawing controls and continue direct access, editing, lifetime and regression checks.
+
+## M80 · 2026-12-30 UTC · first 8001 pair
+
+[The first block](BOUNDARY.md#8001-by-block) passed the checked source and page comparisons and differed on 170 model, projection, drawing and image fields. Later page p95 measured 3702.9 ms for full JS and 3250.9 ms for Rust, while Rust's mixed Enter p95 was higher. Both profiles retained 8000 node and 8001 relationship references through each edit. The same counts returned after the first walk with no change in documents, DOM nodes or listeners.
+
+An independent sweep of foreground starts and ends reproduced the request coverage and timing rows at all ten completed profiles. [The earlier 7999 profiles](BOUNDARY.md#7999-by-block) show the variation within a size. No extra timing runs were added.
+
+The reversed 8001 pair is active. Next verify all four profiles and both strict reports, then run the isolated drawing and field comparisons, account and direct pan controls, followed by the remaining V6 checks.

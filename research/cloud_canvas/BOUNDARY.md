@@ -96,6 +96,17 @@ For the mixed account the median difference from Enter to the first page changed
 | fan | 36 | 13 | 18 | 0 | 0 | 920 | 0 | 0 | 2 | 2 |
 | unknown | 7 | 13 | 1 | 0 | 0 | 440 | 0 | 0 | 0 | 0 |
 
+### 7999 by block
+
+Rechecking the same four profiles with the [block definitions below](#fresh-8000-series-by-block) gave these results. Each row is already counted above. The full JS ID server p95 rose from 929.3 to 1446.2 ms between blocks, with no change in endpoint or graph size. These service variations limit comparisons across time and account counts.
+
+| Block | Arm | Mixed coverage | Later coverage | Later outside p95 ms | ID server p95 ms | Account server p95 ms | Later p95 ms | Worst gap ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Full JS | 98.64% | 91.32% | 132.8 | 929.3 | 1013.1 | 1793.6 | 348.5 |
+| 1 | Rust | 98.61% | 91.01% | 145.3 | 890.0 | 1072.1 | 1795.2 | 364.1 |
+| 2 | Rust | 98.62% | 91.16% | 154.2 | 1114.0 | 1102.4 | 2081.7 | 381.4 |
+| 2 | Full JS | 98.67% | 91.82% | 172.0 | 1446.2 | 1581.1 | 2677.0 | 422.8 |
+
 ## Interrupted 8000 series
 
 This was the first attempt at the complete 8000 protocol. At the next Cloud session the worktree and branch were clean at `05b3a32c`. The original runner was no longer active. Its log ended after the fan visit on walk six of the last full JS profile. No 8001, access or header log existed for this queue. The intact 7999 series above remains the primary 7999 result.
@@ -237,3 +248,12 @@ Rust had higher mixed, edge, fan, subsequent page, article and pick p95 values. 
 | edge | 3 | 13 | 1 | 0 | 0 | 200 | 0 | 0 | 0 | 0 |
 | fan | 36 | 13 | 18 | 0 | 0 | 920 | 0 | 0 | 2 | 2 |
 | unknown | 7 | 13 | 1 | 0 | 0 | 440 | 0 | 0 | 0 | 0 |
+
+## 8001 by block
+
+The first pair reproduced the 170 differences seen at 8000. Both model digests, both orders and all ten fan images differed. The 35110 row appearances and 20 unknown originals across ten walks agreed between arms. Mixed Enter p95 reached 23895.0 ms on full JS and 29283.2 ms on Rust. Later page and ID server p95 moved in the opposite direction. Use the [same definitions](#fresh-8000-series-by-block) and keep the two blocks separate.
+
+| Block | Arm | Mixed coverage | Later coverage | Later outside p95 ms | ID server p95 ms | Account server p95 ms | Later p95 ms | Worst gap ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Full JS | 98.66% | 92.24% | 266.6 | 1957.4 | 2046.2 | 3702.9 | 582.2 |
+| 1 | Rust | 98.65% | 92.28% | 233.5 | 1833.3 | 2473.7 | 3250.9 | 509.9 |
