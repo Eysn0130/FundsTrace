@@ -207,3 +207,9 @@ Direct pan pilots are active. Next check them and the additional 8001 contract, 
 [Two direct-pan pilots](PAN.md) reached every expected target with the original controls and zero translation error. Both renderers verified 52 observation appearances at 80 accounts and 1022 at 600. The strict tests retained four and 55 issues. At 600 three fan captions still touched other text. Edge model differences persisted on return. One paired bitmap differed on return from a read. Read-pass gesture p95 was 2243.7 ms on full JS and 2767.7 ms on Rust.
 
 The hover tests have started. The 8001 account probe, large drawing controls and crossed full walks follow in the same serial queue. Next verify those outputs before running the original camera and header controls, edit, offline, interaction, duration and regression suites. The initial account scan remains unchanged.
+
+## M86 · 2026-12-30 UTC · hover option on both renderers
+
+At 1000 and 1001 relationships [the centered comparison](ORDER.md#centered-fan-results) matched all five views at each common hover setting. Turning the repaint on changed only the live fan image after drawer close by 103379 and 17973 pixels respectively on both renderers. One guarded draw restored the reference at each size. The original configuration comparison still failed. Raw and viewport full draws agreed here. A separate neighboring-camera test requires an actual change in traversal. Thirteen unit checks and a negative option check passed. The live neighbor test is pending.
+
+[The 8001 discovery control](ACCOUNT.md) also matched all 1506 ordered rows and metadata at both limits. Subsequent verification keeps the original 50-row requests through the large drawing, page and camera comparisons. Next verify the large profiles, the added camera and hover controls, followed by direct and alternate access, edits, offline, gestures, lifetime and regression checks.

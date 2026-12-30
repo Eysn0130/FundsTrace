@@ -77,3 +77,20 @@ python -B "$R/fan_close_lab.py" --wasm "$W" --n 1001 --size 501 --strict
 ```
 
 This is a third experiment. Each run observes one natural projection sequence on full JS and replays it on three new browsers, recomputing and verifying the graph each time. The loopback document handler toggles only the existing workbench hover script for each renderer. Each arm makes a single walk. The fan close is captured before redrawing. Raw uses G6's full draw. Viewport draws with the application's visible group and reading order. Both must reproduce on a second draw, preserving all models, shape checks, camera, focus and hit evidence. The following unknown visit starts from a controlled viewport draw, so it cannot serve as a natural-order control. Later model reports also identify changed property types without logging their contents.
+
+### Centered fan results
+
+The first two runs isolated the difference to the hover option in these profiles. On either renderer a single guarded draw changed the selected fan bitmap after the drawer closed. Every cross-renderer comparison at the same setting matched all five views, page checks and original articles. Switching the option on each renderer reproduced the difference from full JS off to Rust on. Each strict run exited 1 because the original configurations still differ. Both full draw procedures agreed on this camera.
+
+| Accounts | Pixels different with option changed | Live vs raw off / on | Live vs viewport off / on | Raw vs viewport |
+| --- | --- | --- | --- | --- |
+| 1000 | 103379 | 103379 / 0 | 103379 / 0 | 0 |
+| 1001 | 17973 | 17973 / 0 | 17973 / 0 | 0 |
+
+### Camera with a local counterparty
+
+```bash
+python -B "$R/fan_close_lab.py" --wasm "$W" --n 1001 --size 501 --neighbor --strict
+```
+
+In the earlier centered dense camera, the only visible node group was the source. The application can instead bring local directions to the front when their targets are in the camera. This additional test zooms and translates the **camera only** after drawer close, bringing the source and a named counterparty to 16% and 84% of the canvas width. It moves a real pointer to the fan and away, then checks the resulting live image before redrawing. It requires the target to be in the direction set, the same visible groups in both draws and at least one changed traversal slot. The test reports failure if it cannot exercise this case.

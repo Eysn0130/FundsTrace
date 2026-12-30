@@ -66,6 +66,66 @@ def compare_draws(page, args, selected, prior, settle):
     return images, count - prior if settle else None
 
 
+def neighbor(page, args, fixture):
+    # Keep the synthetic positions. Frame the fan and the first generated
+    # counterparty 16 percent in from opposite sides of the viewport.
+    from interaction_lab import idle
+
+    fan, peer = fixture[0]['fan'], fixture[2][0]
+    page.evaluate(
+        """([id,target])=>{
+      const g=state.graph, a=g.findById(id),b=g.findById(target);
+      const span=b.getModel().x-a.getModel().x;
+      if (span!==1150 || a.getModel().y!==b.getModel().y ||
+          state.graphSelection.ids.size!==1 || !state.graphSelection.ids.has(id))
+        throw Error('expected fan layout and selection');
+      g.zoomTo(.68*g.getWidth()/span);
+      g.focusItem(a,false);
+      g.translate(-.34*g.getWidth(),0);
+      applyGraphViewport(true);
+      g.paint();
+    }""",
+        [fan, peer],
+    )
+    idle(page)
+    point = page.evaluate("pagingProbe.coordinates().client")
+    prior = page.evaluate("window.canvasHover?.drawn ?? null")
+    page.mouse.move(point['x'], point['y'])
+    idle(page)
+    assert page.evaluate("k=>state.graphView.hoveredAccount===k", fan)
+    page.mouse.move(100, 18)
+    idle(page)
+    proof = page.evaluate(
+        """([source,target])=>{
+      const v=state.graphView,g=state.graph,view=v.clipResult;
+      const key=edgeKey({source,target});
+      if (!view.localDirections || !view.nodeIds.has(source) || !view.nodeIds.has(target) ||
+          !v.focusedEdges.has(key) || v.hoveredAccount || v.hoveredEdge)
+        throw Error('missing local direction or pointer still on target');
+      const layer=g.get('edgeGroup'),groups=layer.cfg.children;
+      const before=groups.filter(row=>row.get('visible')!==false);
+      const actual=FundsGraphViewport.withVisibleItems(g,v,()=>layer.cfg.children.slice());
+      const common=new Set(actual);
+      if (common.size!==actual.length || before.length!==actual.length ||
+          new Set(before).size!==actual.length || before.some(x=>!common.has(x)) ||
+          layer.cfg.children!==groups || v.drawingSlice)
+        throw Error('non-equivalent reading window');
+      const moved=actual.filter((x,i)=>x!==before[i]).length;
+      if (!moved) throw Error('reading order not exercised');
+      const pt=id=>{
+        const m=g.findById(id).getModel(),p=g.getCanvasByPoint(m.x,m.y);
+        if (p.y<=0 || p.y>=g.getHeight()) throw Error('vertical miss');
+        return p.x/g.getWidth();
+      };
+      if (Math.abs(pt(source)-.16)>1e-6 || Math.abs(pt(target)-.84)>1e-6)
+        throw Error('camera miss');
+      return {moved,nodes:view.nodeIds.size,edges:actual.length,zoom:g.getZoom()};
+    }""",
+        [fan, peer],
+    )
+    return capture(page, True, args), prior, proof
+
+
 def run(args):
     from app import main
 
@@ -77,7 +137,8 @@ def run(args):
         main._graph = orders = Permutations(original, False)
         results = {}
         frames = {}
-        emit(accounts=args.n, size=args.size, allPages=args.all_pages)
+        neighboring = {}
+        emit(accounts=args.n, size=args.size, allPages=args.all_pages, neighbor=args.neighbor)
         with sync_playwright() as pw:
             for base, settle in [(True, False), (False, True), (True, True), (False, False)]:
                 arm = ('JS' if base else 'Rust') + ('On' if settle else 'Off')
@@ -100,6 +161,10 @@ def run(args):
 
                     def record(tab, selected, prior):
                         assert arm not in frames and documents == [int(settle)]
+                        if args.neighbor:
+                            selected, prior, proof = neighbor(tab, args, fixture)
+                            neighboring[arm] = selected
+                            emit(window=arm, **proof)
                         image, drawn = compare_draws(tab, args, selected, prior, settle)
                         frames[arm] = image
                         emit(
@@ -115,6 +180,10 @@ def run(args):
                         page, args, fixture, orders, 'A', bool(results), base, url, after_fan=record
                     )
                     assert documents == [int(settle)] and arm in frames
+                    if args.neighbor:
+                        samples = results[arm][2]
+                        neighboring[arm]['initial'] = samples['1 fan selected']['initial']
+                        samples['neighbor'] = neighboring[arm]
                 finally:
                     browser.close()
         assert orders.selected is None and len(orders.digests) == 3
@@ -129,7 +198,7 @@ def run(args):
             key = a + '-' + b
             changed_visits = compare(key, results[a], results[b])
             report = {k: pixels(img, frames[b][k]) for k, img in frames[a].items()}
-            selected = '1 fan selected'
+            selected = 'neighbor' if args.neighbor else '1 fan selected'
             assert bool(report['live']) == (
                 results[a][2][selected]['scene']['bitmap'] != results[b][2][selected]['scene']['bitmap']
             )
@@ -157,8 +226,15 @@ if __name__ == '__main__':
     cli.add_argument('--size', type=int, default=501)
     cli.add_argument('--all-pages', action='store_true')
     cli.add_argument('--strict', action='store_true')
+    cli.add_argument(
+        '--neighbor',
+        action='store_true',
+        help='Compare the camera with an in-frame counterparty after hover exit',
+    )
     args = cli.parse_args()
     args.rounds = 1
+    if args.neighbor and args.n <= 1000:
+        cli.error('The local direction check requires more than 1000 relationships')
     if not 5 <= args.size <= 1000 or args.n < args.size + 16:
         cli.error('Use size 5..1000 and at least size+16 accounts')
     with tempfile.TemporaryDirectory(prefix='canvas-close-') as root:
