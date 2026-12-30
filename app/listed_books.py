@@ -331,6 +331,56 @@ def _competitors(case_id, indexed, claims, query, step):
             yield row, possible[row["id"]]
 
 
+def _unposted_sources():
+    from .table_cancellation_links import active_support_sql
+    return f"""from import_records r join import_sources p using(case_id,source_id)
+        where r.case_id=? and r.disposition='unresolved' and p.row_kind='table_record'
+          and {active_support_sql('p')}"""
+
+
+def _unposted_disputes(case_id, indexed, query, step):
+    """A mapped transaction number survives even when its row cannot post.
+
+    Such a row cannot prove a matching opposite posting. It can contradict
+    the exclusivity of a number, without adding an amount. Use the physical
+    field role, never the filename, a note or an arbitrary numeric field.
+    Leave the writer lock between bounded portions of a long registration.
+    """
+    from . import native
+    from .account_identity import _transaction_serial
+
+    spans = query(f"""select r.source_id,min(r.record_no) lo,max(r.record_no) hi
+            {_unposted_sources()} group by r.source_id,r.record_no//512,r.record_no<0""", [case_id])
+    check = None
+    if spans and native.core is not None:
+        check = native.core.ReferenceFilter(["".join(word for _, word in key) for key in indexed])
+    incomplete = False
+    for span in spans:
+        step()
+        # The revision is checked again before the comparison can stand.
+        # Fetch only the column evidence, without the rest of the journal.
+        cells = query("""select json_extract_string(details_json,'$.source_field_evidence') fields_,
+                     json_extract_string(details_json,'$.source_field_evidence_limited') limited
+              from import_records where case_id=? and source_id=? and record_no between ? and ?
+              and disposition='unresolved'""", [case_id, span["source_id"], span["lo"], span["hi"]])
+        if not incomplete and any(row["limited"] for row in cells):
+            # The compact excerpt can omit the issued number altogether.
+            # None of these books can rely on exclusivity in that case.
+            # Keep all observations and existing answers available.
+            incomplete = True
+            yield from {pair for pair, _ in indexed.values()}
+        if check is not None:
+            keep = check.possible_fields("trade_no", [row["fields_"] for row in cells])
+        else:
+            keep = range(len(cells))
+        for i in keep:
+            for cell in json.loads(cells[i]["fields_"] or "[]"):
+                text = (cell.get("raw") or "").strip()
+                if text and _transaction_serial((cell,), text):
+                    if match := indexed.get(_serial(text)):
+                        yield match[0]
+
+
 def _disputed(case_id, books, claims, query, step):
     """Additional evidence can only veto a proof, never supply one.
 
@@ -351,6 +401,7 @@ def _disputed(case_id, books, claims, query, step):
                 indexed[number] = pair, entry
     if not indexed:
         return disputed
+    disputed.update(_unposted_disputes(case_id, indexed, query, step))
     for row, (pair, entry) in _competitors(case_id, indexed, (claims[pair] for pair in books), query, step):
         at, way, price, _, unit, peer, _ = entry
         if (row["k"] not in pair and
@@ -392,7 +443,13 @@ def fingerprint(case_id, originals=None):
         if previous is None:
             return ":statement:unattested"
         originals = _observe(case_id, previous)
-    return f":statement:{result['n']}:{result['signature']}" + _encode(originals)
+    # An upload can change only a held row and leave the flow set intact.
+    # Cover the same original positions and active sources as the veto.
+    held, = db.q_raw(f"""select count(*) n,
+            sum(hash(r.source_id,r.record_no,r.member_path,r.source_row,r.details_json)::hugeint) signature
+            {_unposted_sources()}""", [case_id])
+    return (f":statement:{result['n']}:{result['signature']}:{held['n']}:{held['signature']}"
+            + _encode(originals))
 
 
 def questions(case_id):

@@ -43,8 +43,9 @@ from . import balance_chain, comparison_keys, counterparty, native
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
 # A derived policy, deliberately distinct from later upstream ledger identities.
-# Recheck earlier folds at cold open even when their original facts have not changed.
-POLICY = "ledger-identity-v2+62d3-listing-7"
+# Recheck earlier folds at cold open. Even an unposted reference or
+# incomplete field excerpt can challenge a dual-statement proof.
+POLICY = "ledger-identity-v2+62d3-listing-9"
 
 
 class Bar(NamedTuple):

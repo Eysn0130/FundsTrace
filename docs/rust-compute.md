@@ -163,3 +163,14 @@ out=$(mktemp -d)
 仅当每个对手在未映射单元格比较中的输入完全相同，且原规则要求把本行和每个对手分开登记，才把本行反复写同一说明的工作合为一次。没有合并这些行。同表的唯一指令号、余额、疑问与裁决仍由原规则处理。压缩包、跨件历史、异表区、还原后再付、另种映射与匹配候选仍走完整核对。
 
 分别用 `FUNDS_TRACE_NATIVE=1` 和 `FUNDS_TRACE_NATIVE=0` 运行 `.venv/bin/python scripts/test.py tests/test_native_repeated_rows.py tests/test_booking_clocks.py::test_dense_clock_review`。检查末页最后一格、逐笔来源、首末竞争、重传、冷开和实际调用。独立读法保留原有两两比较。
+
+### 未入账的交易流水号
+
+`app/listed_books.py` 在双段账的号码专属性检查中读取活动登记。没有方向、没有记账编号的原行也能提供反证。只用原有的交易流水号角色和号码读法。备注和凭证里恰好相同的字面量不能据此质疑另一笔。原始栏位摘录标明受限时，不能从缺少该栏推断号码没有出现。依赖专属性的认定保留为问题，不为未入账行补金额或方向。
+
+查询按来源、登记位置分段，每段至多 512 行。原生 `ReferenceFilter.possible_fields` 对紧凑的文字栏位取原字面量，只排除不可能匹配的普通编号。含转义、非普通拼写或不能按声明解码的输入继续交同一个角色和读法检查。没有原生模块时逐行检查全部摘录。原生调用只传当前页以及待查范围内的编号，不读取文件。活动未定位行加入同账复核签名，版本改变后须先撤旧结论，再由账本比较发布结果。此步骤没有重新导入文件。
+
+```sh
+FUNDS_TRACE_NATIVE=1 .venv/bin/python -B scripts/test.py -q tests/test_ledger_reference_filter.py tests/test_unresolved_statement_rival.py
+FUNDS_TRACE_NATIVE=0 .venv/bin/python -B scripts/test.py -q tests/test_ledger_reference_filter.py tests/test_unresolved_statement_rival.py
+```
