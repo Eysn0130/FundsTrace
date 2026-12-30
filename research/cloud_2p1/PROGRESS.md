@@ -1226,3 +1226,9 @@ Next verify the public controls, then commit the public four-book plan. Require 
 Verified 9e18fc7543bc9b01729a38238c4225a826661173. dual_checks reproduced the exact 36-book arithmetic controls and 24 matrix denials. dual_public --prepare created one four-book enrollment. Matched each of its 26 pinned dependencies, the existing Rust executable and all product trees against the published files. Plan digest 3423535a16c48d188fb80a241297bf01d10a7e9fbe0b785f7e1508396a918751. No real or simulated model use.
 
 Run dual_public --run apply once after remote verification. Continue cold, retire and empty once each. Require --observe, remote verification, --verify and --report. Never start dual_new until the entire public workflow passes.
+
+### Dual-currency public exercise observation commitment · 2026-12-30 07:18 UTC
+
+Verified 9bca1b720648ecfa7ab6a005488b1e9d3b688a86. The committed enrollment was 9bca1b720648ecfa7ab6a005488b1e9d3b688a86. Each of apply, cold, retire and empty exited zero with 4 receipts. Preserved and byte-verified the closed state before retirement. dual_public --observe checked all 16 receipts, the stock policy, extension, full literal ledger, every stage witness and the complete matrix. Aggregate commitment 61d46eab1f42f7c23f752524f697595bb762c2ea943a1f90c090059c32010ced. No comparison against this population's signed journal yet. No inference, production authority or new result for any earlier study.
+
+Verify dual_public --verify after publication. Only then run --report, publish the aggregate, and reproduce it with --check. No new draw before the public score is published and verified.
