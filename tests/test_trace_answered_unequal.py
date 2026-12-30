@@ -111,6 +111,27 @@ def test_what_arrived_is_followed_not_what_was_paid(client, make_case, out, held
         assert parts[str(ids["out"])] == shares, (anchor, step["proof"])
 
 
+@pytest.mark.parametrize("held, drawn", [("0.00", True), ("300.00", False)])
+def test_an_exchange_is_followed_in_the_currency_that_arrived(client, make_case, held, drawn):
+    cid, question = _case(client, make_case,
+                          _short(PAYER, move(DAY - 5 * MINUTE, "贷", "3499.00", THIRD), paid("3499.00", summary="购汇付款 汇率7.2240"), currency="USD"),
+                          _short(PAYEE, got("25276.78", DAY + 4 * MINUTE), move(DAY + 9 * MINUTE, "借", "25276.78", FOURTH), held=held))
+    came, sent = _row(cid, PAYER, "payee_account", "3499.00"), _row(cid, PAYER, "payer_account", "3499.00")
+    arrived, onward = _row(cid, PAYEE, "payee_account", "25276.78"), _row(cid, PAYEE, "payer_account", "25276.78")
+    assert trace(client, cid, sent)["picked"] == trace(client, cid, arrived, "source")["picked"] == 0
+    assert answer(client, cid, question, "same").status_code == 200
+    for anchor in (sent, arrived):
+        assert trace(client, cid, anchor)["picked_ids"] == ([str(onward)] if drawn else [])
+        assert trace(client, cid, anchor, "source")["picked_ids"] == [str(came)]
+    [row] = [row for row in client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()["edges"]
+             if (row["source"], row["target"]) == (PAYER, PAYEE)]
+    assert row["cnt"] == 1 and {item["currency"]: Decimal(str(item["amount"])) for item in row["amount_totals"]} == {
+        "USD": Decimal("3499.00"), "CNY": Decimal("25276.78")}
+    assert answer(client, cid, question, "separate").status_code == 200
+    _settled(client, cid)
+    assert trace(client, cid, sent)["picked"] == trace(client, cid, arrived, "source")["picked"] == 0
+
+
 def test_a_payment_received_in_parts_is_followed_from_each_receipt(client, make_case):
     cid, question = _case(client, make_case,
                           _short(PAYER, move(DAY - 5 * MINUTE, "贷", "2163.23", THIRD), paid("2163.23", summary="货款 PC50502498")),

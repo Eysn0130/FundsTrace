@@ -230,20 +230,23 @@ def own_record(case_id, account, anchor):
     if (anchor.get("self_account") or "") == account:
         return anchor, True
     flows, key = _flows(case_id, account), [case_id, anchor["id"]]
-    rows = db.q(f"""select f.*,cast(f.trade_time as varchar) _written from {flows} f where f.case_id=? and f.self_account=?
+    answered = f"""select m.flow_id from {ANSWERED_ONE} m join {ANSWERED_ONE} a on a.case_id=m.case_id and a.unit=m.unit
+                           and a.side<>m.side where a.case_id=? and a.flow_id=?"""
+    rows = db.q(f"""select f.*,cast(f.trade_time as varchar) _written,f.id in ({answered}) _answered
+          from {flows} f where f.case_id=? and f.self_account=?
           and f.id in (select m.flow_id from {SAME_PAYMENT} m join {SAME_PAYMENT} a on a.case_id=m.case_id and a.kept_id=m.kept_id
                        where a.case_id=? and a.flow_id=?
                        union all select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
                            and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed'
-                       union all select m.flow_id from {ANSWERED_ONE} m join {ANSWERED_ONE} a on a.case_id=m.case_id and a.unit=m.unit
-                           and a.side<>m.side where a.case_id=? and a.flow_id=?)
+                       union all {answered})
           and not {counterparty.SQL_REPEATED_IN_LEDGER.format('f')}
-        order by f.id limit 2""", [case_id, account, *key, *key, *key])
+        order by f.id limit 2""", [*key, case_id, account, *key, *key, *key])
     if len(rows) == 1:
         [own] = rows
-        written = own.pop("_written")
+        written, exchanged = own.pop("_written"), own.pop("_answered")
         own["trade_time"] = own.get("trade_time_original") or written
-        if own["currency"] == anchor["currency"] and all(
+        # Paid in one currency and received in another, only an answer says that it is one payment.
+        if (exchanged or own["currency"] == anchor["currency"]) and all(
                 (own[end] == account) == (anchor[end] == account) for end in ("payer_account", "payee_account")):
             return own, True
     return anchor, not rows and not _keeps_ledger(case_id, account)
