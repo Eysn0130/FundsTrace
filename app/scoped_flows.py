@@ -258,11 +258,38 @@ def qualified(connection, sql):
                   else f"{found[1]}{found[2]}main.{found[3]}", sql)
 
 
+def visible_original(case_id, flow_id):
+    """Check visibility of one original without deriving all display fields.
+
+    A decision changing the original, canvas or scope must be tested again
+    independently after file I/O. No membership result is cached.
+    """
+    from . import db
+    if not -(1 << 63) <= flow_id < (1 << 63):
+        return False
+    with db.brief_reading():
+        cancelled = db.q_raw("select 1 from import_records where case_id=? and disposition='cancelled' limit 1", [case_id])
+        table = "visible_original_with_cancellations" if cancelled else "visible_original_without_cancellations"
+        return len(db.q_raw(f"select id from {table}(?,?)", [case_id, flow_id])) == 1
+
+
 def install(connection, projection_sql, source_effective_sql):
     def macro(name, sql):
         connection.execute(f"create or replace macro {name} as table " + qualified(connection, sql))
 
     macro("account_flow_ids(cid,accounts)", f"with {_ACCOUNT_IDS} select id from wanted")
+    # Presence of an ID in the visible source relation cannot depend on
+    # display-name joins. Keep the ledger-only, paired and currency-copy
+    # exceptions in the same predicates as the ordinary full view.
+    for variant, cancel in (("with", True), ("without", False)):
+        macro(f"visible_original_{variant}_cancellations(cid,fid)", f"""
+            with wanted as materialized (select fid::bigint id),
+            picked_flows as materialized (select {_READ_AGAIN} from flows f where f.case_id=cid and f.id=fid),
+            picked_effective as materialized (select case_id,id from
+              ({source_effective_sql("cid", rows="picked_flows", cancellations=cancel)}))
+            select f.id from picked_flows f
+            left join source_ledger_index l on l.case_id=f.case_id and l.flow_id=f.id
+            where {source_ledger._visible_condition("picked_effective")}""")
     picked = _picked_sql(source_effective_sql)
     visible = f"""picked_ledger as materialized (
           select l.* from source_ledger_index l where l.case_id=cid and l.flow_id in (select id from wanted))"""

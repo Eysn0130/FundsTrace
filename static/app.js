@@ -905,7 +905,9 @@ function renderFlows(rows) {
       <td class="sum" title="${esc(r.summary)}"><span class="flow-summary">${esc(r.summary || '')}</span></td>
       <td class="acts"><span class="flow-row-actions">
         <button class="btn tiny${flowObservationIds(r).some(id => tracked.has(String(id))) ? '' : ' primary'} act-track">${flowObservationIds(r).some(id => tracked.has(String(id))) ? '移出' : '上图'}</button>
-        <button class="btn tiny act-ctx" title="查看前后 X 条记录" aria-label="查看前后 X 条记录">前后</button>
+        ${'payer_account' in r && 'payee_account' in r && !r.payer_account && !r.payee_account && r.own_transfer !== 'unknown'
+          ? '<button class="btn tiny act-ctx" data-original="true" aria-label="方向未知，查看原行">原行</button>'
+          : '<button class="btn tiny act-ctx" title="查看前后 X 条记录" aria-label="查看前后 X 条记录">前后</button>'}
       </span></td>
     </tr>`).join('')
     : '<tr><td colspan="7" class="flow-empty muted"><span>暂无匹配的流水</span></td></tr>';
@@ -7231,6 +7233,7 @@ function edgeWorkspaceIsCurrent(workspace) {
   return !!workspace && workspace === edgeWorkspace && !workspace.closed
     && workspace.sequence === drawerSequence && isCurrentCase(workspace.context)
     && workspace.view === state.graphView && workspace.revision === state.graphView.revision
+    && workspace.analysis === state.lastGraph.analysis_revision && workspace.membership === state.lastGraph.membership_digest
     && $('#drawer').classList.contains('open');
 }
 
@@ -7245,6 +7248,16 @@ function closeEdgeMenu(restoreFocus = false) {
   }
 }
 
+// Keep only the last explicit close position for a graph. Every open still reads a fresh page.
+const edgePositions = new WeakMap();
+function rememberEdgePosition(w) {
+  if (!edgeWorkspaceIsCurrent(w) || w.phase !== 'ready') return;
+  const table = $('#edgeTableScroll');
+  edgePositions.set(w.view, {context: w.context, revision: w.revision, key: w.key,
+    analysis: w.analysis, membership: w.membership, ids: w.ids.join(','), page: w.page,
+    top: table.scrollTop, left: table.scrollLeft, drawer: $('#drawerBody').scrollTop});
+}
+
 function disposeEdgeWorkspace() {
   closeEdgeMenu(false);
   if (edgeWorkspace) { edgeWorkspace.closed = true; edgeWorkspace.scroll?.destroy(); }
@@ -7255,7 +7268,10 @@ function syncEdgeWorkspaceControls(workspace) {
   if (!edgeWorkspaceIsCurrent(workspace)) return;
   const busy = workspace.phase === 'loading' || workspace.phase === 'removing';
   $('#drawer').setAttribute('aria-busy', String(busy));
+  $('#edgePrev').hidden = $('#edgeNext').hidden = workspace.total <= 500;
   $$('#edgeTbody button').forEach(button => { button.disabled = workspace.phase !== 'ready'; });
+  $('#edgePrev').disabled = workspace.phase !== 'ready' || workspace.page <= 1;
+  $('#edgeNext').disabled = workspace.phase !== 'ready' || workspace.page * 500 >= workspace.total;
   const review = $('#edgeReview');
   if (review) review.disabled = workspace.phase !== 'ready' || !workspace.ids.length;
   if ($('#edgeRemove')) $('#edgeRemove').disabled = workspace.phase !== 'ready';
@@ -7289,35 +7305,73 @@ function renderEdgeRows(workspace) {
     $('#edgeSourceCounts').textContent = counts;
     $('#edgeLedgerCount').textContent = counts;
   }
+  const questions = new Set((workspace.data.direction_question?.ids || []).map(String));
   $('#edgeTbody').innerHTML = workspace.rows.length ? workspace.rows.map(flow => {
-    const time = fmtTradeTime(flow).split(' ');
+    const [date, ...clock] = fmtTradeTime(flow).split(' ');
     const note = mirrorRowNote(flow);
+    const pending = flow.undecided || (flow.observation_ids || [flow.id]).some(id => questions.has(String(id)));
     // When the relation's rows report different names, each row states its own.
     const names = [workspace.data.source_names?.length > 1 && `付款户名 ${flow.payer_name || '未提供'}`,
       workspace.data.target_names?.length > 1 && `收款户名 ${flow.payee_name || '未提供'}`].filter(Boolean).join(' · ');
-    return `<tr data-flow-id="${esc(flow.id)}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}><td class="edge-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time>${note ? `<span class="sr-only">${esc(note.slice(1))}</span>` : ''}</td>
-      <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td><td class="edge-summary">${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}${esc(flow.summary || '—')}</td>
-      <td class="edge-row-actions"><button type="button" class="btn edge-context" data-id="${esc(flow.id)}" aria-label="查看流水 ${esc(flow.id)} 的前后流水">前后流水</button><button type="button" class="btn edge-more" data-id="${esc(flow.id)}" aria-haspopup="menu" aria-controls="edgeMenu" aria-expanded="false" aria-label="流水 ${esc(flow.id)} 操作"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></td></tr>`;
+    const id = esc(flow.id), count = flow.observation_ids?.length;
+    return `<tr data-flow-id="${id}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}>
+      <td class="edge-time"><time>${esc(date || '—')}<span>${esc(clock.join(' '))}</span></time></td>
+      <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td>
+      <td class="edge-summary">${pending ? '<strong>待核</strong> ' : ''}${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}<span>${esc(flow.summary || '—')}</span>
+        ${note ? `<span class="edge-row-names">${esc(note.slice(1))}</span>` : ''}</td>
+      <td class="edge-row-actions"><div class="edge-actions">
+        <button type="button" class="btn small edge-original" data-id="${id}" aria-haspopup="dialog" aria-label="展开核对流水 ${id} 的原行${count > 1 ? `，${count} 条观察` : ''}"><img class="ui-icon" src="/static/ui-icons/list.svg" alt="">展开核对${count > 1 ? `（${count} 条）` : ''}</button>
+        <button type="button" class="btn edge-context" data-id="${id}" aria-label="查看流水 ${id} 的前后流水">前后流水</button>
+        <button type="button" class="btn edge-more" data-id="${id}" aria-haspopup="menu" aria-controls="edgeMenu" aria-expanded="false" aria-label="流水 ${id} 操作"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></div></td></tr>`;
   }).join('') : '<tr><td colspan="4" class="edge-empty">该流向暂无已追踪流水</td></tr>';
-  $('#edgeDisplayed').textContent = `已显示 ${fmtCount(workspace.rows.length)} / ${fmtCount(workspace.total)} 条记录`;
+  $('#edgeDisplayed').textContent = `第 ${workspace.page} / ${Math.ceil(workspace.total / 500) || 1} 页 · 本页 ${fmtCount(workspace.rows.length)} / ${fmtCount(workspace.total)} 条记录`;
   syncEdgeWorkspaceControls(workspace);
 }
 
-async function loadEdgeWorkspace(workspace = edgeWorkspace) {
+async function loadEdgeWorkspace(workspace = edgeWorkspace, page = workspace?.page) {
   if (!edgeWorkspaceIsCurrent(workspace) || workspace.phase === 'removing') return;
   const request = ++workspace.readSequence;
+  workspace.page = page;
+  $('#edgeDisplayed').focus({preventScroll: true});
+  $('#edgeTableScroll').scrollTop = 0;
   closeEdgeMenu(false); workspace.phase = 'loading'; workspace.rows = [];
   $('#edgeStatus').textContent = '';
   $('#edgeDisplayed').textContent = '正在读取流水…';
   $('#edgeTbody').innerHTML = '<tr><td colspan="4" class="edge-empty">正在读取流水…</td></tr>';
   syncEdgeWorkspaceControls(workspace);
   try {
-    const result = await api(`/api/flows?case_id=${encodeURIComponent(workspace.context.caseId)}&ids=${encodeURIComponent(workspace.ids.join(','))}&size=500&granularity=events`);
+    const { caseId, canvasId } = workspace.context;
+    const allowed = new Set(workspace.ids.map(String));
+    if (!allowed.size || [...allowed].some(id => !/^[1-9]\d*$/.test(id))) throw new Error('当前关系没有有效流水');
+    const params = {case_id:caseId, canvas_id:canvasId || 0, size:500, page};
+    // Keep large ID sets out of request lines. The selection stays frozen and
+    // the service validates tracking, revision and order before pagination.
+    const result = allowed.size > 64 || [...allowed].some(value => value.length > 15)
+      ? await api('/api/flows/edge-page', {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({...params, flow_ids:[...allowed], analysis_revision:workspace.analysis,
+            membership_digest:workspace.membership}), cache:'no-store'})
+      : await api('/api/flows?' + new URLSearchParams({...params, tracked:1,
+          ids:[...allowed].join(','), granularity:'events', edge_order:true}));
     if (!edgeWorkspaceIsCurrent(workspace) || request !== workspace.readSequence) return;
-    if (!Array.isArray(result.rows)) throw new Error('流水响应不完整');
+    if (result.case_id !== caseId || result.canvas_id !== (canvasId || 0) || result.page !== page
+        || result.analysis_revision !== workspace.analysis || result.membership_digest !== workspace.membership
+        || !Array.isArray(result.rows) || !Number.isSafeInteger(result.total) || result.total < 0
+        || result.rows.some(row => (row.case_id != null && row.case_id !== caseId) || !allowed.has(String(row.id))
+          || (row.observation_ids || []).some(id => !allowed.has(String(id))))) {
+      throw new Error('流水范围已变化或响应不完整，请刷新图谱。');
+    }
     workspace.rows = [...result.rows].sort(flowTimeOrder);
-    workspace.total = result.total ?? workspace.data.cnt ?? result.rows.length;
+    workspace.total = result.total;
     workspace.phase = 'ready'; renderEdgeRows(workspace);
+    const table = $('#edgeTableScroll'), resume = workspace.resume;
+    if (resume && page === resume.page) {
+      table.scrollTop = resume.top;
+      table.scrollLeft = resume.left;
+      $('#drawerBody').scrollTop = resume.drawer;
+      workspace.scroll.sync();
+    }
+    workspace.resume = null;
+    if (document.activeElement === $('#edgeDisplayed')) table.focus({preventScroll: true});
   } catch (error) {
     if (!edgeWorkspaceIsCurrent(workspace) || request !== workspace.readSequence) return;
     workspace.phase = 'error';
@@ -7329,6 +7383,7 @@ async function loadEdgeWorkspace(workspace = edgeWorkspace) {
     }
     $('#edgeDisplayed').textContent = '流水未载入'; syncEdgeWorkspaceControls(workspace);
     $('#edgeTbody .edge-retry').disabled = false;
+    if (document.activeElement === $('#edgeDisplayed')) $('#edgeTbody .edge-retry').focus();
   }
 }
 
@@ -7341,32 +7396,51 @@ async function showEdgeDrawer(model, item) {
   const displayAccount = account => (state.lastGraph?.nodes || []).find(node => String(node.account) === String(account))?.display_account || account;
   const span = FundsTime.span(data, 'tmin', 'tmax') || '—';
   const amountBasis = data.source_observation_notice ? '<span>同笔待核，金额为所选原行合计</span>' : '';
-  const totals = `${amountBasis}<span>${fundsTotalHtml(data.funds, data.amount_totals, data.total, data.currencies?.[0])}</span>`;
+  const totals = amountBasis + fundsTotal(data.funds, data.amount_totals, data.total, data.currencies?.[0])
+    .split('\n').map(value => `<span>${esc(value)}</span>`).join('');
   const workspace = edgeWorkspace = { context: caseContext(), sequence: ++drawerSequence, view,
     revision: view.revision, key: edgeKey(model), data, ids: [...(model.ids || data.ids || [])],
     source: String(model.source), target: String(model.target),
-    rows: [], total: data.cnt || 0, readSequence: 0, phase: 'loading', menu: null, closed: false };
+    analysis: state.lastGraph.analysis_revision, membership: state.lastGraph.membership_digest,
+    page: 1, rows: [], total: data.cnt || 0, readSequence: 0, phase: 'loading', menu: null, closed: false };
   $('#drawerTitle').textContent = data.kind === 'source_ledger' ? '来源记账关系' : '资金流向';
   $('#drawerContext').textContent = state.caseName || $('#caseSelect')?.selectedOptions?.[0]?.textContent || '';
   $('#drawerContext').hidden = false;
   $('#drawer').classList.remove('account-detail');
-  $('#drawer').classList.remove('account-detail');
+  $('#drawerBody').scrollTop = 0;
   $('#drawer').classList.add('edge-detail', 'open'); $('#drawer').inert = false;
   $('#drawer').setAttribute('aria-hidden', 'false');
   // Several reported names for one endpoint are a stated conflict; each row keeps its own name below.
   const edgePartyNames = names => names?.length > 1 ? `<span class="edge-party-names">所选流水报有 ${names.length} 个户名：${esc(names.join('、'))}；各笔户名见下方明细各行</span>` : '';
-  $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b>${edgePartyNames(data.source_names)}<span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b>${edgePartyNames(data.target_names)}<span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
-    <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}<div class="edge-totals"><dt class="sr-only">记录金额合计</dt><dd>${totals}</dd></div><div class="edge-span"><dt>时间跨度</dt><dd>${esc(span)}</dd></div></dl>
+  const party = (side, role) => {
+    const name = data[side + '_name'], account = displayAccount(data[side] || model[side]);
+    return `<div><span>${data.kind === 'source_ledger' ? '来源标注' : ''}${role}</span>
+      <b${name ? '' : ' class="mono"'}>${esc(name || account || '未提供账号')}</b>
+      <span class="${name ? 'mono' : 'muted'}">${name ? esc(account || '未提供账号') : '未提供户名'}</span>
+      ${edgePartyNames(data[side + '_names'])}</div>`;
+  };
+  $('#drawerBody').innerHTML = `<div class="edge-parties">${party('source', '付款方')}
+    <span class="edge-route"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"></span>${party('target', '收款方')}</div>
+    <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}
+      <div class="edge-totals"><dt>金额合计</dt><dd>${totals}</dd></div>
+      <div class="edge-span"><dt>时间跨度${data.tmin?.endsWith('Z') && data.tmax?.endsWith('Z') ? '（UTC）' : ''}</dt><dd>${esc(span)}</dd></div></dl>
     ${data.counted_elsewhere > 0 ? `<p class="source-ledger-note">${esc(countedElsewhereText(data))}</p>` : ''}
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
     <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span>
       ${hasSource ? '' : '<button type="button" class="btn small" id="edgeReview" disabled>追踪核对</button>'}</h3>
       <div class="edge-table-scroll" id="edgeTableScroll" tabindex="0" role="region" aria-label="资金流向已追踪流水，可水平滚动"><table class="tbl" id="edgeTable"><thead><tr><th scope="col">时间</th><th scope="col" class="amt">金额</th><th scope="col">摘要</th><th scope="col">操作</th></tr></thead><tbody id="edgeTbody"></tbody></table></div>
       <div class="flow-horizontal-scroll edge-horizontal-scroll" role="group" aria-label="资金流向表格水平滚动"><button class="btn small" id="edgeScrollLeft" type="button" aria-label="资金流向向左滚动"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button><input id="edgeHorizontalPosition" type="range" min="0" max="0" value="0" step="1" disabled aria-label="资金流向水平位置" aria-controls="edgeTableScroll"><button class="btn small" id="edgeScrollRight" type="button" aria-label="资金流向向右滚动"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button></div>
-    </section><p class="workflow-status" id="edgeStatus" role="status" aria-live="polite"></p><footer class="edge-footer"><span id="edgeDisplayed"></span><span>仅当前图谱</span></footer>`;
+    </section><p class="workflow-status" id="edgeStatus" role="status" aria-live="polite"></p><footer class="edge-footer"><button type="button" class="btn" id="edgePrev"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt="">上一页</button>
+      <span id="edgeDisplayed" role="status" tabindex="-1"></span><span>仅当前图谱</span>
+      <button type="button" class="btn" id="edgeNext">下一页<img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button></footer>`;
   workspace.scroll = bindTableHorizontalScroll({ viewport: $('#edgeTableScroll'), range: $('#edgeHorizontalPosition'),
     left: $('#edgeScrollLeft'), right: $('#edgeScrollRight'), table: $('#edgeTable') });
-  await loadEdgeWorkspace(workspace);
+  const saved = edgePositions.get(view);
+  edgePositions.delete(view);
+  if (saved && isCurrentCase(saved.context) && saved.key === workspace.key && saved.revision === view.revision
+      && saved.analysis === workspace.analysis && saved.membership === workspace.membership
+      && saved.ids === workspace.ids.join(',')) workspace.resume = saved;
+  await loadEdgeWorkspace(workspace, workspace.resume?.page || 1);
 }
 
 /* Where an edge's records are counted when their payment is counted on
@@ -7428,6 +7502,7 @@ function drawnRelation(view, source, target) {
 }
 
 function bindEdgeWorkspaceUI() {
+  $('#btnCloseDrawer').addEventListener('click', () => rememberEdgePosition(edgeWorkspace), true);
   $('#edgeRemove').onclick = () => { void removeEdgeFlow(); };
   $('#drawerBody').addEventListener('click', event => {
     const button = event.target.closest?.('button');
@@ -7436,6 +7511,14 @@ function bindEdgeWorkspaceUI() {
     if (button.classList.contains('edge-retry')) { void loadEdgeWorkspace(workspace); return; }
     if (button.id === 'edgeRemove') { void removeEdgeFlow(); return; }
     if (workspace.phase !== 'ready') return;
+    if (button.id === 'edgePrev' || button.id === 'edgeNext') {
+      void loadEdgeWorkspace(workspace, workspace.page + (button.id === 'edgePrev' ? -1 : 1)); return;
+    }
+    if (button.classList.contains('edge-original')) {
+      const flow = workspace.rows.find(row => String(row.id) === button.dataset.id);
+      if (flow) showOriginalRows(button, [flow.id, ...(flow.observation_ids || [])], workspace);
+      return;
+    }
     if (button.id === 'edgeReview') {
       const edge = drawnRelation(workspace.view, workspace.source, workspace.target);
       if (!edge) return;
@@ -8407,6 +8490,13 @@ function beginContextRead(request, context, graph) {
 
 async function openContext(flowId, edge = null, parentEdge = null, ledgerBinding = null) {
   if (state.screenFailed || state.firstScreen || state.graphLoading || window.FundsInvestigation?.projectionReady?.() === false) return;
+  if (!edge && !parentEdge && !ledgerBinding && /^[1-9]\d*$/.test(String(flowId))) {
+    const trigger = $(`#flowTbody tr[data-id="${flowId}"] [data-original]`);
+    if (trigger?.dataset?.original === 'true') {
+      const row = trigger.closest('tr[data-id]');
+      return showOriginalRows(trigger, [flowId, ...flowObservationIds(row)]);
+    }
+  }
   const previous = state.ctx;
   previous?.checkWatch?.abort();
   const x = Math.max(1, Math.min(50, Math.floor(Number($('#ctxX').value) || 5)));
@@ -9395,6 +9485,17 @@ function readContextRecord(selection, id, signal, { open = false } = {}) {
   const anchor = encodeURIComponent(selection.flowId ?? 0);
   return contextTicketRead(selection,
     `/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}${open ? '' : '&check_only=true'}`, { signal });
+}
+
+function showOriginalRows(trigger, ids, edge = null) {
+  if (!trigger.isConnected || !ids.length || document.querySelector('dialog.flow-original[open]')) return;
+  const context = caseContext(), view = state.graphView, revision = view.revision;
+  const {analysis_revision, membership_digest} = state.lastGraph;
+  const current = () => trigger.isConnected && isCurrentCase(context) && view === state.graphView &&
+    revision === view.revision && analysis_revision === state.lastGraph?.analysis_revision &&
+    membership_digest === state.lastGraph?.membership_digest && (!edge || edgeWorkspaceIsCurrent(edge));
+  window.FundsOriginalSheet.open({trigger, ids:[...new Set(ids.map(String))], context, current, api,
+    scope:{case_id:context.caseId, canvas_id:context.canvasId || 0, analysis_revision, membership_digest, tracked:!!edge}});
 }
 
 function contextOriginalMarkup(original) {

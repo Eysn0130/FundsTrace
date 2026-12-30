@@ -554,7 +554,36 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
           tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
           tracked: int = 0, canvas_id: int | None = None,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
-          counter_exact: bool = False, entity: str = "", granularity: str = "events"):
+          counter_exact: bool = False, entity: str = "", granularity: str = "events",
+          edge_order: bool = False):
+    return _flow_rows(account, name, counter, kw, min_amount, max_amount, tfrom, tto, ids, case_id, tracked,
+                      canvas_id, page, size, account_exact, counter_exact, entity, granularity, edge_order)
+
+
+class EdgePageIn(FlowSelectionIn):
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    membership_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/flows/edge-page")
+def edge_page(body: EdgePageIn, response: Response):
+    """Read a long relationship inside its current tracked-canvas binding.
+
+    Selection is a body parameter. Membership, revision, row filtering and
+    workbook order are checked in the same committed read as the page.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    result = _flow_rows(case_id=body.case_id, canvas_id=body.canvas_id, tracked=1, size=body.size,
+                        page=body.page, edge_order=True, binding=body)
+    for row in result["rows"]:
+        row["id"] = str(row["id"])
+        row["observation_ids"] = [str(value) for value in row["observation_ids"]]
+    return result
+
+
+def _flow_rows(account="", name="", counter="", kw="", min_amount=None, max_amount=None, tfrom="", tto="",
+               ids="", case_id=1, tracked=0, canvas_id=None, page=1, size=50, account_exact=False,
+               counter_exact=False, entity="", granularity="events", edge_order=False, *, binding=None):
     try:
         lower = money_decimal(min_amount) if min_amount not in (None, "") else None
         upper = money_decimal(max_amount) if max_amount not in (None, "") else None
@@ -563,7 +592,11 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     if lower is not None and upper is not None and lower > upper:
         raise HTTPException(422, "金额下限不能超过上限")
     conds, params = ["case_id = ?"], [case_id]
-    if ids:
+    if binding is not None:
+        selected = list(dict.fromkeys(int(i) for i in binding.flow_ids))
+        conds.append("id in (select unnest(?::bigint[]))")
+        params.append(selected)
+    elif ids:
         id_list = [str(int(x)) for x in ids.split(",") if x.strip().isdigit()]
         if id_list:
             conds.append(f"id in ({','.join(id_list)})")
@@ -648,6 +681,15 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             _require_canvas(case_id, canvas_id)
             canvas = {"case_id": case_id, "canvas_id": canvas_id,
                       "membership_digest": trace_review.canvas_membership(case_id, canvas_id)}
+        if binding is not None:
+            if (canvas["membership_digest"] != binding.membership_digest or
+                    analysis_snapshot.revision(case_id) != binding.analysis_revision):
+                raise HTTPException(409, "图谱已变化，请重新打开")
+            [tracked_count] = db.q_raw("""select count(distinct flow_id) n from tracked_flows
+                where case_id=? and canvas_id=? and flow_id in (select unnest(?::bigint[]))""",
+                [case_id, canvas_id, selected])
+            if tracked_count["n"] != len(selected):
+                raise HTTPException(409, "当前图谱未包含所选流水")
         from . import funds_projection, scoped_flows, source_ledger
         if leaf:
             # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
@@ -667,6 +709,9 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         chosen, chosen_params, financial = source_ledger.visible_selection(case_id, where, params)
         listing = funds_projection.ledger_page(
             chosen, chosen_params, size, (page - 1) * size,
+            # Apply the drawer's workbook order before cutting a page, including ties across pages.
+            order=(f"(trade_time_utc is not null) desc,{transaction_time.sql_clock()} nulls last,id"
+                   if edge_order else None),
             payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=financial)
         # Match db.q's legacy wire conversion after the bounded raw lookup.
         rows = listing.rows
@@ -708,6 +753,62 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         time_precision.show_midnights(case_id, rows)
         return {**canvas, "total": listing.total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
+
+
+def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked):
+    def check():
+        require_case(case_id)
+        _require_canvas(case_id, canvas_id)
+        from . import scoped_flows
+        if not scoped_flows.visible_original(case_id, flow_id):
+            raise HTTPException(404, "流水不存在、已匹配冲正撤销或不属于当前案件")
+        if tracked and not db.q("select 1 from tracked_flows where case_id=? and canvas_id=? and flow_id=?",
+                                [case_id, canvas_id, flow_id]):
+            raise HTTPException(404, "画布上没有该流水")
+        if (analysis_snapshot.revision(case_id) != analysis_revision
+                or trace_review.canvas_membership(case_id, canvas_id) != membership_digest):
+            raise HTTPException(409, "画布依据已更新，请重新打开")
+
+    return check
+
+
+class OriginalTableRequest(BaseModel):
+    case_id: int = Field(gt=0)
+    canvas_id: int = Field(ge=0)
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    membership_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    position: int = Field(1, ge=1)
+    tracked: bool
+    center: int | None = Field(None, ge=0, le=1048575)
+    column: int | None = Field(None, ge=0, le=255)
+    key: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+    query: str = Field("", max_length=256)
+    hit: int = Field(0, ge=-2147483647, le=2147483647)
+
+
+@app.post("/api/flows/{flow_id}/original/table")
+def flow_original_table(flow_id: int, body: OriginalTableRequest, response: Response):
+    """Only the requested sheet, in a bounded, read-only window. Keep searches out of URLs."""
+    from .services import original_table
+    response.headers["Cache-Control"] = "no-store"
+    check = _original_access(flow_id, body.case_id, body.canvas_id, body.analysis_revision,
+                             body.membership_digest, body.tracked)
+    return original_table.read(flow_id, body, check) | {
+        "case_id": body.case_id, "canvas_id": body.canvas_id, "flow_id": str(flow_id), "position": body.position,
+        "analysis_revision": body.analysis_revision, "membership_digest": body.membership_digest}
+
+
+@app.get("/api/flows/{flow_id}/original")
+def flow_original(flow_id: int, case_id: int, canvas_id: int, response: Response,
+                  analysis_revision: str = Query(pattern=r"^[0-9a-f]{32}$"),
+                  membership_digest: str = Query(pattern=r"^[0-9a-f]{64}$"),
+                  position: int = Query(1, ge=1), tracked: bool = False):
+    response.headers["Cache-Control"] = "no-store"
+
+    check = _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked)
+    return trace_review.read_original(case_id, flow_id, position, check) | {
+        "case_id": case_id, "canvas_id": canvas_id, "flow_id": str(flow_id), "position": position,
+        "analysis_revision": analysis_revision, "membership_digest": membership_digest}
 
 
 @app.post("/api/flows/by-ids")

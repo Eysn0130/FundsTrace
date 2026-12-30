@@ -18,6 +18,28 @@
   const applyFeedbackModal = () => window.FundsFeedback?.setModalBlocked?.(page === 'analysis' ? feedbackModals.analysis : ['cases','accounts'].includes(page) ? feedbackModals.workspace : false);
   const handled = new Set();
   const sourceCopyRequests = new Map();
+  // Both import and review request a registered copy through the exact same
+  // desktop bridge. Neither flow passes an operating-system path to Main.
+  async function sourceCopy(binding, payload, current, recheck) {
+    const native = window.FundsDesktopSources;
+    if (!native || !current() || !isCurrentCase(binding, false) ||
+        !/^[a-f0-9]{12,32}$/.test(payload.sourceId) || !['open','reveal'].includes(payload.action))
+      throw new Error('文件操作不可用');
+    const prepared = await native.prepare({caseId:String(binding.caseId), sourceId:payload.sourceId});
+    try {
+      if (recheck && current()) await recheck();
+      if (!current() || !isCurrentCase(binding, false)) throw new Error('案件或窗口已变化，请重新选择');
+      await native.perform({ticket:prepared.ticket, action:payload.action});
+    } catch (error) {
+      await native.release(prepared.ticket);
+      throw error;
+    }
+    if (!isCurrentCase(binding, false)) throw new Error('案件已变化');
+    return {icon:prepared.icon};
+  }
+  window.FundsOpenReviewFile = (binding, sourceId, current, recheck) =>
+    sourceCopy(binding, {sourceId, action:'open'}, current, recheck);
+
   const feedbackOperations = new Map();
   let layoutFeedback = null;
   window.addEventListener('funds:graph-metric', event => {
@@ -446,12 +468,10 @@
         const request={instanceId:message.instanceId,caseId:message.caseId,generation:message.generation,cancelled:false};
         sourceCopyRequests.set(message.requestId,request);
         try {
-          const prepared=await native.prepare({caseId:String(binding.caseId),sourceId:payload.sourceId});
-          if(request.cancelled || !isCurrentCase(binding,false) || event.source!==frame.contentWindow || request.instanceId!==feedbackInstances.workspace) {await native.release(prepared.ticket);throw new Error('案件或窗口已变化，请重新选择');}
-          try {await native.perform({ticket:prepared.ticket,action:payload.action});}
-          catch(error) {await native.release(prepared.ticket);throw error;}
-          if(!isCurrentCase(binding,false)) throw new Error('案件已变化');
-          reply(true,null,{icon:prepared.icon});
+          const ok = () => !request.cancelled && event.source === frame.contentWindow &&
+            request.instanceId === feedbackInstances.workspace;
+          const answer = await sourceCopy(binding, payload, ok);
+          if (ok()) reply(true,null,answer);
         } finally {sourceCopyRequests.delete(message.requestId);}
       } else if (message.action==='select-case') {
         if (typeof message.payload.caseId!=='string') throw new Error('案件标识无效');

@@ -217,8 +217,9 @@ def test_every_table_the_views_read_is_one_the_scoped_reading_knows():
 def test_the_macros_name_every_stored_table_by_its_schema():
     """A name left bare would be read from whoever calls the macro (``qualified`` knows ``from`` and ``join`` alone)."""
     macros = {row["n"]: row["sql"] for row in db.q_raw("""select function_name n,macro_definition sql from duckdb_functions()
-        where function_type='table_macro' and (function_name similar to '(case_|effective_|account_flow|visible_flow).*')""")}
-    assert len(macros) == 9
+        where function_type='table_macro' and (function_name similar to '(case_|effective_|account_flow|visible_flow|visible_original_).*')""")}
+    assert len(macros) == 11
+    assert {"visible_original_with_cancellations", "visible_original_without_cancellations"} <= macros.keys()
     # Nor do they read a view that a canvas's snapshot stands its own case's rows in for (case_book).
     laid_out = r"\b(source_effective_flows|effective_flows|effective_visible_flows|effective_main_accounts)\b"
     for name, sql in macros.items():
@@ -236,3 +237,52 @@ def test_an_account_joined_of_two_numbers_reads_what_either_wrote(filled, share)
         assert any(member in [row[side] for side in sides] and ledger not in [row[side] for side in sides]
                    for row in rows) or member.startswith("acct:"), member
         assert not db.q_raw("select 1 from " + scoped_flows.of(case_id, [member])), "the ledger's key names it"
+
+
+def test_membership_only_reader_equals_the_full_visible_view_in_both_modes(filled):
+    case, ids = filled
+    expected = {r["id"] for r in db.q_raw("select id from effective_visible_flows where case_id=?", [case])}
+    # A different case deliberately uses many of the same names and numbers.
+    [foreign] = db.q_raw("select min(id) id from flows where case_id<>?", [case])
+    for value in (ids[0], *ids[10:13], ids[-1], -1, foreign["id"]):
+        assert scoped_flows.visible_original(case, value) == (value in expected)
+        for mode in ("with", "without"):
+            found = db.q_raw(f"select id from visible_original_{mode}_cancellations(?,?)", [case, value])
+            assert found == ([{"id": value}] if value in expected else [])
+    assert not scoped_flows.visible_original(case, 2**63)
+    with db.read_snapshot():
+        assert scoped_flows.visible_original(case, ids[0]) == (ids[0] in expected)
+
+
+@pytest.mark.usefixtures("former_amount_sign_reading")
+@pytest.mark.parametrize("zero", [False, True])
+def test_original_membership_follows_the_live_source_across_cancellation_and_withdrawal(client, make_case, zero):
+    from test_source_ledger import add_source
+    from test_table_cancellations import round_trip, source
+
+    rows = round_trip()
+    if zero:
+        rows[0]["交易金额"] = "0.00"
+    plain, package = source(rows, path="table.csv")
+    cid = make_case("Synthetic reversal visibility")
+    other = make_case("Synthetic other owner")
+    _view, ordinary = add_source(client, cid, plain, "source.csv")
+    before = db.q_raw("select id from flows where case_id=?", [cid])
+    assert before
+
+    def compare():
+        candidates = {item["id"] for item in before + db.q_raw("select id from flows where case_id=?", [cid])}
+        original = {item["id"] for item in db.q_raw("select id from effective_visible_flows where case_id=?", [cid])}
+        assert original <= candidates
+        assert {i for i in candidates if scoped_flows.visible_original(cid, i)} == original
+        assert not any(scoped_flows.visible_original(other, i) for i in candidates)
+        return original
+
+    start = compare()
+    _preview, proof = add_source(client, cid, package, "proof.zip")
+    assert proof["result"]["table_summary"]["cancelled"] == 2
+    compare()
+    client.delete("/api/batches/" + str(proof["result"]["batch_id"]), params={"case_id": cid}).raise_for_status()
+    assert compare() == start
+    client.delete("/api/batches/" + str(ordinary["result"]["batch_id"]), params={"case_id": cid}).raise_for_status()
+    assert compare() == set()

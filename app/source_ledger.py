@@ -698,6 +698,14 @@ def settled_flows_sql(case_id, *, every=False):
         where f.case_id={int(case_id)} and (twin.flow_id is null or twin.flow_id=twin.kept_id))"""
 
 
+def _visible_condition(effective):
+    """Membership shared by full display and the single-row original reader."""
+    return f"""l.flow_id is not null or exists (
+            select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)
+          -- A pair of two files counts nowhere, and stays among the records it can be looked up in.
+          or exists(select 1 from case_reversals x where x.case_id=f.case_id and x.flow_id=f.id and x.paired)"""
+
+
 def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="source_effective_flows", case=None):
     # The own card is the one the projection reads anyway (self_source_card, with_counter_sql);
     # joined here too, every reader of either view would derive it twice.
@@ -708,10 +716,7 @@ def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="s
             ''::varchar source_own_card
         from {counterparty_copies.filled(flows)} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
         left join ({open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
-        where l.flow_id is not null or exists (
-            select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)
-          -- A pair of two files counts nowhere, and stays among the records it can be looked up in.
-          or exists(select 1 from case_reversals x where x.case_id=f.case_id and x.flow_id=f.id and x.paired)"""
+        where {_visible_condition(effective)}"""
 
 
 def with_counter_sql(projection_sql, endpoints="resolved_endpoints"):

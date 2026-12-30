@@ -1640,7 +1640,7 @@ def _legacy_csv_locator(case_id, flow_id):
     return rows[0] if rows else None
 
 
-def _legacy_csv_cells(stream, locator):
+def _legacy_csv_cells(stream, locator, *, review_headers=False):
     """The registered logical CSV record under its header, or nothing.
 
     Records are counted as the original parser counted them: csv.reader
@@ -1687,7 +1687,11 @@ def _legacy_csv_cells(stream, locator):
                                         len(value.encode()) + len(name.encode()) for name, value in zip(columns, record)
                                         ) > import_originals.MAX_PAGE_BYTES):
                                     return []
-                                return [{"column": index, "header": name, "value": value, "kind": "text",
+                                if review_headers and sum(len(v.encode()) + len(h.encode())
+                                                          for h, v in zip(header, record)) > import_originals.MAX_PAGE_BYTES:
+                                    return []
+                                return [{"column": index, "header": header[index - 1] if review_headers else name,
+                                         "value": value, "kind": "text",
                                          "fields": list(dict.fromkeys(
                                              field for field, column in roles if column == name))}
                                         for index, (name, value) in enumerate(zip(columns, record), 1)]
@@ -1743,14 +1747,15 @@ def _original_layout(case_id, locator):
     return document, evidence
 
 
-def _original_cells(stream, locator, document, evidence, positions, *, for_layout=False, physical_presence=False):
+def _original_cells(stream, locator, document, evidence, positions, *, for_layout=False, physical_presence=False,
+                    review_headers=False):
     source_roles = [entry for entry in evidence
                     if not (entry.get("field") in ACCOUNT_CARD_FIELDS and entry.get("basis") == "manual_override")]
     try:
         with stream:
             return import_originals.read_cells(stream, locator["suffix"], locator, document, source_roles,
                                                positions, locator["parser_version"], for_layout=for_layout,
-                                               physical_presence=physical_presence)
+                                               physical_presence=physical_presence, review_headers=review_headers)
     except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
             zipfile.BadZipFile, import_originals.ET.ParseError):
         return {}
@@ -1807,7 +1812,7 @@ def _original_display(locator):
     return {key: locator[key] for key in ("filename", "member_path", "sheet", "source_row")}
 
 
-def _readable_original(case_id, locators):
+def _readable_original(case_id, locators, *, review_headers=False):
     """The first of one flow's registered rows whose retained original still verifies.
 
     ``locators`` are that flow's rows in ``_locators`` order, so the review
@@ -1831,10 +1836,42 @@ def _readable_original(case_id, locators):
                     raise
                 failed.add(source_id)
                 continue
-        if cells := _original_cells(stream, locator, document, evidence, {position}).get(position, []):
+        rows = _original_cells(stream, locator, document, evidence, {position}, review_headers=review_headers)
+        if cells := rows.get(position, []):
             return locator, evidence, cells
         verified = verified or (locator, evidence, cells)
     return verified
+
+
+def read_original(case_id, flow_id, position, check):
+    """One registered place at a time. No direction, review ticket, decisions or write-back."""
+    with db._lock:
+        check()
+        places = _locators(case_id, [flow_id], include_ledger=True, every_source=True)
+        if position > max(1, len(places)):
+            raise HTTPException(404, "没有该原行位置")
+        if places:
+            place = places[position - 1]
+            # The booked endpoints are used only to reconstruct a ledger
+            # whose flags were reversed. Read that record alone, if needed.
+            if not place["ledger_evidence"] and place["direction_basis"] == table_amount_sign.BOOK_BASIS:
+                [flow] = db.q("select * from effective_visible_flows_among(?,?)", [case_id, [flow_id]])
+                place = _stated_locator(case_id, flow, place)
+        else:
+            legacy = _legacy_csv_open(case_id, flow_id)
+            if not legacy:
+                return {"total": 0, "original": None}
+    if places:
+        # A different readable copy must not masquerade as the requested place.
+        read = _readable_original(case_id, [place], review_headers=True)
+        original = dict(_original_display(place), cells=read[2] if read else [])
+    else:
+        place, stream = legacy
+        original = dict(_legacy_csv_display(place),
+                        cells=_legacy_csv_cells(stream, place, review_headers=True) if stream else [])
+    with db._lock:
+        check()
+    return {"total": len(places) or 1, "original": original}
 
 
 def _reviewed_record(case_id, canvas_id, anchor_id, flow_id, token):

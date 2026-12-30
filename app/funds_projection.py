@@ -603,6 +603,9 @@ def ledger_page(source_sql, params, page_size, offset, *, payload=None, observat
     selection: only records that share a fact are ever grouped.
     """
     from . import transaction_time
+    # Fail closed on order changes. The other ledger owner has its own explicit sorts.
+    edge_page = (order is not None and payload is not None and not observations
+                 and order == f"(trade_time_utc is not null) desc,{transaction_time.sql_clock()} nulls last,id")
     order = order or transaction_time.sql_order()
     listed = "selected_observations" if observations else "listed_facts"
     # Every record is a row of its own, except that a confirmed event shows only its representative, at the event's amount.
@@ -641,7 +644,7 @@ def ledger_page(source_sql, params, page_size, offset, *, payload=None, observat
         counted = (source_sql, params) if financial is None else (financial.selection, params) if result["ids"] is None else (
             financial.by_ids, [*financial.params, result["ids"]])
         funds, selected, _ = summaries(*counted, unique=True)
-        rows = _page_rows(source_sql, params, result["facts"] or [], observations, payload)
+        rows = _page_rows(source_sql, params, result["facts"] or [], observations, payload, edge_page=edge_page)
     return LedgerPage(rows, result["total"], funds, selected, result["currencies"])
 
 
@@ -671,7 +674,7 @@ _FACT_RECORDS = """select s.* from _funds_page_source s semi join (
 ) r on r.case_id=s.case_id and r.id=s.id"""
 
 
-def _page_rows(source_sql, params, facts, observations, by_ids=None):
+def _page_rows(source_sql, params, facts, observations, by_ids=None, *, edge_page=False):
     """The page's rows in the order of ``facts``: each fact with the other source columns of its record."""
     keys = [(fact["case_id"], fact["id"]) for fact in facts]
     if not keys:
@@ -695,6 +698,23 @@ def _page_rows(source_sql, params, facts, observations, by_ids=None):
                 "observation_balance", "amount", "currency", "balance", "fact_rep_id", "mirror_role", "mirror_peer_id",
                 "same_side_role", "same_side_kept_id"))
     excluded = () if observations else ("amount", "currency", "balance")
+    if edge_page and by_ids and not observations and type(facts) is list and len(keys) <= 500:
+        import os
+        if os.environ.get("FUNDS_TRACE_EDGE_OVERLAY") == "1":
+            # Experimental, off even in native builds. Never reuse a previous page.
+            try:
+                from . import native
+            except ImportError:
+                module = None
+            else:
+                module = native.module
+            if (getattr(module, "edge_overlay", None) is not None
+                    and all(type(c) is int and type(i) is int for c, i in keys)
+                    and all(type(c) is int and type(i) is int for c, i in indexed)):
+                try:
+                    return module.edge_overlay([indexed[key] for key in keys], facts, fields, excluded)
+                except (module.Declined, TypeError, OverflowError):
+                    pass
     return [{**{name: value for name, value in indexed[key].items() if name not in excluded},
              **{field: fact[field] for field in fields}} for key, fact in zip(keys, facts)]
 
