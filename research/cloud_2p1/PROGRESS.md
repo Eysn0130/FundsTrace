@@ -1106,3 +1106,11 @@ Next verify native_stage fifth and the decision, then start only the untouched s
 Verified 64c694807cbab35b380bf4a031e5b4bd3e67d4b7. Rechecked the prior public receipt, runtime decision and absence of a prior attempt. native_recovery --run sixth measure exited 0 across measurement, withdrawal and empty reopen in 156.741, 36.118 and 24.162 seconds respectively. --check sixth and native_stage sixth --record independently verified the application and current chain. Receipt SHA256 480ac13c4c160e1f2a83c0da284f175a6b16be8b2a2037630cd87d8f5e9b981d. Retain all six positions and the original failed attempt. No key or individual outcome published, no scoring or activation.
 
 Next verify the full six-position chain. Commit aggregate incident bindings separately before label-free diagnostics. Confirm the original observation refusal without invoking disclosure. Keep the interrupted pair and missing worker stop visible.
+
+### Native incident bindings · 2026-12-30 06:15 UTC
+
+Verified 07563ecf4941ce3a13a560536bbac57dd0f448ca. native_stage sixth confirmed the published chain. native_archive --record re-ran native_observation.rebuild without its publication or disclosure functions. The unchanged registered check failed in native_facts.stages with failed or altered stage, as required by the preserved exit 1. Its score remains blocked. No original receipt was supplied or generated.
+
+The separate aggregate 58d71da53873e66ca217ff337ed530e0d1ce154325f40119aca558970373f3b0 binds all six positions in the enrolled order. It includes the distinct business store, the original two case records, the incomplete third pair and the three first measurements on untouched inputs. Each domain has two positions. The failed workspace, first copy and all sealed material remain unchanged. No active processes. The current public peer report at a5d63090eb386d0d200c2c5dca77a1b52eea9815 has the same blob and SHA256 as the handoff used in the treatment decision.
+
+Next confirm this incident commitment at the remote SHA, verify the transport without answers and keep the separate clock eligibility check. No resampling.
