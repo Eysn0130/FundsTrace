@@ -373,7 +373,7 @@ from .cases import ServiceError
 #      heading, one that only names a balance, and own accounts stated above the table.
 #  98  posting-identity-v22: the rows a page prints again under its repeated header, right after they stood at the end of
 #      the page before, count once where the running balance proves it, and are one question for the page where it
-#      do not. Formerly they counted twice, without a question where no balance is written. (97 stands on other branches.)
+#      does not. Formerly they counted twice, without a question where no balance is written. (97 stands on other branches.)
 REREAD_GENERATION = 98
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
