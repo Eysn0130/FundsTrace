@@ -15117,6 +15117,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     row_count = next((_text(_value(row, {"index": item["row_count"]})) for item in candidates.get("trade_time", ())
                       if "row_count" in item and not fields.get("trade_no")), "")
     notes[table_amount_sign.FACT] = {
+        **({"charge": named} if (named := table_amount_sign.charge(text)) else {}),
         "status": status, "direction": sign["direction"] if sign else None, "basis": sign["basis"] if sign else None,
         "candidates": sorted(sign["candidates"]) if sign else [], "flag": sign["flag"] if sign else None,
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
