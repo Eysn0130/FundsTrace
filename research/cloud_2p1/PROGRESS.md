@@ -1172,3 +1172,9 @@ Next read the controls from the verified commit, enroll the synthetic comparison
 Verified 4061c155dc5e9026abd1524c34075a23ca42bd9e. opening_checks reproduced the complete public controls. opening_trial --prepare ran once and committed the fresh source and salted reference by digest under the predeclared protocol. Plan 571cf4fcae2cea4ddf487b3fecadd72cff0932d1cf655f080f9535c2653639c4. All twenty book fingerprints are distinct and disjoint from the public development list. Keep unseen inputs, order, reference, logs and per-position records in the isolated store. No reference lookup or inference. All original papers, scores and first failures stay intact.
 
 Next verify the plan on the remote, start apply once and follow the durable lifecycle markers through cold, retire and empty. Preserve any interruption in place. Do not infer lack of a start from this note alone.
+
+### Registered opening application · 2026-12-30 06:54 UTC
+
+Verified df0516b9877dcee17f0e53aeae8db27c18caaa48 before starting the registered stage. opening_trial --run apply exited zero with twenty complete receipts. The runner checked the source, build, scope, stage log hash and ordered completion hashes. No grade or reference access at this point. Preserve the exact closed store. The initial read-only reconciliation of public historical summaries also passed. The 51 institutions reported by transfer_metrics cover discovery, validation and unseen combined. Only 24 were unseen. Runtime report unchanged at a5d63090eb386d0d200c2c5dca77a1b52eea9815.
+
+Next perform the single cold read, retire and final empty processes on this same application. Check the actual recorded status first and never replay a stage.
