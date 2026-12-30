@@ -323,3 +323,92 @@ def test_replayed_bytes_do_not_resolve_a_disputed_reading(client,make_case,datab
         reread._set(case,generation=reread.REREAD_GENERATION,state="none",review_json=json.dumps([entry]))
     assert same["source_id"] != first["source_id"]
     assert reread.disputed_payments(case)=={fid}
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_waiting_gross_uses_proven_payer_capacity_in_both_book_orders(client, make_case, reverse):
+    """Two debits of 30 survive. Receipt C can disappear. B and D can be matched separately."""
+    from test_mirror_unequal import DAY, MINUTE, PAYEE, PAYER, book, paid, got
+
+    books = (book(PAYER, paid("30.00"), paid("30.00", DAY + 9 * MINUTE)),
+             book(PAYEE, got("30.00", DAY + 4 * MINUTE), got("10.00", DAY + 10 * MINUTE),
+                  got("15.00", DAY + 11 * MINUTE)))
+    case, [group] = questions(client, make_case, *(books[::-1] if reverse else books))
+    waiting = db.q_raw("""select w.payer_id,w.payee_id,f.amount from mirror_waiting w join flows f
+           on f.case_id=w.case_id and w.payee_id=f.id where w.case_id=?""", [case])
+    payers = {r["payer_id"] for r in waiting}
+    receipts = {r["amount"]: r["payee_id"] for r in waiting}
+    assert len(payers) == 2 and set(receipts) == {D(10), D(15)}
+    assert {(r["payer_id"], r["payee_id"]) for r in waiting} == {(i, j) for i in payers for j in receipts.values()}
+    equal, = set(group["ids"]) - payers
+    assert set(group["ids"]) == payers | {equal}
+    # Each row is independently selectable. The source warning affects only the 10 CNY row.
+    held = {receipts[D(10)]}
+    _review(case, held)
+    found = confirmed_totals.questions(case)
+    ids = set(group["ids"]) | set(receipts.values())
+    chosen = {found.fact_of[i] for i in ids}
+    for payer in payers:
+        assert found.beside[found.fact_of[payer]] & chosen == {found.fact_of[i] for i in ids - payers}
+    total, split = _selected(case, ids)
+    assert total["cnt"] == 5 and D(total["amount_totals"][0]["amount"]) == 115
+    assert split["confirmed"] == {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "60.00"}]}, split
+    assert split["open"] == {"cnt": 3, "amount_totals": [{"currency": "CNY", "amount": "55.00", "count": 3}]}
+    assert found.open_part(chosen) == {"CNY": (3, D(55))}
+    assert found.open_part(chosen, account=True, received=chosen) == {"CNY": (3, D(70))}
+
+def _original_warning(case, source, physical=None):
+    entry = {"source_id": source["source_id"], "filename": "SYN", "reason": reread.LOSES}
+    if physical is not None:
+        [row] = db.q_raw("""select record_no from import_records where case_id=? and source_id=?
+                         and source_row=?""", [case, source["source_id"], physical])
+        entry["_affected_records"] = [row["record_no"]]
+    return entry
+
+
+def _warnings(case, *items):
+    with db.transaction():
+        prior = reread._money_reviews(reread._row(case) or {})
+        reread._set(case, generation=reread.REREAD_GENERATION, state="none", verified_sources=prior,
+                    review_json=json.dumps(items))
+
+
+@pytest.mark.parametrize("csv_first", [False, True])
+def test_a_row_specific_warning_is_not_a_veto_on_another_position(client, make_case, database, csv_first):
+    from test_cross_source_support import pair, cold_reopen, CNY_USD, funds
+    case = make_case("Separate questions in independently supporting books")
+    a, b = pair(client, case, csv_first)
+    x, y = [int(a["rows"][i]["flow_id"]) for i in (2, 3)]
+    assert x != y and [int(b["rows"][i]["flow_id"]) for i in (2, 3)] == [x, y]
+    ax, bx, by = (_original_warning(case, a, 2), _original_warning(case, b, 2), _original_warning(case, b, 3))
+    for entries, expected in (((ax,), set()), ((by,), set()), ((ax, by), set()), ((ax, bx), {x}),
+                              ((ax, _original_warning(case, b)), {x}), ((ax, by), set())):
+        _warnings(case, *entries)
+        assert reread.disputed_payments(case) == expected
+        cold_reopen(database)
+        assert reread.disputed_payments(case) == expected
+        assert funds(client, case) == (4, CNY_USD)
+
+
+def test_two_independent_supports_fail_and_recover_individually(client, make_case, database):
+    from app.services import imports
+    from test_cross_source_support import pair, cold_reopen, register, base_rows, workbook_carrier, funds, CNY_USD
+    case = make_case("Three verified locations")
+    old, first = pair(client, case, True)
+    second = register(client, case, workbook_carrier(base_rows(), "second.xlsx", padded=True))
+    fid = int(old["rows"][2]["flow_id"])
+    assert int(first["rows"][2]["flow_id"]) == int(second["rows"][2]["flow_id"]) == fid
+    paths = [imports._path(source["source_id"], ".xlsx") for source in (first, second)]
+    data = [p.read_bytes() for p in paths]
+    assert data[0] != data[1]
+    _warnings(case, _original_warning(case, old, 2))
+    assert not reread.disputed_payments(case)
+    # Only the synthetic copies created by this test are touched.
+    for i, valid, expected in ((0, False, set()), (1, False, {fid}), (0, True, set()), (1, True, set())):
+        current = confirmed_totals.questions(case)
+        paths[i].write_bytes(data[i] if valid else bytes([data[i][0] ^ 1]) + data[i][1:])
+        if expected or i == 0 and valid:
+            assert not reread.support_is_current(current.carrier_stamps)
+        assert reread.disputed_payments(case) == expected
+        cold_reopen(database)
+        assert reread.disputed_payments(case) == expected
+        assert funds(client, case) == (4, CNY_USD)

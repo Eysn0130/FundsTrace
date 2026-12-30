@@ -596,9 +596,19 @@ class Questions:
     def _smaller(self, members):
         """The amounts that may fall away where the two books of one payment write two: a payment both state falls away with
         what the smaller row says. So no more falls away than the rows say that touch every open pair, whichever these are."""
-        ways = (self._apart(members), self._apart(members, lambda fact: -(self.money[fact][1] or 0)))
-        return min(([self.money[fact][1] for fact in members - apart] for apart in ways),
-                   key=lambda amounts: (None in amounts, sum(amount or 0 for amount in amounts)))
+        ways = [self._apart(members), self._apart(members, lambda fact: -(self.money[fact][1] or 0))]
+        # A waiting group can still allow a split. _waiting_capacity proves
+        # the two sides are independent even after disputed rows fall away.
+        # Include both covers: choosing a tied first row by its import ID can
+        # otherwise lose part of a payer's guaranteed gross. This does not
+        # turn a split into one-to-one pairs or settle a question.
+        unit = self.receipt_bounds.get(next(iter(members)))
+        if unit and all(self.receipt_bounds.get(i) is unit for i in members):
+            ways.extend(members.intersection(side) for side in unit[:2])
+        with localcontext() as context:
+            context.prec = 50
+            return min(([self.money[fact][1] for fact in members - apart] for apart in ways),
+                       key=lambda amounts: (None in amounts, sum(amount or 0 for amount in amounts)))
 
     def _paid_in_parts(self, members):
         """How many of the payer's rows may fall away where the two books of one payment write two amounts: it is always

@@ -2486,11 +2486,13 @@ def _other_carriers(case_id, impacted, reviews, stamps):
     if not impacted:
         return set()
     # A large old import with no other source must not decode its journal.
-    available = db.q_raw("""select distinct f.flow_id from flow_sources f
+    # A review limited to specific records does not disqualify unrelated
+    # records in that file. A source-wide warning still disqualifies all.
+    available = db.q_raw("""select f.flow_id from flow_sources f
         join import_source_operations o using(case_id,source_id)
         where f.case_id=? and o.active and f.disposition in ('imported','duplicate')
           and f.flow_id in (select unnest(?::bigint[]))
-          and f.source_id not in (select unnest(?::varchar[]))""", [case_id, sorted(impacted), list(reviews)])
+        group by f.flow_id having count(distinct f.source_id) > 1""", [case_id, sorted(impacted)])
     if not available:
         return set()
     selected = [item["flow_id"] for item in available]
@@ -2505,12 +2507,13 @@ def _other_carriers(case_id, impacted, reviews, stamps):
           and exists(select 1 from import_source_operations o where o.case_id=f.case_id
             and o.source_id=f.source_id and o.active)""", [case_id, selected])
     affected, other = defaultdict(list), defaultdict(list)
+    held = {source: set(positions) for source, positions in reviews.items()}
     for record in rows:
         flow, source = record["flow_id"], record["source_id"]
-        if source not in reviews:
-            other[flow].append(record)
-        elif not reviews[source] or record["record_no"] in reviews[source]:
+        if source in held and (not held[source] or record["record_no"] in held[source]):
             affected[flow].append(record)
+        else:
+            other[flow].append(record)
     checked = {}
 
     def verified(source):
