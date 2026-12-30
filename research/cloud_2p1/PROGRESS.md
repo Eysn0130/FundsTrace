@@ -1032,3 +1032,11 @@ Verified 3ae857afb8ba9647ba188a7b9e72a56849e4e99c. posting_diagnosis --record pa
 Each arm also covered 34 import movements and 40 tracing postings. Four applied tracing windows had 12 targets and 28 subset checks, eight unique and 20 ambiguous. Three subsets showed that gross equality alone did not force that exposure. The original truth remains locked. No additional actions from this reader.
 
 Next verify this aggregate after remote publication. Then start the separate registered six-position native measurement once with the unchanged product leases and deadlines. The public report at e2ecb95b68d978f1018e100de1b9b6a96e9d9ce3 has not changed.
+
+### One isolated native run · 2026-12-30 04:09 UTC
+
+Verified a117409a12b7f0dc945ee63a340073dfec6b577c. The post-publication posting_diagnosis command reproduced 3ce1bf48728fc7774fcd4e4020ddbb36c1ce017d11dc4a1f0d2e5ed2b18b04d0. The dedicated branch still includes the 48 original commits and the unchanged historical evidence. Application work and the supplementary comparison are closed with the limits already recorded.
+
+Before native execution, confirmed the enrolled plan cd88c9beb9f7b6aebf621ad4b3784c1acf4aa02de1a2794e3f74c724ba4a33c2, complete business history, available mounted files, empty CPU-only namespace startup and no previously launched measurement. The first native_lock --measure registered command stopped at guard.public_head when the Git server returned HTTP 503 to ls-remote. The failure log is preserved. The interpreter exited before creating any measurement directory, starting a stage or making any request. Fresh ref readback succeeded. Rechecked the lock, absence of a prior run and no active workers before entering the original procedure again. Exactly one measurement start is now present.
+
+Next monitor this live process without restarting it, then verify withdrawal and empty reopens. Keep eligibility, clock limits, model pins and blind publication sequence unchanged. No additional treatment selected or truth accessed.
