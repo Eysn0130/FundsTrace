@@ -3,7 +3,7 @@
 // name 本案文件 shows. This holds whatever the model does, and changes nothing in what tools are allowed to do.
 import {createHash, randomUUID} from 'node:crypto';
 import {constants, createReadStream} from 'node:fs';
-import {copyFile, lstat, mkdir, open, readFile, readdir, rename, rm, unlink, writeFile} from 'node:fs/promises';
+import {copyFile, lstat, mkdir, open, readFile, readdir, rename, rm, unlink} from 'node:fs/promises';
 import path from 'node:path';
 import {listOutputs} from './outputs.mjs';
 import {readDocx, readPptx, readXlsx} from './office-read.mjs';
@@ -130,12 +130,20 @@ const again = async work => {
  */
 export function fileCopies(root, store, {opens = async () => null, look = detailsOf} = {}) {
   // own: versions that are the Agent's by name. made: versions that came while only the Agent was at work.
-  const kept = new Map(), own = new Map(), made = new Map(), marker = path.join(store, 'pending.json');
+  let kept = new Map();
+  const retired = new Set(), own = new Map(), made = new Map(), marker = path.join(store, 'pending.json');
   let turn = Promise.resolve();
   const inTurn = work => { const next = turn.then(work); turn = next.catch(() => {}); return next; };
   const at = id => path.join(root, ...id.split('/'));
   const sure = record => !record.fresh && record.size > WHOLE;
-  const drop = async (id, record) => { kept.delete(id); await rm(record.copy, {force:true}).catch(() => {}); };
+  // During settlement the old marker is still the recovery authority. Its
+  // copies may be retired only after that marker is removed or replaced.
+  const drop = (id, record) => { kept.delete(id); retired.add(record.copy); };
+  const retire = async () => {
+    for (const file of retired) {
+      try { await rm(file, {force:true}); retired.delete(file); } catch { /* try at the next checkpoint */ }
+    }
+  };
 
   // A pathname alone says nothing about the contents. Check a changed backup
   // against the saved digest without re-reading large untouched copies on every call.
@@ -148,7 +156,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     return true;
   }
 
-  async function hold(id, saved, needed) {
+  async function hold(id, saved, needed, prepared) {
     const stat = await look(at(id)), old = kept.get(id);
     if (!stat) return;
     const soon = fresh(stat);
@@ -173,9 +181,8 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
       if (usable && (old.size && !(await lstat(copy)).size || await broken(id, old, {file:copy}))) saved.push({id, copy:await beside(id, old.copy, old.hash)});
       const copyStat = await detailsOf(copy), hash = await digest(copy);
       if (!copyStat || await detailsOf(copy) !== copyStat || await look(at(id)) !== stat) throw Object.assign(Error('changed'), {code:'EBUSY'});
-      kept.set(id, {stat, copy, copyStat, hash, fresh:soon, size:(await lstat(copy)).size});
+      prepared.set(id, {stat, copy, copyStat, hash, fresh:soon, size:(await lstat(copy)).size});
     } catch (error) { await rm(copy, {force:true}); if (error?.code === 'ENOENT' && !await look(at(id))) return; throw error; }
-    if (old) await rm(old.copy, {force:true}).catch(() => {});
   }
 
   /**
@@ -188,18 +195,33 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     const running = busy(), saved = [];
     await mkdir(store, {recursive:true, mode:0o700});
     const ids = new Set([...(await listOutputs(root)).map(one => one.id), ...more]);
-    for (const id of ids) {
-      if (running && kept.has(id)) {
-        if (!await retained(kept.get(id))) throw Error('The active copy is unavailable');
-        continue;
+    const prepared = new Map(kept), staging = path.join(store, randomUUID() + '.partial');
+    try {
+      for (const id of ids) {
+        if (running && kept.has(id)) {
+          if (!await retained(kept.get(id))) throw Error('The active copy is unavailable');
+          continue;
+        }
+        if (more.includes(id) || mentions(id)) await again(() => hold(id, saved, true, prepared));
+        else await hold(id, saved, false, prepared);
       }
-      const needed = more.includes(id) || mentions(id);
-      if (needed) await again(() => hold(id, saved, true));
-      else await hold(id, saved, false);
+      if (!running) for (const id of prepared.keys()) if (!await look(at(id))) prepared.delete(id);
+      const file = await open(staging, 'wx', 0o600);
+      try {
+        await file.writeFile(JSON.stringify([...prepared].map(([id, {stat, copy, hash, fresh, size}]) =>
+          [id, {stat, copy:path.basename(copy), hash, fresh, size}])));
+        await file.sync();
+      } finally { await file.close(); }
+      await rename(staging, marker);
+    } catch (failure) {
+      await rm(staging, {force:true}).catch(() => {});
+      for (const [id, row] of prepared) if (row !== kept.get(id)) await rm(row.copy, {force:true}).catch(() => {});
+      throw failure;
     }
-    if (!running) for (const [id, record] of [...kept]) if (!await look(at(id))) await drop(id, record);
-    await writeFile(marker, JSON.stringify([...kept].map(([id, {stat, copy, hash, fresh, size}]) => [id, {stat, copy:path.basename(copy), hash, fresh, size}])));
+    for (const [id, row] of kept) if (prepared.get(id) !== row) retired.add(row.copy);
+    kept = prepared;
     begin();
+    await retire();
     return saved;
   });
 
@@ -320,18 +342,36 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     return done;
   });
   /** Nothing is at work any more. */
-  const rest = () => inTurn(() => rm(marker, {force:true}));
+  const rest = () => inTurn(async () => {
+    await rm(marker, {force:true});
+    await retire();
+  });
 
   /** A Host that ended while a tool was at work: the copies of then are taken up again. Any others are cleared away. */
   const resume = () => inTurn(async () => {
     let records = [];
-    try { records = JSON.parse(await readFile(marker, 'utf8')); } catch { /* Nothing was at work. */ }
-    for (const [id, {stat, copy, hash, fresh, size}] of records) {
-      const file = path.join(store, path.basename(copy));
-      if (await digest(file).catch(() => '') === hash) kept.set(id, {stat, copy:file, hash, fresh, size});
+    try { records = JSON.parse(await readFile(marker, 'utf8')); }
+    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    // Validate the entire checkpoint before publishing any part or removing
+    // any earlier copy. A corrupt marker must remain available for recovery.
+    const ready = new Map(), used = new Set();
+    if (!Array.isArray(records)) throw Error('The previous file recovery record is unreadable');
+    for (const pair of records) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair[1]) throw Error('Incomplete file recovery record');
+      const [id, {stat, copy, hash, fresh, size}] = pair;
+      if (typeof id !== 'string' || !id || ready.has(id) || typeof copy !== 'string' || path.basename(copy) !== copy
+        || used.has(copy) || typeof stat !== 'string' || typeof fresh !== 'boolean' || !Number.isSafeInteger(size) || size < 0)
+        throw Error('Invalid file recovery record');
+      const record = {stat, copy:path.join(store, copy), hash, fresh, size};
+      if (!await retained(record)) throw Error('A recovery copy no longer matches its record');
+      used.add(copy);
+      ready.set(id, record);
     }
-    const used = new Set([...kept.values()].map(record => path.basename(record.copy)));
-    for (const name of await readdir(store).catch(() => [])) if (!used.has(name)) await unlink(path.join(store, name)).catch(() => {});
+    kept = ready;
+    for (const name of await readdir(store).catch(() => [])) {
+      if (!used.has(name) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\.partial)?$/i.test(name))
+        await unlink(path.join(store, name)).catch(() => {});
+    }
     return kept.size > 0;
   });
   return {take, settle, rest, resume};

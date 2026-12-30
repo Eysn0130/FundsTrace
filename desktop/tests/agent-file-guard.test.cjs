@@ -310,3 +310,69 @@ test('a recovery cannot replace the current file from a damaged backup', async t
   assert.equal(record.failed, true);
   assert.equal((await get('a.docx')).toString(), 'user save');
 });
+
+test('a later backup failure preserves every byte named by the earlier pending record', async t => {
+  const { root, base, put } = await setup(t), { fileCopies } = await load('file-copies');
+  const native = require('node:fs'), { syncBuiltinESMExports } = require('node:module');
+  const originalCopy = native.promises.copyFile, originalRename = native.promises.rename;
+  const restore = () => { native.promises.copyFile = originalCopy; native.promises.rename = originalRename; syncBuiltinESMExports(); };
+  t.after(restore);
+  const store = path.join(base, 'two'), copies = fileCopies(root, store);
+  const marker = path.join(store, 'pending.json');
+  await put('a.md', 'one'); await put('b.md', 'two');
+  await copies.take();
+  const pending = await fs.readFile(marker, 'utf8');
+  const check = async () => {
+    assert.equal(await fs.readFile(marker, 'utf8'), pending);
+    for (const [id, { copy }] of JSON.parse(pending)) {
+      assert.equal(await fs.readFile(path.join(store, copy), 'utf8'), id === 'a.md' ? 'one' : 'two');
+    }
+  };
+  await put('a.md', 'first change'); await put('b.md', 'second change');
+  let count = 0, starts = 0;
+  native.promises.copyFile = async (...args) => {
+    if (++count === 2) throw Object.assign(Error('second copy'), { code: 'EIO' });
+    return originalCopy(...args);
+  };
+  syncBuiltinESMExports();
+  await assert.rejects(copies.take({ begin: () => { starts++; } }), /second copy/);
+  await check(); restore();
+  native.promises.rename = async (from, to) => {
+    if (to === marker) throw Object.assign(Error('publish'), { code: 'EIO' });
+    return originalRename(from, to);
+  };
+  syncBuiltinESMExports();
+  await assert.rejects(copies.take({ begin: () => { starts++; } }), /publish/);
+  await check(); restore();
+  assert.equal(starts, 0);
+  const again = fileCopies(root, store);
+  assert.equal(await again.resume(), true);
+  await check();
+  const saved = await again.settle({ certain: false });
+  assert.equal(saved.length, 2);
+  for (const record of saved) {
+    assert.equal(await fs.readFile(path.join(root, record.copy), 'utf8'), record.id === 'a.md' ? 'one' : 'two');
+  }
+  await again.rest();
+  assert.equal(await fs.readFile(path.join(root, 'a.md'), 'utf8'), 'first change');
+  assert.equal(await fs.readFile(path.join(root, 'b.md'), 'utf8'), 'second change');
+});
+
+test('unreadable or corrupt recovery information does not discard the original backup', async t => {
+  const { root, base, put } = await setup(t), { fileCopies } = await load('file-copies');
+  const store = path.join(base, 'damaged'), marker = path.join(store, 'pending.json');
+  await put('唯一.md', 'only copy'); await fileCopies(root, store).take();
+  const prior = await fs.readFile(marker, 'utf8'), [[, { copy }]] = JSON.parse(prior);
+  for (const bad of ['[', '{}', '[null]', '["missing"]']) {
+    await fs.writeFile(marker, bad);
+    await assert.rejects(fileCopies(root, store).resume());
+    assert.equal(await fs.readFile(path.join(store, copy), 'utf8'), 'only copy');
+    assert.equal(await fs.readFile(marker, 'utf8'), bad);
+  }
+  await fs.writeFile(marker, prior);
+  assert.equal(await fileCopies(root, store).resume(), true);
+  await fs.writeFile(path.join(store, copy), 'unverified');
+  await assert.rejects(fileCopies(root, store).resume());
+  assert.equal(await fs.readFile(path.join(store, copy), 'utf8'), 'unverified');
+  assert.equal(await fs.readFile(marker, 'utf8'), prior);
+});
