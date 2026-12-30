@@ -146,3 +146,61 @@ python3 -B "$P/ft25/pin_build.py" verify "$revision" "$input" "$pin"
 
 Append `"$R" first` only with the original paired build roots and
 staged executable to verify their actual local contents.
+
+## Operator and measurement
+
+[The host](pin_live.py) wraps the original V9 delivery function.
+Before returning either native leg, it checks the original controller,
+process ancestry, worker birth and effective mask of each task. This
+cost is included on all seven paths. Separately the new supervisor
+checks each of the three groups at attachment and each leg on issue,
+callback and delivery. The host repeats its own check on receipt.
+Each completed visit therefore has 48 independent leg observations.
+Preserve even a rejected observation without inferring the missing
+answers. Refuse a changed binary, population or arm.
+
+Run [the namespace probe](pin_smoke.py) at the launcher revision
+before collection. The probe has no question, label or model dispatch.
+Only a verified exercise of all five policies and refusal of an
+unsupported worker layout permits this test to proceed. The isolated
+guest can read its own inputs and static schedule. The audited truth,
+other receipts, seed, scorer, compiler and source checkout stay outside.
+Only selected read-only script files and binaries are mounted. No
+purchase, business write or adoption interface exists.
+
+Set `P=research/cloud_ai_runtime` from the repository root. Use a
+new external scratch root `R` prepared for the M22 and V9 releases
+and the V12 paired build. Retain the mounted originals. Use one new
+namespace per position. At the launcher revision run
+
+```sh
+family=development
+panel="$P/ft25/pin_panel.py"
+python3 -B "$panel" probe "$R" "$family"
+python3 -B "$P/ft25/pin_smoke.py" "$R"
+python3 -B "$panel" freeze "$R" "$family" > "$R/ft25/pin_$family.freeze"
+python3 -B "$panel" check "$R" "$family" "$R/ft25/pin_$family.freeze"
+```
+
+Only after publishing the checked commitment, run the following at
+its verified checkout. A different draw or clock requires a distinct
+commitment. No replacement of an interrupted position. Verify closure
+of all fourteen with no partial position before offline evaluation.
+
+```sh
+rev=$(git rev-parse HEAD)
+marker="$P/evidence/ft25_pin_${family}_frozen.json"
+python3 -B "$panel" run "$R" "$family" "$marker" "$rev"
+python3 -B "$panel" boundary "$R" "$family" "$marker" "$rev"
+python3 -B "$P/ft25/pin_results.py" "$R" "$family" "$marker" "$rev" > "$R/ft25/pin_$family.public"
+```
+
+The [private reader](pin_results.py) checks the original process and
+request identities, replays the V9 independent truth and joins every
+callback to the placement observations. The [public reader](pin_verify.py)
+recomputes distribution, cost, proof coverage and the confirmation
+trigger without a model. Original event and decision comparisons stay
+in the previous readers. Public results include role and source digests,
+aggregate exact amounts by currency, the registered masks and timing
+observations. No executable, local identity, raw evidence or answer key
+is included.

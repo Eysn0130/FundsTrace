@@ -25,17 +25,16 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M120 Verify V12 release identities
-Verified parent f0557f4ccf3d0f6e6c0df5d6c7eec0dd009e1d1a.
-Source f0557f4ccf3d0f6e6c0df5d6c7eec0dd009e1d1a. Lock 5a3a143d,
-43 source inputs, 24 archives, both clean releases and staged copy
-match 1bf2b16b20d875155fd216cbea7f3458e5ba03f661074d845c9bf99ae7d1f8fa.
-Receipt 86394645. Five Rust checks, strict Clippy and format passed
-in each root. No model run. Earlier M22, V10 and V11 records retained.
-No active jobs. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. Next freeze
-the V12 host and check placement, refusal, original processes and
-guarded mounts. Verify the input commitment before any measurement.
-See ft25/PINNING.md. Consolidated CPU readback follows.
+### M121 Bind the V12 host and independent mask readback
+Verified parent 31fb869d48fc25cf658a90984416b77c6c5d4816.
+Registration ba283b24, source f0557f4c, Rust 1bf2b16b, build 86394645.
+All 20 registration, build, host and readback controls passed. Retain
+M22, V9 and V12 worker identities separately. No active job or model
+input. V10 failures, V11 losses and sealed M22 partial retained.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. Next run pin_panel probe
+and pin_smoke at this revision. On success freeze the 24 development
+requests, independent oracle and source audit before 336 offers.
+See ft25/PINNING.md. Only a registered lead permits fresh confirmation.
 
 ## Permanent priority · ordinary Windows laptops
 
