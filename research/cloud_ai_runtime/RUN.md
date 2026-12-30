@@ -669,3 +669,54 @@ including both visits. The denominator of correct pairs stays
 unchanged. For ten blocks use the original paired bootstrap scheme
 on these child CPU differences. No interval for the one-block pilot.
 The counter still excludes guardian sampling and external readback.
+
+## Offline public CPU readback
+
+[The snapshot reader](ft25/cpu_replay.py) uses Git and Python. Run
+from the root of this dedicated branch with its history available
+locally. The test was exercised with Linux Python 3.12.14 and 3.11.18.
+No package installation, model, compiler, remote service or live
+application is needed for this readback.
+
+```sh
+set -eo pipefail
+P=research/cloud_ai_runtime
+python3 -BEs "$P/ft25/test_cpu_replay.py"
+python3 -BEs "$P/ft25/cpu_replay.py" | sha256sum
+```
+
+Expected stdout SHA-256 including the final newline is
+`95790aad8865b0fcf70080a8b07c760037675d214e82984abbd893418f38dbaa`.
+Omit the last pipe to read the JSON. It lists eight clean build
+identities, readback digests and per-study observations. Its 22
+verifier results are distinct from the archive inventory. The
+reader checks 447 frozen source, lock and data files including 90
+JSON receipts against `9bd1def8bef8ec55fcbe11ec1bb3828e84585b45`
+before and after verification. The SHA-256 of the sorted file digest
+map is `0800669a23e3b2a3fa3293228ae02266e55ceef35f2e0e04ecd002e53aa5cd98`.
+The V12 confirmation set is absent by the registered rule.
+The two application interface sources used by the offline V5 reader
+are separately pinned and read without starting the app.
+
+For the two additional checks, first stage the pinned public material
+as in [the attempt readback](ft25/INTEROP.md#public-attempt-readback).
+Do not mix editions. This invocation reads the public files without
+executing counterpart code or contacting GitHub.
+
+```sh
+python3 -BEs "$P/ft25/cpu_replay.py" --peer "$V" "$TRANSPORT" | sha256sum
+```
+
+The 24-reader result hashes to
+`67dc91485735729791e88f5548d0d57fcf41726226d70afc11a6ee03ac1a9c60`
+on both tested interpreters. A substituted transport failed with
+empty stdout. Without the extra files the original producer
+observations remain present and the peer comparison is explicitly
+unperformed. Neither form reconstructs raw traces, remeasures wall
+time, validates a current physical worker or grants any authority.
+
+The output keeps four runtime verification values unknown, four
+business verification values false, four recorded adoption counts of
+zero and four unknown measured writes. The separate bounded prefix
+retains its limit of 131,072 bytes, 131,073 observed bytes and missing
+terminator. It cannot qualify as an attempted improvement.

@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M124 Provide one offline public CPU and interoperability readback
+Verified parent 9bd1def8bef8ec55fcbe11ec1bb3828e84585b45.
+Snapshot 9bd1def8bef8ec55fcbe11ec1bb3828e84585b45. Catalog 0800669a, 447 files,
+90 receipts. 22 verifiers 95790aad. With pinned public peer input,
+24 verifiers 67dc9148 on Python 3.11 and 3.12. Five controls passed.
+Wrong transport refused with empty stdout. No new model measurement.
+Preserve the four runtime nulls, business false values, separate
+bounded prefix, V10 failures, V11 losses and M22 sealed partial.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. No active jobs. See RUN.md.
+Next run all independent Python and Rust suites outside live targets.
+Audit scoped changes, residual gates and peer decision, then publish
+the CPU handoff with reproducible commands, defaults and rollback.
+
 ### M123 Retain full V12 results and decline placement selection
 Verified parent 33691bf50276911264d1ccaa553a9609c521026f.
 Collection 33691bf50276911264d1ccaa553a9609c521026f, executable 1bf2b16b,
