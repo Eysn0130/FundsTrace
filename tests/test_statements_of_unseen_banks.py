@@ -1179,3 +1179,23 @@ def test_a_span_of_days_written_with_a_dash_waits(upload, cell, waits):
     head, *rows = two_ways("摘要", "货款")
     counted, held, _records = upload(["交易时间", *head[1:]], *([cell, *row[1:]] for row in rows))
     assert bool(held) == waits and bool(counted) != waits
+
+
+@pytest.mark.parametrize("zone,utc", [("+08:00", "2025-03-01 01:30:05"), ("+0800", "2025-03-01 01:30:05"), ("Z", "2025-03-01 09:30:05"),
+                                      ("+00:00", "2025-03-01 09:30:05"), ("", None)])
+def test_a_time_with_its_offset_keeps_its_clock_and_is_booked(upload, zone, utc):
+    """Cut down to its day beside a clock in UTC, such a row failed the check of what was written: no row of the file was booked."""
+    head, *rows = two_ways("摘要", "货款")
+    clocks = ["2025-03-01 09:30:05" + zone, *(f"{row[0]} 10:00:0{at}" for at, row in enumerate(rows[1:]))]
+    counted, held, _records = upload(["交易时间", *head[1:]], *([clock, *row[1:]] for clock, row in zip(clocks, rows)))
+    assert held == {} and len(counted) == len(rows)
+    assert (str(counted[1]["trade_time"]), str(counted[1].get("trade_time_utc"))) == ("2025-03-01 09:30:05", str(utc))
+
+
+@pytest.mark.parametrize("second,waits", [("12:34", False), ("12:34:00", False), ("12:35", True), ("", False)])
+def test_two_clock_columns_that_contradict_each_other_still_wait(upload, second, waits):
+    """Two columns read as clocks beside a day: the one is not taken in place of the other without a word."""
+    head, *rows = two_ways("摘要", "货款")
+    counted, held, _records = upload(["date", "交易时刻", "time of day", *head[1:]],
+                                     *([row[0], "12:34", second if at == 0 else "12:34:00", *row[1:]] for at, row in enumerate(rows)))
+    assert held == ({1: "conflicting_time"} if waits else {}) and len(counted) == len(rows) - waits
