@@ -305,8 +305,6 @@ class PostingEvidence:
         self.sections = {}
         self.claims = defaultdict(list)
         self.success = set()
-        # Lines that only say which code means a success and which a failure report on no payment: {cell: what else it says}.
-        self.legends = {}
 
     def observe(self, path, header_row, headings, row, number, *, is_header=False, bound_columns=(),
                 line=None, typed=()):
@@ -339,8 +337,6 @@ class PostingEvidence:
                 continue
             raw=table._raw(cell)
             if not isinstance(raw,str) or not raw.strip():
-                continue
-            if line != sheet_statements.PAYMENT and not (raw := self.legends.get(raw, raw)).strip():
                 continue
             nominated = i in notes or i in statuses
             # Nomination governs uncertain prose. A complete original

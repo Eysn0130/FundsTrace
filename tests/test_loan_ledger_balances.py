@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from app import owed_tables, table_amount_sign, table_import
+from app import table_amount_sign, table_import
 
 OWN, OTHER = "6222000000000018", "6222000000000026"
 MOVES = (("50.00", "50.00"), ("100.00", "150.00"), ("30.00", "120.00"), ("20.00", "140.00"))
@@ -37,10 +37,9 @@ def test_a_balance_beside_words_of_a_debt_reads_as_held_and_asks_once(above):
     assert _parse(above, *_table()) == (HELD, [table_amount_sign.DEBT_REASON])
 
 
-def test_a_table_without_a_debt_asks_nothing_where_it_names_a_deposit():
-    assert _parse("个人活期账户明细", *_table()) == (HELD, [])
-    # Only the balance gives the direction, and 账户明细 says of no balance that it is money held (2026-12-29).
-    assert _parse("账户明细", *_table()) == (HELD, [owed_tables.COUNTED[owed_tables.WAITS["held"]]])
+@pytest.mark.parametrize("above", ("账户明细", "个人活期账户明细"))
+def test_a_table_without_a_debt_asks_nothing(above):
+    assert _parse(above, *_table()) == (HELD, [])
 
 
 def test_flags_decide_their_own_rows_and_the_others_still_ask():

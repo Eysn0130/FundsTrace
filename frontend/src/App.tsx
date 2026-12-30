@@ -256,11 +256,6 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         pendingJobs.add(started.import_id);
         return started;
       }),
-      answerImport: api.answerImport && (async (caseId, sourceId, body, signal) => {
-        const answered = await api.answerImport!(caseId, sourceId, body, signal);
-        if (answered.started) pendingJobs.add(answered.import_id);
-        return answered;
-      }),
       job: async (caseId, importId, signal) => {
         const job = await api.job(caseId, importId, signal);
         if (job.case_id !== caseId || job.import_id !== importId) throw new Error('导入进度与当前案件不一致。');

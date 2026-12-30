@@ -88,8 +88,8 @@ from .services.import_posting_overlap import vector_relation
 # v34 (the same day): numbers under headings of unlike kinds show no two payments (``_two_of_a_kind``).
 # v35 (the same day): all of them together.
 # v37 (the same day): the same rules in train 4, whose trials also bore v36.
-# v38 (the same day): asked about, too, are two own numbers that one row writes beside each other, 账号 and 主账号 (``_own_numbers_of_one_row``).
-POLICY = "same-side-pending-v38"
+# v39 (the same day; v38 stands on another branch): the rows a page prints again are one question (``_of_one_page``).
+POLICY = "same-side-pending-v39"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -1936,8 +1936,10 @@ def _shared_numbers(case_id):
     rows = _rows(case_id, {flow_id for pair in pairs for flow_id in pair}) if pairs else {}
     files = {flow_id: {row["member_sha256"] for row in listed} for flow_id, listed in rows.items()}
     confirmed = _confirmed(case_id, list(rows))
-    # But for the rows of one account on two cards: the file itself leaves open whether they are one.
-    printed = {(row["asked"], row["id"]) for row in found if row["number"] == import_posting_overlap.SAME_FILE}
+    # But for the rows of one account on two cards, and those printed again under a repeated header: the file itself leaves
+    # open whether they are one.
+    printed = {(row["asked"], row["id"]) for row in found if row["number"] == import_posting_overlap.SAME_FILE
+               or row["number"].startswith(import_posting_overlap.SAME_PAGE)}
     printed |= {(right, left) for left, right in printed}
     pairs = {(left, right) for left, right in pairs if left in files and right in files
              and ((left, right) in printed or not files[left] & files[right]) and not {left, right} & set(confirmed)}
@@ -2096,10 +2098,8 @@ def _numbers_apart(case_id):
                 partial.add(pair)
             continue
         told = {posting_prints.agree(left, right) for left in here for right in there}
-        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there) or any(
-                import_reprints.two_customers(left, there, row["issued"], [other_row["issued"] for other_row in rows[other["id"]]])
-                for left in here for row in rows[one["id"]]):
-            # Two holders and no whole account number of both, or that number under two 主账号: nothing proves one posting, and nothing is silent.
+        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there):
+            # Two holders and no whole account number of both: nothing proves one posting, and nothing is silent.
             if told - {None}:
                 partial.add(pair)
             continue
@@ -2727,22 +2727,6 @@ def _copied_rows(case_id, bank):
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
-def _own_numbers_of_one_row(case_id, owns):
-    """The pairs of ``owns`` that a row of the case writes beside each other as its own accounts: 账号 beside another 主账号.
-    They stay two accounts; another file may write a payment of the one under the other."""
-    by_key = defaultdict(set)
-    for own in owns:
-        by_key[account_keys.spelling_key(own) or own].add(own)
-    pairs = set()
-    for row in db.q_raw("""select distinct account_value own,others_json from import_identity_cells
-            where case_id=? and side='self' and account_value<>'' and contains(others_json,'"account"')""", [case_id]):
-        for other in json.loads(row["others_json"]):
-            if other["kind"] == "account" and other["value"] != row["own"] and all(map(account_keys.whole_number, (row["own"], other["value"]))):
-                ends = [by_key.get(account_keys.spelling_key(value) or value, ()) for value in (row["own"], other["value"])]
-                pairs |= {(min(left, right), max(left, right)) for left in ends[0] for right in ends[1] if left != right}
-    return pairs
-
-
 def _one_number_written_two_ways(case_id):
     """``(pairs, rows)``: rows of two tables that bear one transaction number, amount, side, currency and day, under two own
     numbers that one export may write for the other (``account_keys.one_by_writing``: the digits
@@ -2752,7 +2736,7 @@ def _one_number_written_two_ways(case_id):
     from . import account_identity
     owns = [row["own"] for row in db.q_raw(f"""select distinct self_account own from {_spelled(case_id, "flows")}
         where case_id=? and coalesce(self_account,'')<>''""", [case_id])]
-    if not (near := {*account_keys.one_by_writing(owns), *_own_numbers_of_one_row(case_id, owns)}):
+    if not (near := account_keys.one_by_writing(owns)):
         return set(), {}
     known = {(row["left_key"], row["right_key"]): row["verdict"] for row in db.q_raw(
         "select left_key,right_key,verdict from standing_ledger_identity_pairs where case_id=?", [case_id])}
@@ -3452,9 +3436,36 @@ def _alike_by_kind(case_id, groups, pairs, cliques=()):
     return whole
 
 
+def _of_one_page(case_id, groups, pairs, cliques=()):
+    """``{(member digest, header row): the asked pairs one answer decides}`` for the rows one page prints again from the end of the
+    page before (``import_reprints.page_heads``), of the pages ``pairs`` stand on."""
+    mark = f"$.{import_posting_overlap.NUMBER_QUESTION}"
+    found = defaultdict(set)
+    for row in db.q_raw(f"""
+            with marked as (select fs.flow_id,unnest(string_split(json_extract_string(r.details_json,?),' ')) said from import_records r
+              join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+              join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+              where r.case_id=? and r.disposition in ('imported','duplicate') and contains(r.details_json,':{import_posting_overlap.SAME_PAGE}')),
+            named as (select distinct flow_id asked,split_part(said,':',1) sha,try_cast(split_part(said,':',2) as bigint) source_row,split_part(said,':',3) page
+              from marked where starts_with(split_part(said,':',3),'{import_posting_overlap.SAME_PAGE}'))
+            select distinct n.asked,n.sha,n.page,fs.flow_id from named n
+            join import_members m on m.case_id=? and m.sha256=n.sha
+            join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path and r.source_row=n.source_row
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active""", [mark, case_id, case_id]):
+        if row["asked"] != row["flow_id"]:
+            found[row["sha"], row["page"]].add(frozenset((row["asked"], row["flow_id"])))
+    found = {page: alike for page, alike in found.items() if not alike.isdisjoint(pairs)}
+    asked = {frozenset(pair) for group in groups if found and len(group["members"]) <= GROUP_LIMIT for pair in combinations(sorted(group["members"]), 2)
+             if _pair_relation(group, *pair) is not None and not any(pair[0] in flows and pair[1] in flows for _, _, flows in cliques)}
+    return {page: alike & asked for page, alike in found.items()}
+
+
 def _one_answer(case_id, groups, pairs, cliques):
-    """The sets of asked pairs that one answer each decides: by one table (``_alike_listed``), by two files (``_alike_by_kind``)."""
-    return [*_alike_listed(case_id, groups, pairs, cliques).values(), *_alike_by_kind(case_id, groups, pairs, cliques).values()] if pairs else []
+    """The sets of asked pairs that one answer each decides: by one table (``_alike_listed``), by two files (``_alike_by_kind``),
+    by one page (``_of_one_page``)."""
+    return [*_alike_listed(case_id, groups, pairs, cliques).values(), *_alike_by_kind(case_id, groups, pairs, cliques).values(),
+            *_of_one_page(case_id, groups, pairs, cliques).values()] if pairs else []
 
 
 def _by_listing(case_id, groups, standing, cliques):
@@ -3477,11 +3488,11 @@ def _covered(case_id, groups, standing, cliques, page):
     pairs = {frozenset((item["left_id"], item["right_id"])) for item in page}
     raw = {row["id"]: row["raw"] for row in db.q_raw("""select id,coalesce(nullif(raw_self_account,''),self_account) raw from ledger_book_flows
         where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in pairs for flow_id in pair})])}
-    found, listed = {}, _alike_listed(case_id, groups, pairs, cliques)
-    for alike in (*listed.values(), *_alike_by_kind(case_id, groups, pairs, cliques).values()):
+    found, listed = {}, [*_alike_listed(case_id, groups, pairs, cliques).values(), *_of_one_page(case_id, groups, pairs, cliques).values()]
+    for alike in (*listed, *_alike_by_kind(case_id, groups, pairs, cliques).values()):
         if len(alike) > 1 and len({standing[pair][0] for pair in alike if pair in standing} & {"same", "separate"}) < 2:
             for left, right in (sorted(pair) for pair in alike & pairs):
-                found[left, right] = {"covers_rows": len(alike), "covers_accounts": [raw[left], raw[right]] if alike in listed.values() else None}
+                found[left, right] = {"covers_rows": len(alike), "covers_accounts": [*dict.fromkeys((raw[left], raw[right]))] if alike in listed else None}
     return found
 
 

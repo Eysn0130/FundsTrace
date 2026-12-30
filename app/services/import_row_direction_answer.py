@@ -14,13 +14,10 @@ answered one takes it too, and gives it back with it, so that the copies always 
 import json
 import threading
 
-from app import counterparty, db, owed_tables, source_ledger, table_amount_sign
+from app import counterparty, db, source_ledger, table_amount_sign
 
 from . import import_column_decision, import_posting_overlap, imports, upgrade_reread
 from .cases import ServiceError
-
-
-TOGETHER = "with"   # on an answer given for several accounts of a table at once: the row it was said at
 
 
 def _answerable(case_id, source_id, places, copies=()):
@@ -43,8 +40,7 @@ def _answerable(case_id, source_id, places, copies=()):
 def _for_its_table(details):
     """Whether a row asks for all of its table that no balance reaches: there is no other row to ask, a copy or not."""
     question = details.get(table_amount_sign.QUESTION)
-    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith((
-        table_amount_sign.UNREACHED_REASON, table_amount_sign.EITHER_WAY_REASON))
+    return table_amount_sign.valid_question(question) and str(json.loads(question)["reason"]).startswith(table_amount_sign.UNREACHED_REASON)
 
 
 def _marked(case_id, source_id, places):
@@ -102,35 +98,7 @@ def _copies(case_id, source_id, places):
     return found
 
 
-def accounts_alike(case_id, source_id, members, request=None):
-    """{place: [(place, the direction it counts in or its answer)]} of the rows of these members that one answer may
-    settle together: the open rows of a table that ask the same for one own account each, and those answered together."""
-    if request is None:
-        [found] = db.q_raw("select request_json from import_sessions where case_id=? and import_id=?", [case_id, source_id]) or [None]
-        request = json.loads(found["request_json"] or "{}") if found else {}
-    groups = {}
-    for item in request.get(import_column_decision.ROWS, ()):
-        if item.get(TOGETHER) and item["member_path"] in members:
-            groups.setdefault(("told", item["member_path"], item[TOGETHER]), []).append(((item["member_path"], item["source_row"]), item["direction"]))
-    asking = {}
-    for row in db.q_raw("""select member_path,source_row,disposition,details_json from import_records where case_id=? and source_id=?
-            and member_path in (select unnest(?::varchar[])) and contains(details_json,?) order by source_row""",
-                        [case_id, source_id, sorted(members), table_amount_sign.QUESTION]):
-        details = json.loads(row["details_json"])
-        asked = details.get(table_amount_sign.QUESTION)
-        if table_amount_sign.doubted_flag(row["disposition"], details) and owed_tables.asks_of_an_account(asked):
-            asking[row["member_path"], int(row["source_row"])] = json.loads(asked).get("table")
-    for place, way in _marked(case_id, source_id, asking).items() if len(asking) > 1 else ():
-        if asking[place] is not None:
-            groups.setdefault(("open", place[0], asking[place]), []).append((place, way))
-    return {place: sorted(rows) for rows in groups.values() if len(rows) > 1 for place, _ in rows}
-
-
-def now():
-    return imports._now().isoformat()
-
-
-def original(case_id, source_id):
+def _original(case_id, source_id):
     rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
         on o.case_id=s.case_id and o.source_id=s.import_id and o.active
         where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""", [case_id, source_id])
@@ -146,27 +114,15 @@ def original(case_id, source_id):
     return rows[0], request
 
 
-def answer(case_id, source_id, answers, accounts=None):
-    """Give rows of one import a direction, or take it back; returns the import that replaces it, started.
-
-    ``accounts``: the one row given speaks for this many own accounts of its table that ask the same, itself among them:
-    each is confirmed or turned as it is. Taken back so, all that were answered together are."""
+def answer(case_id, source_id, answers):
+    """Give rows of one import a direction, or take it back; returns the import that replaces it, started."""
     given = {(item["member_path"], item["source_row"]): item["direction"] for item in answers}
     if len(given) != len(answers):
         raise ServiceError(422, "row_direction_invalid", "同一原行只能指定一个收付方向")
     with db.transaction():
-        old, _ = original(case_id, source_id)
+        old, _ = _original(case_id, source_id)
     with imports.original_again(old) as new_id, db.transaction():
-        old, request = original(case_id, source_id)
-        together = None
-        if accounts is not None:
-            [(lead, way)] = given.items()
-            alike = dict(accounts_alike(case_id, source_id, {lead[0]}, request).get(lead, ()))
-            if len(alike) != accounts:
-                raise ServiceError(409, "row_direction_settled", "这张表里提同一问题的账号已有变化，请刷新后核对")
-            confirms, together = way == alike[lead], lead[1] if way else None
-            given = {place: way and (stands if confirms else {"in": "out", "out": "in"}[stands]) for place, stands in alike.items()}
-            answers = [{"member_path": path, "source_row": row} for path, row in given]
+        old, request = _original(case_id, source_id)
         copied = _copies(case_id, source_id, given)
         for place, way in list(given.items()):
             for copy in copied.get(place, ()):
@@ -195,43 +151,32 @@ def answer(case_id, source_id, answers, accounts=None):
             raise ServiceError(409, "row_direction_unchanged", "所选收付方向与现有记录相同")
         if shared := _shared(case_id, source_id, {place for place, way in changed.items() if way and place not in confirmed}):
             raise ServiceError(409, "row_direction_shared", f"“{shared}”里也有这一笔。请先收回那一份里对它的指定，或撤回其中一份导入，再指定收付方向")
-        said = {(item["member_path"], item["source_row"]): item
-                for item in request.get(import_column_decision.ROWS, ()) if "direction" in item}
-        others = [item for item in request.get(import_column_decision.ROWS, ()) if "direction" not in item]
-        said.update({(path, row): {"member_path": path, "source_row": row, "direction": way, **({TOGETHER: together} if together else {})}
-                     for (path, row), way in changed.items()})
-        replace(old, new_id, request, others + [item for _, item in sorted(said.items()) if item["direction"]],
-                [(path, row, changed[path, row]) for path, row in sorted(changed)])
-    return started(case_id, new_id)
-
-
-def replace(old, new_id, request, rows, given):
-    """Inside a write: the import that reads the original of ``old`` again with the answers ``rows``. ``given``: what was
-    just said, as (member, source row, direction), None where one was taken back and "" where it is no direction."""
-    for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
-                imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
-                import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
-        request.pop(key, None)
-    if rows:
-        request[import_column_decision.ROWS] = rows
-    written_at = imports._now()
-    # The first reading of the original: one that no answer replaced yet.
-    request[import_column_decision.FIRST_READING] = (request.get(import_column_decision.FIRST_READING, old["import_id"])
-                                                     if request.get(import_column_decision.ANSWERING) else old["import_id"])
-    request.update({imports.REREAD_REPLACES_KEY: old["import_id"], imports._CODE_IDENTITY_KEY: imports.code_identity(),
-                    imports._COMMITTED_AT_KEY: written_at.isoformat(), import_column_decision.ANSWERING: [
-                        list(place) for place in given]})
-    imports.require_replacement({**old, "import_id": new_id}, request, bind=True)
-    db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,mode,mapping_json,
-              columns_json,request_json,stage,attempt,owner_token,created_at,updated_at,source_state)
-            values (?,?,?,?,?,?,?,?,?,?,?,'parsing',1,?,?,?,'retained')""",
-         [new_id, *(old[key] for key in ("case_id", "surface", "filename", "suffix", "sha256", "size_bytes", "mode",
-                                         "mapping_json", "columns_json")),
-          imports._json(request), imports.OWNER_TOKEN, written_at, written_at])
-    db.x("delete from import_upload_staging where import_id=?", [new_id])
-
-
-def started(case_id, new_id):
+        kept = {(item["member_path"], item["source_row"]): item["direction"]
+                for item in request.get(import_column_decision.ROWS, ())}
+        kept = {place: way for place, way in {**kept, **changed}.items() if way}
+        for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
+                    imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
+                    import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
+            request.pop(key, None)
+        if kept:
+            request[import_column_decision.ROWS] = [
+                {"member_path": path, "source_row": row, "direction": way}
+                for (path, row), way in sorted(kept.items())]
+        now = imports._now()
+        # The first reading of the original: one that no answer replaced yet.
+        request[import_column_decision.FIRST_READING] = (request.get(import_column_decision.FIRST_READING, source_id)
+                                                         if request.get(import_column_decision.ANSWERING) else source_id)
+        request.update({imports.REREAD_REPLACES_KEY: source_id, imports._CODE_IDENTITY_KEY: imports.code_identity(),
+                        imports._COMMITTED_AT_KEY: now.isoformat(), import_column_decision.ANSWERING: [
+                            [path, row, changed[path, row]] for path, row in sorted(changed)]})
+        imports.require_replacement({**old, "import_id": new_id}, request, bind=True)
+        db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,mode,mapping_json,
+                  columns_json,request_json,stage,attempt,owner_token,created_at,updated_at,source_state)
+                values (?,?,?,?,?,?,?,?,?,?,?,'parsing',1,?,?,?,'retained')""",
+             [new_id, *(old[key] for key in ("case_id", "surface", "filename", "suffix", "sha256", "size_bytes", "mode",
+                                             "mapping_json", "columns_json")),
+              imports._json(request), imports.OWNER_TOKEN, now, now])
+        db.x("delete from import_upload_staging where import_id=?", [new_id])
     threading.Thread(target=imports._run, args=(new_id,), daemon=True, name=f"import-{new_id[:8]}").start()
     return {"import_id": new_id, "started": True, "case_id": str(case_id)}
 

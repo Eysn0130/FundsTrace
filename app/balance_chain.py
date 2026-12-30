@@ -156,9 +156,7 @@ ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
 _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
                        "balance", "ledgerbalance", "bookbalance", "closingbalance", "runningbalance",
-                       "currentbalance", "accountbalance",
-                       # Read since table-structure-reading-v25 (importer.UNSEEN_SYNONYMS).
-                       "结存", "结余", "账户结余", "帐户结余", "期后余额", "帐面余额", "結存", "結餘", "賬戶結餘", "賬面餘額", "餘額", "账户余額"))
+                       "currentbalance", "accountbalance"))
 _UNIT_TAIL = re.compile(r"[(（\[【<《][^()（）\[\]【】<>《》]*[)）\]】>》]$")
 _CACHE, _CACHE_LIMIT, _CACHE_LOCK = OrderedDict(), 512, threading.Lock()
 

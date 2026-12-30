@@ -3429,82 +3429,6 @@
         "title": "ImportAgain",
         "type": "object"
       },
-      "ImportAnswer": {
-        "additionalProperties": false,
-        "description": "What the user says of a table at the original row that asks for it; null takes it back.",
-        "properties": {
-          "field": {
-            "maxLength": 32,
-            "minLength": 1,
-            "title": "Field",
-            "type": "string"
-          },
-          "member_path": {
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Member Path",
-            "type": "string"
-          },
-          "source_row": {
-            "maximum": 2147483647.0,
-            "minimum": 1.0,
-            "title": "Source Row",
-            "type": "integer"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "maxLength": 64,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "member_path",
-          "source_row",
-          "field",
-          "value"
-        ],
-        "title": "ImportAnswer",
-        "type": "object"
-      },
-      "ImportAnswersRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "accounts": {
-            "anyOf": [
-              {
-                "minimum": 2.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Accounts"
-          },
-          "answers": {
-            "items": {
-              "$ref": "#/components/schemas/ImportAnswer"
-            },
-            "maxItems": 256,
-            "minItems": 1,
-            "title": "Answers",
-            "type": "array"
-          }
-        },
-        "required": [
-          "answers"
-        ],
-        "title": "ImportAnswersRequest",
-        "type": "object"
-      },
       "ImportAssistanceRequest": {
         "additionalProperties": false,
         "properties": {
@@ -8475,16 +8399,6 @@
           "source_row": {
             "title": "Source Row",
             "type": "integer"
-          },
-          "table_account": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TableAccountChoice"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
@@ -12772,17 +12686,6 @@
         "additionalProperties": false,
         "description": "How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row.",
         "properties": {
-          "accounts": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Accounts"
-          },
           "answered": {
             "title": "Answered",
             "type": "boolean"
@@ -13634,32 +13537,6 @@
           "source_row"
         ],
         "title": "SubaccountColumnAction",
-        "type": "object"
-      },
-      "TableAccountChoice": {
-        "additionalProperties": false,
-        "description": "Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks.",
-        "properties": {
-          "value": {
-            "anyOf": [
-              {
-                "enum": [
-                  "statement",
-                  "dealings"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Value"
-          }
-        },
-        "required": [
-          "value"
-        ],
-        "title": "TableAccountChoice",
         "type": "object"
       },
       "TableSummary": {
@@ -19278,130 +19155,6 @@
           }
         },
         "summary": "Verify Ready Import Role",
-        "tags": [
-          "v1"
-        ]
-      }
-    },
-    "/api/v1/cases/{case_id}/imports/{source_id}/answers": {
-      "post": {
-        "description": "Answer what an import asks of a table, by field. A direction starts the import that replaces this one.",
-        "operationId": "v1_answer_import",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "case_id",
-            "required": true,
-            "schema": {
-              "pattern": "^[1-9][0-9]{0,18}$",
-              "title": "Case Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "source_id",
-            "required": true,
-            "schema": {
-              "pattern": "^[0-9a-f]{12,32}$",
-              "title": "Source Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImportAnswersRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CommitStarted"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Invalid file or request"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Application is not activated"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Case, session or source not found"
-          },
-          "405": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "HTTP method is not supported"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "State conflict or source unavailable"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Invalid parameters or mapping"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Operation failed safely"
-          }
-        },
-        "summary": "Answer Import",
         "tags": [
           "v1"
         ]

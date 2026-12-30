@@ -277,7 +277,7 @@ describe('bank feedback ZIP import dialog', () => {
     const table: NonNullable<ImportJob['result']>['table_summary'] = { profile: 'synthetic', record_total: 19, accepted: 2, unresolved: 17, non_monetary: 0,
       non_transaction: 0, auxiliary: 0, reason_counts: { ambiguous_region_header: 17 }, currency_totals: {}, member_names: { 'raw.csv': '合成流水.csv' },
       members: ['raw.csv', '网银.xlsx/worksheets/0002'].map(path => ({ member_path: path, role: 'table', sha256: '', size_bytes: 1, encoding: 'utf-8', row_count: 1 })),
-      documents: [{ member_path: '网银.xlsx/worksheets/0002', sheet: '明细', unread_columns: [{ header_row: 1, column: 7, heading: '经办意见' }, { header_row: 1, column: 8, heading: '' }] }],
+      documents: [{ member_path: '网银.xlsx/worksheets/0002', sheet: '明细' }],
       unread_regions: [{ member_path: 'raw.csv', source_row: 10, rows: 9 }, { member_path: '网银.xlsx/worksheets/0002', source_row: 2, rows: 8 },
         { member_path: '网银.xlsx/worksheets/0002', source_row: 2, rows: 8, columns: [9, 15] }] };
     const record = (name: string, summary: typeof table): ImportSession => ({ case_id: '1', import_id: `SYN-${name}`, filename: name, surface: 'v1', mode: 'B', mapping: preview.mapping,
@@ -291,8 +291,6 @@ describe('bank feedback ZIP import dialog', () => {
     const listed = (name: string) => within(article(name)).queryAllByRole('listitem').map(entry => entry.textContent);
     expect(listed('two.zip')).toEqual(['未计入：合成流水.csv 第 10 行起 9 行（表头认不出）', '未计入：网银.xlsx 工作表「明细」第 2 行起 8 行（表头认不出）',
       '未计入：网银.xlsx 工作表「明细」第 2 行起 8 行的第 9 至 15 列（可能是并排的另一张表）']);
-    expect(article('two.zip').textContent).toContain('未读取的列：网银.xlsx 工作表「明细」「经办意见」、第 8 列');
-    expect(article('one.csv').textContent).not.toContain('未读取的列');
     expect(listed('one.csv')).toEqual(['未计入：第 10 行起 9 行（表头认不出）']);
     expect(article('two.zip').textContent).toContain('含义未确定 17 条');
     expect(article('two.zip').textContent).not.toContain('未导入');

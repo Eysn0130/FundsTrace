@@ -191,9 +191,8 @@ def test_a_currency_of_nobody_in_particular_is_asked_about(line):
         assert _outcome(_table(line, "", **options)) == ([], [asked] * 2)
         # Without a currency column the rows count, in no currency.
         assert _outcome(_table(line, None, **options)) == (["", ""], [asked] * 2)
-    # A currency on the own number's line contradicts a written 人民币, and so does a title (changed on 2026-12-29): a table
-    # that contradicts itself is put to the user. The holder's line says neither whose currency it is nor what the table is.
-    assert _outcome(_table(line, "人民币")) == ((["CNY", "CNY"], []) if line == "账号：O 户名：合成 USD" else ([], [asked] * 2))
+    # A currency on the own number's line contradicts a written 人民币; a title does not.
+    assert _outcome(_table(line, "人民币")) == (([], [asked] * 2) if line == "账号：O 合成 USD" else (["CNY", "CNY"], []))
 
 
 @pytest.mark.parametrize("line", OF_NOTHING)
