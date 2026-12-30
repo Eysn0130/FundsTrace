@@ -2004,10 +2004,12 @@ class TableAccountChoice(ContractModel):
 
 class RowStatusChoice(ContractModel):
     """Whether a row counts, as the user says; ``value`` null where the row asks. ``candidates``: what may be said, of the
-    row alone or also of the other one its question names. ``against``: what the original, as it is read now, says otherwise."""
+    row alone or also of the other one its question names. ``against``: what the original, as it is read now, says otherwise.
+    ``reason``: why the row asks."""
     value: Literal["counted", "not_counted", "both_counted", "neither_counted", "other_not_counted"] | None
     candidates: list[Literal["counted", "not_counted", "both_counted", "neither_counted", "other_not_counted"]]
     against: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportReviewRecord(ImportRecord):

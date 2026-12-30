@@ -106,15 +106,15 @@ def _answer_account(case_id, source_id, given):
 
 
 def status_choice(details):
-    """What a row says of whether it counts: {"value", "candidates", "against"}, ``value`` None where it asks, or None.
-    ``against``: what its original says otherwise, as it is read now."""
+    """What a row says of whether it counts: {"value", "candidates", "against", "reason"}, ``value`` None where it asks,
+    or None. ``reason``: why it asks. ``against``: what its original says otherwise, as it is read now."""
     asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
     said = next((item for item in json.loads(details.get(FIELD) or "[]") if item["field"] == STATUS), None)
     if said is None and asked.get("field") != STATUS:
         return None
     pair = said["value"] in PAIR_ANSWERS if said else bool(asked.get("other"))
     return {"value": said and said["value"], "candidates": sorted(PAIR_ANSWERS) if pair else ["counted", "not_counted"],
-            "against": details.get(ANSWER_AGAINST)}
+            "against": details.get(ANSWER_AGAINST), "reason": asked["reason"] if asked.get("field") == STATUS else None}
 
 
 def _status_rows(case_id, source_id, places):

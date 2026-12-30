@@ -136,7 +136,7 @@ it('says the same for every account of the table that asks, and takes all of the
 });
 
 it('takes whether a row counts, or which row of a pair, and shows what the original says against the answer',async()=>{
-  const rows=[{...record(3,'imported'),row_status:{value:null,candidates:['counted' as const,'not_counted' as const]}},record(4,'imported'),
+  const rows=[{...record(3,'imported'),row_status:{value:null,candidates:['counted' as const,'not_counted' as const],reason:'交易状态认不出'}},record(4,'imported'),
     {...record(5,'non_transaction'),row_status:{value:'not_counted' as const,candidates:['counted' as const,'not_counted' as const],against:'原件现在照常计入'}},
     {...record(6,'imported'),row_status:{value:null,candidates:['both_counted' as const,'neither_counted' as const,'other_not_counted' as const]}},
     {...record(7,'non_transaction'),original:null}];
@@ -145,6 +145,7 @@ it('takes whether a row counts, or which row of a pair, and shows what the origi
   const asks=await screen.findByRole('combobox',{name:'原始第 3 行是否计入'}) as HTMLSelectElement;
   expect(screen.getAllByRole('combobox')).toHaveLength(3);
   expect([...asks.options].map(item=>item.text)).toEqual(['待定','计入','不计入']);
+  expect(screen.getByTitle('交易状态认不出')).toBe(asks);
   expect([...(screen.getByRole('combobox',{name:'原始第 6 行是否计入'}) as HTMLSelectElement).options].map(item=>item.text)).toEqual(['待定','两行都计入','两行都不计入','只计入本行']);
   expect(screen.getByText('原件现在照常计入').closest('tr')?.getAttribute('data-record')).toBe('4');
   expect(screen.getAllByText('原始单元格不可用')).toHaveLength(1);

@@ -82,7 +82,7 @@ const statusNames: Record<NonNullable<RowStatus>, string> = { counted: '计入',
 
 /** ``choice.against``: what the original says otherwise, shown beside the answer that stands. */
 export function RowStatusSelect({ choice, place, disabled, onChange }: { choice: RowStatusChoice; place: string; disabled: boolean; onChange: (value: RowStatus) => void }) {
-  return <><select className="ft-row-direction" aria-label={`${place}是否计入`} aria-description={choice.against ?? undefined} value={choice.value ?? ''} disabled={disabled}
+  return <><select className="ft-row-direction" aria-label={`${place}是否计入`} title={choice.reason ?? undefined} aria-description={choice.against ?? choice.reason ?? undefined} value={choice.value ?? ''} disabled={disabled}
     onChange={event => onChange((event.target.value || null) as RowStatus)}>
     <option value="">待定</option>{choice.candidates.map(value => <option key={value} value={value}>{statusNames[value]}</option>)}
   </select>{choice.against && <small>{choice.against}</small>}</>;

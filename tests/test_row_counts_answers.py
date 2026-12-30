@@ -71,6 +71,7 @@ def test_the_answer_settles_its_row_alone_and_is_taken_back(client, database, ma
     assert asks, {row: item[:2] for row, item in before.items()}
     row = asks[0]
     choice = _review(client, database, case)[row]["row_status"]
+    assert choice.pop("reason") == json.loads(before[row][2][sign.QUESTION])["reason"]
     assert choice == {"value": None, "candidates": ["counted", "not_counted"]}
     others = {at: item for at, item in before.items() if at != row}
     asked_open = len(source_ledger.open_questions(int(case)))
@@ -221,7 +222,7 @@ def test_a_case_package_holds_the_answer(client, database, make_case):
         assert restored.status_code == 200, restored.text
         there, here = _journal(database, restored.json()["case_id"]), _journal(database, case)
         assert {at: item[:2] + item[3:] for at, item in there.items()} == {at: item[:2] + item[3:] for at, item in here.items()}
-        assert import_answers.status_choice(there[row][2]) == {"value": value, "candidates": ["counted", "not_counted"], "against": None}
+        assert import_answers.status_choice(there[row][2]) == {"value": value, "candidates": ["counted", "not_counted"], "against": None, "reason": None}
 
 
 def test_no_other_row_of_a_table_with_its_totals_moves(client, database, make_case):

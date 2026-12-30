@@ -12970,7 +12970,7 @@
       },
       "RowStatusChoice": {
         "additionalProperties": false,
-        "description": "Whether a row counts, as the user says; ``value`` null where the row asks. ``candidates``: what may be said, of the\nrow alone or also of the other one its question names. ``against``: what the original, as it is read now, says otherwise.",
+        "description": "Whether a row counts, as the user says; ``value`` null where the row asks. ``candidates``: what may be said, of the\nrow alone or also of the other one its question names. ``against``: what the original, as it is read now, says otherwise.\n``reason``: why the row asks.",
         "properties": {
           "against": {
             "anyOf": [
@@ -12996,6 +12996,17 @@
             },
             "title": "Candidates",
             "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "value": {
             "anyOf": [
