@@ -220,7 +220,8 @@ def _read(case_id, classes, closed):
                 and o.paying<>b.paying and o.book<>b.book and abs(date_diff('day',o.on_day,b.on_day))<=1)
             union all select 'paid',payer,payee,token,written from met join shared using(token) where amounts<={SHOP_AMOUNTS}
             union all select 'got',payee,payer,token,written from met join shared using(token) where amounts<={SHOP_AMOUNTS}
-        ) select chosen.lead,partner,token,written,rows.* from chosen join rows using(id) order by rows.id,partner,token""",
+        -- An import joins as written and holds the right side: the few ids stand there, not the case's rows.
+        ) select chosen.lead,partner,token,written,rows.* from rows join chosen using(id) order by rows.id,partner,token""",
         [sorted(closed), list(one_book), list(one_book.values()), *params, case_id, case_id])
     leads, numbered, ordered = defaultdict(dict), [], {}
     for row in found:
