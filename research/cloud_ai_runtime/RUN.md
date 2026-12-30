@@ -720,3 +720,41 @@ business verification values false, four recorded adoption counts of
 zero and four unknown measured writes. The separate bounded prefix
 retains its limit of 131,072 bytes, 131,073 observed bytes and missing
 terminator. It cannot qualify as an attempted improvement.
+
+## Exact CPU timing audit
+
+From the same checkout, use Git and either tested interpreter to
+read the three published V9 and V12 studies without a model or network.
+
+```sh
+set -eo pipefail
+P=research/cloud_ai_runtime
+python3 -BEs "$P/ft25/test_cpu_charge.py"
+python3 -BEs "$P/ft25/cpu_charge.py" | sha256sum
+```
+
+Expected stdout SHA-256 including the newline is
+`9aa9259903db45463a53087515f5d2812e5b76414944f788783737c80d914976`.
+The [supplement](ft25/cpu_charge.py) verifies the frozen commitments
+and 42 ordered visits. It sums collection, readback and the declared
+preparation charge for each visit in integer nanoseconds. It checks
+all 21 pooled totals and rates and all 42 single-visit rates, rounding
+each final ratio once to nearest with ties to even. A change of 0.001 ms
+or 0.000001 correct pairs per minute to a tested total or rate fails.
+There was no discrepancy in the public measurements. No change of
+scoring rule, profile selection, amount or acceptance follows.
+
+An earlier full Python suite printed both suites OK but the launch
+wrapper returned failure. With an explicit status check a separate
+run failed [the frozen synthetic comparison](ft25/test_lane_readback.py#L130)
+with 17430.367 versus 17430.366 ms. Subsequent suite success does
+not remove that failure. The original test uses a measured synthetic
+readback time. The [new controls](ft25/test_cpu_charge.py) reproduce
+the difference using 30,366,500 ns plus 17,400,000,000 ns on both
+interpreters. The legacy floating total rounds up. Rounding the
+displayed component first gives the lower value. The exact total
+is tied, so the independent integer check gives 17,430,366 microseconds.
+At one nanosecond either side the two legacy calculations agree.
+The actual failed run did not retain nanosecond inputs. The synthetic
+boundary demonstrates a mechanism, without inferring those lost digits.
+Keep the historical assertion and results intact.

@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M125 Recheck CPU time charges with integer arithmetic
+Verified parent 3d5fc8c6327fb70c7972a8d4c538d1be6e6befb4.
+M124 snapshot reader plus ft25/cpu_charge.py. All 42 visits and
+21 pooled results match. Four controls on Python 3.11 and 3.12,
+output 9aa92599. First wrapper failure retained, then one synthetic
+rounding failure, 17430.367 vs 17430.366 ms. Reproduced separately.
+Subsequent 53 + 381 Python passes. Rust 145 passes across 13 crates,
+format and strict Clippy passed. No frozen edit or trial rerun.
+Keep M22 partial sealed and V10 failures. See RUN.md.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. No active jobs.
+Next verify both public reader builds, rerun the independent
+Python suites, check full scope and publish CPU choices and limits.
+
 ### M124 Provide one offline public CPU and interoperability readback
 Verified parent 9bd1def8bef8ec55fcbe11ec1bb3828e84585b45.
 Snapshot 9bd1def8bef8ec55fcbe11ec1bb3828e84585b45. Catalog 0800669a, 447 files,
