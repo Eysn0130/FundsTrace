@@ -1589,7 +1589,29 @@ class _LostPayments(ServiceError):
         self.records = records
 
 
-def _unproved_bookings(case_id, source_id, records):
+def _balanced_coordinates(plan):
+    """Only a particular original row can be covered by the opposite book.
+
+    Plan ordinals are one based and span all members, unlike source rows.
+    Never let the mere presence of one balanced reason exempt the next hold.
+    """
+    from .imports import HELD_DISPOSITIONS
+    from .import_posting_overlap import BALANCED_REASON, HOLD_REASONS
+
+    names = plan.get(HOLD_REASONS, {})
+    if BALANCED_REASON not in names.values():
+        return set()
+    covered, waiting = set(), set()
+    for ordinal, row in enumerate(plan["records"], 1):
+        if row["disposition"] not in HELD_DISPOSITIONS:
+            continue
+        reason = names.get(ordinal, names.get(str(ordinal)))
+        group = covered if reason == BALANCED_REASON and row.get("reason_code") == BALANCED_REASON else waiting
+        group.add((row["member_path"], int(row["source_row"])))
+    return covered - waiting
+
+
+def _unproved_bookings(case_id, source_id, records, *, balanced=()):
     """Find any original bookings left without an identical new posting, including absent rows.
 
     A payment for a different source row cannot cover the old one. Walk the two
@@ -1606,7 +1628,7 @@ def _unproved_bookings(case_id, source_id, records):
         from import_records where case_id=? and source_id=? and disposition in ('imported','duplicate')
         order by record_no""", [case_id, source_id]) as before:
         for old, new in zip_longest(before, after):
-            if old:
+            if old and (old["member_path"],old["source_row"]) not in balanced:
                 key = old["member_path"], old["source_row"], old["digest"]
                 if credits.get(key):
                     credits[key] -= 1
@@ -1642,7 +1664,6 @@ def _prepare(case_id, old, replacing, budget, gives_way):
     ``_PARSED_RECORDS``) and the original rows its preview left for review.
     """
     from . import imports
-    from .import_posting_overlap import BALANCED_REASON, HOLD_REASONS
     from .. import source_column_use
     from ..api.models import CommitRequest
     # As for an import redone after an update (F45): the original is previewed as
@@ -1660,13 +1681,14 @@ def _prepare(case_id, old, replacing, budget, gives_way):
         # the re-read's own list, never a scan); overlap with every other source counts.
         # Another source re-read in the same pass is met as registered now; the
         # write binds each new reading again after all earlier ones are withdrawn.
-        held, disputed = set(), []
+        held, disputed, balanced = set(), [], set()
 
         def compare_bookings(plan):
             # Only a possible loss needs this additional read. With no
             # row-level proof a loss stays open for the whole source.
             if _counted_among(case_id, old["import_id"], held):
-                disputed.extend(_unproved_bookings(case_id, old["import_id"], plan["records"]))
+                balanced.update(_balanced_coordinates(plan))
+                disputed.extend(_unproved_bookings(case_id, old["import_id"], plan["records"], balanced=balanced))
 
         preview = imports._upload_sync(gives_way or threading.Event(), case_id, stream, old["filename"], surface,
                                        redo_probe_of=old["import_id"], replacing=replacing, held_out=held,
@@ -1692,7 +1714,8 @@ def _prepare(case_id, old, replacing, budget, gives_way):
         shortfall = 0 if reading is None else db.q_raw(
             "select count(*) n from import_records where case_id=? and source_id=? and disposition in ('imported','duplicate')",
             [case_id, old["import_id"]])[0]["n"] - reading
-        fewer = shortfall > 0 or BALANCED_REASON not in kept.get(HOLD_REASONS, {}).values() and _counted_among(case_id, old["import_id"], held)
+        fewer = (shortfall > 0 and (not balanced or bool(disputed) or shortfall > len(balanced))
+                 or _counted_among(case_id, old["import_id"], held - balanced))
         if (preview.get("automatic") is not True or fewer or preview.get("mode") != frozen.get("mode")
                 or not (mapped or other_side) or _new_mapped_column(preview, old) or unread):
             if other_side:
@@ -2126,14 +2149,19 @@ def _reread_pass(case_id, gives_way, left):
                         # By original row, not by number: a row held now that its preview accepted
                         # needs the user, even when as many others were released (review L4).
                         waiting = _held_at_write(case_id, new_id)
+                        # The public reason and the economic impact are
+                        # independent. Record both before the rollback
+                        # removes the comparison tables. A balanced exception
+                        # covers its own original coordinates only.
+                        lost = _lost_record_numbers(case_id, old["import_id"], new_id)
                         if waiting & expected & counted.get(old["import_id"], set()):
-                            raise _Refused(old["import_id"], "reread_needs_review")
+                            raise _Refused(old["import_id"], "reread_needs_review", lost or None)
                         if found := waiting - expected - _counted_beside(case_id, new_id):
                             if old["import_id"] in together:
                                 # A source it was to be replaced with stays as it was read.
-                                raise _Refused(old["import_id"], "reread_needs_review")
-                            held.append(_review_item(old, "reread_held_at_write", len(found)))
-                        elif lost := _lost_record_numbers(case_id, old["import_id"], new_id):
+                                raise _Refused(old["import_id"], "reread_needs_review", lost or None)
+                            held.append(_review_item(old, "reread_held_at_write", len(found), affected=lost or None))
+                        elif lost:
                             raise _Refused(old["import_id"], LOSES, lost)
                     if held:
                         raise _NeedsReview(held)
@@ -2397,7 +2425,140 @@ def has_pending_payment_review(case_id):
         and source_id in (select unnest(?::varchar[])) limit 1""", [case_id, list(held)]))
 
 
-def disputed_payments(case_id):
+def _support_stamp(source, suffix):
+    from . import imports
+    import stat
+
+    try:
+        info = imports._path(source, suffix).lstat()
+        if stat.S_ISREG(info.st_mode):
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    except (OSError, ServiceError):
+        pass
+    return None
+
+
+def support_is_current(stamps):
+    return all(_support_stamp(*key) == value for key, value in stamps.items())
+
+
+def _posting_proof(entry):
+    """Compare all stated roles of a registered posting, not its amount or its digest alone."""
+    from .. import source_ledger
+    try:
+        details = json.loads(entry["details_json"] or "{}")
+        proof = json.loads(details.get(source_ledger.FIELD) or "{}")
+        row = proof["row"]
+        if (proof["kind"] != "financial" or proof["policy"] != source_ledger.POLICY or proof["issues"]
+                or proof["direction"] not in ("in","out") or not row["self_account"] or not row["trade_no"]
+                or not row["trade_time"] or not row["amount"] or not row["currency"]
+                or not re.fullmatch("[0-9a-f]{64}", details.get("flow_sha256",""))
+                or not all(key in row for key in source_ledger.FLOW_FIELDS)
+                or details.get("trade_no_basis") not in (None,"source_transaction_id")):
+            return None
+        entries = json.loads(details["source_field_evidence"] or "[]")
+        # The ordinary workbook profile records trade_no for both references,
+        # without a trade_no_basis. Only a literal source serial column on
+        # such a receipt can qualify here. Never infer one from a voucher.
+        serials = [item for item in entries if item.get("field") == "trade_no" and (
+            item.get("role") == "source_transaction_id" or
+            (details.get("trade_no_basis") is None and item.get("role") == "trade_no"
+             and item.get("column") == "交易流水号"))]
+        if len(serials) != 1 or serials[0].get("raw") != row["trade_no"]:
+            return None
+        # Different printed column positions are expected across file formats.
+        proof.pop("header_scope", None)
+        return details["flow_sha256"], json.dumps(proof, sort_keys=True, ensure_ascii=False)
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return None
+
+
+def _other_carriers(case_id, impacted, reviews, stamps):
+    """A later warning cannot remove a separately witnessed observation.
+
+    Only original links to this very flow participate. Ignore copies of the
+    same bytes, replayed interpretations, retired sources, older schemas,
+    and incomplete or conflicting evidence. A warning remains on the original.
+    """
+    from collections import defaultdict
+    from . import imports
+    from .import_posting_overlap import SUPPORT_NOTE
+    if not impacted:
+        return set()
+    # A large old import with no other source must not decode its journal.
+    available = db.q_raw("""select distinct f.flow_id from flow_sources f
+        join import_source_operations o using(case_id,source_id)
+        where f.case_id=? and o.active and f.disposition in ('imported','duplicate')
+          and f.flow_id in (select unnest(?::bigint[]))
+          and f.source_id not in (select unnest(?::varchar[]))""", [case_id, sorted(impacted), list(reviews)])
+    if not available:
+        return set()
+    selected = [item["flow_id"] for item in available]
+    rows = db.q_raw("""select f.flow_id,f.source_id,r.record_no,r.details_json,r.disposition,
+            s.sha256,m.sha256 member_digest from flow_sources f
+        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id
+            and r.record_no=f.source_row and r.disposition=f.disposition
+        join import_sources s on s.case_id=f.case_id and s.source_id=f.source_id
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))
+          and r.disposition in ('imported','duplicate') and s.origin='upload'
+          and exists(select 1 from import_source_operations o where o.case_id=f.case_id
+            and o.source_id=f.source_id and o.active)""", [case_id, selected])
+    affected, other = defaultdict(list), defaultdict(list)
+    for record in rows:
+        flow, source = record["flow_id"], record["source_id"]
+        if source not in reviews:
+            other[flow].append(record)
+        elif not reviews[source] or record["record_no"] in reviews[source]:
+            affected[flow].append(record)
+    checked = {}
+
+    def verified(source):
+        if source in checked:
+            return checked[source]
+        checked[source] = False
+        try:
+            session = imports._source_session(case_id, source)
+            if session["stage"] != "done" or session["source_state"] != "retained":
+                return False
+            frozen = json.loads(session["request_json"] or "{}")
+            [reading] = db.q_raw("""select parser_version source_parser,readings_json source_readings
+                    from import_sources where case_id=? and source_id=?""", [case_id,source])
+            if _needs_reading(frozen, reading) or not imports._fresh_upload_reproduces(session, frozen):
+                return False
+            key = source, session["suffix"]
+            stamp = stamps[key] = _support_stamp(*key)
+            if stamp is not None:
+                imports._source(session)
+                checked[source] = stamp == _support_stamp(*key)
+        except (ServiceError, ValueError, KeyError, OSError, TypeError):
+            return False
+        return checked[source]
+
+    supported = set()
+    for flow, challenged in affected.items():
+        wanted = [_posting_proof(one) for one in challenged]
+        if not all(wanted) or len(set(wanted)) != 1:
+            continue
+        for helper in other.get(flow, ()):
+            if not helper["sha256"] or not helper["member_digest"] or any(
+                    not row["sha256"] or not row["member_digest"] or row["sha256"] == helper["sha256"]
+                    or row["member_digest"] == helper["member_digest"] for row in challenged):
+                continue
+            if _posting_proof(helper) != wanted[0]:
+                continue
+            # Ordinary repeats or a note without the complete evidence cannot
+            # supply a second, independent observation.
+            if not any(row["disposition"] == "duplicate" and SUPPORT_NOTE in
+                       (json.loads(row["details_json"]).get("reason") or "") for row in [helper,*challenged]):
+                continue
+            if verified(helper["source_id"]):
+                supported.add(flow)
+                break
+    return supported
+
+
+def disputed_payments(case_id, *, stamps=None):
     """Current payments supported only by a disputed old reading, in the caller's case snapshot."""
     rows = db.q_raw("select review_json from case_rereads where case_id=? and review_json is not null", [case_id])
     if not rows or not (reviews := _money_reviews(rows[0])):
@@ -2417,7 +2578,8 @@ def disputed_payments(case_id):
               and f.source_id in (select source_id from holds where len(positions)=0))
         select distinct f.flow_id from affected f join active a using(source_id)""",
         [case_id, keys, list(reviews.values()), case_id, case_id])
-    return {r["flow_id"] for r in impacted}
+    flows = {r["flow_id"] for r in impacted}
+    return flows - _other_carriers(case_id, flows, reviews, stamps if stamps is not None else {})
 
 
 def _discard(prepared, staging):

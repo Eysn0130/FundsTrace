@@ -810,6 +810,15 @@ def test_rows_the_write_holds_that_the_preview_did_not_leave_the_case_unwritten(
     assert current["state"] == "review" and current["message"]
     [held] = current["needs_review"]
     assert (held["filename"], held["reason"], held["rows"]) == ("statement.csv", "reread_held_at_write", 1)
+    assert "_affected_records" not in held
+    assert upgrade_reread.has_pending_payment_review(cid)
+    from test_cross_source_support import cold_reopen
+    for again in (False, True):
+        if again:
+            cold_reopen(database)
+        assert len(upgrade_reread.disputed_payments(cid)) == 1
+        assert client.get(f"/api/cases/{cid}/export").status_code == 409
+
 
 
 def test_apply_starts_only_where_a_reread_may_start_and_says_when_it_is_queued(client, database, old_case, monkeypatch):

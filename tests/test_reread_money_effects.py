@@ -227,3 +227,99 @@ def test_optional_receipt_waiting_behind_equal_alternatives_keeps_its_capacity(c
     assert peer["in_certainty"]["confirmed"] == {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "2005.00"}]}
     assert peer["in_certainty"]["open"] == profile["in_certainty"]["open"]
     assert db.q_raw("select payer_id,payee_id from mirror_waiting where case_id=?", [case]) == [waiting]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_an_additional_waiting_receipt_cannot_hide_a_lower_supported_income(client, make_case, reverse):
+    from test_mirror_unequal import DAY, MINUTE, PAYEE, PAYER, book, paid, got
+
+    books = (book(PAYER, paid("30.00"), paid("30.00", DAY + 9 * MINUTE)),
+             book(PAYEE, got("30.00", DAY + 4 * MINUTE), got("10.00", DAY + 10 * MINUTE), got("15.00", DAY + 11 * MINUTE)))
+    case, [group] = questions(client, make_case, *(books[::-1] if reverse else books))
+    assert group["payer"] == ["30.00", "30.00"] and group["payee"] == ["30.00"]
+    waiting = db.q_raw("""select w.payer_id,w.payee_id,f.amount from mirror_waiting w join flows f
+           on f.case_id=w.case_id and w.payee_id=f.id where w.case_id=?""", [case])
+    assert len(waiting) == 4 and {r["amount"] for r in waiting} == {D(10), D(15)}, waiting
+    by_amount = {r["amount"]: r["payee_id"] for r in waiting}
+    for hold_both in (False, True):
+        held = {by_amount[D(10)]} | ({by_amount[D(15)]} if hold_both else set())
+        _review(case, held)
+        found = confirmed_totals.questions(case)
+        chosen = {found.fact_of[i] for i in set(group["ids"]) | held}
+        other = D(15) if hold_both else D(0)
+        assert found.open_part(chosen) == {"CNY": (2 + hold_both, D(40) + other)}
+        assert found.open_part(chosen, account=True, received=chosen) == {"CNY": (2 + hold_both, D(60) + other)}
+
+
+@pytest.mark.parametrize("order,reverse_withdraw",[(True, False),(False, False),(True, True),(False, True)])
+def test_an_independent_current_carrier_still_supports_an_observation_after_a_warning(client, make_case, database, order, reverse_withdraw):
+    from test_cross_source_support import pair, withdraw, cold_reopen
+    case = make_case("Two independent registrations")
+    old, good = pair(client, case, order)
+    original = int(old["rows"][2]["flow_id"])
+    assert original == int(good["rows"][2]["flow_id"])
+    src = old["source_id"]
+    [reg] = database.q_raw("select record_no from import_records where case_id=? and source_id=? and source_row=2", [case, src])
+    entry = {"source_id": src, "filename": "SYN.csv", "reason": reread.LOSES, "_affected_records": [reg["record_no"]]}
+    with database.transaction():
+        reread._set(case, generation=reread.REREAD_GENERATION, state="none", review_json=json.dumps([entry]))
+    for cold in (False, True):
+        if cold:
+            cold_reopen(database)
+        assert original not in reread.disputed_payments(case)
+        assert any(x["source_id"] == src for x in reread.status(case)["needs_review"])
+    assert reread.has_pending_payment_review(case)
+    first, last = (old,good) if reverse_withdraw else (good,old)
+    assert withdraw(client, case, first) == 200
+    assert reread.disputed_payments(case) == (set() if reverse_withdraw else {original})
+    assert withdraw(client, case,last) == 200
+    assert not reread.disputed_payments(case)
+
+
+def test_a_balanced_hold_cannot_cover_a_different_member_at_the_same_line():
+    from app.services.import_posting_overlap import BALANCED_REASON, HOLD_REASONS
+    plan={"records":[
+          {"member_path":"a","source_row":2,"disposition":"review","reason_code":BALANCED_REASON},
+          {"member_path":"b","source_row":2,"disposition":"review","reason_code":"invalid_time"},
+          {"member_path":"a","source_row":4,"disposition":"accepted"},
+          {"member_path":"a","source_row":5,"disposition":"unresolved","reason_code":"missing_amount"}],
+          HOLD_REASONS:{1:BALANCED_REASON}}
+    assert reread._balanced_coordinates(plan)=={("a",2)}
+    plan["records"].append({"member_path":"a","source_row":2,"disposition":"review","reason_code":"invalid_time"})
+    assert not reread._balanced_coordinates(plan)
+
+
+def test_an_independent_witness_has_to_remain_intact_in_the_same_revision(client,make_case,database):
+    from test_cross_source_support import pair
+    from app.services import imports
+    case=make_case("SYN active support invalidation")
+    old,good=pair(client,case,True)
+    fid=int(old["rows"][2]["flow_id"])
+    src=old["source_id"]
+    [row]=database.q_raw("select record_no from import_records where case_id=? and source_id=? and source_row=2",[case,src])
+    entry={"source_id":src,"filename":"synthetic.csv","reason":reread.LOSES,"_affected_records":[row["record_no"]]}
+    with database.transaction():
+        reread._set(case,generation=reread.REREAD_GENERATION,state="none",review_json=json.dumps([entry]))
+    current=confirmed_totals.questions(case)
+    assert current.carrier_stamps and fid not in reread.disputed_payments(case)
+    path=imports._path(good["source_id"],".xlsx")
+    data=path.read_bytes()
+    path.write_bytes(bytes([data[0]^1])+data[1:])
+    assert not reread.support_is_current(current.carrier_stamps)
+    assert confirmed_totals.questions(case) is not current
+    assert reread.disputed_payments(case)=={fid}
+
+
+def test_replayed_bytes_do_not_resolve_a_disputed_reading(client,make_case,database):
+    from test_cross_source_support import register,base_rows,csv_carrier
+    case=make_case("SYN replay identity")
+    first=register(client,case,csv_carrier(base_rows()))
+    same=register(client,case,("synthetic-repeat.csv",csv_carrier(base_rows())[1]))
+    fid=int(first["rows"][2]["flow_id"])
+    [row]=database.q_raw("select record_no from import_records where case_id=? and source_id=? and source_row=2",
+                         [case,first["source_id"]])
+    entry={"source_id":first["source_id"],"filename":"synthetic.csv","reason":reread.LOSES,"_affected_records":[row["record_no"]]}
+    with database.transaction():
+        reread._set(case,generation=reread.REREAD_GENERATION,state="none",review_json=json.dumps([entry]))
+    assert same["source_id"] != first["source_id"]
+    assert reread.disputed_payments(case)=={fid}

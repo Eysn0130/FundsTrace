@@ -63,7 +63,7 @@ class Questions:
     """The case's open questions between payments. ``fact_of``: the payment of every record of a payment in question.
     ``across``: pairs of payments that may be one written in two currencies."""
 
-    unlike, across, settled_units, proposals = _NONE, {}, {}, {}
+    unlike, across, settled_units, proposals, receipt_bounds = _NONE, {}, {}, {}, {}
 
     def __init__(self, case_id):
         from . import funds_projection, same_side_pairs, source_ledger
@@ -95,7 +95,8 @@ class Questions:
                     asked |= dict.fromkeys(left, "status")
         # A re-read can leave a booking in place while disputing its effect.
         # Keep the source disposition, amount and prior receipt intact.
-        asked.update(dict.fromkeys(upgrade_reread.disputed_payments(case_id), "status"))
+        self.carrier_stamps = {}
+        asked.update(dict.fromkeys(upgrade_reread.disputed_payments(case_id, stamps=self.carrier_stamps), "status"))
         named = {flow for pair in [*pairs, *blocks] for end in pair for flow in end} | asked.keys()
         payment = _payments(case_id, named)
         same_side = [*pairs[mirror_pairs:], *blocks[mirror_blocks:]]
@@ -252,6 +253,7 @@ class Questions:
                     payers.add(self.fact_of[left[0]])
                     receipts.add(self.fact_of[right[0]])
         waiting_ids = {self.fact_of[key] for pair in waiting for side in pair for key in side if key in self.fact_of}
+        self.receipt_bounds = {}
         visited = set()
         for first in waiting_ids:
             if first in visited:
@@ -273,16 +275,25 @@ class Questions:
                 continue
             if any(not self.beside[i].isdisjoint(p if i in p else r) for i in members):
                 continue
-            # The waiting table does not carry the kind. A debit may not
-            # be treated as single if it can cover two of these receipts.
+            # The order of answers may matter. For the named receipt
+            # minimum, a debit can disappear only once. When all candidate
+            # receipts are no larger, no receipt can cover two positive
+            # debits. Even a multi-receipt payment therefore has a distinct
+            # witness per absorbed debit. Extra receipts cannot reduce that
+            # minimum again. This bound does not authorize any new pair.
+            can_split = False
             for payer in p:
                 values = sorted(self.money[i][1] for i in self.beside[payer])
                 paid = self.money[payer][1]
-                if paid < values[-1] or (len(values) > 1 and paid >= values[0] + values[1]):
+                if paid < values[-1]:
                     break
+                can_split |= len(values) > 1 and paid >= values[0] + values[1]
             else:
                 unit = tuple(sorted(p)), tuple(sorted(r)), True, True
-                self.proposals.update(dict.fromkeys(members, unit))
+                # A split still has a different gross and payer projection.
+                # Never apply the one-to-one gross reduction to it.
+                target = self.receipt_bounds if can_split else self.proposals
+                target.update(dict.fromkeys(members, unit))
 
     def _meeting(self, facts, among):
         """Those of ``facts`` an open pair joins with another payment of ``among``."""
@@ -351,15 +362,20 @@ class Questions:
         general connected-component calculation.
         """
         used, number, losses = set(), 0, []
-        if not self.proposals or self.unlike.isdisjoint(chosen):
+        if (not self.proposals and not self.receipt_bounds) or self.unlike.isdisjoint(chosen):
             return used, number, losses
+        def proposal(fact):
+            if fact in received and fact in self.receipt_bounds:
+                return self.receipt_bounds[fact]
+            return self.proposals.get(fact)
+
         with localcontext() as context:
             context.prec = 50
             available = (f for f in chosen & self.unlike if not self.within.get(f))
-            for unit in {self.proposals.get(f) for f in available} - {None}:
+            for unit in {proposal(f) for f in available} - {None}:
                 debt, credit, pairwise, named = unit
                 members = chosen.intersection((*debt, *credit))
-                if any(self.proposals.get(i) != unit or i in self.settled_units or self.within.get(i)
+                if any(proposal(i) != unit or i in self.settled_units or self.within.get(i)
                        or self.money[i][1] is None or (self.beside.get(i, _NONE) & chosen) - members
                        for i in members):
                     continue
@@ -722,7 +738,8 @@ def questions(case_id):
     with db.read_lock():
         key, revision = (str(db.DB_PATH), int(case_id)), analysis_snapshot.revision(case_id)
         held = _HELD.get(key)
-        if held is None or held[0] != revision:
+        from .services import upgrade_reread
+        if held is None or held[0] != revision or not upgrade_reread.support_is_current(held[1].carrier_stamps):
             held = _HELD[key] = revision, Questions(int(case_id))
         return held[1]
 
