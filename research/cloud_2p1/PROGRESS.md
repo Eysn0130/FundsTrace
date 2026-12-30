@@ -1232,3 +1232,9 @@ Run dual_public --run apply once after remote verification. Continue cold, retir
 Verified 9bca1b720648ecfa7ab6a005488b1e9d3b688a86. The committed enrollment was 9bca1b720648ecfa7ab6a005488b1e9d3b688a86. Each of apply, cold, retire and empty exited zero with 4 receipts. Preserved and byte-verified the closed state before retirement. dual_public --observe checked all 16 receipts, the stock policy, extension, full literal ledger, every stage witness and the complete matrix. Aggregate commitment 61d46eab1f42f7c23f752524f697595bb762c2ea943a1f90c090059c32010ced. No comparison against this population's signed journal yet. No inference, production authority or new result for any earlier study.
 
 Verify dual_public --verify after publication. Only then run --report, publish the aggregate, and reproduce it with --check. No new draw before the public score is published and verified.
+
+### Dual-currency public end-to-end result · 2026-12-30 07:19 UTC
+
+Verified 8c45c1350873a85ce2bbfacbdbe0976eac7bed70. dual_public --verify reproduced the exact public observation digest before --report read the signed journal. One retained action and one additional action, both correct, 44 movements, two required holds, two withdrawals, four empty final cases. No measured wrong column, amount, movement, adoption, missed eligible decision or baseline error. Public metrics e566f2dc8314ebf8f693ffc082e3a5a2c35aedb7d391c6122ef125d36f506a4b. This is eligibility for the new challenge only.
+
+Verify dual_public --check and the full remote population, then prepare the new separate simultaneous-conflict books once. Verify the new plan remotely before any application.
