@@ -173,6 +173,7 @@ def test_a_case_of_an_earlier_version_gets_the_new_reading_and_the_count_of_unre
     unread = {"坏.xlsx": b"PK\3\4 no workbook", "登记表.csv": "甲,乙,丙\n合成一,1,2\n合成二,3,4\n"}
     with monkeypatch.context() as old:
         old.setattr(table_structure_reading, "both_sides", lambda: False)
+        old.setattr(table_structure_reading, "clocks_and_parties", lambda: False)  # Reading 25 finds the second money column too.
         old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v23")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 81)
         old.setattr(imports, "_READING_GATES", {**imports._READING_GATES, "table_structure": (23, table_structure_reading.REPREVIEW)})

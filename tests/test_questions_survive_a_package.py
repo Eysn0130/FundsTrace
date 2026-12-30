@@ -115,6 +115,9 @@ CASES = {
     "two clocks": [_two_clocks()],
     "a last row cut short": [_lines(("交易日期", "本方账号", "支出", "账户余额", "收入"), ("2024-01-03", OWN, "", "1000.00", "1000.00"),
                                     ("2024-01-04", OWN, "50.00", "950.00", ""), ("2024-01-05", OWN, "50.00", "900.00"))],
+    "another table below, under a heading nobody reads": [_lines(second_tables.HEAD, *second_tables.ledger(second_tables.OWN), second_tables.UNKNOWN["words"],
+                                                                 *second_tables.ledger(second_tables.LATER, year=2025, swap="both"))],
+    "party, a number a spreadsheet cut": [_ledger((), ("6.20099E+18", "出", "100.00"), (PEER, "出", "30.00"))],
     "accounts of one balance": [_lines(GROUPED_HEAD, *interleaved())],
     "two sheets with one row": [two_sheets(*([posting("", "2032-06-07 09:00:00", "50.00", "支", 本方卡号="", 交易余额=left)] for left in ("100.00", "")))],
 }

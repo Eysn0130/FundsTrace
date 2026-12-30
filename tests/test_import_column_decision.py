@@ -443,7 +443,7 @@ def test_an_expired_preview_shows_no_answers(client, make_case, models):
     assert staged(client, case, view).status_code == 409
 
 
-def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make_case, models, monkeypatch):
+def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make_case, models, monkeypatch, remark_headings_left_open):
     import threading
 
     seen, rule = models

@@ -154,6 +154,7 @@ def _formerly(monkeypatch, client, case, raw):
 
     with monkeypatch.context() as old:
         old.setattr(table_structure_reading, "both_sides", lambda: False)
+        old.setattr(table_structure_reading, "clocks_and_parties", lambda: False)  # Reading 25 finds the second money column too.
         old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v23")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 81)
         old.setattr(imports, "_READING_GATES", {**imports._READING_GATES, "table_structure": (23, table_structure_reading.REPREVIEW)})
