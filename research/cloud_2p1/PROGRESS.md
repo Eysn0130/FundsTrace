@@ -1056,3 +1056,9 @@ Verified 10d4087c5ce9fd70f98fbddaf2e9a0c43d8ab7c1. The original measurement stag
 The public import implementation permits a confirmation hint with a passed review gate under narrow conditions. An assessed proof has separate calibration requirements. Neither an answer nor an exception establishes financial adoption. See NATIVE_RECOVERY.md. The public native_recovery_spec passed 28 refusal checks. Verified import isolation, original snapshot, residual partition and retirement mounts without invoking an application. The public runtime report remains at f1e13934d72eae13b83617d538afa0f7cc1d0fa7.
 
 Next publish a separately pinned plan before restoring a disposable copy. No new experimental enrollment, model call, database open, disclosure or score in this step.
+
+### Separate recovery declaration · 2026-12-30 05:26 UTC
+
+Verified d2179f05635602a7d2645eef46d7c812c95f3c3a. native_recovery --prepare rechecked the frozen history and transport prefix and published a declaration with SHA256 268d93358c1c9e2c8179c4ad04f599f7df2dbeabd77afbe42f31ae6e27fbb229. Seven source and incident commitments, three observed positions including the interrupted pair, three unattempted positions, unchanged resource trees, rules, roles and timing limits. No authority to adopt or disclose. No enrolled recovery or model start yet.
+
+Next verify publication of this declaration before the one-use authorization. Run the two copy-only lifecycle stages first and verify the frozen inventories again.
