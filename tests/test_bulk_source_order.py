@@ -1,5 +1,9 @@
 """Existing tracking actions must not turn import order into money chronology."""
+from decimal import Decimal
+
 import pytest
+
+from app import balance_chain
 
 from test_principal_book_model import book_row, import_books
 from test_event_import import csv_rows
@@ -85,6 +89,29 @@ def test_the_next_printed_balance_must_follow_from_the_rows_the_numbers_order(cl
     client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
     result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])], "direction": direction, "x": 5}).json()
     assert result["detail"][0]["picked"] == (1 if name in _FITS else 0)
+
+
+@pytest.mark.parametrize("name, reach, late, picked", [
+    ("ends unread by one", 3, [("5.00", "", 5 + at, 3 + at) for at in range(3)], 1),
+    ("the balance beyond the stop", 3, [*(("5.00", "", 5 + at, 3 + at) for at in range(3)), ("2.00", "117.00", 8, 6)], 0),
+    ("the balance in the moment that is cut", 3, [("5.00", "", 5, 3), ("5.00", "", 6, 4), ("2.00", "12.00", 7, 5), ("5.00", "", 7, 6)], 0),
+    ("it follows before the stop", 3, [("5.00", "", 5, 3), ("2.00", "7.00", 6, 4), ("5.00", "", 7, 5), ("5.00", "", 8, 6)], 1),
+    # Moves inside the account that state no way: 128 values are possible after seven of them.
+    ("too many values possible", 500, [*((f"{2 ** at}.00", "", 5 + at, 3 + at) for at in range(7)), ("1000.00", "1500.00", 20, 10)], 0)])
+def test_rows_ordered_by_numbers_prove_nothing_where_the_reading_stops_before_a_balance(client, make_case, monkeypatch, name, reach, late, picked):
+    cid = make_case("Synthetic reading stop")
+    imported = import_books(client, cid, [
+        book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "IN"), book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT"),
+        *(book_row("B", "EXT", "B", amount, balance, minute, number, f"LATE{at}") for at, (amount, balance, minute, number) in enumerate(late))])
+    monkeypatch.setattr(balance_chain, "NUMBERED_REACH", reach)
+    if reach == 500:
+        moves = balance_chain._moves
+        monkeypatch.setattr(balance_chain, "_moves", lambda row: (Decimal(row["amount"]), -Decimal(row["amount"]))
+                            if row["balance"] is None else moves(row))
+    anchor = imported["SYN-B1-IN"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
+    result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])], "direction": "target", "x": 5}).json()
+    assert result["detail"][0]["picked"] == picked
 
 
 @pytest.mark.parametrize("split", [False, True])
