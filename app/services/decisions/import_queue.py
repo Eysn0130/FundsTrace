@@ -1534,15 +1534,37 @@ def _shown_rows(scope, column):
 
 
 def _stage(case_id, import_id, revision, position, staged):
+    """A position the preview can display is immutable for that preview.
+
+    Both confirmation paths name this receipt by position. Never replace
+    the cells, decision or authority behind a position already issued.
+    An identical retry keeps its first publication time. A different
+    offer needs a fresh preview, including when the first UI read is late.
+    """
+    encoded = json.dumps(staged, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def stale():
+        raise ServiceError(409, "ready_evidence_stale", "当前映射建议已变化，请重新预览后核对")
+
     with db.transaction() as con:
+        current = _session_state(case_id, import_id)
+        if (not current or not revision or _stored_revision(current) != revision
+                or current["revoked_revision"] == revision
+                or (staged.get("scope") or {}).get("preview_revision") != revision
+                or (staged.get("scope") or {}).get("source_sha256") != current["sha256"]):
+            stale()
+        previous = con.execute("""select case_id, decision_json from import_column_decisions
+                                  where import_id=? and preview_revision=? and position=?""",
+                               [import_id, revision, position]).fetchone()
+        if previous is not None:
+            if previous[0] != int(case_id) or previous[1] != encoded:
+                stale()
+            return
         con.execute("delete from import_column_decisions where import_id=? and preview_revision<>?",
                     [import_id, revision])
         con.execute("""insert into import_column_decisions(case_id, import_id, preview_revision, position,
-                decision_json, recorded_at) values (?,?,?,?,?,?)
-            on conflict (import_id, position) do update set preview_revision=excluded.preview_revision,
-                decision_json=excluded.decision_json, recorded_at=excluded.recorded_at""",
-                    [int(case_id), import_id, revision, position,
-                     json.dumps(staged, sort_keys=True, separators=(",", ":")),
+                decision_json, recorded_at) values (?,?,?,?,?,?)""",
+                    [int(case_id), import_id, revision, position, encoded,
                      datetime.now(timezone.utc).replace(tzinfo=None)])
 
 

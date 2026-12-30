@@ -280,3 +280,37 @@ def test_a_superseded_offer_cannot_reuse_its_position_while_reading(client, make
     result = shown(client, case, view, positions=[decision["position"]])
     assert finished and result.status_code == 200
     assert result.json()["columns"] == []
+
+@pytest.mark.parametrize("replacement", ["column", "rows", "revision", "other_case"])
+def test_an_offer_cannot_change_before_the_first_values_read(client, make_case, replacement):
+    case = make_case("Synthetic offer")
+    other = make_case("Other synthetic offer")
+    view = preview(client, case, workbook([
+        [*HEAD, "合成备注"], ["2026-01-01 10:01:00", 1, "收", "SYN-A", "SYN-B", "SYN-D"],
+        ["2026-01-02 11:02:00", 2, "付", "SYN-A", "SYN-C", "SYN-E"]]), "synthetic.xlsx")
+    revision = view["ready_evidence"]["revision"]
+    position = f"{revision[:12]}:0:1:counter_name"
+    current = offer(view, "counter_name", 5, [2, 3])
+    import_queue._stage(case, view["import_id"], revision, position, current)
+    [issued] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert issued["position"] == position and issued["column"] == 5
+
+    def receipt():
+        [r] = db.q_raw("""select case_id,preview_revision,decision_json,recorded_at from import_column_decisions
+                         where import_id=? and position=?""", [view["import_id"], position])
+        return r
+
+    stored = receipt()
+    changed = offer(view, "counter_name", 6 if replacement == "column" else 5,
+                    [3] if replacement == "rows" else [2, 3])
+    other_revision = ("a" if not revision.startswith("a") else "b") + revision[1:]
+    target = other_revision if replacement == "revision" else revision
+    changed["scope"]["preview_revision"] = target
+    with pytest.raises(import_queue.ServiceError) as problem:
+        import_queue._stage(other if replacement == "other_case" else case, view["import_id"], target, position, changed)
+    assert problem.value.code == "ready_evidence_stale"
+    assert receipt() == stored
+    assert pairs(client, case, view) == [(2, "SYN-B"), (3, "SYN-C")]
+    # A retry of exactly the same receipt is idempotent, including the time of first issue.
+    import_queue._stage(case, view["import_id"], revision, position, current)
+    assert receipt() == stored
