@@ -62,9 +62,12 @@ def _marked(case_id):
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
-            contains(r.details_json,'{sign.RETURNED_PARTY}') proposed
+            contains(r.details_json,'{sign.RETURNED_PARTY}') proposed,
+            case when not contains(r.details_json,'"{sign.SUSPECT_FIELD}"') and not contains(r.details_json,'"{sign.ROLE_NOTE_FIELD}"')
+                then json_extract_string(r.details_json,'$.{sign.WORDING_FIELD}') end wording
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,'"{sign.POSTING_FIELD}"')
+        where r.case_id=? and r.disposition<>'removed'
+          and (contains(r.details_json,'"{sign.POSTING_FIELD}"') or contains(r.details_json,'"{sign.WORDING_FIELD}"'))
           and {active_support_sql('p')} order by r.source_id,r.record_no""", [case_id])
 
 
@@ -75,6 +78,76 @@ def _failed(row):
 def rebuild(case_id):
     """Find the pairs of the case; True when flows leave the totals for one. ``same_side_folds`` is current."""
     marked = _marked(case_id)
+    left = _find_pairs(case_id, marked)
+    if worded := [row for row in marked if row["wording"] and not row["role"]]:
+        _ask_beside(case_id, worded, [{**row, **posting} for row in marked if not row["role"] and row["posting"]
+                                      and (posting := sign.read_posting(row["posting"])) and not posting["offset"]])
+    return left
+
+
+def _ask_beside(case_id, worded, failed):
+    """Ask about each row whose words name a reversal among others and whose own file holds no payment it may belong to, where
+    another file of the case holds one (ruling of 2026-12-30): of its own account, currency and amount, at most a week before
+    it, or of the number the words state. The one written the other way goes before others, then a failed one. Both count."""
+    keys = _keys(case_id)
+    said = {(row["source_id"], row["record_no"]): row for row in worded}
+    rows = db.q_raw(f"""with said as materialized (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no),
+            backs as materialized (select s.source_id,s.source_row,f.id,f.self_account,f.currency,f.amount,f.trade_time,f.payer_account from flow_sources s join said on said.source_id=s.source_id and said.record_no=s.source_row
+                join {db.case_source_flows(case_id)} f on f.id=s.flow_id where s.case_id=?)
+        select source_id,source_row,id,self_account own,currency,amount,trade_time,payer_account=self_account pays from backs
+        where trade_time is not null and amount<>0 and coalesce(self_account,'')<>'' order by all""", [*map(list, zip(*sorted(said))), case_id])
+    taken = {row["flow_id"] for row in db.q_raw("select flow_id from case_reversals where case_id=? and flow_id is not null", [case_id])}
+    rows = [row for row in rows if row["id"] not in taken]
+    if not rows:
+        return
+    raws = defaultdict(set)
+    for raw, key in keys.items():
+        raws[key].add(raw)
+    wanted = sorted({(raw, format(abs(row["amount"]), ".2f")) for row in rows for raw in raws.get(keys.get(row["own"], row["own"]), ()) or (row["own"],)})
+    # The records stream past the narrow side, as in _accounts.
+    near = db.q_raw(f"""with met as materialized (select f.id,f.self_account own,f.currency,abs(f.amount) amount,f.trade_time,f.trade_no,f.balance,
+                f.payer_account=f.self_account pays from {db.case_source_flows(case_id)} f
+            join (select unnest(?::varchar[]) own,unnest(?::varchar[])::decimal(38,2) amount) w on w.own=f.self_account and w.amount=abs(f.amount)
+            where f.trade_time is not null),
+        links as materialized (select m.*,s.source_id,s.source_row from met m join flow_sources s on s.case_id=? and s.flow_id=m.id
+            join import_sources p on p.case_id=s.case_id and p.source_id=s.source_id where {active_support_sql('p')})
+        select l.*,r.member_path from import_records r join links l on r.source_id=l.source_id and r.record_no=l.source_row where r.case_id=?""",
+                    [*map(list, zip(*wanted)), case_id, case_id])
+    folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw("select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
+    books, printed = defaultdict(list), defaultdict(set)
+    for row in near:
+        books[keys.get(row["own"], row["own"]), row["currency"] or "CNY", row["amount"]].append(row)
+        printed[folds.get(row["id"], row["id"])].add(_file(row))
+    for row in failed:
+        if row["time"] and row["amount"]:
+            books[keys.get(row["own"], row["own"]), row["currency"] or "CNY", Decimal(row["amount"])].append({
+                "id": None, "source_id": row["source_id"], "source_row": row["record_no"], "member_path": row["member_path"],
+                "trade_time": datetime.fromisoformat(row["time"]), "trade_no": row["number"], "pays": row["flag"] == "out"})
+    found = {}
+    for row in rows:
+        mark, own = said[row["source_id"], row["source_row"]], folds.get(row["id"], row["id"])
+        number = mark["wording"].partition(" ")[2]
+        files = printed[own] | {_file(mark)}
+
+        def fits(other):
+            if other["id"] in taken or other["id"] is not None and folds.get(other["id"], other["id"]) == own or _file(other) in files:
+                return False
+            if (other["source_id"], other["source_row"]) in said:  # Two rows that speak of a reversal: neither is the payment.
+                return False
+            days = (row["trade_time"].date() - other["trade_time"].date()).days
+            return 0 <= days <= sign.ADJACENT_DAYS or days >= 0 and bool(number) and number == other["trade_no"]
+        if beside := [other for other in books.get((keys.get(row["own"], row["own"]), row["currency"] or "CNY", abs(row["amount"])), ()) if fits(other)]:
+            other = min(beside, key=lambda other: (not number or other["trade_no"] != number, other["pays"] == row["pays"], other["id"] is None,
+                                                   abs(row["trade_time"] - other["trade_time"]), other["source_id"], other["source_row"]))
+            found.setdefault((row["source_id"], row["source_row"]), (row["id"], other["source_id"], other["source_row"]))
+    if found:
+        db.x("""insert into case_reversals(case_id,source_id,record_no,flow_id,role,paired,partner_source,partner_record)
+                select ?,unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::bigint[]),'worded_beside',false,unnest(?::varchar[]),unnest(?::bigint[])""",
+             [case_id, *map(list, zip(*((*record, *value) for record, value in sorted(found.items()))))])
+
+
+def _find_pairs(case_id, marked):
+    """The pairs of ``rebuild``, among the rows of ``_marked``."""
     told = [{**row, **posting} for row in marked if row["posting"] and (posting := sign.read_posting(row["posting"]))]
     kept = [row for row in told if row["kept"]]
     numbers = {_position(row): row["record_no"] for row in kept}
@@ -958,6 +1031,9 @@ def note(case_id, flow_id):
         return sign.NAMED_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if row["role"] == "equal_beside":
         return sign.EQUAL_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
+    if row["role"] == "worded_beside":
+        return (sign.ONCE_BESIDE_FAILED if row["reason_code"] == "failed_transaction" else sign.ONCE_BESIDE_ELSEWHERE).format(
+            f"{file}第 {row['source_row']} 行") + "，待判定。"
     if row["role"] == "print_beside":
         return (f"本行与{file}第 {row['source_row']} 行只有本方号码不同，那一行已随冲正退出统计；"
                 "两行是不是同一笔还没认定，本行照常计入，待判定。")

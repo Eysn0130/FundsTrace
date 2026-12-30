@@ -245,6 +245,9 @@ PAIR_ROW_FIELD = "reversal_pair_row"
 # case-wide pairing reads it (case_reversals.py): the first and the last have
 # no flow, the second may have none.
 POSTING_FIELD = "reversal_posting"
+# A row that counts though its words name a reversal among others, with the number they state: where its own file holds no
+# payment it may belong to, another file of the case may (case_reversals.py, 2026-12-30).
+WORDING_FIELD = "reversal_wording"
 POSTING_LIMIT = 8192
 _POSTING_TEXTS = {"own": 128, "counter": 128, "counter_name": 120, "number": 256, "original_number": 256, "sub": 32}
 # Before the number by which a reversal names a row of its own table, one that numbers its rows: no other file holds it.
@@ -325,15 +328,17 @@ SPEAKS_BESIDE = ("本行的文字里提到冲正、撤销一类字样，又写�
 ONCE_BESIDE = ("本行写有冲正、撤销一类字样，原第 {} 行金额相同，可能是被它冲掉的那一笔；"
                "原表的余额和流水号都证明不了，两行都已照常计入")
 # The same beside a row the table says failed: nothing left the account, so nothing came back either.
-ONCE_BESIDE_FAILED = ("本行写有冲正、撤销一类字样，原第 {} 行金额相同，但原表写明那一笔没有办成；"
+ONCE_BESIDE_FAILED = ("本行写有冲正、撤销一类字样，{}金额相同，但原表写明那一笔没有办成；"
                       "看不出本行是冲掉它、没有动钱，还是另一笔收付，本行已照常计入")
+ONCE_BESIDE_ELSEWHERE = ("本行写有冲正、撤销一类字样，{}金额相同，可能是被它冲掉的那一笔；"
+                         "两份文件的余额和流水号都证明不了，两行都已照常计入")
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER))
+                            POSTING_FIELD, WORDING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
@@ -6077,7 +6082,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     for key, row in beside_failed.items():
         found = held_marks if watched_rows[key] else marks
         if key not in paired and key not in rescue and not (found.get(key) or {}).get("why") and not (found.get(key) or {}).get("role"):
-            found.setdefault(key, {})["why"] = ONCE_BESIDE_FAILED.format(row)
+            found.setdefault(key, {})["why"] = ONCE_BESIDE_FAILED.format(f"原第 {row} 行")
     rescue = {key: partner for key, partner in rescue.items() if watched_rows[key] or watched_rows[key[0], partner]}
     for found, pairs in ((rivals, paired), (held_rivals, rescue)):
         for key, row in found.items():

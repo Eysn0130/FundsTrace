@@ -20000,6 +20000,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 own_side = parsed_details.pop("_resolved_own_side", "")
                 if sign_reading:
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
+                    if fact is not None and fact.get("once") and not table_amount_sign._says(fact) and disposition == "accepted":
+                        parsed_details[table_amount_sign.WORDING_FIELD] = f"{fact['once']} {fact['original_number'][:256]}".strip()
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
                     if amount_sign_overrides is None and any(item.get("by_balance") for item in candidates.get("direction", ())):
                         # As the chain read them (import_queue.balance_rule), whatever becomes of the row.
