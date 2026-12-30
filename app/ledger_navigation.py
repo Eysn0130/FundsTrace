@@ -2073,7 +2073,9 @@ def _proof(case_id, account, anchor, decision, direction):
     if len(clocks) != len(ids) or any(value is None for value in clocks.values()) or _dated(case_id, [
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
-    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
+    # A credit that opens the ledger states by its own balance what was there before it.
+    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False,
+                                     opening=chosen if before else own_id)
     if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:
@@ -2094,9 +2096,10 @@ def _proof(case_id, account, anchor, decision, direction):
         return unverified()
     entries = [{"id": str(row["id"]), "direction": "in" if amount > 0 else "out", "amount": abs(amount),
                 "post_balance": balance} for row, amount, balance in zip(rows, signed, balances)]
-    # The earlier neighbour's balance opens the interval.
-    opening, entries = balances[0], entries[1:]
-    places = sorted(position[key] - 1 for key in chosen)
+    # The earlier neighbour's balance opens the interval, or what the ledger's first record found.
+    neighbour = 0 if (min(position[key] for key in chosen) if before else position[own_id]) == 0 else 1
+    opening, entries = balances[0] - (0 if neighbour else signed[0]), entries[neighbour:]
+    places = sorted(position[key] - neighbour for key in chosen)
     # The chosen records lie past the anchor (before it, for a source); an anchor reached through a
     # confirmed event may stand elsewhere in its own ledger.
     if any((position[key] > position[int(own["id"])]) == before for key in chosen):
