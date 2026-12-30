@@ -341,11 +341,19 @@ def test_another_written_counterparty_is_another_payment(client, database, make_
 
 @pytest.mark.parametrize("cards", [1, 2])
 def test_a_day_of_thousands_of_equal_amounts_stays_quick(client, database, make_case, cards):
-    """Rows of the day alone whose balance never moves: comparing every pair took a minute on an idle machine."""
-    found = [slip((A, CARDS[1])[n % cards], 交易时间="2026-01-05", 交易对手账卡号=f"62220001{n:08d}", 对手户名=f"合成{n}") for n in range(2000)]
-    started = time.monotonic()
-    assert counted(client, database, make_case, (".csv", found))[:2] == (2000, Decimal(60000))
-    assert time.monotonic() - started < 45
+    """Rows of the day alone whose balance never moves: comparing every pair took a minute on an idle machine. Nearly
+    all the time of five times as many rows is the fixed time of an import (1.3 to 1.45 times as much); every pair compared makes
+    it three times. The processor time is compared, since a busy machine takes any time."""
+    def took(count):
+        found = [slip((A, CARDS[1])[n % cards], 交易时间="2026-01-05", 交易对手账卡号=f"62220001{n:08d}", 对手户名=f"合成{n}") for n in range(count)]
+        wall, started = time.monotonic(), time.process_time()
+        assert counted(client, database, make_case, (".csv", found), name=f"SYN {count}")[:2] == (count, Decimal(30 * count))
+        cpu = time.process_time() - started
+        if count == 2000:
+            assert time.monotonic() - wall < 45
+        return cpu
+
+    assert took(2000) < 2.5 * took(400)
 
 
 def test_a_long_listing_under_two_cards_without_a_number_stays_quick(client, database, make_case):
