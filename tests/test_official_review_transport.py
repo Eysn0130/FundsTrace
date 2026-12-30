@@ -198,7 +198,7 @@ def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(
     replies = [blind, calls("column_profile", {"column": 1}),
                calls("direction_balance", {"column": 1}, "c2"),
                calls("compare_columns", {"column": 1, "other": 2}, "c3"),
-               gate.says([]), _chunked(gate.says({"answer": "direction"}), complete=False),
+               gate.says([]), _chunked(gate.says({"answer": "direction", "basis": ["HEADING"]}), complete=False),
                blind, hands_in("NONE"),  # the other column, which both judges call NONE: reviewed too
                blind, hands_in("NONE")]
     with first_endpoints(choose) as endpoints, _model(replies, endpoints) as (provider, seen):
@@ -222,13 +222,14 @@ def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(
         assert [turn["tool_call_id"] for turn in seen[5]["messages"] if turn["role"] == "tool"] == [
             "call_1", "c2", "c3"]
 
-        def attempt():
+        def attempt(column="c1"):
             [row] = db.q_raw("select outcome, reason, counts_json from model_attempts where case_id=? "
-                             "and position like '%:c1'", [case])
+                             "and position like ?", [case, "%:" + column])
             return row["outcome"], row["reason"], json.loads(row["counts_json"])
 
         outcome, reason, counts = attempt()
         assert (outcome, reason) == ("failed", "investigation_interrupted")
+        assert attempt("c2")[:2] == ("undecided", "review_abstained")  # the last two requests were its review
         assert counts["review_stage_native_http_incomplete"] == counts["review_early_answer"] == 1
         assert counts["review_tools_executed"] == counts["review_tools_forwarded"] == 3
         assert counts["review_terminal_matched"] == counts["review_tool_calls"] == 0
