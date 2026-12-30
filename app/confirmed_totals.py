@@ -7,6 +7,8 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
 *   Of the payments open pairs join, the least number they can be stays confirmed: payments no open pair joins with each
     other are different ones. Picked greedily, so ``confirmed`` is never too high. A payment in several groups falls away
     once at most.
+*   A pending same-side copy can stand in for either side of a mirror. A pair of possible copies beside
+    the other ledger may therefore still count as one, even in a selection that omits their common record.
 *   Two books may write one payment in two amounts (``mirror_unequal``: a fee, parts, a payroll row). What falls away is
     then only what both state: of 1005.00 paid and 1000.00 received the 1000.00, for the payment left the payer whole. In
     what an account received it is the payer's row that falls away: the fee never reached the account. In number it is
@@ -60,6 +62,7 @@ class Questions:
         pairs += [((row["payer_id"],), (row["payee_id"],)) for row in db.q_raw(
             "select payer_id,payee_id from mirror_waiting where case_id=? order by payer_id,payee_id", [case_id])]
         two_books, listed = [*pairs, *blocks], set(pairs)
+        mirror_pairs, mirror_blocks = len(pairs), len(blocks)
         for group in same_side_pairs.undecided_groups(case_id):
             members = [int(value) for value in group["member_ids"]]
             if group["open_pairs"] is None:  # Too many to list: any two of its members.
@@ -78,6 +81,26 @@ class Questions:
                     asked |= dict.fromkeys(left, "status")
         named = {flow for pair in [*pairs, *blocks] for end in pair for flow in end} | asked.keys()
         payment = _payments(case_id, named)
+        same_side = [*pairs[mirror_pairs:], *blocks[mirror_blocks:]]
+        # A one-to-one short receipt is counted through covered_payments. A
+        # selection can include that receipt and a possible copy of the payer
+        # without the original payer. Keep the two amounts on their own sides.
+        paid_short = []
+        if same_side and payment:
+            paid_short = [(row["payer"], row["receipt"]) for row in db.q_raw("""
+                with one_each as (
+                    select unit, min(flow_id) filter (where side='payer') payer,
+                           min(flow_id) filter (where side='payee') receipt
+                    from covered_payments where case_id=? group by unit
+                    having count(*)=2 and bool_and(single) and count(distinct side)=2
+                       and bool_or(flow_id in (select unnest(?::bigint[]))))
+                select p.id payer,r.id receipt from one_each c
+                join flows p on p.id=c.payer and p.case_id=?
+                join flows r on r.id=c.receipt and r.case_id=?
+                where p.currency=r.currency and p.amount>r.amount""",
+                [case_id, sorted(payment), case_id, case_id])]
+            if paid_short:
+                payment = _payments(case_id, named | {flow for pair in paid_short for flow in pair})
         rows = {row["id"]: row for row in db.q_raw("""select id,coalesce(currency,'') currency,amount,trim(payer_account) payer,
                 trim(payee_account) payee,case when own_transfer='unknown' then trim(self_account) end inside
             from effective_flows where case_id=? and id in (select unnest(?::bigint[])) order by id""", [case_id, sorted(payment)])}
@@ -126,6 +149,28 @@ class Questions:
         for number, (_, receipts) in enumerate(self.covers):
             for receipt in receipts:
                 self.covered[receipt].append(number)
+        if same_side:
+            # Keep the two ledger sides distinct even when an accepted mirror already counts them once.
+            legs, mirrors = {}, []
+            for row in db.q_raw("""select f.id,coalesce(s.kept_id,f.id) leg,m.peer_id
+                    from (select unnest(?::bigint[]) id) f
+                    left join same_side_folds s on s.case_id=? and s.flow_id=f.id
+                    left join mirror_pairs m on m.case_id=? and m.flow_id=coalesce(s.kept_id,f.id)""",
+                    [sorted(self.fact_of), case_id, case_id]):
+                legs[row["id"]] = row["leg"]
+                if row["peer_id"] is not None and row["leg"] < row["peer_id"]:
+                    mirrors.append(((row["leg"],), (row["peer_id"],)))
+            for payer, receipt in paid_short:
+                if payer in self.fact_of and receipt in self.fact_of:
+                    mirrors.append(((payer,), (receipt,)))
+                    self.unlike.update((self.fact_of[payer], self.fact_of[receipt]))
+            if two_books or mirrors:
+                from . import mirror_pairs as mirror_service
+                standing, _ = mirror_service._standing_facts(case_id)
+                apart = [pair for pair, (relation, _) in standing.items() if relation == "separate"]
+                # The accepted pair itself can never fall away again.
+                self.blocks.extend(_copy_mirrors(self.fact_of, self.money, legs, same_side,
+                                                [*two_books, *mirrors], [*apart, *paid_short]))
         self.within = defaultdict(list)  # payment: (block, side) it stands on
         for number, sides in enumerate(self.blocks):
             for side, facts in enumerate(sides):
@@ -247,6 +292,80 @@ class Questions:
                 near |= self.beside.get(fact, _NONE)
                 closed.update((number, 1 - side) for number, side in self.within.get(fact, ()))
         return chosen
+
+
+def _copy_mirrors(fact_of, money, legs, same_side, mirrors, apart):
+    """Additional possible overlaps for the lower bound only. No new decisions or ledger folds.
+
+    If A and A' may be copies and B mirrors A, accepting the copy can leave just one payment.
+    The same is true when both sides have copies. A pair of competing mirrors alone cannot do this.
+    Work on the source sides before projecting to counted payments. Keep large groups in blocks.
+    """
+    if not mirrors:
+        return
+    parent = {}
+
+    def root(leg):
+        while parent.setdefault(leg, leg) != leg:
+            parent[leg] = leg = parent[parent[leg]]
+        return leg
+
+    def group(flows):
+        by_value = defaultdict(set)
+        for flow in flows:
+            if flow in fact_of:
+                value = money[fact_of[flow]]
+                if value[0] and value[1] is not None:
+                    by_value[value].add(legs[flow])
+        return by_value
+
+    # Only same-side questions connect alternatives. Never chain across a second mirror.
+    for left, right in same_side:
+        a, b = group(left), group(right)
+        for value in a.keys() & b.keys():
+            first, *rest = a[value] | b[value]
+            for leg in rest:
+                parent[root(leg)] = root(first)
+    if not parent:
+        return
+    copies = defaultdict(set)
+    for flow, leg in legs.items():
+        copies[root(leg)].add(fact_of[flow])
+    # The two statements can differ by a fee. Copies on either side must agree
+    # on the amount, but the two sides of the existing mirror need only share a currency.
+    def currencies(flows):
+        by_unit = defaultdict(set)
+        for (currency, _), members in group(flows).items():
+            by_unit[currency].update(root(leg) for leg in members)
+        return by_unit
+
+    # Coalesce identical neighbourhoods in both directions. A large component
+    # of copies shared by N transfers must not be materialized N times.
+    reach = defaultdict(set)
+    for left, right in mirrors:
+        a, b = currencies(left), currencies(right)
+        for unit in a.keys() & b.keys():
+            one, other = frozenset(a[unit]), b[unit]
+            if any(len(copies[key]) > 1 for key in one | other):
+                reach[one].update(other)
+    inverse = defaultdict(set)
+    for left, right in reach.items():
+        inverse[frozenset(right)].update(left)
+    separate = defaultdict(set)
+    for one, other in apart:
+        if one in fact_of and other in fact_of:
+            separate[fact_of[one]].add(fact_of[other])
+            separate[fact_of[other]].add(fact_of[one])
+    for right, left in inverse.items():
+        # A standing answer forbids that specific alternative, in either direction.
+        payers, receipts = (frozenset(fact for key in side for fact in copies[key]) for side in (left, right))
+        by_exclusion = defaultdict(set)
+        for payer in payers:
+            by_exclusion[frozenset(separate.get(payer, _NONE) & receipts)].add(payer)
+        for excluded, group_payers in by_exclusion.items():
+            allowed = receipts - excluded
+            if allowed and len(group_payers | allowed) > 1:
+                yield frozenset(group_payers), allowed
 
 
 def _payments(case_id, flows):

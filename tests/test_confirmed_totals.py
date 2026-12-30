@@ -368,3 +368,30 @@ def test_what_is_called_certain_is_never_more_than_the_truth():
             assert size - falls <= len(payments), (truth, pairs, chosen)
             assert sum(money[number][1] for number in chosen) - amount <= sum(amounts[one] for one in payments)
             assert size - falls >= 1
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_many_mirrors_sharing_one_set_of_copies_stay_one_block(reverse):
+    size = 2000
+    facts = {i: i for i in range(2 * size)}
+    copies = range(size, 2 * size)
+    links = [((i,), (i + size,)) for i in range(size)]
+    if reverse:
+        links = [(right, left) for left, right in links]
+    [block] = confirmed_totals._copy_mirrors(facts, equal(2 * size), facts, [(copies, copies)], links, [])
+    assert set(block) == {frozenset(copies), frozenset(range(size))}
+
+
+def test_mirror_copies_respect_ledger_sides_and_separate_answers():
+    ids = {i: i for i in range(4)}
+    sides = [((0,), (1,)), ((2,), (3,))]
+    assert list(confirmed_totals._copy_mirrors(ids, equal(4), ids, sides, [((0,), (2,))], [])) == [
+        (frozenset((0, 1)), frozenset((2, 3)))]
+    # An accepted cross-ledger match maps its ends to the same fact. Its other
+    # two prints can still overlap even in a selection that omits the match.
+    contracted = {**ids, 2: 0}
+    [block] = confirmed_totals._copy_mirrors(contracted, equal(4), ids, sides, [((0,), (2,))], [])
+    assert block == (frozenset((0, 1)), frozenset((0, 3)))
+    fixed = list(confirmed_totals._copy_mirrors(ids, equal(4), ids, sides, [((0,), (2,))], [(1, 3)]))
+    assert {(a, b) for left, right in fixed for a in left for b in right} == {(0, 2), (0, 3), (1, 2)}
+    fx = {**equal(4), 2: ("USD", 100), 3: ("USD", 100)}
+    assert not list(confirmed_totals._copy_mirrors(ids, fx, ids, sides, [((0,), (2,))], []))

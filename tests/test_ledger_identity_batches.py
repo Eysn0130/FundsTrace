@@ -4,15 +4,18 @@ only the rest of the case tells. Where a third own number bears it on another su
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
-from itertools import permutations
+from itertools import combinations, permutations
 
 import pytest
 
-from app import account_identity
+from app import account_identity, confirmed_totals, db
 from app.same_side_pairs import undecided_count
-from test_cross_source_support import register
+from test_confirmed_totals import shown
+from test_cross_source_support import cold_reopen, register, withdraw
+from test_mirror_pending_groups import decide
+from test_one_payment_many_prints import _answer
 from test_ledger_fold_evidence import _check
-from test_ledger_identity import ACCOUNT, COUNTERS, THIRD, _total
+from test_ledger_identity import ACCOUNT, COUNTERS, THIRD, _busy, _total
 from test_ledger_identity_copies import OTHER_CARD
 from test_ledger_identity_listed import _rows, _table
 
@@ -73,27 +76,134 @@ def test_the_third_account_tells_in_every_order(client, make_case, order):
     assert undecided_count(case) == 16
 
 
-def test_one_book_listed_twice_counts_once_beside_its_payer(client, make_case):
-    """The other half of each payment bears its number on the payer's own account: the same sum, the other way."""
+def _with_payer(client, make_case, fee=Decimal(0)):
     loan = _loan()
     payer = "6230000000000907"
     # Sums the payer keeps as its own balance; the first row runs the other way.
     balance, book = Decimal(500000), []
     for stamp, _, side, amount, _, serial in loan:
+        if side == "借":
+            amount -= fee
         balance += amount if side == "借" else -amount
         book.append((stamp, ACCOUNT, "贷" if side == "借" else "借", amount, balance, serial))
     cells = [[payer if name == COUNTERS[0] else name for name in row] for row in _rows(loan)]
     case = make_case()
     register(client, case, _table("listed.csv", [(ACCOUNT, cells), (THIRD, cells)]))
-    register(client, case, _table("payer.csv", [(payer, _rows(book))]))
+    source = register(client, case, _table("payer.csv", [(payer, _rows(book))]))
     account_identity.ensure_all()
     assert account_identity.wait_idle(60) and account_identity.unread(int(case)) is None
-    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 16 and undecided_count(case) == 0
+    return case, payer, source
 
 
-def test_a_third_number_with_the_same_book_speaks_for_no_batch(client, make_case):
-    loan = _loan()
+def test_two_copies_beside_a_short_receipt_can_still_be_one_payment(client, make_case):
+    case, _, _ = _with_payer(client, make_case, Decimal("5.00"))
+
+    def check(count, amount, waiting, open_amount):
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(60) and account_identity.unread(int(case)) is None
+        stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+        assert (stats["flows"], stats["amount_totals"]) == (count, [{"currency": "CNY", "amount": amount}])
+        assert shown(stats["certainty"]) == (16, "196200.00", waiting, open_amount)
+
+    # Two copies of 120000 and a receipt for 119995 can all stand for one transfer.
+    check(35, "522555.00", 19, "326355.00")
+    [pair] = db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p
+        join flows f on f.case_id=p.case_id and f.id=p.left_id
+        where p.case_id=? and f.amount=120000 and judged is null""", [case])
+    _answer(client, case, pair, "same")
+    check(17, "316195.00", 1, "119995.00")
+    [group] = db.q_raw("""select g.group_key,list(cast(g.flow_id as varchar) order by g.flow_id) member_ids
+        from mirror_group_members g join flows f on f.case_id=g.case_id and f.id=g.flow_id
+        where g.case_id=? and f.amount in (120000,119995) group by 1""", [case])
+    assert decide(client, case, group, "same").status_code == 200
+    check(16, "196200.00", 0, "0.00")
+
+
+@pytest.mark.parametrize("action", ["same side", "mirror first", "withdraw"])
+def test_a_loan_listed_twice_is_asked_beside_its_payer(client, database, make_case, action):
+    """The other half of each payment bears its number on the payer's own account: the same sum, the other way. The book
+    of one lender alone may be two loans: every row of both numbers counts and is asked, and the payer's row never adds one unasked."""
+    case, payer, source = _with_payer(client, make_case)
+    assert undecided_count(case) == 16
+    folded = {row["flow_id"] for row in db.q("select flow_id from mirror_pairs where case_id=?", [case])}
+    asked = {row["flow_id"] for row in db.q("select flow_id from mirror_group_members where case_id=?", [case])}
+    paid = {row["id"] for row in db.q("select id from flows where case_id=? and self_account=?", [case, payer])}
+    assert len(paid) == 16 and len(paid - folded) == 2 and paid <= folded | asked
+    # 120000 + 15 × 5000 + 10 × (1 + ... + 15) = 196200 on each statement.
+    # The two end rows have no neighbours on both sides. The fourteen interior rows
+    # remove 71050 from 588600. Either end can still be one payment in all three prints.
+    assert db.q_raw("select count(*) n, sum(amount) total from flows where case_id=?", [case]) == [
+        {"n": 48, "total": Decimal("588600.00")}]
+    ends = db.q_raw("""select f.id,f.self_account,f.amount from flows f where case_id=? and amount in (120000,5150)
+        order by amount,id""", [case])
+    assert len(ends) == 6
+    assert {row["id"] for row in ends if row["self_account"] == payer} == paid - folded
+    assert asked == {row["id"] for row in ends if row["self_account"] in (ACCOUNT, payer)}
+
+    def totals(number, amount, waiting, possible):
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(60) and account_identity.unread(int(case)) is None
+        stats = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+        assert (stats["flows"], stats["amount_totals"]) == (number, [{"currency": "CNY", "amount": amount}])
+        assert shown(stats["certainty"]) == (16, "196200.00", waiting, possible)
+
+    totals(34, "517550.00", 18, "321350.00")
+    questions = confirmed_totals.questions(case)
+    for amount in (Decimal("120000.00"), Decimal("5150.00")):
+        facts = [questions.fact_of[row["id"]] for row in ends if row["amount"] == amount]
+        assert len(set(facts)) == 3
+        for size in (1, 2, 3):
+            for subset in combinations(facts, size):
+                assert questions.open_part(set(subset)) == ({"CNY": (size - 1, amount * (size - 1))} if size > 1 else {})
+    if action == "withdraw":
+        cold_reopen(database)
+        totals(34, "517550.00", 18, "321350.00")
+        assert withdraw(client, case, source) == 200
+        totals(32, "392400.00", 16, "196200.00")
+        assert undecided_count(case) == 16
+        return
+    if action == "mirror first":
+        [group] = db.q_raw("""select g.group_key,list(cast(g.flow_id as varchar) order by g.flow_id) member_ids
+            from mirror_group_members g join flows f on f.case_id=g.case_id and f.id=g.flow_id
+            where g.case_id=? and f.amount=120000 group by 1""", [case])
+        assert decide(client, case, group, "same").status_code == 200
+        totals(33, "397550.00", 17, "201350.00")
+    [pair] = db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p
+        join flows f on f.case_id=p.case_id and f.id=p.left_id
+        where p.case_id=? and f.amount=120000 and judged is null""", [case])
+    _answer(client, case, pair, "same")
+    totals(16, "196200.00", 0, "0.00")
+
+
+@pytest.mark.parametrize("dealings", [True, False], ids=["a holder's dealings", "a loan"])
+def test_a_third_number_with_the_same_book_speaks_for_no_batch(client, make_case, dealings):
+    """What the holder pays to many at many hours is one book. A loan of one lender may be three: each row counts and is asked."""
+    book = _busy() if dealings else _loan()
     case = make_case()
-    register(client, case, _table("listed.csv", [(own, _rows(loan)) for own in (ACCOUNT, THIRD, OTHER_CARD)]))
-    _count(client, case, loan, 48)
-    assert undecided_count(case) == 0
+    register(client, case, _table("listed.csv", [(own, _rows(book)) for own in (ACCOUNT, THIRD, OTHER_CARD)]))
+    _count(client, case, book * (1 if dealings else 3), 3 * len(book))
+    assert undecided_count(case) == (0 if dealings else len(book))
+
+
+@pytest.mark.parametrize("verdict", ["same", "separate"])
+def test_a_short_receipt_stays_open_beside_the_other_copy_after_the_mirror_decision(client, make_case, verdict):
+    case, _, _ = _with_payer(client, make_case, Decimal("5.00"))
+    [group] = db.q_raw("""select g.group_key,list(cast(g.flow_id as varchar) order by g.flow_id) member_ids
+        from mirror_group_members g join flows f on f.case_id=g.case_id and f.id=g.flow_id
+        where g.case_id=? and f.amount in (120000,119995) group by 1""", [case])
+    assert decide(client, case, group, "same").status_code == 200
+    selected = [row["id"] for row in db.q_raw("""select id from flows where case_id=?
+        and (amount=119995 or (amount=120000 and self_account=?))""", [case, THIRD])]
+    assert len(selected) == 2
+    def certain():
+        return shown(client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()["certainty"])
+    assert certain() == (16, "196200.00", 18, "206360.00")
+    assert confirmed_totals.open_among(int(case), selected) == ("settled", {"CNY": (1, Decimal("119995.00"))})
+    assert confirmed_totals.open_among(int(case), group["member_ids"]) == ("settled", {})
+    [pair] = db.q_raw("""select p.group_key,p.left_id,p.right_id from same_side_group_pairs p
+        join flows f on f.case_id=p.case_id and f.id=p.left_id
+        where p.case_id=? and f.amount=120000 and judged is null""", [case])
+    _answer(client, case, pair, verdict)
+    assert confirmed_totals.open_among(int(case), selected) == ("settled", {})
+    if verdict == "same":
+        assert certain() == (16, "196200.00", 0, "0.00")
