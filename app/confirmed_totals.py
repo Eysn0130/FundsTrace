@@ -63,7 +63,7 @@ class Questions:
     """The case's open questions between payments. ``fact_of``: the payment of every record of a payment in question.
     ``across``: pairs of payments that may be one written in two currencies."""
 
-    unlike, across, settled_units = _NONE, {}, {}
+    unlike, across, settled_units, proposals = _NONE, {}, {}, {}
 
     def __init__(self, case_id):
         from . import funds_projection, same_side_pairs, source_ledger
@@ -72,8 +72,9 @@ class Questions:
         for found in funds_projection.open_two_sided(case_id):
             (pairs if found[0] else blocks).extend(found[1])
         # A record that waits in another question may be one payment with this one: not asked yet, and as open.
-        pairs += [((row["payer_id"],), (row["payee_id"],)) for row in db.q_raw(
+        waiting = [((row["payer_id"],), (row["payee_id"],)) for row in db.q_raw(
             "select payer_id,payee_id from mirror_waiting where case_id=? order by payer_id,payee_id", [case_id])]
+        pairs.extend(waiting)
         two_books, listed = [*pairs, *blocks], set(pairs)
         mirror_pairs, mirror_blocks = len(pairs), len(blocks)
         for group in same_side_pairs.undecided_groups(case_id):
@@ -184,6 +185,24 @@ class Questions:
         for number, (_, receipts) in enumerate(self.covers):
             for receipt in receipts:
                 self.covered[receipt].append(number)
+        # Retain each question's actual answer contract. A competing pair
+        # may be chosen independently. A payment split into parts may not.
+        self.proposals = {}
+        if self.unlike:
+            groups = defaultdict(lambda: (set(), set()))
+            for row in db.q_raw("""select m.group_key,m.side,m.flow_id,
+                    json_extract_string(try_cast(g.facts_json as json), '$.lead.kind') kind
+                    from mirror_groups g join mirror_group_members m using (case_id,group_key)
+                    where g.case_id=? and g.verdict is null and g.facts_json like '%"lead"%'""", [case_id]):
+                if row["flow_id"] in self.fact_of:
+                    groups[row["group_key"], row["kind"]][row["side"] == "payee"].add(self.fact_of[row["flow_id"]])
+            from . import mirror_unequal
+            for (_, kind), (paid, taken) in groups.items():
+                if not paid or not taken or kind not in mirror_unequal.UNLIKE or paid & taken:
+                    continue
+                unit = (tuple(sorted(paid)), tuple(sorted(taken)), kind in mirror_unequal.ONE_TO_ONE, kind != "payroll")
+                for fact in paid | taken:
+                    self.proposals[fact] = unit if fact not in self.proposals else None
         if same_side:
             # Keep the two ledger sides distinct even when an accepted mirror already counts them once.
             legs, mirrors = {}, []
@@ -211,10 +230,59 @@ class Questions:
             for side, facts in enumerate(sides):
                 for fact in facts:
                     self.within[fact].append((number, side))
+        if waiting and self.unlike:
+            self._waiting_capacity(waiting, two_books)
         for flow, field in asked.items():
             if flow in self.fact_of:
                 self.asked[self.fact_of[flow]] = self.asked.get(self.fact_of[flow], False) or field in _OF_THE_MONEY
         self.open_facts = {*self.beside, *self.within, *self.asked, *self.across}
+
+    def _waiting_capacity(self, waiting, two_books):
+        """One-to-one alternatives delayed by an equal-amount question.
+
+        No new answer is offered. This is a bound only. Use the actual
+        directions and exclusions, and do not split a possible group payment.
+        A receipt standing against two equal payers and a fee receipt
+        standing against one of them can both be matched at the same time.
+        """
+        payers, receipts = set(), set()
+        for left, right in two_books:
+            if len(left) == len(right) == 1:
+                if left[0] in self.fact_of and right[0] in self.fact_of:
+                    payers.add(self.fact_of[left[0]])
+                    receipts.add(self.fact_of[right[0]])
+        waiting_ids = {self.fact_of[key] for pair in waiting for side in pair for key in side if key in self.fact_of}
+        visited = set()
+        for first in waiting_ids:
+            if first in visited:
+                continue
+            members, pending = set(), {first}
+            while pending:
+                i = pending.pop()
+                members.add(i)
+                pending.update(self.beside.get(i, _NONE) - members)
+            visited.update(members)
+            if self.unlike.isdisjoint(members) or any(i in self.within or i in self.settled_units for i in members):
+                continue
+            p, r = members & payers, members & receipts
+            if not p or not r or p & r or p | r != members:
+                continue
+            if any(i in self.proposals and (not self.proposals[i] or not self.proposals[i][2]) for i in members):
+                continue
+            if len({self.money[i][0] for i in members}) != 1 or any(not self.money[i][1] for i in members):
+                continue
+            if any(not self.beside[i].isdisjoint(p if i in p else r) for i in members):
+                continue
+            # The waiting table does not carry the kind. A debit may not
+            # be treated as single if it can cover two of these receipts.
+            for payer in p:
+                values = sorted(self.money[i][1] for i in self.beside[payer])
+                paid = self.money[payer][1]
+                if paid < values[-1] or (len(values) > 1 and paid >= values[0] + values[1]):
+                    break
+            else:
+                unit = tuple(sorted(p)), tuple(sorted(r)), True, True
+                self.proposals.update(dict.fromkeys(members, unit))
 
     def _meeting(self, facts, among):
         """Those of ``facts`` an open pair joins with another payment of ``among``."""
@@ -245,13 +313,15 @@ class Questions:
         for currency, chosen in sorted(by_currency.items()):
             falling = chosen & removed
             raw = falling - replacements
-            number = len(raw) + counts.get(currency, 0)
-            amounts = [self.money[fact][1] for fact in raw] + values.get(currency, [])
-            components = self._joined(chosen - falling)
+            units, lost, reductions = self._pending_losses(chosen, raw, received)
+            raw -= units
+            number = len(raw) + counts.get(currency, 0) + lost
+            amounts = [self.money[fact][1] for fact in raw] + values.get(currency, []) + reductions
+            components = self._joined(chosen - falling - units)
             if raw & received and self.unlike:
                 # The receipt may survive and determine the smaller named
                 # amount. Its loss alone is not necessarily the lower bound.
-                alone = (chosen - falling) & received
+                alone = (chosen - falling - units) & received
                 for group in components:
                     alone.difference_update(group)
                 amounts.extend(self._named_gaps(raw & received, alone))
@@ -271,6 +341,95 @@ class Questions:
         if fewer := self._fewer(facts - removed):
             result[None] = fewer, Decimal(0)
         return _OpenAmounts(result, open_count(result) - joined) if joined else result
+
+    def _pending_losses(self, chosen, held, received):
+        """Keep a disputed receipt available when it can reduce the remaining payments.
+
+        A vanished receipt and a receipt still present and answered "same" are
+        mutually exclusive outcomes. Evaluate each isolated lead under its
+        original contract. A group touching other questions stays in the
+        general connected-component calculation.
+        """
+        used, number, losses = set(), 0, []
+        if not self.proposals or self.unlike.isdisjoint(chosen):
+            return used, number, losses
+        with localcontext() as context:
+            context.prec = 50
+            available = (f for f in chosen & self.unlike if not self.within.get(f))
+            for unit in {self.proposals.get(f) for f in available} - {None}:
+                debt, credit, pairwise, named = unit
+                members = chosen.intersection((*debt, *credit))
+                if any(self.proposals.get(i) != unit or i in self.settled_units or self.within.get(i)
+                       or self.money[i][1] is None or (self.beside.get(i, _NONE) & chosen) - members
+                       for i in members):
+                    continue
+                p = [i for i in debt if i in members]
+                r = [i for i in credit if i in members]
+                if not p or not r:
+                    continue
+                named_only = named and members <= received
+                if pairwise:
+                    n, loss = self._paired_losses(p, r, held, named_only)
+                else:
+                    # A whole-group answer cannot cross a standing exclusion.
+                    if min(len(debt), len(credit)) != 1 or any(
+                            not set(r) <= self.beside.get(i, _NONE) for i in p):
+                        continue
+                    _, floor = self._unit_floor(p, r, False, named_only, held)
+                    # Before a judgment the payer can lose its independent
+                    # identity. A later accepted remainder cannot certify that
+                    # payer now. Each supported receipt still counts, or at
+                    # least one surviving debit if all receipts are optional.
+                    supported = len(set(r) - held) or int(bool(set(p) - held))
+                    n, loss = len(members) - supported, sum(self.money[i][1] for i in members) - floor
+                number += n
+                losses.append(loss)
+                used.update(members)
+        return used, number, losses
+
+    def _paired_losses(self, payers, receipts, held, named):
+        """Maximize removable count and money separately on the same eligible edges.
+
+        Dropping a disputed payer is always as good as keeping it. Matching
+        a retained receipt removes one count and the amount on the other
+        side (named) or the receipt (gross). Matching an optional receipt
+        instead of dropping it can remove only the remaining named gap.
+        """
+        from . import mirror_pairs
+        optional = set((*payers, *receipts)) & held
+        # For a star or a complete group, sorted assignments avoid building
+        # a dense residual graph, including a dummy target for every debit.
+        live_payers = set(payers) - held
+        all_in = set(receipts)
+        if (live_payers and min(self.money[i][1] for i in live_payers) >= max(self.money[i][1] for i in all_in)
+                and all(all_in <= self.beside.get(i, _NONE) for i in live_payers)):
+            retained = sorted((self.money[i][1] for i in all_in - held), reverse=True)
+            paid = sorted((self.money[i][1] for i in live_payers), reverse=True)
+            pairs = min(len(paid), len(retained))
+            loss = sum((paid if named else retained)[:pairs], Decimal(0))
+            if named:
+                disputed = sorted(self.money[i][1] for i in all_in & held)
+                loss += sum(value - taken for value, taken in zip(paid[pairs:], disputed))
+            return len(optional) + pairs, sum((self.money[i][1] for i in optional), loss)
+        adjacent = {}
+        costs = {}
+        for payer in live_payers:
+            paid = self.money[payer][1]
+            for receipt in self.beside.get(payer, _NONE) & all_in:
+                amount = self.money[receipt][1]
+                if paid < amount:
+                    continue
+                if receipt not in held:
+                    adjacent.setdefault(payer, set()).add(receipt)
+                loss = paid if named else amount
+                if receipt in held:
+                    loss -= amount
+                if loss:
+                    costs[payer, (1, receipt)] = -int(loss.scaleb(2))
+                    costs[payer, (0, payer)] = 0  # no match for this payer
+        count = len(optional) + len(mirror_pairs._kuhn(adjacent, adjacent))
+        cents = sum(-costs[payer, target] for payer, target in mirror_pairs._assign(costs).items())
+        return count, sum((self.money[i][1] for i in optional), Decimal(cents).scaleb(-2))
 
     def _named_gaps(self, held, remaining):
         """An eligible payer can still lose its residual if the held receipt survives.
@@ -357,22 +516,32 @@ class Questions:
                 debits = [amount(f) for f in paid]
                 credit = sum(map(amount, taken), Decimal(0))
                 gross = credit if named_only else max(sum(debits), credit)
-                retained = [amount(f) for f in paid if f not in removed]
-                known = [amount(f) for f in taken if f not in removed]
-                optional = sorted((amount(f) for f in taken if f in removed), reverse=True)
-                total = sum(known, Decimal(0))
-                minimum = count(retained, len(known), total)
-                floor = total if named_only and known else max(sum(retained), total)
-                if named_only and not known and optional:
-                    floor = min(floor, optional[-1])
-                cumulative = list(accumulate(retained))
-                for i, value in enumerate(optional, len(known) + 1):
-                    total += value
-                    candidate = i if single or named_only else i + len(retained) - bisect_right(cumulative, total)
-                    minimum = min(minimum, candidate)
+                minimum, floor = self._unit_floor(paid, taken, single, named_only, removed)
                 counts[currency] += count(debits, len(taken), credit) - minimum
                 values[currency].append(gross - floor)
         return counts, values, replacements, joined
+
+    def _unit_floor(self, paid, taken, single, named_only, removed):
+        """Independent minima if the group counts together, including partial selections."""
+        def amount(f):
+            return self.money[f][1]
+
+        retained = [amount(f) for f in paid if f not in removed]
+        known = [amount(f) for f in taken if f not in removed]
+        optional = sorted((amount(f) for f in taken if f in removed), reverse=True)
+        total = sum(known, Decimal(0))
+        minimum = len(retained) if not known else len(known)
+        if known and not (single or named_only):
+            minimum += sum(value > total for value in accumulate(retained))
+        floor = total if named_only and known else max(sum(retained), total)
+        if named_only and not known and optional:
+            floor = min(floor, optional[-1])
+        cumulative = list(accumulate(retained))
+        for i, value in enumerate(optional, len(known) + 1):
+            total += value
+            candidate = i if single or named_only else i + len(retained) - bisect_right(cumulative, total)
+            minimum = min(minimum, candidate)
+        return minimum, floor
 
     def _fewer(self, facts):
         """How many payments fewer these may be because two of two currencies are one: of the payments such pairs join,

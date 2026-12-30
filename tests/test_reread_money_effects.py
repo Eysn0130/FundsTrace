@@ -2,6 +2,8 @@
 from decimal import Decimal as D
 import json
 
+import pytest
+
 from app import confirmed_totals, db, funds_projection
 from app.services import upgrade_reread as reread
 from test_mirror_unequal import ASKED, questions
@@ -114,3 +116,114 @@ def test_report_with_a_supported_count_and_open_fee_does_not_certify_the_gross_a
     assert "1,000.00" in shown and "5.00" in shown and "1,005.00" not in shown and " 0 笔" not in shown
     text = import_report.summary_certainty({"in_certainty": closed, "out_certainty": frozen})
     assert "1000.00" in text and "5.00" in text and "待认定0笔" not in text
+
+
+@pytest.mark.parametrize("reversed_order", [False, True])
+def test_a_held_receipt_cannot_raise_confirmed_income_for_rival_payers(client, make_case, reversed_order):
+    from test_mirror_unequal import DAY, SECOND, PAYEE, PAYER, book, paid, got
+    books = (book(PAYER, paid("110.00", DAY + SECOND), paid("108.00", DAY + 2 * SECOND)),
+             book(PAYEE, got("100.00", DAY + 3 * SECOND), got("101.00", DAY + 4 * SECOND)))
+    order = books[::-1] if reversed_order else books
+    cid, [group] = questions(client, make_case, *order)
+    assert group["facts"]["lead"]["kind"] == "short"
+    p, q, a, b = group["ids"]
+    assert set(funds_projection.open_two_sided(cid)[0][1]) == {
+        ((pay,), (take,)) for pay in (p, q) for take in (a, b)}
+    for held in (set(), {a}, {b}, {a, b}):
+        _review(cid, held)
+        state = confirmed_totals.questions(cid)
+        selected = {state.fact_of[row] for row in (p, q, a, b)}
+        assert state.open_part(selected) == {"CNY": (2, D("201"))}
+        assert state.open_part(selected, account=True, received=selected) == {"CNY": (2, D("218"))}, held
+        profile = client.get("/api/account-registry/profile", params={"case_id": cid, "account": PAYEE}).raise_for_status().json()
+        peer = next(entry for entry in profile["top_counterparties"] if entry["acct"] == PAYER)
+        assert peer["in_certainty"]["confirmed"] == {
+            "cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "201.00"}]}
+        assert peer["in_certainty"]["open"] == profile["in_certainty"]["open"]
+    _review(cid, set())
+    assert answer(client, cid, group, "same", ids=[p, a], scope="pair").status_code == 200
+    _review(cid, {a})
+    total, split = _selected(cid, {p, a})
+    assert total["cnt"] == split["confirmed"]["cnt"] == 1
+    assert split["confirmed"]["amount_totals"][0]["amount"] == "110.00"
+
+
+@pytest.mark.parametrize("reversed_order", [False, True])
+def test_disputing_an_aggregate_receipt_cannot_make_both_parts_certain(client, make_case, reversed_order):
+    from test_mirror_unequal import PAYEE, PAYER
+    books = ASKED["paid in parts, received as one"][1]
+    order = books[::-1] if reversed_order else books
+    cid, [group] = questions(client, make_case, *order)
+    assert group["facts"]["lead"]["kind"] == "parts"
+    a, b, receipt = group["ids"]
+    _review(cid, {receipt})
+    counted, split = _selected(cid, {a, b, receipt})
+    assert counted["cnt"] == 3
+    assert split["confirmed"] == {"cnt": 1, "amount_totals": [{"currency": "CNY", "amount": "2163.23"}]}
+    assert split["open"] == {"cnt": 2, "amount_totals": [{"currency": "CNY", "count": 2, "amount": "2163.23"}]}
+    for account, key in ((PAYEE, "in_certainty"), (PAYER, "out_certainty")):
+        profile = client.get("/api/account-registry/profile", params={"case_id": cid, "account": account}).raise_for_status().json()
+        assert profile[key]["open"] == split["open"]
+    _review(cid, set())
+    assert answer(client, cid, group, "separate").status_code == 200
+    _review(cid, {receipt})
+    _, separate = _selected(cid, {a, b, receipt})
+    assert separate["confirmed"]["cnt"] == 2 and separate["open"]["cnt"] == 1
+
+
+def test_separate_edges_and_optional_receipts_against_all_admissible_pairings():
+    """Independently enumerate attainable totals, without the projection's matching algorithm."""
+    from itertools import combinations
+    from test_confirmed_totals import questions as arithmetic
+
+    def subsets(items):
+        for length in range(len(items) + 1):
+            for part in combinations(items, length):
+                yield set(part)
+
+    amounts = {1: D("110.01"), 2: D("108.02"), 3: D("100.03"), 4: D("101.04")}
+    for links in ([(1, 3), (1, 4), (2, 3), (2, 4)], [(1, 3), (1, 4), (2, 3)]):
+        found = arithmetic({i: ("CNY", value) for i, value in amounts.items()}, pairs=links)
+        found.unlike = set(amounts)
+        found.covers = [({p}, {r}) for p, r in links]
+        found.covered = {r: [i for i, (_, k) in enumerate(links) if k == r] for _, r in links}
+        found.proposals = dict.fromkeys(amounts, ((1, 2), (3, 4), True, True))
+        candidates = [pairs for pairs in subsets(links) if len(set().union(*pairs)) == 2 * len(pairs)]
+        for held in subsets(amounts):
+            found.asked = dict.fromkeys(held, True)
+            for selection in subsets(amounts):
+                counted = sum(amounts[i] for i in selection)
+                for named in (True, False):
+                    worlds = []
+                    for dropped in subsets(held & selection):
+                        kept = selection - dropped
+                        for candidate in candidates:
+                            if not set().union(*candidate) <= kept:
+                                continue
+                            removed = {payer if named else taken for payer, taken in candidate}
+                            worlds.append((len(kept - removed), sum(amounts[i] for i in kept - removed)))
+                    minimum, lower = (min(values) for values in zip(*worlds))
+                    part = found.open_part(selection, account=named, received=selection if named else set())
+                    assert part.get("CNY", (0, D(0))) == (len(selection) - minimum, counted - lower), (
+                        links, held, selection, named)
+
+
+def test_optional_receipt_waiting_behind_equal_alternatives_keeps_its_capacity(client, make_case):
+    from test_mirror_unequal import DAY, MINUTE, PAYEE, PAYER, book, paid, got
+    case, [group] = questions(client, make_case,
+        book(PAYER, paid("1005.00", summary="转账 含手续费5.00元"), paid("1005.00", DAY + 9 * MINUTE)),
+        book(PAYEE, got("1005.00", DAY + 4 * MINUTE), got("1000.00", DAY + 5 * MINUTE)))
+    assert group["payer"] == ["1005.00", "1005.00"] and group["payee"] == ["1005.00"]
+    [waiting] = db.q_raw("select payer_id,payee_id from mirror_waiting where case_id=?", [case])
+    receipt = waiting["payee_id"]
+    ids = set(group["ids"]) | {receipt}
+    _review(case, {receipt})
+    found = confirmed_totals.questions(case)
+    chosen = {found.fact_of[i] for i in ids}
+    assert found.open_part(chosen, account=True, received=chosen) == {"CNY": (2, D("2010"))}
+    assert found.open_part(chosen) == {"CNY": (2, D("2005"))}
+    profile = client.get("/api/account-registry/profile", params={"case_id": case, "account": PAYEE}).raise_for_status().json()
+    peer = next(row for row in profile["top_counterparties"] if row["acct"] == PAYER)
+    assert peer["in_certainty"]["confirmed"] == {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "2005.00"}]}
+    assert peer["in_certainty"]["open"] == profile["in_certainty"]["open"]
+    assert db.q_raw("select payer_id,payee_id from mirror_waiting where case_id=?", [case]) == [waiting]
