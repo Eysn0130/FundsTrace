@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M95 Verify both isolated V9 release builds
+Verified parent 814799d6533e9757c260e6f66fe9190500f9671a.
+M94 814799d6533e9757c260e6f66fe9190500f9671a. All three ELF copies
+match 95bf5ac6, receipt a556883d, two sets of 13 release tests.
+See ft25/LANES.md. No active jobs. M22 stays closed and unscored,
+with 12 stamps and one incomplete position. No replacement or reveal.
+Peer a13e3cd89da739f405b075fff265a5b3aab9205d, replay unchanged.
+Next keep this checkout fixed for the four registered V6 positions
+in ft25/KNOWLEDGE.md. Seventeen controls and input checks passed.
+Reverify M69 staged copy before launch. On any partial keep it and
+stop that series. Then V7, V8 and V9. Prior first failures retained,
+including pilot reader, CPU counter, missed abstentions and cuts.
+
 ### M94 Isolate V9 first-judge dispatch and cancellation
 Verified parent 8b466095d87e66b4e862f78bc9b67648cac84587.
 Source is the commit carrying this record. New lock 359ec8a2.

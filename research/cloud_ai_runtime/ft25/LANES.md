@@ -140,3 +140,24 @@ python3 -B "$script" build "$revision" "$R" first
 file="$R/ft25/clean_lanes_first/verified"
 python3 -B "$script" verify "$revision" "$file" "$receipt_sha256" "$R" first
 ```
+
+## Pinned V9 binary
+
+The [build receipt](../evidence/ft25_lanes_build.json) covers two
+independent offline builds at the M94 source. Both passed 13 tests
+each, formatting and Clippy with warnings denied. Compilation took
+36.475 s and 36.347 s. All three files were 1,302,568 bytes and matched
+byte for byte. Only virtual build roots appear in the receipt. No
+model trial was active. Use this pin for subsequent native checks.
+
+```sh
+revision=814799d6533e9757c260e6f66fe9190500f9671a
+receipt_sha256=a556883df589a0472b552a0c2ea9d024191d4ab8cb435677732df67f618f154d
+approved=95bf5ac626247a1c7e8fba2adc1110310cbce4c3dc83eb3317bec137176a9c16
+file="$P/evidence/ft25_lanes_build.json"
+python3 -B "$P/ft25/lanes_build.py" verify "$revision" "$file" "$receipt_sha256"
+```
+
+Append `"$R" first` for comparison with both private builds and the
+staged copy. Check the returned identity against `approved`. Any drift
+ends qualification. These pins leave every earlier binary unchanged.

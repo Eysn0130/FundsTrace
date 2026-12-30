@@ -1,0 +1,373 @@
+{
+  "candidate": "814799d6533e9757c260e6f66fe9190500f9671a",
+  "clean_runs": [
+    {
+      "bytes": 1302568,
+      "sha256": "95bf5ac626247a1c7e8fba2adc1110310cbce4c3dc83eb3317bec137176a9c16",
+      "steps": [
+        {
+          "command": [
+            "build",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--release",
+            "--offline",
+            "--locked"
+          ],
+          "elapsed_ms": 36474.736,
+          "exit": 0
+        },
+        {
+          "command": [
+            "fmt",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--",
+            "--check"
+          ],
+          "elapsed_ms": 122.002,
+          "exit": 0
+        },
+        {
+          "command": [
+            "test",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--release",
+            "--offline",
+            "--locked"
+          ],
+          "elapsed_ms": 4433.011,
+          "exit": 0
+        },
+        {
+          "command": [
+            "clippy",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--release",
+            "--offline",
+            "--locked",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "elapsed_ms": 8355.523,
+          "exit": 0
+        }
+      ]
+    },
+    {
+      "bytes": 1302568,
+      "sha256": "95bf5ac626247a1c7e8fba2adc1110310cbce4c3dc83eb3317bec137176a9c16",
+      "steps": [
+        {
+          "command": [
+            "build",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--release",
+            "--offline",
+            "--locked"
+          ],
+          "elapsed_ms": 36347.437,
+          "exit": 0
+        },
+        {
+          "command": [
+            "fmt",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--",
+            "--check"
+          ],
+          "elapsed_ms": 67.681,
+          "exit": 0
+        },
+        {
+          "command": [
+            "test",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--release",
+            "--offline",
+            "--locked"
+          ],
+          "elapsed_ms": 4338.356,
+          "exit": 0
+        },
+        {
+          "command": [
+            "clippy",
+            "--manifest-path",
+            "research/cloud_ai_runtime/ft25/lanes/Cargo.toml",
+            "--release",
+            "--offline",
+            "--locked",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "elapsed_ms": 8806.946,
+          "exit": 0
+        }
+      ]
+    }
+  ],
+  "inputs": {
+    "batch_receipt": "e2e0dcbd532fb21090eada02ad35a0c4fac48df86321aec28d9a169b67afdbc7",
+    "batch_revision": "a41629d72f1cb676c07cb4344e80d2dfec427aab",
+    "compiler_driver": "9639d5d9f7ff2c67441220f9d212026ad7ef176f2a04c62d5d125cb116cb213a",
+    "lanes_driver": "be8b6ac26f73ef630a9469d985e6718c8a9a7868bddae7a318e1f91c09b6f137",
+    "offline_driver": "7952fb76a61335b0bd5e85be6b69d8b9fd5f96f7dcad004c06836b66bfa75103",
+    "original_driver": "f3e530ee09799b82ec297747f5d00a05b7487a48bb5c25259c88109dad069e65",
+    "packages": {
+      "block-buffer-0.10.4.crate": "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71",
+      "cfg-if-1.0.5.crate": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
+      "cpufeatures-0.2.17.crate": "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280",
+      "crypto-common-0.1.7.crate": "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a",
+      "digest-0.10.7.crate": "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292",
+      "equivalent-1.0.3.crate": "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826",
+      "generic-array-0.14.7.crate": "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a",
+      "hashbrown-0.17.2.crate": "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc",
+      "indexmap-2.15.0.crate": "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78",
+      "itoa-1.0.19.crate": "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4",
+      "libc-0.2.192.crate": "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308",
+      "memchr-2.8.4.crate": "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36",
+      "proc-macro2-1.0.113.crate": "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229",
+      "quote-1.0.47.crate": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+      "ryu-1.0.23.crate": "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f",
+      "serde-1.0.228.crate": "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e",
+      "serde_core-1.0.228.crate": "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad",
+      "serde_derive-1.0.228.crate": "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79",
+      "serde_json-1.0.145.crate": "402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c",
+      "sha2-0.10.9.crate": "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283",
+      "syn-2.0.119.crate": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297",
+      "typenum-1.20.1.crate": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20",
+      "unicode-ident-1.0.27.crate": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+      "version_check-0.9.5.crate": "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+    },
+    "parent_input": "b1ea3bab4766d65628bc59e0aee9d3bd9068cf0c3a2cad66ed11fac6358e6ff8",
+    "release_reader": "f188b8c504efffc2f75b0cb70257e880763a25c97c559c788befab882542f9e1",
+    "sources": {
+      "Cargo.lock": {
+        "blob": "7b93f4888b603d70a12fbd4df168a9e8a2df77c9",
+        "bytes": 5534,
+        "sha256": "4389a87aa6be4fee19afe5626e1e62db8a5dd605d688737feac1bf50b67c2e6e"
+      },
+      "Cargo.toml": {
+        "blob": "c008bd582a16b44f8126f2beb2496041cae3ef03",
+        "bytes": 266,
+        "sha256": "f2523387168318dd92d902f50cb1abeb6c9f8d99a7d6bb9d7a303b20e8c11c26"
+      },
+      "ft25/batch/Cargo.lock": {
+        "blob": "cb7e8c80e29ac70456fd93e458299c03566c4c45",
+        "bytes": 5783,
+        "sha256": "3700de99fd9c8b4a9ac85255200d04ef20a7de6f97cbf17819266d518b237461"
+      },
+      "ft25/batch/Cargo.toml": {
+        "blob": "885ce304232a83d0722a0c9badd3ec6ba59226d2",
+        "bytes": 331,
+        "sha256": "484e0dd5ad3c22affa0fc6567092b40bbc1ca95b0cb23da4f79a383b807ddbce"
+      },
+      "ft25/batch/src/lib.rs": {
+        "blob": "2c6160985ee889c662131b0fc3d0a1d6c44fee03",
+        "bytes": 12581,
+        "sha256": "e06a214cc4211d1941b077ba2c04fa43b0595a07ed2aae1e6fbb6f614e2cecf2"
+      },
+      "ft25/batch/src/main.rs": {
+        "blob": "32c6f69f1455ffa30c1355153adeac53056cc4db",
+        "bytes": 6728,
+        "sha256": "a7894c7e7142edbac7f7d5d3f70298455dfdfad32f016b8b54fe61e911413cef"
+      },
+      "ft25/batch/src/process.rs": {
+        "blob": "2e1562aea37484eb3682cfb35582c63cfce0e181",
+        "bytes": 3021,
+        "sha256": "c4c3a4fe0431c7200480712636bb672d26ea3312f1fa2bdc4878491b2ac13d68"
+      },
+      "ft25/batch/src/response.rs": {
+        "blob": "ef33dcbac6dca2704ae60685c8545c835fbacb4f",
+        "bytes": 2891,
+        "sha256": "c4ffc98f9a46dda649237a496cbe17c2fb4ffbba1a53cd112d599a37f33ae1b1"
+      },
+      "ft25/batch/src/tests.rs": {
+        "blob": "c84b0af458fdd7287c245c494b9bf599133920fb",
+        "bytes": 11244,
+        "sha256": "85b9e39b3bed5aa251fcd774f757e4145492c2e8af4d13ff48ade8e7326fac40"
+      },
+      "ft25/engine/Cargo.lock": {
+        "blob": "2ddd032bc78403e41a43fce75743f3fc0427d6e3",
+        "bytes": 5651,
+        "sha256": "123d92510742839f4dadba8c347b9e8e9f7891f01f5a0c2fa56fff0bfa2a2139"
+      },
+      "ft25/engine/Cargo.toml": {
+        "blob": "415d142c8fb9a4dfcb4820e0976d915c7f0c63dc",
+        "bytes": 283,
+        "sha256": "3cc3b798e077e05a7488c899c3b6d1bed684c2e9924d77f5396c6547f4e434ee"
+      },
+      "ft25/engine/src/authority.rs": {
+        "blob": "2d8852d959d286ca6863b7b64ebdcc28f69cc637",
+        "bytes": 4776,
+        "sha256": "067c6079e941da04fbc0a287a9e24180ec23cdc69bab6fa7f54e91663bc01b79"
+      },
+      "ft25/engine/src/lib.rs": {
+        "blob": "fcde5def9a16b34c4cdcd871ac45a1d49dd36fe9",
+        "bytes": 519,
+        "sha256": "df9a718a645c59d5daac0bfd110c6d746bf0e06bd05e3f29714110e1e62ed30c"
+      },
+      "ft25/engine/src/main.rs": {
+        "blob": "3bd72467c51477bec0285529f9605a823678ae55",
+        "bytes": 9418,
+        "sha256": "2aa07a5db5a9afb98b04b07c812f5603805dc4a219f10412f44149b99e294c0b"
+      },
+      "ft25/engine/src/positions.rs": {
+        "blob": "4ebc7c3657c1d85ef64495974bb1e25e82b30520",
+        "bytes": 8959,
+        "sha256": "3d225e54b322a94054260f7878273a86bf2ebd0522edb0ccee491bb528cff235"
+      },
+      "ft25/engine/src/review.rs": {
+        "blob": "526fb6327d3dfd60e8dbf908915fa65d9743b10a",
+        "bytes": 10951,
+        "sha256": "2fe17d579f5ee4db957800b48d2a3c7af37f03b05d3e72f961d71fb461e68218"
+      },
+      "ft25/engine/src/vectors.rs": {
+        "blob": "4840f741ff0836a3e0a8d72c6395301dfe53312c",
+        "bytes": 6527,
+        "sha256": "e4ff3cb4fd6a795013bbbcd8a600025242f89ead39635488922cd2942752d660"
+      },
+      "ft25/lanes/Cargo.lock": {
+        "blob": "6aac8ad35cd7e1ed3059aafdc687b1e17564f3c9",
+        "bytes": 5939,
+        "sha256": "359ec8a2d8ab66d967eb6a63c34c49132a91383900fabb0751f224143661ac5a"
+      },
+      "ft25/lanes/Cargo.toml": {
+        "blob": "8a875a4cdc848904749bd4e09d3b4a4f35d47c0f",
+        "bytes": 371,
+        "sha256": "494556bf650d9e461e196c052a27f536e439b6fb5bb0fdf11e0b580f0e8125de"
+      },
+      "ft25/lanes/src/lib.rs": {
+        "blob": "584bd2cb8ad4acf531ee3efa81f49680b73559f5",
+        "bytes": 9746,
+        "sha256": "c9e57dafcb849436ff0db5645e0ba6b6588380b3193e90dcb7feee4899508614"
+      },
+      "ft25/lanes/src/main.rs": {
+        "blob": "9781e1f304adba9dbdc6318234359df87acc707b",
+        "bytes": 10010,
+        "sha256": "4a615a8bc72928737d5c94d956ee56ccda74c5629822e3328c229bd96b9fcacd"
+      },
+      "ft25/lanes/src/process.rs": {
+        "blob": "cabd2625f47dd4f6097afba78fa0d7fe90ae0737",
+        "bytes": 8782,
+        "sha256": "7b1e52d4bfaa508b11553e7997d544f6a8d65a0e4f9aba80e2ee20fb1ec7479c"
+      },
+      "ft25/lanes/src/receipt.rs": {
+        "blob": "52e2fb945bf7634029a02cd3a7e2f3680d1d9569",
+        "bytes": 3575,
+        "sha256": "49bab1ef189860a4abb2611d75e804a5329315dbc29b6165a54da729dd27ea29"
+      },
+      "ft25/lanes/tests/controller.rs": {
+        "blob": "e65eb1b8b91d4c4ca34e957e16d5c7b22178422f",
+        "bytes": 12296,
+        "sha256": "8c7a64c20af52f6ca767be31070b788d4f1e1484a4db3bc1e0346e9410d6fd7a"
+      },
+      "laptop.json": {
+        "blob": "0f0f77825aa55f752a0228343465bd22582979de",
+        "bytes": 875,
+        "sha256": "ac2fab32ce77c0a7816372986963cd0f8f9df2d56ccb8154770c2ffc795cc26b"
+      },
+      "src/attestation.rs": {
+        "blob": "520e8e782a39f09ee27bbebdc0f892329b79643a",
+        "bytes": 4894,
+        "sha256": "e28a6f1b68673b9df251576a3036512221cd22d9e43af848c3b409451f49276b"
+      },
+      "src/bin/laptop-policy.rs": {
+        "blob": "92e4fb3921e3bebdb076e1a7110a6b912a828e5e",
+        "bytes": 997,
+        "sha256": "a1b4428c01f921a1037351a478a77222a6a649215ae19512d6caae7d92163da9"
+      },
+      "src/laptop.rs": {
+        "blob": "2b1661c3bab3d084696537bb6d64f6cbe8f1c17a",
+        "bytes": 10293,
+        "sha256": "cb592dd013a3d9ba3df30c0635e80610e6ec478bd285b4f02c922ecd310eb8e6"
+      },
+      "src/lib.rs": {
+        "blob": "2744159f3aac8a3c2dac8bbfc9393a6a74fd2291",
+        "bytes": 105,
+        "sha256": "4d2d7f6293666e8d8bb79aeac1611e8ef205d062aa77bf28eb52b71f440568d4"
+      },
+      "src/main.rs": {
+        "blob": "5e29694833b438ba4995be9b0e300fdf3a76eed7",
+        "bytes": 33408,
+        "sha256": "69f2b4591f01e350d280e41d5e584fad89bca6cf6ad88b866337413717dd6d45"
+      },
+      "src/matrix.rs": {
+        "blob": "0cf81fc564fbf790fdf55a7d874fc805e0b0a763",
+        "bytes": 8041,
+        "sha256": "bcadfa4aa4762de9da30c366983145cd3a1d41589baa08364cb5de7ab957b511"
+      },
+      "src/placement.rs": {
+        "blob": "619e513cf87b819b9ee6584771c9fa47f8d65458",
+        "bytes": 10558,
+        "sha256": "81f6fb5ae3d35b30cd29eeb3f19fe0e9b7d9582efdf84772cf90db27f24f8b46"
+      },
+      "src/scheduler.rs": {
+        "blob": "59a4190461e78b311abcdb59a9b55009be9963b3",
+        "bytes": 13029,
+        "sha256": "5da8a42ed1c9b214ef6835db83358bbfc3680bd2db576a777bb0600cecd78a17"
+      },
+      "src/wire.rs": {
+        "blob": "5ae540db0b8f78ebe7232275db0571ecc4eb601c",
+        "bytes": 12336,
+        "sha256": "002128ea3d017ffea40c610c5919a15a729547557b1022c1dd44edf5fab3f0e9"
+      }
+    },
+    "toolchain": {
+      "cargo": {
+        "sha256": "e60b4010303c19a131c058e3f054b4b3311433c4b2ee94ba8e09e165ff2a3b3b",
+        "version": "cargo 1.91.1 (ea2d97820 2025-10-10)"
+      },
+      "cc": "a23ecab8ff08f09ad8c80602c2c5df7f49e09c25905cb8975902e101bf72635f",
+      "crt": {
+        "Scrt1.o": "4ca31259aee8415b60fe566c00cecfa5858f1103296b8043f175ccf2489f00ec",
+        "crti.o": "78acef26a7007f5320c98633376f2903e33895e694fbc2b91d189b38addbca8a",
+        "crtn.o": "121f2a5f12b13471dd8c7dabe3ff334df08540c270564d1a2b3c47ecbd8d3101",
+        "libc.so": "fe2a4ce2930fc6b3966aa987fae808375446c8d3823b8c21792e991aad9c75df"
+      },
+      "rust_lld": "a2aef2573bc0409403747456072c373523ebfea0d03a832520331a17e8ec65a5",
+      "rustc": {
+        "sha256": "5eadaaf4fe086d76547b17dc3c1ba880d0082b93f7d8bc65612770da8e79fe8e",
+        "version": "rustc 1.91.1 (ed61e7d7e 2025-11-07)"
+      }
+    },
+    "toolchain_check": "fe06f8ed55eaa07681a7e32c2955b3a0fcabeafd99fdfe41e1493a2ac324c1a2"
+  },
+  "program": "ft25-lanes",
+  "target": "x86_64-unknown-linux-gnu",
+  "test_counts": [
+    0,
+    1,
+    12,
+    0
+  ],
+  "tools": {
+    "cargo-clippy": "33ed620c44189e461fa88571ce754e01738f3664cf9ec175c6c69e9c9b2e20fc",
+    "cargo-fmt": "c2ff85ac4c4ce90cb96c984a95931cfbd91adabf396bc271c213f510eb30f050",
+    "clippy-driver": "c9c037ce2eb0743a74d25939ec7718b9c0b5c8523a0bd968743fd8a680e3a00b",
+    "rustfmt": "7f25f6db19ff2ae54f5e3fb452625a798dfd32ffccd6cc96c8428500d7ab7fbc"
+  },
+  "version": 1,
+  "virtual_environment": {
+    "CARGO_BUILD_JOBS": "1",
+    "CARGO_HOME": "/registry",
+    "CARGO_NET_OFFLINE": "true",
+    "CARGO_TARGET_DIR": "/output",
+    "HOME": "/scratch",
+    "LANG": "C.UTF-8",
+    "PATH": "/tools/bin:/usr/bin:/bin",
+    "RUSTC": "/tools/bin/rustc",
+    "RUSTFLAGS": "--remap-path-prefix=/project=project --remap-path-prefix=/registry=registry --remap-path-prefix=/output=output --remap-path-prefix=/tools=tools",
+    "TMPDIR": "/scratch"
+  }
+}
