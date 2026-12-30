@@ -19,8 +19,9 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import timedelta
+from itertools import product
 
 from . import account_identity, account_keys, balance_chain, counterparty, db, evidence_resolution, mirror_doubts, mirror_pairs, mirror_relations
 from .lazy_value import lazy_value
@@ -499,11 +500,26 @@ def _unknown(case_id, links, classes, settled, asked, groups):
     return pairs
 
 
-def _one_number(case_id, links, classes, settled, apart, withheld):
+def _may_be_one(case_id):
+    """``{record: a name of its lot}``: records that a question of one ledger holds together. Two that may be one payment leave the
+    question whose other half it is as it stands: it is asked with all of them, and read anew after the answer (ruling of 2026-12-30).
+    Told apart they are two payments, of which only one is the other half: the question stays."""
+    lots = {}
+    for row in db.q_raw("""select left_id one,right_id other from same_side_group_pairs where case_id=? and (judged is null or judged='separate')
+            union all select m.flow_id,min(m.flow_id) over (partition by m.group_key) from same_side_group_members m
+                join same_side_groups g using(case_id,group_key) where case_id=? and g.oversize and not coalesce(g.settled,false)""", [case_id, case_id]):
+        one, other = (lots.setdefault(flow_id, {flow_id}) for flow_id in (row["one"], row["other"]))
+        if one is not other:
+            one |= other
+            lots.update(dict.fromkeys(other, one))
+    return {flow_id: min(lot) for flow_id, lot in lots.items()}
+
+
+def _one_number(case_id, links, classes, settled, apart, withheld, lots):
     """([(payment, receipt)] proved one transfer, [(payment, receipt)] that wait) of one bank number, written time and
-    amount in two books, where nothing else in the case has all three and one row at least names as its other end a
-    number that is no book here: a card or account registered to somebody without one, or to several, a number cut or with
-    something behind it. Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
+    amount in two books, where nothing else in the case has all three, but for what may be a copy of either (``lots``:
+    those are asked together, and prove nothing), and one row at least names as its other end a number that is no book
+    here: a card or account registered to somebody without one, or to several, a number cut or with something behind it. Two books hardly write that by chance, so nobody counts both unasked. It is proved where each end
     is the other's book, or a card that book alone prints on its own rows (_printed), and the number may prove a transfer
     (mirror_same_number). A row that names a third book is that book's, and two rows that both moved one book are no such
     pair (_both_moved)."""
@@ -516,10 +532,13 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
                     self_account=payer_account and id not in (select flow_id from own_transfers where case_id=? and direction='in') paying,
                     self_account own,amount,epoch_us(coalesce(trade_time_utc,trade_time)) clock
                 from ledger_key_flows where case_id=? and coalesce(trim(trade_no),'')<>'' and id not in (select unnest(?::bigint[])))
-            select min(id) filter (where paying) payer,min(id) filter (where not paying) payee from numbered group by met
-            having count(*)=2 and count(*) filter (where paying)=1 and count(*) filter (where not paying)=1 and count(clock)=2
-                and min(clock)=max(clock) and min(amount)=max(amount) and min(amount)>0 and min(own)<>max(own)""", [case_id, case_id, copies])
-           for pair in [(row["payer"], row["payee"])] if settled.isdisjoint(pair) and frozenset(pair) not in apart]
+            select list(id order by id) filter (where paying) payers,list(id order by id) filter (where not paying) payees from numbered group by met
+            having count(*)<=?+1 and count(*) filter (where paying)>0 and count(*) filter (where not paying)>0 and count(clock)=count(*)
+                and min(clock)=max(clock) and min(amount)=max(amount) and min(amount)>0 and min(own)<>max(own)""", [case_id, case_id, copies, _ALIKE])
+           if all(len({lots.get(flow_id, flow_id) for flow_id in side}) == 1 for side in (row["payers"], row["payees"]))
+           for pair in product(row["payers"], row["payees"])]
+    beside = Counter(flow_id for pair in met for flow_id in pair)
+    met = [pair for pair in met if settled.isdisjoint(pair) and frozenset(pair) not in apart]
     if not met:
         return [], []
     ids = sorted({flow_id for pair in met for flow_id in pair})
@@ -553,7 +572,8 @@ def _one_number(case_id, links, classes, settled, apart, withheld):
         if any(row["other"] != other["self_account"] and row["other"] in books and not shown for (row, other), shown in zip(ends, printed)):
             continue
         open_pairs.append((payer, payee))
-        if (all(printed) and dated.minute.isdisjoint((payer["id"], payee["id"])) and not (payer["event"] or payee["event"])
+        if (all(printed) and beside[payer["id"]] == beside[payee["id"]] == 1
+                and dated.minute.isdisjoint((payer["id"], payee["id"])) and not (payer["event"] or payee["event"])
                 and {payer["id"], payee["id"]}.isdisjoint({*reversals, *withheld})):
             sure.append((payer, payee))
     # Read on the relation of the two books, as the rule reads two rows that name each other's account.
@@ -598,12 +618,12 @@ _DAY_MOVES = _MOVES.replace("f.trade_time_utc is null bare,", """f.trade_time_ut
             trim(case when f.self_account=f.payer_account then f.payee_name else f.payer_name end) said,""")
 
 
-def _same_day(case_id, links, classes, settled, asked):
+def _same_day(case_id, links, classes, settled, asked, lots):
     """[(payment, receipt)] of one day, amount and currency in two books, of which one names the other's book, by a number
     of it or by its holder's exact name beside a number nothing explains, and the other says nobody the case explains:
     no number, or one nothing explains. The rules above ask about such rows within two minutes only. Each is the only one
-    that may be the other's that day. They wait: amount and day prove nothing. ``settled``: the records decided; ``asked``:
-    those that wait already."""
+    that may be the other's that day, but for what may be a copy of it (``lots``). They wait: amount and day prove
+    nothing. ``settled``: the records decided; ``asked``: those that wait already."""
     tied, holders = links.pairs(), links.named()
     key = "amount,currency,on_day,paying"
     found = db.q_raw(f"""with {_DAY_MOVES},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
@@ -678,7 +698,7 @@ def _same_day(case_id, links, classes, settled, asked):
     pairs = []
     for one, other in sorted(named):
         payer, payee = rows[one], rows[other]
-        if len(beside[one]) == len(beside[other]) == 1 and asked.isdisjoint((one, other)):
+        if all(len({lots.get(flow_id, flow_id) for flow_id in beside[end]}) == 1 for end in (one, other)) and asked.isdisjoint((one, other)):
             pairs.append(({**payer, "other": payer["payee_account"]}, {**payee, "other": payee["payer_account"]}))
     return pairs
 
@@ -1080,7 +1100,8 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     asked = asked or {}
     answered = _held(case_id)
     links = _Links(case_id)
-    alike, unsure = _one_number(case_id, links, classes, settled, apart, withheld)
+    lots = _may_be_one(case_id)
+    alike, unsure = _one_number(case_id, links, classes, settled, apart, withheld, lots)
     settled = settled | {row["id"] for pair in alike for row in pair}
     step = _Step(case_id, links, classes, settled, apart, serials, withheld, alike)
     step.held = answered
@@ -1105,7 +1126,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     together = {frozenset((payer["id"], payee["id"])) for payer, payee in waiting}
     waiting += [pair for pair in unsure for ids in [(pair[0]["id"], pair[1]["id"])] if taken.isdisjoint(ids)
                 and frozenset(ids) not in together and not (ids[0] in asked and asked[ids[0]] == asked.get(ids[1]))]
-    waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {row["id"] for pair in waiting for row in pair})
+    waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {row["id"] for pair in waiting for row in pair}, lots)
     if not found and not numbered and not named and not waiting:
         return [], False
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
