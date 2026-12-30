@@ -117,3 +117,28 @@ The 11 Rust checks include alternating turns, stale or revoked
 bindings, substituted workers and delivery, deadline, repeated
 IDs, unauthorized tools, missing history and framing. Five Python
 controls check the locked graph, files, steps and paired records.
+
+## V11 verified build
+
+Two independent offline builds at `786145afd3ca60c922df7f85e515acc7521ee564`
+produced a 1,282,024-byte Linux x86-64 executable. Both files and
+the separately staged copy matched SHA-256
+`46adc9373b18f37f5556b3f7e7a480f24bd22cb45f085adba6718159d2039451`.
+The build step took 38.34 and 37.87 seconds in the two roots. Format,
+tests and strict Clippy also passed independently. The
+[release receipt](../evidence/ft25_ground_build.json) specifies
+the source graph, lock, registry digests, target, Rust and Cargo
+1.91.1, tool and linker identities, remapped virtual paths, flags,
+commands, times and test counts. Timings vary between builds.
+Check the binary identity separately from the receipt digest.
+There is no inference credit for this check.
+
+```sh
+revision=786145afd3ca60c922df7f85e515acc7521ee564
+input="$P/evidence/ft25_ground_build.json"
+pin=90a83ec48a57a2efbd7f83e0acf58c6d1cedbe82081019cedb33b6f8808fae55
+python3 -B "$P/ft25/ground_build.py" verify "$revision" "$input" "$pin"
+```
+
+Append `"$R" first` only with the original paired build roots and
+staged executable to verify their actual local contents.
