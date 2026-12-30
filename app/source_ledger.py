@@ -680,11 +680,16 @@ def open_currency_twins_sql(case=None):
         select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
 
 
-def settled_flows_sql(case_id, *, every=False):
+def settled_flows_sql(case_id, *, every=False, assumed=True):
     """The records of a case for a reader of ``flows`` itself: each posting once, in the currency an original names.
 
     ``every``: with the prints that are not counted, as they are written. Whoever compares, groups or shows the
-    currency of a stored row reads this: the row kept of two prints may be the one whose own cell nobody can read."""
+    currency of a stored row reads this: the row kept of two prints may be the one whose own cell nobody can read.
+    ``assumed``: a row whose original states no currency, counted by one that does, in the currency stated there."""
+    from . import assumed_currency
+    if assumed and (shown := assumed_currency.of_case(case_id, settled=True)):
+        book = settled_flows_sql(case_id, every=every, assumed=False)
+        return f"(select f.* replace(coalesce(assumed.currency,f.currency) as currency) from {book} f {shown} where f.case_id={int(case_id)})"
     from .principal_ledger import KNOWN_CURRENCIES
     if not db.q_raw("""select 1 from flows where case_id=? and trim(coalesce(currency,''))<>''
             and upper(trim(currency)) not in (select unnest(?::varchar[])) limit 1""", [case_id, list(KNOWN_CURRENCIES)]):
@@ -703,11 +708,13 @@ def source_visible_sql(flows="flows", ledger="source_ledger_index", effective="s
     # joined here too, every reader of either view would derive it twice.
     from . import counterparty_copies
     return f"""
-        select f.* replace(coalesce(twin.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
+        select f.* replace(coalesce(twin.currency,assumed.currency,lent.currency,f.currency) as currency),coalesce(l.counter_account,'') source_counter_account,
             coalesce(l.counter_name,'') source_counter_name,coalesce(l.counter_bank,'') source_counter_bank,
             ''::varchar source_own_card
         from {counterparty_copies.filled(flows)} f left join {ledger} l on l.case_id=f.case_id and l.flow_id=f.id
         left join ({open_currency_twins_sql(case)}) twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
+        left join assumed_currencies assumed on assumed.case_id=f.case_id and assumed.flow_id=f.id and assumed.settled
+        left join lent_currencies lent on lent.case_id=f.case_id and lent.flow_id=f.id
         where l.flow_id is not null or exists (
             select 1 from {effective} a where a.case_id=f.case_id and a.id=f.id)
           -- A pair of two files counts nowhere, and stays among the records it can be looked up in.
@@ -1600,7 +1607,11 @@ def open_questions(case_id, flow_ids=None):
     settles both.
     ``flow_ids``: only these records.
     """
-    rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids})
+    from . import assumed_currency
+    wanted = None if flow_ids is None else {int(value) for value in flow_ids}
+    rows = _asking_rows(case_id, wanted)
+    # A row that asks for itself already is not asked about again with its file.
+    rows += [row for row in assumed_currency.questions(case_id, wanted) if row["flow_id"] not in {item["flow_id"] for item in rows}]
     payments = _payments_of(case_id, {row["flow_id"] for row in rows if row["state"] == "counted"})
     # The counterpart is asked about whether or not it is among ``flow_ids``.
     others = frozenset().union(*(others for _, others in payments.values()))
@@ -1613,12 +1624,14 @@ def open_questions(case_id, flow_ids=None):
         fact = row["sha256"], row["member_path"], first
         if row["state"] == "counted":
             fact, others = payments[row["flow_id"]]
-            if others - asking:
+            if others - asking and not row.get("book"):  # a file's question leaves out what another book settles
                 continue
+            fact = ("currency", row["book"]) if row.get("book") else fact
         elif row["flow_id"] is not None:
             fact = str(row["flow_id"])
         found.append({**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": row["field"] or "",
-                      "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact})
+                      "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact,
+                      **({"book": row["book"]} if row.get("book") else {})})
     return found
 
 
@@ -1913,7 +1926,9 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
         "select id from effective_flows where case_id=? and own_transfer='unknown'", [case_id])}
     notes += [f"{count} 条记录{_subject(field)}待判定，已照常计入"
               for field, count in counted([item for item in here if item["state"] == "counted"
-                                           and item["flow_id"] not in neither])]
+                                           and item["flow_id"] not in neither and "book" not in item])]
+    if books := [item for item in here if "book" in item]:
+        notes.append(f"{len({item['book'].rpartition(' ')[0] for item in books})} 份原件没写币种，其他行已证明是外币，其中 {len(books)} 条记录仍按人民币计入，币种待判定")
     reversals = reversal_counts(case_id)
     if reversals["possible_reversal"]:
         notes.append(f"本案 {reversals['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，已按证明的方向计入或待判定")
@@ -1947,6 +1962,9 @@ def _question_note(case_id, flow_id):
     own = own_transfer_note(case_id, flow_id)
     if not asked:
         return own or suspect
+    if "book" in asked[0]:
+        from . import assumed_currency
+        return f"{assumed_currency.notes(case_id, [flow_id])[int(flow_id)][1]}。{suspect or ''}"
     [row] = db.q_raw("select source_row,details_json from import_records where case_id=? and source_id=? and record_no=?",
                      [case_id, asked[0]["source_id"], asked[0]["record_no"]])
     encoded = json.loads(row["details_json"]).get(QUESTION)

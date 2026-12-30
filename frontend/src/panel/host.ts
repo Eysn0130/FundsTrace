@@ -3,6 +3,8 @@ import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList,
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ColumnUseDecisions, ColumnSuggestionValues, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { CommitStarted, RereadStatus, RowDirectionPage, RowDirectionsRequest, ImportAnswersRequest } from '../../../contracts/api-v1';
+import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { CommitStarted, CurrencyQuestionList, ImportAnswersRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
 
 export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
 
@@ -53,6 +55,8 @@ export interface FundsCaseClientV1 {
   compareImportRows?(sourceId: string, body: ImportRowCompareRequest, signal?: AbortSignal): Promise<ImportRowComparison>;
   /** Original rows whose direction their source leaves open, and the ones the user answered. */
   rowDirections?(page: number, signal?: AbortSignal): Promise<RowDirectionPage>;
+  /** Files whose rows state no currency though others of the file are proven in a foreign one, the answered ones included. */
+  currencyQuestions?(signal?: AbortSignal): Promise<CurrencyQuestionList>;
   /** Starts an import that replaces this source; it is followed with `job`. */
   answerRowDirections?(sourceId: string, body: RowDirectionsRequest, signal?: AbortSignal): Promise<CommitStarted>;
   answerImport?(sourceId: string, body: ImportAnswersRequest, signal?: AbortSignal): Promise<CommitStarted>;
