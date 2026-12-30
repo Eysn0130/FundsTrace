@@ -11,6 +11,8 @@ from datetime import datetime
 from decimal import Decimal, localcontext
 import re
 
+from . import reversal_spelling
+
 
 POLICY = "paired-cancellation-v1"
 PAIR_FIELDS = frozenset({"cancellation_policy", "cancellation_role", "paired_record_no",
@@ -33,14 +35,16 @@ _ANNOTATION = re.compile(
 
 def has_reported_cancellation_fragment(text):
     """An affirmative source fragment can conflict with validity without proving a completed cancellation."""
-    return any(_ANNOTATION.fullmatch(part.strip()) for part in _FRAGMENTS.split(text))
+    return any(_ANNOTATION.fullmatch(part.strip()) for part in _FRAGMENTS.split(reversal_spelling.plain(text)))
 
 
-def cancellation_text(source):
+def cancellation_text(source, spelled=reversal_spelling.read):
+    """``spelled``: reversal_spelling.plain for a rule that decides outside of an import."""
     found = False
     for column in ("摘要说明", "备注", "交易类型"):
-        fragments = [fragment.strip() for fragment in _FRAGMENTS.split(source[column]) if fragment.strip()]
-        if not _ACTION.search(source[column]):
+        text = spelled(source[column])
+        fragments = [fragment.strip() for fragment in _FRAGMENTS.split(text) if fragment.strip()]
+        if not _ACTION.search(text):
             if any(fragment in _NON_AFFIRMATIVE_RESULTS for fragment in fragments):
                 return False
             continue

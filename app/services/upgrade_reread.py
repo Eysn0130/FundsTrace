@@ -371,13 +371,17 @@ from .cases import ServiceError
 #      (89 to 95 were trials.)
 #  96  Days and times are stored as an import reads them (882). Four silent import faults (907): a row wider than its
 #      heading, one that only names a balance, and own accounts stated above the table.
-REREAD_GENERATION = 96
+#  97  table-structure-reading-v25, 撤消, 冲消, 沖正, 抹賬, 撤单 and every other spelling (reversal_spelling): a payment and its
+#      reversal so written leave the count together; formerly both counted. A closed bank layout (31 and 37 columns)
+#      records no structure reading, so only this generation has it read again: there 红冲, 反交易 and 冲红 counted as well,
+#      and the charge 冲正手续费 left the count with its payment. 冲借, 冲贷, 账务调整 and 调账 count and ask beside a payment they may undo.
+REREAD_GENERATION = 97
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {96: "e775592417cf7ef61038c9e96ce6591e"}
+READINGS_PINNED = {97: "e775592417cf7ef61038c9e96ce6591e"}
 
 
 def readings_digest():

@@ -3,7 +3,7 @@ import json
 import re
 from types import SimpleNamespace
 
-from app import (db, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations,
+from app import (db, reversal_spelling, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations,
                  table_structure_reading)
 from app.table_mapping import identity_field
 from . import assistance, import_direction_role_decision, import_posting_role_trial, import_ready_evidence, imports
@@ -32,8 +32,8 @@ _PERSPECTIVE = re.compile(r"视角|口径|相反|本方|本账|对方|对手|对
 # A standalone branch label identifies a place. Free-form or compound notes still need review.
 _BRANCH_LABEL = re.compile(r"(?:办理|交易|经办|开户)?网点(?:名称)?[:：](?:[A-Za-z0-9]{1,20}|[\u3400-\u9fff]{1,24}(?:支行|分行|营业部))")
 _STATUS_HEADING = re.compile(r"交易状态|交易狀態|交易是否成功")
-_EFFECT_HEADING = re.compile(r"交易效力|冲正标志|沖正標誌")
-_REVERSED_STATUS = re.compile(r"(?:本笔|该笔)?(?:交易)?(?:已)?(?:冲正|沖正|撤销|撤銷|撤回)")
+_EFFECT_HEADING = re.compile(reversal_spelling.pattern(r"交易效力|冲正标志|冲正標誌"))
+_REVERSED_STATUS = re.compile(reversal_spelling.pattern(r"(?:本笔|该笔)?(?:交易)?(?:已)?(?:冲正|冲销|抹账|红冲|撤销|撤回)"))
 # Standalone operation titles carry no claim about whose side a marker uses.
 _OPERATION_TITLES = frozenset(("转账", "转帐", "汇款", "汇划", "消费", "存款", "取款", "结息", "现金", "转存"))
 _PREPARED_FIELDS = {

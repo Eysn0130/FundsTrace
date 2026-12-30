@@ -13,6 +13,10 @@ from . import table_structure_reading
 BALANCE_LINE_REASON = "balance_line_pending"
 BALANCE_LINE_DEFAULT = "像结余行或结转行，不能证明是一笔交易，未计入资金统计，待核"
 
+# A row whose figures alone look like a balance and whose words don't say so: it counts and asks (ruling of 2026-12-29).
+LIKE_BALANCE_REASON = "本行的金额等于余额，余额与更早的一行相同，也没有写对方，可能是结余行，不是一笔交易；原表没有写明，已照常计入"
+LIKE_OPENING_REASON = "本行是这个账户最早的一行，金额等于余额，没有写对方，文字又像结余又像一笔存入；原表没有写明，已照常计入"
+
 _TRADITIONAL = str.maketrans("餘額結轉頁帳過賬終總計貸", "余额结转页账过账终总计贷")
 _PERIOD = r"(?:期初|期末|上期|本期|年初|年末|上年度?末?|本年度?末?|去年|月初|月末|上月|本月|季初|季末|上季|本季|日初|日末|日终|上日|本日|昨日|当日|上页|本页|前页|承前|承上|结转|开户)"
 # 余额 and 账户余额 alone say how a payment was made: they are no such words.
@@ -76,6 +80,40 @@ def _kind(text):
 
 
 _NAMES_BALANCE = re.compile(r"[\u4e00-\u9fff]{0,6}(?:余额|结余|结存)|[a-z.]{0,12}bal(?:ance|\.)?", re.I)
+
+
+_POSTING = re.compile("消费|购物|转[账帐支]|[转转]出|汇款|汇[入出兑划]|退货|退款|退税|退回|撤[销消单]|冲[正销账帐]|抹[账帐]|工资|薪|奖金|代[发扣付收]|[取存]现|[取存]款|支取"
+                      "|利息|结息|费|扣款|缴|还款|贷款|放款|[收付]款|支付|提现|充值|红包|理财|赎回|申购|分红|税|票|保险|社保|公积金|报销|借款|货款|租金|[pP][oO][sS]")
+
+
+# Columns that say what a row is: its kind, its summary, its remark.
+TELLING_HEADING = re.compile("摘要|备注|備註|附言|用途|说明|說明|^(?:交易|业务)(?:类型|种类|类别|名称)$|remark|memo|narrative", re.I)
+
+
+def ends_in_balance(text):
+    """Whether a cell closes with the word for a balance (活期存款余额, 取款后余额, 费用结存): it names no posting."""
+    return bool(text) and table_structure_reading.plain(text).translate(_TRADITIONAL).endswith(("余额", "结余", "结存"))
+
+
+_BALANCE_WORD = re.compile("余额(?!宝|不足)|结余|结存|结转|承[前上]|承接|[过转][次下]页?|上日")
+_KINDS_OF_MONEY = re.compile("账户|账号|存折|活期|定期|存款|取款|转[账存]|转入|人民币|本期|上期|旧[账折卡]|新[账折卡]|前|后|页|的")
+
+
+def mixed_line(text):
+    """What a cell that isn't only a balance word says on a row whose amount is its balance: "balance" where a balance word
+    stands beside nothing but a kind of money (转账余额结转, 承前存款, 账户存款余额), "unclear" where other words stand there
+    or it says 账户存款 alone, else ""."""
+    if not text or len(text) > 40 or line_kind(text):
+        return ""
+    said = table_structure_reading.plain(text).translate(_TRADITIONAL)
+    if _BALANCE_WORD.search(said):
+        return "unclear" if re.sub(r"[\W_\d]", "", _KINDS_OF_MONEY.sub("", _BALANCE_WORD.sub("", said))) else "balance"
+    return "unclear" if re.fullmatch("账户(?:活期|定期)?存款", said) else ""
+
+
+def names_posting(text):
+    """Whether a cell names a kind of posting (消费, 转账, 工资, 消费撤销/退货) and no balance."""
+    return bool(text) and len(text) <= 40 and line_kind(text) is None and not ends_in_balance(text) and bool(_POSTING.search(table_structure_reading.plain(text).translate(_TRADITIONAL)))
 
 
 def names_balance(text):

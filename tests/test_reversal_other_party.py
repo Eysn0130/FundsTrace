@@ -331,3 +331,11 @@ def test_every_party_the_balance_alone_chose_is_asked_about():
             wrong += 1
             asked += any(value[0] == "equal_beside" for value in found.values())
     assert wrong > 60 and asked == wrong, (wrong, asked)
+
+
+@pytest.mark.parametrize("text,left", (("冲正", 0), ("撤消", 0), ("沖正", 0), ("借款冲销", 2), ("撤销担保金", 2)))
+def test_only_the_banks_own_word_takes_a_payment_of_another_party_back(client, make_case, text, left):
+    """Directly after an equal opposite payment the balance is always back: it proves a pair for the bank's word alone."""
+    cid = make_case(f"另一方的{text}")
+    _load(client, cid, [FIRST, PAID, [cell.replace("冲正", text) for cell in BACK], _last("1495.00")])
+    assert len(_flows(client, cid)) == left and bool(_asked(cid)) == bool(left)
