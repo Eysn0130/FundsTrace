@@ -555,7 +555,7 @@ def test_largest_counterparty_first(client, make_case):
 def test_canvas_opens_a_record_by_its_number_and_an_empty_answer_names_the_extent(books):
     scope, _ = books
     tools = _canvas(scope)
-    assert "本案共 7 条流水，时间 2026-01-01 至 2026-01-01，币种 CNY、USD，本方账户 2 个。" in _ask(tools, "schema")
+    assert "本案共 7 条流水，时间 2026-01-01 至 2026-01-01（这天也在内，SQL 的终点写 time < '2026-01-02'），币种 CNY、USD，本方账户 2 个。" in _ask(tools, "schema")
     number = _ask(tools, "query", sql="select flow_no from ledger_rows where trade_no='SYN-P1'").splitlines()[1]
     # Both deliveries of the record, and nothing of another one.
     lines = _lines(_ask(tools, "drill", handle=number))
