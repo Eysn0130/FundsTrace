@@ -12010,7 +12010,8 @@ def _certain_times(row, candidates):
                 if (day := _time(packed[1])) is not None and (clock or not _writes_a_day(packed[2])):
                     item = {**item, "source_component": day.date().isoformat() + (f" {clock.isoformat()}" if clock else "")}
             elif (day := _DAY_THEN.fullmatch(text) or clocks and re.fullmatch(rf"({_WHOLE_DAY})(?:[ T]+|(?<=日)){_UNREAD_CLOCK.pattern}", text)) and _time(text) is None and _time(day[1]) is not None and not (
-                    table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
+                    # A clock with its offset (10:00:20+08:00) is read with it further on.
+                    table_time_formats.source_time_value(text)["offset"] is not None or table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
     written = [(_norm(item.get("source_name", "")) in _CLOCK_HEADERS, _time(value).date()) for item in kept["trade_time"]
@@ -14006,6 +14007,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     row_count = next((_text(_value(row, {"index": item["row_count"]})) for item in candidates.get("trade_time", ())
                       if "row_count" in item and not fields.get("trade_no")), "")
     notes[table_amount_sign.FACT] = {
+        **({"charge": named} if (named := table_amount_sign.charge(text)) else {}),
         "status": status, "direction": sign["direction"] if sign else None, "basis": sign["basis"] if sign else None,
         "candidates": sorted(sign["candidates"]) if sign else [], "flag": sign["flag"] if sign else None,
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),

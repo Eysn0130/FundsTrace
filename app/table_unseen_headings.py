@@ -135,6 +135,11 @@ def read_plain(parser, headers, profile, found, region_rows, dated):
         put(field, column)
     if region_rows is not None and "balance_before" in columns:
         _prove_same_entry(parser, found, dated())
+    if (columns.get("balance") and columns["balance"][0][1] in _MAYBE_OF_THE_EXPORT
+            and [item["index"] for item in found.get("balance", ())] == [columns["balance"][0][0]]
+            and any(re.search("余额|餘額|balance", parser._norm(parser._text(name)), re.I) for at, name in enumerate(headers) if at != columns["balance"][0][0])
+            and (region_rows is None or not _runs(parser, found, dated()))):
+        del found["balance"]  # Beside 可用余额 it is the balance only where it moves by the payments, which the headings alone don't tell.
     if region_rows is not None and any(columns.get(field) and columns[field][0][1] in _OF_THE_PERIOD for field in _SIDES):
         pair = [found[field][0]["index"] for field in _SIDES if found.get(field)]
         if len(pair) == 2 and not _each_row_one_payment(parser, headers, found, pair, dated()):
@@ -174,6 +179,22 @@ def read_repeated_minus(parser, found, rows):
         if 2 * max(sum(step == two for step, _one, two in steps), sum(-step == one for step, one, _two in steps)) <= len(steps):
             return
     found["amount"][0]["minus_repeats"] = True
+
+
+def _runs(parser, found, rows):
+    """Whether the balance moves by the amount from each payment of an account to the next, down or up the page; one step
+    in five may miss a payment."""
+    [item], last, steps = found["balance"], {}, []
+    for row in rows:
+        left, amount = parser._money(parser._value(row, item), item)[0], abs(parser._movement(row, found)[0])
+        if left is None or not amount:
+            continue
+        book = parser._own_ledger(row, found)
+        if book in last:
+            before, other = last[book]
+            steps.append((abs(left - before) == amount, abs(left - before) == other))
+        last[book] = left, amount
+    return bool(steps) and max(sum(way) for way in zip(*steps)) * 5 >= len(steps) * 4
 
 
 def _prove_same_entry(parser, found, rows):
@@ -760,7 +781,8 @@ def opening_way(parser, rows, header, candidates):
     if down == up:
         return {}
     line, amount, balance, printed = lines[0] if down else lines[-1]
-    if len(before) == 1 and None not in {one[3] for one in lines} and all(abs(one[2] - one[3]) == one[1] for one in lines):
+    if len(before) == 1 and None not in {one[3] for one in lines} and all(abs(one[2] - one[3]) == one[1] for one in lines
+                                                                       ) and not _unread_way(parser, rows, lines, candidates):
         stated.add(printed)
     if len(stated) != 1 or None in stated:
         return {}
@@ -768,6 +790,16 @@ def opening_way(parser, rows, header, candidates):
     return {line: "in" if balance > opening else "out"} if abs(balance - opening) == amount else {}
 
 
+def _unread_way(parser, rows, lines, candidates):
+    """Whether a column nobody reads writes 借 or 贷, 收 or 支 in the payments (本账借贷标记): it is asked about, and held
+    against every balance (import_proofs), before anything is told without it."""
+    read = {item["index"] for items in candidates.values() for item in items if item.get("index") is not None}
+    payments = [rows[one[0] - 1] for one in lines]
+    return any((said := {text for row in payments if at < len(row) and (text := parser._text(row[at]).strip())}) and all(
+        _WAY_WORD.fullmatch(text) for text in said) for at in range(max(map(len, payments))) if at not in read)
+
+
+_WAY_WORD = re.compile(r"[借贷貸收支付出入进進来來往]方?|收入|支出|转入|转出|dr\.?|cr\.?|d|c|debit|credit|in|out", re.I)
 _OPENS_WITH = re.compile(r"(?:期初|上期|上日|昨日|上月|承前|承前页|上页|起始)(?:账户|帐户)?(?:余额|餘額|结余|結餘|结存|結存)\s*(?::\s*([-+]?[0-9][0-9,]*(?:\.[0-9]+)?)?)?\s*元?")
 _BOOKED_AT = re.compile("[入记過过][账帐](?:日期?|时间|日期时间)")
 
@@ -799,6 +831,8 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     if len(clocks) != 1:
         return
     [clock] = clocks
+    if any(item["index"] != clock for item in found.get("time_part", ())):
+        return  # Another column is read as a clock too: where the two contradict each other the row waits.
     own = next((item for field in ("trade_time", "time_part") for item in found.get(field, ()) if item["index"] == clock), {})
     if any(re.fullmatch(r"\d{1,5}", parser._text(row[clock]).strip()) for row in rows if row and clock < len(row)):
         own["short_clock"] = True

@@ -13,6 +13,9 @@ from test_import_column_decision import repreview
 from test_import_summary_agreement import _ledger, _offers, _submit, measured  # noqa: F401
 from test_mirror_free_text_orders import A, B, book, listing, plain_bookends
 
+# These tests need a remark column that is open to the models.
+pytestmark = pytest.mark.usefixtures("remark_headings_left_open")
+
 
 def _same_clock():
     return ("交易时间,本方账号,对方账号,借贷标志,交易金额,币种,业务附言,交易流水号,经办机构号\n"

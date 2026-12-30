@@ -552,6 +552,23 @@ def charge_of_reversal(text):
     return _later_words() and bool(_CHARGE_OF.search(_NEGATED.sub(" ", text or ""))) and not reversal(text)
 
 
+_CHARGE_WORD = "手续费|手續費|查询费|查詢費|服务费|服務費|管理费|管理費|短信费|工本费"
+_A_CHARGE = re.compile(rf"[\u4e00-\u9fff]{{0,6}}?({_CHARGE_WORD}|收费|收費|费用|費用)")
+
+
+def charge(text):
+    """The charge a row is, by a cell that names it and nothing else (手续费, 转账手续费), or that a cell names after the
+    word of a reversal (冲正手续费), with that word before it; None where it is neither."""
+    if not _later_words():
+        return None
+    if charge_of_reversal(text):
+        found = _CHARGE_OF.search(_NEGATED.sub(" ", text))
+        # What is given back or taken for it (退冲正手续费, 收取冲正手续费) is a payment of its own.
+        return None if re.search("[退返还還收扣付缴]", _NEGATED.sub(" ", text)[:found.start()]) else ("back", _A_CHARGE.search(found[0])[1])
+    named = [found[1] for cell in (text or "").split("；") if (found := _A_CHARGE.fullmatch(cell.strip()))]
+    return ("paid", named[0]) if named and not reversal(text) and not offset(text) and not refund(text) else None
+
+
 # Whose words these columns hold: the payer's, not the bank's.
 _CUSTOMERS = re.compile("附言|附注|附註|附记|用途|留言|事由|客户|客戶|用户|用戶")
 # What may stand beside the word where a cell says nothing but that its row is a reversal (该笔交易已冲正, 转账撤销 原流水号 0012).
@@ -5040,6 +5057,21 @@ def _never_moved(facts, refused, taken=frozenset(), owing=frozenset()):
     return found, unclear
 
 
+def _charges_taken_back(facts, ledgers):
+    """The rows that say 冲正手续费 and take such a charge back (user, 2026-12-24): one by the same party stands before it,
+    at most a week, and the balance is again what it was before that charge. Beside any other payment the words may as well
+    name what the bank asks for a reversal: the row counts and asks (ruling of 2026-12-29)."""
+    paid = defaultdict(list)
+    for fact in facts:
+        if (fact.get("charge") or ("",))[0] == "paid" and _pairable(fact):
+            paid[_book(fact), fact["amount"]].append(fact)
+    return {(back["path"], back["row"]) for back in facts if (back.get("charge") or ("",))[0] == "back" and not _says(back) and _pairable(back)
+            and any(_same_party(fact, back) and ledgers.moment(fact) <= ledgers.moment(back) and ledgers.place(fact) < ledgers.place(back)
+                    and _days(fact, back) <= ADJACENT_DAYS and (fact["charge"][1] == back["charge"][1] or back["charge"][1][:2] in {"收费", "收費", "费用", "費用"})
+                    and ledgers.went(back) == _turned(ledgers.way(fact)) and ledgers.balance(fact) is not None and ledgers.returned(fact, back)
+                    for fact in paid[_book(back), back["amount"]])}
+
+
 def _undone(facts, refused, paired, left, owing=frozenset()):
     """{(path, row): its partner's row}: the reversals left without an original that take back a row that a
     mark calls taken back (已冲正) and that moved nothing, where no balance says that the reversal moved money and no
@@ -5131,6 +5163,10 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
              if verdict in {"owing", "constant_owed"} or verdict == "question" and len(against) * 2 > len(ledger) for fact in ledger}
     constant = {(fact["path"], fact["row"]) for ledger, _, verdict, _ in books if verdict in CONSTANT for fact in ledger}
     ledgers = _Ledgers(facts, majorities, owing, constant, (*failed, *refused))
+    if PAIRS and (given_back := _charges_taken_back(facts, ledgers)):
+        facts = [{**fact, "reversal": True} if (fact["path"], fact["row"]) in given_back else fact for fact in facts]
+        unwatched = [fact for fact in facts if not watched(fact)]
+        ledgers = _Ledgers(facts, majorities, owing, constant, (*failed, *refused))
     doubts, held_doubts, rivals, held_rivals = {}, {}, {}, {}
     if PAIRS and failed:
         # The flags of a failed row are written as those of its ledger are.
