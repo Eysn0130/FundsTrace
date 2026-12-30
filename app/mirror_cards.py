@@ -1114,10 +1114,10 @@ def answer(case_id, same):
 
 
 def beside_lists(case_id):
-    """Read the card a record names as the account that the record it meets prints the card beside, where only an account
-    list says otherwise (_Links.by_list): the list gives the card another account too, or another alone. The two name each
-    other, of one amount and currency, one paying and one receiving, a day apart at most, and one book alone prints the card.
-    It is read so on that record alone, before the rules, and they judge the two as any other pair. The card stays a number
+    """Read the card a record names as the account of the record it meets, where that book prints the card beside its own
+    account, on this row or another, and no other book does, and only an account list says otherwise (_Links.by_list): it
+    gives the card another account too, or another alone. The two name each other, of one amount and currency, one paying
+    and one receiving, a day apart at most. It is read so on that record alone, before the rules, and they judge the two as any other pair. The card stays a number
     of its own: what else is paid to it may be the other account's. The user's answers come first."""
     links = _Links(case_id)
     cards = sorted((card, account) for card in links.by_list for account in (links.printed.get(card) or ())
@@ -1126,21 +1126,17 @@ def beside_lists(case_id):
         return
     rows = db.q_raw(f"""with {_MOVES},
             listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
-            shown as (select distinct c.flow_id,l.card,l.account from flow_source_cards c join listed l on {_KEY.format("c.own_card")}=l.card
-                where c.case_id=? and c.own_card<>c.own_account),
             -- What each record says its other end is: the account the case reads, or one that prints the card.
             said as materialized (select id,own,paying,amount,currency,clock,other account,null card from moves
                     where not inside and sure is null and coalesce(other,'')<>''
                 union all select m.id,m.own,m.paying,m.amount,m.currency,m.clock,l.account,l.card from moves m join listed l on l.card=m.number
-                    where not m.inside and m.sure is null and m.other<>l.account and m.own<>l.account),
-            met as (select a.*,b.id peer,b.card back from said a join said b on b.own=a.account and b.account=a.own and b.amount=a.amount
-                    and b.currency=a.currency and b.paying<>a.paying and b.clock between a.clock-interval 1 day and a.clock+interval 1 day
-                where a.card is not null)
-        select distinct m.id,m.paying,m.card,m.account from met m join shown s on s.flow_id=m.peer and s.card=m.card
-            where m.back is null or exists (select 1 from shown t where t.flow_id=m.id and t.card=m.back)""",
-        [*_moves_of(case_id), [card for card, _ in cards], [account for _, account in cards], case_id])
+                    where not m.inside and m.sure is null and m.other<>l.account and m.own<>l.account)
+        select distinct a.id,a.paying,a.card,a.account from said a join said b on b.own=a.account and b.account=a.own and b.amount=a.amount
+            and b.currency=a.currency and b.paying<>a.paying and b.clock between a.clock-interval 1 day and a.clock+interval 1 day
+            where a.card is not null""",
+        [*_moves_of(case_id), [card for card, _ in cards], [account for _, account in cards]])
     ends = {(row["id"], "payee" if row["paying"] else "payer"): (row["account"], (
-        f"对方账本这一行写明账号 {row['account']}、卡号 {row['card']}，与本行同额、一付一收，这一笔读作该账号（规则）")) for row in rows}
+        f"对方账本写明账号 {row['account']}、卡号 {row['card']}，与本行同额、一付一收，这一笔读作该账号（规则）")) for row in rows}
     if ends:
         _write(case_id, {**ends, **_held(case_id)})
 

@@ -35,7 +35,7 @@ def known(role, width):
 
 def postings(width, own, *rows, card=""):
     columns = sorted(table_import.BANK_FEEDBACK_32_COLUMNS if width == 32 else table_import.BANK_FEEDBACK_31_COLUMNS)
-    return written(columns, *({"交易账号": own, "交易卡号": card, "交易户名": "合成甲", "交易方户名": "合成甲", "交易时间": time, "收付标志": way,
+    return written(columns, *({"交易账号": own, "交易卡号": card.get(number, "") if isinstance(card, dict) else card, "交易户名": "合成甲", "交易方户名": "合成甲", "交易时间": time, "收付标志": way,
                                "交易金额": amount, "交易余额": balance, "交易对手账卡号": other, "对手户名": name, "交易币种": "CNY",
                                "交易是否成功": "成功", "交易流水号": number}
                               for time, way, amount, balance, other, name, number in rows))
@@ -412,3 +412,23 @@ def test_a_card_two_accounts_print_is_neither_ones_whatever_a_list_says(client, 
     today = outcome(database, taken(client, make_case, files, "no list"))
     assert today == ([], ["a1+r1"])
     assert outcome(database, taken(client, make_case, [*files, ("账户.csv", written(known("account", 43), *rows))], "listed")) == today
+
+
+@pytest.mark.parametrize("back", [TWO, CARD_TWO], ids=["by its account", "by another number of it"])
+@pytest.mark.parametrize("pays", [True, False], ids=["the card is paid", "the card pays"])
+@pytest.mark.parametrize("others", ["nobody", "a second book prints it", "a second book received it"])
+def test_a_card_one_book_alone_prints_is_that_books_where_the_two_name_each_other(client, database, make_case, back, pays, others):
+    """TWO's row names CARD_ONE, which ONE's book prints on another row and the list gives to ONE and FOUR; ONE's row names TWO.
+    A second book that prints the card leaves it open. One that has the same receipt changes what stands without a list as little."""
+    way = -250 if pays else 250
+    times = ("10:00:00", "10:00:01") if pays else ("10:00:01", "10:00:00")
+    late = {"nobody": ("2026-01-22 10:00:00", 90, TWO, "f2"), "a second book prints it": ("2026-01-22 10:00:00", 90, TWO, "f2"),
+            "a second book received it": (DAY + "10:00:02", -way, TWO, "f1")}[others]
+    files = [("二.csv", ledger(TWO, [(DAY + times[0], way, CARD_ONE, "a1")], "")),
+             ("一.csv", ledger(ONE, [(DAY + times[1], -way, back, "r1"), ("2026-01-25 10:00:00", 70, OTHER, "r0")], {"r0": CARD_ONE})),
+             ("四.csv", ledger(FOUR, [late], CARD_ONE if others == "a second book prints it" else ""))]
+    register_two = listed(TWO, CARD_TWO)
+    today = outcome(database, taken(client, make_case, [*files, ("账户.csv", written(known("account", 43), register_two))], "without"))
+    found = outcome(database, taken(client, make_case, [*files, ("账户.csv", written(known("account", 43), register_two, *HELD))], "with"))
+    assert found == today
+    assert (found[0] == ["a1+r1"]) == (others == "nobody") and (others == "nobody" or any("a1" in group for group in found[1]))
