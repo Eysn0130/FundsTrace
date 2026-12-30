@@ -30,10 +30,10 @@ export async function settleTableAccount(client: FundsCaseClientV1, sourceId: st
 
 export type RowStatus = RowStatusChoice['value'];
 
-/** Say whether one original row counts, or which of the two its question names, or take it back. */
-export async function settleRowStatus(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, value: RowStatus, signal: AbortSignal): Promise<ImportJob> {
+/** Say whether one original row counts, or a stretch of rows that may be another table's, or which of the two its question names, or take it back. */
+export async function settleRowStatus(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, field: RowStatusChoice['field'], value: RowStatus, signal: AbortSignal): Promise<ImportJob> {
   if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
-  return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'status', value }] }, signal)).import_id, '是否计入', signal);
+  return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field, value }] }, signal)).import_id, '是否计入', signal);
 }
 
 async function finished(client: FundsCaseClientV1, importId: string, what: string, signal: AbortSignal): Promise<ImportJob> {
@@ -78,13 +78,13 @@ export function TableAccountSelect({ value, place, disabled, onChange }: { value
   </select>;
 }
 
-const statusNames: Record<NonNullable<RowStatus>, string> = { counted: '计入', not_counted: '不计入', both_counted: '两行都计入', neither_counted: '两行都不计入', other_not_counted: '只计入本行' };
+const statusNames: Record<NonNullable<RowStatus>, string> = { counted: '计入', not_counted: '不计入', all_left_out: '不计入', both_counted: '两行都计入', neither_counted: '两行都不计入', other_not_counted: '只计入本行' };
 
 /** ``choice.against``: what the original says otherwise, shown beside the answer that stands. */
 export function RowStatusSelect({ choice, place, disabled, onChange }: { choice: RowStatusChoice; place: string; disabled: boolean; onChange: (value: RowStatus) => void }) {
   return <><select className="ft-row-direction" aria-label={`${place}是否计入`} title={choice.reason ?? undefined} aria-description={choice.against ?? choice.reason ?? undefined} value={choice.value ?? ''} disabled={disabled}
     onChange={event => onChange((event.target.value || null) as RowStatus)}>
-    <option value="">待定</option>{choice.candidates.map(value => <option key={value} value={value}>{statusNames[value]}</option>)}
+    <option value="">待定</option>{choice.candidates.map(value => <option key={value} value={value}>{choice.field === 'rows' ? `整段${statusNames[value]}` : statusNames[value]}</option>)}
   </select>{choice.against && <small>{choice.against}</small>}</>;
 }
 

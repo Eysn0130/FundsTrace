@@ -1656,11 +1656,12 @@ def of_table(asked, header):
 
 
 # What may be said of a row and the one its question names: both count, neither does, or only the other is out.
+ALL_LEFT_OUT = "all_left_out"   # the one answer for rows of a table that no heading here can count
 PAIR_ANSWERS = frozenset(("both_counted", "neither_counted", "other_not_counted"))
 TWO_ENDED_REASON = "两端式表的负数没有本方一侧作参照，收付方向原据不足"
 
 
-def question(candidates, cells, reason, field="direction", table=None, other=None):
+def question(candidates, cells, reason, field="direction", table=None, other=None, lines=()):
     """The registered 2+1 question: the cells it needs and the directions it may choose.
 
     field "direction" chooses the own account's in/out; "orientation" chooses
@@ -1672,8 +1673,10 @@ def question(candidates, cells, reason, field="direction", table=None, other=Non
     "unit" what the amounts of a sheet are counted in where another sheet of its workbook
     names a unit, or a line names one beside words nobody here can read; "status"
     whether the row counts, or, where the reason names a second row (``other``: its
-    original row), which of the two (``PAIR_ANSWERS``)."""
-    return json.dumps({"policy": QUESTION_POLICY, **({"table": table} if table else {}), **({"other": other} if other else {}), "field": field, "candidates": sorted(candidates),
+    original row), which of the two (``PAIR_ANSWERS``); "rows" whether ``lines``
+    ([[first, last]] of the original rows), which may be another table's, do, ``ALL_LEFT_OUT``
+    alone where no heading here can count them."""
+    return json.dumps({"policy": QUESTION_POLICY, **({"table": table} if table else {}), **({"other": other} if other else {}), **({"lines": lines} if lines else {}), "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
                       ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1751,9 +1754,12 @@ def valid_question(value):
         item = json.loads(value)
     except (TypeError, ValueError):
         return False
+    if isinstance(item, dict) and item.get("field") == "rows" and not (isinstance(item.get("lines"), list) and item["lines"] and all(
+            isinstance(part, list) and len(part) == 2 and all(type(at) is int for at in part) and 0 < part[0] <= part[1] for part in item["lines"])):
+        return False
     choices = {"direction": {"in", "out"}, "orientation": {"as_listed", "reversed"},
                "status": PAIR_ANSWERS if isinstance(item, dict) and type(item.get("other")) is int else {"counted", "not_counted"}, "currency": {"cny", "other"},
-               "account": {"above", "stated", "statement", "dealings"}}.get(
+               "account": {"above", "stated", "statement", "dealings"}, "rows": {"counted", "not_counted", ALL_LEFT_OUT}}.get(
         item.get("field") if isinstance(item, dict) else None)
     if (isinstance(item, dict) and item.get("field") == "party" and isinstance(item.get("cells"), list)
             and all(isinstance(cell, dict) for cell in item["cells"])):

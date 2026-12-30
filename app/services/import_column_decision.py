@@ -49,6 +49,7 @@ PARTIES = "_party_columns_v1"
 ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
 STATUS = "status"    # the field of an answer in ROWS that says whether a row counts
+PARTS = "rows"        # the field that says whether the rows of a table that may be another table's count
 ACCOUNT = "account"  # the field of an answer in ROWS that says whose account stands above a table
 ANSWERING = "_row_directions_given_v1"
 # With it: the registration the first of these answers replaced.
@@ -92,6 +93,10 @@ def region_readings(request):
     if answers := request.get(ROWS):
         found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers if "direction" in item}
         found["table_accounts"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ACCOUNT}
+        found["part_counts"] = {
+            (item["member_path"], line): (item["value"], item["source_row"])
+            for item in sorted((item for item in answers if item.get("field") == PARTS), key=lambda item: item["at"])
+            for first, last in item["lines"] for line in range(first, last + 1)}
         found["row_counts"] = counts = {}
         for item in sorted((item for item in answers if item.get("field") == STATUS), key=lambda item: item["at"]):
             # The last word holds where one row was answered at itself and at the row that names it.

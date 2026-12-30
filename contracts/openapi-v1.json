@@ -12970,7 +12970,7 @@
       },
       "RowStatusChoice": {
         "additionalProperties": false,
-        "description": "Whether a row counts, as the user says; ``value`` null where the row asks. ``candidates``: what may be said, of the\nrow alone or also of the other one its question names. ``against``: what the original, as it is read now, says otherwise.\n``reason``: why the row asks.",
+        "description": "Whether a row counts (``field`` status), or a stretch of rows that may be another table's (rows), as the user says;\n``value`` null where the row asks. ``candidates``: what may be said, of the row alone or also of the other one its\nquestion names; \"all_left_out\" alone where no heading of the table can count the stretch. ``against``: what the original, as it is read now, says otherwise.\n``reason``: why the row asks.",
         "properties": {
           "against": {
             "anyOf": [
@@ -12988,6 +12988,7 @@
               "enum": [
                 "counted",
                 "not_counted",
+                "all_left_out",
                 "both_counted",
                 "neither_counted",
                 "other_not_counted"
@@ -12996,6 +12997,14 @@
             },
             "title": "Candidates",
             "type": "array"
+          },
+          "field": {
+            "enum": [
+              "status",
+              "rows"
+            ],
+            "title": "Field",
+            "type": "string"
           },
           "reason": {
             "anyOf": [
@@ -13014,6 +13023,7 @@
                 "enum": [
                   "counted",
                   "not_counted",
+                  "all_left_out",
                   "both_counted",
                   "neither_counted",
                   "other_not_counted"
@@ -13028,6 +13038,7 @@
           }
         },
         "required": [
+          "field",
           "value",
           "candidates"
         ],

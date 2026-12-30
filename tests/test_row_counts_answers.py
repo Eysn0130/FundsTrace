@@ -1,4 +1,5 @@
 """Whether a row counts is answered for that row alone, taken back in one step, and never overruled by a new reading."""
+import io
 import json
 from decimal import Decimal
 
@@ -8,6 +9,7 @@ from app import confirmed_totals, source_ledger, table_import, table_status, tab
 from app.services import import_answers, upgrade_reread
 from test_package_round_trip import _package, _restore
 from test_questions_survive_a_package import CASES, OWN, PEER, _ledger, _lines, _stands_still
+import test_second_table_under_an_unknown_heading as second
 from test_signed_amount_direction import _import as bring
 from test_row_direction_answer import finished, settle, source, waited
 
@@ -72,7 +74,7 @@ def test_the_answer_settles_its_row_alone_and_is_taken_back(client, database, ma
     row = asks[0]
     choice = _review(client, database, case)[row]["row_status"]
     assert choice.pop("reason") == json.loads(before[row][2][sign.QUESTION])["reason"]
-    assert choice == {"value": None, "candidates": ["counted", "not_counted"]}
+    assert choice == {"field": "status", "value": None, "candidates": ["counted", "not_counted"]}
     others = {at: item for at, item in before.items() if at != row}
     asked_open = len(source_ledger.open_questions(int(case)))
 
@@ -84,7 +86,7 @@ def test_the_answer_settles_its_row_alone_and_is_taken_back(client, database, ma
     assert all(after[at][:2] == others[at][:2] and after[at][3:] == others[at][3:] for at in others), moved
     assert len(moved) <= (1 if name == "a code" else 0), {at: (others[at], after[at]) for at in moved}
     assert len(source_ledger.open_questions(int(case))) == asked_open - (0 if moved else 1)
-    assert _review(client, database, case)[row]["row_status"] == {"value": "not_counted", "candidates": ["counted", "not_counted"]}
+    assert _review(client, database, case)[row]["row_status"] == {"field": "status", "value": "not_counted", "candidates": ["counted", "not_counted"]}
 
     _told(client, database, case, row, "counted")
     after = _journal(database, case)
@@ -222,7 +224,7 @@ def test_a_case_package_holds_the_answer(client, database, make_case):
         assert restored.status_code == 200, restored.text
         there, here = _journal(database, restored.json()["case_id"]), _journal(database, case)
         assert {at: item[:2] + item[3:] for at, item in there.items()} == {at: item[:2] + item[3:] for at, item in here.items()}
-        assert import_answers.status_choice(there[row][2]) == {"value": value, "candidates": ["counted", "not_counted"], "against": None, "reason": None}
+        assert import_answers.status_choice(there[row][2]) == {"field": "status", "value": value, "candidates": ["counted", "not_counted"], "against": None, "reason": None}
 
 
 def test_no_other_row_of_a_table_with_its_totals_moves(client, database, make_case):
@@ -237,3 +239,96 @@ def test_no_other_row_of_a_table_with_its_totals_moves(client, database, make_ca
             assert {at: item for at, item in after.items() if at != row} == {at: item for at, item in before.items() if at != row}
         _told(client, database, case, row, None)
     assert _journal(database, case) == before and _asks(before)
+
+
+def _parts(head, below):
+    return "\n".join(map(",".join, [second.HEAD, *second.ledger(second.OWN), *([second.UNKNOWN["words"]] if head else []), *below])) + "\n"
+
+
+PARTS = {  # {name: (the table, what may be said of its second part)}
+    "a line of words": (_parts(True, second.ledger(second.LATER, 7000)), ["counted", "not_counted"]),
+    "no balance": (_parts(True, second.ledger(second.LATER, balance=False)), ["counted", "not_counted"]),
+    "balance and amount exchanged": (_parts(True, second.ledger(second.LATER, 7000, swap="money")), ["all_left_out"]),
+    "the two accounts exchanged": (_parts(True, second.ledger(second.LATER, 7000, swap="accounts")), ["all_left_out"]),
+    "no line": (_parts(False, second.ledger(second.LATER, 7000, swap="money")), ["all_left_out"]),
+    "beside the table": ("\n".join(map(",".join, [second.HEAD + [""] * 7, *(
+        (own if at < 5 else [""] * 7) + other for at, (own, other) in enumerate(zip(second.ledger(second.OWN), second.ledger(second.LATER, 7000))))])) + "\n",
+        ["all_left_out"])}
+
+
+def _part(client, database, make_case, name):
+    content, answers = PARTS[name]
+    case, _ = _import(client, make_case, content)
+    before = _journal(database, case)
+    [(row, choice)] = [(row, item["row_status"]) for row, item in _review(client, database, case).items() if item.get("row_status")]
+    assert (choice["field"], choice["value"], choice["candidates"]) == ("rows", None, answers) and "另一张表" in choice["reason"]
+    waits = {at for at, item in before.items() if item[0] == "unresolved"}
+    assert row in waits and len(waits) >= (3 if name == "beside the table" else len(second.MOVES) - 1)
+    return case, before, row, waits
+
+
+@pytest.mark.parametrize("name", PARTS)
+def test_one_answer_settles_all_rows_that_may_be_another_tables(client, database, make_case, name):
+    case, before, row, waits = _part(client, database, make_case, name)
+    out = PARTS[name][1][-1]
+    others = {at: item for at, item in before.items() if at not in waits}
+
+    _told(client, database, case, row, out, "rows")
+    after = _journal(database, case)
+    assert {after[at][:2] for at in waits} == {("non_transaction", table_status.LEFT_OUT)} and not any(after[at][3] for at in waits)
+    assert after[row][2]["reason"] == table_status.LEFT_OUT_REASON
+    assert {after[at][2]["reason"] for at in waits - {row}} == {table_status.LEFT_OUT_THERE.format(row)}
+    assert {at: item for at, item in after.items() if at not in waits} == others
+    said = _review(client, database, case)[row]["row_status"]
+    assert (said["value"], said["candidates"]) == (out, PARTS[name][1])
+    assert source_ledger.open_questions(int(case)) == []
+
+    if out == "all_left_out":
+        assert _say(client, database, case, row, "counted", "rows").status_code == 422
+    else:
+        _told(client, database, case, row, "counted", "rows")
+        after = _journal(database, case)
+        counted = {at: item for at, item in after.items() if at in waits and item[3]}
+        if name == "a line of words":
+            assert sorted(item[3] for item in counted.values()) == sorted(Decimal(amount) for amount, _ in second.MOVES)
+        assert counted and {at: item[:2] + item[3:] for at, item in after.items() if at not in waits} == {
+            at: item[:2] + item[3:] for at, item in others.items()}
+        assert _review(client, database, case)[row]["row_status"]["value"] == "counted"
+
+    _told(client, database, case, row, None, "rows")
+    assert _journal(database, case) == before
+    assert _say(client, database, case, row, None, "rows").status_code == 409
+
+
+def test_a_question_that_offers_no_count_refuses_one(client, database, make_case):
+    case, before, row, _ = _part(client, database, make_case, "balance and amount exchanged")
+    assert _say(client, database, case, row, "counted", "rows").status_code == 422
+    assert _journal(database, case) == before
+
+
+def test_the_answer_for_a_part_survives_a_package(client, database, make_case):
+    case, _, row, _ = _part(client, database, make_case, "a line of words")
+    for value in ("not_counted", "counted"):
+        _told(client, database, case, row, value, "rows")
+        here = _journal(database, case)
+        restored = _restore(client, _package(client, case))
+        assert restored.status_code == 200, restored.text
+        there = _journal(database, restored.json()["case_id"])
+        assert {at: item[:2] + item[3:] for at, item in there.items()} == {at: item[:2] + item[3:] for at, item in here.items()}
+        assert import_answers.status_choice(there[row][2])["value"] == value
+
+
+@pytest.mark.parametrize("value", ["not_counted", "counted"])
+def test_a_reading_that_sees_the_part_otherwise_keeps_the_answer_and_says_so(monkeypatch, value):
+    content = _parts(True, second.ledger(second.LATER, 7000)).encode()
+    lines, first = range(len(second.MOVES) + 2, 2 * len(second.MOVES) + 3), len(second.MOVES) + 3
+    if value == "counted":
+        monkeypatch.setattr(table_import.table_second_part, "contradicted", lambda rows: True)
+    else:
+        monkeypatch.setattr(table_import.table_second_part, "apart", lambda entries: {})
+    with table_import.region_readings(part_counts={("table.csv", at): (value, first) for at in lines}):
+        plan = table_import.parse(io.BytesIO(content), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    found = {record["source_row"]: record for record in plan["records"]}
+    assert {found[at]["disposition"] for at in lines if at >= first} == {"accepted" if value == "counted" else "non_transaction"}
+    assert found[first]["details"][sign.ANSWER_AGAINST] == (
+        table_status.AGAINST_PART_COUNTED.format(1) if value == "counted" else table_status.AGAINST_PART_LEFT_OUT)

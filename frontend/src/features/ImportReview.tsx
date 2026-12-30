@@ -142,7 +142,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const settle = (row: ImportReviewRecord, direction: RowWay, accounts?: number) => answered(signal => accounts
     ? settleAccountsAlike(client, sourceId, row, direction, accounts, signal) : settleRowDirection(client, sourceId, row, direction, signal));
   const settleAccount = (row: ImportReviewRecord, value: TableAccount) => answered(signal => settleTableAccount(client, sourceId, row, value, signal));
-  const settleStatus = (row: ImportReviewRecord, value: RowStatus) => answered(signal => settleRowStatus(client, sourceId, row, value, signal));
+  const settleStatus = (row: ImportReviewRecord, value: RowStatus) => answered(signal => settleRowStatus(client, sourceId, row, row.row_status!.field, value, signal));
   async function answered(write: (signal: AbortSignal) => ReturnType<typeof settleRowDirection>) {
     const controller = settlement.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
     setSettling(true); setRefusal('');

@@ -565,7 +565,10 @@ def test_rows_that_wait_as_another_table_ask_once(form):
     asked = questions(plan)
     assert len(waits) >= len(MOVES) - 1 and len(asked) == 1 and asked.keys() <= set(waits)
     [question] = asked.values()
-    assert question["field"] == "status" and "另一张表" in question["reason"]
+    assert question["field"] == "rows" and "另一张表" in question["reason"]
+    # The balances say the columns are others: no heading here can count these rows.
+    assert question["candidates"] == ["all_left_out"]
+    assert {at for first, last in question["lines"] for at in range(first, last + 1)} == {*waits, *([len(MOVES) + 2] if head else [])}
 
 
 def test_a_table_that_goes_on_asks_nothing():

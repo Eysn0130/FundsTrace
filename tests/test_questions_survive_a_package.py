@@ -24,6 +24,7 @@ import test_loan_ledger_balances as loans
 import test_mirror_unequal as unequal
 import test_original_currency as originals
 import test_second_table_under_an_unknown_heading as second_tables
+import test_second_table_under_an_unknown_heading as another_table
 from test_cross_source_support import posting, two_sheets
 from test_identity_complement import HEAD as GROUPED_HEAD, interleaved
 from test_near_times import bring_in, zipped
@@ -109,6 +110,8 @@ CASES = {
     "status, a balance carried over": [_lines(("交易时间", "本方账号", "摘要", "收付标志", "交易金额", "余额"),
                                               ("2030-01-01 08:00:00", OWN, "结转", "进", "1000.00", "1000.00"),
                                               ("2030-01-02 09:00:00", OWN, "消费", "出", "100.00", "900.00"))],
+    "rows, perhaps of another table": ["\n".join(map(",".join, [another_table.HEAD, *another_table.ledger(another_table.OWN), another_table.UNKNOWN["words"],
+                                                                *another_table.ledger(another_table.LATER, 7000)])) + "\n"],
     "direction, a debt": ["\n".join(["贷款账户明细", *loans._table()]) + "\n"],
     "account": [_accounts()],
     "account, printed above a ledger": [_lines(("供应商往来明细账", *[""] * 4), (f"开户银行：中国银行  账号：{OWN}", *[""] * 4),

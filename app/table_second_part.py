@@ -140,6 +140,14 @@ def _steps(rows, last=()):
     return found
 
 
+def contradicted(rows):
+    """Whether the balances of the rows of one part say that the heading above can't be read over them: they don't move by
+    the amounts, or they do from row to row while each row names another own account, as where the two accounts are exchanged."""
+    if steps := _steps(rows):
+        return sum(steps) * 5 < len(steps) * 4
+    return any(_follows(one, other) and one.own != other.own for one, other in zip(rows, rows[1:]))
+
+
 def _nearly_all(steps):
     return len(steps) >= 2 and sum(steps) * 5 >= len(steps) * 4
 

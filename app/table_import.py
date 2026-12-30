@@ -6764,8 +6764,19 @@ def _scaled_unit(text):
     return re.sub("^(?:(?:金额|货币|计量)?单位:?|unit:?)|['()\\[\\]]", "", text)
 
 
+def _stretches(lines):
+    """[[first, last]] of the lines, in order."""
+    found = []
+    for line in sorted(lines):
+        if found and found[-1][1] == line - 1:
+            found[-1][1] = line
+        else:
+            found.append([line, line])
+    return found
+
+
 def _second_parts(rows, header_row, headers, candidates, profile, stated, known, segments, skipped, grouped, included):
-    """``({line: the line that may head it, or None}, {lines that print the heading again}, {line: columns})``: the rows
+    """``({line: the line that may head it, or None}, {lines that print the heading again}, {line: columns}, {line: row as compared})``: the rows
     below one heading that no longer stand under it (``table_second_part``) or that a table beside writes alone (its
     columns), and the payments beside which another one stands. ``stated``: lines the user or a contract names
     as headings; ``known``: whether a line is a heading the rules read; ``segments``: the lines from which
@@ -6776,7 +6787,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
     parties = [*owns, *others, *items("self_name", "counter_name")]
     payers, payees = items("payer_account"), items("payee_account")
     if not moneys or not times:
-        return {}, set(), {}
+        return {}, set(), {}, {}
     mapped = {item["index"] for columns in candidates.values() for item in columns if isinstance(item, dict) and item.get("index") is not None}
     carrying = {item["index"] for item in (*moneys, *balances, *times, *parties, *payers, *payees, *items(
         "payer_card", "payee_card", "payer_name", "payee_name", "direction", "currency"))}
@@ -7051,7 +7062,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
         elif not (_unread_money(rows[index - 1], candidates) if index in counted else
                   any(_time(_value(rows[index - 1], item)) is not None for item in times)):
             waits.setdefault(index, block)
-    return waits, again, beside
+    return waits, again, beside, counted
 
 
 def _heading_cells(row, headers, candidates, rows=(), index=0, header_row=0):
@@ -16274,7 +16285,8 @@ def _member_path(path):
 class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
-    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None, row_counts=None):
+    def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None, row_counts=None, part_counts=None):
+        self.part_counts = dict(part_counts or {})
         self.row_counts = dict(row_counts or {})
         self.table_accounts = dict(table_accounts or {})
         self.party_uses = dict(party_uses or {})
@@ -16406,7 +16418,7 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 @contextlib.contextmanager
 def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
-                    table_accounts=None, row_counts=None):
+                    table_accounts=None, row_counts=None, part_counts=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -16422,12 +16434,14 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     printed above a table is the holder's own (OTHER_ACCOUNT_REASON); under "dealings" its rows have no own account.
     ``row_counts``: {(member_path, source row): ("counted" or "not_counted", the row it was said at if another)}, the
     user's word on whether a row counts, whatever a later reading makes of it; no other row is read otherwise for it.
+    ``part_counts``: {(member_path, row): ("counted", "not_counted" or ``ALL_LEFT_OUT``, the row it was said at)}, the
+    user's word on rows that may be another table's: "counted" reads them under the heading above as if nothing stood between.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, part_counts)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.part_counts else None)
     try:
         yield
     finally:
@@ -16569,6 +16583,12 @@ def _row_count(path, row):
     """(Whether the user says this row counts, the row where they said it if another), or (None, None)."""
     readings = _REGION_READINGS.get()
     return readings.row_counts.get((_member_path(path), row), (None, None)) if readings else (None, None)
+
+
+def _part_count(path, row):
+    """The same where it was said of a stretch of rows that may be another table's."""
+    readings = _REGION_READINGS.get()
+    return readings.part_counts.get((_member_path(path), row), (None, None)) if readings else (None, None)
 
 
 def _counts_told(facts, directions):
@@ -20225,7 +20245,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
         spent, spent_rows = None, deque()
-        second_parts, second_heads, printed_again, stands_beside = {}, frozenset(), frozenset(), {}
+        second_parts, second_heads, printed_again, stands_beside, unfit = {}, frozenset(), frozenset(), {}, None
         # The columns that tell whether a payment went through, those of them whose word a later heading lost, and what
         # the counted rows write there.
         states, lost_states, told_states = {}, {}, defaultdict(set)
@@ -20245,14 +20265,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         def look_below(line, columns, segments):
             """The rows below the heading at ``line`` that a second table, under a heading nobody reads or none, may hold,
             the lines that may be its heading, those that print the heading of ``line`` again, and the counted lines
-            beside which another payment may stand."""
+            beside which another payment may stand, and whether the balances contradict the heading over the first of these."""
             if not structure or not table_structure_reading.clocks_and_parties() or not actual_mode:
-                return {}, frozenset(), frozenset(), {}
-            waits, again, beside = _second_parts(
+                return {}, frozenset(), frozenset(), {}, lambda waits: False
+            waits, again, beside, compared = _second_parts(
                 raw_rows, line, headers, columns, profile, {*sections, *stated_headers},
                 lambda texts: _later_header(texts, columns, profile) or _overlapping_header(texts, columns, profile),
                 segments, group_parts, row_groups, included)
-            return waits, frozenset(line for line in waits.values() if isinstance(line, int)), again, beside
+            parts = lambda waits: [[compared[at] for at in sorted(waits) if waits[at] == head and at in compared]
+                                   for head in {head for head in waits.values() if not isinstance(head, tuple)}]
+            return (waits, frozenset(line for line in waits.values() if isinstance(line, int)), again, beside,
+                    lambda waits: any(map(table_second_part.contradicted, parts(waits))))
 
         for index, row in enumerate(raw_rows, start=1):
             one_code = counts = stands = None
@@ -20277,7 +20300,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 region_header, since_header = [_text(cell) for cell in row], []
                 document["header_rows"].append(index)
                 states = _state_places(headers, candidates) if follow_states else {}
-                second_parts, second_heads, printed_again, stands_beside = look_below(index, candidates, own_segments)
+                second_parts, second_heads, printed_again, stands_beside, unfit = look_below(index, candidates, own_segments)
                 wider_rows = wider_below(index, headers, candidates)
                 if posting_evidence is not None:
                     posting_evidence.observe(sheet["path"], index, row, row, index, is_header=True)
@@ -20454,11 +20477,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
                     # Only recorded: a stated total never changes a row.
                     structure_notes["total_check"] = differences
+            elif (part_told := _part_count(sheet["path"], index))[0] and (index in second_heads or part_told[0] != "counted"):
+                disposition, reason = "non_transaction", table_status.LEFT_OUT
+                details.update(financial_effect="not_a_flow", reason=(
+                    table_status.PART_HEADING_THERE.format(part_told[1]) if part_told[0] == "counted" else
+                    table_status.LEFT_OUT_REASON if part_told[1] == index else table_status.LEFT_OUT_THERE.format(part_told[1])))
+                if part_told[1] == index and index not in second_parts:
+                    details[table_amount_sign.ANSWER_AGAINST] = table_status.AGAINST_PART_LEFT_OUT
             elif index in second_heads:
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason,
                                reason="本行可能是另一张表的表头，写法认不出；其下未能证明仍按上方表头排列的各行未计入资金统计。")
-            elif index in second_parts:
+            elif index in second_parts and part_told[0] != "counted":
                 above_it = second_parts[index]
                 if isinstance(above_it, tuple):
                     plan.setdefault(table_structure_reading.BESIDE, []).append((sheet["path"], index, *above_it))
@@ -20469,12 +20499,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     f"第 {above_it} 行可能是另一张表的表头，写法认不出；其下各行的余额、本方账号未能证明仍按第 {document['header_rows'][-1]} 行的表头排列，未计入资金统计。"
                     if above_it else
                     f"从本行所在的一段起，余额或本方账号与第 {document['header_rows'][-1]} 行表头的列对不上，可能是另一张没有写表头的表，未计入资金统计。"))
-                if (table := (sheet["path"], *document["header_rows"][-1:])) not in asked_parts:
+                if (table := (sheet["path"], document["header_rows"][-1], isinstance(above_it, tuple))) not in asked_parts:
                     # What waits as another table is one question of the table, put at its first row.
                     asked_parts.add(table)
+                    beside_it = isinstance(above_it, tuple)
+                    closed = table_status.TABLE_BESIDE_REASON if beside_it else table_status.UNFIT_TABLE_REASON if unfit(second_parts) else None
                     details[table_amount_sign.QUESTION] = table_amount_sign.question(
-                        {"counted", "not_counted"}, _question_cells(row, candidates), table_status.ANOTHER_TABLE_REASON.format(
-                            head=document["header_rows"][-1]), field="status")
+                        {table_amount_sign.ALL_LEFT_OUT} if closed else {"counted", "not_counted"}, _question_cells(row, candidates),
+                        (closed or table_status.ANOTHER_TABLE_REASON).format(head=document["header_rows"][-1]), field="rows",
+                        lines=_stretches(at for at in {*second_parts, *second_heads} if isinstance(second_parts.get(at), tuple) == beside_it
+                                         and not _part_count(sheet["path"], at)[0]))
             elif index in printed_again:
                 disposition, reason = "non_transaction", "repeated_header"
             elif index not in sections and index not in stated_headers and _overlapping_header(row, candidates, profile):
@@ -20585,7 +20619,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if follow_states:
                     lost_states = _lost_states(former, headers, states, candidates, lost_states)
                     states = _state_places(headers, candidates)
-                second_parts, second_heads, printed_again, stands_beside = look_below(index, candidates, own_segments)
+                second_parts, second_heads, printed_again, stands_beside, unfit = look_below(index, candidates, own_segments)
                 if reworded == "other":
                     second_parts = {line: index for line in range(index + 1, 1 + next((
                         line - 1 for line in range(index + 1, len(raw_rows) + 1) if line in sections or line in stated_headers
@@ -21474,6 +21508,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                           "reason": table_status.LEFT_OUT_THERE.format(counts_there) if counts_there else table_status.LEFT_OUT_REASON,
                                           **({table_amount_sign.ANSWER_AGAINST: table_status.AGAINST_LEFT_OUT}
                                              if stands[1] == "accepted" and not doubtful and not counts_there else {})}
+                if index in second_parts and _part_count(sheet["path"], index) == ("counted", index) and unfit(second_parts):
+                    parsed_details[table_amount_sign.ANSWER_AGAINST] = table_status.AGAINST_PART_COUNTED.format(document["header_rows"][-1])
                 if doubt:
                     # After the signs are read: the row's balance still serves the rows beside it.
                     result, disposition, reason, own_side = None, "unresolved", table_row_doubts.BALANCE_LINE_REASON, ""
