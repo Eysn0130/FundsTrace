@@ -957,6 +957,9 @@ _OF_AN_ACCOUNT = re.compile(
 _OF_ANOTHER = re.compile(r"(?:关联|对方|对手|交易对|收款|付款|担保|还款|绑定|转入|转出|归集|上级|母公司|子公司)[^\s,;、|:]{0,8}\s*[:|,]")
 
 
+_MORE_THAN_A_CURRENCY = re.compile(r"汇率|汇价|牌价|折[合算人]|换算|\b(?:exchange|rate)\b|核对|咨询|备注|附言", re.I)
+
+
 class _CurrencyOfOwn(dict):
     """_currency_of_own, asked once of a line and an account and not of each row."""
 
@@ -970,7 +973,8 @@ class _CurrencyOfOwn(dict):
 
 def _currency_of_own(notes, line, code, own):
     """Whether ``code`` in ``line`` is said of the own account: every mention of it there follows the own number and no
-    other account (账号：甲，关联账号：乙，币种：美元 speaks of 乙), or stands before the own number where none precedes."""
+    other account (账号：甲，关联账号：乙，币种：美元 speaks of 乙), or stands before the own number where none precedes.
+    A line that writes a rate too, or is a remark or a request (币种 美元 汇率 7.10, 美元请核对), does not say what the sums are in."""
     text, start, end = "", 0, 0
     for number, cells in sorted(notes.items()):
         if number == line:
@@ -978,6 +982,8 @@ def _currency_of_own(notes, line, code, own):
         text += ",".join(filter(None, (_simplified(unicodedata.normalize("NFKC", _text(cell))).strip() for cell in cells or ()))) + "\n"
         if number == line:
             end = len(text)
+    if _MORE_THAN_A_CURRENCY.search(text, start, end):
+        return False
     key = lambda number: re.sub("[^0-9A-Z*]", "", number.upper())
     marks = []
     for found in _OF_AN_ACCOUNT.finditer(text):

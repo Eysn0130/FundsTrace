@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import re
 
 import pytest
 from openpyxl import Workbook
@@ -179,7 +180,10 @@ OF_NOTHING = ["户名：张福林", "户名：美元贸易公司", "户名：USD
 def test_a_currency_stated_for_the_account_is_never_yuan(line):
     for options in ({}, {"sep": "\t"}, {"workbook": True}):
         assert _outcome(_table(line, "", **options)) == (["USD", "USD"], [])
-        assert _outcome(_table(line, None, **options)) == (["", ""], [["CNY", "USD"]] * 2)
+        # A table without a currency column says no more and no less than one whose currency cells are all empty.
+        # One spelt with gaps is asked about where no column of currencies stands there to be filled.
+        gaps = re.search("美　元|U S D", line)
+        assert _outcome(_table(line, None, **options)) == ((["", ""], [["CNY", "USD"]] * 2) if gaps else (["USD", "USD"], []))
     assert _outcome(_table(line, "人民币")) == ([], [["CNY", "USD"]] * 2)
     assert _outcome(_table(line, "美元")) == (["USD", "USD"], [])
 
