@@ -1497,6 +1497,11 @@ def _mirror_groups(case_id, rows, anchor_id=None):
                 group["oversize"] or len(group["payer_ids"]) > 1 or len(group["payee_ids"]) > 1):
             anchor = anchor_id if anchor_id is not None and str(anchor_id) in group["member_ids"] else None
             group["pair_page"] = mirror_pairs.pair_page(case_id, group["group_key"], anchor=anchor)
+    from .. import mirror_couples
+    for key, couple in mirror_couples.summary(case_id, groups).items():
+        for group in groups:
+            if group["group_key"] == key:
+                group["couple"] = couple
     return groups
 
 

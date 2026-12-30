@@ -8070,6 +8070,29 @@ function mirrorAnswered(group) {
   return !!group?.verdict && !group.facts?.dormant && !group.facts?.rule;
 }
 
+/* What is open between the same two books altogether, once for each couple, before its single questions; and, beside an
+ * answer given so, taking all of it back. */
+function mirrorCouplesMarkup(groups) {
+  const shown = new Set();
+  return groups.map(group => {
+    const couple = group.couple, key = esc(group.group_key);
+    if (!couple || shown.has(couple.id)) return '';
+    const option = (verdict, label, basis, blocked = false) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
+      data-mirror-couple="1" data-group="${key}" data-locked="${String(blocked)}"${blocked ? ' disabled' : ''}>
+      <span class="sg-main"><b>${label}</b></span><span class="sg-basis">${basis}</span></button>`;
+    if (couple.answered) {
+      return `<div class="sg-entry">${option('open', '全部撤回', `这两本账之间一次认定的 ${fmtCount(couple.answered)} 处一并撤回`)}</div>`;
+    }
+    shown.add(couple.id);
+    const sums = couple.sums.map(sum => moneyHtml(sum.amount, sum.currency)).join('、');
+    const left = couple.uneven ? `；${fmtCount(couple.uneven)} 处两侧条数不同，仍须逐笔认定` : '';
+    const whole = `这两本账之间待定 ${fmtCount(couple.questions)} 处`;
+    return `<div class="sg-entry">${option('same', '全部同一笔', `${whole} · 可能重复 ${fmtCount(couple.payments)} 笔 · ${sums} · 按建议配对${left}`,
+      couple.uneven === couple.questions)}${option('separate', '全部两笔', `${whole} · 各计各的${couple.oversize ? `；${fmtCount(couple.oversize)} 处记录过多，仍须逐笔认定` : ''}`,
+      couple.oversize === couple.questions)}</div>`;
+  }).join('');
+}
+
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
@@ -8097,7 +8120,7 @@ function mirrorGroupMarkup(selection, visible) {
         dormant ? `<p class="sg-judgment" id="${noteId}">原答：${group.verdict === 'same' ? '同一笔' : '两笔'}。${esc(dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
-    <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
+    <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${mirrorCouplesMarkup(groups)}${items}</div></section>`;
 }
 
 /* Another page of a group's candidate pairs, bound to this modal's case and
@@ -8168,17 +8191,18 @@ function failedMirrorAnswer(operation, error, answered) {
     : '上一次认定是否完成未知，请重新打开追踪核对', 'err');
 }
 
-/* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
-async function submitMirrorDecision(selection, key, verdict, pair = null) {
+/* With ``pair`` ([payer id, payee id]) the answer is about that pair only, with ``couple`` about all that is open between its two books. */
+async function submitMirrorDecision(selection, key, verdict, pair = null, couple = false) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
   let answered = false;
-  if (!pair && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
+  if (!pair && !couple && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
-      : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
+      : { group_key: key, member_ids: group.member_ids.map(String), verdict, ...(couple ? { scope: 'couple' } : {}),
+        analysis_revision: selection.data.analysis_revision };
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
       method: 'POST', ...jsonOpts(body) });
     answered = true;
@@ -8289,9 +8313,11 @@ function syncContextSelection() {
   $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict).forEach(button => {
     const group = selection?.data?.mirror_groups?.find(item => item.group_key === button.dataset.group);
     const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
-    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || !!group?.oversize
-      || !group?.member_ids.every(id => visible.has(String(id)))
-      || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
+    // An answer about two books is open or locked by itself, whatever the question it hangs on allows.
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging
+      || (button.dataset.mirrorCouple ? button.dataset.locked === 'true' : !!group?.oversize
+        || !group?.member_ids.every(id => visible.has(String(id)))
+        || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group));
   });
   $$('#ctxSuggest [data-trace-answer], #ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
     + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
@@ -8817,7 +8843,7 @@ function renderSuggestions(rows) {
   [...wrap.querySelectorAll('.sg-item')].filter(button => button.dataset.mirrorVerdict).forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
-      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict);
+      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict, null, !!button.dataset.mirrorCouple);
     };
   });
   wrap.querySelectorAll('[data-mirror-pair]').forEach(button => {
