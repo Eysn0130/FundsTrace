@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M97 Close V7 full-queue comparison
+Verified parent e2ecb95b68d978f1018e100de1b9b6a96e9d9ce3.
+V7 d1da9c4c binary 33bfaac8 with M22 4cc957b0. Receipt 531fec93.
+All 532 offers counted. Eager rejected 8/8 burst lookups. Bounded
+index submission delivered all eight correctly and kept all common
+bytes. Index P95 rose 156.566 to 157.657 s. See ft25/INTAKE.md.
+All 22 tests passed. Peer 3ae857afb8ba9647ba188a7b9e72a56849e4e99c.
+No live jobs. Next verify both V8 releases and run four fixed
+positions in ft25/DEADLINE.md before V9 host, controls and separate
+registered trials. Preserve the incomplete M22 series unopened,
+all earlier first failures, pressure, cuts and missed abstentions.
+
 ### M96 Close all four real V6 retrieval positions
 Verified parent 3bb37b5d17e33e6ab9a45a139f762799cb7f0f2d.
 M69 lookup 1c46e3e0, M22 4cc957b0, public receipt 11e1752d. Both

@@ -281,3 +281,70 @@ wrong host module. Only the fixture changed. The [eight observer
 checks](test_intake_compare.py) now pass alongside fourteen schedule,
 build and host checks. The eleven producer identities and twelve old
 calls validate. No V7 live trial credit at this checkpoint.
+
+## V7 measured admission
+
+The [public receipt](../evidence/ft25_intake.json) covers all 532
+offers, including eight refusals. The checkout was
+`e2ecb95b68d978f1018e100de1b9b6a96e9d9ce3`.
+Controller source `d1da9c4c51f65902b0e00567db9ec4c484190e49`
+uses the verified binary below. Verify from the repository root
+with `P=research/cloud_ai_runtime`.
+
+```sh
+python3 -B "$P/ft25/intake_compare.py" verify "$P/evidence/ft25_intake.json" \
+  e2ecb95b68d978f1018e100de1b9b6a96e9d9ce3 \
+  33bfaac845fa12709e4882b89a93a2589555d43dcc4b394d0e018d45da11013a \
+  531fec939470318ab51a2c091166f19a3483b40c92e900e2a76a4b845dea317b
+```
+
+The verified summary including newline hashes to
+`ff89d9387be38d797282d190b65e5b33fc6a36c1d28265bb2dd301d8522a504d`.
+The 22 synthetic and build checks also passed.
+
+| Position | Cold lookup ms | Burst lookup outcomes in ms | Wall s |
+| --- | ---: | --- | ---: |
+| Eager AB | 5985.603 | 4 busy | 170.049 |
+| Window AB | 8464.824 | 1114.287, 2200.327, 3293.418, 4356.595 | 173.601 |
+| Window BA | 9714.944 | 1086.991, 2152.080, 3221.361, 4306.475 | 172.715 |
+| Eager BA | 9016.210 | 4 busy | 171.744 |
+
+All eight eager burst lookups were refused at the full queue.
+Refusal P50 was 13.854 ms and the maximum was 16.174 ms.
+Successful latency is undefined for that group. One outstanding
+batch per index owner admitted all eight lookups. All were correct,
+with P50 2200.327 ms and maximum 4356.595 ms. There are too few
+lookup observations for P95. Both paths delivered 2/2 cold and
+256/256 index batches correctly. Each order had 129 common deliveries
+with identical full responses, lexical and normalized vectors, ranks,
+citations and counts. Reversing order introduced no differences.
+Each of the eight index owners received 16 correct returns in every
+position with at most seven intervening index completions. Jain's
+index was 1.0 on completion counts. This says little about elapsed
+wait, which includes the quiet period.
+
+| Both positions combined per mode | Eager | Window |
+| --- | ---: | ---: |
+| Correct batches / offered | 258/266 | 266/266 |
+| Input tokens | 35604 | 36708 |
+| Wall s | 341.793 | 346.316 |
+| CPU s | 1142.164 | 1151.165 |
+| Correct batches per wall minute | 45.291 | 46.085 |
+| Wall s per correct | 1.325 | 1.302 |
+| CPU s per correct | 4.427 | 4.328 |
+| Peak process tree KiB | 1657912 | 1657652 |
+| Verify / load s | 2.108 / 10.417 | 2.058 / 13.748 |
+| Preflight / native / cleanup s | 5.082 / 282.255 / 0.063 | 5.057 / 283.302 / 0.068 |
+| Index source wait P50 s | 0.008 | 86.298 |
+| Index supervisor queue P50 s | 90.614 | 7.592 |
+| Index end-to-end P50 / P95 s | 91.888 / 156.566 | 95.137 / 157.657 |
+
+Each position had one worker start, all 13 revocations, zero
+survivors, no timeouts and no pressure events. Much of the wait
+moved to the producer. Total wall and both index percentiles
+regressed. The service gain is specific to the registered saturation
+pattern. Prefer this opt-in bound for protecting interactive lookup
+during that burst when the longer index wait is acceptable. Keep the
+source deadline and all deferred work visible. Remove the admission
+controller to return to eager submission with the frozen M22 worker.
+There is no general inference speed claim or change in defaults.

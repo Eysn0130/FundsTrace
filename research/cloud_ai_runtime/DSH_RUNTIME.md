@@ -1082,3 +1082,21 @@ synthetic queries, including withdrawals. The end-to-end wall
 difference was dominated by unequal cold setup. This is a separate
 retrieval result. It supplies no investigation terminal, decision
 authority or performance credit on the two historical timeout cases.
+
+### V7 admission and peer follow-up
+
+[The bounded producer](ft25/INTAKE.md#v7-measured-admission)
+delivered 8/8 burst lookups versus 0/8 when the full queue refused
+them. Index P95 increased. These repeated embedding requests earn
+no review or financial credit.
+
+At [the public peer handoff](https://github.com/Eysn0130/FundsTrace/blob/f7e6b4d5920b6ad8b7fc2f55043131be0341e0f8/research/cloud_2p1/phase2/know_v1/DSH_REPLAY.md#three-arm-readbacks-after-the-original-refusal)
+the peer reported unchanged normalized readbacks across three arms,
+23 singles and nine first pairs completed among 24 inputs. Fourteen
+paired transports failed before chat. One subsequent investigation
+timed out after four chats and two deliveries. The public handoff
+still hashes to
+`f223b5d5b2a45f54f3b018354d361d49c4b4a560f50852e83f0b4fef9f64b5a4`
+at `3ae857afb8ba9647ba188a7b9e72a56849e4e99c`.
+Keep those failures separate from the historical timeout pair.
+No inspection of withheld inputs, additional replay or business score.
