@@ -1018,3 +1018,9 @@ Verified f7e6b4d5920b6ad8b7fc2f55043131be0341e0f8. All released comparison total
 A public reducer check on books.P and books.Q confirmed the original shape and reproduced the exception by independently removing one of columns 9, 10, 11, 13 or 14. The constructor derives issuer fields and holder text from other cells. A rejection here cannot identify the specific trial difference or prove any posting right or wrong.
 
 Next keep the v1 failure binding. Use a separate read-only population check of the registered application bytes with all 72 rows of evidence, including all denials. Test a literal 15-cell comparison on independent public examples. Grant no authority for mismatched declarations, do not fabricate a field and do not read the protected answer key. The separate locked native study remains pending.
+
+### Separate consistency reader · 2026-12-30 04:07 UTC
+
+Verified 3610359dfe135c34cdb4910962575b7ca6e237ca. Preserved the first interrupted ledger check and all unchanged data. The public posting_diagnosis_spec test initially failed because an unrelated strict-reader refusal returned before the independent money check. Public probes reproduced that early return. The separate reader now always checks payment postings, including refused positions. The original reader is unchanged. Final public result 34 rejected changes and 20 independently preserved template failures. No trial data in test design or enrollment.
+
+POSTING_DIAGNOSIS.md fixes literal coverage, eligibility and the reporting sequence. No key or new product operation. Next run the diagnostic once against the protected published comparison. Retain strict refusals separately from payment accounting and never substitute this observation for a frozen result.
