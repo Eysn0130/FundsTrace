@@ -774,3 +774,43 @@ for (const [where, open, sameCase, shown] of [['card open', true, true, true], [
     assert.equal(selection.mirrorSubmitting, false);
   });
 }
+
+// Everything open between two books is one entry with one answer, beside the single questions.
+const coupled = (key, couple, more = {}) => ({ ...group(key, `${key}1`, `${key}2`), verdict: null, ...more, couple });
+const COUPLE = { id: 'c', questions: 7, payments: 8, sums: [{ currency: 'CNY', amount: '900.00' }], uneven: 1, oversize: 0 };
+const coupleButtons = groups => [...markupHtml(groups).matchAll(/<button[^>]*data-mirror-verdict="(\w+)"\s+data-mirror-couple="1"[^>]*data-locked="(\w+)"[\s\S]*?<\/button>/g)]
+  .map(([html, verdict, locked]) => ({ html, verdict, locked: locked === 'true' }));
+
+test('the questions of two books are answered together once, and each stays by itself', () => {
+  const [same, apart, ...more] = coupleButtons([coupled('g1', COUPLE), coupled('g2', COUPLE)]);
+  assert.deepEqual([same.verdict, same.locked, apart.verdict, apart.locked, more.length], ['same', false, 'separate', false, 0]);
+  for (const text of ['待定 7 处', '可能重复 8 笔', 'CNY 900.00', '1 处两侧条数不同，仍须逐笔认定']) assert.ok(same.html.includes(text), text);
+  assert.ok(markupHtml([coupled('g1', COUPLE), coupled('g2', COUPLE)]).match(/data-group="g2"/), 'the single questions are still listed');
+  assert.deepEqual(coupleButtons([coupled('g1', { ...COUPLE, uneven: 7 })]).map(one => one.locked), [true, false]);
+  assert.deepEqual(coupleButtons([coupled('g1', { answered: 7 }, { verdict: 'separate' })]).map(one => one.verdict), ['open']);
+  assert.equal(coupleButtons([coupled('g1', undefined)]).length, 0);
+});
+
+test('the answer about two books can be given though the other questions are not in view', () => {
+  const marker = "  $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict)", from = app.indexOf(marker);
+  const buttons = [['same', true, false], ['same', true, true], ['same', false, false]].map(([mirrorVerdict, couple, locked]) =>
+    ({ dataset: { mirrorVerdict, group: 'g1', locked: String(locked), ...(couple ? { mirrorCouple: '1' } : {}) } }));
+  const context = vm.createContext({ $$: () => buttons, ready: true, visibleContextRows: () => [], mirrorSameUnavailable: () => false,
+    selection: { data: { mirror_groups: [group('g1', '1', '2')] } } });
+  vm.runInContext(app.slice(from, app.indexOf('\n  });\n', from) + 6), context);
+  assert.deepEqual(buttons.map(button => button.disabled), [false, true, true]);
+});
+
+test('an answer about two books says so in the request, also to take it back', async () => {
+  const sent = [], state = { caseId: 1 };
+  const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
+    state, mirrorJudgment: { decided: new Set(), round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
+    isCurrentCase: () => true, contextIsCurrent: item => state.ctx === item, toast() {}, syncContextSelection() {},
+    loadGraph: async () => { state.ctx = null; }, api: async (_, options) => { sent.push(options.body); return { group_key: 'g1' }; } });
+  vm.runInContext(reviewCode, context);
+  for (const [stands, verdict] of [[null, 'same'], ['separate', 'open'], ['separate', 'separate']]) {
+    state.ctx = { context: { caseId: 1 }, data: { analysis_revision: 'r1', mirror_groups: [{ group_key: 'g1', verdict: stands, member_ids: ['1', '2'] }] } };
+    await context.submitMirrorDecision(state.ctx, 'g1', verdict, null, true).catch(() => {});
+  }
+  assert.deepEqual(sent.map(body => [body.scope, body.verdict]), [['couple', 'same'], ['couple', 'open'], ['couple', 'separate']]);
+});

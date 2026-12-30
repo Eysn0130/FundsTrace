@@ -7,7 +7,7 @@ row, whatever number it writes: a card of B's the case has not been told of. The
 What must hold, each by the records and never by a remark:
 
 - The row names A's book by its account, written whole, and no two books here bear that number (``_names``); or by a card that
-  A's book alone prints and that nothing gives, or lists for, anybody else (``_cards``).
+  A's book alone prints, or the account table alone gives to A's account, and that nothing gives, or lists for, anybody else (``_cards``).
 - A's book, which is named, follows its own balances from the record before to the one after the time in which the other half may
   stand: ``mirror_pairs.WHOLE_REACH`` on the side it can be booked on, TOLERANCE on the other (``_whole_books``). Where the
   balances agree but a row could not be entered, has no time, stands twice, or took its way from those very balances, they prove
@@ -66,9 +66,11 @@ def folds(case_id, links, classes, peers, apart, serials, withheld=frozenset(), 
 
 
 def _cards(links):
-    """{card: account} of the cards one book alone prints beside its account, which no other book lists or has for its own number,
-    and which the account table gives to nobody else."""
-    return {card: account for card, accounts in links.printed.items() if len(accounts) == 1 and card not in links.keyed
+    """{card: account} of the cards one book alone prints beside its account, or that no book prints and the account table gives to
+    one account alone, which has a book here (v75); which no other book lists or has for its own number, and which the table gives
+    to nobody else."""
+    alone = {card: links.printed.get(card) or links.declared[card] for card in links.printed.keys() | links.declared.keys()}
+    return {card: account for card, accounts in alone.items() if len(accounts) == 1 and card not in links.keyed and accounts <= links.own
             and links.listed.get(card, set()) | links.declared.get(card, set()) <= accounts for account in accounts}
 
 
@@ -180,7 +182,7 @@ def _records(case_id, links, classes, met, apart, withheld, census, cards):
         if why:
             census[why] += 1
             continue
-        found.append({**one, "number": one["number"] if any(map(str.isdigit, one["number"])) else None, "dated": dated, "references": references, "card": case.card(namer),
+        found.append({**one, "number": one["number"] if any(map(str.isdigit, one["number"])) else None, "dated": dated, "references": references, "card": case.card(namer), "printed": case.card(namer) in links.printed,
                       "rows": tuple({**row, "cls": row["cls"]} for row in (payer, payee)), "at": 0 if one["paying"] else 1})
     return found
 
@@ -332,7 +334,8 @@ def _ends(pairs):
         if pair["card"]:
             named = f"卡号 {pair['card']} "
             ends[namer["id"], "payer" if pair["at"] == 0 else "payee"] = silent["self_account"], (
-                f"只有账号 {silent['raw_self_account']} 的账本印有卡号 {pair['card']}，没有资料把它写给别的账号，这一笔读作该账号（规则）")
+                (f"只有账号 {silent['raw_self_account']} 的账本印有卡号 {pair['card']}，没有资料" if pair["printed"] else
+                 f"账户资料只把卡号 {pair['card']} 归给账号 {silent['raw_self_account']}，没有别的资料") + "把它写给别的账号，这一笔读作该账号（规则）")
         ends[silent["id"], "payee" if pair["at"] == 0 else "payer"] = namer["self_account"], (
             f"账号 {namer['raw_self_account']} 的账本写明这笔与{named}往来；账号 {silent['raw_self_account']} 的账本余额前后连续、没有缺行，"
             f"前后 {REACH.days} 天同额同向只有这一行可能是它；这一行{said}，这一笔读作账号 {namer['raw_self_account']}（规则）")

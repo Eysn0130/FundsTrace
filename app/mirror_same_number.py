@@ -10,11 +10,12 @@ other, which may be two of one batch. Such pairs are left to the other rules. Re
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
-from . import account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
+from . import account_identity, account_keys, counterparty, db, mirror_doubts, mirror_pairs, mirror_relations
 
 
 def pairs(case_id, rows, dated, classes, open_to, told, references):
@@ -59,6 +60,22 @@ def _one_book(row, numbers):
     first = lambda number: numbers.get(number, number)
     return {**row, "book": row.get("book") or row["self_account"], "written": [tuple(map(first, ends)) for ends in row.get("written", ())],
             **{end: first(row[end]) for end in ("self_account", "payer_account", "payee_account")}}
+
+
+def bank_given(case_id, numbers):
+    """The records of ``numbers`` {record: its serial} whose serial the original writes under a heading of the bank's own number of the
+    transaction. The field also takes the number of a voucher or an order, where a table has no other or its row leaves that blank: such
+    a number supports, but one voucher may cover several payments. So the cell that holds the number is asked for its heading."""
+    if not numbers:
+        return set()
+    return {row["flow_id"] for row in db.q_raw("""select fs.flow_id,json_extract_string(r.details_json,'$.source_field_evidence') cells
+            from flow_sources fs join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+                join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')
+                and json_extract_string(r.details_json,'$.source_field_evidence_limited') is null
+                and coalesce(json_extract_string(r.details_json,'$.trade_no_basis'),'source_transaction_id')='source_transaction_id'""",
+                                               [case_id, sorted(numbers)])
+            if account_identity._transaction_serial(json.loads(row["cells"] or "[]"), (numbers[row["flow_id"]] or "").strip())}
 
 
 def _number(row, dated):
