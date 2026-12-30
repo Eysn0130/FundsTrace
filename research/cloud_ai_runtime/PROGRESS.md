@@ -25,6 +25,17 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M114 Bind session history and retrieval to V11 Rust tickets
+Verified parent c010e717a29b9c23b9976978ed24cbe0d37eb57b.
+Registration c010e717a29b9c23b9976978ed24cbe0d37eb57b. Plan d6d777fb.
+Standalone ft25-ground, lock 29c508c9, V10 source fb432cdc.
+11 Rust checks, strict Clippy, format and 5 build controls passed.
+No new inference or default. First V10 failures and M22 partial
+preserved. No active job. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
+Next run two independent locked builds and verify the staged bytes,
+then bind the original host and collect the registered V11 order.
+See ft25/GROUNDED.md. V12 placement follows.
+
 ### M113 Register V11 paired foreground order
 Verified parent 026ffb6d243af821a8e23a000b7b3930eae8eacf.
 V10.1 f8c2d600 and receipt f5cc7433 select flash and read.

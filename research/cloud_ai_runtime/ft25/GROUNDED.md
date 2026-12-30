@@ -85,3 +85,35 @@ on unsafe conditions. The V11 plan SHA-256 is
 Run resident, stock, flash, read, read, flash, stock, resident in
 that order. Each entry carries ten turns, independently reopened
 grants and two original retrievals. Preserve all 80 positions.
+
+## Grounded Rust controller
+
+[The standalone crate](ground/Cargo.toml) accepts a single committed
+program through a bounded private pipe. The original application host
+owns all grants, source bytes and tool calls. The controller checks
+the embedding worker and supervisor before admitting Qwen. It binds
+each turn to a fresh process nonce, live worker, both scope identities,
+source, lookup receipt, prompt, absolute deadline and position.
+It computes one dispatch ticket per native request and verifies the
+actual callback, token budget, tool and complete transcript before
+retaining a per-owner history digest. An error retires the entire
+grant. The host still has to verify the page and returned answer.
+
+The controller reuses [V10's worker checks](qcpu/src/process.rs),
+strict terminal decoder and the original M22 wire parser. At every
+exchange it reserves both model envelopes and the guard. It subtracts
+only verified private process memory within each envelope from the
+other charges. After the last lookup it tolerates an absent idle
+embedding process only after the original idle window, while keeping
+the entire reservation. The checks do not reserve physical pages.
+
+Run the [paired release driver](ground_build.py) at the source
+commit in a fresh scratch root with the pinned compiler, registry
+and read-only archives. Both copies use the same source file list
+and the same locked dependencies as the published Qwen build plus
+the new local package. Each gets separate sources, registry and
+target. The release copy is created exclusively after byte equality.
+The 11 Rust checks include alternating turns, stale or revoked
+bindings, substituted workers and delivery, deadline, repeated
+IDs, unauthorized tools, missing history and framing. Five Python
+controls check the locked graph, files, steps and paired records.
