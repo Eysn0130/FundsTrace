@@ -404,3 +404,21 @@ The model measurement process recorded all 24 positions. Before the first tracin
 Keep the original records and scores sealed. The follow-up may retain these events solely as failures with zero decision authority. It must validate the original class hierarchy, replay the old denial and check the exact partial evidence, full population and every untouched record before any independent financial exercise. No retry of a model or of a completed application. No raw publication, key access, changed threshold or replacement of the original scorer.
 
 See the [supplementary protocol](INCIDENT.md) for the exact guard reproducer, recovery sequence and publication boundary. Every original refusal remains binding.
+
+## Three-arm readbacks after the original refusal
+
+[Protocol and separation](INCIDENT.md) · [Commitments](incident_commitments.json) · [Measured differences](incident_totals.json) · [Ledger check](INCIDENT_LEDGER.md).
+
+The digest receipt at `b9248ef4ab3fdddb47f2065f8e834ca785aab289` preceded the label-free comparison. The two original model-arm application commands stopped at the first tracing registration. The separate follow-up used only the 16 untouched tracing applications. There were 56 completed original applications and 16 separate completions, 72 fourth reads in nine independent stores. The two stopped stores earned no credit. All 24 normalized results matched across all three arms.
+
+| Domain | Inputs | Rule actions in each arm | Withheld in each arm | Single responses | Complete first pairs | Further actions from single or 2+1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Import | 8 | 4 | 4 | 8 | 8 | 0 |
+| Same payment | 8 | 4 | 4 | 8 | 0 | 0 |
+| Tracing | 8 | 4 | 4 | 7 | 1 | 0 |
+
+* The eight import pairs agreed and passed the first gate. No review was routed. There was one program refusal. Agreement is no independent test of correctness.
+* Each paired payment attempt recorded two first sends, one partial transport and the deadline flag before any chat. None furnished a pair for assessment. No paired vote or business rejection follows from those timeouts.
+* One tracing position had no live question. Six paired attempts retain the exact original guard refusal, two partial transports each and no chat. The remaining paired measurement reached blind and investigative sends. Four chat requests included two tool-result deliveries, then a timeout with no matched terminal. Do not infer model use, a proof, or even the absence of a specific source from delivery counts alone.
+
+Across 24 inputs, 23 singles completed and nine first pairs completed. Of those nine, one investigation timed out. Fourteen paired transports failed before chat. No terminal or model write earned credit. There is no measured improvement in the application readbacks. The [original comparison](BLIND_EVIDENCE.md) remains incomplete and its truth locked. Correctness, false adoptions, avoidable abstentions and genuine unknowns for this population remain unscored. None of these counts changes the historical public timeout pair or the separate six-position study.

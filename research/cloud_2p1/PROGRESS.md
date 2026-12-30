@@ -1002,3 +1002,11 @@ Verified a13e3cd89da739f405b075fff265a5b3aab9205d. The paired tracing follow-up 
 incident_closure --close passed. The private comparison is bound by d48b9380260a8bdfe4879e9076122944fd5e01f2f639d38154f7f34b5a482c33. There are 24 distinct position commitments, eight per domain. Nine disjoint completed stores cover 56 original and 16 supplemental applications. The two original stopped stores contribute zero. Retain all six verifier denials. No original disclosure eligibility or model authority. No answer, scoring key, raw application, execution identity or local path is included. The public runtime report at e2ecb95b68d978f1018e100de1b9b6a96e9d9ce3 adds a separate synthetic retrieval comparison, with no historical investigation terminal or product-write authority.
 
 Next require remote readback of incident_commitments.json before generating and rechecking the label-free totals. Publish them before the ledger consistency check. The independent native evaluation remains pending.
+
+### Label-free arm comparison · 2026-12-30 04:02 UTC
+
+Verified b9248ef4ab3fdddb47f2065f8e834ca785aab289. After remote confirmation incident_closure --totals and --verify returned the same SHA-256 93d024f6412772a5496e47ca3e879336b050c0ff57f8f22eecf588751d1cb39a. All 24 normalized financial results matched across arms, four rule actions and four withholds per domain per arm. The 72 fourth reads cover all 56 original and 16 supplementary applications. Single increment zero, paired increment zero. No model authority or original score.
+
+All 23 live singles completed. The 23 paired attempts yielded nine complete first pairs, eight payment deadlines with only one partial transport each and six tracing denials with both partial receipts. One tracing input had no live question. One of the nine complete pairs routed to a review that timed out after two tool deliveries. No terminal. These events do not establish a negative financial fact. See DSH_REPLAY.md for separate domain evidence and uncertainty.
+
+Next verify the aggregate publication, then use the unchanged independent ledger protocol. Preserve the original incomplete status and all positions. No inference yet on the separate native study.
