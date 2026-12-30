@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 
-from .. import counterparty, db as books, time_precision
+from .. import counterparty, db as books
 from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_kept, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
 
 OWN = "本方"
@@ -1778,7 +1778,7 @@ class Flows:
     def _days_alone(self, db, stamps):
         """Of these records and times, the records whose original leaves the clock open. Such a day is kept as its midnight
         and is told as the day alone, never as 00:00:00. A midnight the original writes among other clocks stays
-        (`time_precision.written_midnights`)."""
+        (`case_database.written_midnights`)."""
         midnight = [flow for flow, when in stamps if when and when.time() == MIDNIGHT]
         if midnight:
             # A proved instant tells its clock, whether or not the original's own cell can be read back.
@@ -1790,7 +1790,7 @@ class Flows:
                 self.snap.clocks(midnight)
             bare = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
                 where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
-            return bare - time_precision.written_midnights(self.snap.case_id, {flow: when for flow, when in stamps if flow in bare})
+            return bare - database.written_midnights(self.snap, {flow: when for flow, when in stamps if flow in bare})
         return set()
 
     def _listed(self, db, order, limit, where, params, original):
@@ -1983,12 +1983,12 @@ def counted(db, given):
 
 def times(snap, given):
     """When each payment was, one that two ledgers have told of once. An unknown time of day by its day alone, a midnight
-    the original writes out as it stands (`time_precision.written_midnights`)."""
+    the original writes out as it stands (`case_database.written_midnights`)."""
     where, params, _ = _where(given)
     rows = snap.connection.execute(_BASE + f"""select min("time"), min("time")=date_trunc('day',min("time"))
         and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0, list(flow_no) from base where {where}
         group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()
-    written = time_precision.written_midnights(snap.case_id, {flow: when for when, bare, flows in rows if bare for flow in flows})
+    written = database.written_midnights(snap, {flow: when for when, bare, flows in rows if bare for flow in flows})
     return ["未写时间" if when is None else str(when.date() if bare and written.isdisjoint(flows) else when) for when, bare, flows in rows]
 
 
