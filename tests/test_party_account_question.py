@@ -34,8 +34,8 @@ TWO = [*HEAD, "对方编码"]
 
 def test_two_candidate_columns_are_asked_and_the_offered_one_is_booked_on_the_users_word(client, make_case, models):
     case, view, held = ask(client, make_case, models, lines(TWO, account, lambda i: (f"{i % 6}",)), {"C4": "counter_account"})
-    # The heading names no account: the values alone settle nothing, the column that fits is offered.
-    assert not view["mapping"].get("counter_account") and [item["column"] for item in held["decisions"]] == [4]
+    # One column holds accounts: the rule settled it, nothing is asked.
+    assert view["mapping"]["counter_account"] == "往来单位代码" and not held["decisions"]
     case, view, held = ask(client, make_case, models, lines(TWO, account, lambda i: (account(i + 1),)), {"C4": "counter_account"},
                            name="合成两列案")
     assert not view["mapping"].get("counter_account")

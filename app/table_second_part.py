@@ -39,7 +39,6 @@ class Row(NamedTuple):
     kinds: tuple = ()   # what each column that names a party or a balance writes: "number", "figure", "text" or ""
     signed: object = None  # the amount with its sign where money in and money out are two columns
     figures: tuple = ()    # what other cells of the row write as a plain sum, without its sign
-    clock: bool = False    # whether the row's time says an hour and a minute
 
 
 def _follows(before, row):
@@ -367,17 +366,6 @@ def _owners(held, rows):
     return at if _nearly_all(running) and (named or anew or _nearly_all(turned)) else None
 
 
-def _day_lists(held, rows):
-    """The place from which a list of days and figures stands below the payments (accounts, cards, loans, balances by the
-    day), or None: nearly every row above wrote a clock and the other party's number, and from there on no row writes
-    either, nor does a balance run on."""
-    at = next((place for place in range(len(rows), 0, -1) if rows[place - 1].clock or rows[place - 1].other), 0)
-    above, below = [*held.near, *rows[:at]], rows[at:]
-    if len(above) < 2 or len(below) < 2 or sum(row.clock and bool(row.other) for row in above) * 5 < len(above) * 4:
-        return None
-    return None if any(_steps(below, {row.own: row for row in above})) else at
-
-
 def apart(entries):
     """``{index: the line that may be the heading, or None}`` of the rows that wait.
 
@@ -410,8 +398,6 @@ def apart(entries):
         apart_ = {place for one, other in _exchange(held, rows, gaps) for place in range(one, other)}
         if (other := _owners(held, rows)) is not None:
             apart_.update(range(other, len(rows)))
-        if (lists := _day_lists(held, rows)) is not None:
-            apart_.update(range(lists, len(rows)))
         waits.update((rows[place].index, None) for place in apart_)
         held.add([row for place, row in enumerate(rows) if place not in apart_])
 

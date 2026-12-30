@@ -8,6 +8,7 @@ from collections import Counter
 import datetime as dt
 from decimal import Decimal
 from functools import lru_cache, partial
+import json
 import re
 import unicodedata
 
@@ -439,7 +440,7 @@ def holder_and_number(rows, text):
     return ({"row": at, "column": first, "value": name, "label": "户名"}, {"row": at, "column": second, "value": number, "label": "账号"})
 
 
-_NO_HOLDER = re.compile(r"号|^(?:(?:交易|业务|支付|商户|借款|贷款)?(?:订单|合同|批次|文件|任务|工单|案件|单据|票据|标识))$|编码|代码|流水|电话|手机|凭证|税|证件|合计|笔|金额|余额|日期|时间|对方|对手|查询|打印|明细|清单|对[账帐]单|no\.?$|number|\bid\b", re.I)
+_NO_HOLDER = re.compile(r"号|编码|代码|流水|电话|手机|凭证|税|证件|合计|笔|金额|余额|日期|时间|对方|对手|查询|打印|明细|清单|对[账帐]单|no\.?$|number|\bid\b", re.I)
 
 
 _A_BANK = re.compile("银行|銀行|支行|分行|营业[部厅室]|營業[部廳]|网点|網點|分理处|储蓄所|信用社|信用联社|农商行|邮储|bank|branch", re.I)
@@ -880,6 +881,28 @@ def owner_above(parser, preamble, candidates, rows):
 
 
 UNREAD_COLUMNS = "unread_columns"
+_UNREAD_LIMIT = 1000  # A package keeps 1,024 bytes of such a note, and a Chinese character takes three.
+
+
+def unread_note(columns):
+    """The unread columns of one table, ``[(number, heading)]``, as its first payment keeps them: as many as fit, and how many there are."""
+    kept, note = len(columns), ""
+    while len((note := json.dumps({"columns": columns[:kept], "total": len(columns)}, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")) > _UNREAD_LIMIT:
+        kept -= 1
+    return note
+
+
+def read_unread_note(value):
+    """``([(number, heading)], how many there are)`` of such a note, None where it is none."""
+    try:
+        note = json.loads(value)
+    except (RecursionError, TypeError, ValueError):
+        return None
+    if not (isinstance(note, dict) and set(note) == {"columns", "total"} and isinstance(note["columns"], list) and type(note["total"]) is int and all(
+            isinstance(entry, list) and len(entry) == 2 and type(entry[0]) is int and entry[0] > 0 and isinstance(entry[1], str) for entry in note["columns"])
+            and note["total"] >= len(note["columns"])):
+        return None
+    return [tuple(entry) for entry in note["columns"]], note["total"]
 
 
 class Unsaid:
@@ -889,6 +912,8 @@ class Unsaid:
 
     def __init__(self, parser):
         self.parser, self.regions, self.places, self.numbers, self.remarks = parser, {}, {}, set(), {}
+        self.printed = {}  # {(member, header row): what the table prints of its other parties (table_printed_party)}
+        self.turns = []  # [(first counted record, its table)] wherever a member goes on with another table
 
     def region(self, path, header_row, headers, candidates, rows):
         """The columns of this table no rule reads, and which of them may tell of the outcome."""
@@ -968,28 +993,12 @@ class Unsaid:
                 bool(parser._text(parser._value(row, item)).strip("0.,-+ ")) for field in _SIDES for item in candidates.get(field, ())) or tuple(
                 parser._text(parser._value(row, item)).strip()[:1] in ("-", "−", "(", "（") for item in candidates.get("amount", ()))
             sides.setdefault(text, set()).add(side)
-        parts = lambda sides: all(len(said) == 1 for said in sides.values()) and len({next(iter(said)) for said in sides.values()}) == len(sides)
-        if min(values.values()) < 2 or parts(sides):
-            return min(values.values()) < 2
-        # Where no column writes the side, the balance shows it: 1 on every rise and 0 on every fall is the side as well.
-        return bool(candidates.get("direction") or any(candidates.get(field) for field in _SIDES)) or not any(
-            parts(sides) and sides.keys() == values.keys() for sides in self._moves(cells, candidates))
-
-    def _moves(self, cells, candidates):
-        """{code: the ways the balance moved beside it}, read from the top and from the bottom."""
-        parser, lines = self.parser, []
-        figure = lambda row, field: next((value for item in candidates.get(field, ()) if (value := parser._shop_figure(parser._value(row, item))) is not None), None)
-        for text, row in cells:
-            lines.append((text, figure(row, "amount"), figure(row, "balance")))
-        for ordered in (lines, lines[::-1]):
-            sides = {}
-            for before, (text, amount, balance) in zip(ordered, ordered[1:]):
-                if None not in (amount, balance, before[2]) and amount and abs(balance - before[2]) == abs(amount):
-                    sides.setdefault(text, set()).add(balance > before[2])
-            yield sides
+        return min(values.values()) < 2 or not (all(len(said) == 1 for said in sides.values()) and len({next(iter(said)) for said in sides.values()}) == len(sides))
 
     def counted(self, record, result, row, region, candidates):
         """Note a counted row where its table leaves something to ask."""
+        if not self.turns or self.turns[-1][1] is not region:
+            self.turns.append((record, region))
         own, payer, payee = (result.get(field) or "" for field in ("self_account", "payer_account", "payee_account"))
         if not own:
             region["ended"] += 1
@@ -1029,12 +1038,16 @@ class Unsaid:
     def finish(self, plan, write):
         """Put the questions on the rows that count, and name the unread columns of each table."""
         sign, status = self.parser.table_amount_sign, self.parser.table_status
-        documents = {item["member_path"]: item for item in plan["documents"]}
+        documents, unread = {item["member_path"]: item for item in plan["documents"]}, {}
         for region in self.regions.values():
             document = documents.get(region["path"])
-            if document is not None and region["left"]:
+            printed = [reading for place, reading in self.printed.items() if self.places.get(place) is region]
+            passed = {index: heading for reading in printed for index, heading in reading.unread.items()}
+            left = {**{index: heading for index, heading in region["left"].items() if not any(index in reading.used for reading in printed)}, **passed}
+            if document is not None and left:
                 document.setdefault(UNREAD_COLUMNS, []).extend(
-                    {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in list(region["left"].items())[:64])
+                    {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in sorted(left.items())[:64])
+                unread[region["path"], region["header"]] = [[index + 1, heading if len(heading) <= 40 else heading[:39] + "…"] for index, heading in sorted(left.items())]
             if region["ended"] > 1 and region["first"][1]:
                 record, cells = region["first"]
                 write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
@@ -1049,6 +1062,11 @@ class Unsaid:
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
                 write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON if index in region["lost"] else status.SENTENCE_REASON if index in region["said"] else status.UNREAD_REVERSAL_REASON, field="status"))
+        # The list above stays with the import. The first payment of each table takes it along when the case is exported.
+        said = {path for path, _header in unread}
+        for record, region in self.turns:
+            if region["path"] in said:
+                write(record, UNREAD_COLUMNS, unread_note(unread.get((region["path"], region["header"]), [])))
 
 
 def _of_else(sign, text):

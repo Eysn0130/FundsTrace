@@ -6,7 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 
-from . import table_import as source, table_sign_declarations, unit_captions, unit_statement_reading, unit_suspicion
+from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
 
 _MOVEMENT = ("amount", "income_amt", "expense_amt")
 _MONEY = (*_MOVEMENT, "balance", "balance_before")
@@ -792,7 +792,7 @@ def _business_note(value, *, reference_slot=False):
 _UNIT_NOTE_HEADERS = frozenset(("单位说明", "计量说明", "币额说明", "币种说明", "金额说明", "金额符号约定"))
 
 
-def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None, names=()):
+def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
     from .sheet_statements import parties_words, payment_words
 
     if first is None:
@@ -805,7 +805,6 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
              for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
     initial = currency_headings(initial)
     claims, texts = [], {}
-    captioned = source.table_structure_reading.clocks_and_parties()
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
         from .source_posting_scope import complete_event_statement
@@ -841,8 +840,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 claims.append((pos, col, claim, value))
                 texts[pos, col] = value if _statement(value) or col in note_columns else (
                     value + next((source._text(cell) for cell in row[col:] if source._text(cell)), ""))
-    if not claims and not (captioned and (names or any(
-            isinstance(value := source._raw(cell), str) and unit_captions._MAY.search(value) for row in rows for cell in row or ()))):
+    if not claims:
         return {}
     boundaries = [first + 1]
     candidates = initial
@@ -890,25 +888,6 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
                 reference_slots.add((region, col, notice[1]))
     spoken = payment_words(rows, first, initial, profile)
-    captions = {}
-    if captioned:
-        def speaks(number, column, region):
-            row = rows[number - 1]
-            kind = line_kind(row, maps[region], column - 1)
-            if kind != "posting" and unit_captions.labelled(rows, number, column):
-                return True  # 账号 | 户名 | 币种 above, or 单位 before it: a block's own value, whatever column it stands in.
-            if kind != "posting" and unit_captions.word(source._text(row[column - 1])) and next((at for at in range(number + 1, len(rows) + 1) if any(
-                    source._text(cell) for cell in rows[at - 1] or ())), None) in boundaries:
-                return True  # 第2页 | 万元 right above the heading printed again.
-            party = parties_words(rows[region - 1], column - 1, source._text(row[column - 1]))
-            if kind in {"broken", "unclear", "footer"} and stated_amounts(maps[region]):
-                return False
-            if kind == "note" and not _REMARK_HEADING.search(source._text((*rows[region - 1], *[""] * column)[column - 1])):
-                return True  # Alone in its line and under no remark: no payment stands there whose words it could be.
-            return kind != "posting" and not spoken(number, column) and not (kind in {"broken", "unclear"} and party)
-        captions, read = unit_captions.collect(rows, first, boundaries, maps, names, included, speaks,
-                                               lambda number, region: _record_row(rows[number - 1] or (), record_scopes[region]), _MONEY)
-        claims = [claim for claim in claims if claim[:2] not in read]
     for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
@@ -990,27 +969,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         claim = _Claim((pos, col, scope, subject, unit, bool(signed_contract)))
         claim.text = texts[pos, col]
         by_region[region, location].append(claim)
-    if captioned:
-        # What stands above the first heading holds for the same heading printed again, and may for another table.
-        same = lambda region: [*map(source._text, rows[region - 1])] == [*map(source._text, rows[first])]
-        before = [claim for claim in by_region.get((first + 1, 0), ()) if claim[0] <= first]
-        for region in boundaries[1:]:
-            for claim in before:
-                if not any(first < other[0] < region for other in by_region.get((region, 0), ())):
-                    again = claim if same(region) else _Claim((claim[0], claim[1], "", "", "", claim[5]))
-                    again.text = claim.text
-                    by_region[region, 0].append(again)
-        for region, told in captions.items():
-            for number, column, unit, plain in told:
-                claim = _Claim((number, column, "本表" if plain else "", ALL if plain else "", unit if plain else "", bool(signed_contract)))
-                claim.text = unit
-                by_region[region, 0].append(claim)
     return by_region
-
-
-_REMARK_HEADING = re.compile("备注|摘要|说明|附言|附注|用途|留言|remark|memo|summary|description|narrative|note", re.I)
-# The subject of a caption (单位：万元): every sum of the table.
-ALL = "*"
 
 
 class _Claim(tuple):
@@ -1033,16 +992,14 @@ def apply(claims, header, number, row, candidates):
     resolved = dict(candidates)
     witnesses = []
     for pos, col, scope, subject, unit, signed in applicable:
-        location = f"R{pos}C{col}" if pos else str(col)
+        location = f"R{pos}C{col}"
         if scope not in {"本表", "本表区", "本文件", "本行", "本笔"} or signed:
             return candidates, "unknown_unit", f"{location} 的计量声明未能绑定到本行及其原金额列"
         fields = [f for f in _MONEY if any(source._norm(item.get("source_name", "")) == subject
                                             for item in candidates.get(f, ()))]
         if subject in {"金额", "交易金额", "发生额", "交易发生额"}:
             fields = [f for f in _MOVEMENT if candidates.get(f)]
-        if subject == ALL:
-            fields = [f for f in _MONEY if candidates.get(f)]
-        elif not fields or (unit_statement_reading.active()
+        if not fields or (unit_statement_reading.active()
                           and sum(len(candidates[field]) for field in fields) != 1):
             return candidates, "unknown_unit", f"{location} 的说明所指金额列待核"
         named_currency = source._CURRENCY.get(unit, unit.upper())
@@ -1061,8 +1018,6 @@ def apply(claims, header, number, row, candidates):
                 if not source._text(original):
                     new.append(item)
                     continue
-                if subject == ALL and factor != 1 and re.search("[元圆圓]", source._text(original)):
-                    return candidates, "conflicting_unit", f"{location} 与本行金额原格自己写的单位冲突"
                 if item["unit"] != "元/默认基础单位" and item["factor"] != factor:
                     return candidates, "conflicting_unit", f"{location} 与本行金额原列或另一声明尺度冲突"
                 prior_currency = item.get("unit_currency")

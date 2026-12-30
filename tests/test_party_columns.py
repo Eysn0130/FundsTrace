@@ -117,13 +117,13 @@ def test_the_answer_fills_and_never_replaces_what_a_rule_reads(client, make_case
 @pytest.mark.parametrize("headings, cells, answers, expected", [
     # A short number or one that shows its end is an account in a column of accounts, as under 对方账号.
     (["对方"], [["1234"], ["*0011"], ["账号:" + A], ["虚构店2号"]], {5: "account"}, [("1234", "", 0), ("*0011", "", 0), (A, "", 0), ("", "", 1)]),
-    (["对方资金账号", "往来方信息"], [[A, A], [A, B], ["", C]], {5: "account", 6: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
+    (["对方单位账号", "往来方信息"], [[A, A], [A, B], ["", C]], {5: "account", 6: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
     # The cell nobody can split asks until its own column is answered, though the other column fills what it lacks.
     (["对方", "往来方信息"], [[A, A], [TWO, C]], {6: "account"}, [(A, "", 0), (C, TWO, 1)]),
-    (["对方资金账号", "往来方信息"], [[A, A], [A, B], ["", C]], {6: "account", 5: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
-    (["对方资金账号", "往来方信息"], [["虚构甲", "虚构甲"], ["虚构甲", "虚构乙"], ["", "虚构丙"]], {5: "name", 6: "name"},
+    (["对方单位账号", "往来方信息"], [[A, A], [A, B], ["", C]], {6: "account", 5: "account"}, [(A, "", 0), ("", "", 1), (C, "", 0)]),
+    (["对方单位账号", "往来方信息"], [["虚构甲", "虚构甲"], ["虚构甲", "虚构乙"], ["", "虚构丙"]], {5: "name", 6: "name"},
      [("", "虚构甲", 0), ("", "", 1), ("", "虚构丙", 0)]),
-    (["对方资金账号", "往来方信息"], [[A, B + " 虚构乙"], [A, "虚构乙"], [A + " 虚构甲", "虚构乙"]], {5: "both", 6: "both"},
+    (["对方单位账号", "往来方信息"], [[A, B + " 虚构乙"], [A, "虚构乙"], [A + " 虚构甲", "虚构乙"]], {5: "both", 6: "both"},
      [("", "", 1), (A, "虚构乙", 0), ("", "", 1)]),
     (["对方户名", "对方"], [["虚构甲", "虚构乙"], ["虚构甲", A], ["虚构甲", A + " 虚构乙"], ["虚构甲", A + " 虚构甲"], ["虚*甲", A + " 虚构甲"]], {6: "both"},
      [("", "虚构甲", 1), (A, "虚构甲", 0), ("", "虚构甲", 1), (A, "虚构甲", 0), (A, "虚*甲", 0)]),
@@ -202,7 +202,7 @@ def test_a_workbook_of_two_sheets_waits_and_each_sheet_has_its_own_question(clie
 
 
 @pytest.mark.parametrize("carrier", ["csv", "xlsx"])
-@pytest.mark.parametrize("heading", ["对方资金账号", "往来方信息"])
+@pytest.mark.parametrize("heading", ["对方单位账号", "往来方信息"])
 def test_a_column_no_rule_reads_takes_the_same_answer(client, make_case, carrier, heading):
     cells = [[A], ["虚构乙"], [""], [B + " 虚构丙"]]
     name, content = ("table.csv", as_csv(table([heading], cells))) if carrier == "csv" else ("table.xlsx", as_xlsx(table([heading], cells))[1])
@@ -218,10 +218,10 @@ def test_a_column_no_rule_reads_takes_the_same_answer(client, make_case, carrier
 
 
 def test_each_of_two_open_columns_has_its_own_question(client, make_case):
-    rows = table(["对方资金账号", "往来方信息", "对方"], [[A, "虚构甲", "虚构甲"], [B, "虚构乙", B], ["", C, "虚构丙"]])
+    rows = table(["对方单位账号", "往来方信息", "对方"], [[A, "虚构甲", "虚构甲"], [B, "虚构乙", B], ["", C, "虚构丙"]])
     case = make_case()
     view = preview(client, case, as_csv(rows))
-    assert [(column["heading"], column["waiting"]) for column in asked(view)] == [("对方资金账号", 2), ("往来方信息", 3), ("对方", 3)]
+    assert [(column["heading"], column["waiting"]) for column in asked(view)] == [("对方单位账号", 2), ("往来方信息", 3), ("对方", 3)]
     second = reread(client, case, view, party_columns=[*says("account"), *says("none", column=6), *says("name", column=7)]).raise_for_status().json()
     assert [(column["use"], column["waiting"]) for column in asked(second)] == [("account", 0), ("none", 0), ("name", 0)]
     complete(client, case, second, ready=True)
@@ -249,13 +249,3 @@ def test_a_finished_import_takes_the_answer_and_keeps_it_when_reviewed_again(cli
     complete(client, case, turned, ready=True)
     assert booked(client, case, 7) == [("", "", False)] * 7
     assert db.q_raw("select count(*) n from import_source_operations where case_id=? and active", [case]) == [{"n": 1}]
-
-
-@pytest.mark.parametrize("heading", ["对方单位账号", "交易对手本次完整账号", "对手方账户(卡号)", "对方账号号码"])
-@pytest.mark.parametrize("carrier", [as_csv, as_xlsx], ids=["csv", "xlsx"])
-def test_an_upload_reads_the_other_party_in_either_file_type(client, make_case, carrier, heading):
-    """What the heading says holds in a CSV, whose profile sorts accounts from cards, as in a workbook."""
-    rows = table([heading], [[A], [B], [""], [C]])
-    name, raw = ("table.csv", as_csv(rows)) if carrier is as_csv else as_xlsx(rows)
-    view = preview(client, make_case(), raw, name)
-    assert asked(view) == [] and view["mapping"]["counter_account"] == heading

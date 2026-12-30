@@ -18,7 +18,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_printed_party, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -1855,14 +1855,18 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 if isinstance(details, dict) and any(field in details and not sign.valid_question(details[field])
                                                      for field in (sign.QUESTION, sign.PARTY_FIELD)):
                     _invalid("收付方向待决问题无效")
-                if isinstance(details, dict) and sign.DIRECTION_ASKED_BY in details and not re.fullmatch(r"[1-9]\d{0,8}", str(details[sign.DIRECTION_ASKED_BY])):
-                    _invalid("代为提问的原行无效")
-                if isinstance(details, dict) and sign.USER_ANSWERS in details and not sign.valid_answers(details[sign.USER_ANSWERS]):
-                    _invalid("用户对本表的回答无效")
                 if isinstance(details, dict) and sign.ANSWER in details and not sign.answered(details[sign.ANSWER]):
                     _invalid("用户指定的收付方向无效")
                 if isinstance(details, dict) and sign.OPEN_ROW in details and sign.open_facts(details[sign.OPEN_ROW]) is None:
                     _invalid("收付方向未定的原行事实无效")
+                from . import table_unseen_headings
+                detail_fields |= {table_unseen_headings.UNREAD_COLUMNS}
+                if (isinstance(details, dict) and table_unseen_headings.UNREAD_COLUMNS in details
+                        and table_unseen_headings.read_unread_note(details[table_unseen_headings.UNREAD_COLUMNS]) is None):
+                    _invalid("未读取的列无效")
+                detail_fields |= {table_printed_party.NOTE}
+                if isinstance(details, dict) and table_printed_party.NOTE in details and not table_printed_party.read_note(details[table_printed_party.NOTE]):
+                    _invalid("原表另写的对方无效")
                 if (isinstance(details, dict) and table_import.table_amount_sign.POSTING_FIELD in details
                         and table_import.table_amount_sign.read_posting(details[table_import.table_amount_sign.POSTING_FIELD]) is None):
                     _invalid("冲正行所写的事实无效")

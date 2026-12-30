@@ -18,10 +18,6 @@ RETURNED_LAST = [("2026-05-02 08:01:02", "收", "300.00", "1300.00", "A1"), ("20
                  ("2026-05-03 09:00:00", "收", "100.00", "1300.00", "A3")]
 
 
-# The second row gives back another amount: nothing in the rows proves that the two belong together.
-UNEQUAL = [BASE[0], ("2026-05-02 08:05:00", "收", "90.00", "990.00", "A2"), ("2026-05-03 09:00:00", "付", "50.00", "940.00", "A3")]
-
-
 def _read(columns, *, currency="CNY", base=BASE):
     """The plan of three payments, the second the return of the first, with ``columns``: {heading: its three cells}."""
     heads = [*HEADS, *columns]
@@ -115,31 +111,16 @@ def test_a_refund_is_a_payment_and_a_correction_either_way_is_asked_about():
 @pytest.mark.parametrize("codes,asked", [(["0", "1", "0"], [2]), (["1", "0", "1"], [2]), (["1", "1", "1"], [1]), (["", "1", ""], [2]),
                                          (["0", "1", ""], [1, 2]), (["", "", ""], []), (["01", "X7", "01"], [2]), (["X7", "X7", ""], [1])])
 def test_a_code_nobody_explains_takes_nothing_out(heading, codes, asked):
-    """Where they differ the rarer is asked about, and beside it every 1 under a heading that asks for a cancellation;
-    one value alone is told once for the table."""
-    plan = _read({heading: codes}, base=UNEQUAL)
-    if heading in ONE_IS_YES and len(set(codes)) > 1:
-        asked = sorted({row for row, code in enumerate(codes, 1) if code in {"1", "01"}} | {row for row, code in enumerate(codes, 1) if code == "X7"}
-                       ) if "1" in codes or "01" in codes else asked
+    """Where they differ the rarer is asked about; one value alone is told once for the table."""
+    plan = _read({heading: codes})
     assert _counted(plan) == [1, 2, 3] and sorted(_dots(plan)) == asked
-
-
-ONE_IS_YES = {"冲正标志", "是否冲正", "撤销标志"}
-
-
-@pytest.mark.parametrize("heading", sorted(ONE_IS_YES))
-@pytest.mark.parametrize("codes", [["0", "1", "0"], ["1", "0", "0"], ["1", "1", "0"], ["", "1", ""]])
-def test_a_one_takes_a_payment_and_its_return_out_where_the_rows_prove_them(heading, codes):
-    """The amount given back, to the same party, within a day, one such row only, and one number on both (PR 938)."""
-    plan = _read({heading: codes}, base=[(*line[:4], "SYN20260502777") if at < 2 else line for at, line in enumerate(BASE)])
-    assert _counted(plan) == [3] and not _dots(plan)
 
 
 @pytest.mark.parametrize("heading", ["冲正标志", "是否冲正", "撤销标志", "冲补标志"])
 @pytest.mark.parametrize("codes,asked", [(["0", "0", "0"], []), (["000", "000", "000"], []), (["N", "", "N"], []), (["否", "否", "否"], []),
                                          (["否", "1", "1"], [2, 3]), (["N", "0", "否"], [])])
 def test_a_flag_that_marks_nothing_says_nothing(heading, codes, asked):
-    plan = _read({heading: codes}, base=UNEQUAL)
+    plan = _read({heading: codes})
     assert _counted(plan) == [1, 2, 3] and sorted(_dots(plan)) == asked
 
 

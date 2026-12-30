@@ -13,8 +13,7 @@ const inRegion = (document: Document, scope: { member_path: string; header_row: 
 
 type OpenFlag = { value: string; rows: number; waiting: number; direction: 'in' | 'out' | null };
 type OpenFlags = { header_row: number; column: number; values: OpenFlag[] };
-type OpenParty = { header_row: number; column: number; heading: string; waiting: number; use: PartyColumn['use'] | null;
-  suggested?: { use: PartyColumn['use']; numbers: number } };
+type OpenParty = { header_row: number; column: number; heading: string; waiting: number; use: PartyColumn['use'] | null };
 const openParties = (document: Document) => (document.party_columns ?? []) as OpenParty[];
 const partyUses: Record<PartyColumn['use'], string> = { account: '对方账号', name: '对方户名', both: '对方账号和户名', none: '不是对方' };
 const openFlags = (document: Document) => (document.direction_values ?? []) as OpenFlags[];
@@ -288,7 +287,6 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
                 {Object.entries(partyUses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
               {!use && party.waiting > 0 && <small>{party.waiting} 行</small>}
-              {!use && party.suggested && <small>建议：{partyUses[party.suggested.use]}（列内 {party.suggested.numbers} 个不同号码，均非本方账号）</small>}
             </div>}</td>
           <td data-reason={cell?.reason ?? undefined}
             data-tone={unsaid || party && !deciding && (!use || use === party.use && party.waiting > 0) ? 'warning' : party && !deciding ? 'success' : revoked ? 'muted' : entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
