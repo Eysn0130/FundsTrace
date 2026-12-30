@@ -1190,3 +1190,11 @@ Next run retire and empty on the original enrolled store in fresh processes. Reb
 Verified 4357c6e5ee97abd679c86a00b69e15e089796740. opening_trial --run retire completed all twenty books and exited zero on the original registered store. The retained snapshot was never opened by the application. The public Git review independently reconciled every historical position against the original proof and application sets. No change to the original scorer or reference access.
 
 Next run the separate empty stage once. Require exact operation coverage, closed evidence grants and an empty financial state before publishing the stage commitments. The enrollment remains locked.
+
+### Opening v1 observation failure · 2026-12-30 07:05 UTC
+
+Verified d7b2fb673b54d5aa9fc01a1d96f081abdbdd7d06. opening_trial --run empty exited zero for all twenty cases in one application. The preserved pre-withdrawal inventory still matched every byte. All four processes now have complete sets of twenty ordered receipts each.
+
+opening_trial --observe then exited 1. The registered opening_audit module contains the individual check but lacks the census function that opening_trial.rebuild calls. The assembly error was missed by the individual reader tests. Preserved the exact frozen source, first traceback and store. The independent inspection reconfirmed all eighty existing stage records, the twenty empty events and no observation, score or reference lookup by the publisher. Canonical combined stage SHA-256 81a761e370422cd1446558e9ecaa9aec3d6cf2ed86533cd969ff937793c7dc60. Keep the reference closed. Empty stores alone cannot establish correct dispositions.
+
+Next publish a separately named custody check with explicit failure status. Recheck the ungraded histories without another upload or an edit to the registered scorer. Exercise complete report publication on public fixtures before any separate follow-up.
