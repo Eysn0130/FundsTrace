@@ -4,8 +4,7 @@ import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowCom
 import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnSuggestionValues, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { CommitStarted, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest, ImportAnswersRequest } from '../../../contracts/api-v1';
-import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
-import type { CommitStarted, CurrencyQuestionList, ImportAnswersRequest, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
+import type { CurrencyQuestionList } from '../../../contracts/api-v1';
 
 import type { Certainty } from './certainty';
 
