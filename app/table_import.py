@@ -9842,7 +9842,7 @@ def _former_words(row, candidates):
         return {}
     cells = [(_norm(item.get("source_name", "")), item, text) for field in ("summary", "channel") for item in candidates.get(field, ())
              if (text := _text(_value(row, item)))]
-    return {"once": table_amount_sign.once_read([table_amount_sign.kind_text(text) if heading in table_amount_sign.KIND_HEADINGS else text
+    return {"once": table_amount_sign.once_read([table_amount_sign.wording(table_amount_sign.kind_text(text) if heading in table_amount_sign.KIND_HEADINGS else text)
                                                  for heading, item, text in cells if not item.get("remark")]),
             "named_first": next(filter(None, (table_amount_sign.named_first(text) for *_, text in cells)), "")}
 

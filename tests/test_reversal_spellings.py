@@ -366,8 +366,8 @@ def test_a_label_of_two_kinds_asks_by_the_serial_and_the_balance(told, label, he
     assert read(OTHER, PAID, (4, "进", "10.00", SERIAL(1), True)) == ["counts", "pair", "pair"]
     assert read(PAID, OTHER, (4, "进", "10.00", SERIAL(1), True)) == ["counts", "counts", "asks"]
     assert read(OTHER, PAID, (4, "进", "10.00", SERIAL(3), True)) == ["counts", "counts", "asks"]
-    # Two serials and no balance back: another payment. No serial on one of the two: it asks.
-    assert read(PAID, OTHER, (4, "进", "10.00", SERIAL(3), True)) == ["counts"] * 3
+    # Two serials and no balance back, or no serial on one of the two: both count, and it asks (ruling of 2026-12-30).
+    assert read(PAID, OTHER, (4, "进", "10.00", SERIAL(3), True)) == ["counts", "counts", "asks"]
     assert read(PAID, OTHER, (4, "进", "10.00", "", True)) == ["counts", "counts", "asks"]
     # Of several of that serial and amount, the one directly before it with the balance back is proved; else it asks.
     assert read(PAID, PAID, (4, "进", "10.00", SERIAL(1), True)) == ["counts", "pair", "pair"]
@@ -384,15 +384,17 @@ def test_each_payment_is_named_once_and_many_rows_ask_one_question(client, make_
         rows = [*((3, "出", "10.00", "", False) for _ in range(count)), OTHER, *((4, "进", "10.00", "", True) for _ in range(returns))]
         plan = table_import.parse(io.BytesIO(_labelled(rows)), suffix=".xlsx", _structure_reading=True, _amount_sign=True, _source_name="a.xlsx")
         assert len(plan["rows"]) == count + returns + 1
+        notes.update({record["source_row"]: record["details"][sign.ROLE_NOTE_FIELD] for record in plan["records"] if sign.ROLE_NOTE_FIELD in record["details"]})
         return {record["source_row"]: record["details"][sign.SUSPECT_REASON_FIELD] for record in plan["records"] if sign.SUSPECT_REASON_FIELD in record["details"]}
+    notes = {}
     first = len(ABOVE) + 2
     # Three labelled rows and two payments: the nearest first, each once, and the third row asks nothing.
     assert reasons(2, 3) == {first + 3: sign.UNDOES_BESIDE.format(f"原第 {first + 1} 行", "那一笔"), first + 4: sign.UNDOES_BESIDE.format(f"原第 {first} 行", "那一笔")}
-    assert len(reasons(20, 20)) == 20
-    # Beyond 20 the first asks for all, and each of the others names its payment and that question.
-    (row, reason), *others = reasons(25, 25).items()
+    assert len(reasons(20, 20)) == 20 and not notes
+    # Beyond 20 one row asks for all and has the one dot; the others say in a note which question is theirs.
+    [(row, reason)] = reasons(25, 25).items()
     assert row == first + 26 and "25 行" in reason and "合计 250.00" in reason and "平台发起冲正/联机批交易" in reason
-    assert others == [(row + at, sign.LABEL_FOLLOWS.format(label="平台发起冲正/联机批交易", other=first + 24 - at, first=row)) for at in range(1, 25)]
+    assert [*notes.items()] == [(row + at, sign.LABEL_FOLLOWS.format(label="平台发起冲正/联机批交易", other=first + 24 - at, first=row)) for at in range(1, 25)]
 
 
 # A pair takes out the very payment that was proved (review of cc2c2133) ---------------------------------------------
@@ -473,8 +475,10 @@ def test_a_long_table_under_one_label_marks_every_open_row(client):
     gone = {at for at, record in records.items() if record["disposition"] != "accepted"}
     assert gone == {*proved, *(at - 1 for at in proved)}
     asked = {at: record["details"][sign.SUSPECT_REASON_FIELD] for at, record in records.items() if sign.SUSPECT_REASON_FIELD in record["details"]}
-    assert sorted(asked) == open_rows
-    assert f"{len(open_rows)} 行" in asked[open_rows[0]] and all(f"原第 {first + open_rows[0]} 行所提" in asked[at] for at in open_rows[1:])
+    # One question, one dot; every other open row says in a note which question is its own (ruling of 2026-12-30).
+    noted = {at: record["details"][sign.ROLE_NOTE_FIELD] for at, record in records.items() if "所提的是" in record["details"].get(sign.ROLE_NOTE_FIELD, "")}
+    assert [*asked] == open_rows[:1] and sorted(noted) == open_rows[1:]
+    assert f"{len(open_rows)} 行" in asked[open_rows[0]] and all(f"原第 {first + open_rows[0]} 行所提" in noted[at] for at in open_rows[1:])
 
 
 # Only the bank's word alone states a reversal (ruling of 2026-12-29) ------------------------------------------------

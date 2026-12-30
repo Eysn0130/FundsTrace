@@ -324,6 +324,9 @@ SPEAKS_BESIDE = ("本行的文字里提到冲正、撤销一类字样，又写�
 # A row whose payment is not the plain opposite before it: the bank printed both alike, or the serials differ.
 ONCE_BESIDE = ("本行写有冲正、撤销一类字样，原第 {} 行金额相同，可能是被它冲掉的那一笔；"
                "原表的余额和流水号都证明不了，两行都已照常计入")
+# The same beside a row the table says failed: nothing left the account, so nothing came back either.
+ONCE_BESIDE_FAILED = ("本行写有冲正、撤销一类字样，原第 {} 行金额相同，但原表写明那一笔没有办成；"
+                      "看不出本行是冲掉它、没有动钱，还是另一笔收付，本行已照常计入")
 TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
@@ -564,7 +567,10 @@ def once_read(cells):
         named = [part for part in parts if words.search(part) or _REVOKED.search(part)]
         return (len(parts) > 1 and bool(named) and all(re.search(r"[\u4e00-\u9fff]{4}", part) for part in named)
                 and any(part not in named and _KIND_ELSE.search(part) for part in parts))
-    text = failed.sub(" ", negated.sub(" ", "；".join(filter(None, cells))))
+    text = "；".join(filter(None, cells))
+    for none in (_TICKET_TAKEN_BACK, _OF_REVERSALS, _NO_REVERSAL):  # 反冲正, 可撤销存款: that these are none was ruled.
+        text = none.sub(" ", text)
+    text = failed.sub(" ", negated.sub(" ", text))
     if table_status.action(text) in {"hold", "unclear"}:
         return ""
     if any(words.search(cell) or _REVOKED.search(not_revoked.sub(" ", cell)) for cell in text.split("；") if not either(cell)):
@@ -604,6 +610,7 @@ def charge(text):
     word of a reversal (冲正手续费), with that word before it; None where it is neither."""
     if not _later_words():
         return None
+    text = _one_spelling(text)
     if charge_of_reversal(text):
         found = _CHARGE_OF.search(_NEGATED.sub(" ", text))
         # What is given back or taken for it (退冲正手续费, 收取冲正手续费) is a payment of its own.
@@ -636,7 +643,7 @@ def customers_sentence(heading, text):
     left = _SPREAD.sub(r"\1\2", _one_spelling(text))
     if original_number(text) and not customers:
         # Nothing may be left beside the bank's word, the number and what it is called.
-        left = _NUMBER_NAMED.sub(" ", left)
+        left = _NUMBER_NAMED.sub(" ", left.replace(original_number(left), " ") if original_number(left) else left)
     for pattern in (words, _REVOKED, _OFFSET, _LATER_REVERSAL, _LATER_OFFSET, _NEUTRAL):
         left = pattern.sub(" ", left)
     return bool(left.strip())
@@ -656,7 +663,8 @@ def speaks_of_a_reversal(heading, text):
     for cell in _SPREAD.sub(r"\1\2", _one_spelling(text)).split("；"):
         if not (reversal(cell) or offset(cell)):
             continue
-        left = _NUMBER_NAMED.sub(" ", cell) if original_number(cell) else cell
+        # The number leaves whole, whatever its letters and dashes (SYN-LONG-7).
+        left = _NUMBER_NAMED.sub(" ", cell.replace(number, " ")) if (number := original_number(cell)) else cell
         # 货款冲销 may settle a debt; 冲正-货款 names what the bank took back.
         if not _BANKS_WORD.match(cell) and _COUNTER_WORDS.search(left):
             return True
@@ -3524,6 +3532,21 @@ def _before(fact, ledgers, excluded=(), within=ADJACENT_DAYS):
             yield other
 
 
+def _bearing(fact, ledgers, excluded):
+    """The payments of the week before a row that bear its serial and are of its book and amount, whichever way their flag
+    says: some banks copy it onto what takes the payment back. A short counter starts again each day."""
+    rows = ledgers.rows[_book(fact)]
+    found = []
+    for other in reversed(rows[:bisect_right(rows, ledgers.moment(fact), key=ledgers.moment)]):
+        if _days(other, fact) > ADJACENT_DAYS:
+            break
+        if (other is not fact and other["amount"] == fact["amount"] and _issued(other) == _issued(fact) and not _says(other)
+                and (other["path"], other["row"]) not in excluded and _pairable(other)
+                and (_serial(_issued(fact)) or other["time"][:10] == fact["time"][:10])):
+            found.append(other)
+    return found
+
+
 def _bare(text):
     return re.sub(r"[\W_]", "", _one_spelling(text)).casefold()
 
@@ -3542,13 +3565,12 @@ def _settle_sentences(facts, ledgers, taken):
         said, number = fact["mentions"], original_number(fact["mentions"])
         head = _BANKS_WORD.match(said)
         rest = _bare(said[head.end():]) if head else ""
-        bearing = [other for other in _before(fact, ledgers, taken) if _issued(fact) and _issued(other) == _issued(fact)
-                   and (_serial(_issued(fact)) or other["time"][:10] == fact["time"][:10])]
+        bearing = _bearing(fact, ledgers, taken) if _issued(fact) else []
 
         def one_serial(other):
-            """The only payment that bears the serial of the row; the balance moves by the amount, back (ruling of 2026-12-30)."""
-            return (not number and len(bearing) == 1 and other is bearing[0] and not _apart_by_name(other, fact) and bool(ledgers.balance(fact))
-                    and ledgers.went(fact) == _turned(ledgers.way(other)))
+            """The payment that bears the serial of the row; the balance moves by the amount, back (ruling of 2026-12-30)."""
+            return (not number and any(other is item for item in bearing) and all(not _apart_by_name(item, other) for item in bearing) and not _apart_by_name(other, fact) and bool(ledgers.balance(fact))
+                    and (ledgers.went(fact) == _turned(ledgers.way(other)) or bool(ledgers.balance(other)) and ledgers.returned(other, fact)))
 
         def proved(other):
             if one_serial(other):
@@ -3558,7 +3580,7 @@ def _settle_sentences(facts, ledgers, taken):
             if number:
                 return _issued(other) == number
             return bool(rest) and rest in map(_bare, other.get("said") or ())
-        if other := next(filter(proved, _before(fact, ledgers, taken, None if number or rest else ADJACENT_DAYS)), None):
+        if other := next(filter(proved, (*_before(fact, ledgers, taken, None if number or rest else ADJACENT_DAYS), *bearing)), None):
             fact["reversal"] = True
             pair = {(fact["path"], fact["row"]): other["row"], (fact["path"], other["row"]): fact["row"]}
             found.update(pair)
@@ -3648,20 +3670,49 @@ def _settle_unprinted(facts, ledgers, taken):
 
 
 def _once_paired(facts, ledgers, taken, again):
-    """{(path, row): the row of its payment}: what the reading before v25 would settle of the rows still open. None of
-    them may count in silence. ``again``: the ledgers of other facts, read as these are."""
+    """{(path, row): the row of its payment}: what the reading before v25 would settle of the rows still open, and for each
+    other one the payment beside it that it asked about: of its book and amount, at most a week before it or of its day,
+    one written the other way before others. None of them may count in silence (rulings of 2026-12-30). ``again``: the ledgers of other facts, read as these are."""
     once = {(fact["path"], fact["row"]): fact["once"] for fact in facts if fact.get("once") and not _says(fact) and _pairable(fact)
             and (fact["path"], fact["row"]) not in taken}
     if not once:
         return {}
     facts = [{**fact, once[fact["path"], fact["row"]]: True} if (fact["path"], fact["row"]) in once else fact for fact in facts]
-    return {key: row for key, row in _told_pairs(facts, again(facts), taken).items() if key in once}
+    ledgers, doubts = again(facts), {}
+    found = {key: row for key, row in _told_pairs(facts, ledgers, taken, doubts).items() if key in once}
+    for back in facts:
+        key = back["path"], back["row"]
+        if key not in once or key in found:
+            continue
+        beside = [fact for fact in ledgers.rows[_book(back)] if fact["amount"] == back["amount"] and not _says(fact) and _pairable(fact)
+                  and (fact["path"], fact["row"]) not in taken
+                  and 0 <= _days(fact, back) <= ADJACENT_DAYS] if key in ledgers.line else []
+        if beside:
+            found[key] = min(beside, key=lambda fact: (ledgers.way(fact) == ledgers.way(back), _apart_by_name(fact, back), _days(fact, back),
+                                                       abs(ledgers.place(fact) - ledgers.place(back))))["row"]
+    return found
+
+
+def _once_failed(facts, idle, taken):
+    """{(path, row): the failed row before it}: the rows the reading before v25 took for a reversal, beside a row of their
+    book and amount that the table says failed. That reading left them out with it; now they count, and ask."""
+    waiting, found = defaultdict(list), {}
+    for fact in idle:
+        if not _says(fact) and fact["time"] and fact["amount"]:
+            waiting[_book(fact), fact["amount"]].append(fact)
+    for back in facts if waiting else ():
+        if back.get("once") and not _says(back) and _pairable(back) and (back["path"], back["row"]) not in taken:
+            before = [fact for fact in waiting[_book(back), back["amount"]]
+                      if 0 <= _days(fact, back) <= ADJACENT_DAYS and _order(fact) < _order(back)]
+            if before:
+                found[back["path"], back["row"]] = max(before, key=lambda fact: (not _apart_by_name(fact, back), _order(fact)))["row"]
+    return found
 
 
 def _settle_labels(facts, ledgers, taken, beside):
     """{(path, row): its partner's row} of the rows under a label of two kinds that a payment is proved for, both of one
     serial, the balance back where it stood before that very payment: ``beside``, the payment stands directly before the
-    row, however many others bear its serial; else it is the only free one that does. No pair stands between two parties. Neither the serial nor the balance
+    row, whoever else bears its serial; else none that bears it is of another party. No pair stands between two parties. Neither the serial nor the balance
     settles it alone: of 409 real rows with the serial of an equal payment 19 had the balance back (2026-12-29). A short
     counter starts again each day. No row of ``taken`` is part of such a pair, and the pair is the one that was proved."""
     found, taken = {}, set(taken)
@@ -3670,15 +3721,14 @@ def _settle_labels(facts, ledgers, taken, beside):
         key = fact["path"], fact["row"]
         if key in taken:
             continue
-        fitting = [other for other in _before(fact, ledgers, taken) if _issued(other) == _issued(fact)
-                   and (_serial(_issued(fact)) or other["time"][:10] == fact["time"][:10])
-                   and _one_party(other, fact)]
+        fitting = [other for other in _bearing(fact, ledgers, taken) if not _apart_by_name(other, fact)]
         if beside:
             fitting = [other for other in fitting if ledgers.place(fact) - ledgers.place(other) == 1 and ledgers.balance(other) is not None and not any(
                 min(other["row"], fact["row"]) < row < max(other["row"], fact["row"]) for row in ledgers.loose.get(fact["path"], ()))]
-        if len(fitting) == 1 and ledgers.returned(fitting[0], fact):
+        back = [other for other in fitting if ledgers.balance(other) is not None and ledgers.returned(other, fact)]
+        if back and all(not _apart_by_name(other, back[0]) for other in fitting):
             fact["reversal"] = True
-            pair = {key: fitting[0]["row"], (fact["path"], fitting[0]["row"]): fact["row"]}
+            pair = {key: back[0]["row"], (fact["path"], back[0]["row"]): fact["row"]}
             found.update(pair)
             taken.update(pair)
     return found
@@ -3686,8 +3736,7 @@ def _settle_labels(facts, ledgers, taken, beside):
 
 def _labels_beside(facts, paired, ledgers, once):
     """{(path, row) under a label of two kinds: what is asked about it}. The row counts, and asks only where a payment
-    before it fits: under one serial, where one of the two prints none, or where the balance is back though the serials
-    differ. Each names the nearest payment not named yet, each payment once. Beyond 20 rows of one label in a table the first
+    before it fits, one under its serial, without any or with the balance back before others. Each names the nearest payment not named yet, each payment once. Beyond 20 rows of one label in a table the first
     of them asks for all, with their number and their sum, and each other one names its payment and that question."""
     asked, used = defaultdict(list), set(paired)
     for fact in sorted((fact for fact in facts if fact.get("label") and not fact.get("reversal") and _pairable(fact)
@@ -3695,8 +3744,9 @@ def _labels_beside(facts, paired, ledgers, once):
                        key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))):
         if (fact["path"], fact["row"]) in used:
             continue
-        other = next((other for other in _before(fact, ledgers, used) if not (_issued(fact) and _issued(other))
-                      or _issued(fact) == _issued(other) or ledgers.returned(other, fact)), None)
+        fitting = [*_before(fact, ledgers, used)]
+        other = next((other for other in fitting if not (_issued(fact) and _issued(other))
+                      or _issued(fact) == _issued(other) or ledgers.returned(other, fact)), fitting[0] if fitting else None)
         if other is None and (row := once.get((fact["path"], fact["row"]))) and (fact["path"], row) not in used:
             other = next(other for other in ledgers.rows[_book(fact)] if other["row"] == row)
         if other:
@@ -3709,7 +3759,9 @@ def _labels_beside(facts, paired, ledgers, once):
             continue
         named = "、".join(f"第 {fact['row']} 行对第 {other['row']} 行" for fact, other in pairs[:LABEL_QUESTIONS])
         first = pairs[0][0]["row"]
-        found.update({(path, fact["row"]): LABEL_FOLLOWS.format(label=label[:40], other=other["row"], first=first) for fact, other in pairs[1:]})
+        # One question, one dot: the others say in a note where it stands (ruling of 2026-12-30).
+        found.update({(path, fact["row"]): {"role": None, "note": LABEL_FOLLOWS.format(label=label[:40], other=other["row"], first=first)}
+                      for fact, other in pairs[1:]})
         found[path, first] = LABEL_BESIDE.format(
             label=label[:40], count=len(pairs), sum=f"{sum(Decimal(fact['amount']) for fact, _ in pairs):.2f}{' ' + currency if currency else ''}", named=named)
     return found
@@ -5458,6 +5510,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         formerly = {**unread_pairs, **formerly}
         formerly |= _once_paired(unwatched, ledgers, {*settled, *held_never, *apart, *paired},
                              lambda read: _Ledgers(read, majorities, owing, constant, (*failed, *refused)))
+    beside_failed = _once_failed(unwatched, idle, {*settled, *held_never, *paired}) if PAIRS and idle else {}
     left, undone = of_told(_undone(facts, idle, {**paired, **never, **held_never}, lambda fact: (
         not watched(fact) and (fact["path"], fact["row"]) not in apart), owing) if idle and PAIRS else {})
     paired |= left
@@ -6014,9 +6067,17 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
     for key, row in _named_beside(facts, paired, ledgers).items() if PAIRS else ():
         (held_marks if watched_rows[key] else marks).setdefault(key, {"why": NAMED_BESIDE.format(f"第 {row} 行")})
     for key, why in _adjusted_beside(facts, {**paired, **rescue}, ledgers, formerly).items() if PAIRS else ():
-        mark = (held_marks if watched_rows[key] else marks).setdefault(key, {"why": why})
+        found = held_marks if watched_rows[key] else marks
+        if isinstance(why, dict):  # Another row of the label asks for this one too.
+            found.setdefault(key, why)
+            continue
+        mark = found.setdefault(key, {"why": why})
         if not mark.get("suspect"):  # A 冲账 whose own words, number or balance point at one row asks about that one already.
             mark.setdefault("why", why)
+    for key, row in beside_failed.items():
+        found = held_marks if watched_rows[key] else marks
+        if key not in paired and key not in rescue and not (found.get(key) or {}).get("why") and not (found.get(key) or {}).get("role"):
+            found.setdefault(key, {})["why"] = ONCE_BESIDE_FAILED.format(row)
     rescue = {key: partner for key, partner in rescue.items() if watched_rows[key] or watched_rows[key[0], partner]}
     for found, pairs in ((rivals, paired), (held_rivals, rescue)):
         for key, row in found.items():

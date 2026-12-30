@@ -21,6 +21,12 @@ SHEETS = {
     "whose book it is": (SIDES, ""),
     **{said: (statement(said), sign.UNDOES_BESIDE.split("{}")[0]) for said in ("账务调整", "冲借", "撤销/退款")},
     "冲账": (purchase("冲账"), sign.UNDOES_BESIDE.split("{}")[0]),
+    # Payment and reversal printed alike, with 0 for a balance, and the balances about them don't tell.
+    "two rows printed alike": ([["交易时间", "借贷标志", "交易金额", "账户余额", "对方账号", "对方户名", "交易流水号", "摘要说明"],
+                                ["2025-03-01 09:00:00", "进", "1000.00", "1000.00", PARTY, "合成乙", "S20250301000001", "货款"],
+                                ["2025-03-02 10:00:00", "出", "50.00", "0.00", PARTY, "合成乙", "S20250302000001", "货款"],
+                                ["2025-03-02 10:00:20", "出", "50.00", "0.00", PARTY, "合成乙", "S20250302000002", "交易对手:合成乙，冲销 第三季度货单"],
+                                ["2025-03-03 09:00:00", "出", "1.00", "777.00", PARTY, "合成乙", "S20250303000001", "餐费"]], sign.ONCE_BESIDE.split("{}")[0]),
     "every purchase it may mean": (purchase("消费撤销/退货", *["10.00"] * 30), sign.UNDOES_BESIDE.split("{}")[0]),
 }
 

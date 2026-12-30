@@ -1067,6 +1067,8 @@ class Unsaid:
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
                 for asks in (record, other):
+                    if asks["details"].get(sign.SUSPECT_REASON_FIELD, "").startswith(sign.ONCE_BESIDE.partition("{}")[0]):
+                        del asks["details"][sign.SUSPECT_REASON_FIELD], asks["details"][sign.SUSPECT_FIELD]  # The same question once.
                     write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
                         word=record["source_row"], other=other["source_row"]), field="status"))
             for record, (index, text) in region["told"]:
