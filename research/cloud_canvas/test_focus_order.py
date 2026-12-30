@@ -60,6 +60,46 @@ class FocusTest(unittest.TestCase):
         )
         self.assertEqual(delta['edges']['fields'], {'style.endArrow': 1, 'style.lineWidth': 1})
 
+    def test_classify_missing_and_false_as_different_without_disclosing_values(self):
+        def model(selected):
+            rows = []
+            for key, value in zip('abcde', selected, strict=True):
+                item = dict(id=key, style=value)
+                rows.append([item.get(col) for col in MODEL])
+            return surface(*rows)
+
+        a = model(
+            [
+                {},
+                dict(selected=False),
+                dict(selected=None),
+                dict(selected={'stroke': 'red'}),
+                dict(selected=0),
+            ]
+        )
+        b = model(
+            [
+                dict(selected={}),
+                {},
+                dict(selected=False),
+                dict(selected={'stroke': 'green'}),
+                dict(selected=True),
+            ]
+        )
+        delta = changed(a, b, 'model', set(), set())['edges']
+        self.assertEqual(delta['items'], 5)
+        self.assertEqual(delta['fields'], {'style.selected': 4, 'style.selected.stroke': 1})
+        self.assertEqual(
+            delta['types'],
+            {
+                'style.selected absent -> object': 1,
+                'style.selected false -> absent': 1,
+                'style.selected null -> false': 1,
+                'style.selected.stroke string -> string': 1,
+                'style.selected number -> true': 1,
+            },
+        )
+
     def test_saved_page_includes_raw_fields_time_appearance_and_membership(self):
         expected = {
             '7': dict(fields={'交易金额': '0.07', '交易币种': 'CNY', '交易时间': '2026-02-01 12:00:00'})

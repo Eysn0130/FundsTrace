@@ -132,7 +132,7 @@ def draw_changes(live, frames):
     return {k: pixels(frames['native'], v) for k, v in dict(frames, live=live).items() if k != 'native'}
 
 
-def inspect(page, args, fixture, orders, label, replay, base, url, donors=None):
+def inspect(page, args, fixture, orders, label, replay, base, url, donors=None, *, after_fan=None):
     accounts, records, peers, number = fixture
     page.set_default_timeout(180000)
     errors = []
@@ -178,6 +178,8 @@ def inspect(page, args, fixture, orders, label, replay, base, url, donors=None):
             selected = {k: r for k, r in records.items() if kind in r['who']}
             assert len(selected) == (2 if kind == 'unknown' else args.size)
             name = f'{walk} {kind}'
+            if kind == 'fan' and after_fan is not None:
+                prior = page.evaluate("window.canvasHover?.drawn ?? null")
             observed = action(page, events, kind, selected, args.all_pages)
             sample = samples[name] = capture(page, False, args)
             visual = observed.pop('view')
@@ -187,6 +189,8 @@ def inspect(page, args, fixture, orders, label, replay, base, url, donors=None):
             reads[name] = observed
             if kind == 'fan':
                 samples[name + ' selected'] = capture(page, True, args)
+                if after_fan is not None:
+                    after_fan(page, samples[name + ' selected'], prior)
             emit(
                 arm='JS' if base else 'Rust',
                 order=label,
@@ -248,6 +252,18 @@ def fields(a, b, prefix=''):
             yield field
 
 
+def value_kind(item, path):
+    # Preserve the difference between a missing style property, explicit
+    # false and a real object without including source values in a log.
+    for part in path.split('.'):
+        if not isinstance(item, dict) or part not in item:
+            return 'absent'
+        item = item[part]
+    if item is None or isinstance(item, bool):
+        return json.dumps(item)
+    return {int: 'number', float: 'number', str: 'string', list: 'array', dict: 'object'}[type(item)]
+
+
 def item_sets(a, b, expected):
     indices = {}
     report = {}
@@ -273,14 +289,23 @@ def changed(left, right, kind, current, history, expected=None, indices=None):
         if expected is not None:
             assert len(a) == expected
         counts = Counter()
+        value_types = Counter()
         keys = set()
         for key, x in a.items():
             delta = list(fields(x, b[key]))
             if delta:
                 keys.add(key)
                 counts.update(delta)
+                if kind == 'model':
+                    for field in delta:
+                        value_types[
+                            field + ' ' + value_kind(x, field) + ' -> ' + value_kind(b[key], field)
+                        ] += 1
         if keys:
             values = dict(items=len(keys), fields=dict(sorted(counts.items())))
+            if value_types:
+                assert sum(value_types.values()) == sum(counts.values())
+                values['types'] = dict(sorted(value_types.items()))
             if name == 'edges':
                 values.update(inCurrent=len(keys & current), outsideSeen=len(keys - history))
             if indices is not None:

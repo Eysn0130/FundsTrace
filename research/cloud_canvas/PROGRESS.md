@@ -187,3 +187,11 @@ The [camera controls](ORDER.md) ran at 1000 and 1001 relationships. All eight sa
 [The first independent drawer walk](ORDER.md#first-equal-order-failure-after-a-drawer-close) failed even at equal projection order. On both walks of the 1000 case the post-close fan bitmap differed by 103353 pixels on A and 103356 on B. The other comparisons at equal order matched, including the table bodies.
 
 The 1001 walk, account and direct pan controls are in progress. Next isolate hover completion on each renderer with the same wire order. Keep initial failures and continue the large crossed comparisons, access and main V6 trials.
+
+## M83 · 2026-12-30 UTC · continued selection evidence
+
+At 1001 relationships both [two-walk equal-order comparisons](ORDER.md#first-equal-order-failure-after-a-drawer-close) also failed on the selected fan image only. Across natural orders the first mixed view agreed on every model. The next mixed view retained a difference on 160 edge models in style.selected only, with equal paint and pixels.
+
+The new [post-close test](ORDER.md#isolating-the-hover-repaint) switches the existing hover script on each renderer after obtaining a common order. Its first unit test reused a dictionary after consuming its draw count and failed with a missing key. The observer now checks its complete input without mutation. The two new tests, eleven focus tests and five projection tests passed. The test-only data URI uses a generated in-memory PNG. No picture or raw data is included.
+
+Account and direct pan pilots are running. Next run the hover control and the 7999, 8000 and 8001 traversal and full-page tests in separate browsers, keeping strict failures and remaining V6 work independent.

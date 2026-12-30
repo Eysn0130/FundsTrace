@@ -40,3 +40,40 @@ Each strict run exited 1. The crossed JS-only and Rust-only changes exactly repr
 ## First equal-order failure after a drawer close
 
 With 1000 relationships, two walks in each of four fresh browsers checked the initial page mode up to page two, 14 page views and four original articles per browser. They matched all checked fields, raw table bodies, model and shape descriptions, camera and center picks on each common sequence. The same-order comparison **failed** after selecting the fan, visiting its drawer and closing it. The live frame differed by 103353 pixels on A and 103356 on B on both walks. The other eight cameras per comparison agreed. The full JS and Rust paths differ in several ways, including the optional guarded repaint after hover. The camera-only control above cannot explain this result.
+
+At 1001 the post-close frame also differed at equal order on both walks, by 11238 pixels on A and 10770 on B. Those were the only changed fields at equal order. Both walk commands exited 1 at the equal-order assertion. These frames are outside the pre-pick camera measurements in [the timing study](BOUNDARY.md).
+
+**Across natural orders in the drawer walks.** Active counts the focused directions. Selected here means after the drawer closes. Other camera names refer to the view before the indicated pick. No page or article fields differed. The two independent projections in this 1001 test used disjoint sets of 80 directions at the fan, unlike the two projections in the earlier camera-only test. At the next camera 77 directions per arm still belonged to that fan. There were 154 changed edge paints, all off the current view. At the next mixed camera only the model's `style.selected` field differed on those original 160 keys. The current focus sets, measured shape fields and mixed bitmap agreed. A changed digest alone cannot show whether the viewer saw a difference.
+
+| N | Visit | Active A / B | Focus Δ | MN | ME | SN | SE | Live |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1000 | 1 mixed | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1000 | 1 edge | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1000 | 1 fan | 1 / 1 | 0 | 0 | 0 | 0 | 0 | 10550 |
+| 1000 | 1 fan selected | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 110087 |
+| 1000 | 1 unknown | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1000 | 2 mixed | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1000 | 2 edge | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1000 | 2 fan | 1 / 1 | 0 | 0 | 0 | 0 | 0 | 10550 |
+| 1000 | 2 fan selected | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 110087 |
+| 1000 | 2 unknown | 0 / 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1001 | 1 mixed | 3 / 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1001 | 1 edge | 4 / 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1001 | 1 fan | 1 / 1 | 0 | 0 | 0 | 0 | 0 | 16077 |
+| 1001 | 1 fan selected | 80 / 80 | 160 | 0 | 160 | 0 | 160 | 186786 |
+| 1001 | 1 unknown | 80 / 80 | 154 | 0 | 160 | 0 | 154 | 0 |
+| 1001 | 2 mixed | 3 / 3 | 0 | 0 | 160 | 0 | 0 | 0 |
+| 1001 | 2 edge | 4 / 4 | 0 | 0 | 160 | 0 | 0 | 0 |
+| 1001 | 2 fan | 1 / 1 | 0 | 0 | 160 | 0 | 0 | 16077 |
+| 1001 | 2 fan selected | 80 / 80 | 160 | 0 | 160 | 0 | 160 | 186786 |
+| 1001 | 2 unknown | 80 / 80 | 154 | 0 | 160 | 0 | 154 | 0 |
+
+## Isolating the hover repaint
+
+```bash
+python -B "$R/test_fan_close.py"
+python -B "$R/fan_close_lab.py" --wasm "$W" --n 1000 --size 501 --strict
+python -B "$R/fan_close_lab.py" --wasm "$W" --n 1001 --size 501 --strict
+```
+
+This is a third experiment. Each run observes one natural projection sequence on full JS and replays it on three new browsers, recomputing and verifying the graph each time. The loopback document handler toggles only the existing workbench hover script for each renderer. Each arm makes a single walk. The fan close is captured before redrawing. Raw uses G6's full draw. Viewport draws with the application's visible group and reading order. Both must reproduce on a second draw, preserving all models, shape checks, camera, focus and hit evidence. The following unknown visit starts from a controlled viewport draw, so it cannot serve as a natural-order control. Later model reports also identify changed property types without logging their contents.
