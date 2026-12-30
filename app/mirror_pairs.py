@@ -150,7 +150,8 @@ from .table_import import _ISO_CURRENCIES
 # v83: nothing two books with a relation may have between them is counted twice in silence, and all of it is one question of the
 # couple (mirror_couples). A card the account table alone gives to one account with a book here names that book for mirror_named.
 # v84: equal payments between two whole books of which one names the other, as many as receipts and each beside its own, are
-# proved as a set by their count (mirror_named._sets).
+# proved as a set by their count (mirror_named._sets). A pair of two books without a relation is asked about where each is the
+# only row the other may be: two such pairs within a minute, or one within three seconds (mirror_couples).
 POLICY = "ledger-mirror-pairs-v84"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
@@ -5005,6 +5006,8 @@ class _Classes:
         self.case_id = case_id
         self.retired = set()
         self.sets = []  # [the records of each set mirror_named proved by its count]
+        self.lonely = set()  # the records that wait though only amounts and times bring their two books together (mirror_couples)
+        self.beside = defaultdict(set)  # {record of a clear pair: rows of one amount it could be one with as well}
         self.coupled = set()  # the records that wait for the relation of their two books (mirror_couples)
         self.left_out = set()  # (payment, receipt) of _left_out: no relation ties them, so they are asked about by themselves
         self.kept = same_side_representatives(case_id)
@@ -5646,6 +5649,14 @@ def rebuild(case_id):
     groups = _with_meetings(case_id, classes, settled, frozenset(apart), groups)
     # Of what is still open, one payment the two books write in unlike amounts, or with neither naming the other.
     groups, behind = mirror_unequal.with_leads(case_id, classes, settled, frozenset(apart), groups)
+    for group in groups if classes.lonely or classes.beside else ():
+        if group["verdict"] is None:
+            members = set(map(classes.rep, group["members"]))
+            if members <= classes.lonely:
+                # Such a question leans to neither answer.
+                group["score"], group["facts"]["only_amount_and_time"] = 50, True
+            if beside := set().union(*(classes.beside.get(member, ()) for member in members)) - members:
+                group["facts"]["beside"] = sorted(beside)
     _note_serials(case_id, groups, serials)
     _note_unnamed(case_id, groups, classes)
     for group in groups:

@@ -7,7 +7,9 @@ Two parts:
   the case explains and enough speaks for the two: ``DAYS`` days with ``AMOUNTS`` amounts on which ``FIT`` of one side's rows
   have a counterpart, the other holder's name beside a number, or one bank number on both rows. Of such a couple nothing stays
   silent that fits by amount, side and time (``WITHIN``, or the day where a row has no clock), unless one of the rows names
-  somebody else. Nothing is folded for it, however well it fits: money sent on through two further accounts of the same
+  somebody else. Of two books without a relation, two pairs of which each row is all the other may be, within a minute (``ALONE``), make
+  one; a single such pair waits where the clocks are ``AT_ONCE``, in a question that leans to neither answer. Nothing is folded
+  for any of it, however well it fits: money sent on through two further accounts of the same
   people at the same second reads just the same.
 - ``summary``, ``questions`` and ``answered``: the open questions whose rows stand in the same two books, taken together. One
   answer is written as an answer to each of them (mirror_pairs._checked_couple), and says nothing of what a later file brings.
@@ -22,6 +24,10 @@ from . import account_keys, db, mirror_cards, mirror_pairs
 
 DAYS, AMOUNTS, FIT = 3, 3, (8, 10)
 WITHIN = timedelta(minutes=10)
+# Seconds: two pairs of books without a relation this near make one, and a single pair AT_ONCE has a question of its own. Of single
+# pairs further apart three in four only happen to look alike (clocks moved by an hour, two hours and a day, real case, 2026-12-30).
+ALONE, AT_ONCE = 60, 3
+MARGIN = 10  # Seconds by which every other possible counterpart must stand further off than the nearest, for a pair to be clear.
 _NEAR = int(mirror_pairs.TOLERANCE.total_seconds()) + 59
 _WIDE = int(WITHIN.total_seconds()) + 59
 
@@ -84,27 +90,34 @@ def _relations(case_id, links):
     return {(row["one"], row["two"]) for row in found if all(len(meets[number]) == 1 for number in (row["one_writes"], row["two_writes"]) if number)}
 
 
-def read(case_id, links, classes, settled, asked, census=None):
-    """[(payment row, receipt row)] that wait. ``settled``: the records decided; ``asked``: those that wait already: two of them
-    keep the question they have. ``census``: {what became of a pair: how many}."""
+def _rows_that_fit(case_id, links, classes, settled, related, census):
+    """[(what the two books are to each other, payment row, receipt row)] of opposite rows nothing written on them speaks against."""
     from . import event_resolution
-    named = _named(case_id, links)
-    related = named | _relations(case_id, links)
     columns = lambda pairs: [[one for one, _ in pairs], [two for _, two in pairs]]
     couples = db.q_raw(f"""with {mirror_cards._MOVES},{_SAID}, related as (select unnest(?::varchar[]) one,unnest(?::varchar[]) two),
             of_books as (select one own from related union select two from related), all_said as (select * from said),
-            near as ({_met(_NEAR, "p.number<>'' and r.number<>''")}),
+            near as ({_met(_NEAR, "p.number<>'' and r.number<>'' or p.names is null and r.names is null and abs(epoch(p.clock)-epoch(r.clock))<=" + str(ALONE))}),
             wide as ({_met(_WIDE, "p.own in (select own from of_books) and r.own in (select own from of_books)")}),
             days as (select p.id payer,r.id payee,p.own paid,r.own got,p.number to_number,r.number from_number,p.amount,p.clock,86400.0 gap
                 from all_said p join all_said r on p.paying and not r.paying and p.amount=r.amount and p.currency=r.currency and p.clock::date=r.clock::date
                 where p.own<>r.own and (p.names is null or p.names=r.own) and (r.names is null or r.names=p.own)
                     and (p.clock=date_trunc('day',p.clock) or r.clock=date_trunc('day',r.clock))
-                    and p.own in (select own from of_books) and r.own in (select own from of_books))
-        select payer,payee,paid,got,min(gap) gap,bool_or(to_number is null) to_named,bool_or(from_number is null) from_named,
-                (least(paid,got),greatest(paid,got)) in (select (one,two) from related) related
-            from (select * from near union all select * from wide union all select * from days) group by payer,payee,paid,got""",
+                    and p.own in (select own from of_books) and r.own in (select own from of_books)),
+            -- Rows without a clock: the only payment and the only receipt of an amount on a day, each the only row of it in its book.
+            once as (select amount,currency,clock::date on_day,min(id) filter (where paying) payer,min(id) filter (where not paying) payee from said where names is null
+                group by all having count(distinct id) filter (where paying)=1 and count(distinct id) filter (where not paying)=1
+                    and bool_or(clock=date_trunc('day',clock))),
+            in_book as (select own,amount,currency,clock::date on_day from moves where not inside group by all having count(distinct id)=1),
+            lone as (select distinct p.id payer,r.id payee,p.own paid,r.own got,p.number to_number,r.number from_number,p.amount,p.clock,86400.0 gap
+                from once o join all_said p on p.id=o.payer and p.names is null join all_said r on r.id=o.payee and r.names is null
+                    join in_book a on a.own=p.own and a.amount=o.amount and a.currency=o.currency and a.on_day=o.on_day
+                    join in_book b on b.own=r.own and b.amount=o.amount and b.currency=o.currency and b.on_day=o.on_day
+                where p.own<>r.own)
+        select payer,payee,paid,got,min(gap) gap,bool_or(to_number is null) to_named,bool_or(from_number is null) from_named,bool_or(lone) lone
+            from (select *,false lone from near union all select *,false from wide union all select *,false from days union all select *,true from lone)
+            group by payer,payee,paid,got order by all""",
                        [*_asked_of(case_id, links), *columns(sorted(related))])
-    couples = [one for one in couples if settled.isdisjoint((one["payer"], one["payee"])) and not {one["payer"], one["payee"]} <= asked]
+    couples = [one for one in couples if settled.isdisjoint((one["payer"], one["payee"]))]
     if not couples:
         return []
     ids = sorted({one[side] for one in couples for side in ("payer", "payee")})
@@ -114,11 +127,7 @@ def read(case_id, links, classes, settled, asked, census=None):
     rows = {row["id"]: row for row in mirror_cards._read_open(case_id, dict.fromkeys(ids, (None, None, False)))
             if row["id"] not in own and row["id"] not in paired and row["event"] != "confirmed" and classes.rep(row["id"]) == row["id"]}
     dated, references = mirror_cards._dated(case_id, list(rows.values())), event_resolution.declared_references(case_id, list(rows))
-    apart, holders, fitting = mirror_cards._Names(links), {}, []
-    def called(name, book):
-        if book not in holders:
-            holders[book] = {mirror_cards._unmarked(one) for one in mirror_cards._holders(links.holders(book))}
-        return bool(name) and mirror_cards._unmarked(name) in holders[book]
+    apart, fitting = mirror_cards._Names(links), []
     for one in couples:
         payer, payee = rows.get(one["payer"]), rows.get(one["payee"])
         if (payer is None or payee is None or payer["basis"] != payee["basis"] or not mirror_pairs._may_meet(payer, payee, dated, WITHIN)
@@ -129,27 +138,101 @@ def read(case_id, links, classes, settled, asked, census=None):
             if census is not None:
                 census["names somebody else"] += 1
             continue
+        fitting.append(({**one, "books": (min(one["paid"], one["got"]), max(one["paid"], one["got"]))}, payer, payee))
+    return fitting
+
+
+def _alone(fitting, related):
+    """The pairs of two books without a relation of which each row is the only one the other may be: within a minute, or on the
+    day where one has no clock."""
+    near = [one for one, *_ in fitting if one["lone"] or one["gap"] <= ALONE]
+    count = Counter(one[side] for one in near for side in ("payer", "payee"))
+    return [one for one in near if one["books"] not in related and count[one["payer"]] == count[one["payee"]] == 1]
+
+
+def _clear(linked):
+    """{payment: receipt} of the pairs ``linked`` ({payment: {receipt: seconds apart}}) of which each row is the other's nearest,
+    AT_ONCE or less away, with every other one either may be at least MARGIN further off."""
+    back = defaultdict(dict)
+    for payer, receipts in linked.items():
+        for payee, gap in receipts.items():
+            back[payee][payer] = gap
+    found = {}
+    for payer, receipts in linked.items():
+        payee, gap = min(receipts.items(), key=lambda item: (item[1], item[0]))
+        others = [far for one, far in receipts.items() if one != payee] + [far for one, far in back[payee].items() if one != payer]
+        if gap <= AT_ONCE and all(far >= gap + MARGIN for far in others):
+            found[payer] = payee
+    return found
+
+
+def read(case_id, links, classes, settled, asked, apart=frozenset(), census=None):
+    """[(payment row, receipt row)] that wait. ``settled``: the records decided; ``asked``: those that wait already: two of them
+    keep the question they have; ``apart``: the pairs told apart, whose rows are free for others. ``classes.lonely`` takes the records of two books that nothing but amounts and times bring
+    together; ``classes.beside`` {record: the rows it could be one with, had it no clear counterpart}. ``census``: {what became of
+    a pair: how many}."""
+    holders = {}
+    def called(name, book):
+        if book not in holders:
+            holders[book] = {mirror_cards._unmarked(one) for one in mirror_cards._holders(links.holders(book))}
+        return bool(name) and mirror_cards._unmarked(name) in holders[book]
+    related = _named(case_id, links) | _relations(case_id, links)
+    fitting = _rows_that_fit(case_id, links, classes, settled, related, census)
+    more = set()
+    for one, payer, payee in fitting:
         serial = mirror_pairs._evident_serial(payer["trade_no"])
-        if not one["related"] and (serial is not None and serial == mirror_pairs._evident_serial(payee["trade_no"])
-                                   or called(payer["payee_name"], one["got"]) or called(payee["payer_name"], one["paid"])):
-            related.add((min(one["paid"], one["got"]), max(one["paid"], one["got"])))
-        fitting.append((one, payer, payee))
+        if (serial is not None and serial == mirror_pairs._evident_serial(payee["trade_no"])
+                or called(payer["payee_name"], one["got"]) or called(payee["payer_name"], one["paid"])):
+            more.add(one["books"])
+    proper = related | more
+    # Two such pairs within a minute are no chance any more. A number that also meets a third book is no hindrance: the money may
+    # pass through somebody else, so the question leans to neither answer, but it is asked.
+    several = Counter(one["books"] for one in _alone(fitting, proper) if one["gap"] <= ALONE)
+    more |= {books for books, count in several.items() if count > 1}
+    if more - related:
+        # What is further off between these is read only now.
+        related |= more
+        fitting = _rows_that_fit(case_id, links, classes, settled, related, None)
+    single = _alone(fitting, related)
+    alone = {(one["payer"], one["payee"]) for one in single if one["gap"] <= AT_ONCE}
+    if census is not None:
+        census["single, not asked"] += len(single) - len(alone)
+    linked = defaultdict(dict)
+    for one, payer, payee in fitting:
+        if one["books"] in related and frozenset((payer["id"], payee["id"])) not in apart:
+            linked[payer["id"]][payee["id"]] = one["gap"]
+    clear = _clear(linked)
+    taken = {**clear, **{payee: payer for payer, payee in clear.items()}}
     pairs, waiting = [], set(asked)
-    # What stands within two minutes first; what is further off only where neither row has a question by then.
-    for near in (True, False):
+    # What stands within two minutes first; what is further off only where neither row has a question by then; last what nothing
+    # but amount and time brings together.
+    for step in ("two minutes", "further off", "without a relation"):
         added = set()
         for one, payer, payee in fitting:
             both = {payer["id"], payee["id"]}
-            if ((one["gap"] <= _NEAR) is not near or (min(one["paid"], one["got"]), max(one["paid"], one["got"])) not in related
-                    or (both <= waiting if near else both & waiting)):
+            if both <= asked:
                 continue
+            if step == "without a relation":
+                if (payer["id"], payee["id"]) not in alone or both & waiting:
+                    continue
+            elif (one["books"] not in related or (one["gap"] <= _NEAR) is not (step == "two minutes")
+                    or (both <= waiting if step == "two minutes" else both & waiting)):
+                continue
+            elif clear.get(payer["id"]) != payee["id"] and both & taken.keys():
+                # One of them has its clear counterpart: this one is shown beside that question, not drawn into it.
+                for row, other in ((payer["id"], payee["id"]), (payee["id"], payer["id"])):
+                    if row in taken and other not in taken:
+                        classes.beside[row].add(other)
+                continue
+            if one["books"] not in proper:
+                classes.lonely |= both
             added |= both
             pairs.append(({**payer, "other": payer["payee_account"]}, {**payee, "other": payee["payer_account"]}))
         waiting |= added
         if census is not None:
-            census["asked, two minutes" if near else "asked, further off"] += len(added)
+            census["asked, " + step] += len(added)
     if census is not None:
-        census["of books without a relation"] += sum((min(one["paid"], one["got"]), max(one["paid"], one["got"])) not in related for one, *_ in fitting)
+        census["clear pairs"] += len(clear)
     return pairs
 
 
@@ -187,14 +270,20 @@ def summary(case_id, groups):
     """{group: what is asked about its two books altogether} of the open groups among these; and, of one that was answered so,
     how many stand by that answer."""
     found = {}
+    # The rows beside a clear pair are those left over that no question holds.
+    in_question = lambda ids: {row["flow_id"] for row in db.q_raw("""select m.flow_id from mirror_group_members m join mirror_groups g
+        on g.case_id=m.case_id and g.group_key=m.group_key where m.case_id=? and m.flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(ids)])} if ids else set()
     for key, held in questions(case_id, {group["group_key"] for group in groups if group["verdict"] is None}).items():
         if len(held) < 2:
             continue
+        beside = {row for one in held for row in one["facts"].get("beside", ())}
         sums = Counter()
         for one in held:
             sums[one["facts"]["currency"]] += mirror_pairs.Decimal(one["facts"]["amount"]) * one["facts"]["pair_count"]
         found[key] = {"id": held[0]["key"], "questions": len(held), "payments": sum(one["facts"]["pair_count"] for one in held),
                       "sums": [{"currency": currency, "amount": format(amount, ".2f")} for currency, amount in sorted(sums.items())],
+                      "leaning": not any(one["facts"].get("only_amount_and_time") for one in held),
+                      "beside": len(beside - in_question(beside)),
                       "uneven": sum(one["oversize"] or not even(one["facts"]) for one in held), "oversize": sum(bool(one["oversize"]) for one in held)}
     answers = _given(case_id) if any(group["verdict"] for group in groups) else {}
     for group in groups:

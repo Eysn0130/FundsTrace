@@ -1,5 +1,6 @@
 """What two books have between them that nobody settled: one question of the couple, answered in one step, and nothing folded before that."""
 from collections import Counter
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -77,8 +78,8 @@ FORMS = {
     "names": lambda: _books(), "no-names": lambda: _books(names=("", "")),
     "marked-name": lambda: _books(names=(NAMES[B] + "（个人）", NAMES[A])),
     "one-sum-twice-a-day": lambda: _books(twice=True),
-    # The amounts come back: else the rule for a named account joins these by itself (test_mirror_named).
-    "one-side-known": lambda: _books(theirs=A, names=("", ""), amounts=[40, 95, 170] * 2),
+    # Without balances: else the rule for a named account joins these by itself (test_mirror_named, test_mirror_named_sets).
+    "one-side-known": lambda: (lambda one, two: ([[*row[:7], "", *row[8:]] for row in one], two))(*_books(theirs=A, names=("", ""), amounts=[40, 95, 170] * 2)),
     "one-side-known-another-name": lambda: _books(theirs=A, names=("欧阳戊己", NAMES[A]), amounts=[40, 95, 170] * 2),
     "receiver-names-nobody": lambda: (lambda one, two: (one, _silent(two, Y)))(*_books(names=("", ""))),
     "payer-names-nobody": lambda: (lambda one, two: (_silent(one, X), two))(*_books(names=("", ""))),
@@ -155,27 +156,15 @@ def test_of_books_with_a_relation_what_fits_within_ten_minutes_waits(client, mak
 
 
 @pytest.mark.parametrize("change,rows", [
-    # Below the limits a name or one bank number still speaks for the two; an amount and a time alone do not.
-    ({"days": 2}, 4), ({"days": 2, "names": ("", ""), "serials": ("7390T41", "7390T41")}, 4), ({"days": 2, "names": ("", "")}, 0),
-    ({"amounts": [50] * 6, "names": ("", "")}, 0),
+    # Below the limits a name or one bank number still speaks for the two, and so do two pairs within a minute; one does not.
+    ({"days": 2}, 4), ({"days": 2, "names": ("", ""), "serials": ("7390T41", "7390T41")}, 4), ({"days": 2, "names": ("", "")}, 4),
+    ({"amounts": [50] * 6, "names": ("", "")}, 12), ({"days": 1, "names": ("", ""), "later": "09"}, 0),
     # Another person's name beside a number, the other side naming nobody here.
     ({"names": ("欧阳戊己", NAMES[A])}, 0),
-], ids=["two-days", "one-bank-number", "two-days-no-name", "one-amount", "another-name"])
+], ids=["two-days", "one-bank-number", "two-days-no-name", "one-amount", "one-day-nine-seconds", "another-name"])
 def test_what_makes_a_couple(client, make_case, change, rows):
     cid = _case(client, make_case, *_books(**change))
     assert _rules(cid) == [] and _asked(cid)[0] == rows
-
-
-def test_a_number_that_meets_two_books_makes_no_couple(client, make_case):
-    one, two = _books(names=("", ""))
-    third = [_row(C, OTHER, 1, "2041-03-01 07:00:00", "50.00", "50.00", "SYN-C0")]
-    for n in range(4):
-        paid, got = _row(A, B, -1, f"2041-03-{3 + n:02d} 16:00:00", f"{300 + 30 * n}.00", "", f"SYN-Q{n}", account=X), _row(C, A, 1, f"2041-03-{3 + n:02d} 16:00:04", f"{300 + 30 * n}.00", "", f"SYN-S{n}", account=Y)
-        paid[NAME] = got[NAME] = ""
-        one.append(paid)
-        third.append(got)
-    cid = _case(client, make_case, one, two, third)
-    assert _rules(cid) == [] and _asked(cid) == (0, None)
 
 
 def test_a_payment_to_somebody_else_is_not_asked_about(client, make_case):
@@ -219,3 +208,89 @@ def test_a_payment_the_books_write_in_unlike_amounts_is_not_in_the_answer(client
     assert len(unlike) == 1 and rows == 14 and couple["questions"] == couple["payments"] == 6
     _answer(client, cid, "same").raise_for_status()
     assert len(_rules(cid)) == 6 and [group["group_key"] for group in _open(cid)] == [unlike[0]["group_key"]]
+
+
+def _strangers(*gaps, ours=X, theirs=Y, names=("", ""), clock="10:00:00"):
+    """Two books with nothing between them but, for each gap in seconds, one payment and one receipt of an amount of its own."""
+    one, two = _books(days=0)
+    for n, gap in enumerate(gaps):
+        at = datetime.fromisoformat(f"2041-03-{5 + 3 * n:02d} {clock}")
+        rows = (_row(A, B, -1, str(at), f"{SPACED[n]}.00", "", f"SYN-U{n}", account=ours), _row(B, A, 1, str(at + timedelta(seconds=gap)), f"{SPACED[n]}.00", "", f"SYN-V{n}", account=theirs))
+        for book_, row, name in zip((one, two), rows, names):
+            row[NAME] = name
+            book_[-1:-1] = [row]
+    return one, two
+
+
+@pytest.mark.parametrize("gaps,more,rows", [
+    ((0,), {}, 2), ((3,), {}, 2), ((3,), {"ours": "", "theirs": ""}, 2),
+    # Most single pairs further apart only happen to look alike.
+    ((4,), {}, 0), ((59,), {}, 0), ((-2,), {}, 2),
+    # Two within a minute are a relation, and what is further off is asked with them.
+    ((40, 50), {}, 4), ((40, 50, 500), {}, 6), ((40, 500), {}, 0), ((3,), {"names": ("欧阳戊己", "")}, 0),
+], ids=["same-second", "three-seconds", "nobody-named", "four-seconds", "a-minute", "receipt-first", "two", "two-and-one-further-off", "one-near", "somebody-else"])
+def test_books_with_nothing_but_an_amount_and_a_time_in_common(client, make_case, gaps, more, rows):
+    cid = _case(client, make_case, *_strangers(*gaps, **more))
+    assert _rules(cid) == [] and _asked(cid)[0] == rows
+    # Whether one or several: nothing but amounts and times speaks for them, and the question leans to neither answer.
+    assert {(group["score_same"], group["facts"].get("only_amount_and_time")) for group in _open(cid)} <= {(50, True)}
+
+
+def test_a_second_payment_that_fits_as_well_makes_no_single_pair(client, make_case):
+    one, two = _strangers(2)
+    one[-1:-1] = [_row(A, B, -1, "2041-03-05 10:00:01", "40.00", "", "SYN-U9", account="6217000000009990009")]
+    one[-2][NAME] = ""
+    cid = _case(client, make_case, one, two)
+    assert _rules(cid) == [] and _asked(cid)[0] == 0
+
+
+def _with_more(*extra):
+    """Six payments and receipts of two books, three seconds apart, and more payments of their amounts: (which, seconds later)."""
+    one, two = _books(amounts=SPACED)
+    for n, (which, later) in enumerate(extra):
+        at = datetime(2041, 3, 3 + which, 10) + timedelta(seconds=later)
+        one[-1:-1] = [_row(A, B, -1, str(at), f"{SPACED[which]}.00", "", f"SYN-MORE{n}", account=X)]
+    return one, two
+
+
+def test_a_row_further_off_is_named_beside_a_clear_pair_and_not_drawn_into_it(client, make_case):
+    # Sixteen seconds after the receipt at the nearest, the pair being three apart.
+    cid = _case(client, make_case, *_with_more((0, 19), (1, 60)))
+    rows, couple = _asked(cid)
+    assert rows == 12 and (couple["payments"], couple["uneven"], couple["beside"]) == (6, 0, 2)
+    assert sorted(len(group["facts"].get("beside", ())) for group in _open(cid)) == [0, 0, 0, 0, 1, 1]
+    spare = {flow_id for group in _open(cid) for flow_id in group["facts"].get("beside", ())}
+    for verdict in ("same", "separate"):
+        _answer(client, cid, verdict).raise_for_status()
+        # No answer is written for a row the question did not hold. Told two, the receipts may be the rows' beside them.
+        assert _asked(cid)[0] == (0 if verdict == "same" else 6)
+        said = {row["flow_id"] for row in db.q_raw("select flow_id from mirror_decision_members where case_id=?", [cid])}
+        assert len(spare) == 2 and not spare & said
+        _answer(client, cid, "open", group=_answered(cid, "separate")[0] if verdict == "separate" else mirror_pairs.fact_groups(cid, sorted(said))[0]).raise_for_status()
+    assert _asked(cid) == (rows, couple)
+
+
+def test_where_two_payments_stand_near_the_receipt_none_is_picked(client, make_case):
+    # Twelve seconds after the receipt: not ten further off than the three of the pair.
+    cid = _case(client, make_case, *_with_more((0, 15)))
+    rows, couple = _asked(cid)
+    assert rows == 13 and (couple["uneven"], couple["beside"]) == (1, 0)
+    [uneven] = [group for group in _open(cid) if len(group["member_ids"]) == 3]
+    _answer(client, cid, "same").raise_for_status()
+    said = {str(row["flow_id"]) for row in db.q_raw("select flow_id from mirror_decision_members where case_id=?", [cid])}
+    assert len(said) == 10 and not said & set(uneven["member_ids"])
+    assert [group["group_key"] for group in _open(cid)] == [uneven["group_key"]]
+
+
+def test_a_number_that_meets_a_third_book_refuses_the_suggestion_and_not_the_question(client, make_case):
+    one, two = _books(names=("", ""))
+    third = [_row(C, OTHER, 1, "2041-03-01 07:00:00", "50.00", "50.00", "SYN-C0")]
+    for n in range(4):
+        paid, got = _row(A, B, -1, f"2041-03-{3 + n:02d} 16:00:00", f"{800 + 80 * n}.00", "", f"SYN-Q{n}", account=X), _row(C, A, 1, f"2041-03-{3 + n:02d} 16:00:04", f"{800 + 80 * n}.00", "", f"SYN-S{n}", account=Y)
+        paid[NAME] = got[NAME] = ""
+        one[-1:-1] = [paid]
+        third.append(got)
+    cid = _case(client, make_case, one, two, third)
+    groups = _open(cid)
+    couples = {couple["id"]: couple for couple in mirror_couples.summary(cid, groups).values()}
+    assert _rules(cid) == [] and sorted((couple["payments"], couple["leaning"]) for couple in couples.values()) == [(4, False), (6, False)]

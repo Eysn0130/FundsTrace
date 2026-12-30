@@ -7861,6 +7861,8 @@ function mirrorGroupBasis(group) {
     facts.ambiguous_accounts && (facts.unnamed || facts.met ? '这些记录可能对应几条，不折叠也不配对' : '号码可能对应多个本方账户，不折叠也不配对'),
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
     facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
+    facts.only_amount_and_time && '除金额和时间外没有别的依据',
+    facts.beside?.length && `另有 ${fmtCount(facts.beside.length)} 行同额流水离得更远`,
     facts.same_serial && '流水号相同', mirrorLeadText(facts.lead)].filter(Boolean).map(text => ` · ${text}`).join('');
   // Two books that write one payment in unlike amounts: each side states its own sum.
   const sums = side => (facts.lead?.[side] || []).map(item => moneyHtml(item.amount, item.currency)).join('＋');
@@ -8162,9 +8164,10 @@ function mirrorCouplesMarkup(groups) {
     }
     shown.add(couple.id);
     const sums = couple.sums.map(sum => moneyHtml(sum.amount, sum.currency)).join('、');
+    const spare = couple.beside ? `；另有 ${fmtCount(couple.beside)} 行同额流水没有对应的一笔，不在答案之内` : '';
     const left = couple.uneven ? `；${fmtCount(couple.uneven)} 处两侧条数不同，仍须逐笔认定` : '';
     const whole = `这两本账之间待定 ${fmtCount(couple.questions)} 处`;
-    return `<div class="sg-entry">${option('same', '全部同一笔', `${whole} · 可能重复 ${fmtCount(couple.payments)} 笔 · ${sums} · 按建议配对${left}`,
+    return `<div class="sg-entry">${option('same', '全部同一笔', `${whole} · 可能重复 ${fmtCount(couple.payments)} 笔 · ${sums} · ${couple.leaning === false ? '除金额和时间外没有别的依据，按时间最近配对' : '按建议配对'}${left}${spare}`,
       couple.uneven === couple.questions)}${option('separate', '全部两笔', `${whole} · 各计各的${couple.oversize ? `；${fmtCount(couple.oversize)} 处记录过多，仍须逐笔认定` : ''}`,
       couple.oversize === couple.questions)}</div>`;
   }).join('');

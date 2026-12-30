@@ -1105,7 +1105,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked)
     # And what else two books with a relation may have between them, so that none of it is counted twice in silence.
     from . import mirror_couples
-    more = mirror_couples.read(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting))
+    more = mirror_couples.read(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), apart)
     classes.coupled = {row["id"] for pair in more for row in pair}
     waiting += more
     together = {frozenset((payer["id"], payee["id"])) for payer, payee in waiting}
