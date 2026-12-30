@@ -2546,6 +2546,7 @@ def _terminal_positions(case_id, import_id, revision):
 
 
 def _progress(case_id, import_id, revision, ready, planned, queued, planning, decisions=None):
+    live_plan = ready
     if not ready and not planning:
         completed = _terminal_positions(case_id, import_id, revision)
         if completed is not None:
@@ -2559,7 +2560,7 @@ def _progress(case_id, import_id, revision, ready, planned, queued, planning, de
     suggestions = {row["position"] for row in decisions if row["status"] == "suggested"}
     missing = {row["position"] for row in decisions if row["status"] == "superseded"
                and (row.get("agreement") or {}).get("reason") == "investigation_unserved"}
-    found = registry.latest(case_id, DOMAIN, planned.values())
+    found = registry.latest(case_id, DOMAIN, planned.values(), live_plan=live_plan)
     shown = []
     for (member_path, header_row, field), position in sorted(planned.items(), key=lambda pair: pair[1]):
         cell = {"position": position, "member_path": member_path, "header_row": header_row, "field": field,

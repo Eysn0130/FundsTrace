@@ -538,10 +538,11 @@ it('recognizes an explicitly repeated heading row without sharing its selection'
   expect(screen.getAllByRole('checkbox')).toHaveLength(1);
 });
 
-it('places a physical column retry on the original row and stops polling after the plan is published', async () => {
+it.each(['runtime_failed', 'investigation_unserved'])(
+  'places an unfinished %s retry on the original column and stops polling after publication', async reason => {
   const cell = { position: 'source:0:1:c2', field: 'C2', column: 2, header_row: 1, member_path: 'table.csv' };
   const client = clientFor([
-    { planned: true, questions: [{ ...cell, state: 'undecided', reason_class: 'unfinished', reason: 'runtime_failed' }] },
+    { planned: true, questions: [{ ...cell, state: 'undecided', reason_class: 'unfinished', reason }] },
     { planned: true, questions: [{ ...cell, state: 'undecided', reason_class: 'improvable', reason: 'new_column_suggested' }] },
   ]);
   client.preview = vi.fn(async () => ({ ...preview, column_questions: 45 }));

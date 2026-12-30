@@ -228,17 +228,30 @@ def ended(case_id, domains):
             for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] not in ("adopted", "suggested", "stale")]
 
 
-def latest(case_id, domain, positions):
-    """The latest recorded outcome and reason per position, whatever its binding
-    (a position names its preview or analysis revision; a later binding there
-    differs only in the review key, the runtime or the rule policy)."""
+def unfinished_column_review(domain, outcome, reason, pending):
+    """Only an unfinished review after both judges named no field can reopen a settled column."""
+    return (domain == "import" and outcome == "undecided" and pending == 1
+            and reason in {"new_column_suggested", "first_abstained"})
+
+
+def latest(case_id, domain, positions, *, live_plan=False):
+    """The latest outcome at each position. On a live plan show a pending review
+    as unfinished, retaining the judges' original reason in the attempt log."""
     positions = list(positions)
     if not positions:
         return {}
-    rows = db.q_raw(f"""select position, outcome, reason from model_attempts
+    rows = db.q_raw(f"""select position, outcome, reason,
+                               try_cast(json_extract_string(try_cast(counts_json as json), '$.review_pending') as int) pending
+                        from model_attempts
                         where case_id=? and domain=? and position in ({",".join("?" * len(positions))})
                         order by recorded_at, rowid""", [int(case_id), domain, *positions])
-    return {row["position"]: (row["outcome"], row["reason"]) for row in rows}
+    found = {}
+    for row in rows:
+        outcome, reason = row["outcome"], row["reason"]
+        if live_plan and unfinished_column_review(domain, outcome, reason, row["pending"]):
+            reason = "investigation_unserved"
+        found[row["position"]] = outcome, reason
+    return found
 
 
 def outcomes(case_id, domain):

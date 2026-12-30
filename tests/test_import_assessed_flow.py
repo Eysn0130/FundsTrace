@@ -440,3 +440,70 @@ def test_two_columns_named_for_one_use_are_both_held_back(client, make_case, cal
     assert _submit(client, case, view, decision).status_code == 422
     # The user may still take it.
     _submit(client, case, view, decision, confirmed_by_user=True).raise_for_status()
+
+
+@pytest.mark.parametrize("said", ["NEW", "NONE"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_unserved_review_can_retry_without_replacing_a_visible_offer(
+        client, make_case, monkeypatch, runtime, said, explicit):
+    """A provisional no-field answer creates no receipt. A completed review may later create one."""
+    from app.services import official_review_wire as wire
+    from test_decisions_review import Answers
+    from test_official_review_tools import agent_review, calls
+
+    class Retry(Answers):
+        waiting = True
+
+        def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                                tools=(), thinking=False, reasoning=None):
+            if self.waiting:
+                raise TimeoutError
+            if not tools:
+                return {"choice": "direction"}
+            decision = {"answer": "direction", "basis": ["BALANCE"], "confidence": .97}
+            return agent_review(self, [calls("column_profile", {"column": 3}), calls(wire.SUBMIT, decision, "c9")],
+                                prompt, offers, read, fresh, binding, tools=tools, answer_schema=answer_schema,
+                                thinking=thinking)
+
+    provider = Retry({"d1-2b": (said, .99), "d3-nano": (said, .99)}, None)
+    runtime(provider)
+    model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "import", import_assessed.CLAIM, PATH, import_assessed.question(False), model, .9, .95, 300, 0, "0" * 64),))
+    case = make_case()
+    source = REVIEWED.replace("账号,对方,".encode(), "本方账号,对方账号,".encode()) if explicit else REVIEWED
+    view = preview(client, case, source)
+    assert import_queue.settle(client.app, 20)
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    [attempt] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [case])
+    assert json.loads(attempt["counts_json"])["review_pending"] == 1
+    questions = staged(client, case, view).raise_for_status().json()["questions"]
+    [column] = [q for q in questions if q["field"] == "C3"]
+    assert column["state"] == "undecided" and column["reason_class"] == "unfinished"
+    assert column["reason"] == "investigation_unserved"
+    assert attempts(case)["c3"] == ("undecided", "new_column_suggested" if said == "NEW" else "first_abstained")
+    assert column["column"] == 3 and column["member_path"] == "table.csv" and column["header_row"] == 1
+    assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
+    provider.waiting = False
+    endpoint = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    ask = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv", "header_row": 1, "field": "C3"}
+    assert client.post(endpoint, json=ask).raise_for_status().json() == {"queued": True}
+    assert import_queue.settle(client.app, 20)
+    [receipt] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (receipt["field"], receipt["column"], receipt["admission"]) == ("direction", 3, "auto")
+    assert client.post(endpoint, json=ask).raise_for_status().json() == {"queued": False}
+    assert staged(client, case, view).raise_for_status().json()["decisions"] == [receipt]
+    ready = _submit(client, case, view, receipt).raise_for_status().json()
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
+    # The heading 对方 has no account-number claim. Only the explicit header proves the other account.
+    original = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/review",
+                          params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
+    assert [[c["value"] for c in r["original"]] for r in original] == [
+        line.split(",") for line in source.decode().splitlines()[1:]]
+    if not explicit:
+        assert sorted((r["amount"], r["payer_account"], r["payee_account"]) for r in rows) == [
+            ("10.00", "SYN-A", ""), ("30.00", "", "SYN-A"), ("5.50", "SYN-A", "")]
+        return
+    assert sorted((r["amount"], r["payer_account"], r["payee_account"]) for r in rows) == [
+        ("10.00", "SYN-A", "SYN-B"), ("30.00", "SYN-C", "SYN-A"), ("5.50", "SYN-A", "SYN-B")]

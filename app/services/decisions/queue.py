@@ -353,6 +353,18 @@ def _outcome(reason):
     return _OUTCOMES.get(reason, "undecided"), reason
 
 
+def _settled_for(item, receipt, *, explicit):
+    """A failed extra column review can be resumed from the same cell only.
+
+    Both first answers declined to select a field. No offer was issued.
+    Never reopen a completed refusal, an existing suggestion or a booking.
+    """
+    if explicit and item.suggestion_only and registry.unfinished_column_review(
+            item.domain, receipt["outcome"], receipt["reason"], receipt["counts"].get("review_pending")):
+        return False
+    return receipt["outcome"] in registry.SETTLED
+
+
 class _Refused(Exception):
     def __init__(self, reason):
         self.reason = reason
@@ -441,7 +453,7 @@ class DecisionQueue:
             return False
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
-        if settled is not None and (settled["outcome"] in registry.SETTLED or settled["outcome"] == "failed"
+        if settled is not None and (_settled_for(item, settled, explicit=front) or settled["outcome"] == "failed"
                                     and not front and not self._left_over(item, settled["reason"])):
             return False
         with self._cond:
@@ -977,7 +989,7 @@ class DecisionQueue:
         item.snapshot, item.runtime_revision = evidence, revision
         item.binding_sha256 = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
-        return settled is None or settled["outcome"] not in registry.SETTLED
+        return settled is None or not _settled_for(item, settled, explicit=item.asked_by_user)
 
     def _as_asked(self, item, runtime):
         """Whether `item` is still the question it was submitted as, under the models as they are now, and their
