@@ -3447,32 +3447,50 @@ def _own_by_balance(headers, found, region_rows):
     if not (numbers and all(_party_number(key[0]) and alone.get(key) and all(alone[key]) for key in numbers)):
         return
     keys = {table_structure_reading.number_key(key[0]) for key in numbers}
-    stated = _own_stated_beside(found, region_rows)
+    stated, named = _own_stated_beside(found, region_rows)
+    printed = bool(stated)
+    stated = stated or named
     # 6200****0019 above is the number it leaves room for; one cut short or split otherwise is none that can be compared.
     keys_above = {key for key in keys if any(re.fullmatch(re.sub(r"(?:\\\*)+", r"\\d+", re.escape(number)), key) for number in stated)}
     stated = stated - {number for number in stated if "*" in number and keys_above} | keys_above
-    if len(keys) == 1 and stated and not keys & stated:
+    if len(keys) == 1 and printed and not keys & stated:
         return  # The number the statement prints as its own goes before one that a single running balance allows as well.
+        # One in a name does not: an order, a batch, a download or a time is written there too. The column counts and is asked about.
     found["self_account"] = [item]
     if stated and not stated <= keys or len(keys) == 1 and not stated:
         found["trade_time"][0]["own_pair"] = "unsaid"  # Counts, and asks once whose the number is.
 
 
+_OTHER_PARTY_LINE = re.compile(r"(?:对方|对手|对端|收款|付款|往来)(?:方|人|单位|客户)?(?:户名|名称|姓名|信息|资料)?\s*(?:[:：]|\s|$)")
+
+
+def _not_of_the_other(lines):
+    """The lines without those that name another party (对方户名：虚构乙 账号：6000…, 收款人：虚构乙 with 账号：6000… below it)."""
+    kept, named = [], False
+    for row in lines:
+        text = " ".join(filter(None, map(_text, row or ())))
+        other = bool(_OTHER_PARTY_LINE.search(text))
+        if not other and not named:
+            kept.append(row)
+        named = other and not re.search(r"\d{8}", text.replace(" ", ""))
+    return kept
+
+
 def _own_stated_beside(found, region_rows):
-    """The own numbers written outside the rows of payments: above the heading or on a line between the rows, else a line
-    of a name and a number, else in the name of the sheet or the file."""
+    """(own numbers written outside the rows of payments: above the heading or on a line between the rows, else on a line of
+    a name and a number; else those in the name of the sheet or the file)."""
     rows, first = region_rows[:2]
     paid = lambda row: bool(row) and any(_time(_value(row, item)) is not None for item in found["trade_time"])
-    lines = [row for row in rows[:first - 1] if not paid(row)], [row for row, _words in _region_rows(rows, first) if row and not paid(row)]
+    lines = _not_of_the_other([row for row in rows[:first - 1] if not paid(row)]), [row for row, _words in _region_rows(rows, first) if row and not paid(row)]
     if stated := set().union(*(table_structure_reading.stated_own_numbers(some, _text) for some in lines)):
-        return stated
+        return stated, set()
     if stated := {table_structure_reading.number_key(cell["value"]) for some in lines
                   if (found_above := table_structure_reading.own_account(some, _text)) and found_above["status"] != "one" for cell in found_above["cells"]}:
-        return stated
-    if pair := table_unseen_headings.holder_and_number(rows[:first - 1], _text):
-        return {table_structure_reading.number_key(pair[1]["value"])}
+        return stated, set()
+    if pair := table_unseen_headings.holder_and_number(lines[0], _text):
+        return {table_structure_reading.number_key(pair[1]["value"])}, set()
     names = [region_rows[2]] if len(region_rows) > 2 else []
-    return {number["value"] for name in (*names, table_structure_reading.source_name())
+    return set(), {number["value"] for name in (*names, table_structure_reading.source_name())
             for number in table_structure_reading.named_accounts(name) if not number["doubtful"]}
 
 
