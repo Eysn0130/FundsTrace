@@ -105,11 +105,11 @@ function fundsTotal(funds, totals, fallback, currency) { return totalLabel(total
 function fundsTotalHtml(funds, totals, fallback, currency) { return esc(fundsTotal(funds, totals, fallback, currency)).replace(/\n/g, '<br>'); }
 // What of an account's sum is certain, then what an open question may take away: both as the service states them.
 function certainHtml(certainty, count, totals, fallback) {
-  const {state: settled = 'settled', confirmed, open} = certainty || {}, sure = !!(confirmed && open?.cnt);
+  const {state: settled = 'settled', confirmed, open} = certainty || {}, sure = !!(confirmed && (open?.cnt || open?.amount_totals?.length));
   return {count: fundsCount(null, sure ? confirmed.cnt : count),
     total: fundsTotalHtml(null, sure ? confirmed.amount_totals : totals, sure ? undefined : fallback),
     open: settled !== 'settled' && count ? '<small class="open-part">待重新核对</small>'
-      : sure ? `<small class="open-part">待认定 ${esc(fundsCount(null, open.cnt))}${open.amount_totals.length ? `<br>${fundsTotalHtml(null, open.amount_totals)}` : ''}</small>` : ''};
+      : sure ? `<small class="open-part">${open.cnt ? '待认定 ' + esc(fundsCount(null, open.cnt)) : '金额待认定'}${open.amount_totals.length ? `<br>${fundsTotalHtml(null, open.amount_totals)}` : ''}</small>` : ''};
 }
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
 // 一笔的交易时间。没有时区的零点只证明到日（FundsTime.day，与 time_precision.day_only 同一口径）。

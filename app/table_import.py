@@ -11018,13 +11018,41 @@ def _reference_field(row, candidates, issues):
     return reference, basis, has_extension
 
 
+_AMOUNT_UNIT_LABEL = re.compile(r"(?:(?:交易)?(?:金额|数额|发生额)|计量)?单位(?:为|是)?[:=]?")
+_UNIT_BRACKETS = {"(": ")", "[": "]", "【": "】", "〔": "〕"}
+
+
+def _boundary_factor(value):
+    # This is a warning about a conflicting multiplier, never authority to convert.
+    # Keep complete declarations about another subject (e.g. a fee) out.
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", value)).rstrip("。.")
+    def unwrap(word):
+        return word[1:-1] if word and _UNIT_BRACKETS.get(word[0]) == word[-1] else word
+    text = unwrap(text)
+    label = _AMOUNT_UNIT_LABEL.match(text)
+    word = unwrap(text[label.end():] if label else text).translate(_UNIT_VARIANTS)
+    # A currency code in isolation names the currency, not a new scale.
+    if not word or word.casefold() == "cny":
+        return None
+    return _UNIT.get(word.casefold())
+
+
 def _unit_boundary(row):
     """A unit printed on a line of its own between transactions, not in a remark."""
     cells = (_text(cell) for cell in row or () if _cell_present(cell))
     text = unicodedata.normalize("NFKC", next(cells, "")).strip()
-    if next(cells, None) is not None or not re.fullmatch(r"\([^()]+\)", text):
-        return None
-    return _noted_factor(text)
+    second = next(cells, None)
+    if second is not None:
+        # Never combine arbitrary cells or read a caption out of a posting.
+        if (unit_statement_reading.version() < 6 or next(cells, None) is not None
+                or not _AMOUNT_UNIT_LABEL.fullmatch(re.sub(r"\s+", "", text))):
+            return None
+        return _boundary_factor(second)
+    if re.fullmatch(r"\([^()]+\)", text) and (factor := _noted_factor(text)) is not None:
+        if unit_statement_reading.version() >= 6 and "余额" in text:
+            return None  # A separate balance scale does not reclassify a posting amount.
+        return factor
+    return _boundary_factor(text) if unit_statement_reading.version() >= 6 else None
 
 
 def _unit_conflict(row, candidates, boundaries):

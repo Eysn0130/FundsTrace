@@ -9,10 +9,10 @@ const count = value => FundsMoney.count(value);
 // What is certain comes first; what an open question may take away stands beside it with its number and amount.
 const amountSummary = totals => (totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency));
 const sourceSummary = stats => {
-  const { state = 'settled', confirmed, open } = stats?.certainty || {}, sure = confirmed && open?.cnt;
+  const { state = 'settled', confirmed, open } = stats?.certainty || {}, sure = confirmed && (open?.cnt || open?.amount_totals?.length);
   return [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${sure ? '已确认 ' : ''}${count(sure ? confirmed.cnt : stats.flows)} 笔`,
     ...amountSummary(sure ? confirmed.amount_totals : stats?.amount_totals),
-    ...(sure ? [`待认定 ${count(open.cnt)} 笔`, ...amountSummary(open.amount_totals)] : []),
+    ...(sure ? [open.cnt ? `待认定 ${count(open.cnt)} 笔` : '金额待认定', ...amountSummary(open.amount_totals)] : []),
     ...(state === 'settled' ? [] : ['待重新核对'])].join(' · ');
 };
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);

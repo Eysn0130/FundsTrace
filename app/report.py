@@ -146,10 +146,11 @@ def _overview(stats):
     counted = f"{stats.get('flows', 0):,} 笔　{_totals(stats.get('amount_totals') or [])}"
     if split.get("state", "settled") != "settled":
         return f"{counted}（各份流水的比对没有完成，笔数和金额尚未确认）"
-    if not (split.get("open") or {}).get("cnt"):
+    waiting = split.get("open") or {}
+    if not waiting.get("cnt") and not waiting.get("amount_totals"):
         return counted
     return (f"已确认 {split['confirmed']['cnt']:,} 笔　{_totals(split['confirmed']['amount_totals'])}"
-            f"　另待认定 {split['open']['cnt']:,} 笔"
+            + (f"　另待认定 {waiting['cnt']:,} 笔" if waiting.get("cnt") else "　另有金额待认定")
             + (f"　{_totals(split['open']['amount_totals'])}" if split["open"]["amount_totals"] else ""))
 
 

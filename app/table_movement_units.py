@@ -71,6 +71,10 @@ def _statement(text):
     if not isinstance(text, str) or len(text) < 3:
         return None
     value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    if (unit_statement_reading.version() >= 6 and "单位" in value
+            and (party := re.fullmatch(r"(?:账户|开户|工作|所属)单位(?:名称)?[:=]([一-鿿]{2,48}(?:银行|公司|分行|支行|中心))", value))
+            and not _CUE.search(party[1]) and not re.search(r"单位|金额|数额|万元|千元|余额|计量|币种", party[1])):
+        return None  # The named organisation is not a magnitude, even if it starts with 元.
     if _BASE_UNIT_CAPTION.fullmatch(value):
         return None
     if value in MINOR_UNITS or value in {"cents", "cent"}:
@@ -894,6 +898,14 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             continue
         # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row, whole or broken, only an
         # amount, currency or unit column, or a column named for the unit, states one, and a remark never does.
+        # A standalone amount caption bounded by postings in the same table
+        # is checked forward by the row reader. A title, final note, or claim
+        # between separate tables still needs all the existing scope checks.
+        if (unit_statement_reading.version() >= 6 and region + 1 < pos < len(rows)
+                and source._unit_boundary(rows[pos - 1]) is not None
+                and _record_row(rows[pos - 2] or (), record_scopes[region])
+                and _record_row(rows[pos] or (), record_scopes[region])):
+            continue
         kind = (line_kind(rows[pos - 1], maps[region], col - 1) if unit_statement_reading.version() >= 3 and pos > region
                 and col - 1 not in unit_places(maps[region], rows[region - 1]) else None)
         if kind == "posting" or kind == "note" and spoken(pos, col) or kind in {"broken", "unclear"} and spoken(pos, col) and (

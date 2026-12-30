@@ -209,6 +209,11 @@ def export_package(case_id):
             return con.sql(query, params=params)
 
         case_name = require_case(case_id)["name"]
+        # This package format cannot restore a retained original or its pending
+        # re-read decision. Do not turn disputed money into a verified amount.
+        from .services import upgrade_reread
+        if upgrade_reread.has_pending_payment_review(case_id):
+            raise HTTPException(409, "升级重读发现原有流水的金额需要核对。请先在案件中核对这些原件，再导出案件包。")
         has_zoned = bool(con.execute("select 1 from flows where case_id=? and trade_time_utc is not null limit 1", [case_id]).fetchone())
         buf = io.BytesIO()
         cancellation_profiles = sorted(feedback_import.CANCELLATION_PROFILES)

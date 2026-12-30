@@ -2689,7 +2689,8 @@ def _upload_sync(cancelled, case_id, source, filename, *args, **options):
 
 
 def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
-                 batch=None, collect=None, redo_probe_of=None, replacing=(), review_of=None, review_binding=None, held_out=None):
+                 batch=None, collect=None, redo_probe_of=None, replacing=(), review_of=None, review_binding=None,
+                 held_out=None, compare_bookings=None):
     """``held_out``: a set that receives the original rows (member, physical row) this
     preview leaves for review; an upgrade re-read's write must find no others."""
     cid = _cid(case_id) if case_id is not None else None
@@ -2916,6 +2917,10 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                     _remember_history_admission(request, bound_plan)
                     if held_out is not None:
                         held_out.update(_unresolved_rows(bound_plan))
+                        if compare_bookings is not None:
+                            # The retained source and the already-bound plan are both
+                            # available here. The plan is closed before preview returns.
+                            compare_bookings(bound_plan)
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_ITEMS] = _intake_materials(parsed)
             if redo_probe_of is not None:

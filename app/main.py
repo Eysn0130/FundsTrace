@@ -3281,7 +3281,7 @@ def _open_money_note(case_id, canvas_id, flow_ids):
         return "各份流水的比对没有完成，笔数和金额尚未确认"
     fewer, _ = part.pop(None, (0, None))
     return "，".join(text for text in (
-        "图中合计含待认定的 " + "、".join(f"{count:,} 笔 {_html_money(None if amount is None else money_string(amount), currency)}"
+        "图中合计含待认定的 " + "、".join((f"{count:,} 笔 " if count else "") + _html_money(None if amount is None else money_string(amount), currency)
                                  for currency, (count, amount) in part.items()) if part else "",
         f"另有 {fewer:,} 笔可能与另一币种的一笔是同一笔，金额不受影响" if fewer else "") if text)
 

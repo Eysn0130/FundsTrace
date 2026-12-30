@@ -108,7 +108,7 @@ def _read_rankings(cid):
             outgoing[row["account"]] = row["paid_out"]
     # What the list shows first is what is certain, so it is ordered by it.
     for account, (whole, received, made) in confirmed_totals.open_by_account(cid).items():
-        counts[account] -= sum(number for number, _ in whole.values())
+        counts[account] -= confirmed_totals.open_count(whole)
         for side, part in enumerate((received, made)):
             for currency, (_, amount) in part.items():
                 if account in amounts.get(currency, _NO_SUMS)[side]:

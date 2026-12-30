@@ -137,6 +137,12 @@ def _attach_certainty(cid, source_id, member_path, own, currency, summary, accou
     summary.update(confirmed_totals.of_sides(certain, chosen, {**summary, 'currency': currency}))
     for row in accounts:
         row.update(confirmed_totals.of_sides(certain, sides.get(row['account'], ()), row))
+    # A net of raw movements is not the difference of the two supported
+    # floors. Keep both raw sides and the separate exposure. No synthetic net.
+    for row in [summary, *accounts]:
+        if any(side['state'] != 'settled' or side['open']['cnt'] or side['open']['amount_totals']
+               for side in (row['in_certainty'], row['out_certainty'])):
+            row['net_amount'] = None
 
 
 def _amount(value):
@@ -455,11 +461,14 @@ def summary_certainty(row, money=lambda amount, currency: '金额未明确' if a
     said = []
     for way, label in (('in', '进账'), ('out', '出账')):
         split = row[way + '_certainty']
-        if split['open']['cnt']:
-            sure, waiting = (split[part]['amount_totals'][0] for part in ('confirmed', 'open'))
-            said.append(f"{label}已确认{split['confirmed']['cnt']:,}笔、{money(sure['amount'], sure['currency'])}，"
-                        f"待认定{waiting['count']:,}笔、{money(waiting['amount'], waiting['currency'])}")
-    return '纳入的交易中有的可能与另一笔是同一笔：' + '；'.join(said) + '。主要往来、时间变化和关联明细按纳入的交易列示，含待认定的部分。' if said else ''
+        if split['open']['cnt'] or split['open']['amount_totals']:
+            sure = split['confirmed']['amount_totals'][0]
+            extra = f"待认定{split['open']['cnt']:,}笔" if split['open']['cnt'] else "待认定金额"
+            if split['open']['amount_totals']:
+                waiting = split['open']['amount_totals'][0]
+                extra += ('、' if split['open']['cnt'] else '') + money(waiting['amount'], waiting['currency'])
+            said.append(f"{label}已确认{split['confirmed']['cnt']:,}笔、{money(sure['amount'], sure['currency'])}，{extra}")
+    return '纳入的交易仍有待核对的部分：' + '；'.join(said) + '。主要往来、时间变化和关联明细按纳入的交易列示，含待认定的部分。' if said else ''
 
 
 def account_options(case_id,source_id,member_path,expected_revision,currency,account=None,search='',page=1,page_size=20):
@@ -572,10 +581,17 @@ def document(case_id,source_id,member_path,expected_revision,**options):
     def sided(row,way):
         # As on the page: what is certain, and beside it what an open question may take away.
         split=row[way+'_certainty']
-        if split['state']!='settled' or not split['open']['cnt']:
+        if split['state']!='settled':
+            return '待核对','待核对'
+        if not split['open']['cnt'] and not split['open']['amount_totals']:
             return row[way+'_count'],row[way+'_amount']
-        sure,waiting=(split[part]['amount_totals'][0] for part in ('confirmed','open'))
-        return f"{split['confirmed']['cnt']}（另待认定{waiting['count']}）",f"{sure['amount'] or '金额未明确'}（另待认定{waiting['amount'] or '金额未明确'}）"
+        count = str(split['confirmed']['cnt'])
+        if split['open']['cnt']:
+            count += f"（另待认定{split['open']['cnt']}）"
+        amount = split['confirmed']['amount_totals'][0]['amount'] or '金额未明确'
+        if split['open']['amount_totals']:
+            amount += f"（另待认定{split['open']['amount_totals'][0]['amount'] or '金额未明确'}）"
+        return count,amount
     incoming=f'进账金额（{money_unit}）'
     outgoing=f'出账金额（{money_unit}）'
     summary=data['summary']

@@ -108,7 +108,13 @@ def _kept_counts(cid, held):
     comparison stands. What only the case's questions tell is read as any page's, and not called confirmed until then."""
     from app import confirmed_totals
     with db.brief_snapshot():
-        state = confirmed_totals.state(cid)
+        live = raw_query("select revision from analysis_state where case_id=?", [cid])
+        current = bool(live) and analysis_snapshot.shown(live[0]["revision"]) == held[0]
+        state = confirmed_totals.state(cid) if current else None
+    if not current:
+        # A re-read or a withdrawal can commit between the list and this
+        # snapshot. Its new state must not qualify the old cached numbers.
+        return _case_counts(cid)
     if state != "settled":
         return {**held[1], "certainty": confirmed_totals.split(state, held[2], {})}
     if "certainty" in held[3]:
