@@ -28,9 +28,12 @@ pub fn valid_name(name: &[u8]) -> bool {
             matches!(c, '\0'..='\u{1f}' | '\u{7f}' | '\u{202a}'..='\u{202e}' |
             '\u{2066}'..='\u{2069}' | '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         })
-        && ["txt", "csv", "pdf", "png", "jpg", "jpeg", "docx", "xlsx"]
-            .iter()
-            .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+        && [
+            "txt", "csv", "pdf", "png", "jpg", "jpeg", "docx", "xlsx", "zip", "7z", "rar", "tar",
+            "tgz", "gz", "tbz", "tbz2", "bz2", "txz", "xz",
+        ]
+        .iter()
+        .any(|allowed| extension.eq_ignore_ascii_case(allowed))
 }
 
 fn crc32(input: &[u8]) -> u32 {

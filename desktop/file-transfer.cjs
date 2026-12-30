@@ -30,6 +30,7 @@ const messages = {
   UNKNOWN: '未能确认发送结果。请先核对接收情况，避免重复发送。',
 };
 const failure = code => ({ ok: false, code, message: messages[code] });
+const isBundle = name => /\.(zip|7z|rar|tar|tgz|gz|tbz|tbz2|bz2|txz|xz)$/i.test(name);
 const safeOffline = code => ({ ...failure(code), safeOffline: true });
 
 function selectedFile(input) {
@@ -39,7 +40,7 @@ function selectedFile(input) {
   const name = input.name.normalize('NFC');
   if (name.trim() !== name || Buffer.byteLength(name) > 120 || name.startsWith('.') || name.includes('..')
       || /[\p{C}\p{Zl}\p{Zp}<>:"/\\|?*]/u.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\s*\./i.test(name)
-      || !/\.(txt|csv|pdf|png|jpe?g|docx|xlsx)$/i.test(name)) return;
+      || !/\.(txt|csv|pdf|png|jpe?g|docx|xlsx|zip|7z|rar|tar|tgz|gz|tbz|tbz2|bz2|txz|xz)$/i.test(name)) return;
   return { name, bytes: Buffer.from(input.bytes) };
 }
 
@@ -181,12 +182,12 @@ function createFileTransfer({ uploadKey, request = directRequest, isCurrent = ()
     if (!active()) return failure('DENIED');
     if (!uploadKey) return safeOffline('UNCONFIGURED');
     if (!TOKEN.test(uploadKey)) return failure('DENIED');
-    const result = await call('/api/transfer/ready', auth);
+    const result = await call('/api/transfer/ready', { ...auth, 'X-FT-Accept-Archives': '1' });
     if (!active()) return failure('DENIED');
     if (!result.ok) return result;
     const { protocol, ready, offline } = result.data;
     return protocol === 'FTX1' && ready === true && (offline === undefined || offline === false)
-      ? { ok: true } : failure('UNAVAILABLE');
+      ? { ok: true, ...(result.data.archives === true ? { archives: true } : {}) } : failure('UNAVAILABLE');
   }
 
   function ready() {
@@ -278,6 +279,7 @@ function createFileTransfer({ uploadKey, request = directRequest, isCurrent = ()
     if (batch > 1) {
       const check = await preflight();
       if (!check.ok) return failure(check.safeOffline ? 'UNAVAILABLE' : check.code);
+      if (isBundle(name) && !check.archives) return failure('UNAVAILABLE');
     }
     const prefix = 'ft-' + sha256.slice(0, 16);
     const first = (batch - 1) * PER_ROUND;
@@ -356,6 +358,7 @@ function createFileTransfer({ uploadKey, request = directRequest, isCurrent = ()
       const check = await ready();
       if (!check.ok) return check;
       if (!active() || current !== job) return failure('DENIED');
+      if (isBundle(name) && !check.archives) return safeOffline('UNCONFIGURED');
       const encoded = bytes.length > LEGACY_MAX ? { wire: bytes } : await encode(job, bytes);
       if (!encoded.wire) return encoded;
       if (!active() || current !== job) return failure('DENIED');

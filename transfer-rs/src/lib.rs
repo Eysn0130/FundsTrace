@@ -928,6 +928,17 @@ mod tests {
             "a.jpg",
             "x.pdf",
             "x.png",
+            "凭证.Zip",
+            "银行流水.7Z",
+            "材料.RAR",
+            "a.tar",
+            "a.tar.gz",
+            "a.tar.xz",
+            "a.tar.bz2",
+            "a.tgz",
+            "a.txz",
+            "a.tbz",
+            "a.tbz2",
         ] {
             assert!(valid_name(name.as_bytes()));
         }
@@ -935,6 +946,8 @@ mod tests {
             "",
             ".txt",
             "a.exe",
+            "a.zip.exe",
+            "a.zip.001",
             "../a.txt",
             "a\\b.xlsx",
             "a\n.txt",

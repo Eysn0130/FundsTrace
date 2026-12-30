@@ -792,3 +792,33 @@ test('only cancellation before starting a POST is proven unsent',async ()=>{
     assert.deepEqual(calls,stage==='GET'?['GET']:['GET','POST']);
   }
 });
+
+test('archive relay is strictly opt-in and preserves preflight, size and name checks', async () => {
+  for (const flag of [undefined, false, 'true', 1, true]) {
+    const calls = [];
+    const sender = createFileTransfer({ uploadKey, request(url, init) {
+      calls.push(init.method);
+      if (init.method === 'GET') {
+        assert.equal(init.headers['X-FT-Accept-Archives'], '1');
+        return Response.json({protocol:'FTX1', ready:true, archives:flag});
+      }
+      assert.equal(flag, true);
+      assert.equal(init.method, 'POST');
+      return Response.json({ticket, ...meta, name:'档案.zip'}, {status:201});
+    } });
+    for (const name of ['../file.zip', 'F:/case.rar', 'a.7z.exe', '.zip', 'a.part1.rar.001']) {
+      assert.equal((await sender.send({ name, bytes })).code, 'INVALID');
+    }
+    assert.equal(calls.length,0);
+    const res = await sender.send({ name:'档案.zip', bytes });
+    if (flag !== true) {
+      assert.equal(res.ok,false);
+      assert.equal(res.safeOffline, true);
+      assert.deepEqual(calls,['GET']);
+      assert.equal((await sender.status()).state,'idle');
+    } else {
+      assert.equal(res.ok,true);
+      assert.deepEqual(calls,['GET','POST']);
+    }
+  }
+});

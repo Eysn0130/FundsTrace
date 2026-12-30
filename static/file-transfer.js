@@ -18,7 +18,7 @@
     !name.includes('..') && encoder.encode(name).length <= 120 &&
     !/[\p{C}\p{Zl}\p{Zp}<>:"/\\|?*]/u.test(name) &&
     !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\s*\./i.test(name) &&
-    /\.(txt|csv|pdf|docx|xlsx|png|jpe?g)$/i.test(name);
+    /\.(txt|csv|pdf|docx|xlsx|png|jpe?g|zip|7z|rar|tar|tgz|gz|tbz|tbz2|bz2|txz|xz)$/i.test(name);
   const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ?
     +(n/1024).toFixed(1) + ' KiB' : +(n/1048576).toFixed(2) + ' MiB';
   let computer = null;
@@ -60,6 +60,12 @@
   }
   const timestamp = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   let visible = false, phase = 'pick', selection = null, task = null, revision = 0;
+  const isBundle = name => /\.(zip|7z|rar|tar|tgz|gz|tbz|tbz2|bz2|txz|xz)$/i.test(name);
+  let relayBundles = false;
+  // Old relays don't accept archives. Use the same visible channel from
+  // review to send, even when the user drops a replacement selection.
+  const selectedRoute = () => route === 'online' && !relayBundles && isBundle(selection?.name)
+    ? 'offline' : route;
   let route = 'checking', reason = '', dragDepth = 0;
   const ledger = []; // Deliberately local to this window and case binding.
   const live = job => visible && task === job && !page.hidden;
@@ -191,6 +197,8 @@
   }
   function review() {
     if (phase !== 'review') return;
+    const route = selectedRoute();
+    el('Route').dataset.route = route;
     const manual = route==='offline' && selection?.size > opticalLimit;
     el('Now').disabled = pendingProfile || (route !== 'online' && route !== 'offline');
     el('Now').textContent = route==='failed' ? '重新连接' : '开始传输';
@@ -201,6 +209,7 @@
       manual && archive ? '压缩后按实际大小分片，每片最多 15 MiB。请勿让他人扫码。' :
       manual ? '离线共 '+Math.ceil(selection.size/partSize)+' 片。请按手机提示手动切换，避免他人扫码。' :
       route==='online' ? (selection?.size > opticalLimit ? '共 '+batches+' 批，经循迹中转。'+(batches>1?'手机确认后自动换码，请持续对准。':'')+'请勿分享领取码。' : '文件经循迹中转，请勿分享领取码') :
+      isBundle(selection?.name) ? '离线传输。接收后在手机「文件」中轻点压缩包解压。' :
       '请留意周围，避免他人扫码';
     el('Now').setAttribute('aria-description', route==='online'
       ? '通过循迹中转发送，断网时在屏幕上展示文件码。' : '文件码将显示在当前屏幕。');
@@ -218,6 +227,7 @@
     let response;
     try { response = await bridge.ready(); } catch { /* No silent change of channel on an ambiguous failure. */ }
     if (revision !== id || !visible || !free()) return;
+    relayBundles=response?.archives===true;
     if (response?.ok===true) setRoute('online');
     else if (canFallback(response)) setRoute('offline',response.message);
     else setRoute('failed',response?.message || '无法确认中转服务状态。');
@@ -247,7 +257,7 @@
     if (!free() || !visible || !file) return;
     if (!file.size || file.size > limit) return rejectChoice('请选择不超过 80 MiB 的非空文件。');
     const name = file.name.normalize('NFC');
-    if (!acceptName(name)) return rejectChoice('不支持此文件类型或文件名。支持 PDF、DOCX、XLSX、CSV、TXT、PNG 和 JPG。');
+    if (!acceptName(name)) return rejectChoice('不支持此文件类型或文件名。支持 PDF、DOCX、XLSX、CSV、TXT、PNG、JPG 以及 ZIP、7z、RAR、TAR 等压缩包。');
     // Dropping a replacement while already on the review page doesn't
     // remount the guide. Restart the walkthrough for this selection too.
     if (phase==='review') {
@@ -1112,6 +1122,7 @@
   }
   async function send() {
     if (!visible || phase !== 'review' || !selection || el('Now').disabled || task) return;
+    const route = selectedRoute();
     if (route==='failed') return probe();
     const {file,name,size} = selection;
     const job=task={layout:1,archive,online:route==='online' && navigator.onLine!==false};

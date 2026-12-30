@@ -16,7 +16,7 @@ const script = read('file-transfer.js');
 
 // Exercise the actual controller through its file picker and worker boundary.
 // A structured clone detaches the sender's buffers just like the browser.
-async function renderer({ online = false, result, confirm = async () => true } = {}) {
+async function renderer({ online = false, archives, result, confirm = async () => true } = {}) {
   const nodes = new Map(), workers = [], calls = [], timers = new Map(), raf = new Map();
   let shown, seq = 0, clock = 1;
   function node(id) {
@@ -71,7 +71,7 @@ async function renderer({ online = false, result, confirm = async () => true } =
   }
   const bridge = {
     async profile() { return { ok: true, id: '12'.repeat(12), cpu: 'Test' }; },
-    async ready() { calls.push('ready'); return { ok: true }; },
+    async ready() { calls.push('ready'); return { ok: true, archives }; },
     async send() { calls.push('send'); return result; },
     async close() { calls.push('close'); return { ok: true }; },
   };
@@ -415,3 +415,31 @@ test('an adaptive next part is staged privately and double clicks cannot skip it
   assert.ok(r.workers.every(w=>w.closed))
   assert.equal(r.calls.length,0)
 })
+
+test('a legacy relay cannot be offered an archive, including a replacement selection',async()=>{
+  const allowed = ['zip','7z','rar','tar','tar.gz','tgz','gz','bz2','tbz','tbz2','tar.xz','txz','xz'];
+  for (const ext of allowed) {
+    const r=await renderer({online:true});
+    const name='对账资料.'+ext;
+    const buffer=Buffer.from([0x50,0x4b,0x03,0x04]);
+    r.choose(buffer,'样例.csv');
+    assert.equal(r.get('Route').dataset.route,'online');
+    r.choose(buffer,name);
+    assert.equal(r.get('Route').dataset.route,'offline');
+    r.choose(buffer,'另一个文件.pdf');
+    assert.equal(r.get('Route').dataset.route,'online');
+    r.choose(buffer,name);
+    await r.click('Now');
+    assert(!r.calls.includes('send'));
+    assert.equal(r.workers.length,1);
+    assert.equal(r.workers[0].start.name,name);
+    assert.deepEqual(Buffer.from(r.workers[0].start.bytes),buffer);
+    r.shown(false);
+  }
+  const r=await renderer({online:true,archives:true,result:{ok:false,code:'UNKNOWN'}});
+  r.choose(Buffer.alloc(81),'归档.ZIP');
+  assert.equal(r.get('Route').dataset.route,'online');
+  await r.click('Now');
+  assert.equal(r.calls.filter(x=>x==='send').length,1);
+  assert.equal(r.workers.length,0);
+});
