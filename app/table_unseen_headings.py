@@ -276,7 +276,9 @@ def read_net(headers, parser, found, dated):
                             yield item
     proved = {item["index"]: item for item in nets()}
     if len(proved) == 1:
-        found["amount"] = list(proved.values())
+        [(index, net)] = proved.items()
+        if after.get("index") is None or _own_currency(headers, parser, found, rows, net, columns[index][1], after["index"]):
+            found["amount"] = [net]
 
 
 def read_moving(headers, parser, found, region_rows):
@@ -348,6 +350,8 @@ def read_moving(headers, parser, found, region_rows):
     if any(other != index and sum(one is not None and abs(one) == abs(two) for one, two in zip(read, amounts)) * 2 > len(amounts)
            for other, read in columns.items()):
         return  # All but the same: one of the two is the sum before a fee, or of the document.
+    if not _own_currency(headers, parser, found, lines, taken, amounts, after["index"]):
+        return
     if _left_over(headers, parser, lines, amounts, {index, after["index"], *(one["index"] for one in found["trade_time"]), *(
             one["index"] for field, items in found.items() for one in items if "index" in one and field not in _TAKEN["amount"])}):
         return
@@ -363,6 +367,35 @@ def read_moving(headers, parser, found, region_rows):
 
 
 _LINES_ABOVE = 12
+_OF_THE_ROW = re.compile(r"原[币幣]|外[币幣]")
+
+
+def _own_currency(headers, parser, found, lines, taken, amounts, balance):
+    """Whether it is told in which currency the column that moves the balance is written; a yuan heading is put into
+    ``taken``. 币种 USD beside 原币数 and 划转金额折人民币 speaks of the first sum, and the balance moves by the second."""
+    def names(at):
+        return parser.currencies_in_heading(parser._text(headers[at]))
+    index, columns = taken["index"], [one for one in found.get("currency", ()) if "index" in one]
+    said = {parser._source_currency(cell) for one in columns for row in lines if (cell := parser._text(parser._value(row, one)).strip())}
+    own, name = names(index) - {""}, parser._text(headers[index])
+    if len(own) > 1 or names(balance) - (own or said or {"CNY"}) or not own and not _OF_THE_ROW.search(name) and names(index):
+        return False  # More than one, or a sign that names none ($).
+    if own:
+        if own == {"CNY"}:
+            taken["unit_currency"] = "CNY"  # A row whose 币种 says USD waits by that (currency_unit_conflict).
+        return own == {"CNY"} or own == said
+    if _OF_THE_ROW.search(name):
+        return len(said) == 1
+    beside = [at for at in range(len(headers)) if at not in {index, balance, *(one["index"] for one in columns)}
+              and not parser._names_no_money(parser._text(headers[at])) and any(parser._money_cell(row[at]) for row in lines)]
+    read = {at: [_plain_figure(parser._text(row[at])) or 0 for row in lines] for at in range(len(headers))}
+    fees = [at for at in range(len(headers)) if _A_CHARGE.search(unicodedata.normalize("NFKC", parser._text(headers[at])))]
+    # The sum before a fee is written in the same currency: it differs by the fee alone.
+    beside = [at for at in beside if at not in fees and not any(
+        all(abs(sum_) in (whole - fee, whole + fee) for whole, fee, sum_ in zip(read[at], read[one], amounts)) for one in fees)]
+    if said - {"CNY"}:
+        return not beside
+    return bool(said) or not any(names(at) or _OF_THE_ROW.search(parser._text(headers[at])) for at in beside)
 
 
 def _plain_figure(text):

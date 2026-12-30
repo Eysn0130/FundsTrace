@@ -933,6 +933,24 @@ def _block_currency_read():
     return unit_statement_reading.version() >= 4
 
 
+_SIGN_CODES = {"JP¥": "JPY", "US$": "USD", "HK$": "HKD", "NT$": "TWD", "MOP$": "MOP", "C$": "CAD", "A$": "AUD", "S$": "SGD", "€": "EUR", "£": "GBP"}
+
+
+def currencies_in_heading(text):
+    """The currencies a heading names anywhere (划转金额折人民币, 余额(US$), 本币金额), "" for one without a code; 元 alone names none."""
+    text = _simplified(unicodedata.normalize("NFKC", text))
+    if re.search(r"人民币|本位?币|RMB|CNY|(?<!JP)¥", text, re.I):
+        text = re.sub(r"人民币元?|本位?币|RMB|CNY|(?<!JP)¥", " ", text, flags=re.I)
+        found = {"CNY"}
+    else:
+        found = set()
+    signs = [*_FOREIGN_CURRENCY_SYMBOLS, *_foreign_currency_names(), "$"]
+    words = "|".join(map(re.escape, sorted({name for name in signs if len(name) > 1 or name in {"€", "£", "$"}}, key=len, reverse=True)))
+    for sign in re.findall(rf"{_foreign_currency_code()}|{words}", text):
+        found |= {_SIGN_CODES.get(sign, "")} if sign in _SIGN_CODES or sign == "$" else _currency_codes(sign) or {""}
+    return found
+
+
 def _currency_codes(text):
     """The currencies a text's words name, "" for a foreign one without one code (外币, 840, $, 多币种)."""
     codes = set()

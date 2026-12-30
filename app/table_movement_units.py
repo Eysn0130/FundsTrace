@@ -76,13 +76,21 @@ _ORGANISATION = re.compile(
     r"(?:公司|集团|集團|工厂|工廠|[^\W\d]厂|商行|商店|商场|超市|酒店|宾馆|经营部|门市部|服务部|工作室|事务所|合作社|合作联社|信用社|银行|[支分]行|"
     r"学校|[中小大]学|学院|研究院|研究所|幼儿园|医院|卫生院|委员会|村委会|居委会|政府|[^\W\d]局|财政所|管理所|派出所|法院|检察院|协会|商会|基金会|中心|"
     r"办事处|街道办|管理处|项目部|个体工商户|limited|ltd\.?|inc\.?|co\.)$", re.I)
-_SAYS_A_UNIT = re.compile(r"[十拾百佰千仟万萬亿億]+[元圆圓]|^(?:美[元金]|[港欧日韩][币元])|人民[币幣]|金额|金額|计量|计价|换算|单位|單位|除外|均[为以]|^(?:rmb|cny|usd|hkd)", re.I)
+_SAYS_A_UNIT = re.compile(
+    r"[十拾百佰千仟万萬亿億]+(?:[元圆圓]|[美港欧歐日韩韓英澳加新泰][元圆圓币幣镑鎊铢銖金])|^(?:泰[铢銖]|英[镑鎊]|澳[元币]|加[元币]|新加坡元)|"
+    r"^(?:美[元金]|[港欧日韩][币元])|人民[币幣]|金额|金額|计量|计价|换算|单位|單位|除外|均[为以]|^(?:rmb|cny|usd|hkd)", re.I)
 
 
 def names_the_company(text):
     """Whether a cell states whose book it is (单位：某某公司) and no unit of measure (v25)."""
     found = source.table_structure_reading.clocks_and_parties() and _WHOSE_BOOK.fullmatch(unicodedata.normalize("NFKC", text).strip())
-    return bool(found and _ORGANISATION.search(found["name"]) and not _SAYS_A_UNIT.search(found["name"]))
+    return bool(found and _ORGANISATION.search(found["name"]) and not _SAYS_A_UNIT.search(found["name"]) and not _scaled_currency(found["name"]))
+
+
+def _scaled_currency(name):
+    """Whether a scale stands right before a currency (万台币, 千瑞士法郎, 万USD); a name such as 福林 may be a company's."""
+    names = sorted({*source._foreign_currency_names()} - {"福林", "兰特", "円"}, key=len, reverse=True)
+    return bool(re.search(rf"[十拾百佰千仟万萬亿億](?:{'|'.join(map(re.escape, names))}|{source._foreign_currency_code()})", name))
 
 
 def _statement(text):

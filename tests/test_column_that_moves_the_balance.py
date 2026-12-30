@@ -143,6 +143,61 @@ def test_any_sign_of_a_debt_makes_the_table_wait(upload):  # noqa: F811
     assert waits_whole(upload, [*HEAD[:3], "本期应还余额", *HEAD[4:]], rows)
 
 
+def beside_another(name, code, other, balance="账面余额", rate="0.5000", rate_name="汇率"):
+    """A ledger with a column of currencies, a second sum of its own and a rate."""
+    rows = [[*row[:2], code, format(Decimal(row[2]) * 2, ".2f"), rate, *row[2:]] for row in ledger()]
+    return [["发生日期", "资金性质", "币种", other, rate_name, name, balance, "对方户名", "对方账号"], *rows]
+
+
+def test_the_currency_of_a_row_is_not_that_of_a_sum_turned_into_yuan(upload):  # noqa: F811
+    """币种 USD, 原币数, 汇率, 划转金额折人民币: the balance moves by the yuan, and 币种 speaks of the other sum."""
+    for name in ("划转金额折人民币", "划转本币额", "本次划转（RMB）"):
+        counted, waits, _ = upload(*beside_another(name, "USD", "原币数"), above=TITLE)
+        assert not counted and set(waits) == {*TRUE}, name
+        for code in ("CNY", ""):
+            counted, _, _ = upload(*beside_another(name, code, "原币数"), above=TITLE)
+            assert sums(counted) == LATER and {item["currency"] for item in counted.values()} == {"CNY"}, name
+
+
+def test_the_currency_of_a_row_is_that_of_its_original_sum(upload):  # noqa: F811
+    """Its own heading says so: 原币, 外币 or the currency."""
+    for name in ("资金原币额", "划转外币额", "划转美元额", "本次划转(US$)", "资金金额"):
+        for signed in (False, True):
+            rows = [[*row[:2], "USD", *row[2:]] for row in ledger(sign=signed)]
+            counted, _, _ = upload(["发生日期", "资金性质", "币种", name, *HEAD[3:]], *rows, above=TITLE)
+            assert {line: sums(counted)[line] for line in LATER} == LATER and {item["currency"] for item in counted.values()} == {"USD"}, name
+            # Beside the sum before a fee, which is in the same currency.
+            rows = [[*row[:2], "USD", format(abs(Decimal(row[2])) + 1, ".2f"), "1.00", *row[2:]] for row in ledger(sign=signed)]
+            counted, _, _ = upload(["发生日期", "资金性质", "币种", "登记款", "手续费", name, *HEAD[3:]], *rows, above=TITLE)
+            assert {line: sums(counted)[line] for line in LATER} == LATER and {item["currency"] for item in counted.values()} == {"USD"}, name
+
+
+def test_a_foreign_currency_beside_a_second_sum_counts_nothing_in_silence(upload):  # noqa: F811
+    for name, code, other in (("资金金额", "USD", "原币数"), ("本次划转", "美元", "折算数"), ("确认资金", "HKD", "折人民币数"), ("资金金额", "USD", "登记款"),
+                              ("划转美元额", "HKD", "登记款"), ("划转美元额", "", "登记款"), ("资金金额($)", "USD", "登记款"), ("划转外币额", "", "登记款"),
+                              ("本次划转", "", "折人民币数"), ("本次划转", "", "原币数")):
+        counted, waits, records = upload(*beside_another(name, code, other), above=TITLE)
+        assert not counted and set(waits) == {*TRUE} or all(record["details"].get(table_amount_sign.QUESTION) and "币种" in record["details"][table_amount_sign.QUESTION]
+                                                           for line, record in records.items() if line in counted), (name, code, other, counted)
+    counted, _, _ = upload(*beside_another("本次划转", "USD", "原币数", balance="账面余额（人民币）"), above=TITLE)
+    assert not counted
+
+
+def test_a_sum_after_a_fee_keeps_to_the_same_rule(upload):  # noqa: F811
+    """登记款 less 手续费 is 划转额 (read_net): in the currency of the row, unless a further sum stands there."""
+    for further, booked in (((), {"USD"}), ((("原币数", "3.10"),), set())):
+        rows = [[row[0], "USD", *(cell for _, cell in further), format(Decimal(row[2]) + 1, ".2f"), "1.00", *row[2:]] for row in ledger()]
+        head = ["发生日期", "币种", *(name for name, _ in further), "登记款", "手续费", *HEAD[2:]]
+        for name in ("划转额", "资金金额"):
+            counted, _, _ = upload([name if cell == "资金金额" else cell for cell in head], *rows, above=TITLE)
+            assert {item["currency"] for item in counted.values()} == booked, (further, name)
+
+
+def test_yuan_beside_a_second_sum_are_read_as_before(upload):  # noqa: F811
+    counted, _, _ = upload(*beside_another("资金金额", "CNY", "原币数"), above=TITLE)
+    assert sums(counted) == LATER and {item["currency"] for item in counted.values()} == {"CNY"}
+
+
 def test_a_loan_or_a_credit_line_without_a_word_of_it_asks(upload):  # noqa: F811
     """The balance is owed and closes as well. No figure shows it, so it never counts in silence."""
     for words in (("到账", "扣款"), ("支用", "转回"), ("划入", "划出"), ("", "")):
