@@ -83,7 +83,7 @@ def test_the_sum_is_the_canvass_own_and_says_what_is_undecided(client, two):
     assert (sum(edge["cnt"] for edge in drawn), sum(Decimal(edge["amount_totals"][0]["amount"]) for edge in drawn)) == (3, 136000)
     assert len(graph["mirror_pending"]) == 1
     text = asker(two)(payer="林合成", payee="周测试")
-    assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。若为同一笔，则为 2 笔 CNY 128,000.00。")
+    assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。已确认 2 笔 CNY 128,000.00，待认定 1 笔 CNY 8,000.00。")
     assert lines(text) == [("林合成", "周测试", "CNY", 3, 136000)]
     assert "反过来看，周测试 付给 林合成 CNY 3,000.00（1 笔）" in text
 
@@ -99,7 +99,7 @@ def test_once_judged_the_sum_follows(client, two):
 def test_a_payment_between_own_accounts_is_counted_once(two):
     text = asker(two)()
     assert first(text).startswith("共 8 笔（付出 3 笔，收入 1 笔，本方账户之间互转 4 笔，互转每笔只计一次）。")
-    assert "若为同一笔，就要少计 1 笔 CNY 8,000.00。" in first(text)
+    assert "待认定 1 笔 CNY 8,000.00，其余已确认。" in first(text)
     assert sum(count for *_, count, _ in lines(text)) == 8
     assert first(asker(two)(payer="林合成")).startswith(
         "林合成 付出共 5 笔，合计 CNY 184,000.00，其中 3 笔 CNY 136,000.00 是本方账户之间互转。")
@@ -837,7 +837,7 @@ def test_no_payment_stands_in_two_rows_under_two_names(four):
 def test_the_currencies_no_undecided_group_is_in_are_said_to_stay(client, make_case):
     cid = load(client, make_case, [*ROWS, (LIN, "2026-03-20 09:00:00", LIN, ZHOU, "9.00", "HKD")])
     try:
-        assert "若为同一笔，则为 2 笔 CNY 128,000.00，其余币种不变。" in asker(cid)(payer="林合成", payee="周测试")
+        assert "已确认 2 笔 CNY 128,000.00、1 笔 HKD 9.00，待认定 1 笔 CNY 8,000.00。" in asker(cid)(payer="林合成", payee="周测试")
     finally:
         case_database.release(cid)
 
@@ -958,7 +958,8 @@ def test_what_the_canvas_in_front_shows_is_told_where_it_is_less(client, two):
     rows = {row["id"]: row for row in reference.rows(db, two)}
     [large] = [flow for flow, row in rows.items() if row["amount"] == "120000.00"]
     db.x("delete from tracked_flows where case_id=? and flow_id=?", [two, large])
-    assert first(asker(two)(**given)).endswith("当前画布上显示 2 笔，合计 CNY 16,000.00。")
+    assert first(asker(two)(**given)).endswith(
+        "当前画布上显示 2 笔，合计 CNY 16,000.00。其中 1 组待核，暂按原样分别计。已确认 1 笔 CNY 8,000.00，待认定 1 笔 CNY 8,000.00。")
     assert first(asker(two)()).endswith("当前画布上显示 7 笔。")
     db.x("delete from tracked_flows where case_id=? and flow_id not in (select id from flows where case_id=? and amount=70000)", [two, two])
     assert first(asker(two)(**given)).endswith("当前画布上没有显示这些流水。")
