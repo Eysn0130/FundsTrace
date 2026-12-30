@@ -43,3 +43,9 @@ def test_an_order_and_its_number_are_no_holder_and_account():
     for word in ("订单", "合同", "批次"):
         assert not owns([[word, "4200002026050112345"]])
     assert owns([["虚构甲", OWN]]) == [OWN] * 6
+
+
+def test_a_party_named_by_a_number_is_a_party():
+    """A wallet or a till names the person paid by a telephone number."""
+    for above in ([["收款人：13800138000", f"账号：{THEIRS}"]], [["收款人", "13800138000", "账号", THEIRS]], [[f"收款人：13800138000 账号：{THEIRS}"]]):
+        assert THEIRS not in owns(above), above

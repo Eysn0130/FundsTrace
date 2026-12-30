@@ -981,6 +981,8 @@ def _names_nobody(cells, column, end):
             return True
         rest = after[0].strip()
     step = _PARTY_STEP.match(rest) or re.match(r"[^\W\d_]{0,4}[账帐卡][户戶]?号码?", rest)
+    if step and step.lastgroup == "number":
+        return False  # 收款人：13800138000: the party is named by it.
     return bool(step) or bool(_NOBODY.match(rest))
 
 
