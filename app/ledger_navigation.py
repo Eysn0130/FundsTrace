@@ -2075,7 +2075,7 @@ def _proof(case_id, account, anchor, decision, direction):
         return unverified()
     # A credit that opens the ledger states by its own balance what was there before it.
     rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False,
-                                     opening=chosen if before else own_id)
+                                     opening=chosen if before else own_id, once=True)
     if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:

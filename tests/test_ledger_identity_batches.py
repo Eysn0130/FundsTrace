@@ -12,7 +12,7 @@ from app import account_identity
 from app.same_side_pairs import undecided_count
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
-from test_ledger_identity import ACCOUNT, COUNTERS, THIRD, _total
+from test_ledger_identity import ACCOUNT, COUNTERS, THIRD, _busy, _total
 from test_ledger_identity_copies import OTHER_CARD
 from test_ledger_identity_listed import _rows, _table
 
@@ -91,9 +91,11 @@ def test_one_book_listed_twice_counts_once_beside_its_payer(client, make_case):
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 16 and undecided_count(case) == 0
 
 
-def test_a_third_number_with_the_same_book_speaks_for_no_batch(client, make_case):
-    loan = _loan()
+@pytest.mark.parametrize("dealings", [True, False], ids=["a holder's dealings", "a loan"])
+def test_a_third_number_with_the_same_book_speaks_for_no_batch(client, make_case, dealings):
+    """What the holder pays to many at many hours is one book. A loan of one lender may be three: each row counts and is asked."""
+    book = _busy() if dealings else _loan()
     case = make_case()
-    register(client, case, _table("listed.csv", [(own, _rows(loan)) for own in (ACCOUNT, THIRD, OTHER_CARD)]))
-    _count(client, case, loan, 48)
-    assert undecided_count(case) == 0
+    register(client, case, _table("listed.csv", [(own, _rows(book)) for own in (ACCOUNT, THIRD, OTHER_CARD)]))
+    _count(client, case, book * (1 if dealings else 3), 3 * len(book))
+    assert undecided_count(case) == (0 if dealings else len(book))

@@ -731,7 +731,7 @@ def ledger_evidence(case_id, flow_ids):
 
 
 
-def closed_rows(case_id, account, currency, start, end, *, after=True, opening=None):
+def closed_rows(case_id, account, currency, start, end, *, after=True, opening=None, once=False):
     """The records of one own ledger from ``start`` to ``end`` in posting order when it is closed and gapless
     there, else None (P0-M; T-A).
 
@@ -750,8 +750,11 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
     ``opening``: a record (or records, one of them) that needs no earlier neighbour where the ledger has none. Its written balance less its amount
     is what the account held before it, whatever came earlier. It must be the first in posting order, with its way stated
     by its original and its balance an ordinary one, since no row before it confirms either (as ``closed_from``).
-    There the posting numbers the source prints order the rows as well (``_numbered``)."""
-    found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None)
+    There the posting numbers the source prints order the rows as well (``_numbered``).
+
+    ``once``: a payment that two of the account's numbers list, or two rows judged one, stands there by the row kept for
+    it; read with every print, no such book is closed."""
+    found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None, once=once)
     if found is None:
         return None
     if opening is not None:
@@ -760,7 +763,7 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
         if max(earlier, later) > NEIGHBOUR_TIES or after and not later:
             return None
         if not earlier:
-            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, account, currency, found)) if found else None
+            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, account, currency, found, once)) if found else None
             return rows if rows and _opens(case_id, rows[0], opening) else None
     return _closed(found, ledger_evidence(case_id, found))
 
@@ -769,14 +772,14 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
 NUMBERED_REACH = 500
 
 
-def _numbered(case_id, account, currency, found):
+def _numbered(case_id, account, currency, found, once=False):
     """The first records of a ledger in the order of the posting numbers their source prints, where every balance follows
     from the one before, else None. Balances of so short a book may close both ways (0, 100, 0 as well as 100, 0, 100), so
     they prove no order (``analyse``); beside numbers without a gap they show that no row is missing. The next balance the
     ledger prints must follow from the last of them, and no number may come twice on one day: else it is no one counter."""
     from . import db, event_resolution, scoped_flows
     later = db.q_raw(f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time
-        from {scoped_flows.of(case_id, [account])} where self_account=? and currency=? and trade_time>?
+        from {scoped_flows.of(case_id, [account])} where self_account=? and currency=? and trade_time>?{_kept_alone(case_id) if once else ""}
         order by trade_time,id limit ?""", [account, currency, max(row["trade_time"] for row in found.values()), NUMBERED_REACH])
     notes = event_resolution.ledger_metadata(case_id, [*found, *(int(row["id"]) for row in later)])
     read = [notes.get(str(key)) or {} for key in found]
@@ -847,7 +850,12 @@ def _parties_written(case_id, flow_id):
 NEIGHBOUR_TIES = 64
 
 
-def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True):
+def _kept_alone(case_id):
+    """Of the prints of one payment under two of the account's numbers, only the row kept for it."""
+    return f" and id not in (select flow_id from same_side_folds where case_id={int(case_id)} and flow_id<>kept_id)"
+
+
+def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True, once=False):
     """{flow_id: row} of closed_rows' interval with every record at the nearest earlier (and later) time, or
     None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
     ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
@@ -860,7 +868,7 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     sides = [(1, "<", start, "desc")] + ([(2, ">", end, "asc")] if after else [])
     found = db.q_raw(f"""with ledger as materialized (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time from {scoped_flows.of(case_id, [account])}
-            where self_account=? and currency=? and trade_time is not null)
+            where self_account=? and currency=? and trade_time is not null{_kept_alone(case_id) if once else ""})
         select *,0 _side from ledger where trade_time between ? and ?""" + "".join(
         f" union all (select *,{side} from ledger where trade_time {comparison} ? order by trade_time {order} limit ?)"
         for side, comparison, _, order in sides),
