@@ -111,3 +111,66 @@ def test_unsettled_amounts_must_signal_the_duplicate_exposure():
     assert upgrade_open._first_totals(spec, {**summary, "ledgers_unread": "pending"})["questions"] == 0
     summary["undecided_groups"] = [{"currency": "CNY", "count": 44}]
     assert upgrade_open._first_totals(spec, summary)["questions"] == 44
+
+
+def test_observer_overhead_cannot_make_a_timely_answer_late(monkeypatch):
+    clock = SimpleNamespace(seconds=0.0)
+    now = lambda: clock.seconds
+    reports = []
+
+    def poll(*_):
+        clock.seconds += .2
+
+    def get(path):
+        clock.seconds = 29.99
+        return answer
+
+    answer = SimpleNamespace(raise_for_status=lambda: answer, json=lambda: {
+        "stage": "done", "mode": "synthetic", "mapping": {}, "import_id": "SYN-time"})
+    recorder = SimpleNamespace(poll=poll, write=lambda label, **fields: reports.append((label, fields)))
+    monkeypatch.setattr(upgrade_open, "time", SimpleNamespace(monotonic=now, perf_counter=now))
+    transport = SimpleNamespace(get=get, post=lambda *a, **kw: answer)
+    assert upgrade_open._register(transport, 1, ("SYN.csv", b""), recorder) is None
+    assert reports == [("receipt", {"observed": 29.99, "late": False})]
+
+
+@pytest.mark.parametrize("working", [True, False])
+def test_overdue_import_is_recorded_before_diagnostic_wait(monkeypatch, working):
+    from benchmarks.runner import CorrectnessError
+
+    clock = SimpleNamespace(seconds=0.0)
+    now = lambda: clock.seconds
+    reports, calls = [], []
+
+    def get(path):
+        calls.append(1)
+        if len(calls) == 1:
+            clock.seconds = 30.01
+        return answer
+
+    def wait(timeout):
+        reports.append(("wait", timeout))
+        clock.seconds += timeout
+
+    def report():
+        return {"stage": "importing" if working or len(calls) < 2 else "done",
+                "mode": "synthetic", "mapping": {}, "import_id": "SYN-work"}
+
+    answer = SimpleNamespace(raise_for_status=lambda: answer, json=report)
+    worker = SimpleNamespace(name="import-SYN-work", join=wait)
+    recorder = SimpleNamespace(poll=lambda *_: None, write=lambda label, **fields: reports.append((label, fields)))
+    monkeypatch.setattr(upgrade_open, "time", SimpleNamespace(monotonic=now, perf_counter=now, sleep=lambda _: None))
+    monkeypatch.setattr(upgrade_open, "threading", SimpleNamespace(enumerate=lambda: [worker]))
+    transport = SimpleNamespace(get=get, post=lambda *a, **kw: answer)
+    if working:
+        with pytest.raises(CorrectnessError, match="missed 30s"):
+            upgrade_open._register(transport, 1, ("SYN.csv", b""), recorder)
+    else:
+        assert upgrade_open._register(transport, 1, ("SYN.csv", b""), recorder) == "late"
+    assert reports[:2] == [("receipt_deadline", {"seconds": 30, "observed": 30.01}), ("wait", 120)]
+    assert reports[2] == ("postcheck", {"finished": not working, "observed": 150.01})
+    assert len(calls) == 2
+    if working:
+        assert len(reports) == 3
+    else:
+        assert reports[3:] == [("receipt", {"observed": 150.01, "late": True})]

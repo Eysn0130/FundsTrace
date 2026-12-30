@@ -314,7 +314,25 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
             join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
             where f.case_id=? and f.batch_id=?""", [cid, background])
 
+    def verify_background(phase):
+        # Keep the previous fingerprint as a further check of stable
+        # IDs. Independently verify *each* posting and journal position.
+        from types import SimpleNamespace
+        from benchmarks import upgrade_open
+        seen = {}
+
+        def observe(label, **counts):
+            seen[label] = counts["n"]
+
+        log = SimpleNamespace(write=observe)
+        with _timing(phase):
+            spec = {"batch": background, "background": generated, "tied": False}
+            upgrade_open._background(cid, spec, log, with_journal=True)
+            upgrade_open._range_postings(cid, background, generated, log)
+        assert seen == dict.fromkeys(("background", "background_links", "background_postings"), generated)
+
     earlier, control = retained(), linked()
+    verify_background("before_background_truth")
     assert control[0]["n"] == generated
     def amounts(rows):
         return sorted((format(r["amount"], ".2f"), r["currency"], r["payer_account"], r["payee_account"])
@@ -405,6 +423,7 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
     assert result["summary"]["by_currency"] == [{"currency": "CNY", "added": 1, "removed": 0, "changed": 0,
                                                 "added_amount": "20.00", "removed_amount": "0.00"}]
     assert linked() == control and runtime._rereads == 0
+    verify_background("reread_background_truth")
     with _timing("reread_revert"):
         assert upgrade_reread.revert(cid, expected_revision=result["revert_revision"])["state"] == "reverted"
     if total:
@@ -412,3 +431,4 @@ def test_large_registered_case_runs_the_real_upgrade_and_can_revert_with_live_ch
             _accepted_identity(cid)
         send(desktop, {"method": "verify", "grant": grants[0]}, 409)
     assert retained() == earlier and counted() == old_ledger and linked() == control
+    verify_background("reverted_background_truth")

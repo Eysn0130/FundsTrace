@@ -21,7 +21,7 @@ import threading
 import time
 
 from .runner import require
-from . import upgrade_books as fixture, upgrade_dense
+from . import upgrade_books as fixture, upgrade_cards, upgrade_dense
 
 KIND = "synthetic-upgrade-021-v1"
 
@@ -58,6 +58,8 @@ _LOCK_SITES = {
     ("app.services.imports", "recover_interrupted"): "P6",
     ("app.services.imports", "_run"): "import",
     ("app.services.imports", "_withdraw_batch"): "withdraw",
+    ("app.services.upgrade_reread", "_record_count"): "budget_count",
+    ("app.account_identity", "_written"): "ledger_lease",
     ("app.services.upgrade_reread", "_mark_due"): "P5_due",
     ("app.services.upgrade_reread", "run_pending"): "P5",
     ("app.services.cases", "stats"): "stats",
@@ -107,6 +109,60 @@ def _watch_receipts(imports, read, log):
     imports.recover_interrupted = checked
 
 
+class _TimedRequests(dict):
+    """Observe the initially empty FIFO in the isolated benchmark process.
+
+    Its owner serializes update, deletion and clear under the queue guard.
+    Do not log, take any other locks or alter the stored values there.
+    A timer starts only when the request has actually been added. Removal
+    happens even for a request the worker subsequently decides to skip.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.entered = {}
+        self.local = threading.local()
+        self.insertions = self.removals = self.cleared = self.joined = 0
+        self.seconds = self.longest = 0.0
+
+    def update(self, *args, **kw):
+        additions = args[0] if len(args) == 1 and type(args[0]) is dict and not kw else dict(*args, **kw)
+        super().update(additions)
+        at = time.perf_counter()
+        for case in additions:
+            if case in self.entered:
+                self.joined += 1
+            else:
+                self.entered[case] = at
+                self.insertions += 1
+
+    def __delitem__(self, case):
+        super().__delitem__(case)
+        at = time.perf_counter()
+        begin = self.entered.pop(case, None)
+        waited = None if begin is None else at - begin
+        self.removals += 1
+        if waited is not None:
+            self.seconds += waited
+            self.longest = max(self.longest, waited)
+        self.local.last = (case, waited)
+
+    def clear(self):
+        self.cleared += len(self)
+        super().clear()
+        self.entered.clear()
+
+    def delay(self, case):
+        last = getattr(self.local, "last", None)
+        self.local.last = None
+        return last[1] if last and last[0] == case else None
+
+    def counters(self):
+        return {"inserted": self.insertions, "removed": self.removals, "cleared": self.cleared,
+                "joined": self.joined, "waiting": len(self),
+                "total_seconds": round(self.seconds, 6), "max_seconds": round(self.longest, 6)}
+
+
 class Recorder:
     def __init__(self, path, interrupt):
         self.file = path.open("x", encoding="utf-8")
@@ -116,11 +172,14 @@ class Recorder:
         self.waiting = Counter()
         self.polls = {}
         self.visits = Counter()
+        self.pages = Counter()
+        self.rows = Counter()
         self.waits = {}
         self.stop = threading.Event()
         self.interrupt = interrupt
-        self.next = {}
-        self.retries = 0
+        self.requests = None
+        self.retries = None
+        self.after_first = 0
         self.comparisons = Counter()
         self.steps = 0
 
@@ -135,7 +194,8 @@ class Recorder:
         while not self.stop.wait(5):
             with self.lock:
                 self.write("progress", active=+self.active, steps=self.steps,
-                           waiting=len(self.next), retries=self.retries, locks=self.waits,
+                           waiting=len(self.requests) if self.requests is not None else None,
+                           retries=self.retries, after_first=self.after_first, locks=self.waits,
                            acquiring=+self.waiting, polls=self.polls)
 
     def cut(self, where, visit):
@@ -229,6 +289,98 @@ class Recorder:
             current[1] += elapsed
             current[2] = max(current[2],elapsed)
 
+    def watch_queue(self, ledger):
+        # Only install before a worker exists and before the first
+        # request. Other implementations must not claim a zero wait.
+        pending = getattr(ledger, "_pending", None)
+        if type(pending) is dict and not pending and getattr(ledger, "_worker", None) is None:
+            self.requests = ledger._pending = _TimedRequests()
+
+    def report_start(self, case):
+        waited = self.requests.delay(case) if self.requests is not None else None
+        if waited is None:
+            self.write("unmeasured_queue")
+        else:
+            self.write("queue", waited=round(waited, 6), retries=self.retries)
+
+    def queue_counts(self):
+        return self.requests.counters() if self.requests is not None else None
+
+    def watch_restarts(self, ledger):
+        """Count a rejected comparison separately from another legitimate read.
+
+        The local reader runs _read_case a second time if a witness moves.
+        Its other retry is queued when the two _written checks disagree.
+        Do not infer either event from a second visit after an import.
+        Older implementations without these boundaries report no metric.
+        """
+        if not all(hasattr(ledger, method) for method in ("_read", "_read_case", "_written")):
+            return
+        self.retries = 0
+        read, attempt, check = ledger._read, ledger._read_case, ledger._written
+        local = threading.local()
+
+        def retry(reason):
+            with self.lock:
+                self.retries += 1
+                self.write("restart", reason=reason)
+
+        def reading(case, *a, **kw):
+            previous = getattr(local, "reading", None)
+            local.reading = {"case": case}
+            try:
+                return read(case, *a, **kw)
+            finally:
+                local.reading = previous
+
+        def comparing(case, *a, **kw):
+            state = getattr(local, "reading", None)
+            if state and state["case"] == case:
+                if "checks" in state:
+                    retry("support")
+                state["checks"] = []
+            return attempt(case, *a, **kw)
+
+        def written(case, *a, **kw):
+            result = check(case, *a, **kw)
+            state = getattr(local, "reading", None)
+            if state and state["case"] == case and "checks" in state:
+                checks = state["checks"]
+                if len(checks) < 2:
+                    checks.append(result)
+                    if len(checks) == 2 and checks[0] != checks[1]:
+                        retry("revision")
+            return result
+
+        ledger._read, ledger._read_case, ledger._written = reading, comparing, written
+
+    def watch_pages(self, core):
+        """Count successful calls and lengths only. Never serialize a page."""
+        if core is None:
+            return
+
+        def watch(name, fn):
+            def measured(page, *args):
+                result = fn(page, *args)
+                with self.lock:
+                    self.pages[name] += 1
+                    self.rows[name] += len(page)
+                return result
+            return measured
+
+        for key in ("account_forms", "ledger_index_page"):
+            if hasattr(core, key):
+                setattr(core, key, watch(key, getattr(core, key)))
+        factory = getattr(core, "StatementScan", None)
+        if factory:
+            class Counted:
+                def __init__(self, *args):
+                    scan = factory(*args)
+                    self.extend = watch("statement_scan", scan.extend)
+                    self.finish = scan.finish
+
+            core.StatementScan = Counted
+
     def attach(self):
         from app import account_identity as ledger, db, event_resolution, evidence_resolution
         from app import same_side_pairs, mirror_pairs, source_ledger
@@ -314,6 +466,12 @@ class Recorder:
             self.observe(statement_offsets, "_register", "return_register", shape=bool)
             self.observe(statement_offsets, "_candidates", "return_windows", shape=lambda ids: len(ids)//4)
             self.observe(statement_offsets, "_pairs", "return_pairs", shape=len)
+        if find_spec("app.statement_questions"):
+            from app import statement_questions
+            self.observe(statement_questions, "_collect", "weak_collect")
+            self.observe(statement_questions, "_issued", "weak_issued")
+            self.observe(statement_questions, "scopes", "statement_scope",
+                         shape=lambda scopes: [None if owners is None else len(owners) for owners in scopes])
         if find_spec("app.booking_clocks"):
             from app import booking_clocks
             self.observe(booking_clocks, "compare", "booking_clocks", shape=sizes)
@@ -326,37 +484,26 @@ class Recorder:
                 return step(*args, **kw)
 
             ledger._step = progress
-        if hasattr(ledger, "_queue"):
-            queue = ledger._queue
-
-            def queued(cases, *args, **kw):
-                cases = list(cases)
-                with self.lock:
-                    for case in cases:
-                        self.next.setdefault(case, time.perf_counter())
-                return queue(cases, *args, **kw)
-
-            ledger._queue = queued
+        self.watch_queue(ledger)
         compare = ledger._compared
 
         def compare_once(case, *a, **kw):
             with self.lock:
                 if self.comparisons[case]:
-                    self.retries += 1
+                    self.after_first += 1
                 self.comparisons[case] += 1
             with self.stage("identity_compare"):
                 return compare(case, *a, **kw)
 
         ledger._compared = compare_once
+        self.watch_restarts(ledger)
         read = ledger._read
 
         def compared(case, *a, **kw):
             if threading.current_thread().name != "ledger-identity":
                 with self.stage("synchronous_identity"):
                     return read(case, *a, **kw)
-            with self.lock:
-                now = time.perf_counter()
-                self.write("queue", waited=round(now-self.next.pop(case, now), 6), retries=self.retries)
+            self.report_start(case)
             with self.stage("identity_worker"):
                 return read(case, *a, **kw)
 
@@ -389,22 +536,27 @@ def _register(client, case, pair, log):
     while time.monotonic() < deadline:
         start = time.perf_counter()
         job = client.get(path).raise_for_status().json()
+        finished = time.monotonic()
         log.poll(job, time.perf_counter()-start)
         if job["stage"] in ("done", "error"):
             require(job["stage"] == "done", "Synthetic registration failed")
             # A status read begun in time can itself block past the deadline.
-            finished = time.monotonic()
+            # The recorder can itself wait for a lock; timestamp the
+            # decoded result before recording any of its diagnostics.
             log.write("receipt", observed=round(finished-committed, 6), late=finished > deadline)
             return "late" if finished > deadline else None
         time.sleep(.01)
+    log.write("receipt_deadline", seconds=30, observed=round(time.monotonic()-committed, 6))
     # The test still fails. Observe a late durable receipt separately, so
     # the subsequent upgrade experiment has its own starting condition.
     for thread in threading.enumerate():
         if thread.name.startswith("import-"):
             thread.join(120)
     job = client.get(path).raise_for_status().json()
+    observed = round(time.monotonic()-committed, 6)
+    log.write("postcheck", finished=job["stage"] == "done", observed=observed)
     require(job["stage"] == "done", "Synthetic registration missed 30s and did not drain")
-    log.write("receipt", observed=round(time.monotonic()-committed, 6), late=True)
+    log.write("receipt", observed=observed, late=True)
     return "late"
 
 
@@ -453,6 +605,8 @@ def _make(client, spec, log):
         if spec["background"]:
             generate = with_supports if spec["tied"] else _fixture
             batch = generate(con, case, spec["background"], tied=spec["tied"])
+            if spec.get("indexed"):
+                upgrade_cards.decorate(con, case, batch, spec["background"])
             spec["batch"] = batch
         spec["case"] = case
         db.x("checkpoint")
@@ -481,26 +635,21 @@ def _ownership(links, payments):
             "Representative is not its own posting")
 
 
-def _range_postings(case, batch, count, log):
+def _range_postings(case, batch, count, log, *, indexed=False):
     """Check the ordinary financial selection of every unrelated observation.
 
     The raw ledger and its original positions are checked separately. Keep
     this projection narrow for the same two-GiB database budget.
     """
     from app import db, funds_projection
-    source = """select case_id,id,amount,currency,balance,batch_id=? as background_,
-           (payer_account,payee_account,self_account) is distinct from
-           (raw_payer_account,raw_payee_account,raw_self_account)
-           or payer_card is not null or payee_card is not null or self_card is not null
-           or self_source_card is not null or own_transfer is not null as moved_
-           from effective_flows where case_id=?"""
+    source, params = upgrade_cards.projection(case, batch, count, indexed=indexed)
     check, = db.q_raw(funds_projection.cte(source, unique=True, totals=True)+"""
         select count(*) n,count(distinct id) ids,
-            count(*) filter(where moved_ or fact_status<>'unresolved' or observation_count<>1
+            count(*) filter(where moved_ or (fact_status,observation_count) is distinct from ('unresolved',1)
                 or fact_rep_id is not null
                 or (amount,currency,balance) is distinct from
                    (observation_amount,observation_currency,observation_balance)) bad
-            from ordinary_facts where background_""", [batch, case])
+            from ordinary_facts where background_""", params)
     log.write("background_postings", **check)
     require(check["n"]==check["ids"]==count and not check["bad"], "Unrelated financial postings changed")
 
@@ -561,7 +710,10 @@ def _verify(case, client, spec, log):
         if count:
             _background(case, spec, log)
             with log.stage("effective_check"):
-                _range_postings(case, spec["batch"], count, log)
+                _range_postings(case, spec["batch"], count, log, indexed=bool(spec.get("indexed")))
+            if spec.get("indexed"):
+                with log.stage("supported_truth"):
+                    upgrade_cards.verify(case, spec, log)
         require(not stats["funds"]["confirmed_event_count"]
                 and stats["funds"]["count"]=={"lower":0, "upper":stats["flows"]},
                 "Unexpected confirmation or exposure")
@@ -570,7 +722,7 @@ def _verify(case, client, spec, log):
     return extras
 
 
-def _background(case, spec, log):
+def _background(case, spec, log, *, with_journal=False):
     # Independently reconstruct all untouched fields by record ordinal. No
     # hash or aggregate is accepted in lieu of per-position comparisons.
     from app import db
@@ -591,6 +743,7 @@ def _background(case, spec, log):
         from truth),
       expected as (select *,{running} after_ from owners)
         select count(*) n,count(*) filter(where
+            trade_time_utc is not null or trade_time_original is not null or trade_time_offset is not null or
             (trade_time,trade_no,payer_account,payee_account,self_account,amount,balance,currency,
              payer_name,payee_name,self_name,summary,channel) is distinct from
             ({clock},'SYN-NO-'||i,sender,receiver,sender,price,after_,denom,
@@ -598,19 +751,38 @@ def _background(case, spec, log):
         from expected""", [case,spec["batch"]])
     log.write("background", **check)
     require(check["n"]==spec["background"] and not check["bad"], "Unrelated ledger rows changed")
-    if tied:
-        [check] = db.q_raw("""with numbers as (
-             select id,row_number() over(order by id) n from flows where case_id=? and batch_id=?)
-             select count(*) n,count(distinct numbers.id) ids,count(*) filter(where
-                  (l.source_id,l.source_row,r.source_row,r.member_path,r.record_key,l.disposition,r.disposition,
-                   o.active,o.batch_id) is distinct from
-                  (?,n,(n-1)%100000+2,'SYN range '||((n-1)//100000),'SYN-row-'||n,'imported','imported',true,?)) bad
-               from numbers left join flow_sources l on l.case_id=? and l.flow_id=numbers.id
-               left join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
-               left join import_source_operations o on o.case_id=l.case_id and o.source_id=l.source_id""",
-                [case,spec["batch"],f"SYN-range-{case}-{spec['batch']}",spec["batch"],case])
-        log.write("background_links", **check)
-        require(check["n"]==check["ids"]==spec["background"] and not check["bad"], "Unrelated source links changed")
+    if tied or with_journal:
+        _journal(case, spec, log)
+
+
+def _journal(case, spec, log):
+    """Sheets in the tied case restart at row 2. The P5 chat fixture
+    has a single sheet. Reconstruct both from the independent ordinal.
+    """
+    from app import db
+    count = spec["background"]
+    width = 100_000 if spec["tied"] else count
+    source = f"SYN-range-{case}-{spec['batch']}"
+    [check] = db.q_raw("""with numbers as (
+         select id,row_number() over(order by id) n from flows where case_id=? and batch_id=?)
+         select count(*) n,count(distinct numbers.id) ids,count(*) filter(where
+              (l.source_id,l.source_row,r.source_row,r.member_path,r.record_key,l.disposition,r.disposition,
+               o.active,o.batch_id) is distinct from
+              (?,n,(n-1)%?+2,'SYN range '||((n-1)//?),'SYN-row-'||n,'imported','imported',true,?)) bad
+           from numbers left join flow_sources l on l.case_id=? and l.flow_id=numbers.id
+           left join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+           left join import_source_operations o on o.case_id=l.case_id and o.source_id=l.source_id""",
+        [case, spec["batch"], source, width, width, spec["batch"], case])
+    log.write("background_links", **check)
+    require(check["n"] == check["ids"] == count and not check["bad"], "Unrelated source links changed")
+    [sizes] = db.q_raw("""select
+        (select count(*) from import_records where case_id=? and source_id=?) records,
+        (select count(*) from flow_sources where case_id=? and source_id=?) links""", [case, source, case, source])
+    require(sizes["records"] == sizes["links"] == count, "Unexpected extra source records")
+    members = db.q_raw("""select member_path,row_count from import_members
+        where case_id=? and source_id=?""", [case, source])
+    expected = [(f"SYN range {i//width}", min(count-i, width)) for i in range(0, count, width)]
+    require(sorted(tuple(r.values()) for r in members) == sorted(expected), "Source sheet boundaries changed")
 
 
 def _statement(case, variant):
@@ -709,7 +881,8 @@ def _open(client, spec, log, *, edit=None, mark=None):
         with db.read_lock():
             params = db.q_raw("""select current_setting('memory_limit') budget,
                        current_setting('threads') threads, current_setting('temp_directory')='' no_spill""")[0]
-            log.write("settled", steps=log.steps, locks=log.waits, retries=log.retries, **params)
+            log.write("settled", steps=log.steps, locks=log.waits, retries=log.retries, after_first=log.after_first,
+                      queue=log.queue_counts(), **params)
         if edit is None and spec.get("intent"):
             _recovered(case, spec, log)
         payments = _verify(case, client, spec, log)
@@ -762,6 +935,8 @@ def _args():
     p.add_argument("--width", type=int, default=0)
     p.add_argument("--background", type=int, default=0)
     p.add_argument("--tied", action="store_true")
+    p.add_argument("--indexed", action="store_true",
+                   help="Add sparse cards to a new tied synthetic journal with a supported legacy profile")
     edit = p.add_mutually_exclusive_group()
     edit.add_argument("--append", choices=["short", "long"])
     edit.add_argument("--withdraw", action="store_true")
@@ -773,15 +948,23 @@ def _args():
 def _store(opts):
     path = opts.store.resolve()
     marker = "upgrade-021.json"
+    indexed = getattr(opts, "indexed", False)
+    require(not indexed or (opts.make and opts.tied and opts.variant == "range"),
+            "Indexed generation requires a new tied range")
     if opts.make:
         require(0<=opts.background<=1_600_000 and (opts.variant=="range") == bool(opts.background),
                 "Choose one statement or a nonempty range")
         require((opts.variant in upgrade_dense.MODES) == bool(opts.width) and 0 <= opts.width <= 390000,
                 "Dense cases require a width")
         path.mkdir(mode=0o700)
-        return path, dict(kind=KIND, background=opts.background, variant=opts.variant, tied=opts.tied, width=opts.width)
+        spec = dict(kind=KIND, background=opts.background, variant=opts.variant, tied=opts.tied, width=opts.width)
+        if indexed:
+            spec["indexed"] = upgrade_cards.KIND
+        return path, spec
     src = path if opts.resume else opts.from_seed.resolve()
     spec = json.loads((src/marker).read_text(encoding="utf-8"))
+    require("indexed" not in spec or (spec["indexed"] == upgrade_cards.KIND and spec["tied"] and spec["background"]),
+            "Unknown synthetic card fixture")
     require(spec.get("kind")==KIND and (src/"data").is_dir() and not any(p.is_symlink() for p in src.rglob("*")),
             "Expected an isolated synthetic store")
     if not opts.resume:
@@ -828,7 +1011,8 @@ def main():
               generation=upgrade_reread.REREAD_GENERATION, native=core is not None,
               digest=core.SOURCES if core else None,
               size=spec["background"], tied=spec["tied"], variant=spec["variant"], width=spec.get("width",0),
-              late_seed=spec.get("late", False))
+              late_seed=spec.get("late", False), indexed=bool(spec.get("indexed")))
+    log.watch_pages(core)
     log.attach()
     monitor = threading.Thread(target=log.follow,daemon=True)
     monitor.start()
@@ -848,7 +1032,8 @@ def main():
         if opts.make or edit or recovering:
             mark(spec)
         require(not opts.interrupt, "Requested interruption point was never reached")
-        log.write("closed", calls=log.visits, locks=log.waits, polls=log.polls, retries=log.retries)
+        log.write("closed", calls=log.visits, locks=log.waits, polls=log.polls, retries=log.retries,
+                  after_first=log.after_first, queue=log.queue_counts(), native_pages=log.pages, native_rows=log.rows)
         if opts.make or edit:
             require(not spec.get("late"), "Synthetic registration still pending after 30s")
         if not opts.make and spec["variant"] not in upgrade_dense.MODES:
