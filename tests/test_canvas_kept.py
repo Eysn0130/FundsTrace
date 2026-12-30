@@ -211,7 +211,7 @@ def test_days_off_that_are_set_anew_each_year_are_not_guessed():
     assert "元旦假期" in canvas_dates.years("2026年元旦假期付了多少", "2026-01-01", "2026-06-30")
 
 
-@pytest.mark.parametrize("question", ["请列示5月的全部付款", "把5月的付款逐笔调出来瞅瞅", "嗯，顺便报一下5月付了多少", "烦请查明5月有无任何付款", "5月的付款，逐笔列给我。", "5月付款的明细都给我"])
+@pytest.mark.parametrize("question", ["请列示5月的全部付款", "把5月的付款逐笔调出来瞅瞅", "嗯，顺便报一下5月付了多少", "烦请查明5月有无任何付款", "5月的付款，逐笔列给我。", "5月付款的明细都给我", "5月的付款，给个结论。"])
 def test_words_that_only_make_the_request_are_not_named(told, question):
     shown = told(question, {"when": "5月", "payer": "本方"})[2]
     assert shown.startswith("**付款方：本方；时间：2026-05-01 至 2026-05-31**"), shown
