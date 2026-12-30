@@ -1405,7 +1405,7 @@ def unposted_of(case_id, account, currency, rows, start, end, others=None):
 
 
 @held_if_unread(True)
-def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
+def unposted_may_cancel(case_id, account, currency, low, high, beside=(), *, checked_ends=False):
     """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
 
     Each balance of a closed ledger is the previous one moved by the amount, so what it does not show must
@@ -1416,6 +1416,17 @@ def unposted_may_cancel(case_id, account, currency, low, high, beside=()):
     low, high = _shift(low.replace(tzinfo=None), -WAITING_SLACK), _shift(high.replace(tzinfo=None), WAITING_SLACK)
     rows = [row for row in _of_case("waiting", case_id, lambda: waiting_rows(case_id))
             if row.units != 0 and (row.clock is None or low <= row.clock <= high)]
+    if checked_ends and any(row.clock is None and row.owner for row in rows):
+        # The exact window has already checked unclocked transfers against the
+        # ledger's endpoints. Keep unidentified, partial and possibly related
+        # records. An unrelated, fully named transfer cannot change this book.
+        numbers = maybe_one(case_id, own_numbers(case_id, account))
+        booked = _of_case("books", case_id, lambda: written_books(case_id))
+        rows = [row for row in rows if row.clock is not None or not row.owner or not row.own
+                or row.owner in booked or row.own not in row.ends or len(row.ends) < 2
+                or any(_written_in(end, numbers) or _ends_in(end, numbers)
+                       or account_keys.partial_number(end) or account_keys.unusable_identifier(end)
+                       or account_keys.masked(end) for end in row.ends)]
     # One that does not name its account may be of any: this one's numbers are read only where they decide.
     if any(row.units is None and not (row.owner or row.table or row.single)
            and not principal_ledger.another_currency(row.currency, currency) for row in rows):
@@ -1485,6 +1496,11 @@ def _written_in(end, numbers):
     return part is not None and any(map(part[2], numbers))
 
 
+def _ends_in(end, numbers):
+    """A bare suffix can identify an account even when no mask was printed."""
+    return len(end) < account_keys.FULL_DIGITS and any(number.endswith(end) for number in numbers)
+
+
 def _may_name(row, numbers):
     """Whether an end of a waiting row writes one of these numbers, or anything but a whole number that may be one."""
     for end in row.ends:
@@ -1492,7 +1508,7 @@ def _may_name(row, numbers):
             continue  # A dash for no one.
         if _written_in(end, numbers) or account_keys.partial_number(end) is None and not _whole(end):
             return True
-        elif len(end) < account_keys.FULL_DIGITS and any(number.endswith(end) for number in numbers):
+        elif _ends_in(end, numbers):
             return True  # The last digits alone.
     return False
 
@@ -2073,7 +2089,9 @@ def _proof(case_id, account, anchor, decision, direction):
     if len(clocks) != len(ids) or any(value is None for value in clocks.values()) or _dated(case_id, [
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
-    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
+    # A credit that opens the ledger states by its own balance what was there before it.
+    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False,
+                                     opening=chosen if before else own_id)
     if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:
@@ -2094,9 +2112,16 @@ def _proof(case_id, account, anchor, decision, direction):
         return unverified()
     entries = [{"id": str(row["id"]), "direction": "in" if amount > 0 else "out", "amount": abs(amount),
                 "post_balance": balance} for row, amount, balance in zip(rows, signed, balances)]
-    # The earlier neighbour's balance opens the interval.
-    opening, entries = balances[0], entries[1:]
-    places = sorted(position[key] - 1 for key in chosen)
+    # The earlier neighbour's balance opens the interval, or what the ledger's first record found.
+    neighbour = 0 if (min(position[key] for key in chosen) if before else position[own_id]) == 0 else 1
+    # A debit followed by a replacement can change the principal without
+    # changing either printed balance. This applies even with an earlier row.
+    low, high = min(clocks.values()), max(clocks.values())
+    if (unposted_may_cancel(case_id, account, currency, low, high, checked_ends=bool(neighbour))
+            or undone_between(case_id, account, currency, low, high)):
+        return unverified()
+    opening, entries = balances[0] - (0 if neighbour else signed[0]), entries[neighbour:]
+    places = sorted(position[key] - neighbour for key in chosen)
     # The chosen records lie past the anchor (before it, for a source); an anchor reached through a
     # confirmed event may stand elsewhere in its own ledger.
     if any((position[key] > position[int(own["id"])]) == before for key in chosen):

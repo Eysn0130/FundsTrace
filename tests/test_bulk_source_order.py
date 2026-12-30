@@ -1,5 +1,9 @@
 """Existing tracking actions must not turn import order into money chronology."""
+from decimal import Decimal
+
 import pytest
+
+from app import balance_chain
 
 from test_principal_book_model import book_row, import_books
 from test_event_import import csv_rows
@@ -45,6 +49,77 @@ def test_bulk_includes_proven_same_time_neighbor(client, make_case, reverse, dir
     assert set(result["tracked_ids"]) == {int(incoming["id"]), int(outgoing["id"])}
 
 
+@pytest.mark.parametrize("held,moves,numbers", [
+    ("150.00", "50.00", (1, 2)), ("100.00", "", (1, 2)), ("100.00", "0.00", ("", "")), ("100.00", "0.00", (1, 3)), ("100.00", "0.00", (2, 1))],
+    ids=["older money", "balance missing", "no numbers", "a number missing", "paid first"])
+@pytest.mark.parametrize("direction", ["source", "target"])
+def test_a_first_receipt_proves_no_equal_payment_where_older_money_or_no_balance_stands(client, make_case, held, moves, numbers, direction):
+    """The balance after the first receipt says what was there before it: 50.00 could have paid a part. 100.00 and 0.00 in
+    one second also fit a book that held 100.00, paid it and then received it: only the source's numbers tell."""
+    cid = make_case("Synthetic first receipt")
+    imported = import_books(client, cid, [book_row("B", "EXT", "B", "100.00", held, 0, numbers[0], "IN"),
+                                          book_row("B", "B", "C", "100.00", moves, 0, numbers[1], "OUT")])
+    anchor = imported["SYN-B1-IN" if direction == "target" else "SYN-B1-OUT"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
+    result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])], "direction": direction, "x": 5}).json()
+    assert result["detail"][0]["picked"] == 0
+
+
+_FITS = {"it follows": [("5.00", "5.00", 5, 3)], "no balance": [("5.00", "", 5, 3)], "no balance, then it follows": [("5.00", "", 5, 3), ("2.00", "7.00", 6, 4)],
+         "one moment, both follow": [("2.00", "7.00", 5, 4), ("5.00", "5.00", 5, 3)],
+         # 5.00 right after 0.00 proves the order by the balances alone, whatever the numbers or later rows say.
+         "the balances prove it": [("5.00", "5.00", 5, 2)], "a break after that": [("5.00", "5.00", 5, 3), ("2.00", "107.00", 5, 4)]}
+_CONTRADICTS = {"another counter": [("5.00", "105.00", 5, 2)], "paid first": [("5.00", "105.00", 5, 3)],
+                "no balance, then paid first": [("5.00", "", 5, 3), ("2.00", "107.00", 6, 4)],
+                "no balance beside it, paid first": [("5.00", "", 5, 3), ("2.00", "107.00", 5, 4)],
+                "only a later one fits": [("5.00", "105.00", 5, 3), ("2.00", "2.00", 6, 4)],
+                "a number twice in a day": [("5.00", "", 5, 2)], "a number twice later on": [("5.00", "", 5, 3), ("2.00", "", 6, 3)]}
+
+
+@pytest.mark.parametrize("direction", ["source", "target"])
+@pytest.mark.parametrize("name", [*_FITS, *_CONTRADICTS])
+def test_the_next_printed_balance_must_follow_from_the_rows_the_numbers_order(client, make_case, name, direction):
+    """105.00 after 100.00 and 0.00 in one second: the payment came first, and the 100.00 is still there."""
+    cid = make_case("Synthetic row after")
+    imported = import_books(client, cid, [
+        book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "IN"), book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT"),
+        *(book_row("B", "EXT", "B", amount, balance, minute, number, f"LATE{at}")
+          for at, (amount, balance, minute, number) in enumerate({**_FITS, **_CONTRADICTS}[name]))])
+    anchor = imported["SYN-B1-IN" if direction == "target" else "SYN-B1-OUT"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
+    result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])], "direction": direction, "x": 5}).json()
+    assert result["detail"][0]["picked"] == (1 if name in _FITS else 0)
+
+
+@pytest.mark.parametrize("name, reach, late, picked", [
+    ("ends unread by one", 3, [("5.00", "", 5 + at, 3 + at) for at in range(3)], 1),
+    ("the balance beyond the stop", 3, [*(("5.00", "", 5 + at, 3 + at) for at in range(3)), ("2.00", "117.00", 8, 6)], 0),
+    ("the balance in the moment that is cut", 3, [("5.00", "", 5, 3), ("5.00", "", 6, 4), ("2.00", "12.00", 7, 5), ("5.00", "", 7, 6)], 0),
+    ("same number beyond the stop", 3, [("5.00", "", 5, 3), ("2.00", "7.00", 6, 4), ("5.00", "", 7, 5), ("5.00", "", 8, 2)], 0),
+    ("tied, only the reverse fits", 3, [("5.00", "", 5, 3), ("2.00", "2.00", 5, 4)], 0),
+    ("tied, the printed order fits", 3, [("5.00", "", 5, 3), ("2.00", "7.00", 5, 4)], 1),
+    ("it follows before the stop", 3, [("5.00", "", 5, 3), ("2.00", "7.00", 6, 4), ("5.00", "", 7, 5), ("5.00", "", 8, 6)], 1),
+    # Moves inside the account that state no way: 128 values are possible after seven of them.
+    ("too many values possible", 500, [*((f"{2 ** at}.00", "", 5 + at, 3 + at) for at in range(7)), ("1000.00", "1500.00", 20, 10)], 0)])
+@pytest.mark.parametrize("direction", ["source", "target"])
+def test_rows_ordered_by_numbers_prove_nothing_where_the_reading_stops_before_a_balance(client, make_case, monkeypatch, name, reach, late, picked, direction):
+    cid = make_case("Synthetic reading stop")
+    imported = import_books(client, cid, [
+        book_row("B", "EXT", "B", "100.00", "100.00", 0, 1, "IN"), book_row("B", "B", "C", "100.00", "0.00", 0, 2, "OUT"),
+        *(book_row("B", "EXT", "B", amount, balance, minute, number, f"LATE{at}") for at, (amount, balance, minute, number) in enumerate(late))])
+    monkeypatch.setattr(balance_chain, "NUMBERED_REACH", reach)
+    if reach == 500:
+        moves = balance_chain._moves
+        monkeypatch.setattr(balance_chain, "_moves", lambda row: (Decimal(row["amount"]), -Decimal(row["amount"]))
+                            if row["balance"] is None else moves(row))
+    anchor = imported["SYN-B1-IN" if direction == "target" else "SYN-B1-OUT"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
+    result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])], "direction": direction, "x": 5}).json()
+    assert result["detail"][0]["picked"] == picked
+    other = imported["SYN-B1-OUT" if direction == "target" else "SYN-B1-IN"]
+    assert result["detail"][0]["picked_ids"] == [str(other["id"])] * picked
+
+
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("direction", ["source", "target"])
 def test_bulk_cannot_compare_missing_or_unrelated_source_orders(client, make_case, split, direction):
@@ -81,23 +156,26 @@ def test_bulk_counter_observation_uses_only_confirmed_own_order_and_same_currenc
     assert set(result["tracked_ids"]) == {int(anchor["id"]), int(outgoing["id"])}
 
 
-def test_bulk_does_not_split_an_unordered_nearest_boundary_by_import_id(client, make_case):
+@pytest.mark.parametrize("printed", [False, True])
+def test_bulk_does_not_split_an_unordered_nearest_boundary_by_import_id(client, make_case, printed):
     cid = make_case("Synthetic boundary tie")
-    rows = [book_row("B", "EXT", "B", "100.00", "100.00", 0, "", "IN"),
-            book_row("B", "B", "C", "50.00", "", 1, "", "OUT1"),
-            book_row("B", "B", "D", "50.00", "", 1, "", "OUT2")]
+    # The equal sum alone proves nothing; balances that run down to 0.00 from nothing before the receipt do (2026-12-29).
+    rows = [book_row("B", "EXT", "B", "3.00", "3.00", 0, "", "EARLY-IN"), book_row("B", "B", "EXT", "3.00", "0.00", 1, "", "EARLY-OUT"),
+            book_row("B", "EXT", "B", "100.00", "100.00", 2, "", "IN"),
+            book_row("B", "B", "C", "50.00", "50.00" if printed else "", 3, "", "OUT1"),
+            book_row("B", "B", "D", "50.00", "0.00" if printed else "", 3, "", "OUT2")]
     imported = import_books(client, cid, rows)
     anchor = imported["SYN-B1-IN"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).status_code == 200
     # The listed nearest records stop inside the tie at N=1; the proof reads
     # its own window, and 50+50 takes the whole tie, so it holds in either
-    # order and whatever N lists (F31 review, Mid 1 and B2).
+    # order and whatever N lists (F31 review, Mid 1 and B2). Balances also tell the order, so nothing is split then.
     for count in (1, 2):
         client.delete("/api/graph", params={"case_id": cid})
         result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
                                                     "direction": "target", "x": count}).json()
-        assert result["detail"][0]["picked"] == 2
-        assert result["detail"][0]["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 else [])
+        assert result["detail"][0]["picked"] == (2 if printed else 0)
+        assert result["detail"][0]["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 and not printed else [])
 
 
 @pytest.mark.parametrize("direction", ["source", "target"])
