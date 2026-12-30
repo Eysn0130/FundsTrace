@@ -5,6 +5,9 @@ from app.services import imports
 from app.services.decisions import import_assessed, import_options, import_queue
 from test_automatic_table_import import preview
 
+# These tests need a remark column that is open to the models.
+pytestmark = pytest.mark.usefixtures("remark_headings_left_open")
+
 HEAD = ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额", "余额"]
 
 

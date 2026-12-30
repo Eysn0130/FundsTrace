@@ -127,6 +127,11 @@ def read_plain(parser, headers, profile, found, region_rows, dated):
         put(field, column)
     if region_rows is not None and "balance_before" in columns:
         _prove_same_entry(parser, found, dated())
+    if (columns.get("balance") and columns["balance"][0][1] in _MAYBE_OF_THE_EXPORT
+            and [item["index"] for item in found.get("balance", ())] == [columns["balance"][0][0]]
+            and any(re.search("余额|餘額|balance", parser._norm(parser._text(name)), re.I) for at, name in enumerate(headers) if at != columns["balance"][0][0])
+            and (region_rows is None or not _runs(parser, found, dated()))):
+        del found["balance"]  # Beside 可用余额 it is the balance only where it moves by the payments, which the headings alone don't tell.
     if region_rows is not None and any(columns.get(field) and columns[field][0][1] in _OF_THE_PERIOD for field in _SIDES):
         pair = [found[field][0]["index"] for field in _SIDES if found.get(field)]
         if len(pair) == 2 and not _each_row_one_payment(parser, headers, found, pair, dated()):
@@ -166,6 +171,22 @@ def read_repeated_minus(parser, found, rows):
         if 2 * max(sum(step == two for step, _one, two in steps), sum(-step == one for step, one, _two in steps)) <= len(steps):
             return
     found["amount"][0]["minus_repeats"] = True
+
+
+def _runs(parser, found, rows):
+    """Whether the balance moves by the amount from each payment of an account to the next, down or up the page; one step
+    in five may miss a payment."""
+    [item], last, steps = found["balance"], {}, []
+    for row in rows:
+        left, amount = parser._money(parser._value(row, item), item)[0], abs(parser._movement(row, found)[0])
+        if left is None or not amount:
+            continue
+        book = parser._own_ledger(row, found)
+        if book in last:
+            before, other = last[book]
+            steps.append((abs(left - before) == amount, abs(left - before) == other))
+        last[book] = left, amount
+    return bool(steps) and max(sum(way) for way in zip(*steps)) * 5 >= len(steps) * 4
 
 
 def _prove_same_entry(parser, found, rows):
