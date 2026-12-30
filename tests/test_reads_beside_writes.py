@@ -153,11 +153,12 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
         assert now[paths.index(most_paid)]["items"][0]["account"] == leader
         return result
 
-    # SYN-PAY-A pays 100.00 a row, SYN-Q 250.00 once: each step but the last turns their order round.
+    # SYN-PAY-A pays 100.00 a row, SYN-Q 250.00 once. The list goes by what is certain: while two rows of SYN-PAY-A may be
+    # one payment, its 300.00 holds less than SYN-Q's; the answer that they are two turns the order round.
     operate(lambda: _upload(client, cid, "Q.csv", _table([NUMBER_HEAD, [
         "2026-03-05 09:10:11", "SYN-Q", "SYN-Q2", "250.00", "CNY", "SYN777"]], "csv")), 1, 1, ["250.00"], "SYN-Q")
     first = operate(lambda: _upload(client, cid, "A.csv", _numbered(REVIEW_FILES["A.csv"])), 2, 2, ["350.00"], "SYN-Q")
-    second = operate(lambda: _upload(client, cid, "C.csv", _numbered(REVIEW_FILES["C.csv"])), 4, 4, ["550.00"], "SYN-PAY-A")
+    second = operate(lambda: _upload(client, cid, "C.csv", _numbered(REVIEW_FILES["C.csv"])), 4, 4, ["550.00"], "SYN-Q")
 
     def judge(verdict):
         answered = _decide(client, cid, [A2[0], C2[0]], verdict)

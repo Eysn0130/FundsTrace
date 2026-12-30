@@ -136,12 +136,16 @@ def test_one_name_under_two_own_accounts_draws_two_grey_leaves(client, make_case
 
 def test_trace_from_an_inflow_reaches_cash_name_and_account_terminals(client, make_case):
     cid = make_case("SYN r3 terminals")
-    imported(client, cid, typed(
-        ["2026-03-03 09:00:00", ZHANG, "张三", WANG, "王五", "进", "100.00", "CNY", "转入", "转账"],
-        ["2026-03-03 10:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现", "ATM取款"],
-        ["2026-03-03 11:00:00", ZHANG, "张三", "", "美团", "出", "15.00", "CNY", "消费", "消费"],
-        ["2026-03-03 12:00:00", ZHANG, "张三", LI, "李四", "出", "5.00", "CNY", "转账", "转账"],
-    ))
+    # The account is empty before the receipt and after the three payments: the balances prove what they were paid from.
+    imported(client, cid, ("\n".join([HEADER + ",交易类型,账户余额", *(",".join(row) for row in (
+        ["2026-03-02 09:00:00", ZHANG, "张三", WU, "赵六", "进", "7.00", "CNY", "转入", "转账", "7.00"],
+        ["2026-03-02 10:00:00", ZHANG, "张三", WU, "赵六", "出", "7.00", "CNY", "转账", "转账", "0.00"],
+        ["2026-03-03 09:00:00", ZHANG, "张三", WANG, "王五", "进", "100.00", "CNY", "转入", "转账", "100.00"],
+        ["2026-03-03 10:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现", "ATM取款", "20.00"],
+        ["2026-03-03 11:00:00", ZHANG, "张三", "", "美团", "出", "15.00", "CNY", "消费", "消费", "5.00"],
+        ["2026-03-03 12:00:00", ZHANG, "张三", LI, "李四", "出", "5.00", "CNY", "转账", "转账", "0.00"],
+        ["2026-03-04 09:00:00", ZHANG, "张三", WU, "赵六", "进", "3.00", "CNY", "转入", "转账", "3.00"],
+    ))]) + "\n").encode())
     marked = client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG})
     assert marked.status_code == 200, marked.text
     rows = {row["amount"]: row for row in flows(client, cid)}
