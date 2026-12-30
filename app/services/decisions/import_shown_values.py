@@ -90,6 +90,16 @@ def read(case_id, import_id, revision, positions):
         # The preview may have been replaced or the import withdrawn while the file was read.
         if not import_queue._live(case_id, import_id, revision, session["sha256"]):
             raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    if found:
+        # Scope alone cannot distinguish a later proposal for the same
+        # position. Compare the actual receipts again after original I/O.
+        with db.read_snapshot():
+            current = import_queue._require(case_id, import_id, revision, history=True)
+            if current["revoked_revision"] == revision or current["sha256"] != session["sha256"]:
+                raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+            rows, issue = import_queue._staged_for_display(case_id, import_id, revision, current)
+            live = {} if issue else {row["position"]: row for row in rows if row["status"] == "suggested"}
+            found = {position: cells for position, cells in found.items() if live.get(position) == offers[position]}
     return {"revision": revision, "columns": [
         {"position": position, "values": [
             {"source_row": number, "value": text[:CHARS], "excerpt": len(text) > CHARS} for number, text in values]}

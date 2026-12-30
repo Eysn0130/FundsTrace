@@ -254,3 +254,29 @@ def test_a_cell_with_a_shared_formula_hides_only_itself(client, make_case, colum
     revision = view["ready_evidence"]["revision"]
     import_queue._stage(case, view["import_id"], revision, f"{revision[:12]}:0:1:counter_name", offer(view, "counter_name", column, [2, 3]))
     assert pairs(client, case, view) == values
+
+
+def test_a_superseded_offer_cannot_reuse_its_position_while_reading(client, make_case, models, monkeypatch):
+    from app.services.decisions import import_queue
+    case = make_case()
+    view, decision = ready(client, case, models[1])
+    read, display = import_originals.read_cells, import_queue._staged_for_display
+    finished = False
+
+    def current(*args, **kwargs):
+        offers, issue = display(*args, **kwargs)
+        if finished:
+            offers = [{**row, "column": row["column"] + 1} if row["position"] == decision["position"] else row for row in offers]
+        return offers, issue
+
+    def after(*args, **kwargs):
+        nonlocal finished
+        found = read(*args, **kwargs)
+        finished = True
+        return found
+
+    monkeypatch.setattr(import_originals, "read_cells", after)
+    monkeypatch.setattr(import_queue, "_staged_for_display", current)
+    result = shown(client, case, view, positions=[decision["position"]])
+    assert finished and result.status_code == 200
+    assert result.json()["columns"] == []

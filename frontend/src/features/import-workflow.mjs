@@ -136,34 +136,76 @@ export function createImportWorkflow(options) {
       mapping: {}, dirty: false, referenceReview: undefined,
       error: sourceIssueMessage(failure?.code) });
   }
-  // What the original writes in the suggested columns, for the user to see before confirming.
-  // Only what is not read yet is asked for. A column the answer leaves out (the import is running,
-  // a large file) and a failed read are asked again, at growing distances and not forever.
-  async function readColumnValues(item, watch, valid) {
-    const unread = () => (item.columnDecisions ?? []).filter(row => row.status === 'suggested' && !item.columnValues?.[row.position])
-      .map(row => row.position).slice(0, 16);
-    if (!options.client.columnValues || watch.readingValues || !unread().length) return;
-    watch.readingValues = true;
-    watch.failedReads = 0;
-    try {
-      while (valid() && unread().length && watch.failedReads < 10) {
-        const asked = unread(), revision = revisionFor(item);
-        let read = [];
-        try {
-          const response = await options.client.columnValues(item.importId, revision, asked, lifetime.signal);
-          if (response.revision === revision) read = response.columns.filter(column => asked.includes(column.position));
-        } catch (failure) {
-          // The suggestion stays with its heading. A preview that is gone is the progress read's to say.
-          if (failure.name === 'AbortError' || obsolete(failure)) return;
-        }
-        if (!valid()) return;
-        if (read.length) {
-          watch.failedReads = 0;
-          update(item, { columnValues: { ...item.columnValues, ...Object.fromEntries(read.map(column => [column.position, column.values])) } });
-        } else await pause(lifetime.signal, Math.min(60_000, (options.valueRetryMs ?? 2_000) * 2 ** watch.failedReads++));
+  // A position can be offered again, even within one preview revision.
+  // Reuse values and confirmations only across an uninterrupted offer.
+  function refreshOffers(item, watch, decisions) {
+    const prior = watch.offers, offers = new Map(), values = {};
+    let changed = false;
+    for (const row of decisions) {
+      if (row.status !== 'suggested') continue;
+      const key = JSON.stringify(row), old = prior?.get(row.position);
+      if (old?.key === key) {
+        offers.set(row.position, old);
+        if (item.columnValues?.[row.position]) values[row.position] = item.columnValues[row.position];
+      } else {
+        offers.set(row.position, { key, position: row.position, attempts: 0 });
+        changed = true;
       }
-    } catch {
-      // Closed while waiting.
+    }
+    watch.offers = offers;
+    if (changed) watch.wake?.();
+    return {
+      checkedColumns: item.checkedColumns?.filter(id => offers.has(id) && offers.get(id) === prior?.get(id)),
+      columnValues: Object.keys(values).length ? values : undefined,
+    };
+  }
+  // Every unread suggestion gets a turn before an unavailable table gets
+  // another attempt. A failure in one batch cannot starve the following ones.
+  async function readColumnValues(item, watch, valid) {
+    if (!options.client.columnValues || watch.readingValues || !watch.offers) return;
+    watch.readingValues = true;
+    const unread = () => [...watch.offers.values()].filter(offer =>
+      offer.attempts < 10 && !item.columnValues?.[offer.position]);
+    try {
+      while (valid() && !item.columnHistory) {
+        const round = unread();
+        if (!round.length) return;
+        let progressed = false;
+        for (let i = 0; i < round.length; i += 16) {
+          const batch = round.slice(i, i + 16).filter(offer => watch.offers.get(offer.position) === offer);
+          if (!batch.length) continue;
+          const revision = revisionFor(item), asked = new Map(batch.map(offer => [offer.position, offer]));
+          for (const offer of batch) offer.attempts++;
+          let columns = [];
+          try {
+            const response = await options.client.columnValues(item.importId, revision, [...asked.keys()], lifetime.signal);
+            if (response.revision === revision) columns = response.columns;
+          } catch (failure) {
+            if (failure.name === 'AbortError' || obsolete(failure)) return;
+          }
+          if (!valid() || item.columnHistory) return;
+          const current = columns.filter(row => asked.has(row.position) &&
+            watch.offers.get(row.position) === asked.get(row.position));
+          if (current.length) {
+            progressed = true;
+            update(item, { columnValues: { ...item.columnValues,
+              ...Object.fromEntries(current.map(row => [row.position, row.values])) } });
+          }
+          if (!valid()) return;
+        }
+        const remaining = unread();
+        if (!remaining.length) return;
+        const tries = remaining.reduce((min, offer) => Math.min(min, offer.attempts), 10);
+        if (tries && !progressed) {
+          const backoff = Math.min(60_000, (options.valueRetryMs ?? 2_000) * 2 ** (tries - 1));
+          const delay = new AbortController();
+          const wake = () => delay.abort();
+          watch.wake = wake;
+          lifetime.signal.addEventListener('abort', wake, { once: true });
+          try { await pause(delay.signal, backoff); }
+          finally { lifetime.signal.removeEventListener('abort', wake); delete watch.wake; }
+        }
+      }
     } finally { watch.readingValues = false; }
   }
   async function watchColumns(item, retry) {
@@ -204,6 +246,8 @@ export function createImportWorkflow(options) {
         const questions = response.questions ?? [];
         if (response.read_only) {
           if (item.phase === 'ready') return retirePreview(item, { code: 'ready_evidence_unavailable' });
+          watch.offers?.clear();
+          watch.wake?.();
           update(item, { ...clearedColumns, columnHistory: true, columnQuestions: questions, columnDecisions: decisions });
           return;
         }
@@ -233,9 +277,9 @@ export function createImportWorkflow(options) {
           }
         } else if (suggested) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
-        const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
+        const currentOffers = refreshOffers(item, watch, decisions);
         const unpublished = !!asked && response.planned === false && !waitingForPlan;
-        update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
+        update(item, { ...currentOffers, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
         void readColumnValues(item, watch, valid);
         if (item.autoSubmit || watch.assessed) void drain();
@@ -352,7 +396,11 @@ export function createImportWorkflow(options) {
           update(item, { phase: 'done' }); task(item);
           // Values left out while the import ran can be read now.
           const watch = columnWatches.get(item);
-          if (watch?.valid) { watch.failedReads = 0; void readColumnValues(item, watch, watch.valid); }
+          if (watch?.valid) {
+            for (const offer of watch.offers?.values() ?? []) offer.attempts = 0;
+            watch.wake?.();
+            void readColumnValues(item, watch, watch.valid);
+          }
           void readCommittedColumns(item, token);
           if (!item.notified) {
             item.notified = true;

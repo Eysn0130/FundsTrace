@@ -621,3 +621,64 @@ describe('columns the server checked whole and holds adoptable', () => {
     } finally { flow.dispose(); }
   });
 });
+
+test('sixteen unavailable positions cannot starve later suggested columns', async () => {
+  const rows = Array.from({ length: 41 }, (_, column) => ({
+    ...suggestion('direction'), column, position: 'example:' + column,
+  }));
+  const requests = [];
+  const unavailable = new Set(rows.slice(0, 16).map(r => r.position));
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, valueRetryMs: 0,
+    client: {
+      preview: async () => preview('first', { column_questions: rows.length, automatic: false }),
+      columnDecisions: async () => ({ revision, pending: 0, decisions: rows, planned: true }),
+      columnValues: async (_id, _rev, positions) => {
+        requests.push(positions);
+        return { revision, columns: positions.filter(position => !unavailable.has(position))
+          .map(position => ({ position, values: [{ source_row: 2, value: position, excerpt: false }] })) };
+      },
+    },
+  });
+  try {
+    await flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => requests.length >= 10);
+    const evidence = flow.snapshot().items[0].columnValues;
+    expect(requests.every(batch => batch.length <= 16)).toBe(true);
+    expect(new Set(requests.slice(0, 3).flat())).toEqual(new Set(rows.map(row => row.position)));
+    expect(Object.keys(evidence ?? {})).toHaveLength(25);
+    expect(evidence[rows[40].position][0].value).toBe(rows[40].position);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    for (const row of rows)
+      expect(requests.filter(batch => batch.includes(row.position))).toHaveLength(unavailable.has(row.position) ? 10 : 1);
+  } finally { flow.dispose(); }
+});
+
+test('a same-revision A-B-A replacement cannot inherit the first in-flight sample', async () => {
+  const a = suggestion('direction'), b = { ...a, column: 4 };
+  let progress = 0, requests = 0, release;
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, valueRetryMs: 1,
+    client: {
+      preview: async () => preview('first', { column_questions: 1, automatic: false }),
+      columnDecisions: async () => {
+        progress++;
+        return { revision, pending: progress < 3 ? 1 : 0, decisions: [progress === 2 ? b : a], planned: true };
+      },
+      columnValues: async () => {
+        const id = ++requests;
+        if (id === 1) await new Promise(resolve => { release = resolve; });
+        return { revision, columns: [{ position: a.position, values: [{ source_row: 2, value: id === 1 ? 'old' : 'fresh', excerpt: false }] }] };
+      },
+    },
+  });
+  try {
+    await flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => progress >= 3 && !!release);
+    expect(progress).toBe(3);
+    release();
+    await until(() => !!flow.snapshot().items[0].columnValues?.[a.position]);
+    expect(flow.snapshot().items[0].columnValues[a.position][0].value).toBe('fresh');
+    expect(requests).toBe(2);
+  } finally { release?.(); flow.dispose(); }
+});
