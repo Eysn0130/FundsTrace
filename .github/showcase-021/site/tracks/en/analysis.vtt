@@ -1,0 +1,53 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.000
+Synthetic transactions.
+Three scripted exchanges.
+
+00:00:04.000 --> 00:00:07.870
+Who received the most
+from Tingxiu?
+
+00:00:07.870 --> 00:00:11.730
+The top three received
+CNY 1,099,814.29.
+
+00:00:11.730 --> 00:00:16.000
+That’s 77.16% of all
+Tingxiu’s payments.
+
+00:00:16.000 --> 00:00:20.000
+Did Shuangting pay only
+after the money came in?
+
+00:00:20.000 --> 00:00:24.400
+Row 432 comes before
+the receipt on row 443.
+
+00:00:24.400 --> 00:00:28.800
+Later payments total
+CNY 522,597.86.
+
+00:00:28.800 --> 00:00:33.400
+Group by recipient.
+Which three got the most?
+
+00:00:33.400 --> 00:00:37.000
+Nine accounts. The top
+three received 58.65%.
+
+00:00:37.000 --> 00:00:40.800
+Rows 469 and 697 have
+the same recipient.
+
+00:00:40.800 --> 00:00:46.000
+Timing alone can’t tell us
+the source of the funds.
+
+00:00:46.000 --> 00:00:51.000
+Select the receipt and
+later payments by hand.
+
+00:00:51.000 --> 00:00:54.000
+Four payments,
+three recipients.
