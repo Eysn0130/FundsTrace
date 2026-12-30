@@ -1429,7 +1429,7 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     current = table_structure_reading.reading
 
     @contextmanager
-    def former(enabled, source_name="", fixed=None):
+    def former(enabled, source_name="", *_):
         with current(False, source_name):
             yield
 

@@ -42,7 +42,8 @@ def frozen(view):
             for entry in request.get("_column_decision_v1", {}).get("decisions", ())]
 
 
-OPEN_BALANCE = "交易时间,交易金额,收付标志,账号,对方,当前余额"
+# A heading no rule names; 当前余额 itself is read by its name since 2026-12-29 (administrator's templates).
+OPEN_BALANCE = "交易时间,交易金额,收付标志,账号,对方,Ledger Balance"
 OPEN_DIRECTION = "交易时间,交易金额,标记,账号,对方,余额"
 
 
@@ -337,7 +338,7 @@ def test_a_balance_written_before_the_payment_is_not_adopted_and_a_second_copy_c
         return
     if view["table_summary"]["accepted"]:
         complete(client, case, view, ready=True)
-    complete(client, case, preview(client, case, _of(OPEN_BALANCE.replace("当前余额", "余额"), *second), filename="again.csv"), ready=True)
+    complete(client, case, preview(client, case, _of(OPEN_BALANCE.replace("Ledger Balance", "余额"), *second), filename="again.csv"), ready=True)
     [booked] = db.q_raw("select count(*) n, sum(amount) total, count(*) filter (payer_account=self_account) paid from flows where case_id=? and amount<>0", [case])
     moves = [move for move in moves if move]
     assert (booked["n"], int(booked["total"]), booked["paid"]) == (len(moves), sum(map(abs, moves)), sum(move < 0 for move in moves))
@@ -360,7 +361,7 @@ def test_one_account_whose_times_move_is_enough_beside_one_of_a_single_second(cl
 def test_accounts_that_repeat_one_payment_still_prove_the_amount_beside_a_known_balance(client, make_case, change, accepted):
     unit = "余额(元)" if "账面" in change[1] else "余额"
     lines = [_written([move] * 5, clock=True, day=n + 1, own=f"SYN-{n}") for n, move in enumerate((10, -11, 12, -13, 14))]
-    view = preview(client, make_case(), _of(OPEN_BALANCE.replace("当前余额", unit).replace(*change), *lines))
+    view = preview(client, make_case(), _of(OPEN_BALANCE.replace("Ledger Balance", unit).replace(*change), *lines))
     assert view["table_summary"]["accepted"] == accepted
 
 
@@ -389,7 +390,7 @@ def test_a_blank_balance_carries_its_movement_to_the_next(client, make_case):
 @pytest.mark.parametrize("heading", ["可用余额", "交易前余额", "上笔余额", "期初余额"])
 def test_a_balance_other_than_the_book_balance_after_never_feeds_the_chain(client, make_case, heading):
     # The book-balance heading holds other values; only the excluded column closes.
-    content = ledger(f"交易时间,交易金额,收付标志,账号,对方,{heading},当前余额",
+    content = ledger(f"交易时间,交易金额,收付标志,账号,对方,{heading},Ledger Balance",
                      extra=lambda n, amount, side, balance: [str(balance + 7)]).decode().splitlines()
     content = [line.rsplit(",", 2) for line in content]
     swapped = [f"{head},{right},{left}" if n else f"{head},{left},{right}" for n, (head, left, right) in enumerate(content)]
@@ -409,7 +410,7 @@ def test_a_fee_is_never_pieced_into_the_movement(client, make_case):
         side = "付" if n % 3 == 2 else "收"
         balance += amount if side == "收" else -(amount + fee)
         lines.append(f"2026-01-01 10:{n:02d}:00,{amount},{side},SYN-A,SYN-{n % 5},{fee if side == '付' else '0.00'},{balance}")
-    content = (OPEN_BALANCE.replace(",当前余额", ",手续费,当前余额") + "\n" + "\n".join(lines) + "\n").encode()
+    content = (OPEN_BALANCE.replace(",Ledger Balance", ",手续费,Ledger Balance") + "\n" + "\n".join(lines) + "\n").encode()
     view = preview(client, make_case("fee"), content)
     assert frozen(view) == []
 
