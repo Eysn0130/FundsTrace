@@ -275,7 +275,8 @@ def _naming(rows, book, silent="false", nameless="nameless"):
 # asked about against the book that lists it: the two say different things of it.
 _UNKNOWN = f"""listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             nameless as materialized (select * from (select id,own,paying,amount,currency,clock,number,
-                    {_KEY.format("other")}=number and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves) as free
+                    id in (select unnest(?::bigint[])) or {_KEY.format("other")}=number and number not in (select unnest(?::varchar[]))
+                        and other not in (select distinct own from moves) as free
                 from moves where regexp_full_match(number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}') and (not inside or number not in (select card from listed)))
                 where free or number in (select card from listed)),
             bearing as (select card,account from tied union select card,account from listed),
@@ -284,6 +285,29 @@ _UNKNOWN = f"""listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) 
             unknown as ({_naming("moves", "r.other=p.own")}
                 union {_naming("(select m.*,t.account from moves m join bearing t on t.card=m.number)", "r.account=p.own")}
                 union {_naming("mute", "r.own=p.holder", "true", "(select n.*,l.account holder from nameless n join listed l on l.card=n.number)")})"""
+
+
+def _released(case_id, links, apart):
+    """{record: the rows it was told apart from} of the records that name a card only an account list ties to an account, where
+    the user told them apart (``apart``: pairs of records) from a row of that account's book. The list explains the card no
+    longer for them: it may be wrong or old."""
+    cards = links.declared.keys() - links.printed.keys()
+    if not apart or not cards:
+        return {}
+    from . import scoped_flows
+    ids = sorted({flow_id for pair in apart for flow_id in pair})
+    rows = {row["id"]: row for row in db.q_raw(f"""select f.id,f.self_account,coalesce(nullif(e.endpoint_card,''),nullif(e.endpoint_account,''),
+                case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end) number
+            from {scoped_flows.among(case_id, ids)} f left join (select * from resolved_endpoints
+                where case_id=? and flow_id in (select unnest(?::bigint[]))) e on e.flow_id=f.id
+              and e.role=case when f.self_account=f.payer_account then 'payee' else 'payer' end where f.case_id=?""", [case_id, ids, case_id])}
+    found = defaultdict(set)
+    for pair in apart:
+        for one, other in (tuple(pair), tuple(pair)[::-1]):
+            if (one in rows and other in rows and (card := _whole(rows[one]["number"])) in cards
+                    and rows[other]["self_account"] in links.declared[card]):
+                found[one].add(other)
+    return dict(found)
 
 
 def _columns(pairs):
@@ -381,7 +405,7 @@ def opposed(case_id, ids):
             and v.paying<>c.paying and v.own<>c.own and v.clock between c.clock-{near} and c.clock+{near}
         union all select distinct case when payer_names then payee else payer end,case when payer_names then payer else payee end,
                 case when (number,peer) in (select (card,account) from listed) then null else number end from unknown""",
-        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), *_columns(links.listings()), sorted(links.known)])
+        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), *_columns(links.listings()), [], sorted(links.known)])
     found = {row["id"] for row in rows if row["peer"] is None}
     if unnamed := [(row["id"], row["peer"]) for row in rows if row["peer"] is not None
                    and (row["number"] is None or _whole(row["number"]) and not {row["id"], row["peer"]}.isdisjoint(ids))]:
@@ -446,7 +470,7 @@ def _dated(case_id, rows):
     return dated
 
 
-def _unknown(case_id, links, classes, settled, asked, groups):
+def _unknown(case_id, links, classes, settled, asked, groups, released=()):
     """[(payment, receipt)] of which one names, as its other end, a number, a card's or an account's, nothing in the case
     explains, and the other, in another book within two minutes, names the first one's book, or names nobody in a book that
     lists the card (_Links.listed). They wait: that the two rows met is no proof whose the number is.
@@ -470,7 +494,7 @@ def _unknown(case_id, links, classes, settled, asked, groups):
                     {beside("own", "peer", "k.payer_names", "true")} union all {beside("peer", "own", "not k.payer_names", "false")}) group by all)
             select distinct u.payer,u.payee,u.number,u.payer_names,u.peer,u.silent,u.silent or coalesce(c.outright,0)<coalesce(c.alike,0) short
             from unknown u left join counts c using ({key})""",
-                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_columns(links.listings()), sorted(links.known), sorted(settled)])
+                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_columns(links.listings()), sorted(released), sorted(links.known), sorted(settled)])
              if _whole(row["number"]) and settled.isdisjoint((row["payer"], row["payee"]))
              and (asked.isdisjoint((row["payer"], row["payee"])) or row["short"])]
     together = lambda row: row["payer"] in groups and groups[row["payer"]] == groups.get(row["payee"])
@@ -618,7 +642,7 @@ _DAY_MOVES = _MOVES.replace("f.trade_time_utc is null bare,", """f.trade_time_ut
             trim(case when f.self_account=f.payer_account then f.payee_name else f.payer_name end) said,""")
 
 
-def _same_day(case_id, links, classes, settled, asked, lots):
+def _same_day(case_id, links, classes, settled, asked, lots, released=()):
     """[(payment, receipt)] of one day, amount and currency in two books, of which one names the other's book, by a number
     of it or by its holder's exact name beside a number nothing explains, and the other says nobody the case explains:
     no number, or one nothing explains. The rules above ask about such rows within two minutes only. Each is the only one
@@ -630,7 +654,7 @@ def _same_day(case_id, links, classes, settled, asked, lots):
             books as (select distinct own from moves), known as (select unnest(?::varchar[]) number),
             free as materialized (select id,own,coalesce(other,'') other,coalesce(number,'') number,said,{key} from moves
                 where not inside and sure is null and id not in (select unnest(?::bigint[]))),
-            vague as materialized (select * from free where other not in (select own from books)
+            vague as materialized (select * from free where id in (select unnest(?::bigint[])) or other not in (select own from books)
                 and number not in (select number from known) and number not in (select card from tied)
                 and {_KEY.format("other")} not in (select number from known)),
             holders as (select unnest(?::varchar[]) own,unnest(?::varchar[]) as name),
@@ -666,7 +690,7 @@ def _same_day(case_id, links, classes, settled, asked, lots):
         select one,other,false alone from pairs where beside<={_ALIKE}
         union select u.id,p.other,true from pairs p join vague u on u.amount=p.amount and u.currency=p.currency and u.on_day=p.on_day
             and u.paying<>p.paying and u.own<>p.book where p.beside between 1 and {_ALIKE}""",
-                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], sorted(links.known), sorted(settled),
+                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], sorted(links.known), sorted(settled), sorted(released),
                       [account for account, _ in holders], [name for _, name in holders]])
     if not found:
         return []
@@ -1122,11 +1146,14 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     _write(case_id, {**told, **ends, **written})
     taken |= {row["id"] for pair in named for row in pair}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
-    waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked)
+    released = _released(case_id, step.links, apart)
+    waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked, released)
     together = {frozenset((payer["id"], payee["id"])) for payer, payee in waiting}
     waiting += [pair for pair in unsure for ids in [(pair[0]["id"], pair[1]["id"])] if taken.isdisjoint(ids)
                 and frozenset(ids) not in together and not (ids[0] in asked and asked[ids[0]] == asked.get(ids[1]))]
-    waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {row["id"] for pair in waiting for row in pair}, lots)
+    waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {
+        row["id"] for payer, payee in waiting for row in (payer, payee)
+        if payee["id"] not in released.get(payer["id"], ()) and payer["id"] not in released.get(payee["id"], ())}, lots, released)
     if not found and not numbered and not named and not waiting:
         return [], False
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
@@ -1184,6 +1211,9 @@ def _answers(case_id, same):
           and e.role=case when f.self_account=f.payer_account then 'payee' else 'payer' end where f.case_id=?""", [case_id, ids, case_id])}
     inside = {row["flow_id"] for row in db.q_raw(
         "select flow_id from own_transfers where case_id=? and flow_id in (select unnest(?::bigint[]))", [case_id, ids])}
+    # A card that only a list ties to an account is no longer that account's for a row the user told apart from its receipt.
+    released = _released(case_id, links, [pair for pair, fact in mirror_pairs._standing_facts(case_id)[0].items() if fact[0] == "separate"]
+                         ) if links.declared.keys() - links.printed.keys() else {}
     ends, waiting = {}, []
     for payer_id, payee_id in same:
         payer, payee = rows.get(payer_id), rows.get(payee_id)
@@ -1197,7 +1227,7 @@ def _answers(case_id, same):
         off = [(row, other, role) for row, other, role in ((payer, payee, "payee"), (payee, payer, "payer"))
                if row[role + "_account"] != other["self_account"]]
         # The number of a card the other's book lists beside its own account is asked about, whoever else has it (_UNKNOWN).
-        tied = [other["self_account"] in links.of(card) | links.listed.get(card, set())
+        tied = [other["self_account"] in links.of(card) | links.listed.get(card, set()) or row["id"] in released
                 for row, other, _ in off for card in [_whole(row["number"])]]
         # Nor is another number of the very book the other row stands in another book.
         if any(not known and row[role + "_account"] in own and book(row[role + "_account"]) != book(other["self_account"])
