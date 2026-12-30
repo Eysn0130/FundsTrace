@@ -7,7 +7,7 @@ import io
 
 import pytest
 
-from app import evidence_resolution, feedback_import, table_archive, table_import
+from app import analysis_snapshot, evidence_resolution, feedback_import, mirror_pairs, table_archive, table_import
 from test_cross_source_support import register
 from test_folder_evidence import archive, complete, entities, preview
 
@@ -363,3 +363,52 @@ def test_beside_a_row_that_prints_the_card_a_list_changes_nothing(client, databa
         else:
             spoken = [{serial for group in side for one in group for serial in one.split("+")} for side in (today, now)]
             assert spoken[0] <= spoken[1]
+
+
+@pytest.mark.parametrize("paid,got", [(1, 2), (2, 1)], ids=["two receipts", "two payments"])
+@pytest.mark.parametrize("named", [ONE, CARD_ONE], ids=["by the account", "by the card"])
+@pytest.mark.parametrize("rows", [[listed(TWO, CARD_TWO)], [listed(TWO, CARD_TWO), *HELD]], ids=["one account", "a card with two more"])
+def test_a_payment_with_several_possible_receipts_shows_them_all(client, database, make_case, paid, got, named, rows):
+    """The list tells whose card some receipts name, so that they seem to be the payments' own: the one that names a number
+    nobody knows may be it all the same, and was asked about before."""
+    theirs = [(DAY + f"10:00:{at * 10:02}", -250, named, f"a{at}") for at in range(paid)]
+    ours = [(DAY + "10:00:30", 250, UNKNOWN, "r9"), *((DAY + f"10:00:{at * 10 + 1:02}", 250, CARD_TWO, f"r{at}") for at in range(got))]
+    files = [("二.csv", ledger(TWO, theirs, "")), ("一.csv", ledger(ONE, ours, CARD_ONE)), ("账户.csv", written(known("account", 43), *rows))]
+    pairs, waiting = outcome(database, taken(client, make_case, files))
+    assert pairs == [] and waiting == ["+".join(sorted(serial for *_, serial in (*theirs, *ours)))]
+
+
+NEW_CARD = "6229990000000000985"
+
+
+@pytest.mark.parametrize("prints", ["", NEW_CARD], ids=["no card", "a new card"])
+@pytest.mark.parametrize("time", ["10:00:03", "11:30:00"], ids=["seconds", "same day"])
+def test_a_list_that_names_another_account_ends_no_question_that_account_cannot_answer(client, database, make_case, time, prints):
+    """The list gives the card to FOUR, whose statement is here: it settles the question where FOUR received the payment, and
+    only there. An old or wrong list leaves it open."""
+    paid = [(DAY + "10:00:00", -250, CARD_ONE, "a1")]
+    files = [("二.csv", ledger(TWO, paid, "")), ("一.csv", ledger(ONE, [(DAY + time, 250, TWO, "r1")], prints))]
+    list_file = ("账户.csv", written(known("account", 43), *HELD[1:]))
+    received, silent = ([(DAY + "10:00:04", 250, TWO, "f1")], [("2026-01-22 10:00:00", 90, TWO, "f2")])
+    assert outcome(database, taken(client, make_case, files, "no list")) == ([], ["a1+r1"])
+    cid = taken(client, make_case, [*files, ("四.csv", ledger(FOUR, silent, "")), list_file], "not FOUR's")
+    assert outcome(database, cid) == ([], ["a1+r1"])
+    # As if TWO's row named FOUR by its account.
+    plain = [("二.csv", ledger(TWO, [(*paid[0][:2], FOUR, "a1")], "")), files[1], ("四.csv", ledger(FOUR, received, ""))]
+    named = outcome(database, taken(client, make_case, plain, "by account"))
+    assert outcome(database, taken(client, make_case, [*files, ("四.csv", ledger(FOUR, received, "")), list_file], "FOUR's")) == named
+    # The user's answer about the two records stands against the list.
+    members = [row["flow_id"] for row in database.q_raw("select flow_id from mirror_group_members where case_id=?", [cid])]
+    [group] = database.q_raw("select group_key from mirror_groups where case_id=?", [cid])
+    mirror_pairs.decide(cid, group["group_key"], members, "same", analysis_snapshot.revision(cid), scope="pair")
+    assert outcome(database, cid) == (["a1+r1"], [])
+
+
+@pytest.mark.parametrize("rows", [HELD[:1], HELD[1:], HELD], ids=["ONE's", "FOUR's", "both"])
+def test_a_card_two_accounts_print_is_neither_ones_whatever_a_list_says(client, database, make_case, rows):
+    """TWO's payment to the card reached FOUR, whose file lacks it; ONE's receipt is of another payment, missing in TWO's file."""
+    files = [("二.csv", ledger(TWO, [(DAY + "08:00:00", -250, CARD_ONE, "a1")], "")), ("一.csv", ledger(ONE, [(DAY + "09:00:00", 250, TWO, "r1")], CARD_ONE)),
+             ("四.csv", ledger(FOUR, [("2026-01-22 10:00:00", 90, TWO, "f2")], CARD_ONE))]
+    today = outcome(database, taken(client, make_case, files, "no list"))
+    assert today == ([], ["a1+r1"])
+    assert outcome(database, taken(client, make_case, [*files, ("账户.csv", written(known("account", 43), *rows))], "listed")) == today

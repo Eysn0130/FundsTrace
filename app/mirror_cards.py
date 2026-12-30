@@ -128,9 +128,14 @@ class _Links:
         return set() if card in shown and card in self.by_list else self.declared.get(card, set())
 
     def told_alone(self):
-        """The cards nothing but such a list ties to an account: read as that account's or not, they are asked about as
-        before wherever its book is not here (known)."""
-        return self.by_list - self.printed.keys()
+        """The cards nothing but such a list ties to an account. It may be wrong or old: it settles a question by the match
+        it proves, and ends none by saying the card is another's (_TOLD)."""
+        return self.by_list & self.declared.keys() - self.printed.keys()
+
+    def claims(self):
+        """[(card, account)] of those cards and the books here the list gives them, the account None where none is."""
+        return sorted(((card, account) for card in self.told_alone() for account in self.declared.get(card, set()) & self.own or (None,)),
+                      key=lambda pair: (pair[0], pair[1] or ""))
 
     def of(self, card):
         """The accounts with a book here that may be the card's."""
@@ -261,12 +266,28 @@ def _naming(rows, book, silent="false", nameless="nameless"):
             and r.clock between p.clock-{_AROUND} and p.clock+{_AROUND}"""
 
 
+# The rows that name a card only an account list ties to a book here, where that book lacks their other side: of rows alike
+# within a day, more than it has open rows that name this book back. The list may be wrong, so they are asked about as if
+# nothing explained the card. Takes the cards and accounts (_Links.claims) and the records settled.
+_TOLD = f"""told as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+            claimed as materialized (select id,own,paying,amount,currency,clock,number from moves
+                where number in (select card from told) and id not in (select unnest(?::bigint[]))),
+            alike as (select c.id,count(distinct s.id) n from claimed c join claimed s on s.own=c.own and s.number=c.number and s.paying=c.paying
+                and s.amount=c.amount and s.currency=c.currency and s.clock between c.clock-interval 1 day and c.clock+interval 1 day group by c.id),
+            held as (select c.id,count(distinct h.id) n from claimed c join told t on t.card=c.number join moves h on h.own=t.account
+                and h.amount=c.amount and h.currency=c.currency and h.paying<>c.paying
+                and (h.other=c.own or (h.number,c.own) in (select (card,account) from tied))
+                and h.clock between c.clock-interval 1 day and c.clock+interval 1 day and h.id not in (select unnest(?::bigint[])) group by c.id),
+            unheld as (select a.id from alike a left join held h using(id) where coalesce(h.n,0)<a.n)"""
+
+
 # Three joins, each on the book: one that takes any name of it compares every row of an amount. The last is of rows that name
 # nobody at all, in a book that lists the very card. A number that something here explains otherwise (not ``free``) is still
 # asked about against the book that lists it: the two say different things of it.
-_UNKNOWN = f"""listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+_UNKNOWN = f"""{_TOLD}, listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             nameless as materialized (select * from (select id,own,paying,amount,currency,clock,number,
-                    ({_KEY.format("other")}=number or number in (select unnest(?::varchar[]))) and number not in (select unnest(?::varchar[])) and other not in (select distinct own from moves) as free
+                    id in (select id from unheld) or {_KEY.format("other")}=number and number not in (select unnest(?::varchar[]))
+                        and other not in (select distinct own from moves) as free
                 from moves where regexp_full_match(number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}') and (not inside or number not in (select card from listed)))
                 where free or number in (select card from listed)),
             bearing as (select card,account from tied union select card,account from listed),
@@ -280,6 +301,17 @@ _UNKNOWN = f"""listed as (select unnest(?::varchar[]) card,unnest(?::varchar[]) 
 def _columns(pairs):
     """[(card, account)] as the two lists a query takes."""
     return [card for card, _ in pairs], [account for _, account in pairs]
+
+
+def _told(links, settled):
+    """The parameters of _TOLD."""
+    return *_columns(links.claims()), sorted(settled), sorted(settled)
+
+
+def _matched(case_id):
+    """The records counted once with another."""
+    return {row["id"] for row in db.q_raw(
+        "select unnest([flow_id,kept_id]) id from mirror_pairs where case_id=? and flow_id<>kept_id", [case_id])}
 
 
 def _holders(names):
@@ -361,7 +393,8 @@ def opposed(case_id, ids):
             and v.paying<>c.paying and v.own<>c.own and v.clock between c.clock-{near} and c.clock+{near}
         union all select distinct case when payer_names then payee else payer end,case when payer_names then payer else payee end,
                 case when (number,peer) in (select (card,account) from listed) then null else number end from unknown""",
-        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), *_columns(links.listings()), sorted(links.told_alone()), sorted(links.known)])
+        [*_moves_of(case_id), [card for card, _ in pairs], [account for _, account in pairs], sorted(ids), *_told(links, _matched(case_id)),
+         *_columns(links.listings()), sorted(links.known)])
     found = {row["id"] for row in rows if row["peer"] is None}
     if unnamed := [(row["id"], row["peer"]) for row in rows if row["peer"] is not None
                    and (row["number"] is None or _whole(row["number"]) and not {row["id"], row["peer"]}.isdisjoint(ids))]:
@@ -438,21 +471,22 @@ def _unknown(case_id, links, classes, settled, asked, groups):
     key = "own,peer,payer_names,amount,currency,clock"
     # Counted once for each row that names a book, not for each pair: a dense file has many pairs.
     beside = lambda book, named, paying, outright: f"""select k.*,{outright} outright from said s join naming k
-        on s.own=k.{book} and s.named=k.{named} and s.amount=k.amount and s.currency=k.currency and s.paying={paying}
+        on {"not s.told and " if outright == "true" else ""}s.own=k.{book} and s.named=k.{named} and s.amount=k.amount and s.currency=k.currency and s.paying={paying}
         and s.clock between k.clock-{_AROUND} and k.clock+{_AROUND}"""
     found = [row for row in db.q_raw(f"""with {_MOVES},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
                 {_UNKNOWN}, naming as materialized (select distinct {key} from unknown),
-                said as (select * from (select id,own,paying,amount,currency,clock,other named from moves where coalesce(other,'')<>''
-                        and amount in (select amount from naming)
-                    union select m.id,m.own,m.paying,m.amount,m.currency,m.clock,t.account from moves m join bearing t on t.card=m.number
-                        where m.amount in (select amount from naming) and m.number not in (select unnest(?::varchar[])))
+                said as (select *,coalesce(number,'') in (select unnest(?::varchar[])) told from (
+                        select id,own,paying,amount,currency,clock,number,other named from moves where coalesce(other,'')<>''
+                            and amount in (select amount from naming)
+                        union select m.id,m.own,m.paying,m.amount,m.currency,m.clock,m.number,t.account from moves m join bearing t on t.card=m.number
+                            where m.amount in (select amount from naming))
                     where id not in (select unnest(?::bigint[]))),
                 counts as (select {key},count(*) filter (where outright) outright,count(*) filter (where not outright) alike from (
                     {beside("own", "peer", "k.payer_names", "true")} union all {beside("peer", "own", "not k.payer_names", "false")}) group by all)
             select distinct u.payer,u.payee,u.number,u.payer_names,u.peer,u.silent,u.silent or coalesce(c.outright,0)<coalesce(c.alike,0) short
             from unknown u left join counts c using ({key})""",
-                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_columns(links.listings()),
-                                      sorted(links.told_alone()), sorted(links.known), sorted(links.told_alone()), sorted(settled)])
+                                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_told(links, settled),
+                                      *_columns(links.listings()), sorted(links.known), sorted(links.told_alone()), sorted(settled)])
              if _whole(row["number"]) and settled.isdisjoint((row["payer"], row["payee"]))
              and (asked.isdisjoint((row["payer"], row["payee"])) or row["short"])]
     together = lambda row: row["payer"] in groups and groups[row["payer"]] == groups.get(row["payee"])
@@ -589,11 +623,11 @@ def _same_day(case_id, links, classes, settled, asked):
     those that wait already."""
     tied, holders = links.pairs(), links.named()
     key = "amount,currency,on_day,paying"
-    found = db.q_raw(f"""with {_DAY_MOVES},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+    found = db.q_raw(f"""with {_DAY_MOVES},tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account), {_TOLD},
             books as (select distinct own from moves), known as (select unnest(?::varchar[]) number),
             free as materialized (select id,own,coalesce(other,'') other,coalesce(number,'') number,said,{key} from moves
                 where not inside and sure is null and id not in (select unnest(?::bigint[]))),
-            vague as materialized (select * from free where other not in (select own from books)
+            vague as materialized (select * from free where id in (select id from unheld) or other not in (select own from books)
                 and number not in (select number from known) and number not in (select card from tied)
                 and {_KEY.format("other")} not in (select number from known)),
             holders as (select unnest(?::varchar[]) own,unnest(?::varchar[]) as name),
@@ -629,7 +663,7 @@ def _same_day(case_id, links, classes, settled, asked):
         select one,other,false alone from pairs where beside<={_ALIKE}
         union select u.id,p.other,true from pairs p join vague u on u.amount=p.amount and u.currency=p.currency and u.on_day=p.on_day
             and u.paying<>p.paying and u.own<>p.book where p.beside between 1 and {_ALIKE}""",
-                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], sorted(links.known), sorted(settled),
+                     [*_moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], *_told(links, settled), sorted(links.known), sorted(settled),
                       [account for account, _ in holders], [name for _, name in holders]])
     if not found:
         return []
@@ -1152,7 +1186,8 @@ def _answers(case_id, same):
         off = [(row, other, role) for row, other, role in ((payer, payee, "payee"), (payee, payer, "payer"))
                if row[role + "_account"] != other["self_account"]]
         # The number of a card the other's book lists beside its own account is asked about, whoever else has it (_UNKNOWN).
-        tied = [other["self_account"] in links.of(card) | links.listed.get(card, set())
+        # Nor does a list that stands for itself outweigh the user's answer (_TOLD).
+        tied = [other["self_account"] in links.of(card) | links.listed.get(card, set()) or card in links.told_alone()
                 for row, other, _ in off for card in [_whole(row["number"])]]
         # Nor is another number of the very book the other row stands in another book.
         if any(not known and row[role + "_account"] in own and book(row[role + "_account"]) != book(other["self_account"])

@@ -1155,6 +1155,10 @@ def _project(evidence, collect_endpoints, staging):
     for card in card_ledgers.keys() & doubted.keys():
         # A list that names one more account of the card, however incompletely: the card is no single one's.
         card_ledgers[card].update(doubted[card] - {card})
+    for card in card_ledgers.keys() - {item["card"] for _, item in declarations if item["scope_eligible"] != LISTED}:
+        # Nor is a card the rows of several accounts print beside their own that of the one a list gives it to.
+        if len(prints := beside.get(card, set()) | typed_cards.get(card, set())) > 1:
+            card_ledgers[card].update(prints - {card})
     # A subaccount table may write the main account by its card. Where the register gives that card to one account
     # and holds no account of its number, the account is meant; the card names no main account of the account itself.
     # A list that writes the card again as the account says of neither what it is.
