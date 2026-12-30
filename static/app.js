@@ -8357,7 +8357,8 @@ async function submitMirrorDecision(selection, key, verdict, pair = null, couple
   } catch (error) {
     failedMirrorAnswer(operation, error, answered);
     if (error.code === 'mirror_look_alikes_changed' && operation.current()) {
-      // Show the list as it is now.
+      // Show the list as it is now, in this dialog.
+      selection.reloadingDecision = true;
       await loadGraph();
       if (operation.current()) await loadContext();
     }

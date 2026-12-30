@@ -841,7 +841,8 @@ test('the answer about the list names the list as shown, and a refusal for anoth
   const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     state, mirrorJudgment: { decided: new Set(), round: 1 }, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
     isCurrentCase: () => true, contextIsCurrent: item => state.ctx === item, contextEdgeIsCurrent: () => true, toast: text => reads.push(text), syncContextSelection() {},
-    loadGraph: async () => { reads.push('graph'); }, loadContext: async () => { reads.push('dialog'); },
+    // A new graph closes a dialog that is not being read again.
+    loadGraph: async () => { reads.push('graph'); if (!state.ctx.reloadingDecision) state.ctx = null; }, loadContext: async () => { reads.push('dialog'); },
     api: async (_, options) => { sent.push(options.body); throw Object.assign(new Error('changed'), { status: 409, code: 'mirror_look_alikes_changed' }); } });
   vm.runInContext(reviewCode, context);
   state.ctx = { context: { caseId: 1 }, data: { analysis_revision: 'r1', mirror_groups: [listed] } };
