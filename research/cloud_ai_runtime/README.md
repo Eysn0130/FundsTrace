@@ -7,6 +7,9 @@ hypotheses. See [setup and callable interface](RUN.md) and [progress](PROGRESS.m
 Compilation and synthetic results do not authorize financial adoption,
 integration or deployment. Hardware validation is deferred.
 
+See the [CPU handoff](CPU_HANDOFF.md) for measured tradeoffs,
+independent readbacks, safe defaults and rollback.
+
 ## Decisions and evidence
 
 | Question | Decision | Supporting analysis |
@@ -27,7 +30,12 @@ integration or deployment. Hardware validation is deferred.
 
 ## Work packages and qualification boundaries
 
-Each row is conditional on a new authorization. Do not advance after a failed gate. Keep work in the dedicated research directory and all build outputs, model files, traces and private replay packages outside Git. No deployment is implied.
+The current authorization covers isolated Rust work, public synthetic
+Linux CPU tests and device-policy simulations. A failed gate excludes
+the affected path from promotion. Continue independent checks without
+changing that gate. Keep all build outputs, models, traces and private
+replay packages outside Git. Physical Windows tests, GPU work,
+integration and deployment remain separate.
 
 | Stage | Deliverable | Required exit evidence |
 |---|---|---|

@@ -815,3 +815,21 @@ The projection recomputes cost per correct synthetic result and
 nearest ranks. It shows maxima and a null P95 below 20 observations
 while retaining the historical reader's own summary check. No
 inference, new clock measurement or financial decision occurs.
+
+## Current collection boundaries
+
+The early shell blocks above describe historical protocols. The
+[incomplete first-judge series](RESULTS.md#m93--fresh-campaign-stopped-without-reveal)
+is closed to further execution or scoring. Never apply the historical
+fresh-panel reveal, resume or replacement commands to its material.
+Use only the published reader and fixture version that belongs to
+each completed observation. Run new experiments in unused external
+locations. Keep the old release, labels, receipts and diagnostics
+immutable. The [V9 protocol](ft25/LANES.md) uses distinct authorities,
+source draws and commitments.
+
+For a quick readback on an ordinary CPU checkout, use the public
+checks linked from [the handoff](CPU_HANDOFF.md). The isolated native
+drivers need the exact staged products, toolchain and Linux facilities
+described above. A synthetic pass or hash check cannot substitute for
+a physical run or supply a business outcome.

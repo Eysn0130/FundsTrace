@@ -25,18 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M126 Verify the M22 CLI and mixed results from published receipts
-Verified parent 7b81affe770e048cdc234831e329e640cc1f5494.
-New ft25/cpu_foreground.py reads the M22 and M74 evidence.
-Rebuilt 234 request digests for 78 turns. Both mixed orders retained
-22/24 correct per mode. One client stamp preceded post-flush.
-First envelope mapping and Python 3.11 raw sums differed. See RUN.md.
-Full readback 86f9e7bc on both interpreters. Seven focused controls
-and 53 + 388 Python suite passes. No new inference. Preserve M22
-partial, V10 failures and earlier rounding assertion.
+### M127 Publish CPU choices and maintain the registered fallback
+Verified parent 99959899e80097e2da0685c7d62e23d170b9da7b.
+CPU_HANDOFF.md 387f9239. M22 serial remains the reference. Scoped
+plaintext improved first text and worsened the slowest switch. Mixed
+residency lost investigations. V9 kept abstention errors, V10 setup
+failed, V11 challengers lost and V12 triggered no fresh draw. Keep
+the M22 partial. No settlement, integration or hardware qualification.
+M126 commands matched 95790aad, 9aa92599 and 86f9e7bc. Peer option
+67dc9148. Three Rust binary pairs matched public controls. Latest
+441 Python and 145 Rust passes. Earlier rounding failure retained.
 Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab selected no candidate.
-No jobs active. Next publish the CPU handoff with measured choices,
-full branch scope, bounded rollback and remaining physical gates.
+Runtime report f64d5297 matches. No active jobs or pending retries.
+Next verify the scoped remote tree and retain these rejection records.
+Physical Windows, GPU and independent acceptance remain separate gates.
 
 ## Permanent priority · ordinary Windows laptops
 
