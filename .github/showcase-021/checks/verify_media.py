@@ -11,6 +11,7 @@ import stat
 import subprocess
 from decimal import Decimal
 from html.parser import HTMLParser
+from itertools import accumulate
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
@@ -152,6 +153,58 @@ def check_paths(language, films):
         require(len(cues) == count and page.lines[src] == cues, track_path)
 
 
+def check_sequence():
+    """Compare the on-page reading aid and its static fallback with the original statement."""
+    from verify_network import HUB, NEXT, SOURCE, parse
+
+    names, ledger = parse(SOURCE.read_bytes())
+    deposit, = (p for p in ledger if (p.payer, p.payee) == (HUB, NEXT))
+    payments = [p for p in ledger if p.payer == NEXT and p.time > deposit.time]
+    expected = [[p.row, str(p.time), names[p.payee], p.cents] for p in payments]
+    js = (ROOT / "site/campaign.js").read_text(encoding="utf-8")
+    # Read only the literal data. No JavaScript execution is needed.
+    table, = re.findall(r"const transfers\s*=\s*(\[.*?\])\s*;", js, re.DOTALL)
+    require(json.loads(table) == expected, "Interactive statement rows")
+
+    totals = list(accumulate(p.cents for p in payments))
+    crossing = next(i for i, total in enumerate(totals, 1) if total > deposit.cents)
+    require((deposit.row, len(totals), crossing) == (443, 11, 8), "Payment timeline")
+    row, stamp, recipient, amount = expected[crossing - 1]
+
+    def y(cents):
+        return round(282 - cents / 210_000)
+
+    def profile(count):
+        return "M18 282" + "".join(
+            f" H{18 + 54 * n}V{y(cents)}" for n, cents in enumerate(totals[:count], 1)
+        )
+
+    for lang in LANGUAGES:
+        name = "index" if lang == "zh-CN" else lang
+        markup = (ROOT / "site" / f"{name}.html").read_text(encoding="utf-8")
+        section, = re.findall(r'<details [^>]*id="sequence".*?</details>', markup, re.DOTALL)
+        values = dict(re.findall(r'<dd data-entry="(\w+)"[^>]*>([^<]+)</dd>', section))
+        running, = re.findall(r'class="running">([^<]+)<', section)
+        incoming, = re.findall(r"<b>([^<]+) CNY</b>", section)
+
+        def monetary(fen):
+            number = f"{Decimal(fen) / 100:,.2f}"
+            if lang in ("fr", "ru", "pt-BR"):
+                group = "." if lang == "pt-BR" else "\u202f"
+                return number.translate(str.maketrans({",": group, ".": ","}))
+            return number
+
+        require(values == dict(source=str(row), recipient=recipient, when=stamp, amount=monetary(amount)),
+                f"{lang} initial payment")
+        require((running, incoming) == (monetary(totals[crossing - 1]), monetary(deposit.cents)),
+                f"{lang} initial totals")
+        for key, line in (("course", profile(len(payments))), ("past", profile(crossing)),
+                          ("threshold", f"M18 {y(deposit.cents)}H612")):
+            require(f'class="{key}" d="{line}"' in section, f"{lang} {key}")
+        require('download href="../samples/chronology.md"' in section, f"{lang} timeline notes")
+    print(len(expected), "transfers checked against the CSV and eight static charts")
+
+
 def probe(path, duration, rate):
     data = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_streams", "-show_chapters",
@@ -229,6 +282,7 @@ def main():
     args = cli.parse_args()
     if args.archive:
         check_archive(args.archive)
+    check_sequence()
     films = [m for m in MOVIES if not args.only or args.only == m[0]]
     for language in LANGUAGES:
         check_paths(language, films)

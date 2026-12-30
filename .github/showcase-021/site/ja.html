@@ -77,7 +77,7 @@
 <figure class="sum"><figcaption>柘台包装 · CNY</figcaption><strong>110,858.56</strong><dl><div><dt>469 行目</dt><dd>57,870.23</dd></div><div><dt>697 行目</dt><dd>52,988.33</dd></div></dl></figure></div>
 <details class="ledger-detail" id="original"><summary>元の明細で確かめる</summary>
 <div class="detail-body"><p><code>S-1024.csv</code> で <code>TW-0418-65446</code> を検索します。見出しを 1 行目とすると、該当の入金は 443 行目です。432 行目は前日の支払いなので、入金後の集計から外します。</p><p>443 行目は支払側の亭岫联运を基準に「支出」と記載されています。受取側の霜亭仓储から見ると、同じ振込が入金に当たります。</p><p>469 行目の 57,870.23 元と 697 行目の 52,988.33 元を足すと、柘台包装の受取総額がわかります。</p><p>取引の順序から調べる範囲を絞れます。入金した資金がその後の支払いに使われたかどうかを確かめるには、別の証憑が必要です。</p><p>金額はどちらのファイルも人民元です。抜粋の先頭列には元の行番号があり、両口座間の振込は 1 件として記載しています。</p>
-<div class="links"><a download href="../samples/S-1024.csv"><span>全明細 · 1,202 件</span></a><a download href="../samples/selected.csv"><span>2 口座の抜粋 · 23 件</span></a><a href="../samples/chronology.md">入出金の時系列メモ</a></div></div></details>
+<div class="links"><a download href="../samples/S-1024.csv"><span>全明細 · 1,202 件</span></a><a download href="../samples/selected.csv"><span>2 口座の抜粋 · 23 件</span></a><a href="#sequence">入出金の時系列メモ</a></div></div></details>
 </section>
 <section class="evidence" id="samples"><div class="wrap">
 <div class="opening"><div><div class="kicker">分析資料のサンプル</div><h2>資金の流れを報告書にまとめる</h2></div><p>報告書で判断の根拠を読み、スライドで順位を比較。計算はワークブックで確かめ、ボードでは 2 組の口座の関係をたどれます。</p></div>
@@ -90,7 +90,7 @@
 <div><div class="kicker">PowerPoint · 10 枚</div><h2 id="slide-heading">取引総額が最大の日は？</h2><p>取引総額が最も大きい 4 月 16 日は、わずか 5 件でした。件数が最も多いのは 4 月 21 日の 169 件です。</p></div>
 <div class="flipbook" role="group" aria-label="スライドを 1 枚ずつ見る">
 <div class="folio-buttons" hidden><button type="button" data-page="-1" aria-label="前へ"><span aria-hidden="true"></span></button><output aria-live="off">02 / 10</output><button type="button" data-page="1" aria-label="次へ"><span aria-hidden="true"></span></button></div>
-<ol class="folio-list" aria-live="polite" aria-atomic="true"><li><figure><a href="../assets/folio/01.webp" aria-label="1 ページ · 元のページを原寸で開く"><img src="../assets/folio/01.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="支払いの集中度。亭岫联运の支払総額の 77.16% を上位 3 口座が受け取りました。"></a><figcaption>支払いの集中度。亭岫联运の支払総額の 77.16% を上位 3 口座が受け取りました。</figcaption></figure></li>
+<span class="read-aloud" role="status"></span><ol class="folio-list"><li><figure><a href="../assets/folio/01.webp" aria-label="1 ページ · 元のページを原寸で開く"><img src="../assets/folio/01.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="支払いの集中度。亭岫联运の支払総額の 77.16% を上位 3 口座が受け取りました。"></a><figcaption>支払いの集中度。亭岫联运の支払総額の 77.16% を上位 3 口座が受け取りました。</figcaption></figure></li>
 <li><figure><a href="../assets/folio/02.webp" aria-label="2 ページ · 元のページを原寸で開く"><img src="../assets/folio/02.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="日別の比較。金額では 4 月 16 日、件数では 4 月 21 日が最多です。"></a><figcaption>日別の比較。金額では 4 月 16 日、件数では 4 月 21 日が最多です。</figcaption></figure></li>
 <li><figure><a href="../assets/folio/03.webp" aria-label="3 ページ · 元のページを原寸で開く"><img src="../assets/folio/03.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="入金と出金の合計では亭岫联运が 1 位、霜亭仓储が 2 位です。"></a><figcaption>入金と出金の合計では亭岫联运が 1 位、霜亭仓储が 2 位です。</figcaption></figure></li>
 <li><figure><a href="../assets/folio/04.webp" aria-label="4 ページ · 元のページを原寸で開く"><img src="../assets/folio/04.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="亭岫联运は 5 口座から受け取り、別の 5 口座に支払いました。帯が太いほど金額が大きくなります。"></a><figcaption>亭岫联运は 5 口座から受け取り、別の 5 口座に支払いました。帯が太いほど金額が大きくなります。</figcaption></figure></li>
@@ -105,6 +105,29 @@
 <div class="opening"><div><div class="kicker">Wiki</div><h2>Wiki の引用をたどって原文へ</h2></div><p>亭岫联运の入出金から引用を 3 つたどると、スライド 8 に着きます。霜亭仓储への入金後、8 件目の支払いで累計額が初めて入金額を超えました。</p></div>
 <figure class="screenshot"><a href="../assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/references-motion.webp"><img src="../assets/references.webp" alt="ナレッジグラフで 4 項目が強調されています。入出金の範囲、時系列、8 件目の支払い、累計額のグラフの順につながります。" width="3200" height="1800" loading="lazy" decoding="async"></picture></a><figcaption>オフラインの読み取り専用画面です。メモは人が整理したもので、ナレッジグラフの線は引用関係を表します。 <span class="dot">·</span> <a href="../assets/references.webp" aria-label="原寸の静止画 · Wiki の引用をたどって原文へ">原寸の静止画</a> · <a href="../assets/references-motion.webp" aria-label="アニメーションを再生 · Wiki の引用をたどって原文へ">アニメーションを再生</a></figcaption></figure>
 <div class="actions"><a class="onward" href="../assets/timeline-note.webp">メモを読む</a><a class="onward" href="../assets/reference-page.webp">スライド 8 の累計額を見る</a></div>
+<details class="sequence" id="sequence"><summary>入金後の 11 件を順に確かめる</summary>
+<div class="comparison">
+<div class="receipt"><div class="kicker">架空の取引の図解 · 霜亭仓储</div><h3>支払累計額（人民元）</h3><strong class="running">380,710.07</strong><dl>
+<div><dt>今回の支払額</dt><dd data-entry="amount">96,572.04</dd></div>
+<div><dt>支払先</dt><dd data-entry="recipient" lang="zh-CN">砂湾货运</dd></div>
+<div><dt>支払日時</dt><dd data-entry="when">2026-04-20 15:39:39</dd></div>
+<div><dt>元の行番号</dt><dd data-entry="source">536</dd></div>
+</dl></div>
+<div class="sequence-graphic">
+<figure><figcaption>4 月 18 日の入金 &nbsp; <b>361,279.92 CNY</b></figcaption>
+<svg viewBox="0 0 630 310" aria-hidden="true" focusable="false">
+  <path class="baseline" d="M18 282H612"/>
+  <path class="threshold" d="M18 110H612"/>
+  <path class="course" d="M18 282 H72V270 H126V242 H180V238 H234V235 H288V198 H342V151 H396V147 H450V101 H504V75 H558V56 H612V33"/>
+  <path class="past" d="M18 282 H72V270 H126V242 H180V238 H234V235 H288V198 H342V151 H396V147 H450V101"/>
+  <circle class="current" cx="450" cy="101" r="7.5"/>
+</svg></figure>
+<div class="scrub" hidden><label for="payment-step">入金後の支払い順</label><span aria-hidden="true">08 / 11</span>
+<div class="payment-controls"><button type="button" data-shift="-1" aria-label="前の支払い"><span aria-hidden="true"></span></button><input type="range" min="1" max="11" step="1" value="8" id="payment-step"><button type="button" data-shift="1" aria-label="次の支払い"><span aria-hidden="true"></span></button></div><i class="read-aloud" role="status"></i></div>
+</div></div>
+<div class="sequence-copy"><p>7 件目までの支払額は計 284,138.03 元です。8 件目に砂湾货运へ 96,572.04 元を支払い、累計が初めて入金額を上回りました。</p><p>累計で入出金の額を比較できますが、各支払いの原資までは特定できません。</p></div>
+<a class="onward" download href="../samples/chronology.md">入出金の時系列メモ · Markdown</a>
+</details>
 </div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>操作画面</h2><p>映像はすべて無音です。操作の実演には架空のデータを使用し、一部を編集したり再生速度を調整したりしています。</p></div>

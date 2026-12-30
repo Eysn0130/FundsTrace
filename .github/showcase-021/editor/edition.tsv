@@ -163,3 +163,16 @@ pt-BR CSV GitHub	Extrato · 1.202 transações	Extrato completo · 1.202 transa�
 pt-BR selected GitHub	Recorte · 23 transações	Duas contas · 23 transações	Extrato menor	O rótulo identifica o recorte e o número de transações.
 pt-BR notes GitHub	Notas cronológicas	Notas sobre a sequência dos pagamentos	Ler mais	O tema continua visível sem uma linha extra.
 ru CSV GitHub	Все 1 202 операции	Вся выписка · 1 202 операции	Показать всё	Название указывает на полный набор операций, число и единица остаются на одной строке.
+detail	逐笔核对这 11 笔付款	比较支出变化	还原交易次序	明确交互对象与可核对的笔数。
+subject	合成数据图解 · 霜亭仓储	收款后发生了什么	支出合计图	在图旁说明账户及图解性质，和软件实拍分开。
+total	累计支出（元）	累计额	付款金额（元）	交代方向、计量单位与加总方式。
+amount	本笔金额	金额	转账额	与大号累计数区分。
+recipient	收款方	对方	对手名称	指明本笔的另一端是收款账户。
+source	原表行号	原行	依据	采用源表行号，便于在原件和摘录间查找。
+when	付款时间	交易日	发生时刻	精度达到秒，便于复算先后次序。
+axis	入账后的付款次序	序号	切换交易	使用原生滑杆，按付款先后逐笔浏览。
+ref	4 月 18 日来款	参考线	到账金额	把虚线金额和先前的同一笔来款对上。
+chartNote	第七笔付完，累计支出为 284,138.03 元。第八笔付给砂湾货运 96,572.04 元，累计支出首次超过来款。	第八笔是转折点。	看两条线的交点。	即使不使用交互功能，读者仍能独立复算临界点。
+calm	累计额只用于比较收支，无法据此确定每笔付款的来源。	以原表为准。	请进一步核对。	用一句话解释时间顺序的证据边界。
+before	上一笔	向前	前一笔付款	按时间而非金额排序。
+after	下一笔	更多	后一笔付款	与上一笔对称，由按键或触摸操作。

@@ -77,7 +77,7 @@
 <figure class="sum"><figcaption>Zhetai · CNY</figcaption><strong>110,858.56</strong><dl><div><dt>Row 469</dt><dd>57,870.23</dd></div><div><dt>Row 697</dt><dd>52,988.33</dd></div></dl></figure></div>
 <details class="ledger-detail" id="original"><summary>Check the source rows</summary>
 <div class="detail-body"><p>Find <code>TW-0418-65446</code> in <code>S-1024.csv</code>. With the header as row 1, the transfer is on row 443. Row 432 is a payment from the previous day, so it falls outside the window.</p><p>Row 443 shows a debit (支出) from Tingxiu (亭岫联运). The same transfer is a credit to Shuangting (霜亭仓储).</p><p>Add CNY 57,870.23 on row 469 to CNY 52,988.33 on row 697 to check the total received by Zhetai (柘台包装).</p><p>Timing tells you which payments to examine. You need other records to establish whether the incoming funds paid for them.</p><p>Both files use CNY. The extract keeps the original row numbers in the first column and lists the transfer between the two accounts only once.</p>
-<div class="links"><a download href="../samples/S-1024.csv"><span>Full CSV · 1,202 transfers</span></a><a download href="../samples/selected.csv"><span>Two accounts · 23 transfers</span></a><a href="../samples/chronology.md">Timeline notes</a></div></div></details>
+<div class="links"><a download href="../samples/S-1024.csv"><span>Full CSV · 1,202 transfers</span></a><a download href="../samples/selected.csv"><span>Two accounts · 23 transfers</span></a><a href="#sequence">Timeline notes</a></div></div></details>
 </section>
 <section class="evidence" id="samples"><div class="wrap">
 <div class="opening"><div><div class="kicker">Sample documents</div><h2>From payment graph to report</h2></div><p>Read the findings in Word, compare rankings in the slides, check the calculations in Excel and follow both sets of accounts on the board.</p></div>
@@ -90,7 +90,7 @@
 <div><div class="kicker">PowerPoint · 10 slides</div><h2 id="slide-heading">Which day had the highest total?</h2><p>April 16 had the highest total value with just five transfers. April 21 had the most transactions, with 169.</p></div>
 <div class="flipbook" role="group" aria-label="Browse the slides">
 <div class="folio-buttons" hidden><button type="button" data-page="-1" aria-label="Previous"><span aria-hidden="true"></span></button><output aria-live="off">02 / 10</output><button type="button" data-page="1" aria-label="Next"><span aria-hidden="true"></span></button></div>
-<ol class="folio-list" aria-live="polite" aria-atomic="true"><li><figure><a href="../assets/folio/01.webp" aria-label="Page 1 · Open the full-size page"><img src="../assets/folio/01.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Payment concentration. Three accounts received 77.16% of Tingxiu’s payments by value."></a><figcaption>Payment concentration. Three accounts received 77.16% of Tingxiu’s payments by value.</figcaption></figure></li>
+<span class="read-aloud" role="status"></span><ol class="folio-list"><li><figure><a href="../assets/folio/01.webp" aria-label="Page 1 · Open the full-size page"><img src="../assets/folio/01.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Payment concentration. Three accounts received 77.16% of Tingxiu’s payments by value."></a><figcaption>Payment concentration. Three accounts received 77.16% of Tingxiu’s payments by value.</figcaption></figure></li>
 <li><figure><a href="../assets/folio/02.webp" aria-label="Page 2 · Open the full-size page"><img src="../assets/folio/02.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Daily totals. April 16 leads by amount, April 21 by transaction count."></a><figcaption>Daily totals. April 16 leads by amount, April 21 by transaction count.</figcaption></figure></li>
 <li><figure><a href="../assets/folio/03.webp" aria-label="Page 3 · Open the full-size page"><img src="../assets/folio/03.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Tingxiu ranks first and Shuangting second by combined incoming and outgoing amounts."></a><figcaption>Tingxiu ranks first and Shuangting second by combined incoming and outgoing amounts.</figcaption></figure></li>
 <li><figure><a href="../assets/folio/04.webp" aria-label="Page 4 · Open the full-size page"><img src="../assets/folio/04.webp" width="1920" height="1080" loading="lazy" decoding="async" alt="Tingxiu received money from five accounts and paid five others. Wider bands mean larger amounts."></a><figcaption>Tingxiu received money from five accounts and paid five others. Wider bands mean larger amounts.</figcaption></figure></li>
@@ -105,6 +105,29 @@
 <div class="opening"><div><div class="kicker">Wiki</div><h2>Follow a Wiki citation to its source</h2></div><p>Three links lead from Tingxiu’s transactions to slide 8. Shuangting’s running total first exceeded the incoming amount on the eighth payment after the transfer.</p></div>
 <figure class="screenshot"><a href="../assets/references.webp"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="../assets/references-motion.webp"><img src="../assets/references.webp" alt="The knowledge graph highlights four entries, connecting the account summary to a timeline, the eighth payment and the cumulative chart." width="3200" height="1800" loading="lazy" decoding="async"></picture></a><figcaption>Offline, read-only view. The notes were written by hand. Lines on the knowledge graph represent citations. <span class="dot">·</span> <a href="../assets/references.webp" aria-label="Full-size still · Follow a Wiki citation to its source">Full-size still</a> · <a href="../assets/references-motion.webp" aria-label="Play animation · Follow a Wiki citation to its source">Play animation</a></figcaption></figure>
 <div class="actions"><a class="onward" href="../assets/timeline-note.webp">Read the note</a><a class="onward" href="../assets/reference-page.webp">See the chart on slide 8</a></div>
+<details class="sequence" id="sequence"><summary>Check the 11 payments in order</summary>
+<div class="comparison">
+<div class="receipt"><div class="kicker">Synthetic data · Shuangting</div><h3>Total paid so far (CNY)</h3><strong class="running">380,710.07</strong><dl>
+<div><dt>This payment</dt><dd data-entry="amount">96,572.04</dd></div>
+<div><dt>Recipient</dt><dd data-entry="recipient" lang="zh-CN">砂湾货运</dd></div>
+<div><dt>Payment time</dt><dd data-entry="when">2026-04-20 15:39:39</dd></div>
+<div><dt>Source row</dt><dd data-entry="source">536</dd></div>
+</dl></div>
+<div class="sequence-graphic">
+<figure><figcaption>Received on April 18 &nbsp; <b>361,279.92 CNY</b></figcaption>
+<svg viewBox="0 0 630 310" aria-hidden="true" focusable="false">
+  <path class="baseline" d="M18 282H612"/>
+  <path class="threshold" d="M18 110H612"/>
+  <path class="course" d="M18 282 H72V270 H126V242 H180V238 H234V235 H288V198 H342V151 H396V147 H450V101 H504V75 H558V56 H612V33"/>
+  <path class="past" d="M18 282 H72V270 H126V242 H180V238 H234V235 H288V198 H342V151 H396V147 H450V101"/>
+  <circle class="current" cx="450" cy="101" r="7.5"/>
+</svg></figure>
+<div class="scrub" hidden><label for="payment-step">Payment number after the deposit</label><span aria-hidden="true">08 / 11</span>
+<div class="payment-controls"><button type="button" data-shift="-1" aria-label="Previous payment"><span aria-hidden="true"></span></button><input type="range" min="1" max="11" step="1" value="8" id="payment-step"><button type="button" data-shift="1" aria-label="Next payment"><span aria-hidden="true"></span></button></div><i class="read-aloud" role="status"></i></div>
+</div></div>
+<div class="sequence-copy"><p>The first seven payments totaled CNY 284,138.03. The eighth, CNY 96,572.04 to Shawan (砂湾货运), brought the total above the incoming transfer for the first time.</p><p>The running total compares money in and out. It cannot establish which funds paid for each transfer.</p></div>
+<a class="onward" download href="../samples/chronology.md">Timeline notes · Markdown</a>
+</details>
 </div></section>
 <section class="wrap demos" id="modules">
 <div class="intro"><h2>Inside the app</h2><p>All videos are silent. The walkthroughs use synthetic data. Some sequences have been edited or retimed.</p></div>

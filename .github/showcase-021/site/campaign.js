@@ -156,6 +156,10 @@ document.querySelectorAll(".flipbook").forEach(book => {
     index = (number + pages.length) % pages.length;
     pages.forEach((page, position) => { page.hidden = position !== index; });
     counter.value = String(index + 1).padStart(2, "0") + " / " + pages.length;
+    if (book.hasAttribute("data-ready") && !moveFocus) {
+      const caption = pages[index].querySelector("figcaption");
+      book.querySelector('[role="status"]').textContent = counter.value + " · " + caption.textContent;
+    }
     if (moveFocus) pages[index].querySelector("a").focus({preventScroll: true});
   }
   for (const button of bar.querySelectorAll("button")) {
@@ -177,3 +181,84 @@ document.querySelectorAll(".flipbook").forEach(book => {
   book.setAttribute("data-ready", "");
   bar.hidden = false;
 });
+
+// A reading aid for the synthetic spreadsheet, separate from the recorded app.
+// Source row, local timestamp as printed, payee and amount in fen after row 443.
+const sequence = document.querySelector(".sequence");
+if (sequence) {
+  const transfers = [
+    [445, "2026-04-18 09:17:55", "泓麓汽配", 2608187],
+    [469, "2026-04-19 10:54:25", "柘台包装", 5787023],
+    [476, "2026-04-19 13:22:47", "晴渡仓储", 886242],
+    [479, "2026-04-19 13:53:53", "潞林汽配", 608940],
+    [497, "2026-04-19 17:52:11", "滩坪包装", 7817811],
+    [510, "2026-04-20 10:16:16", "照岛运输", 9905667],
+    [514, "2026-04-20 11:10:38", "皓渡实业", 799933],
+    [536, "2026-04-20 15:39:39", "砂湾货运", 9657204],
+    [697, "2026-04-21 16:19:20", "柘台包装", 5298833],
+    [903, "2026-04-23 09:38:18", "皓渡实业", 4148078],
+    [956, "2026-04-23 15:07:10", "沁麓果业", 4741868]
+  ];
+  const control = sequence.querySelector(".scrub");
+  const range = control.querySelector("input");
+  const position = control.querySelector("span");
+  const buttons = control.querySelectorAll("button");
+  const trail = sequence.querySelector(".past");
+  const point = sequence.querySelector(".current");
+  const sum = sequence.querySelector(".running");
+  const cells = [...sequence.querySelectorAll("dd")];
+  const formatter = new Intl.NumberFormat(document.documentElement.lang, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  const money = fen => formatter.format(fen / 100);
+  // The static view shows the eighth payment. Keep the same linear scale and
+  // compare the running outflow with the incoming transfer at every step.
+  function locate() {
+    const count = range.valueAsNumber;
+    let cumulative = 0;
+    let path = "M18 282";
+    for (let step = 1; step <= count; step++) {
+      cumulative += transfers[step - 1][3];
+      const x = 18 + step * 54;
+      const y = Math.round(282 - cumulative / 210000);
+      path += " H" + x + "V" + y;
+      if (step === count) {
+        point.setAttribute("cx", x);
+        point.setAttribute("cy", y);
+      }
+    }
+    trail.setAttribute("d", path);
+    const [source, time, recipient, amount] = transfers[count - 1];
+    const values = {amount: money(amount), recipient, when: time, source};
+    sum.textContent = money(cumulative);
+    cells.forEach(cell => { cell.textContent = values[cell.dataset.entry]; });
+    position.textContent = String(count).padStart(2, "0") + " / " + transfers.length;
+    range.setAttribute("aria-valuetext", [
+      position.textContent, time, recipient, money(amount),
+      sum.previousElementSibling.textContent + " " + sum.textContent,
+      cells.at(-1).previousElementSibling.textContent + " " + source
+    ].join(", "));
+    for (const button of buttons) {
+      const candidate = count + Number(button.dataset.shift);
+      button.setAttribute("aria-disabled", String(candidate < 1 || candidate > transfers.length));
+    }
+  }
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      if (button.getAttribute("aria-disabled") === "true") return;
+      range.valueAsNumber += Number(button.dataset.shift);
+      locate();
+      control.querySelector('[role="status"]').textContent = range.getAttribute("aria-valuetext");
+    });
+  }
+  range.addEventListener("input", locate);
+  locate();
+  control.hidden = false;
+  const reveal = () => {
+    if (location.hash === "#sequence") sequence.open = true;
+  };
+  document.querySelector('a[href="#sequence"]').addEventListener("click", () => { sequence.open = true; });
+  window.addEventListener("hashchange", reveal);
+  reveal();
+}
