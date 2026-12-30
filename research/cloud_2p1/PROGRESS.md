@@ -1244,3 +1244,9 @@ Verify dual_public --check and the full remote population, then prepare the new 
 Verified d6e56cf9679f8f2d49d669df7a7285bbbd599386. dual_public --check reproduced the exact aggregate e566f2dc8314ebf8f693ffc082e3a5a2c35aedb7d391c6122ef125d36f506a4b. The dual_new --prepare gate reverified this before any new draw. Twelve shuffled books with disjoint source years, both simultaneous opening conflicts, both field positions, both orders, prior decisions and six incompatible cases. Matched all 29 pinned inputs including the three prior public publications. New commitment 52be32d889cc16939b2b83b9a65c28373874cdd3cd694b6ee554c7618ef9f762. No use of previous unpublished references.
 
 Run the untouched dual_new application stages in order on the same registered store. Save the cold state before retiring anything. Bind and publish the complete observation inventory before verifying and comparing to the signed journal. Never rerun a started stage.
+
+### Cold boundary of the simultaneous challenge · 2026-12-30 07:27 UTC
+
+Verified b2a84682bc8680a8b18cd7f4dfc1d208568f99be. dual_new --run apply and dual_new --run cold exited zero on the published separate registration. Both sets of twelve source, completion and process witnesses revalidated. The closed application and all its current file hashes match a read-only recovery inventory in private scratch. No evaluation lookup, additional source upload or authority change. The public runtime handoff remains unchanged at a5d63090eb386d0d200c2c5dca77a1b52eea9815.
+
+Run dual_new --run retire then --run empty on the original registered store if not started. Bind all four stage inventories and publish them before --verify and --report. Do not execute the recovery copy.
