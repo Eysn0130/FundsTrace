@@ -745,7 +745,7 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
     pending row, a segment start or end inside the interval, or records of
     several members that no single segment orders is not closed (a break
     before the earlier neighbour only starts the segment). The rows come
-    with the earlier neighbour first; read-only.
+    with the earlier neighbour first; read-only. A posting two joined exports print is read once (``_read_once``).
 
     ``opening``: a record (or records, one of them) that needs no earlier neighbour where the ledger has none. Its written balance less its amount
     is what the account held before it, whatever came earlier. It must be the first in posting order, with its way stated
@@ -754,23 +754,45 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
     found = _span_rows(case_id, account, currency, start, end, after, whole=opening is None)
     if found is None:
         return None
+    found = _read_once(case_id, found)
     if opening is not None:
         earlier = sum(row["trade_time"] < start for row in found.values())
         later = sum(row["trade_time"] > end for row in found.values())
         if max(earlier, later) > NEIGHBOUR_TIES or after and not later:
             return None
         if not earlier:
-            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, found)) if found else None
+            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, account, currency, found)) if found else None
             return rows if rows and _opens(case_id, rows[0], opening) else None
     return _closed(found, ledger_evidence(case_id, found))
 
 
-def _numbered(case_id, found):
+def _read_once(case_id, rows):
+    """The records without those that repeat another of them: two exports proved one ledger each print a posting, and the
+    join says which record repeats which. Two records not joined stay two, one held for a judgment too."""
+    from . import db
+    if not rows:
+        return rows
+    again = {row["flow_id"] for row in db.q_raw("""select flow_id from standing_ledger_leg_folds where case_id=? and held is null
+        and leg<>flow_id and flow_id in (select unnest(?::bigint[])) and leg in (select unnest(?::bigint[]))""",
+        [case_id, list(rows), list(rows)])}
+    return {key: row for key, row in rows.items() if key not in again} if again else rows
+
+
+# What comes after the rows that posting numbers order is read this far: their numbers and the next printed balance.
+NUMBERED_REACH = 500
+
+
+def _numbered(case_id, account, currency, found):
     """The first records of a ledger in the order of the posting numbers their source prints, where every balance follows
     from the one before, else None. Balances of so short a book may close both ways (0, 100, 0 as well as 100, 0, 100), so
-    they prove no order (``analyse``); beside numbers without a gap they show that no row is missing."""
-    from . import event_resolution
-    notes = event_resolution.ledger_metadata(case_id, list(found))
+    they prove no order (``analyse``); beside numbers without a gap they show that no row is missing. The next balance the
+    ledger prints must follow from the last of them, and no number may come twice on one day: else it is no one counter."""
+    from . import db, event_resolution, scoped_flows
+    later = db.q_raw(f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time
+        from {scoped_flows.of(case_id, [account])} where self_account=? and currency=? and trade_time>?
+        order by trade_time,id limit ?""", [account, currency, max(row["trade_time"] for row in found.values()), NUMBERED_REACH])
+    later = list(_read_once(case_id, {int(row["id"]): row for row in later}).values())
+    notes = event_resolution.ledger_metadata(case_id, [*found, *(int(row["id"]) for row in later)])
     read = [notes.get(str(key)) or {} for key in found]
     if not all(note.get("posting_order") and note.get("order_scopes") and note.get("order_basis") != BASIS
                and not note.get("conflict") and not note.get("chain_break") for note in read) or not set.intersection(
@@ -785,7 +807,37 @@ def _numbered(case_id, found):
             late["trade_time"] < early["trade_time"] or Decimal(early["balance"]) + move[0] != Decimal(late["balance"])
             for early, late, move in zip(rows, rows[1:], moves[1:])):
         return None
-    return rows
+    numbers, scope = set(), set.intersection(*(set(note["order_scopes"]) for note in read))
+    for row in (*rows, *later):
+        note = notes.get(str(row["id"])) or {}
+        if note.get("posting_order") and note.get("order_basis") != BASIS and scope & set(note.get("order_scopes") or ()):
+            number = row["trade_time"].date(), int(note["posting_order"])
+            if number in numbers:
+                return None
+            numbers.add(number)
+    return rows if _leads_on(Decimal(rows[-1]["balance"]), later) else None
+
+
+def _leads_on(balance, later):
+    """Whether the next moment that prints a balance follows from this one, every row of it and of those before it moved
+    in some order. Rows none of which prints a balance contradict nothing; a moment of too many rows is not read."""
+    from itertools import groupby
+    held = {balance}
+    for _, rows in groupby(later, key=lambda row: row["trade_time"]):
+        rows = list(rows)
+        if len(rows) > 8:
+            return False
+        states = {(value, frozenset(range(len(rows)))) for value in held}
+        printed = any(row["balance"] is not None for row in rows)
+        for _ in rows:
+            states = {(value + move, left - {at}) for value, left in states for at in left for move in _moves(rows[at])
+                      if rows[at]["balance"] is None or value + move == Decimal(rows[at]["balance"])}
+        held = {value for value, _ in states}
+        if printed:
+            return bool(held)
+        if len(held) > 64:
+            return True
+    return True
 
 
 def _opens(case_id, row, opening):
