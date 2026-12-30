@@ -137,20 +137,44 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   const sure = record => !record.fresh && record.size > WHOLE;
   const drop = async (id, record) => { kept.delete(id); await rm(record.copy, {force:true}).catch(() => {}); };
 
-  async function hold(id, saved) {
+  // A pathname alone says nothing about the contents. Check a changed backup
+  // against the saved digest without re-reading large untouched copies on every call.
+  async function retained(record) {
+    const stamp = await detailsOf(record.copy);
+    if (!stamp) return false;
+    if (record.copyStat === stamp) return true;
+    if (await digest(record.copy) !== record.hash || await detailsOf(record.copy) !== stamp) return false;
+    record.copyStat = stamp;
+    return true;
+  }
+
+  async function hold(id, saved, needed) {
     const stat = await look(at(id)), old = kept.get(id);
     if (!stat) return;
     const soon = fresh(stat);
-    if (old?.stat === stat && await detailsOf(old.copy) && (sure(old) || await digest(at(id)) === old.hash)) { old.fresh &&= soon; return; }
+    const usable = old && await retained(old);
+    if (usable && old.stat === stat) {
+      if (sure(old)) return;
+      try {
+        if (await digest(at(id)) === old.hash) { old.fresh &&= soon; return; }
+      } catch (error) {
+        // An unrelated, locked original can wait only with its prior copy and
+        // matching details. Once the bytes differ, a failed new copy must stop us.
+        if (!needed && ['EBUSY', 'EPERM', 'EACCES'].includes(error?.code) && await look(at(id)) === stat) return;
+        throw error;
+      }
+    }
     const copy = path.join(store, randomUUID());
     try {
       await copyFile(at(id), copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       // Written to while it was copied: the copy may be half of each.
       if (await look(at(id)) !== stat) throw Object.assign(Error('changed'), {code:'EBUSY'});
       // A process that outlived its call may have broken the file since: then the last good version is not given up.
-      if (old && await detailsOf(old.copy) && (old.size && !(await lstat(copy)).size || await broken(id, old, {file:copy}))) saved.push({id, copy:await beside(id, old.copy, old.hash)});
-      kept.set(id, {stat, copy, hash:await digest(copy), fresh:soon, size:(await lstat(copy)).size});
-    } catch (error) { await rm(copy, {force:true}); if (error?.code === 'ENOENT') return; throw error; }
+      if (usable && (old.size && !(await lstat(copy)).size || await broken(id, old, {file:copy}))) saved.push({id, copy:await beside(id, old.copy, old.hash)});
+      const copyStat = await detailsOf(copy), hash = await digest(copy);
+      if (!copyStat || await detailsOf(copy) !== copyStat || await look(at(id)) !== stat) throw Object.assign(Error('changed'), {code:'EBUSY'});
+      kept.set(id, {stat, copy, copyStat, hash, fresh:soon, size:(await lstat(copy)).size});
+    } catch (error) { await rm(copy, {force:true}); if (error?.code === 'ENOENT' && !await look(at(id))) return; throw error; }
     if (old) await rm(old.copy, {force:true}).catch(() => {});
   }
 
@@ -165,10 +189,13 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     await mkdir(store, {recursive:true, mode:0o700});
     const ids = new Set([...(await listOutputs(root)).map(one => one.id), ...more]);
     for (const id of ids) {
-      if (running && kept.has(id)) continue;
+      if (running && kept.has(id)) {
+        if (!await retained(kept.get(id))) throw Error('The active copy is unavailable');
+        continue;
+      }
       const needed = more.includes(id) || mentions(id);
-      try { await (needed ? again(() => hold(id, saved)) : hold(id, saved)); }
-      catch (error) { if (needed || ['ENOSPC', 'EDQUOT', 'EMFILE'].includes(error?.code)) throw error; }
+      if (needed) await again(() => hold(id, saved, true));
+      else await hold(id, saved, false);
     }
     if (!running) for (const [id, record] of [...kept]) if (!await look(at(id))) await drop(id, record);
     await writeFile(marker, JSON.stringify([...kept].map(([id, {stat, copy, hash, fresh, size}]) => [id, {stat, copy:path.basename(copy), hash, fresh, size}])));
@@ -215,6 +242,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     const refused = begins(id, await headOf(file)) === false ? '' : await beside(id, file, await digest(file), '未采用');
     try {
       await copyFile(record.copy, temp, constants.COPYFILE_EXCL);
+      if (await digest(temp) !== record.hash) throw Error('The recovery copy has changed');
       const placed = await again(async () => { if (await look(file) !== judged || await digest(file) !== content || await look(file) !== judged) return false; await rename(temp, file); return true; });
       if (!placed) return null;
     } finally { await rm(temp, {force:true}); }
@@ -231,6 +259,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     if (stat === record.stat) { try { hash = await digest(file); } catch (error) { if (['EBUSY', 'EPERM', 'EACCES'].includes(error?.code)) return null; throw error; } }
     else if (stat) hash = await again(() => digest(file));
     if (hash === record.hash) { record.stat = stat; record.fresh = soon; return null; }
+    if (!await retained(record)) throw Error('The recovery copy is unavailable');
     const mine = own.get(id) === record.hash;
     if (!stat) {
       // Moved or renamed, it is all still there.

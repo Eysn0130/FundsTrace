@@ -246,3 +246,67 @@ test('nothing runs when the copy cannot be made', { skip: process.platform === '
   await put('a.md', 'a'); await fs.chmod(file('a.md'), 0);
   assert.match((await begin('bash')).refused, /没有执行/);
 });
+
+test('a locked, unrelated file can wait only while its current copy is retained', async t => {
+  const { begin, put, file, get, base } = await setup(t);
+  const raw = require('node:fs'), { syncBuiltinESMExports } = require('node:module');
+  const copy = raw.promises.copyFile, name = 'report.md';
+  let code = 'EBUSY';
+  t.after(() => { raw.promises.copyFile = copy; syncBuiltinESMExports(); });
+  await put(name, 'first');
+  raw.promises.copyFile = async (from, ...args) => {
+    if (from === file(name) && code) throw Object.assign(Error('copy failed'), { code });
+    return copy(from, ...args);
+  };
+  syncBuiltinESMExports();
+  const attempt = () => begin('write', { file_path: 'other.md' });
+  for (code of ['EBUSY', 'EACCES', 'EIO', 'ENOSPC']) assert.match((await attempt()).refused, /没有执行/, code);
+  code = null;
+  await (await attempt()).end();
+  code = 'EBUSY';
+  await put(name, 'second version');
+  assert.match((await attempt()).refused, /没有执行/);
+  assert.equal((await get(name)).toString(), 'second version');
+  code = null;
+  await (await attempt()).end();
+  const store = path.join(base, 'file-copies');
+  const snapshot = (await fs.readdir(store)).filter(id => id !== 'pending.json');
+  assert.equal(snapshot.length, 1);
+  const previous = path.join(store, snapshot[0]);
+  await fs.writeFile(previous, 'damaged backup');
+  code = 'EBUSY';
+  assert.match((await attempt()).refused, /没有执行/);
+  await fs.rm(previous);
+  assert.match((await attempt()).refused, /没有执行/);
+  assert.equal((await get(name)).toString(), 'second version');
+});
+
+test('a failed copy must not reuse a known different version with the same file times', async t => {
+  const { root, base, put, file } = await setup(t), { fileCopies } = await load('file-copies');
+  const raw = require('node:fs'), { syncBuiltinESMExports } = require('node:module'), copy = raw.promises.copyFile;
+  const look = name => fs.lstat(name).then(() => '1:1:4:0:0', () => null);
+  const copies = fileCopies(root, path.join(base, 'coarse'), { look });
+  await put('a.md', 'mine'); await copies.take(); await copies.settle();
+  await put('a.md', 'save');
+  t.after(() => { raw.promises.copyFile = copy; syncBuiltinESMExports(); });
+  raw.promises.copyFile = async (source, ...args) => {
+    if (source === file('a.md')) throw Object.assign(Error('busy'), { code: 'EBUSY' });
+    return copy(source, ...args);
+  };
+  syncBuiltinESMExports();
+  let started = false;
+  await assert.rejects(copies.take({ mentions: () => false, begin: () => { started = true; } }), { code: 'EBUSY' });
+  assert.equal(started, false);
+});
+
+test('a recovery cannot replace the current file from a damaged backup', async t => {
+  const { root, base, put, get, word } = await setup(t), { fileCopies } = await load('file-copies');
+  const store = path.join(base, 'during'), copies = fileCopies(root, store);
+  await put('a.docx', word('原件')); await copies.take();
+  const [id] = (await fs.readdir(store)).filter(id => id !== 'pending.json');
+  await put('a.docx', 'user save');
+  await fs.writeFile(path.join(store, id), word('wrong'));
+  const [record] = await copies.settle();
+  assert.equal(record.failed, true);
+  assert.equal((await get('a.docx')).toString(), 'user save');
+});
