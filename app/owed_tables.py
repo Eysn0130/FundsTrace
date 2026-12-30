@@ -72,8 +72,11 @@ _CREDIT_CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|�
 # 银行存款 in the name of a ledger is a company's own book where nothing else stands before it than words no bank is named
 # by, or the holder's own name. Anything else may be a bank's name (中国银行存款明细账), and that title is open: a word
 # missing here costs a question, never a direction.
-_DEPOSIT_BOOK = re.compile(rf"银行存款(?:日记|明细|总|序时)?(?:分类)?{_ACCOUNT}(?![户号卡单])")
-_DEPOSIT_MONEY = re.compile(r"^[^:：]*银行存款(?:明细)?(?=\s|$)")
+_DEPOSIT_BOOK = re.compile(rf"银行存款 ?(?:日记|明细|总|序时)?(?:分类)?{_ACCOUNT}(?![户号卡单])")
+# Named after one account (银行存款-招商银行 明细账) or by its form (三栏明细账, 台账), the ledger is as open.
+_DEPOSIT_MONEY = re.compile(r"^[^:：]*银行存款(?!利息)")
+_OLD_FORMS = str.maketrans("銀賬帳細總記類臺戶單", "银账账细总记类台户单")
+_SPACED = re.compile(r"(?<![一-龥])(?:[一-龥] ){3,}[一-龥](?![一-龥])")
 _NAMED_HOLDER = re.compile(r"(?:单位|户名|名称|公司|企业)[:：]\s*([^\s:：]{2,})")
 _NO_BANKS_NAME = re.compile(
     r"(?:(?!银行)[一-龥()·])*(?:公司|集团|项目部?)|[本我](?:单位|司|部|校|院|厂|店|年度?|月|期)|单位|编制|名称|科目|工厂|门店|学校|医院|食堂|工会"
@@ -125,14 +128,20 @@ def _plain(text):
     return " ".join(unicodedata.normalize("NFKC", text).split()) if isinstance(text, str) else ""
 
 
+def _spelled(text):
+    """The title without its old forms and the spaces that only spread it out (銀行存款明細賬, 银 行 存 款 明 细 账)."""
+    return _SPACED.sub(lambda found: found[0].replace(" ", ""), text.translate(_OLD_FORMS))
+
+
 def _names_deposit(text):
+    text = _spelled(text)
     return bool(_DEPOSIT_BOOK.search(text) or _DEPOSIT_MONEY.search(text))
 
 
 def _own_deposit(texts):
     """Whether a title names a ledger of 银行存款 and nothing before it can be a bank's name."""
-    holders = {name for text in texts for name in _NAMED_HOLDER.findall(text) if "银行" not in name}
-    for text in texts:
+    holders = {name for text in texts for name in _NAMED_HOLDER.findall(_spelled(text)) if "银行" not in name}
+    for text in map(_spelled, texts):
         for found in _DEPOSIT_BOOK.finditer(text):
             before = text[:found.start()]
             for name in sorted(holders, key=len, reverse=True):
@@ -211,9 +220,9 @@ def due(text):
     return bool(re.search(r"计费|进货(?!款)|应[交缴](?!款)", text or "")) and not re.search("退|返|冲|沖|撤", text)
 
 
-_TRADE = (("came", re.compile(r"(?:收货|到货|入库)(?!款)")), ("bought", re.compile(r"(?:进货|购货)(?!款)")),
-          ("went", re.compile(r"(?:发货|出货|出库)(?!款)")), ("sold", re.compile(r"(?:销售|销货)(?!款|收入|收款|回款)")),
-          ("paid", re.compile(r"(?:付款|付货款|支付货款)(?!人|方|账|帐|户|行|码)")),
+_TRADE = (("came", re.compile(r"(?<!确认)(?:收货|到货|入库)(?!款|费)")), ("bought", re.compile(r"(?:进货|购货|采购)(?!款)|应付(?!款?[账帐])")),
+          ("went", re.compile(r"(?:发货|出货|出库)(?!款|费)")), ("sold", re.compile(r"(?:销售|销货)(?!款|收入|收款|回款)")),
+          ("paid", re.compile(r"(?:付款|付货款|支付货款|实付)(?!人|方|账|帐|户|行|码)")),
           ("received", re.compile(r"(?<!代)收款(?!人|方|账|帐|户|行|码)|回款|收货款")))
 
 
@@ -222,6 +231,9 @@ def trade(text):
     if not text or re.search("退|返|冲|沖|撤", text):
         return None
     found = {name for name, words in _TRADE if words.search(text)}
+    for goods, order in (("came", "bought"), ("went", "sold")):   # 采购入库 and 销售出库 name the goods themselves.
+        if goods in found:
+            found.discard(order)
     return found.pop() if len(found) == 1 else None
 
 
