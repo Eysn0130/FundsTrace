@@ -1142,3 +1142,11 @@ Verified 2c0485f0a44f21e81d073ddc6b1c02fc41006c74. The cold hint_scope check ret
 The first additional issuer timing reader expected a host exit field and failed with KeyError. Preserved that reader and its failure. The two actual timeout receipts have no exit code. issuer_deadline --record confirmed explicit timeout flags, two schema results, one query and a second category independently narrowed to a summary. Every delivery matched. No original row or citation. The four tools consumed 7.732 seconds combined. Both final requests were below the reserve and timed out. No vote credit. The first recheck of the narrower reader reached the publication barrier before this new aggregate was in Git. No publication requirement bypassed. See DSH_REPLAY.md for all stage totals and the registered interruption.
 
 Next run the readback again after publication. Explore an explicit opening-balance check on separate longer public ledgers, with the same proof thresholds on both sides and every physical rival retained. Keep the original candidate and controls unchanged.
+
+### Independent two-sided proof · 2026-12-30 06:30 UTC
+
+Verified 861289a894be523748c308902f7e25f4579e3d52. issuer_deadline passed after remote publication with the same digest. No sealed scoring or model rerun. See EXPLICIT_OPENING.md for the new public-only arithmetic study. A closing chain cannot identify a first movement by comparison to an absent previous posting. The literal pre-transaction balance supports a second independent relation. The unmodified product proof was run on both complete alternative sets, with clocks in each equation's direction, and checked against all row deltas and both Rust projections.
+
+opening_spec returned 30086f8393ed524c10df2f5df16c7536196fb2f710c56995dc3486ad4f34c229. Three open draws of twenty positions matched all dispositions, with 12 opening proofs, six stock paths and 42 holds. All eight existing short controls retained their refusals. Tests accepted three exact 20-step variants and rejected 18 adverse changes. No application credit in this step.
+
+Next develop the separately scoped automatic application path and verify transactional, stale and cold behavior on fresh open pilots. Keep unintended activation and reuse out of every path.
