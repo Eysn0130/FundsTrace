@@ -1178,3 +1178,9 @@ Next verify the plan on the remote, start apply once and follow the durable life
 Verified df0516b9877dcee17f0e53aeae8db27c18caaa48 before starting the registered stage. opening_trial --run apply exited zero with twenty complete receipts. The runner checked the source, build, scope, stage log hash and ordered completion hashes. No grade or reference access at this point. Preserve the exact closed store. The initial read-only reconciliation of public historical summaries also passed. The 51 institutions reported by transfer_metrics cover discovery, validation and unseen combined. Only 24 were unseen. Runtime report unchanged at a5d63090eb386d0d200c2c5dca77a1b52eea9815.
 
 Next perform the single cold read, retire and final empty processes on this same application. Check the actual recorded status first and never replay a stage.
+
+### Independent cold process · 2026-12-30 06:57 UTC
+
+Verified ca0b5e2a5a2b9c217b1acf22369b90703d72a309. opening_trial --run cold completed all twenty positions. Reverified the apply and cold witnesses and all file digests in a private recovery copy of the closed synthetic application. The copy contains no reference and is not an execution target. Public aggregate review in progress, four groups of historical inconsistency checks passed. No new authority or score.
+
+Next run retire and empty on the original enrolled store in fresh processes. Rebuild all four receipt sets and publish the aggregate bindings before any synthetic reference comparison.
