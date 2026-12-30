@@ -84,7 +84,7 @@ from .services.import_posting_overlap import vector_relation
 # v28 (the same day): five equal facts under two own numbers of one table count once only for two numbers proved one book.
 # v29 (the same day): a row that takes a payment back is no late print of that payment (``near_times``).
 # v32 (the same day): rows of two own numbers alike in all but a day are asked.
-# v33 (the same day): one answer about a row that one table lists under two numbers holds for the rows the couple has alike (``_by_listing``).
+# v33 (the same day): one answer about a row that one table lists under two numbers holds for the rows the couple has alike (``_together``).
 # v34 (the same day): numbers under headings of unlike kinds show no two payments (``_two_of_a_kind``).
 # v35 (the same day): all of them together.
 # v37 (the same day): the same rules in train 4, whose trials also bore v36.
@@ -95,7 +95,8 @@ from .services.import_posting_overlap import vector_relation
 # v46: check the physical instruction fields carried by posting identity v27 before joining exports.
 # v47: a printed own identifier cannot waive the physical roles of a two-ended instruction.
 # v48 rechecks v27 instruction gaps even without a direction or owner column.
-# v49: one second or balance beside two counterparties is asked (``_two_named``).
+# v49: one second or balance beside two counterparties is asked (``_two_named``);
+# one answer is stored for each pair it was shown with (``_together``).
 POLICY = "same-side-pending-v49"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
@@ -2049,6 +2050,17 @@ def _named_whole(row):
     return row if evidence_resolution._whole_number(row["account"]) else {**row, "account": ""}
 
 
+def _party(account, name):
+    """A counterparty as ``posting_prints.named_apart`` reads it: a cell that only stands for none (an exported null) names nobody."""
+    return {"account": account if counterparty.given(account) else "", "name": name if counterparty.given(name, name=True) else ""}
+
+
+def _named_two(here, there):
+    """Whether two flows name two counterparties (what each of their rows writes, ``import_reprints.stating``). A row that names nobody,
+    or masks the name, joins either and speaks neither for nor against it (ruling of 2026-12-30)."""
+    return any(posting_prints.named_apart(_party(left["account"], left["name"]), _party(right["account"], right["name"])) for left in here for right in there)
+
+
 def _two_named(case_id, found, rows, files, single, asked, timed):
     """Those of the pairs ``found`` (two files, one own account, moment, amount and side, two counterparties, nothing else against
     one payment) that are asked (rulings of 2026-12-29). One file may name the payment company and the other the shop.
@@ -2318,8 +2330,7 @@ def _numbers_apart(case_id):
     def named_two(one, other):
         """Whether nothing but the counterparty tells the two apart: no number of one kind that differs, no other holder or book."""
         here, there = stating.get(one["id"], ()), stating.get(other["id"], ())
-        return (here and there and all(posting_prints.named_apart(left, right) and not import_reprints.meet_two_holders(left["own"], right["own"])
-                                       for left in here for right in there)
+        return (_named_two(here, there) and not any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there)
                 and not any(left["scope"] and right["scope"] and left["scope"] != right["scope"] for left in rows[one["id"]] for right in rows[other["id"]])
                 and not (_numbers_differ(rows[one["id"]], rows[other["id"]]) and _two_of_a_kind(
                     kinds.get(one["id"]), kinds.get(other["id"]), issued=(one["id"] in vouched) != (other["id"] in vouched))))
@@ -2530,8 +2541,6 @@ class _Classes:
         self.placed = set()
         # Pairs a rule would join against the user's "separate" (``_told_two``): open until answered again.
         self.contested = set()
-        # Pairs that the answer about another row of their couple decides (``_by_listing``).
-        self.carried = frozenset()
 
     def find(self, item):
         if item not in self.parent:
@@ -3592,30 +3601,31 @@ def _alike_by_kind(case_id, groups, pairs, cliques=()):
     stated, places = {}, defaultdict(set)
     for row in db.q_raw("""select f.id,f.self_account own,trim(coalesce(f.trade_no,'')) number,f.amount,coalesce(f.currency,'') currency,f.payer_account=f.self_account paid,
               coalesce(f.trade_time_utc,f.trade_time) moment,
-              case when f.payer_account=f.self_account then f.payee_account else f.payer_account end other,
-              case when f.payer_account=f.self_account then f.payee_name else f.payer_name end called,
               fs.source_id,r.member_path from ledger_book_flows f join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in asked for flow_id in pair})]):
-        stated[row["id"]] = row["number"], (row["amount"], row["currency"], row["paid"]), row["moment"], {
-            "account": row["other"] if counterparty.given(row["other"]) else "", "name": row["called"] if counterparty.given(row["called"], name=True) else ""}
+        stated[row["id"]] = row["number"], (row["amount"], row["currency"], row["paid"]), row["moment"]
         places[row["id"]].add((row["source_id"], row["member_path"], row["own"]))
+    from .services import import_reprints
+    alike = {pair for pair in asked if pair <= stated.keys() and len({stated[flow_id][1] for flow_id in pair}) == 1}
+    moments = {pair for pair in alike if len({stated[flow_id][2] for flow_id in pair}) == 1
+               and _number_text(*(stated[flow_id][0] for flow_id in pair)) != "distinct"}
+    prints = import_reprints.stating(case_id, sorted({flow_id for pair in moments for flow_id in pair}))
+    named = {pair for pair in moments if _named_two(*(prints.get(flow_id, ()) for flow_id in pair))}
 
     def lists(pair):
-        """The two lists a pair of rows of one amount and side with two numbers, or of one moment with two counterparties, stands in, None for another pair."""
-        left, right = pair
-        if (left not in stated or right not in stated or stated[left][1] != stated[right][1] or len(places[left]) != 1 or len(places[right]) != 1
-                or _number_text(stated[left][0], stated[right][0]) != "distinct" and not (
-                    stated[left][2] == stated[right][2] and posting_prints.named_apart(stated[left][3], stated[right][3]))):
-            return None
-        (one,), (other,) = places[left], places[right]
-        return frozenset((one, other)) if one[:2] != other[:2] else None
-
-    couples = {couple for pair in pairs if (couple := lists(pair))}
+        """The couples of lists that a pair of rows of one amount and side stands in, by two numbers or, at one moment, by two counterparties."""
+        if pair not in alike or pair not in named and _number_text(*(stated[flow_id][0] for flow_id in pair)) != "distinct":
+            return set()
+        ours, theirs = (places[flow_id] for flow_id in pair)
+        if pair not in named and len(ours) + len(theirs) > 2:
+            return set()
+        return {frozenset((one, other)) for one in ours for other in theirs if one[:2] != other[:2]}
+    couples = set().union(*map(lists, pairs))
     found = defaultdict(set)
     for pair in asked if couples else ():
-        if (couple := lists(pair)) in couples:
+        for couple in lists(pair) & couples:
             found[couple].add(pair)
     kinds = _number_kinds(case_id, {flow_id for alike in found.values() for pair in alike for flow_id in pair})
     whole, listed = {}, _common_rows(case_id, found)
@@ -3661,34 +3671,46 @@ def _one_answer(case_id, groups, pairs, cliques):
             *_of_one_page(case_id, groups, pairs, cliques).values()] if pairs else []
 
 
-def _by_listing(case_id, groups, standing, cliques):
-    """``standing`` with one answer carried over the rows two numbers have alike in one table (``_alike_listed``), or two files
-    write under numbers of unlike kinds or beside two counterparties (``_alike_by_kind``): one printed payment that is another's copy shows the list to be
-    the other's, and one that is not shows two books. So the user is asked once for the couple, and takes it back on any row. Answers about such rows that differ are each about their own. Returns
-    the pairs added as well."""
-    answered = {frozenset(pair): told for pair, told in standing.items() if told[0] in ("same", "separate")}
-    found = {}
-    for pairs in _one_answer(case_id, groups, answered, cliques):
-        told = [answered[pair] for pair in pairs if pair in answered]
-        if len({verdict for verdict, *_ in told}) == 1:
-            found |= dict.fromkeys(pairs - answered.keys(), max(told, key=lambda one: one[2]))
-    return {**standing, **found}, frozenset(found)
+def _together(case_id, groups, rows, classes, apart, standing, cliques, pairs):
+    """``{pair: every pair one answer about it decides}``, itself among them (rulings of 2026-12-29 and 30).
+
+    An open question goes with the others that are open now between the same two lists (``_one_answer``). The answer is stored for
+    each of them, so a pair that comes later is asked. An answer, taken back or changed on any of its pairs, is so on all.
+    """
+    acts = {decision["decision_id"]: decision["created_at_utc"] for decision in _decisions(case_id)}
+    given = defaultdict(set)
+    for pair, (_, decision_id, _) in standing.items():
+        given[acts[decision_id]].add(pair)
+
+    def is_open(pair):
+        return pair not in standing and _judged(rows, classes, *sorted(pair), apart) is None
+    unanswered = {pair for pair in pairs if is_open(pair)}
+    found = {pair: given[acts[standing[pair][1]]] if pair in standing else {pair} for pair in pairs}
+    for alike in _one_answer(case_id, groups, unanswered, cliques):
+        alike = {pair for pair in alike if is_open(pair)}
+        for pair in alike & unanswered:
+            found[pair] = found[pair] | alike
+    return found
 
 
-def _covered(case_id, groups, standing, cliques, page):
-    """``{(left, right): {covers_rows, covers_accounts, covers_amounts}}`` for the listed pairs whose answer decides other rows as well; no
-    accounts where it is two files that list them (``_alike_by_kind``)."""
-    pairs = {frozenset((item["left_id"], item["right_id"])) for item in page}
-    raw = {row["id"]: row["raw"] for row in db.q_raw("""select id,coalesce(nullif(raw_self_account,''),self_account) raw from ledger_book_flows
-        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in pairs for flow_id in pair})])}
-    found, listed = {}, [*_alike_listed(case_id, groups, pairs, cliques).values(), *_of_one_page(case_id, groups, pairs, cliques).values()]
-    for alike in (*listed, *_alike_by_kind(case_id, groups, pairs, cliques).values()):
-        if len(alike) > 1 and len({standing[pair][0] for pair in alike if pair in standing} & {"same", "separate"}) < 2:
-            amounts = {row["currency"]: format(row["amount"], "f") for row in db.q_raw("""select coalesce(currency,'') currency,sum(amount) amount
-                from ledger_book_flows where case_id=? and id in (select unnest(?::bigint[])) group by 1 order by 1""", [case_id, sorted(map(min, alike))])} if alike & pairs else {}
-            for left, right in (sorted(pair) for pair in alike & pairs):
-                found[left, right] = {"covers_rows": len(alike), "covers_accounts": [*dict.fromkeys((raw[left], raw[right]))] if alike in listed else None,
-                                      "covers_amounts": amounts}
+def _covered(case_id, rows, together):
+    """``{(left, right): {covers_rows, covers_accounts, covers_amounts}}`` for the listed pairs whose answer decides others as well
+    (``_together``). The accounts where one table lists both rows, none where two files do."""
+    together = {pair: alike for pair, alike in together.items() if len(alike) > 1}
+    flows = {row["id"]: row for row in db.q_raw("""select id,coalesce(nullif(raw_self_account,''),self_account) raw,coalesce(currency,'') currency,amount
+        from ledger_book_flows where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for alike in together.values() for pair in alike for flow_id in pair})])}
+    found, summed = {}, {}
+    for pair, alike in together.items():
+        left, right = sorted(pair)
+        if (key := frozenset(alike)) not in summed:
+            amounts = defaultdict(Decimal)
+            for one in alike:
+                if (row := flows.get(min(one))) and row["amount"] is not None:
+                    amounts[row["currency"]] += row["amount"]
+            summed[key] = {currency: format(amounts[currency], "f") for currency in sorted(amounts)}
+        one_table = not {row["identity"][:4] for row in rows[left]}.isdisjoint(row["identity"][:4] for row in rows[right])
+        found[left, right] = {"covers_rows": len(alike), "covers_amounts": summed[key],
+                              "covers_accounts": [*dict.fromkeys(flows[flow_id]["raw"] for flow_id in (left, right))] if one_table else None}
     return found
 
 
@@ -3703,11 +3725,9 @@ def _resolve(case_id, groups, rows):
     answer stands and the pair is asked again (``classes.contested``).
     """
     standing, cliques, notes = _standing(case_id, rows)
-    standing, carried = _by_listing(case_id, groups, standing, cliques)
     in_group = {flow_id: group for group in groups for flow_id in group["members"]}
     confirmed = _confirmed(case_id, in_group)
     classes, apart = _Classes(), _Apart()
-    classes.carried = carried
     apart.runs = _proved_apart(case_id, in_group)
     vouched = _vouched(case_id, {flow_id for group in groups if "shared" in group.get("links", {}).values() for flow_id in group["members"]})
     # Two observations of one payment a related number links (F47 ruling
@@ -4855,7 +4875,8 @@ def pair_page(case_id, group_key, offset=0, limit=20, anchor=None, analysis=None
             item["withdrawable"] = _withdrawable(standing, item["left_id"], item["right_id"], item["judged"])
     records = _records(case_id, sorted({flow_id for item in page for flow_id in (item["left_id"], item["right_id"])}), rows)
     kept = _kept_amounts(case_id, page, records)
-    covered = _covered(case_id, groups, standing, _standing(case_id, rows)[1], page)
+    covered = _covered(case_id, rows, _together(case_id, groups, rows, classes, apart, standing, _standing(case_id, rows)[1],
+                                                {frozenset((item["left_id"], item["right_id"])) for item in page}))
     return {"group_key": group_key, "anchor": None if anchor is None else str(anchor), "total": total,
             "offset": offset, "limit": limit,
             "items": [{"left": records[item["left_id"]], "right": records[item["right_id"]],
@@ -5036,6 +5057,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         if group is None:
             raise ServiceError(409, "same_side_group_changed", "同侧待核分组已变化，请重新打开追踪核对")
         classes, apart, standing, _ = _resolve(case_id, groups, rows)
+        along = []
         if scope == "group":
             supersedes = None
             if verdict == "open":
@@ -5050,8 +5072,10 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
             left, right = named
             if _pair_relation(group, left, right) is None:
                 raise ServiceError(422, "same_side_pair_invalid", "这两条记录的编号已能区分，不是待核的一对")
-            current = standing.get(frozenset((left, right)), ("open", None, None))
-            if verdict == "separate" and current[0] == "same" and frozenset((left, right)) in classes.carried:
+            pair = frozenset((left, right))
+            current = standing.get(pair, ("open", None, None))
+            along = _together(case_id, groups, rows, classes, apart, standing, _standing(case_id, rows)[1], {pair})[pair] - {pair}
+            if verdict == "separate" and current[0] == "same" and any(standing[other][2] < current[2] for other in along):
                 # The answer stands on another row of the couple: that one is taken back first.
                 current = ("open", None, None)
             joined = classes.find(left) == classes.find(right)
@@ -5082,23 +5106,33 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                                    if reason == "distinct" else
                                    f"两组记录之间已有“不是同一笔”的认定{_named(case_id, blocking)}；请先撤回那项认定")
             supersedes = current[1]
-            side_rows = sorted({(side, *row["identity"], flow_id) for side, flow_id in (("left", left), ("right", right))
-                                for row in rows[flow_id]})
+            side_rows = _sides(rows, left, right)
         seq = db.q_raw("select coalesce(max(seq),0) n from same_side_decisions where case_id=?", [case_id])[0]["n"] + 1
         decision_id = uuid4().hex
+        # One answer about several pairs is stored for each of them, at one moment: a decision that stands for two pairs once.
+        answers, replaced = [(decision_id, supersedes, side_rows)], {supersedes} - {None}
+        for other in sorted(map(sorted, along)):
+            earlier = standing.get(frozenset(other), (None, None))[1]
+            if earlier is None or earlier not in replaced:
+                replaced.add(earlier)
+                answers.append((uuid4().hex, earlier, _sides(rows, *other)))
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         db.x("""insert into same_side_decisions(case_id,decision_id,seq,verdict,actor,policy,created_at_utc,supersedes,scope)
-                values (?,?,?,?,?,?,?,?,?)""",
-             [case_id, decision_id, seq, verdict, actor, POLICY, datetime.now(timezone.utc).replace(tzinfo=None),
-              supersedes, scope])
+                select ?,unnest(?::varchar[]),unnest(?::bigint[]),?,?,?,?,unnest(?::varchar[]),?""",
+             [case_id, [each for each, *_ in answers], [*range(seq, seq + len(answers))], verdict, actor, POLICY, now, [earlier for _, earlier, _ in answers], scope])
         db.x("""insert into same_side_decision_members(case_id,decision_id,side,source_sha256,source_size,member_path,
                     member_sha256,source_row,flow_id)
-                select ?,?,unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[]),
+                select ?,unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[]),
                     unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::bigint[])""",
-             [case_id, decision_id, *map(list, zip(*side_rows))])
+             [case_id, *map(list, zip(*((each, *row) for each, _, listed in answers for row in listed)))])
         # An answer that cannot take effect now is refused, never accepted dormant (review of e1ad329).
-        dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
-        if dormant is not None:
+        notes = _resolve(case_id, *_groups(case_id))[3]
+        if (dormant := notes.get(decision_id)) is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
+        # Nor is it for one of the other pairs: that one stays asked.
+        if idle := [each for each, *_ in answers if each in notes]:
+            for table in ("same_side_decision_members", "same_side_decisions"):
+                db.x(f"delete from {table} where case_id=? and decision_id in (select unnest(?::varchar[]))", [case_id, idle])
         from . import account_identity, account_keys, case_reversals, counterparty_copies, evidence_resolution
         # Which records of a ledger state one leg goes by the answers too: that is read again, and what was read stands until then.
         told = db.q_raw("""select 1 from ledger_leg_folds
@@ -5120,6 +5154,11 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group_key, "verdict": verdict, "analysis_revision": revision}
+
+
+def _sides(rows, left, right):
+    """The original rows of a pair's two flows, as an answer stores them."""
+    return sorted({(side, *row["identity"], flow_id) for side, flow_id in (("left", left), ("right", right)) for row in rows[flow_id]})
 
 
 def valid_decision_ids(case_id):
