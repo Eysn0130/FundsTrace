@@ -149,7 +149,9 @@ from .table_import import _ISO_CURRENCIES
 # one bank number the neighbour a row at the edge of its book has not is no objection (_closed_at_edges).
 # v83: nothing two books with a relation may have between them is counted twice in silence, and all of it is one question of the
 # couple (mirror_couples). A card the account table alone gives to one account with a book here names that book for mirror_named.
-POLICY = "ledger-mirror-pairs-v83"
+# v84: equal payments between two whole books of which one names the other, as many as receipts and each beside its own, are
+# proved as a set by their count (mirror_named._sets).
+POLICY = "ledger-mirror-pairs-v84"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -5002,6 +5004,7 @@ class _Classes:
     def __init__(self, case_id):
         self.case_id = case_id
         self.retired = set()
+        self.sets = []  # [the records of each set mirror_named proved by its count]
         self.coupled = set()  # the records that wait for the relation of their two books (mirror_couples)
         self.left_out = set()  # (payment, receipt) of _left_out: no relation ties them, so they are asked about by themselves
         self.kept = same_side_representatives(case_id)
@@ -5631,6 +5634,7 @@ def rebuild(case_id):
                                          peers)
     if carded or waiting:
         found += _keeping([(rule, *((row["cls"], _clock(row)) for row in pair)) for rule, pair in carded], classes)
+        together += classes.sets
         settled |= {row["cls"] for _, pair in carded for row in pair}
         for cached in ("pending_rows", "pending_coverage"):
             classes.__dict__.pop(cached, None)
@@ -6594,7 +6598,7 @@ def rule_pairs(case_id, flow_ids):
         join flows o on o.case_id=p.case_id and o.id=p.peer_id
         where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
           and p.rule in (select unnest(?::varchar[]))""", [case_id, named, list(RULE_NAMES)])
-    from . import event_resolution
+    from . import event_resolution, mirror_named
     result = {}
     members = sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})
     references = event_resolution.declared_references(case_id, members) if found else {}
@@ -6638,10 +6642,15 @@ def rule_pairs(case_id, flow_ids):
             basis += "，依 W5 按时刻序闭合"
         result[int(row["flow_id"])] = {"peer_id": str(row["peer_id"]), "rule": row["rule"], "same_serial": same_serial,
                                        "statement": f"已按{basis}认定为同一笔，可改答为两笔"}
-    for members in _fold_groups(case_id, named):
+    together = _fold_groups(case_id, named)
+    by_name = {row["flow_id"] for row in db.q_raw("""select flow_id from mirror_card_ends where case_id=? and contains(basis,?)
+        and flow_id in (select unnest(?::bigint[]))""", [case_id, mirror_named.SET_BASIS, [key for members in together for key in members]])} if together else set()
+    for members in together:
         count = len(members) // 2
         for flow_id in set(members) & set(named):
             result[flow_id] = {"peer_id": None, "rule": GROUP_RULE, "same_serial": False, "statement": (
+                f"已按一方写明规则整批认定：{count} 笔付款对 {count} 笔收款，共 {count} 笔，一本账写明另一本账的账号，两本账的余额都连续、"
+                "没有缺行，按时刻逐一对上；只认定笔数，不单独证明哪笔对哪笔；可改答为各自独立" if set(members) & by_name else
                 f"已按双方互写规则整组认定：{count} 笔付款对 {count} 笔收款，共 {count} 笔，"
                 "分不清哪笔对哪笔，其中一本账的余额连续、没有缺行；可改答为各自独立")}
     return result

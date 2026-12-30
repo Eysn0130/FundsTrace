@@ -1098,7 +1098,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     taken |= {row["id"] for pair in numbered for row in pair}
     from . import mirror_named
     peers |= {**{one: None for one in taken - peers.keys()}, **{one["id"]: other["id"] for pair in numbered for one, other in (pair, pair[::-1])}}
-    named, told = mirror_named.folds(case_id, step.links, classes, peers, apart, serials, withheld, {**ends, **written})
+    named, told, classes.sets = mirror_named.folds(case_id, step.links, classes, peers, apart, serials, withheld, {**ends, **written})
     _write(case_id, {**told, **ends, **written})
     taken |= {row["id"] for pair in named for row in pair}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
@@ -1131,7 +1131,8 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
         db.x("""insert into mirror_card_doubts(case_id,flow_id,peer_id,account,alone)
                 select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
              [case_id, *map(list, zip(*keys)), [doubts[key][0] for key in keys], [doubts[key][1] for key in keys]])
-    return ([(rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
+    in_sets = set().union(*classes.sets)
+    return ([(mirror_pairs.GROUP_RULE if rule == mirror_named.RULE and pair[0]["cls"] in in_sets else rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
              for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named)) for pair in pairs], bool(doubts))
 
 

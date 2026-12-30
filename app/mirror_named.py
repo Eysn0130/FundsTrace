@@ -20,6 +20,10 @@ What must hold, each by the records and never by a remark:
 - The number the row writes belongs to nobody else the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
 - No name, reference, bank number, balance or other row speaks against the two. A name beside a holder nobody knows waits.
 
+The same amount paid again and again to the same book has rivals. There a set is proved instead (``_sets``, v84): equal rows with no
+other equal one within a day of any of them, as many that name the book as rows it holds, each beside its own within two minutes in
+the order of time, both books whole. How many transfers they are is then known, and never which is whose (``mirror_mutual.GROUP_RULE``).
+
 What the balances cannot show: a payment and an equal sum the other way that are both missing. Such a hole is seen only through
 what else speaks of it: a row of another book that names A, a list of payers and payees, the amount coming back.
 
@@ -34,22 +38,31 @@ from datetime import timedelta
 from . import account_keys, balance_chain, counterparty, db, mirror_blank_end, mirror_cards, mirror_doubts, mirror_mutual, mirror_pairs, mirror_relations, mirror_same_number, mirror_sums, number_proof
 
 RULE = "named"
+SET_BASIS = "笔数相等、按时刻逐一对上"
 REACH = mirror_mutual.REACH
+_APART = timedelta(days=1) + mirror_pairs.TOLERANCE  # Equal rows further apart than this are of two sets.
 # An amount booked with its fee stands this near, and is at most this much more: a hundredth and a fixed part, no more than MOST_FEE.
 _FEE_REACH, _FIXED_FEE, _MOST_FEE = timedelta(days=1), 16, 200
 
 
 def folds(case_id, links, classes, peers, apart, serials, withheld=frozenset(), written=None, census=None):
-    """([(payment, receipt)] this rule proves one transfer each, {(record, role): (account, basis)} of the ends they are read by).
+    """([(payment, receipt)] this rule proves one transfer each, {(record, role): (account, basis)} of the ends they are read by,
+    [the records of each set of them proved by its count alone]).
     ``peers``: {record decided: its counterpart, None where that is not said}; ``written``: the ends the case reads already, the
     caller stores what is returned with them; ``census``: a Counter that takes why each pair looked at is not folded."""
     census = Counter() if census is None else census
     cards = _cards(links)
     met = _met(case_id, links, classes, peers, cards)
-    pairs = _records(case_id, links, classes, met, apart, withheld, census, cards)
-    pairs = _numbers(case_id, links, classes, peers, apart, withheld, pairs, census)
+    met = _sets(met, apart)
+    size = Counter(one["set"] for one in met if one["set"] is not None)
+    # Of a set all stand or none.
+    def entire(pairs):
+        left = Counter(pair["set"] for pair in pairs)
+        return [pair for pair in pairs if pair["set"] is None or left[pair["set"]] == size[pair["set"]]]
+    pairs = entire(_records(case_id, links, classes, met, apart, withheld, census, cards))
+    pairs = entire(_numbers(case_id, links, classes, peers, apart, withheld, pairs, census))
     if not pairs:
-        return [], {}
+        return [], {}, []
     # An end only a model's answer gave a row explains nothing here.
     base = number_proof._unmodelled(written or {}, peers, classes)
     excused = _possible(met)
@@ -57,12 +70,47 @@ def folds(case_id, links, classes, peers, apart, serials, withheld=frozenset(), 
     while pairs:
         ends = _ends(pairs)
         mirror_cards._write(case_id, {**ends, **base})
-        kept = _standing(case_id, classes, pairs, serials, withheld, excused, census)
+        kept = entire(_standing(case_id, classes, pairs, serials, withheld, excused, census))
         if len(kept) == len(pairs):
-            census["folded"] += len(kept)
-            return [pair["rows"] for pair in pairs], ends
+            together = defaultdict(list)
+            for pair in kept:
+                census["folded" if pair["set"] is None else "folded in a set"] += 1
+                if pair["set"] is not None:
+                    together[pair["set"]] += [row["cls"] for row in pair["rows"]]
+            return [pair["rows"] for pair in pairs], ends, list(together.values())
         pairs = kept
-    return [], {}
+    return [], {}, []
+
+
+def _sets(met, apart):
+    """The pairs of ``met``, each with the ``set`` it belongs to, None for one that stands by itself. A set takes one pair for each of
+    its transfers, in the order of time; pairs of rows that make up no set keep what speaks against them."""
+    several = [one for one in met if one["against"] and set(one["against"]) <= {"rival", "again"}]
+    joined = mirror_pairs._Union({key for one in several for key in (
+        ("silent", one["silent"]), ("namer", one["namer"]), *(("silent", row) for row in one["rivals"]), *(("namer", row) for row in one["agains"]))})
+    for one in several:
+        for key in (("namer", one["namer"]), *(("silent", row) for row in one["rivals"]), *(("namer", row) for row in one["agains"])):
+            joined.union(("silent", one["silent"]), key)
+    parts = defaultdict(list)
+    for one in several:
+        parts[joined.find(("silent", one["silent"]))].append(one)
+    named, spoken = defaultdict(set), {(one["namer"], one["silent"]) for one in met if one["against"] and not set(one["against"]) <= {"rival", "again"}}
+    for one in met:
+        named[one["namer"]].add(one["silent"])
+    chosen = {}
+    for number, part in enumerate(parts.values()):
+        clocks = {side: {one[side]: one[clock] for one in part} for side, clock in (("namer", "namer_clock"), ("silent", "clock"))}
+        # A row beside them that met none of the other book, for want of a counterpart or because it says something else, breaks the count.
+        if any(set(one["rivals"]) - clocks["silent"].keys() or set(one["agains"]) - clocks["namer"].keys() for one in part):
+            continue
+        namers, silents = (sorted(rows, key=lambda row: (rows[row], row)) for rows in clocks.values())
+        by_ids = {(one["namer"], one["silent"]): one for one in part}
+        if len(namers) != len(silents) or not all(pair in by_ids for pair in zip(namers, silents)):
+            continue
+        if any(frozenset((one, two)) in apart or (one, two) in spoken for one in namers for two in silents) or any(named[one] - set(silents) for one in namers):
+            continue
+        chosen |= {pair: number for pair in zip(namers, silents)}
+    return [{**one, "set": chosen.get((one["namer"], one["silent"])), "against": None if (one["namer"], one["silent"]) in chosen else one["against"]} for one in met]
 
 
 def _cards(links):
@@ -75,8 +123,9 @@ def _cards(links):
 
 
 def _met(case_id, links, classes, peers, cards):
-    """[{namer, silent, number, against}]: a row that names a book here by its account, or by one of ``cards``, and a row of that book, the other way
-    within two minutes, that names nobody the case knows. ``against``: what else of the two books or of others may be either."""
+    """[{namer, silent, number, against, rivals, agains}]: a row that names a book here by its account, or by one of ``cards``, and a row of that book, the other way
+    within two minutes, that names nobody the case knows. ``against``: what else of the two books or of others may be either;
+    ``rivals`` and ``agains``: the rows of the named and of the naming book that may be, within _APART."""
     tied, reach = links.pairs(), f"interval {REACH.days} day"
     first, third = classes.one_book, "far in (select book from books) and r.far<>r.book"
     done = sorted(flow_id for flow_id, peer in peers.items() if peer is not None)
@@ -92,36 +141,38 @@ def _met(case_id, links, classes, peers, cards):
                     left join carded k on k.card=m.number and m.other not in (select own from moves)),
             books as (select distinct book from placed),
             loose as materialized (select * from placed where posting=id and not inside and sure is null and id not in (select unnest(?::bigint[]))),
-            met as materialized (select n.id namer,s.id silent,s.number,n.book,s.book named,s.amount,s.currency,s.clock,s.paying
+            met as materialized (select n.id namer,s.id silent,s.number,n.book,s.book named,s.amount,s.currency,s.clock,s.paying,n.clock namer_clock
                 from loose n join loose s on s.book=n.far and s.book<>n.book and s.amount=n.amount and s.currency=n.currency and s.paying<>n.paying
                     and s.clock between n.clock-{mirror_cards._AROUND} and n.clock+{mirror_cards._AROUND}
                 where s.far not in (select book from books) and (not regexp_matches(s.number,'[0-9]') or regexp_full_match(s.number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}')
                     and s.number not in (select unnest(?::varchar[])))),
             open as (select * from placed where posting not in (select unnest(?::bigint[]))),
             around as (
-                select m.namer,m.silent,'rival' kind from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
+                select m.namer,m.silent,'rival' kind,case when abs(epoch(r.clock)-epoch(m.clock))<={_APART.total_seconds()} then r.posting end beside from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying=m.paying and r.posting<>m.silent and r.clock between m.clock-{reach} and m.clock+{reach}
                     where not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book and not r.inside,false)
-                union select m.namer,m.silent,'back' from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
+                union select m.namer,m.silent,'back',null from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying<>m.paying and r.clock between m.clock-{reach} and m.clock+{reach}
                     where not r.inside and not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book,false)
-                union select m.namer,m.silent,'claim' from met m join (
+                union select m.namer,m.silent,case when r.book=m.book then 'again' else 'claim' end,
+                        case when r.book=m.book and abs(epoch(r.clock)-epoch(m.clock))<={_APART.total_seconds()} then r.posting end from met m join (
                         select posting,book,far,amount,currency,paying,clock from open where not inside
                         union select o.posting,o.book,coalesce(h.book,t.account),o.amount,o.currency,o.paying,o.clock from open o join tied t on t.card=o.number
                             left join head h on h.number=t.account where not o.inside) r
                     on r.far=m.named and r.book<>m.named and r.amount=m.amount and r.currency=m.currency and r.paying<>m.paying and r.posting<>m.namer
                     and r.clock between m.clock-{reach} and m.clock+{reach}
-                union select m.namer,m.silent,'fee' from (select *,unnest([-1,0,1])+{near.format("clock")} piece from met) m
+                union select m.namer,m.silent,'fee',null from (select *,unnest([-1,0,1])+{near.format("clock")} piece from met) m
                     join (select *,{near.format("clock")} piece from open) r on r.book=m.named and r.piece=m.piece and r.currency=m.currency and r.paying=m.paying
                     and case when m.paying then r.amount-m.amount else m.amount-r.amount end between 0.01 and least({_MOST_FEE},m.amount/100+{_FIXED_FEE})
                     and abs(epoch(r.clock)-epoch(m.clock))<={_FEE_REACH.total_seconds()}
                     where not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book and not r.inside,false)
                 -- A list of payers and payees that has no book of its own and says of this payment whose it was.
-                union select m.namer,m.silent,'listed' from met m join ledger_key_flows l on l.case_id=? and l.amount=m.amount and l.currency=m.currency
+                union select m.namer,m.silent,'listed',null from met m join ledger_key_flows l on l.case_id=? and l.amount=m.amount and l.currency=m.currency
                     and coalesce(l.self_account,'')='' and m.named=case when m.paying then l.payer_account else l.payee_account end
                     and coalesce(l.trade_time_utc,l.trade_time) between m.clock-{mirror_cards._AROUND} and m.clock+{mirror_cards._AROUND}
                     where coalesce(case when m.paying then l.payee_account else l.payer_account end,'') not in ('',m.number,m.book))
-        select m.namer,m.silent,m.number,m.named,m.amount,m.currency,m.paying,list(distinct a.kind) filter (where a.kind is not null) against
+        select m.namer,m.silent,m.number,m.named,m.amount,m.currency,m.paying,m.clock,m.namer_clock,list(distinct a.kind) filter (where a.kind is not null) against,
+            coalesce(list(distinct a.beside) filter (where a.kind='rival' and a.beside is not null),[]) rivals,coalesce(list(distinct a.beside) filter (where a.kind='again' and a.beside is not null),[]) agains
         from met m left join around a using (namer,silent) group by all order by all""",
                     [*mirror_cards._moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], list(first), list(first.values()),
                      list(classes.kept), list(classes.kept.values()), list(cards), [first.get(book, book) for book in cards.values()],
@@ -142,7 +193,7 @@ def _records(case_id, links, classes, met, apart, withheld, census, cards):
     pairs = []
     for one in met:
         if one["against"]:
-            census[min(one["against"], key=("rival", "claim", "back", "fee", "listed").index)] += 1
+            census[min(({"again": "claim"}.get(kind, kind) for kind in one["against"]), key=("rival", "claim", "back", "fee", "listed").index)] += 1
         else:
             pairs.append(one)
     if not pairs:
@@ -294,11 +345,19 @@ def _standing(case_id, classes, pairs, serials, withheld, excused, census):
     first = lambda number: classes.one_book.get(number, number)
     joined = [tuple({**row, **{end: first(row[end]) for end in ("self_account", "payer_account", "payee_account")}} for row in pair) for pair in read]
     dated, references = pairs[0]["dated"], pairs[0]["references"]
-    doubted = mirror_doubts.doubted(case_id, [[pair] for pair in joined], classes, classes.one_book)
+    groups = defaultdict(list)
+    for number, (pair, rows) in enumerate(zip(pairs, joined)):
+        groups[("alone", number) if pair["set"] is None else pair["set"]].append(rows)
+    doubted = mirror_doubts.doubted(case_id, list(groups.values()), classes, classes.one_book)
     doubted |= mirror_pairs._reciprocal_gaps(case_id, read, references, classes)
     claims = {"account_claims": classes.ledger_claims[1], "numbers": classes.one_book}
     broken = mirror_pairs._broken(case_id, read, dated, classes.unposted, owed=classes.owed, strict=True, **claims)
-    whole = _whole_books(case_id, read, [pair["at"] for pair in pairs], dated, classes, withheld, excused, claims)
+    whole = list(_whole_books(case_id, read, [pair["at"] for pair in pairs], dated, classes, withheld, excused, claims))
+    # A count proves something only where neither book lacks a row.
+    if several := [number for number, pair in enumerate(pairs) if pair["set"] is not None]:
+        other = _whole_books(case_id, [read[number] for number in several], [1 - pairs[number]["at"] for number in several], dated, classes, withheld, frozenset(), claims)
+        for number, sound in zip(several, other):
+            whole[number] = whole[number] and sound
     kept = []
     for pair, rows, lacking, sound in zip(pairs, read, broken, whole):
         why = ("rows around" if rows[0]["id"] in doubted else "a book lacks a row" if any(lacking) else "named book not whole" if not sound
@@ -326,8 +385,10 @@ def _whole_books(case_id, read, sides, dated, classes, withheld, excused, claims
 
 def _ends(pairs):
     """{(record, role): (account, basis)} of the ends these pairs read."""
-    ends = {}
+    ends, size = {}, Counter(pair["set"] for pair in pairs)
     for pair in pairs:
+        alone = f"前后 {REACH.days} 天同额同向只有这一行可能是它" if pair["set"] is None else (
+            f"同额的 {size[pair['set']]} 笔付款与 {size[pair['set']]} 笔收款{SET_BASIS}，相隔一天以内没有别的同额流水")
         silent, namer = pair["rows"][pair["at"]], pair["rows"][1 - pair["at"]]
         said = f"写的号码 {pair['number']} 本案没有别的资料说明" if pair["number"] else "没写对方账号"
         named = f"账号 {silent['raw_self_account']}"
@@ -338,5 +399,5 @@ def _ends(pairs):
                  f"账户资料只把卡号 {pair['card']} 归给账号 {silent['raw_self_account']}，没有别的资料") + "把它写给别的账号，这一笔读作该账号（规则）")
         ends[silent["id"], "payee" if pair["at"] == 0 else "payer"] = namer["self_account"], (
             f"账号 {namer['raw_self_account']} 的账本写明这笔与{named}往来；账号 {silent['raw_self_account']} 的账本余额前后连续、没有缺行，"
-            f"前后 {REACH.days} 天同额同向只有这一行可能是它；这一行{said}，这一笔读作账号 {namer['raw_self_account']}（规则）")
+            f"{alone}；这一行{said}，这一笔读作账号 {namer['raw_self_account']}（规则）")
     return ends
