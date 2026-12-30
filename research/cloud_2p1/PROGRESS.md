@@ -1094,3 +1094,9 @@ Next keep the native run isolated. After the remaining registered lifecycle chec
 Verified 0963bb93d01085ffe1fd5307f0cbd636ff495906. The fifth position is in progress. Checked the public gateway's _stage and _short_of_time paths. The 240 and 180 second values serve as a combined reserve for withholding another tool. An investigative HTTP grant can exceed the corresponding written allowance while the overall deadline remains in force. Retain the stricter accounting explicitly. native_limits examples passed 30 public boundary controls. No runtime, prompt, timer, score or invocation changed. No inference result read by the new check.
 
 Next continue the existing job through closure. Apply the supplemental eligibility check only to committed observations after transport verification. The interrupted pair remains unverified. Keep the eight public demonstration previews separate.
+
+### Supplemental fifth lifecycle · 2026-12-30 06:09 UTC
+
+Verified 6881ef47bb7c323d4211bf86f599bf3869bcade1. Rechecked the prior public receipt, runtime decision and absence of a prior attempt. native_recovery --run fifth measure exited 0 across measurement, withdrawal and empty reopen in 1981.543, 48.176 and 17.416 seconds respectively. --check fifth and native_stage fifth --record independently verified the application and current chain. Receipt SHA256 ad645ec68df16305f2eabe8ea32bc889f8186039fd21937fd77a25bafb95c62c. Retain all six positions and the original failed attempt. No key or individual outcome published, no scoring or activation.
+
+Next verify native_stage fifth and the decision, then start only the untouched sixth position via native_recovery --run sixth measure after checking for prior starts. Monitor, recheck and publish its exact history. Preserve every denial and the original scoring barrier.
