@@ -85,11 +85,16 @@ def test_a_batch_beside_two_accounts_of_one_mask_joins_nothing(client, make_case
     (NUMBER, "000" + NUMBER, ({}, {"holder": "王五"}), {}),
     (NUMBER, "000" + NUMBER, ({}, {}), {"times": 2}),
     (NUMBER, "000" + NUMBER, ({}, {}), {"serial": lambda n: f"QX{50301001 + 7919 * n}{n:03}"}),
-    (NUMBER, "000" + NUMBER, ({}, {}), {"serial": lambda n: ""}),
     (NUMBER, "6230000000009999", ({}, {}), {}),
-], ids=["two currencies named", "rows of two currencies", "two holders", "other sums", "other numbers", "no numbers", "another number"])
+], ids=["two currencies named", "rows of two currencies", "two holders", "other sums", "other numbers", "another number"])
 def test_what_tells_two_accounts_apart_is_not_asked(client, make_case, one, other, cells, book):
     assert _case(client, make_case, [(one, _cells(_book(0, 8), **cells[0]))], [(other, _cells(_book(0, 8, **book), **cells[1]))]) == (16, 0)
+
+
+def test_equal_rows_without_a_number_are_asked_under_two_spellings(client, make_case):
+    """Nothing written tells the rows apart, and nothing proves them one: both count, each is asked (2026-12-29)."""
+    rows = _cells(_book(0, 8, serial=lambda n: ""))
+    assert _case(client, make_case, [(NUMBER, rows)], [("000" + NUMBER, rows)]) == (16, 8)
 
 
 def test_two_balances_that_differ_are_two_postings(client, make_case):

@@ -192,8 +192,9 @@ def test_the_print_that_names_the_payer_stands_for_an_unnumbered_print(client, d
     for place in order:
         steps[place]()
     # One moment to the second, one balance after it: the print without the number is the numbered row's own.
-    # The three pairs are on record as judged one; none is left to ask about.
-    assert database.q_raw("select judged,count(*) n from same_side_group_pairs where case_id=? group by 1", [cid]) == [{"judged": "same", "n": 3}]
+    # The three pairs are on record as judged one, others may be as counted once; none is left to ask about.
+    judged = {row["judged"]: row["n"] for row in database.q_raw("select judged,count(*) n from same_side_group_pairs where case_id=? group by 1", [cid])}
+    assert judged["same"] == 3 and judged.keys() <= {"same", "counted"}
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["undecided_groups"] == []
     assert _facts(client, database, cid)[:2] == (5, "1560.00")
     # Without the numbered print the other two state what they state alone.

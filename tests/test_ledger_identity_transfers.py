@@ -218,8 +218,8 @@ def test_what_a_models_answer_read_explains_no_print_to_the_number_rule(client, 
 def _through(holder, party, count=40, plain=0):
     """Two accounts of one holder: each receipt of the first goes on to the second in the same second, under the serial it
     came in with, and leaves the same balance on both. ``party``: what the second account's book names as the payer.
-    ``plain``: rows both books state alike in everything, in days before."""
-    alike = [(START - timedelta(days=30) + timedelta(hours=5 * n), COUNTERS[n % 4], "贷" if n % 2 else "借", Decimal(11 + n), Decimal(5000 + n * 13),
+    ``plain``: rows both books state alike in everything, in days before; the holder pays each of four."""
+    alike = [(START - timedelta(days=30) + timedelta(hours=5 * n), COUNTERS[(n + n // 4) % 4], "贷" if n % 2 else "借", Decimal(11 + n), Decimal(5000 + n * 13),
               f"SYN-A-{20301001 + 7919 * n}", "商户") for n in range(plain)]
     first, second = list(alike), list(alike)
     for n in range(count):

@@ -61,13 +61,14 @@ def test_five_pairs_of_the_same_table_state_what_one_of_each_does(client, make_c
             single(client, case, name, body)
         results.append((counted(client, case), asked(client, case)))
     assert results[1:] == results[:1] * 2
+    # The holder's five accounts move alike to the balance, and the numbers of each only count its rows, which tells neither one
+    # payment nor two (2026-12-29): the accounts are asked about, one group for each of the six days.
     if writes in ("all", "days"):
-        assert results[0] == ((30, [("CNY", "375.00")]), 0)
+        assert results[0] == ((30, [("CNY", "375.00")]), 6)
     if writes == "no number":
         # The first posting of each table stands under both cards and no balance stands before it, so its one balance
-        # proves nothing: both count and are asked (decision table row 4, 2026-12-26). In one table the five accounts of
-        # one holder that move alike to the balance are asked about too (18:17).
-        assert results[0] == ((35, [("CNY", "425.00")]), 6 if kind == "one sheet" else 5)
+        # proves nothing: both count and are asked (decision table row 4, 2026-12-26), in the group of their day.
+        assert results[0] == ((35, [("CNY", "425.00")]), 6)
 
 
 @pytest.mark.parametrize("turned", [False, True], ids=["pairs first", "one of each first"])
@@ -116,9 +117,10 @@ def _zipped(*files):
 @pytest.mark.parametrize("other", [{"end": "\r\n"}, {"quoted": True, "bom": False}], ids=["line ends", "quotes and no mark"])
 @pytest.mark.parametrize("numbered", [True, False])
 def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(client, database, make_case, other, numbered):
-    """Five tables, each saved a second time with other bytes and the same cells, some rows under both cards. Without
-    numbers the first posting of each, with no balance before it, counts under both cards and is asked (row 4), together
-    with the rows of the holder's other accounts alike in second, amount and balance: one group for each of the six days."""
+    """Five tables, each saved a second time with other bytes and the same cells, some rows under both cards. The rows
+    of the holder's five accounts are alike in second, amount and balance, and their numbers only count the rows of each: one group
+    for each of the six days is asked. Without numbers the first posting of each, with no balance before it, counts under both cards
+    and is asked with them (row 4)."""
     once = [rows for _, rows in _tables(19, () if numbered else ("交易流水号",))]
     first = [_exports(rows, name=f"a{part}") for part, rows in enumerate(once)]
     second = [_exports(rows, name=f"b{part}", **other) for part, rows in enumerate(once)]
@@ -127,7 +129,7 @@ def test_one_table_saved_twice_in_an_archive_counts_once_whatever_its_bytes(clie
         case = make_case(f"SYN archive {len(results)}")
         single(client, case, *_zipped(*files))
         results.append((counted(client, case), asked(client, case)))
-    assert results == [((30, [("CNY", "375.00")]), 0) if numbered else ((35, [("CNY", "425.00")]), 6)] * 3
+    assert results == [((30, [("CNY", "375.00")]) if numbered else (35, [("CNY", "425.00")]), 6)] * 3
     if numbered:
         return
     # Each account's row under its two cards is a pair of its own in the group of its day: answered as one, it counts once.

@@ -260,16 +260,31 @@ def _posting(own, currency):
 
 
 @pytest.mark.parametrize("order", ["two", "two one", "one two"])
-def test_one_posting_under_two_numbers_counts_once_when_nobody_reads_its_currency(client, database, make_case, order):
-    """A sheet prints the posting under two numbers in an unread currency; another prints one of them in yuan."""
+def test_a_book_under_two_numbers_counts_once_when_nobody_reads_its_currency(client, database, make_case, order):
+    """A sheet prints the posting under two numbers in an unread currency; another prints one of them in yuan. The sheet lists
+    enough of the book to prove that the numbers are one account's: a single row under two numbers proves nothing (2026-12-29)."""
     cid = make_case("两号一笔")
-    books = {"two": [_posting(OWN, "SYN-UNREAD"), _posting("6222000000000901", "SYN-UNREAD")], "one": [_posting(OWN, "CNY")]}
+
+    def book(own, currency):
+        rows, held = [], 50
+        for n in range(16):
+            way, amount = ("进", 500) if n == 0 else ("出", 11 + 3 * n) if n % 3 else ("进", 90 + n)
+            held += amount if way == "进" else -amount
+            rows.append([f"2026-01-{6 + n // 3:02d} {8 + n % 3 * 4 + n % 2:02d}:{n:02d}:02", own, "合成甲", f"62220000000005{10 + n % 5}", "合成" + "乙丙丁戊己"[n % 5],
+                         way, f"{amount}.00", f"{held}.00", currency, f"SYN-L-{20308920 + 7919 * n}"])
+        return rows
+    books = {"two": [*book(OWN, "SYN-UNREAD"), *book("6222000000000901", "SYN-UNREAD")], "one": book(OWN, "CNY")}
     for name in order.split():
         register(client, cid, (f"{name}.csv", _csv(TWICE, books[name])))
     stats = client.get("/api/stats", params={"case_id": cid}).json()
-    assert stats["flows"] == 1 and [total["amount"] for total in stats["amount_totals"]] == ["500.00"]
-    if "one" in order:
-        assert [total["currency"] for total in stats["amount_totals"]] == ["CNY"]
+    asked = database.q_raw("select count(*) n from same_side_group_pairs where case_id=? and judged is null", [cid])[0]["n"]
+    total = sum(float(row[6]) for row in books["one"])
+    if order == "two":
+        assert (stats["flows"], asked) == (16, 0) and [item["amount"] for item in stats["amount_totals"]] == [f"{total:.2f}"]
+        return
+    # The rows of one number are yuan now, the others still nobody's currency: the two books are not compared, so the rows count twice and are all asked.
+    assert (stats["flows"], asked) == (32, 16)
+    assert {item["currency"]: item["amount"] for item in stats["amount_totals"]} == {"CNY": f"{total:.2f}", "SYN-UNREAD": f"{total:.2f}"}
 
 
 @pytest.mark.parametrize("order", ["ocd", "cod", "odc", "dco"])
