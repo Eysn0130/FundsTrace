@@ -376,3 +376,194 @@ test('unreadable or corrupt recovery information does not discard the original b
   assert.equal(await fs.readFile(path.join(store, copy), 'utf8'), 'unverified');
   assert.equal(await fs.readFile(marker, 'utf8'), prior);
 });
+
+test('a completed save at the restore rename boundary stays current', async t => {
+  const {root, base, put, get, file, word} = await setup(t);
+  const {fileCopies} = await load('file-copies');
+  const id = '保留.docx', before = word('先前版本'), current = word('编辑器刚保存');
+  const copies = fileCopies(root, path.join(base, 'during'));
+  await put(id, before);
+  await copies.take();
+  await put(id, 'not a document');
+  const native = require('node:fs'), {syncBuiltinESMExports} = require('node:module');
+  const rename = native.promises.rename;
+  let raced = false;
+  t.after(() => { native.promises.rename = rename; syncBuiltinESMExports(); });
+  native.promises.rename = async (src, dst) => {
+    if (!raced && (dst === file(id) || src === file(id))) {
+      await put(id, current);
+      raced = true;
+    }
+    return rename(src, dst);
+  };
+  syncBuiltinESMExports();
+  const [result] = await copies.settle();
+  assert.ok(raced);
+  assert.ok((await get(id)).equals(current), 'a later save cannot be overwritten');
+  assert.ok(!result.restored && !result.failed && result.copy);
+  assert.deepEqual(await get(result.copy), before);
+});
+
+test('saving to the original name while restoration publishes never replaces that save', async t => {
+  const {root, base, file, get, put, word} = await setup(t);
+  const {fileCopies} = await load('file-copies');
+  const id = '并发.docx', before = word('先前版本'), current = word('发布时保存');
+  const copies = fileCopies(root, path.join(base, 'during'));
+  await put(id, before); await copies.take(); await put(id, 'damaged');
+  const native = require('node:fs'), {syncBuiltinESMExports} = require('node:module');
+  const link = native.promises.link;
+  let raced = false;
+  t.after(() => { native.promises.link = link; syncBuiltinESMExports(); });
+  native.promises.link = async (src, dst) => {
+    if (!raced && dst === file(id)) {
+      await put(id, current);
+      raced = true;
+    }
+    return link(src, dst);
+  };
+  syncBuiltinESMExports();
+  const [result] = await copies.settle();
+  assert.ok(raced);
+  assert.deepEqual(await get(id), current);
+  assert.ok(!result.restored && !result.failed && result.copy);
+  assert.deepEqual(await get(result.copy), before);
+});
+
+test('an unsupported atomic publication leaves the live name and a separate verified original', async t => {
+  const {root, base, get, put, word} = await setup(t);
+  const {fileCopies} = await load('file-copies');
+  const id = '原名.docx', before = word('先前版本');
+  const copies = fileCopies(root, path.join(base, 'during'));
+  await put(id, before); await copies.take(); await put(id, 'still occupied');
+  const native = require('node:fs'), {syncBuiltinESMExports} = require('node:module');
+  const link = native.promises.link;
+  t.after(() => { native.promises.link = link; syncBuiltinESMExports(); });
+  native.promises.link = async () => { throw Object.assign(Error('no hard links'), {code:'ENOTSUP'}); };
+  syncBuiltinESMExports();
+  const [result] = await copies.settle();
+  assert.equal(result.separate, true);
+  assert.equal((await get(id)).toString(), 'still occupied');
+  assert.deepEqual(await get(result.copy), before);
+});
+
+for (const phase of ['after move', 'after publish', 'after result']) {
+  test('an interrupted recovery is idempotent ' + phase, async t => {
+    const {root, base, file, get, put, word} = await setup(t);
+    const {fileCopies} = await load('file-copies');
+    const store = path.join(base, 'during'), id = '草稿.docx';
+    const before = word('先前版本'), first = word('第一次手工保存'), later = word('第二次手工保存');
+    const copies = fileCopies(root, store);
+    await put(id, before); await copies.take(); await put(id, 'bad');
+    const native = require('node:fs'), {syncBuiltinESMExports} = require('node:module');
+    const {rename, link, unlink} = native.promises;
+    const stop = () => { throw Object.assign(Error('synthetic power interruption'), {code:'EIO'}); };
+    const unpatch = () => { Object.assign(native.promises, {rename, link, unlink}); syncBuiltinESMExports(); };
+    t.after(unpatch);
+    native.promises.rename = async (src, dst) => {
+      if (src !== file(id)) return rename(src, dst);
+      await put(id, first);
+      await rename(src, dst);
+      if (phase === 'after move') stop();
+    };
+    native.promises.link = async (src, dst) => {
+      await link(src, dst);
+      if (dst === file(id) && phase === 'after publish') stop();
+    };
+    native.promises.unlink = async name => {
+      if (path.basename(name) === 'restoring.json' && phase === 'after result') stop();
+      await unlink(name);
+    };
+    syncBuiltinESMExports();
+    const [unsettled] = await copies.settle();
+    unpatch();
+    assert.ok(unsettled.failed && !unsettled.restored);
+    await assert.rejects(copies.take(), /previous repair/i);
+    await assert.rejects(copies.rest(), /previous repair/i);
+    const marker = path.join(store, 'restoring.json');
+    const job = JSON.parse(await fs.readFile(marker, 'utf8'));
+    const moved = path.join(store, 'restore-' + job.token, 'displaced');
+    assert.deepEqual(await fs.readFile(moved), first);
+    if (phase === 'after move') await assert.rejects(get(id), {code:'ENOENT'});
+    else {
+      assert.deepEqual(await get(id), first);
+      const pending = file('second.tmp');
+      await fs.writeFile(pending, later);
+      await fs.rename(pending, file(id));
+    }
+    const fresh = fileCopies(root, store);
+    assert.ok(await fresh.resume());
+    const [recovered] = await fresh.settle({certain:false});
+    assert.ok(recovered.concurrent && !recovered.restored && !recovered.failed);
+    assert.deepEqual(await get(id), phase === 'after move' ? first : later);
+    assert.deepEqual(await get(recovered.copy), before);
+    if (phase !== 'after move') assert.deepEqual(await get(recovered.extra), first);
+    await fresh.rest();
+    assert.equal(await fileCopies(root, store).resume(), false);
+    assert.deepEqual(await get(id), phase === 'after move' ? first : later);
+    assert.deepEqual(await fs.readFile(moved), first);
+  });
+}
+
+test('a save by the old open handle survives completion of recovery', async t => {
+  const {root, base, file, get, put, names, word} = await setup(t);
+  const {fileCopies} = await load('file-copies');
+  const store = path.join(base, 'during'), id = '打开的文件.docx';
+  const before = word('先前版本'), late = word('后台写入的版本');
+  const copies = fileCopies(root, store);
+  await put(id, before); await copies.take(); await put(id, 'bad');
+  const handle = await fs.open(file(id), 'r+');
+  let outcome;
+  try {
+    [outcome] = await copies.settle();
+    await handle.truncate(0);
+    await handle.write(late, 0, late.length, 0);
+    await handle.sync();
+  } finally { await handle.close(); }
+  if (outcome.failed) {
+    assert.equal(process.platform, 'win32');
+    assert.deepEqual(await get(id), late);
+    assert.ok(await fileCopies(root, store).resume());
+    return;
+  }
+  assert.equal(outcome.restored, true);
+  await copies.rest();
+  assert.deepEqual(await get(id), before);
+  const folders = (await fs.readdir(store)).filter(name => name.startsWith('restore-'));
+  assert.equal(folders.length, 1);
+  assert.deepEqual(await fs.readFile(path.join(store, folders[0], 'displaced')), late);
+  await fileCopies(root, store).resume();
+  const visible = (await names()).filter(name => name.includes('另次保存'));
+  assert.equal(visible.length, 1);
+  assert.deepEqual(await get(visible[0]), late);
+  await fileCopies(root, store).resume();
+  assert.deepEqual((await names()).filter(name => name.includes('另次保存')), visible);
+});
+
+test('an in-place save to an already published restoration remains readable after interruption', async t => {
+  const {root, base, file, get, put, word} = await setup(t);
+  const {fileCopies} = await load('file-copies');
+  const original = word('改写前'), edit = word('恢复之后的新内容'), id = '修改.docx', store = path.join(base, 'during');
+  const copies = fileCopies(root, store);
+  await put(id, original); await copies.take(); await put(id, 'broken');
+  const native = require('node:fs'), {syncBuiltinESMExports} = require('node:module');
+  const link = native.promises.link;
+  const restore = () => { native.promises.link = link; syncBuiltinESMExports(); };
+  t.after(restore);
+  native.promises.link = async (src, dst) => {
+    await link(src, dst);
+    if (dst === file(id)) throw Object.assign(Error('interrupted'), {code:'EIO'});
+  };
+  syncBuiltinESMExports();
+  assert.ok((await copies.settle())[0].failed);
+  restore();
+  assert.deepEqual(await get(id), original);
+  await put(id, edit);
+  const reopened = fileCopies(root, store);
+  assert.ok(await reopened.resume());
+  const [result] = await reopened.settle({certain:false});
+  assert.ok(result.concurrent && !result.failed && !result.restored);
+  assert.deepEqual(await get(id), edit);
+  assert.deepEqual(await get(result.copy), original);
+  await reopened.rest();
+  assert.equal(await fileCopies(root, store).resume(), false);
+});

@@ -102,6 +102,9 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
     const lines = [], results = await copies.settle({certain, mentions, mayDrop:REMOVES.test(agent ? said(agent) : '')});
     for (const one of results) {
       const person = one.failed ? `${one.id} 没能核对，改之前的内容程序仍留着，请关闭正在使用它的程序。`
+        : one.late ? `${one.id} 后来又保存了一份，已单独保留在：${one.copy}。`
+        : one.separate ? `${one.id} 所在磁盘不能安全恢复原文件，已保留现有文件，改之前的版本在：${one.copy}。`
+        : one.concurrent ? `${one.id} 在核对时又有改动，改之前的文件在：${one.copy}。${one.extra ? `另一份改动在：${one.extra}` : ''}`
         : one.restored ? `${one.id} 改后${one.why}，已恢复成改之前的文件。${one.copy ? `没有采用的一份在：${one.copy}` : ''}`
         : one.copy ? `${one.id} ${one.gone ? '已不在原处' : '已改动'}，改之前的文件留在本案文件里：${one.copy}` : '';
       if (person) notes.set(key(agent), [...notes.get(key(agent)) ?? [], person]);

@@ -3,7 +3,7 @@
 // name 本案文件 shows. This holds whatever the model does, and changes nothing in what tools are allowed to do.
 import {createHash, randomUUID} from 'node:crypto';
 import {constants, createReadStream} from 'node:fs';
-import {copyFile, lstat, mkdir, open, readFile, readdir, rename, rm, unlink} from 'node:fs/promises';
+import {copyFile, link, lstat, mkdir, open, readFile, readdir, rename, rm, unlink} from 'node:fs/promises';
 import path from 'node:path';
 import {listOutputs} from './outputs.mjs';
 import {readDocx, readPptx, readXlsx} from './office-read.mjs';
@@ -194,6 +194,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   const take = ({more = [], mentions = () => true, busy = () => false, begin = () => {}} = {}) => inTurn(async () => {
     const running = busy(), saved = [];
     await mkdir(store, {recursive:true, mode:0o700});
+    if (await interrupted()) throw Error('A previous repair still needs attention');
     const ids = new Set([...(await listOutputs(root)).map(one => one.id), ...more]);
     const prepared = new Map(kept), staging = path.join(store, randomUUID() + '.partial');
     try {
@@ -257,19 +258,143 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     if (engine && family(ext) && await opens(id, after) === false && await opens(id, before) && await opens(id, after) === false) return '已经打不开';
     return '';
   }
-  /** Put the former version back over exactly the one that was judged. Null when that one is there no longer. */
-  async function putBack(id, record, judged, content) {
-    const file = at(id), temp = path.join(path.dirname(file), '.' + randomUUID() + '.tmp');
-    // What was turned down is kept as well, unless it is no file of its kind at all.
-    const refused = begins(id, await headOf(file)) === false ? '' : await beside(id, file, await digest(file), '未采用');
+  // Only this private journal names a displaced file. The original backup
+  // stays under the ordinary pending marker until recovery is reconciled.
+  const repair = path.join(store, 'restoring.json');
+  const jobFolder = token => path.join(store, 'restore-' + token);
+
+  async function durable(file, row) {
+    const dest = await open(file, 'wx', 0o600);
+    try { await dest.writeFile(JSON.stringify(row)); await dest.sync(); }
+    finally { await dest.close(); }
+  }
+
+  // A writer may legitimately keep its original handle after a name
+  // change. Reconcile a later save even after the tool marker was retired.
+  // The displaced file itself remains private and is never an agent output.
+  const lateNotices = [];
+  async function lateSaves() {
+    let dirs;
+    try { dirs = await readdir(store, {withFileTypes:true}); }
+    catch (error) { if (error?.code === 'ENOENT') return; throw error; }
+    for (const entry of dirs) {
+      if (!entry.isDirectory() || !/^restore-[a-f0-9-]{36}$/i.test(entry.name)) continue;
+      const dir = path.join(store, entry.name), displaced = path.join(dir, 'displaced');
+      const result = path.join(dir, 'result.json'), plan = path.join(dir, 'plan.json');
+      if (!await detailsOf(result) || !await detailsOf(plan) || !await detailsOf(displaced)) continue;
+      const {id, token} = JSON.parse(await readFile(plan, 'utf8'));
+      const state = JSON.parse(await readFile(result, 'utf8'));
+      if (typeof id !== 'string' || !id || jobFolder(token) !== dir ||
+          id.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part)))
+        throw Error('Cannot identify a retained editor save');
+      // If the held file was linked back to the live name, it is not an
+      // independent copy and subsequent ordinary edits are not lost saves.
+      const live = await detailsOf(at(id)), stat = await detailsOf(displaced);
+      if (live && stat && live.split(':').slice(0, 2).join(':') === stat.split(':').slice(0, 2).join(':')) continue;
+      const actual = await digest(displaced);
+      if (actual === state.final) continue;
+      const receipt = path.join(dir, 'saved-' + actual);
+      if (await detailsOf(receipt)) continue;
+      // Save at the top level so that a renamed or missing parent cannot
+      // redirect the copy. A later update of the same handle is seen again.
+      const copy = await beside(path.basename(id), displaced, actual, '另次保存');
+      if (await digest(at(copy)) !== actual || !await detailsOf(displaced) || await digest(displaced) !== actual)
+        throw Error('An editor save changed during recovery');
+      await durable(receipt, {copy, actual});
+      lateNotices.push({id, late:true, copy});
+    }
+  }
+
+  async function interrupted() {
+    let job;
+    try { job = JSON.parse(await readFile(repair, 'utf8')); }
+    catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+    const record = kept.get(job.id);
+    if (typeof job.id !== 'string' || job.id.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part)))
+      throw Error('Invalid repair location');
+    if (!record || typeof job.token !== 'string' || !/^[0-9a-f-]{36}$/.test(job.token)
+      || job.copy !== path.basename(record.copy) || record.hash !== job.restore || !await retained(record))
+      throw Error('The pending repair cannot be verified');
+    return job;
+  }
+
+  async function finish(job) {
+    const {id, content, restore, token} = job, file = at(id);
+    const dir = jobFolder(token), moved = path.join(dir, 'displaced'), ready = path.join(dir, 'ready');
+    if (!(await lstat(dir)).isDirectory()) throw Error('The recovery directory changed');
+    let info;
+    try { info = await lstat(moved); }
+    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    if (!info) {
+      // The intent reached disk before the move. Leave the working entry
+      // exactly as found, including any unrelated edit or intentional deletion.
+      await unlink(repair);
+      return null;
+    }
+    if (!info.isFile()) throw Error('The displaced object is not a file');
+    const actual = await digest(moved);
+    const previous = actual === content;
+    let installed = false;
     try {
-      await copyFile(record.copy, temp, constants.COPYFILE_EXCL);
+      // On recovery the live name can already exist. In particular it may
+      // alias the staged inode and have been edited in place after publish.
+      // Never replace the name if somebody has since saved to it. No
+      // streaming copy to a live name, even on a volume without hard links.
+      if (!await detailsOf(file)) {
+        if (previous && (!await detailsOf(ready) || await digest(ready) !== restore))
+          throw Error('The staged recovery copy changed');
+        await again(() => link(previous ? ready : moved, file));
+        installed = true;
+      }
+    } catch (error) { if (error?.code !== 'EEXIST') throw error; }
+    if (!await detailsOf(file)) throw Error('Cannot resolve the working entry');
+    const live = await digest(file), final = await digest(moved);
+    const restored = installed && previous && live === restore && final === actual;
+    // Do not unlink the displaced inode. An editor holding it across the
+    // rename may still finish a write. Preserve its journal outside outputs.
+    const extra = final !== content && live !== final ? await beside(id, moved, final, '另次保存') : '';
+    const copy = restored ? job.refused : await beside(id, atCopy(job), restore);
+    const completed = path.join(dir, randomUUID() + '.partial');
+    await durable(completed, {live, final, restored, copy, extra});
+    await rename(completed, path.join(dir, 'result.json'));
+    await unlink(repair);
+    // "ready" can now alias a live document. It is never a separate backup.
+    await unlink(ready).catch(() => {});
+    own.delete(id);
+    made.delete(id);
+    return {id, restored, why:job.why, copy, concurrent:!restored, extra};
+  }
+
+  function atCopy(job) {
+    const record = kept.get(job.id);
+    if (!record || path.basename(record.copy) !== job.copy || record.hash !== job.restore)
+      throw Error('The initial file copy is missing');
+    return record.copy;
+  }
+
+  /** Restore only the exact observed entry. Never overwrite a concurrent save. */
+  async function putBack(id, record, judged, content, why) {
+    const file = at(id), token = randomUUID(), dir = jobFolder(token);
+    const temp = path.join(path.dirname(file), '.' + token + '.tmp');
+    const refused = begins(id, await headOf(file)) === false ? '' : await beside(id, file, content, '未采用');
+    const job = {token, id, content, judged, copy:path.basename(record.copy), restore:record.hash, why, refused};
+    await mkdir(dir, {mode:0o700});
+    await copyFile(record.copy, temp, constants.COPYFILE_EXCL);
+    try {
       if (await digest(temp) !== record.hash) throw Error('The recovery copy has changed');
-      const placed = await again(async () => { if (await look(file) !== judged || await digest(file) !== content || await look(file) !== judged) return false; await rename(temp, file); return true; });
-      if (!placed) return null;
+      // Validate same-volume atomic publication before moving anything.
+      try { await link(temp, path.join(dir, 'ready')); }
+      catch (error) {
+        if (!['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(error?.code)) throw error;
+        return {id, separate:true, copy:await beside(id, record.copy, record.hash)};
+      }
+      if (await look(file) !== judged || await digest(file) !== content || await look(file) !== judged) return null;
+      const plan = path.join(dir, 'plan.json');
+      await durable(plan, job);
+      await link(plan, repair);
+      await again(() => rename(file, path.join(dir, 'displaced')));
+      return await finish(job);
     } finally { await rm(temp, {force:true}); }
-    if (await digest(file) !== record.hash) throw Error('The former file could not be put back');
-    return {refused};
   }
 
   async function one(id, record, {certain, mayDrop, mentions, arrived}) {
@@ -294,12 +419,12 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     if (certain) {
       const why = await broken(id, record, {mayDrop:mayDrop || made.get(id) === record.hash, engine:true});
       if (why) {
-        const back = await putBack(id, record, stat, hash);
+        const back = await putBack(id, record, stat, hash, why);
         // Saved again meanwhile: looked at anew.
         if (!back) return one(id, record, {certain, mayDrop, mentions, arrived});
-        record.stat = await look(file);
-        record.fresh = true;
-        return {id, restored:true, why, copy:back.refused};
+        if (back.restored) { record.stat = await look(file); record.fresh = true; }
+        else { own.delete(id); made.delete(id); await drop(id, record); }
+        return back;
       }
     }
     // Only written on, as a log is: the former version is still all there.
@@ -325,15 +450,26 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
    * Returns [{id, restored, why, copy, gone, change}]; `failed` is set where a file could not be dealt with.
    */
   const settle = ({certain = true, mayDrop = false, mentions = () => false} = {}) => inTurn(async () => {
-    const done = [];
+    const done = lateNotices.splice(0);
+    const job = await interrupted();
+    if (job) {
+      const result = await finish(job);
+      if (result) {
+        done.push(result);
+        await drop(job.id, kept.get(job.id));
+      }
+    }
     let list;
     const arrived = () => list ??= listOutputs(root).then(files => Promise.all(files.filter(file => !kept.has(file.id)).map(async file => [file.id, await digest(at(file.id)).catch(() => '')])));
     for (const [id, record] of [...kept]) {
       try { const result = await one(id, record, {certain, mayDrop, mentions, arrived}); if (result) done.push(result); }
-      catch { done.push({id, failed:true}); }
+      catch {
+        done.push({id, failed:true});
+        if (await interrupted()) return done;
+      }
     }
     // Files that are new since the copies were taken. `invalid`: not what their names say.
-    const changed = new Set(done.map(file => file.id)), copies = new Set(done.map(file => file.copy));
+    const changed = new Set(done.map(file => file.id)), copies = new Set(done.flatMap(file => [file.copy, file.extra]));
     for (const {id} of await listOutputs(root)) {
       if (kept.has(id) || changed.has(id) || copies.has(id)) continue;
       if (certain) { const hash = await digest(at(id)).catch(() => ''); made.set(id, hash); if (mentions(id)) own.set(id, hash); }
@@ -343,6 +479,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   });
   /** Nothing is at work any more. */
   const rest = () => inTurn(async () => {
+    if (await interrupted()) throw Error('A previous repair still needs attention');
     await rm(marker, {force:true});
     await retire();
   });
@@ -368,11 +505,12 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
       ready.set(id, record);
     }
     kept = ready;
+    if (!await interrupted()) await lateSaves();
     for (const name of await readdir(store).catch(() => [])) {
       if (!used.has(name) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\.partial)?$/i.test(name))
         await unlink(path.join(store, name)).catch(() => {});
     }
-    return kept.size > 0;
+    return kept.size > 0 || lateNotices.length > 0;
   });
   return {take, settle, rest, resume};
 }
