@@ -84,18 +84,19 @@ def _met(case_id, links, classes, peers, cards):
             head as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book),
             copies as (select unnest(?::bigint[]) copy,unnest(?::bigint[]) kept),
             carded as (select unnest(?::varchar[]) card,unnest(?::varchar[]) book),
-            placed as materialized (select m.id,coalesce(c.kept,m.id) posting,coalesce(h.book,m.own) book,coalesce(g.book,k.book,m.other,'') far,
+            -- The case's rows are kept once, in ``moves``; what is read of them is worked out as they stream past.
+            placed as not materialized (select m.id,coalesce(c.kept,m.id) posting,coalesce(h.book,m.own) book,coalesce(g.book,k.book,m.other,'') far,
                     coalesce(m.number,'') number,m.inside,m.sure,m.paying,m.amount,m.currency,m.clock
                 from moves m left join copies c on c.copy=m.id left join head h on h.number=m.own left join head g on g.number=m.other
                     left join carded k on k.card=m.number and m.other not in (select own from moves)),
             books as (select distinct book from placed),
-            loose as materialized (select * from placed where posting=id and not inside and sure is null and id not in (select unnest(?::bigint[]))),
+            loose as not materialized (select * from placed where posting=id and not inside and sure is null and id not in (select unnest(?::bigint[]))),
             met as materialized (select n.id namer,s.id silent,s.number,n.book,s.book named,s.amount,s.currency,s.clock,s.paying
                 from loose s join (select * from loose where far in (select book from books)) n on s.book=n.far and s.book<>n.book and s.amount=n.amount and s.currency=n.currency and s.paying<>n.paying
                     and s.clock between n.clock-{mirror_cards._AROUND} and n.clock+{mirror_cards._AROUND}
                 where s.far not in (select book from books) and (not regexp_matches(s.number,'[0-9]') or regexp_full_match(s.number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}')
                     and s.number not in (select unnest(?::varchar[])))),
-            open as (select * from placed where posting not in (select unnest(?::bigint[]))),
+            open as not materialized (select * from placed where posting not in (select unnest(?::bigint[]))),
             -- An import joins as written and holds the right side: the few rows that met stand there, and the case's stream past.
             around as (
                 select m.namer,m.silent,'rival' kind from open r join met m on r.book=m.named and r.amount=m.amount and r.currency=m.currency
