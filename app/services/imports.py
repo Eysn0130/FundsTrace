@@ -29,7 +29,7 @@ import anyio
 
 from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import table_amount_sign
+from app import grant_retirements, table_amount_sign
 from app import reading_lineage, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
@@ -364,10 +364,9 @@ def _retire_source_grants(session):
             _observed_grants(session)
 
 
-def _observed_grants(session):
+def _grant_target():
     from .decisions.import_queue import COMMITTED_REVISION
 
-    source = session["import_id"]
     # Older implicit replacements kept neither revision. Their session is
     # still a revocation target, never a grant for column decisions.
     replacing = f"json_extract_string(request_json, '$.{REREAD_REPLACES_KEY}')"
@@ -377,6 +376,12 @@ def _observed_grants(session):
                                       json_extract_string(request_json, '$.{_ACCEPTED_REVISION}'),
                                       case when stage<>'done' and {replacing} is not null
                                            then 'unversioned:' || import_id end) end"""
+    return replacing, revision
+
+
+def _observed_grants(session):
+    source = session["import_id"]
+    replacing, revision = _grant_target()
     affected = db.q_raw(f"""select import_id, {revision} as revision from import_sessions
         where case_id=? and surface='v1'
           and (stage in ('ready','parsing','importing','done') or (stage='error' and {replacing} is not null))
@@ -389,9 +394,34 @@ def _observed_grants(session):
         # update. A replacement may already have issued a new revision.
         pairs = sorted((row["import_id"], row["revision"]) for row in affected)
         identifiers, revisions = zip(*pairs)
-        db.after_db_scope(db.observed_update, f"""update import_sessions set revoked_revision={revision}
-            where case_id=? and (import_id, {revision}) in (select unnest(?), unnest(?))""",
-            (session["case_id"], identifiers, revisions))
+        notice = grant_retirements.Notice(session["case_id"], pairs)
+        try:
+            notice.record()
+        except OSError as error:
+            raise ServiceError(503, "source_unreadable", "暂时无法记录原件变化，请稍后重试") from error
+        finally:
+            query = f"""update import_sessions set revoked_revision={revision}
+                where case_id=? and (import_id, {revision}) in (select unnest(?), unnest(?))"""
+            args = (query, (session["case_id"], identifiers, revisions), notice.applied)
+            if db.in_read_snapshot():
+                db.after_db_scope(db.observed_update, *args)
+            else:
+                db.observed_update(*args)
+
+
+def _visible_grant(session):
+    """The reader may still see the preceding commit while a writer is finishing."""
+    if (grant_retirements.waiting() and session.get("import_id") and session.get("case_id") is not None):
+        request = json.loads(session["request_json"] or "{}")
+        if session.get("stage") == "ready":
+            revision = request.get(_REDO_REVOCATION) or (request.get(import_ready_evidence._KEY) or {}).get("revision")
+        else:
+            revision = _accepted_revision(request)
+            if not revision and session.get("stage", "done") != "done" and request.get(REREAD_REPLACES_KEY):
+                revision = "unversioned:" + session["import_id"]
+        if grant_retirements.pending(session, revision):
+            session["revoked_revision"] = revision
+    return session
 
 
 def _source(session, *, snapshot=False, check_name=False):
@@ -474,7 +504,7 @@ def _session(case_id, import_id, surface="v1", bind=False):
             row["case_id"] = cid
         if row["case_id"] != cid:
             raise _missing()
-        return row
+        return _visible_grant(row)
 
 
 def _accounts(rows):
@@ -4892,7 +4922,7 @@ def _registered_original(cid, source_id):
             where p.case_id=? and p.source_id=? and p.origin='upload'""", [cid, source_id])
     if not rows:
         raise _missing()
-    return rows[0]
+    return _visible_grant(rows[0])
 
 
 def _accepted_revision(request):

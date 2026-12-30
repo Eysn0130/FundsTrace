@@ -263,10 +263,12 @@ def _heading_digest(heading):
 
 
 def _session_state(case_id, import_id):
+    from .. import imports
+
     rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, size_bytes, suffix, request_json, expires_at, revoked_revision
                        from import_sessions
                        where import_id=?""", [import_id])
-    return rows[0] if rows and rows[0]["case_id"] == int(case_id) else None
+    return imports._visible_grant(rows[0]) if rows and rows[0]["case_id"] == int(case_id) else None
 
 
 def _current(case_id, import_id, revision):

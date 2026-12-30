@@ -193,20 +193,21 @@ _notices = None
 _retry_notices = None
 
 
-def observed_update(statement, parameters):
+def observed_update(statement, parameters, applied):
     """After reader admission. Only for idempotent, version-bound updates."""
     _require_writable()
-    if not _lock._is_owned():
-        with _notice_lock:
-            if _notices is not None:
-                _notices.setdefault((statement, parameters), None)
-                return
+    with _notice_lock:
+        if _notices is not None:
+            _notices.setdefault((statement, parameters), applied)
+            return
     x(statement, parameters)
+    applied()
 
 
 def _save_notices(connection, updates):
-    for statement, parameters in updates:
+    for (statement, parameters), applied in updates.items():
         connection.execute(statement, parameters)
+        applied()
 
 
 def _retry_observations(connection):
@@ -1964,6 +1965,8 @@ def con():
                 raise
             _con = candidate
             try:
+                from . import grant_retirements
+                grant_retirements.recover(candidate)
                 # Views and the connection must exist before replay uses the
                 # normal transaction API. Only stale derived projections replay;
                 # immutable earlier revisions and source facts stay untouched.
