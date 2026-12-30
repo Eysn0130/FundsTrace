@@ -179,3 +179,11 @@ The reversed 8001 pair is active. Next verify all four profiles and both strict 
 [The four 8001 profiles](BOUNDARY.md#8001-accounts) matched 70220 row appearances and 40 unknown originals per arm. Both reports rejected 340 differences, including every fan image. Mixed Enter p95 reached 23895.0 ms on full JS and 31245.7 ms on Rust. Later page p95 measured 3445.5 and 3375.7 ms. The order changed between blocks. The maximum observed frame gaps were 664.9 and 731.9 ms, with sampled combined RSS peaks of 1867.72 and 1855.20 MiB. No speed conclusion.
 
 All twelve per-profile coverage rows passed a separate interval calculation. The three complete natural logs and the interrupted control have separate digests. The drawing, focus, account and direct pan pilots have started serially. Next verify the first outputs, resolve diagnostic failures and run the full crossed orders before the remaining access, edit, input, lifetime and regression checks.
+
+## M82 · 2026-12-30 UTC · drawing order versus changed models
+
+The [camera controls](ORDER.md) ran at 1000 and 1001 relationships. All eight same-order pairs across both sizes matched. At 1000, changing only the edge traversal eliminated a 27268-pixel full-draw difference. At 1001, selecting the 501-link fan changed the 80 active directions. Exactly the 40 changed keys differed on both style and shape paint. Matching traversal still left 46405 pixels different. Both strict runs rejected natural differences. All live frames differed from full draws.
+
+[The first independent drawer walk](ORDER.md#first-equal-order-failure-after-a-drawer-close) failed even at equal projection order. On both walks of the 1000 case the post-close fan bitmap differed by 103353 pixels on A and 103356 on B. The other comparisons at equal order matched, including the table bodies.
+
+The 1001 walk, account and direct pan controls are in progress. Next isolate hover completion on each renderer with the same wire order. Keep initial failures and continue the large crossed comparisons, access and main V6 trials.
