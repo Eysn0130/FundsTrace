@@ -1,5 +1,7 @@
 # 商宣制作札记
 
+下文按制作时间记录美术研究、生成提示、材质尝试与早期影片。现用[整窗主片](wide.md)保留原始交易带与字标，软件段用同一份合成源表重拍。旧版光学透镜、纸页和费用主题均留在制片史中。
+
 ## 工具与判断
 
 [GPT-6.3 指引](https://developers.openai.com/api/docs/guides/latest-model#code-driven-animation)把 Blender 和 WebGL 作为例子。动线、物理关系、完整构图和对相邻帧的检查直接影响成片。OpenAI 的[场景实录](https://developers.openai.com/blog/architectural-visualization-with-astra)描述了如何先用 Blender 的 `bpy` 搭建可编辑物体，再对照材料近景，检查法线、倒角和相机运动，最后用 Cycles 输出 30 秒、900 帧并直接合成。[另一例](https://developers.openai.com/blog/building-afterlight-with-astra)让光照和反射随画面重算。这些是方法参考，不代表对循迹或本片的推荐。

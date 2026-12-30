@@ -6,13 +6,12 @@
 
 | 用途 | 文件与规格 | 选择依据 |
 | --- | --- | --- |
-| GitHub 仓库预览 | [日光](../assets/card-day.jpg) 或 [夜光](../assets/card-night.jpg)，1280 × 640 | 只保留核准图标与字标 H。两种光线各是一张完整图片，预览端选择其中一张。 |
-| 官网或一般介绍 | [浅底](../assets/share-day.jpg) 或 [深底](../assets/share-night.jpg)，1200 × 630 | 预览页目前采用浅底图。配同语种的短帖和字标替代文字。 |
-| 介绍图谱与 Agent | [核对夜班运费](../assets/desk-agent.jpg)，1200 × 630 | 准备发帖时把「图谱与 Agent」一节中的合成账单和对话回放说明保留在图片旁。给读者[整窗原图](../assets/north.webp)或[三轮问答](../film.md#agent)以供放大复核。 |
+| GitHub 仓库预览 | [资金图与回答](../assets/card-flow.jpg)，1,280 × 640 | 原生窗口在前，交易带在后。画面中为合成资料及脚本回放。另备只含核准图标与字标 H 的[日光](../assets/card-day.jpg)和[夜光](../assets/card-night.jpg)两种光线。只提供素材，未更改任何仓库设置。 |
+| 静态预览与产品介绍 | [资金分析](../assets/desk-flow.jpg)，1,200 × 630 | 八份静态网页的预览均用这张图。搭配[图谱与 Agent 一节](../share.md#zh-cn)的同语种说明及图片替代文字。[原窗](../assets/payments.webp)可放大，[三轮问答](../film.md#analysis)可逐段查看。 |
+| 纯字标 | [日光](../assets/share-day.jpg)与[夜光](../assets/share-night.jpg)，1,200 × 630 | 适合介绍品牌、官网和入门指南。标题和说明保留在图片之外。 |
+| 品牌短片 | [应用海报](../assets/panorama.webp)，1,920 × 1,080 | 用于分镜页。网页播放器与 GitHub 影片入口使用[影片第一帧](../assets/opening.webp)。 |
 
-**图谱与 Agent**　[实拍窗口](films.md)取自合成会话，按原比例置入三维场景。对比正面圆环、斜穿画面的宽带和上下弧面。第一轮的细带切过顶栏。第二轮把材料移到屏幕后方，斜带和弧面仍会与原生箭头争夺方向。取正面圆环，左侧冷光、右侧琥珀光，与片中纸带相呼应。装饰位于窗口外，图标、连线和回复均来自原始画面。分享图供预览，账单和原行请用原图及样张核对。
-
-原图 3,632 × 2,168。把应用区域等比缩至 908 × 542，左边距 146 像素，上边距 44 像素。整窗、四个角、资金图和回答区各与原图的四倍缩小结果比较，在上下左右各两像素的搜索范围内，七个区域的最小平均绝对误差都在零偏移处。JPEG 有压缩，未用这张图替代原始记录。
+产品构图取材于 3,616 × 2,034 的[软件实拍](../assets/payments.webp)。比较 16 个取景方案，选用侧转的海报和正视的分享图。两幅正视图分别按目标比例调整窗口以外的背景。应用窗口完整保留四角和原比例。三张设计配图共核对 21 处投影。详见[取景与复核](wide.md)。画面中的金额、账户和图形均有[独立源表](../samples/S-1024.csv)可核。
 
 ## 元数据建议
 
@@ -20,14 +19,14 @@
 
 | 页面 | Open Graph 语言 | title 与 og:title | description 与 og:description |
 | --- | --- | --- | --- |
-| [zh-CN](../site/index.html) | `zh_CN` | 循迹 FundsTrace · 资金追踪与案件分析 | 本机分析资金流水，沿账户关系逐笔核对原始记录。 |
-| [en](../site/en.html) | `en_US` | 循迹 FundsTrace · Transaction tracing and case analysis | Analyze transactions locally and follow the connections between accounts back to the original records. |
-| [ja](../site/ja.html) | `ja_JP` | 循迹 FundsTrace · 資金の追跡と案件の分析 | 手元のパソコンで取引を分析し、口座同士のつながりから元の明細までたどれます。 |
-| [fr](../site/fr.html) | `fr_FR` | 循迹 FundsTrace · Suivi des flux et analyse des dossiers | Analysez les flux en local et remontez des liens entre comptes aux écritures d’origine. |
-| [ru](../site/ru.html) | `ru_RU` | 循迹 FundsTrace · Отслеживание платежей и анализ дел | Анализируйте операции локально и переходите от связей между счетами к исходным записям. |
-| [pt-BR](../site/pt-BR.html) | `pt_BR` | 循迹 FundsTrace · Rastreamento de transações e análise de casos | Analise as transferências no computador e siga as conexões entre contas até os registros originais. |
-| [ko](../site/ko.html) | `ko_KR` | 循迹 FundsTrace · 자금 추적과 사건 분석 | 내 컴퓨터에서 자금 흐름을 분석하고 계좌 사이의 연결을 따라 원본 거래를 확인하세요. |
-| [zh-TW](../site/zh-TW.html) | `zh_TW` | 循迹 FundsTrace · 資金追蹤與案件分析 | 在本機分析交易明細，沿帳戶關係逐筆查核原始紀錄。 |
+| [zh-CN](../site/index.html) | `zh_CN` | 循迹 FundsTrace · 资金数据分析与流向追踪 | 在本机把多份流水汇成一张资金图。向 Agent 提问，沿连线逐笔核对原始记录。 |
+| [en](../site/en.html) | `en_US` | 循迹 FundsTrace · Analyze transactions and trace the flow of funds | Combine bank statements in one graph on your PC. Ask Agent about a payment, then follow the link back to the original transactions. |
+| [ja](../site/ja.html) | `ja_JP` | 循迹 FundsTrace · 取引データの分析と資金の追跡 | 複数の明細を手元の PC で一つの図に。Agent に質問し、矢印をたどって一件ずつ元の記録を確かめられます。 |
+| [fr](../site/fr.html) | `fr_FR` | 循迹 FundsTrace · Analyse des transactions et suivi des flux financiers | Sur votre PC, regroupez vos relevés sur un même graphe. Interrogez l’Agent et remontez aux opérations d’origine en suivant les liens. |
+| [ru](../site/ru.html) | `ru_RU` | 循迹 FundsTrace · Анализ операций и отслеживание движения средств | Соберите выписки в один граф на своём компьютере. Задайте вопрос в панели Agent и по связям найдите исходные записи. |
+| [pt-BR](../site/pt-BR.html) | `pt_BR` | 循迹 FundsTrace · Análise de transações e rastreamento do fluxo financeiro | Reúna extratos de várias fontes em um único grafo no seu PC. Pergunte ao Agent e siga as conexões até os lançamentos originais. |
+| [ko](../site/ko.html) | `ko_KR` | 循迹 FundsTrace · 거래 데이터 분석과 자금 흐름 추적 | 여러 거래 내역을 내 PC에서 하나의 그래프로 연결하세요. Agent에 질문하고 연결선을 따라 원본 거래를 한 건씩 확인할 수 있습니다. |
+| [zh-TW](../site/zh-TW.html) | `zh_TW` | 循迹 FundsTrace · 資金資料分析與流向追蹤 | 在本機將多份交易明細匯成一張資金圖。向 Agent 提問，再沿著連線逐筆核對原始紀錄。 |
 
 - `og:type` 为 `website`，`twitter:card` 为 `summary_large_image`。Open Graph 图片按实际文件填入 JPEG 类型、宽高和对应的本地化替代文字。标志图和产品图使用不同的描述。
 - 本地预览使用相对地址、`noindex,nofollow` 与八个语言入口。不要将仓库的 HTML 文件页当作已上线的官网。只有在网站另行确认可用路径与索引权限之后，才为各语种设置同语种的绝对规范地址、`og:url`、`og:image`、备用语言和默认语言。逐条确认返回类型、图片尺寸、无额外跳转以及未登录访问结果。

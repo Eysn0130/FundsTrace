@@ -14,8 +14,8 @@ from zipfile import ZipFile
 
 
 NAME = "FundsTrace-site.zip"
-SIZE = 49_564_195
-SHA256 = "9273dd71f7dc2edf4d844e2d0b84610c9a55f76199193c44157129222418d85e"
+SIZE = 54_113_381
+SHA256 = "76fcccf1259d6e814ef809f99323b0f394d774b34f95366fbe712089630b15dd"
 TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -26,6 +26,8 @@ TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".svg": "image/svg+xml",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".md": "text/plain; charset=utf-8",
     ".csv": "text/csv; charset=utf-8",
     ".canvas": "application/json",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -46,6 +48,7 @@ def read_package(path):
             for name in archive.namelist()
             if name.startswith(("FundsTrace/site/", "FundsTrace/assets/", "FundsTrace/samples/"))
             and Path(name).suffix in TYPES
+            and (not name.endswith(".md") or name == "FundsTrace/samples/chronology.md")
         }
 
 

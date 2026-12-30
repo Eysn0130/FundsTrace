@@ -2,50 +2,69 @@
 
 ## 当前使用范围
 
-读者主图为[带三轮回复的原生工作台](../assets/north.webp)。工作样张和实拍的最新口径分别见[连续性与文件校验](continuity.md)、[七支独立演示](films.md)、[金额与技术出处](claims.md)和[发行替换清单](target.md)。商业片的近景属于艺术取景，独立实拍中的完整窗口单独检查。对话为合成回放，不展示实时模型服务。
+[八语正文](../../README.md)和[独立站点](../site/index.html)共用同一套影片、读数与中文合成样张。原图、剧本、技术来源和正式发行材料各自核验。核对入口为[整窗版制片记录](wide.md)、[陈述与出处](claims.md)、[交付验收](checks.md)和[正式发行替换条件](target.md)。
 
-| 材料 | 复查入口 | 用途 |
+| 用途 | 文件与依据 | 取景或证据范围 |
 | --- | --- | --- |
-| 原图标、透明字、社交图 | [字形 H 与批准图标](typography.md)、[分享资料](../share.md) | 图标沿用批准文件。透明字由字体轮廓制作。日夜两套社交图不承载软件功能证据。 |
-| [图谱与 Agent 的分享图](../assets/desk-agent.jpg) | [原窗](../assets/north.webp)、[构图、文案与元数据](publishing.md) | 全窗实拍置于三维场景，合成账单和脚本回放。装饰只在窗口外。 |
-| 账单与核对材料 | [样张](continuity.md#对外样张与复算)、[练习账单](journey.md) | 北仓演示与官网练习分别计数。 |
-| 八语示意图 | [排版审查](plates.md)、[两组付款](films.md#对照两个付款人的共同收款方) | 复审、引用、架构和分支四类，分别提供两种配色。 |
-| [《第八行》](../assets/fundstrace.mp4?raw=1)与[八语分镜](../film.md#film) | [合成来源](continuity.md)、[镜头与字幕](motion.md)、[海报](../assets/premiere.webp) | 42 秒无声品牌片，1920 × 1080，每秒 30 帧。原始窗口放入三维场景，近景只用于本片。Word、Canvas、PPT 预先编制。 |
-| 三维造型与镜头 | [原始提示与材质](production.md)、[机位](motion.md) | ImageGen 只供概念和材质参考。图谱、文字、账户与产品窗口直接取自相应实物、排印或界面。 |
-| 社区与语言 | [观测点与归属](community.md) | 不代入虚构的排行榜名次、推荐或贡献者账号。 |
+| 首页 | [批准图标与字样 H](typography.md) · [首屏图谱](../assets/payments.webp) · [单次动画](../assets/payments-motion.webp) | 标志与字标独立成图。首屏是中文整窗，左边为资金往来，右边为原生组件中的脚本对话。 |
+| 影片 | [《资金的去向》](../assets/panorama.mp4?raw=1) · [第一帧](../assets/opening.webp) · [海报](../assets/panorama.webp) · [分镜](../film.md#film) | 33 秒，1,920 × 1,080，30 fps。片头与落版为三维动画。进入应用后保持整窗。四份文件均已预制。 |
+| 三轮问答 | [收付分析](../assets/analysis.mp4?raw=1) · [手选收款账户](../assets/recipients.webp) · [选取过程](../assets/recipients-motion.webp) | 54 秒，1,920 × 1,080，30 fps。右栏按合成流水回放问题和答复。不能证明模型输出、响应时间或资金同一性。 |
+| 交易和统计 | [完整账单](../samples/S-1024.csv) · [两户摘录](../samples/selected.csv) · [时序笔记](../samples/chronology.md) · [介绍页图解](../site/index.html#sequence) | 1,202 笔与 23 笔来自同一来源。网页图解以第 443 行为界，后续 11 笔合计 522,597.86 元。 |
+| 预制材料 | [专报](../samples/analysis.docx?raw=1) · [简报](../samples/concentration.pptx?raw=1) · [工作簿](../samples/transfers.xlsx?raw=1) · [白板](../samples/connections.canvas?raw=1) | [标签切换](../assets/work-motion.webp)录自同一窗口。另有[简报 10 页和三张高清预览](../assets/folio)。保留文件格式供复核。 |
+| 知识库 | [只读笔记](../assets/timeline-note.webp) · [知识图谱](../assets/references.webp) · [引用过程](../assets/references-motion.webp) · [返回简报](../assets/reference-page.webp) | 人工整理的笔记通过三条引用回到第 8 页。此处为文献关系。 |
+| 其他演示 | [七支短片](films.md) · [引用与账户依据](continuity.md) · [官网练习](journey.md) | 各自独立的材料和操作。旧版《第八行》及其字幕留在[历史剪辑表](motion.md)中，不参加现用网页和传播包。 |
+| 图示 | [八语说明图](plates.md) · [账户关系](films.md#对照两个付款人的共同收款方) | 架构、支付、复审、引用，四类 SVG 均用浅深两种底色。文字和连线按实际边界制作。 |
+| 分享 | [仓库配图](../assets/card-flow.jpg) · [社交配图](../assets/desk-flow.jpg) · [八语短帖](../share.md) · [页面元数据](publishing.md) | 两种画幅均保留完整软件窗口，交易带为设计背景。另有纯字标选项。 |
+| 制作和归属 | [美术研究与提示](production.md) · [旗帜](../assets/flags/NOTICE.md) · [社区](community.md) | ImageGen 用于材质与概念研究，未生成软件证据、账户、图表或字标。社区数据保留实际观测日期与出处。 |
 
 ## 离线核对影片和预览包
 
-在仓库根目录用 Python 3.11 或更新版本运行 [媒体校验](../checks/verify_media.py)。它只读取本地文件。先核对八语介绍、分镜文字和网站的影片入口，再比对封面、逐句时间、字幕内容和 Windows 下载去向。下载页上当前提供的版本需另行查证。
+在仓库根目录使用 Python 3.11 或更高版本。标准库可复查源表、四份文档、八语链接、当前影片的字幕和图解。加上 `--probe` 时调用本机的 `ffprobe` 读取声画轨与标签。下列命令均无需网络。
 
 ```sh
-python3 .github/showcase-021/checks/verify_media.py
-python3 .github/showcase-021/checks/verify_media.py --only fundstrace --probe
-python3 .github/showcase-021/checks/verify_media.py --archive FundsTrace-site.zip
+python3 -B .github/showcase-021/checks/verify_network.py
+python3 -B .github/showcase-021/checks/verify_portfolio.py
+python3 -B .github/showcase-021/checks/verify_media.py
+python3 -B .github/showcase-021/checks/verify_media.py --only panorama --probe
+python3 -B .github/showcase-021/checks/verify_media.py --archive FundsTrace-site.zip
 ```
 
-第二行只复核品牌短片，另需可用的 `ffprobe` 来查验时长、画面、声轨和标签。主片还检查正方形像素、逐行扫描、亮度范围、色彩矩阵、原色和传递特性。第三行用于同一修订的离线包，无需解压。程序逐项比较八个页面、所用素材、中文许可、第三方声明和旗帜说明，检查条目范围与校验清单。包内的 `START.txt` 只核对清单所载摘要。
+最后一行在旁边已有配套静态包时使用。[媒体校验](../checks/verify_media.py)无需解压，按页面实际引用比对每个原件、旗帜通知、中文许可和第三方声明。包内的 `START.txt` 只核对清单所载摘要。应用安装文件与桌面功能需要独立验证。
 
-## 本次独立交付的两个文件包
+## 本次独立交付的三个文件包
 
-网页和媒体取自修订 `57299ecc222f7b618fe7f110dd2ec667aff47035`。下列两包与分支配套交付，不是软件安装文件，未写入 GitHub Releases。
+网站和媒体采用修订 `03364c7b1261973120eb965b0a681d9e7a6805af`。下表是给本次接收方的文件核对值。压缩包和打印稿不放入仓库或发行列表。
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
-| `FundsTrace-site.zip` | 49,564,195 | `9273dd71f7dc2edf4d844e2d0b84610c9a55f76199193c44157129222418d85e` |
-| `FundsTrace-press.zip` | 1,051,441 | `8df33c074111f57edad92b742205ade4b90ac6b6fc3e4c727c0c9524da1a0fb6` |
+| `FundsTrace-site.zip` | 54,113,381 | `76fcccf1259d6e814ef809f99323b0f394d774b34f95366fbe712089630b15dd` |
+| `FundsTrace-press.zip` | 27,386,830 | `21385daf4cf0039ebabff769bf7fc6580d84c96474a8cb279f3cc05a457891d3` |
+| `FundsTrace-Materials.zip` | 4,705,655 | `6305739c972c7225fdd11f4fe6d3be6ecfec634af29ab7b2c2a8667ac0c6f0e3` |
+| 其中的 `FundsTrace-Portfolio.pdf` | 1,759,226 | `c2c8692c80eff5756afb9f00810172d71095d7e96bcfdd5aa77b4a03b2d105e5` |
 
-静态包内有八种语言的页面，八部无声影片、64 条外置字幕、四份合成样张和相应的图片与声明。解压后从 `FundsTrace/site/index.html` 开始。官网、指南、GitHub 和技术项目链接需要网络。传播包按语种拆分[短帖、产品简介和图片说明](../share.md)，另含五张社交配图、整窗原图及[元数据](publishing.md)选项。两包均有中文许可、第三方声明和包内文件散列清单。
+- **站点**　216 项。八种语言、九部无声影片、72 条外置字幕、13 幅文档原页、四份工作文件和两张 CSV，另有核查笔记、各类图像与说明。
+- **传播**　47 项。八套可复制短稿、六张静态卡片、四对动静窗口、两幅影片封面、两部 1080p 成片及 16 条字幕。元数据里的文件名只在包内使用。
+- **研判材料**　22 项。四种原件、两份 CSV、笔记和三张引用画面。100 页单独打印稿、白板整图与 26 页合订本供阅读。合订本按页插入专报、简报和六张工作表，另有带跳转目录的封面和白板页。打印稿来自独立排版，不能据此承诺应用内的自动生成或导出能力。
+
+三包均附许可、第三方说明和文件摘要。读者可以用相同名称比对站点文件、传播素材和仓库原件。旗帜与嵌入字体按各自许可使用。
 
 ### 本机按分镜播放
 
-部分浏览器限制直接打开本地页面。还有些静态服务器会忽略视频的字节范围请求。实测用 Python 默认静态服务器时，选第 38 秒会从头开始播放。需要逐段跳转时，将另附的[预览工具](../checks/preview.py)与原始 `FundsTrace-site.zip` 放在同一目录，用 Python 3.11 或更高版本执行下列命令。Windows 也可用 `py -3 preview.py`。
+把原始 `FundsTrace-site.zip` 和单独提供的[预览工具](../checks/preview.py)放在同一目录，在该目录运行以下命令。Windows 可用 `py -3 preview.py`。无需解压或额外的 Python 软件包。
 
 ```sh
 python3 preview.py
 ```
 
-浏览器打开终端显示的本机网址，展开「分镜文字说明」，点时间进入该段。按 Ctrl+C 停止。工具只接受上表所列的静态包，先核对整个 ZIP 的 SHA-256，再从内存提供包内的网页、图片、影片、样张和字幕。只绑定本机回环地址，不列目录，不从工作目录提供其他文件。包内文件即使相同，重新压缩也可能改变摘要。更换内容时按[替换清单](target.md)复核。
+浏览器打开终端显示的本机网址，展开「分镜文字说明」后点时间。按 Ctrl+C 停止。工具核对压缩包的字节数和 SHA-256，只把包内已选定的网页、图片、视频、字幕和样张提供给本机。支持按字节读取视频。原包重新压缩后摘要会变化，须使用原始交付件。
+
+也可解压后打开 `FundsTrace/site/index.html`。部分受管浏览器会限制直接加载本地文件，字幕、下载和跳转还会受浏览器设置影响。遇到限制时使用上面的本机预览。官网、使用指南、项目地址、技术出处和正式下载链接需要网络。
+
+<a name="本次独立交付的两个文件包"></a>
+
+### 旧版两包记录
+
+早期[交付记录](../DELIVERY-LOG.md)指向这一位置。该轮静态页和分享文件取自修订 `57299ecc222f7b618fe7f110dd2ec667aff47035`。旧包的长度、摘要与使用方法请查阅[当时的索引](https://github.com/Eysn0130/FundsTrace/blob/6aa4e478711a436bd73a3e023e6f32e6bfec8b98/.github/showcase-021/editor/assets.md#本次独立交付的两个文件包)。本轮预览工具只支持上方的新版包。
 
 ## 先前方案的溯源记录
 

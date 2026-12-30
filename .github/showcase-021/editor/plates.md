@@ -1,6 +1,6 @@
 # 工作台与四幅说明图
 
-八语读者页现在用[左图与右侧多轮答复](../assets/north-desktop.webp)和[五次邻域切换](../assets/meeting.mp4)。素材与回放方法见[制片记录](films.md)。以下两段只记录早期权限画面，保留原文件供溯源。
+八语读者页采用[左侧资金图与右侧原生答复区](../assets/payments.webp)。[三轮回放](../film.md#analysis)按合成账单预写。拍摄方法与问答边界见[整窗记录](wide.md)。此前的[运费问答](../assets/north-desktop.webp)与[邻域切换](../assets/meeting.mp4)另作独立练习。以下两段只记录早期权限画面。
 
 ## 早期试拍 · Agent 权限整窗
 

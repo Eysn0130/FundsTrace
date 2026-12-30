@@ -1,5 +1,7 @@
 # 主片与实拍的连续性检查
 
+以下两个工作区用于[旧版主片](https://github.com/Eysn0130/FundsTrace/blob/6aa4e478711a436bd73a3e023e6f32e6bfec8b98/.github/showcase-021/film.md#film)与单项练习。当前[资金数据分析版](wide.md)只使用其中的千户合成源表。四份当前文档及[逐行核查](../samples/chronology.md)与下述运费资料分开。
+
 ## 两个工作区
 
 | 片段 | 可以互相对应的内容 | 切换边界 |
