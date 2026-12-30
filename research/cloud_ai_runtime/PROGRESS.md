@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M108 Bind V10 host and independent readback before measurement
+Verified parent 402756f6d2f9b51ea9c1b58589f313658ab02003.
+M105 plan 68a00f7c. Rust fb432cdc, binary fcd6255e, M22
+4cc957b0. The first cost control lacked the new outer duration.
+Corrected that control only. Passed 21 focused tests. Peer
+f503f5ebdb2a3f3c6cb081a0584726658137d4ab. No active collector.
+Next verify remote, run qcpu_box.py check and qcpu_probe.py,
+then collect 16 positions from this checkout per ft25/QWEN_CPU.md.
+During collection keep checkout, order and binaries fixed. Check
+the opaque boundary on reconnect. No replacement, earlier M22
+partial stays sealed. Only after closure read all V10 outcomes
+and apply the predeclared foreground rule. Preserve failures.
+
 ### M107 Verify both isolated V10 build roots
 Verified parent fb432cdca4b878842e623d3c2d5ec50d2e370e25.
 Source fb432cdca4b878842e623d3c2d5ec50d2e370e25.

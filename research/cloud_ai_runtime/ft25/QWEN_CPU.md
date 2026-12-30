@@ -214,3 +214,54 @@ python3 -B "$P/ft25/qcpu_build.py" verify "$revision" "$input" "$pin"
 
 Append `"$R" first` only with the original paired build roots and
 staged executable to verify their actual local contents.
+
+## V10 host, isolation and replay
+
+[The host](qcpu_live.py) releases one request only after Rust returns
+the matching bytes under an active permit. The first pair runs in
+the original serial worker. End its processes before starting Qwen.
+The CLI runs in another namespace. Only the trusted host connects
+it to native responses and the read-only tool. An unresolved local
+record binds both judge responses and three Qwen responses. The
+[collector](qcpu_box.py) keeps private wires in separate write-once
+directories. Its external guardian allows 60 seconds for process
+setup and reaping beyond the unchanged 1,800 s inference clock.
+There is no extra time for delivery. Failure positions still count.
+
+[The observer](qcpu_observe.py) independently reconstructs the three
+expected requests after closure, joins the actual ticket, PID, clock,
+response, ordered page and next request, and checks the original
+evidence again. The [public reader](qcpu_verify.py) verifies the
+projection, comparisons against all six M88 histories and the
+conditional foreground selection. Wall is the guardian's end-to-end
+episode clock. Retain outer collection including namespace and
+operator checks separately. The CLI residual includes process startup,
+work between exchanges and teardown. It does not isolate serialization
+time. First upstream may mean a tool fragment.
+
+The first synthetic cost control used an M88 row without a V10
+collection clock. It failed before comparison. Supplying explicit
+distinct outer durations in that control tested both denominators
+without changing any measured data. All 13 [host controls](test_qcpu_host.py),
+five build checks and three plan checks passed. They include swapped
+tool IDs, omitted results, evidence mutation, gate drift, incomplete
+offers and order-sensitive selection.
+
+Run on an idle prepared VM using a new scratch store and the collector
+revision for `host`. Require the paired release above. Verify all
+weights, servers, registration and Harness. [The launch probe](qcpu_probe.py)
+uses the actual private mounts and guardian with no inference.
+Never overwrite an occupied position. On interruption check the
+boundary before any action. Do not reopen a partial position.
+
+```sh
+set -eC
+umask 077
+test "$(git rev-parse HEAD)" = "$host"
+python3 -B "$P/ft25/test_qcpu_host.py"
+python3 -B "$P/ft25/qcpu_box.py" check "$R"
+python3 -B "$P/ft25/qcpu_probe.py" "$R"
+python3 -B "$P/ft25/qcpu_box.py" run "$R" "$host"
+python3 -B "$P/ft25/qcpu_box.py" boundary "$R" "$host"
+python3 -B "$P/ft25/qcpu_observe.py" "$R" "$host" > "$R/ft25/qcpu.public"
+```
