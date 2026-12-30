@@ -1076,3 +1076,9 @@ Next independently recheck publication and start only the fourth enrolled positi
 Verified 65a758a76fd08664f3931424413f647dbf539d45. Rechecked the prior public receipt, runtime decision and absence of a prior attempt. native_recovery --run fourth measure exited 0 across measurement, withdrawal and empty reopen in 127.708, 32.487 and 16.696 seconds respectively. --check fourth and native_stage fourth --record independently verified the application and current chain. Receipt SHA256 b1d8770e937f7e9b2e7b8248467b4635a6c6cd01c0ad327b3151804f7881ca48. Retain all six positions and the original failed attempt. No key or individual outcome published, no scoring or activation.
 
 Next verify native_stage fourth and the decision, then start only the untouched fifth position via native_recovery --run fifth measure after checking for prior starts. Monitor, recheck and publish its exact history. Preserve every denial and the original scoring barrier.
+
+### Supplemental accounting controls · 2026-12-30 05:36 UTC
+
+Verified 17ddf78f2836a5bae7c3a3e9a5e257b1b33a951b. The fourth checkpoint and treatment decision passed independent readback. The fifth one-use position has started. No other model or application study is running. native_transport_spec rejected all 52 public control violations, including invented completeness, rule bypass, invalid counts and promotion. NATIVE_TRANSPORT.md fixes the reporting boundaries. The new readers are outside the frozen build and have no access to truth through their commands. No transport result from these readers yet.
+
+Next follow the fifth attempt to completion without repeating any request. Recheck and publish the next stage receipt. Bind all actual records after the sixth position, require the original denial and withhold scoring.
