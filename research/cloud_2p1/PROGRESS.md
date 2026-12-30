@@ -1212,3 +1212,11 @@ Verified 0bcf4573d23aee507a4908c3adad8ea7127732c6. opening_history --report veri
 Next verify that public aggregate again after publication. A separate dual-currency boundary test will target simultaneous opening conflicts at exactly twenty steps and five distinct amounts. This was outside the earlier single-conflict application study. Use separate signed books, stores, enrollment and an end-to-end open reporting exercise before any new unseen draw. Keep the original data and publisher closed.
 
 First staging attempt preceded creation of the incident note and failed before saving. Added the intended note and repeated the scope and content review.
+
+### Simultaneous opening conflicts · 2026-12-30 07:12 UTC
+
+Verified 3089324bd6bff424c58550f767e50a1ce87f92ba. opening_history reproduced its exact published digest. Original opening publisher still stopped, no reference use. A distinct investigation targets two simultaneous first-row conflicts at both policy floors, including a split that would need a different mapping per currency. See DUAL_BOOKS.md for the new comparison and separate eligibility. No new product rule or inference.
+
+dual_checks --record verified 36 public arithmetic controls, including twelve ties resolved by the additional rule, six retained stock decisions, eighteen holds and 24 public matrix denials. Digest e625d7547871a9e0dbda39aaa8c781f7293f13911048cbf63a0d2b7794819b05. A preliminary file-count probe expected 24 and 27 entries and failed. Direct enumeration established 26 distinct public dependencies and three additional publications for the subsequent lock. Verified all source paths and required call signatures. No study enrolled yet.
+
+Next verify the public controls, then commit the public four-book plan. Require the actual application, observation publication and scoring workflow to pass on those open cases before any separate draw.
