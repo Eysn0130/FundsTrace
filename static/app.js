@@ -149,7 +149,7 @@ async function api(path, { stopOnDenial = false, ...opts } = {}) {
       // body with neither is never shown raw.
       let code;
       try { const body = JSON.parse(msg); code = body?.error?.code; msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
-      throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope,
+      throw Object.assign(new Error(String(msg)), { status: res.status, code, feedbackScope: scope,
         canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error'),
         // The case is being calculated anew: nothing asked about has changed, and the same can be asked again.
         waits: code === 'case_waits' || res.headers?.get?.('X-FundsTrace-Case') === 'waits' });
@@ -7750,7 +7750,9 @@ function requestMirrorJudgment(trigger, scope = null) {
   const hits = trigger === 'dot' ? new Map(Array.from(scope, hit => [hit.group_key, String(hit.anchor)])) : null;
   const ids = hits ? null : new Set(Array.from(scope, String));
   // Re-tracking a member brings its group back...
-  const touched = pending.filter(group => hits ? hits.has(group.group_key) : group.member_ids.some(id => ids.has(String(id))));
+  // Tracking asks about no pair that only an amount and a time bring together: those stand in one list of the case.
+  const touched = pending.filter(group => hits ? hits.has(group.group_key)
+    : !group.facts?.look_alike && group.member_ids.some(id => ids.has(String(id))));
   for (const group of touched) {
     if (hits) mirrorJudgment.anchors.set(group.group_key, hits.get(group.group_key));
     else mirrorJudgment.anchors.delete(group.group_key);
@@ -7861,6 +7863,8 @@ function mirrorGroupBasis(group) {
     facts.ambiguous_accounts && (facts.unnamed || facts.met ? '这些记录可能对应几条，不折叠也不配对' : '号码可能对应多个本方账户，不折叠也不配对'),
     facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
     facts.answer_contradicted && '此前答过“同一笔”，后来导入的另一本账也有对应的一笔，请重新认定',
+    facts.only_amount_and_time && '除金额和时间外没有别的依据',
+    facts.beside?.length && `另有 ${fmtCount(facts.beside.length)} 行同额流水离得更远`,
     facts.same_serial && '流水号相同', mirrorLeadText(facts.lead)].filter(Boolean).map(text => ` · ${text}`).join('');
   // Two books that write one payment in unlike amounts: each side states its own sum.
   const sums = side => (facts.lead?.[side] || []).map(item => moneyHtml(item.amount, item.currency)).join('＋');
@@ -8147,6 +8151,74 @@ function mirrorAnswered(group) {
   return !!group?.verdict && !group.facts?.dormant && !group.facts?.rule;
 }
 
+/* What is open between the same two books altogether, once for each couple, before its single questions; and, beside an
+ * answer given so, taking all of it back. */
+function mirrorCouplesMarkup(groups) {
+  const shown = new Set();
+  return groups.map(group => {
+    const couple = group.couple, key = esc(group.group_key);
+    if (!couple || shown.has(couple.id)) return '';
+    const option = (verdict, label, basis, blocked = false) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
+      data-mirror-couple="couple" data-group="${key}" data-locked="${String(blocked)}"${blocked ? ' disabled' : ''}>
+      <span class="sg-main"><b>${label}</b></span><span class="sg-basis">${basis}</span></button>`;
+    if (couple.answered) {
+      return `<div class="sg-entry">${option('open', '全部撤回', `${couple.whole_case ? '全案同额流水' : '这两本账之间'}一次认定的 ${fmtCount(couple.answered)} 处一并撤回`)}</div>`;
+    }
+    shown.add(couple.id);
+    const sums = couple.sums.map(sum => moneyHtml(sum.amount, sum.currency)).join('、');
+    const spare = couple.beside ? `；另有 ${fmtCount(couple.beside)} 行同额流水没有对应的一笔，不在答案之内` : '';
+    const reasons = [[couple.uneven, '两侧条数不同'], [couple.unpaired, '时间或号码对不上'], [couple.disputed, '号码归属有争议'], [couple.oversize, '记录过多']]
+      .filter(([count]) => count).map(([count, why]) => `${fmtCount(count)} 处${why}`);
+    const left = reasons.length ? `；${reasons.join('、')}，仍须逐笔认定` : '';
+    const whole = `这两本账之间待定 ${fmtCount(couple.questions)} 处`;
+    const same = !couple.payments ? '' : option('same', '全部同一笔', `${whole} · 可能重复 ${fmtCount(couple.payments)} 笔 · ${sums} · ${couple.leaning === false ? '除金额和时间外没有别的依据，按时间最近配对' : '按建议配对'}${left}${spare}`);
+    return `<div class="sg-entry">${same}${option('separate', '全部两笔', `${whole} · 各计各的${couple.oversize ? `；${fmtCount(couple.oversize)} 处记录过多，仍须逐笔认定` : ''}`,
+      couple.oversize === couple.questions)}</div>`;
+  }).join('');
+}
+
+/* The pairs of the whole case that only an amount and a time bring together: number, sum, the list a page at a time, and one
+ * answer that none of them is a transfer. */
+function mirrorLookAlikesMarkup(selection, groups) {
+  const group = groups.find(item => item.look_alikes);
+  if (!group) return '';
+  const key = esc(group.group_key), page = selection.lookAlikes;
+  const { questions, sums } = group.look_alikes, sum = sums.map(item => moneyHtml(item.amount, item.currency)).join('、');
+  const row = (label, item) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(fmtTradeTime(item) || '—')}</time> · ${
+    moneyHtml(item.amount, item.currency)} · ${esc([item.holder, item.account].filter(Boolean).join(' ') || '—')}</span>`;
+  const items = (page?.items || []).map(item => `<li class="sg-pair"><button type="button" class="sg-pair-open" data-look-alike="${esc(item.payer.id)}">${
+    row('付', item.payer)}${row('收', item.payee)}</button></li>`).join('');
+  const step = (offset, label, open) => `<button type="button" class="btn small" data-look-alike-page="${offset}"${open ? '' : ' data-locked="true" disabled'}>${label}</button>`;
+  const last = page ? page.offset + page.items.length : 0;
+  const pager = page ? questions > page.items.length ? `${step(Math.max(0, page.offset - page.limit), '上一页', page.offset > 0)}
+    <span>第 ${fmtCount(page.offset + 1)}–${fmtCount(last)} 对</span>${step(page.offset + page.limit, '下一页', last < questions)}` : '' : step(0, '列出', true);
+  return `<div class="sg-entry"><div class="sg-pairs" id="ctxLookAlikes" role="group" aria-label="全案同额流水">
+      <p class="sg-pairs-head">全案同额流水待定 ${fmtCount(questions)} 对 · ${sum}</p>
+      ${items ? `<ol class="sg-pair-list">${items}</ol>` : ''}${pager ? `<span class="sg-pair-pager">${pager}</span>` : ''}</div>
+    <button class="sg-item sg-mirror" type="button" data-mirror-verdict="separate" data-mirror-couple="look_alikes" data-group="${key}" data-locked="false">
+      <span class="sg-main"><b>都不是同一笔</b></span><span class="sg-basis">全案 ${fmtCount(questions)} 对 · ${sum} · 各计各的</span></button></div>`;
+}
+
+async function loadLookAlikes(selection, offset) {
+  const context = selection.context;
+  if (selection.mirrorSubmitting || selection.mirrorPaging) return;
+  selection.mirrorPaging = true; syncContextSelection();
+  try {
+    const page = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-look-alikes?${new URLSearchParams({ offset: String(offset), limit: '20' })}`);
+    if (!contextIsCurrent(selection, context) || state.ctx !== selection) return;
+    if (page?.analysis_revision !== selection.data.analysis_revision) { toast('分析已更新，请重新打开追踪核对', 'err'); return; }
+    selection.lookAlikes = page;
+    renderSuggestions(visibleContextRows(selection));
+    const list = $('#ctxLookAlikes'), box = list?.closest?.('.sg-items');
+    if (box) box.scrollTop += list.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  } catch (error) {
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '同额流水未读取', 'err');
+  } finally {
+    selection.mirrorPaging = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
+  }
+}
+
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
@@ -8174,7 +8246,7 @@ function mirrorGroupMarkup(selection, visible) {
         dormant ? `<p class="sg-judgment" id="${noteId}">原答：${group.verdict === 'same' ? '同一笔' : '两笔'}。${esc(dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
-    <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
+    <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${mirrorCouplesMarkup(groups)}${items}${mirrorLookAlikesMarkup(selection, groups)}</div></section>`;
 }
 
 /* Another page of a group's candidate pairs, bound to this modal's case and
@@ -8245,17 +8317,20 @@ function failedMirrorAnswer(operation, error, answered) {
     : '上一次认定是否完成未知，请重新打开追踪核对', 'err');
 }
 
-/* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
-async function submitMirrorDecision(selection, key, verdict, pair = null) {
+/* With ``pair`` ([payer id, payee id]) the answer is about that pair only, with ``couple`` ("couple", "look_alikes") about all that is open between
+ * its two books, or about the list of the case as it was shown. */
+async function submitMirrorDecision(selection, key, verdict, pair = null, couple = '') {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
   let answered = false;
-  if (!pair && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
+  if (!pair && !couple && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
-      : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
+      : { group_key: key, member_ids: group.member_ids.map(String), verdict, ...(couple ? { scope: couple } : {}),
+        ...(couple === 'look_alikes' && group.look_alikes ? { shown: group.look_alikes.shown } : {}),
+        analysis_revision: selection.data.analysis_revision };
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
       method: 'POST', ...jsonOpts(body) });
     answered = true;
@@ -8281,6 +8356,12 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
     }
   } catch (error) {
     failedMirrorAnswer(operation, error, answered);
+    if (error.code === 'mirror_look_alikes_changed' && operation.current()) {
+      // Show the list as it is now, in this dialog.
+      selection.reloadingDecision = true;
+      await loadGraph();
+      if (operation.current()) await loadContext();
+    }
   } finally {
     operation.release();
   }
@@ -8366,11 +8447,14 @@ function syncContextSelection() {
   $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict).forEach(button => {
     const group = selection?.data?.mirror_groups?.find(item => item.group_key === button.dataset.group);
     const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
-    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || !!group?.oversize
-      || !group?.member_ids.every(id => visible.has(String(id)))
-      || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
+    // An answer about two books is open or locked by itself, whatever the question it hangs on allows.
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging
+      || (button.dataset.mirrorCouple ? button.dataset.locked === 'true' : !!group?.oversize
+        || !group?.member_ids.every(id => visible.has(String(id)))
+        || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group));
   });
-  $$('#ctxSuggest [data-trace-answer], #ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
+  $$('#ctxSuggest [data-trace-answer], #ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-look-alike], '
+    + '#ctxSuggest [data-look-alike-page], #ctxSuggest [data-same-side], '
     + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
     button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
@@ -8432,6 +8516,7 @@ async function loadContext() {
   if (!state.ctx || state.ctx.closed || state.ctx.phase === 'tracking') return;
   const context = caseContext(), request = state.ctx;
   const load = beginContextRead(request, context, state.lastGraph);
+  request.lookAlikes = null;
   const { revision, membership } = load;
   const editor = window.FundsCanvasEditor?.membership;
   const readback = !request.edge && editor?.readbackSequence;
@@ -8894,13 +8979,20 @@ function renderSuggestions(rows) {
   [...wrap.querySelectorAll('.sg-item')].filter(button => button.dataset.mirrorVerdict).forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
-      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict);
+      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict, null, button.dataset.mirrorCouple);
     };
   });
   wrap.querySelectorAll('[data-mirror-pair]').forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
       void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorPair, [button.dataset.payer, button.dataset.payee]);
+    };
+  });
+  wrap.querySelectorAll('[data-look-alike], [data-look-alike-page]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      if (button.dataset.lookAlike) void openContext(button.dataset.lookAlike).catch(() => {});
+      else void loadLookAlikes(selection, Number(button.dataset.lookAlikePage));
     };
   });
   wrap.querySelectorAll('[data-mirror-page]').forEach(button => {

@@ -1358,7 +1358,15 @@ class MirrorDecisionRequest(ContractModel):
     ``scope`` "group" answers the whole group (``member_ids`` lists every
     member). "pair" names one payer and one payee record of the group
     (``member_ids`` lists exactly those two), any adjacent pair, also in a
-    group too large to answer as a whole. A whole-group answer to an
+    group too large to answer as a whole. "couple" (``member_ids`` as for
+    "group") says the same of every open question of the group's two books,
+    each stored as an answer of its own, but for those whose records do not
+    pair up; "open" then takes back all that was answered in that step.
+    "look_alikes" ("separate" or "open" only) does so for the pairs of the
+    whole case that only an amount and a time bring together; ``shown`` is the
+    list the user saw, and any other is refused with 409
+    ``mirror_look_alikes_changed``.
+    A whole-group answer to an
     oversized group (more than 64 members), and a whole-group "same" whose
     suggested pairs do not pair every member, are refused with 409
     ``mirror_pair_scope_required``. "Same" for records of unlike amounts is
@@ -1373,7 +1381,34 @@ class MirrorDecisionRequest(ContractModel):
     member_ids: list[Identifier] = Field(min_length=2, max_length=4096)
     verdict: Literal["same", "separate", "open"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
-    scope: Literal["group", "pair"] = "group"
+    scope: Literal["group", "pair", "couple", "look_alikes"] = "group"
+    shown: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+
+
+class MirrorLookAlikeRecord(ContractModel):
+    id: Identifier
+    trade_time: str | None
+    amount: str
+    currency: str
+    account: str | None
+    holder: str | None
+
+
+class MirrorLookAlike(ContractModel):
+    group_key: str
+    payer: MirrorLookAlikeRecord
+    payee: MirrorLookAlikeRecord
+
+
+class MirrorLookAlikePage(ContractModel):
+    """One page of the case's open pairs that only an amount and a time bring together."""
+    analysis_revision: str
+    questions: int
+    sums: list[CurrencyAmount]
+    shown: str
+    offset: int
+    limit: int
+    items: list[MirrorLookAlike]
 
 
 class MirrorPairRecord(ContractModel):

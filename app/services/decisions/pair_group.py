@@ -421,7 +421,8 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
 def feed(case_id):
     """The positions of this case's undecided groups, in the order they are asked in the background: those
     drawn on a canvas first, one payment and one receipt before larger groups, then by key. Reads the stored
-    groups only, never an original."""
+    groups only, never an original. The pairs only an amount and a time bring together are left out
+    (mirror_couples.look_alikes): nothing on them could tell a model which they are."""
     if not MODEL_PATH:
         return []
     rows = db.q_raw("""select g.group_key from mirror_groups g
@@ -429,6 +430,7 @@ def feed(case_id):
         left join (select distinct case_id,flow_id from tracked_flows where case_id=?) c
             on c.case_id=m.case_id and c.flow_id=m.flow_id
         where g.case_id=? and g.verdict is null and not coalesce(g.oversize,false)
+            and json_extract_string(g.facts_json,'$.look_alike') is null
         group by g.group_key
         order by count(c.flow_id)=count(*) desc, count(c.flow_id)>0 desc, count(*)>2, g.group_key""",
                     [case_id, case_id])

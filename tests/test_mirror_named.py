@@ -380,3 +380,55 @@ def test_what_keeps_a_named_card_from_settling_it(client, make_case, members):
     cid = _case(client, make_case, *members)
     rules, _, waiting = _facts(client, cid)
     assert rules == [] and waiting >= 1
+
+
+LISTED = _holders((A, CA, "合成甲"))
+
+
+def _bare(*moves, card=""):
+    """A's book, which does not print CA."""
+    return _whole(A, card, FIRST, *moves, LAST)
+
+
+def test_a_card_only_the_account_table_gives_to_the_named_book_names_it(client, make_case):
+    cid = _case(client, make_case, _bare(PAY), _book(B, "", FROM_CARD), LISTED)
+    assert _facts(client, cid) == ONE
+    ends = db.q_raw("select role,basis from mirror_card_ends where case_id=? order by role", [cid])
+    assert [row["role"] for row in ends] == ["payee", "payer"] and "账户资料只把卡号" in ends[1]["basis"] and "印有卡号" not in ends[1]["basis"]
+
+
+@pytest.mark.parametrize("members", [
+    [_bare(PAY), _book(B, "", FROM_CARD), _holders((A, CA, "合成甲"), (SHOP, CA, "合成丁"))],
+    # The statement is of another card of the account: the payment may stand under the one that is listed.
+    [_bare(PAY, card=CB2), _book(B, "", FROM_CARD), _holders((A, CA, "合成甲"), (A, CB2, "合成甲"))],
+    [_bare(PAY, ("2041-03-17 10:00:00", *PAY[1:])), _book(B, "", FROM_CARD), LISTED],
+    [_bare(PAY, ("12:00:00", "出", SHOP, "9.00", {"skip": True})), _book(B, "", FROM_CARD), LISTED],
+    [_bare(PAY), _book(B, "", _name(FROM_CARD, "合成戊己")), LISTED],
+    # A row that prints the card beside its own account outweighs the table.
+    [_bare(PAY), _book(B, "", FROM_CARD), LISTED, _book(D, CA, ("2041-03-01 09:00:00", "进", SHOP, "2.00"))],
+], ids=["two-accounts", "another-card", "equal-payment", "a-row-missing", "another-name", "printed-by-another"])
+def test_what_keeps_a_listed_card_from_settling_it(client, make_case, members):
+    cid = _case(client, make_case, *members)
+    assert "named" not in _facts(client, cid)[0]
+
+
+BACK = ("10:00:40", "进", "", "300.00")
+SILENT = _whole(B, "", FIRST, ("10:00:02", "进", "", "300.00"), LAST)
+
+
+@pytest.mark.parametrize("back,joined", [
+    (None, True), (BACK, False), ((*BACK[:2], B, "300.00"), False), (("2041-03-25 10:00:00", *BACK[1:]), False),
+    # Another sum is no return of it, nor what another book here sent.
+    ((*BACK[:3], "299.00"), True), ((*BACK[:2], D, "300.00"), True),
+], ids=["none", "from-nobody", "from-the-book", "ten-days-later", "another-sum", "from-a-third-book"])
+def test_a_payment_that_came_back_to_its_payer_is_asked_about(client, make_case, back, joined):
+    """The receipt beside it may be a stranger's: three payments, where a join would count two."""
+    days = [move for move in ([("10:00:00", "出", B, "300.00")] + ([back] if back else []))]
+    days.sort(key=lambda move: move[0] if len(move[0]) > 8 else "2041-03-15 " + move[0])
+    last = ("2041-03-28 09:00:00", *LAST[1:])
+    members = [_whole(A, CA, FIRST, *days, last), SILENT]
+    if back and back[2] == D:
+        members.append(_book(D, "", ("10:00:38", "出", A, "300.00")))
+    cid = _case(client, make_case, *members)
+    rules, count, waiting = _facts(client, cid)
+    assert ("named" in rules) is joined and (joined or waiting == 1 and _why(cid) == {"returned": 1})
