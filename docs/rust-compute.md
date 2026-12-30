@@ -124,10 +124,12 @@ out=$(mktemp -d)
 .venv/bin/python scripts/test.py tests/test_ledger_reference_filter.py tests/test_dual_statement_proof.py
 ```
 
-双段原件的保留状态随本次比较写入本案的派生状态。只涉及作证的上传编号和是否仍可找到，原文不进入比较标记。冷开、结果存入与正式生效时复查。状态有变先撤去旧派生结果，重算同账、镜像和待核。一次比较期间原件的保留状态改变只再试一次，再次变化保留未读提示。未能核实两段都是同一份明细时保留观察和问题。此检查只认本次登记的保留状态，不读取文件内容，内容复核仍由原件读法和重读负责。案件包只认包内完整登记和映射，不把没有附带的原件视为本机上传。用户裁决和原有的重读退回另行核查。
+双段原件的保留状态随本次比较写入本案的派生状态。比较标记只存作证的上传编号和验证结果，不存原文或路径。冷开、结果存入与正式生效时复查。状态有变先撤去旧派生结果，重算同账、镜像和待核。一次比较期间原件的保留状态改变只再试一次，再次变化保留未读提示。未能核实两段都是同一份明细时保留观察和问题。旧版只确认登记和原件是否仍在。自 `ledger-identity-v2+62d3-listing-7` 起，双段同账及跨件冲正所依赖的上传另核本次登记和会话的大小、摘要，再用同一文件描述符分块校验内容，每块最多 1 MiB。结束时重验同名普通文件仍对应这个描述符。这个步骤不复制、解析或重新导入表格。展示页的原件可用提示只说明登记与存在情况，不能独立授权折计。案件包只认包内完整登记和映射，不把没有附带的原件视为本机上传。用户裁决和原有的重读退回另行核查。
 
 ```sh
 .venv/bin/python scripts/test.py tests/test_ledger_witness.py tests/test_ledger_identity_lifecycle.py
+.venv/bin/python scripts/test.py tests/test_retained_witness.py tests/test_statement_retained.py tests/test_replacement_witness.py
+.venv/bin/python scripts/test.py tests/test_statement_receipts_159.py
 ```
 
 ### 原生页、持有人和原行回查

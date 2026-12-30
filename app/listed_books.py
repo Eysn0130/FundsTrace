@@ -174,14 +174,14 @@ class Listing(NamedTuple):
     originals: dict
 
 
-_SUPPORT = ":uploads="
+_SUPPORT = ":verified-uploads="
 
 
 def _observe(case_id, identifiers):
-    # Identifier and retention only. This is neither a read of the files
-    # nor a new assertion about their contents.
+    # Only potential witnesses. Validate the retained bytes without
+    # reinterpreting any cell or substituting an older registration.
     from .services import imports
-    return {source: imports.source_is_available(case_id, source) for source in identifiers}
+    return {source: imports.statement_witness(case_id, source) for source in identifiers}
 
 
 def _remembered(stamp):

@@ -382,7 +382,7 @@ def _retire_source_grants(session):
             [session["case_id"], [r["import_id"] for r in affected], [r["revision"] for r in affected]])
 
 
-def _source(session, *, snapshot=False):
+def _source(session, *, snapshot=False, check_name=False):
     """Verify bytes from one no-follow FD; optionally retain that exact stream.
 
     Callers parsing or sending data use the anonymous snapshot instead of
@@ -399,7 +399,12 @@ def _source(session, *, snapshot=False):
         try:
             if path.is_symlink():
                 raise ServiceError(409, "source_missing", _errors["source_missing"])
-            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            if check_name:
+                # A replacement between the regular-file check and open
+                # must not block the ledger worker on a special file.
+                flags |= getattr(os, "O_NONBLOCK", 0)
+            descriptor = os.open(path, flags)
             with os.fdopen(descriptor, "rb") as stream:
                 opened = os.fstat(stream.fileno())
                 if not stat.S_ISREG(opened.st_mode):
@@ -413,6 +418,14 @@ def _source(session, *, snapshot=False):
                     digest.update(block)
                     if verified is not None:
                         verified.write(block)
+                if check_name:
+                    # A valid descriptor alone cannot warrant that the
+                    # registered name still points at those same bytes.
+                    current = path.lstat()
+                    if (not stat.S_ISREG(current.st_mode) or not os.path.samestat(opened, current)
+                            or current.st_size != opened.st_size or current.st_ctime_ns != opened.st_ctime_ns
+                            or current.st_mtime_ns != opened.st_mtime_ns):
+                        raise ServiceError(409, "source_changed", _errors["source_changed"])
         except FileNotFoundError:
             raise ServiceError(409, "source_missing", _errors["source_missing"]) from None
         except OSError:
@@ -4819,11 +4832,22 @@ def _source_session(case_id, source_id):
         return sessions[0]
 
 
-def source_is_available(case_id, source_id):
+def source_is_available(case_id, source_id, verify=False):
+    """Display hint by default. A financial witness also needs its registered content."""
     try:
-        return _source_available(_source_session(case_id, source_id))
+        session = _source_session(case_id, source_id)
+        if not _source_available(session):
+            return False
+        if verify:
+            _source(session, check_name=True)
+        return True
     except ServiceError:
         return False
+
+
+def statement_witness(case_id, source_id):
+    """Stream the digest only for a potential witness. No copy, parser or import."""
+    return source_is_available(case_id, source_id, True)
 
 
 def _registered_original(cid, source_id):

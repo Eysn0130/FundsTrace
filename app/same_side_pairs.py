@@ -56,7 +56,7 @@ from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
 # "shared" (2026-12-24) joins v10: it needs a mark only new imports write, so no registered case reads otherwise.
-POLICY = "same-side-pending-v10+62d3-print-5"
+POLICY = "same-side-pending-v10+62d3-print-6"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"

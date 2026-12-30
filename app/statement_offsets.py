@@ -13,7 +13,7 @@ import re
 from . import counterparty, db, native, source_ledger, table_amount_sign, table_contracts, time_precision
 from .money import money_cents
 
-POLICY = "statement-reversal-62d3-v3"
+POLICY = "statement-reversal-62d3-v4"
 
 
 def _reference(rows):
@@ -236,7 +236,7 @@ def _current(case=None):
 
 def _availability(case, origins, sources):
     from .services import imports
-    return {key: origins[key] == "package" or imports.source_is_available(case, key) for key in sources}
+    return {key: origins[key] == "package" or imports.statement_witness(case, key) for key in sources}
 
 
 def _register(case, origins):
@@ -452,8 +452,8 @@ def restore(case):
 
 
 def ensure():
-    """Cold upgrade and witness changes. Check retention only for
-    sources used in a potential window. Do not reread a statement.
+    """Cold upgrade and witness changes. Verify bytes only for
+    sources used in a potential window. Never parse a statement here.
     """
     current, known, retained = defaultdict(dict), defaultdict(set), defaultdict(dict)
     for row in _current():

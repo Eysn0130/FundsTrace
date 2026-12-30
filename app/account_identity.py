@@ -44,7 +44,7 @@ from . import balance_chain, comparison_keys, counterparty, native
 # same_side_folds; a case read under v1 (stored only) is read again.
 # A derived policy, deliberately distinct from later upstream ledger identities.
 # Recheck earlier folds at cold open even when their original facts have not changed.
-POLICY = "ledger-identity-v2+62d3-listing-6"
+POLICY = "ledger-identity-v2+62d3-listing-7"
 
 
 class Bar(NamedTuple):
