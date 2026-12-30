@@ -5,7 +5,8 @@ look like one. The rows around them tell: a third book writes a movement with on
 not have; the two books put what went to and fro between them in different orders; an earlier transfer back stands
 in one book only, so either row may be its return; the payment came back at once and was made again, or was made
 again to another number of the payee's; or the payer's book begins and the payee's ends right beside the pair, where
-neither can show the other half. Such a pair waits for judgment. Read-only; no remark is read.
+neither can show the other half; or one of the two rows names a card that another book prints beside its own account.
+Such a pair waits for judgment. Read-only; no remark is read.
 """
 from __future__ import annotations
 
@@ -29,14 +30,35 @@ def doubted(case_id, groups, classes, numbers=None):
     books, names, joint = _books(case_id, pairs, classes, numbers)
     extents = _extents(case_id, {row["self_account"] for pair in pairs for row in pair}, numbers)
     found = set()
+    of_two = card_of_two_books(case_id, pairs, classes)
     for group in foreground.steps(groups):
         clocks = [mirror_pairs._clock(row) for pair in group for row in pair]
         around = (_Around(*({**row, "clock": mirror_pairs._clock(row)} for row in pair), books, names, joint,
                           (min(clocks), max(clocks))) for pair in group)
-        if any(one.third_book() or one.out_of_step() or one.older_return() or one.paid_again()
+        if any(payer["id"] in of_two for payer, _ in group) or any(one.third_book() or one.out_of_step() or one.older_return() or one.paid_again()
                or one.other_card() or one.beside_ends(extents) for one in around):
             found.update(payer["id"] for payer, _ in group)
     return found
+
+
+def card_of_two_books(case_id, pairs, classes):
+    """The payer record IDs of the pairs one of whose rows names a card that a book besides the two prints beside its own
+    account. Whatever a list or the other row says, such a card is no single book's: that book's file may lack the row that
+    answers this one, and the row that stands there may answer another payment (v86). A card only the two books themselves
+    print is one of theirs."""
+    from . import mirror_cards, scoped_flows
+    printed = classes.printed_cards
+    if not printed:
+        return set()
+    book = lambda account: classes.one_book.get(account, account)
+    ids = sorted({row["id"] for pair in pairs for row in pair})
+    numbers = {row["id"]: mirror_cards._whole(row["number"]) for row in db.q_raw(f"""select f.id,coalesce(nullif(e.endpoint_card,''),
+                nullif(e.endpoint_account,''),case when f.self_account=f.payer_account then f.raw_payee_account else f.raw_payer_account end) number
+            from {scoped_flows.among(case_id, ids)} f left join (select * from resolved_endpoints
+                where case_id=? and flow_id in (select unnest(?::bigint[]))) e on e.flow_id=f.id
+              and e.role=case when f.self_account=f.payer_account then 'payee' else 'payer' end where f.case_id=?""", [case_id, ids, case_id])}
+    return {payer["id"] for payer, payee in pairs if any(
+        printed.get(numbers.get(row["id"]), set()) - {book(payer["self_account"]), book(payee["self_account"])} for row in (payer, payee))}
 
 
 def _extents(case_id, accounts, numbers=None):

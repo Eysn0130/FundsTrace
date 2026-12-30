@@ -145,7 +145,10 @@ from .table_import import _ISO_CURRENCIES
 # v78: a receipt a little smaller, where both books name each other in full and no row says why, is asked too.
 # v79: v76 of the joined changes together with v77 and v78; no rule of its own.
 # v81: the same rules in train 4, whose trials also bore v80.
-POLICY = "ledger-mirror-pairs-v81"
+# v86: a payment to a card that a third book prints beside its own account waits, whatever a list or the receipt's row says of the
+# card (mirror_doubts.card_of_two_books). Once the user tells a payment and the receipt of the account a list gives its card apart,
+# the list explains that card no longer for it (mirror_cards._released). v82 to v85 belong to other changes.
+POLICY = "ledger-mirror-pairs-v86"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -4894,6 +4897,19 @@ class _Classes:
     @lazy_value
     def one_book(self):
         return mirror_relations.one_book(self.case_id)
+
+    @lazy_value
+    def printed_cards(self):
+        """{card: the books that print it beside their own account}."""
+        from . import mirror_cards
+        rows = db.q_raw(f"""select distinct {mirror_cards._KEY.format("own_card")} card,own_account from flow_source_cards
+            where case_id=? and own_card<>own_account""", [self.case_id])
+        books = mirror_cards._books(self.case_id) if rows else {}
+        found = defaultdict(set)
+        for row in rows:
+            if card := mirror_cards._whole(row["card"]):
+                found[card].update(self.one_book.get(account, account) for account in books.get(row["own_account"], ()))
+        return dict(found)
 
     @lazy_value
     def _list_sizes(self):
