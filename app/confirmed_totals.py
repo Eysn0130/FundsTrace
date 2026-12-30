@@ -965,10 +965,40 @@ def _standing(case_id, source, params):
     from . import funds_projection
     received, made = defaultdict(set), defaultdict(set)
     if known := in_question(read):
+        # A fully covered payment vanishes from ordinary_facts. A fee
+        # residual also loses the payee. Those are presentation choices.
+        # Keep the selected original leg as evidence of the same named
+        # payment at the same endpoint. Never consult unselected records.
+        units = read.questions.settled_units
+        sql = "select id,payer_account payer,payee_account payee,false support from ordinary_facts"
+        if units:
+            sql += """ union all
+                select o.id,o.payer_account,o.payee_account,true
+                from selected_observations o join _funds_covered v
+                  on o.case_id=v.case_id and coalesce(o.fact_rep_id,o.id)=v._funds_share
+                where v.named and not v.exchanged and o.fact_status<>'confirmed'"""
+        # Group by the first booked fact on each side. Facts in settled
+        # groups are disjoint. Do not hash an entire payroll per endpoint.
+        selected, covered = set(), []
         for row in db.q_raw(funds_projection.totals_cte(f"select f.* from ({source}) f where f.id in (select unnest(?::bigint[]))")
-                            + "select id,payer_account payer,payee_account payee from ordinary_facts", [*params, known]):
-            received[row["payee"]].add(row["id"])
-            made[row["payer"]].add(row["id"])
+                            + sql, [*params, known]):
+            flow = row["id"]
+            unit = units.get(read.questions.fact_of.get(flow))
+            key = (unit[0][0], unit[1][0]) if unit else None
+            if row["support"]:
+                if key:
+                    covered.append((row, key))
+                continue
+            received[row["payee"]].add(flow)
+            made[row["payer"]].add(flow)
+            if unit:
+                selected.add((key, row["payee"], "in"))
+                selected.add((key, row["payer"], "out"))
+        for row, key in covered:
+            if (key, row["payee"], "in") in selected:
+                received[row["payee"]].add(row["id"])
+            if (key, row["payer"], "out") in selected:
+                made[row["payer"]].add(row["id"])
     return received, made
 
 
