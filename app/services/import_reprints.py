@@ -361,6 +361,30 @@ def page_heads(plan, by_position, sheets_of, taken):
     return proved, asked
 
 
+def told_two(case, plan, pairs):
+    """Those of ``pairs`` (positions of two rows of the upload) that the user's standing answer calls two payments."""
+    if not pairs:
+        return set()
+    from app import same_side_pairs
+    decisions = same_side_pairs._decisions(case)
+    replaced = {decision["supersedes"] for decision in decisions}
+    decisions = [decision for decision in decisions if decision["decision_id"] not in replaced and decision["actor"] == "user"]
+    digests = {member["member_path"]: member["sha256"] for member in plan["members"]} if decisions else {}
+    found = set()
+    for pair in pairs:
+        one, other = ((digests.get(entry["member_path"]), entry["source_row"]) for pos in pair for entry in [plan["records"][pos - 1]])
+        said = None
+        for decision in decisions:
+            left, right, group = ({identity[3:] for identity in decision[side]} for side in ("left", "right", "group"))
+            if one in left and other in right or one in right and other in left:
+                said = decision["verdict"]
+            elif {one, other} <= group and decision["verdict"] == "separate":
+                said = "separate"
+        if said == "separate":
+            found.add(pair)
+    return found
+
+
 def _runs_on(plan, by_position, first, rest, tail):
     """Whether the balances prove that the rows ``tail``, the last of ``first``, were not paid a second time right after.
 

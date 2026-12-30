@@ -2055,6 +2055,10 @@ def _reread_pass(case_id, gives_way, left):
                     lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
                         where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
                           and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
+                    from .import_posting_overlap import PAGE_ANSWER_REASON
+                    # An answer that stands although the original speaks against it.
+                    lost += db.q_raw("""select count(*) n from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
+                        and contains(details_json->>'reason',?)""", [case_id, new_ids, PAGE_ANSWER_REASON])[0]["n"]
             except BaseException as error:
                 _release(error)
                 raise
