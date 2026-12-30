@@ -95,3 +95,49 @@ For the mixed account the median difference from Enter to the first page changed
 | edge | 3 | 13 | 1 | 0 | 0 | 200 | 0 | 0 | 0 | 0 |
 | fan | 36 | 13 | 18 | 0 | 0 | 920 | 0 | 0 | 2 | 2 |
 | unknown | 7 | 13 | 1 | 0 | 0 | 440 | 0 | 0 | 0 | 0 |
+
+## Interrupted 8000 series
+
+This was the first attempt at the complete 8000 protocol. At the next Cloud session the worktree and branch were clean at `05b3a32c`. The original runner was no longer active. Its log ended after the fan visit on walk six of the last full JS profile. No 8001, access or header log existed for this queue. The intact 7999 series above remains the primary 7999 result.
+
+The original 8000 log is retained outside Git with SHA-256 `7f1953c00246d037ddd85ba0789182222dd5066cef6935b6b9891491a171eb05`. The full report rejected it as incomplete. The following checks use only original completed entries. **None are pooled with the separate fresh series.** A new pair of blocks requires one uninterrupted service because a fresh import changes the authority and a new browser loses selection and heap history.
+
+The opening streams and both reference updates were recorded for all four profiles. Each update reused 7999 nodes and all 8000 edges. The first three completed profiles each matched their opening and closing inventories of 9001 IDs and the same graph content. Each completed 910 trusted inputs, 790 page views, 35110 row appearances, 20 articles and 1410 foreground reads with 74114190 encoded body bytes. All saved page membership and sequence checks and original article checks agreed against the initial walk.
+
+| Block | Arm | View | Enter ms | Pick to open ms | Whole visit ms |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Full JS | mixed | 15497.1 / 18794.7 / 18794.7 | 15715.7 / 19000.8 / 19000.8 | 45056.9 / 56032.8 / 56032.8 |
+| 1 | Full JS | edge | 1562.1 / 2180.1 / 2180.1 | 1771.5 / 2686.5 / 2686.5 | 31196.8 / 35309.0 / 35309.0 |
+| 1 | Full JS | fan | 4378.9 / 5272.6 / 5272.6 | 4634.8 / 5546.1 / 5546.1 | 44731.1 / 51401.7 / 51401.7 |
+| 1 | Full JS | unknown | 5934.7 / 8615.3 / 8615.3 | 6114.0 / 8808.9 / 8808.9 | 17502.1 / 23532.1 / 23532.1 |
+| 1 | Rust | mixed | 15552.6 / 18446.3 / 18446.3 | 15804.5 / 18657.5 / 18657.5 | 50718.1 / 55324.7 / 55324.7 |
+| 1 | Rust | edge | 1852.6 / 2541.1 / 2541.1 | 2084.1 / 2781.1 / 2781.1 | 31242.1 / 44930.9 / 44930.9 |
+| 1 | Rust | fan | 4470.1 / 5686.5 / 5686.5 | 4716.6 / 6013.3 / 6013.3 | 51793.2 / 59103.5 / 59103.5 |
+| 1 | Rust | unknown | 6103.8 / 9812.1 / 9812.1 | 6316.1 / 10110.9 / 10110.9 | 19597.2 / 26562.8 / 26562.8 |
+| 2 | Rust | mixed | 15366.2 / 17193.5 / 17193.5 | 15558.1 / 17527.5 / 17527.5 | 47459.8 / 53897.4 / 53897.4 |
+| 2 | Rust | edge | 1796.8 / 2118.2 / 2118.2 | 2044.8 / 2359.7 / 2359.7 | 30591.9 / 35669.0 / 35669.0 |
+| 2 | Rust | fan | 4463.8 / 6321.3 / 6321.3 | 4658.5 / 6564.8 / 6564.8 | 46527.9 / 53296.8 / 53296.8 |
+| 2 | Rust | unknown | 6696.8 / 8030.8 / 8030.8 | 6882.4 / 8195.6 / 8195.6 | 18720.9 / 24754.9 / 24754.9 |
+
+Ten observations give p95 equal to worst for each view. Each completed profile has 750 later page actions, 20 article openings and 910 input and frame samples below. The RSS columns use browser / combined. Collected heap changes in bytes from first use were +1237744, +1197380 and +1225480 in row order. Documents, nodes and listeners did not change over that interval.
+
+| Block | Arm | Later pages ms | Article ms | Queue ms | Longest gap per input ms | Active MiB | Overall MiB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Full JS | 1086.4 / 2194.2 / 3991.6 | 4061.5 / 5118.0 / 5559.1 | 1.4 / 5.4 / 76.7 | 64.9 / 150.7 / 405.6 | 1238.46 / 1774.78 | 1295.24 / 1822.1 |
+| 1 | Rust | 1214.0 / 2685.8 / 4443.7 | 5287.1 / 7363.5 / 7436.5 | 1.6 / 7.8 / 65.6 | 75.2 / 191.7 / 452.2 | 1247.95 / 1806.59 | 1321.31 / 1863.66 |
+| 2 | Rust | 1138.6 / 2305.7 / 3562.6 | 4283.0 / 5958.2 / 6493.6 | 1.5 / 6.0 / 62.7 | 72.8 / 167.1 / 496.6 | 1253.34 / 1781.52 | 1295.73 / 1852.1 |
+
+The original 170 cross-arm differences in block one were independently reproduced. Comparing Rust to itself across blocks also produced 40 node-model, 40 edge-model, 40 projection-order, 40 drawing-order and ten bitmap differences. Within each profile every walk from three through ten agreed with walk two. This does not establish a model-level cause.
+
+### Interrupted reverse full JS profile
+
+All 23 saved visits are listed as Enter / whole visit in ms. The partial run lacks a closing inventory, per-action samples, memory record and paired image checks. The last progress counter was 561 including the 23 composite intervals. No missing samples or percentiles have been inferred.
+
+| Walk | Mixed | Edge | Fan | Unknown |
+| --- | --- | --- | --- | --- |
+| 1 | 15084.6 / 52711.7 | 2149.3 / 37387.9 | 5820.3 / 63688.8 | 6813.2 / 23891.6 |
+| 2 | 17773.5 / 52064.1 | 2093.1 / 34302.3 | 5445.3 / 51503.4 | 5976.8 / 23019.9 |
+| 3 | 24059.1 / 58035.1 | 1439.0 / 36861.6 | 4634.6 / 47886.7 | 7174.5 / 21082.3 |
+| 4 | 15829.4 / 45916.6 | 1692.4 / 30027.1 | 5468.7 / 48569.0 | 6217.1 / 18923.1 |
+| 5 | 17525.6 / 54100.7 | 1553.6 / 32188.5 | 4788.2 / 47465.7 | 5627.3 / 19998.9 |
+| 6 | 21968.3 / 60842.6 | 1742.7 / 42669.3 | 6421.8 / 58820.7 | — |

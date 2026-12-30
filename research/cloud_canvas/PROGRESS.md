@@ -137,3 +137,11 @@ The 8000 test started after 7999 finished. Next verify the full stream and refer
 [The first paired profiles at 8000](PAGING.md#first-natural-block-at-8000) matched all page and article checks. They had 170 visual and order differences. Both model digests differed on every view. All fan images differed. Later-page p95 reached 2194.2 ms for full JS and 2685.8 ms for Rust. Three profiles so far have verified one opening stream and two reference replies apiece, each reusing 7999 node and all 8000 edge rows.
 
 The new compact item overlap check passed alongside all eight prior comparator tests and the five projection tests. The live order control remains pending. Next validate the reversed block, the full 8001 trial and the subsequent access checks. The ongoing timing profiles are unchanged. The remaining diagnostic, visual, edit, interaction, memory and regression plan continues.
+
+## M76 · 2026-12-30 UTC · reconciliation at 05b3a32c
+
+The owned checkout matched the remote at `05b3a32c40607a6fd7dd55bc47e8daafcc59a18c`, tree `c0dcc4094e12c4279a0d3e7f3db62f4b6772a42a`. The focus, direct pan and account diagnostics were already committed. No changes were pending and no old browser runner survived. V6 still matched its recorded binary digest. The 7999 log still validated. The 8001 and subsequent jobs had no logs.
+
+[The interrupted 8000 series](BOUNDARY.md#interrupted-8000-series) preserves the first pair, the entire second Rust profile and all 23 saved visits of the reverse full JS profile. The full protocol refused the incomplete log. The per-profile checks and independent table verification passed. The two Rust profiles also differed on 170 fields against each other, including all ten fan images. No causal attribution yet.
+
+A separate fresh service is running both 8000 blocks from the beginning to keep a single authority and complete browser histories. Its results stay separate. The 8001 run follows serially. Next verify both strict reports, then cross the two real projection orders on both renderers and continue the independent source, clarity, input, edit, memory and regression trials.
