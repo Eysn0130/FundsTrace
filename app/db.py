@@ -47,6 +47,26 @@ def _violation(kind, *, product_only=False):
         diagnostics.record("database_lock_order", code=kind, site=site)
 
 
+class cached_read:
+    """A lazy value on one short-lived case reader.
+
+    Do not hold a descriptor lock across a DB read. Another instance
+    may need this property while holding the writer lock we need next.
+    Concurrent reads of the same instance can compute twice. Only a
+    successful result is kept and the first published result wins.
+    """
+
+    def __init__(self, read):
+        self.read = read
+        self.__doc__ = read.__doc__
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        value = self.read(instance)
+        return vars(instance).setdefault(self.read.__name__, value)
+
+
 class _WritersLock:
     """The writers' lock. Taken within a read snapshot it waits for a writer that waits for the snapshot
     to end (``read_snapshot`` holds ``_read_admission``, which a writer takes after this lock)."""

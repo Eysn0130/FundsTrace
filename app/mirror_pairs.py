@@ -60,7 +60,6 @@ from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
-from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 from itertools import accumulate
@@ -1996,7 +1995,7 @@ class _VoucherCounts:
     def __init__(self, case_id, source):
         self.case_id, self.source = case_id, source
 
-    @cached_property
+    @db.cached_read
     def numbers(self):
         counts = defaultdict(Counter)
         for row in _card_inputs(self.case_id, self.source):
@@ -3934,15 +3933,15 @@ class _Classes:
         self.order = {}
         self.stable(set(self.kept) | set(self.kept.values()))
 
-    @cached_property
+    @db.cached_read
     def ledger_claims(self):
         return mirror_relations.ledger_claims(self.case_id)
 
-    @cached_property
+    @db.cached_read
     def reversals(self):
         return _reversals(self.case_id)
 
-    @cached_property
+    @db.cached_read
     def pending_rows(self):
         # One rebuild can reopen disputed pairs. Only the candidate records
         # are fixed; each pass selects its own rows and recomputes their order.
@@ -3953,14 +3952,14 @@ class _Classes:
         from .mirror_candidates import Roster
         return self.books.retained(self.case_id) if isinstance(self.books, Roster) else None
 
-    @cached_property
+    @db.cached_read
     def pending_coverage(self):
         # Each own ledger is one of the two endpoints. Include both ends
         # even for records the first pass holds out of a date-only check.
         return _coverage(self.case_id, {row[side] for row in self.pending_rows
                                        for side in ("payer_account", "payee_account")}, self.ledger)
 
-    @cached_property
+    @db.cached_read
     @db.read_lock()
     def reused_serial_rows(self):
         """A repeated number in one issuing account, side and source region.
@@ -4032,7 +4031,7 @@ class _Classes:
         affected = {scope for (scope, _), rows in observations.items() if _different_postings(rows)}
         return {flow_id for scope in affected for flow_id in supports[scope]}
 
-    @cached_property
+    @db.cached_read
     def reused_numbers(self):
         """``reused_numbers`` of the case, read once per rebuild."""
         return reused_numbers(self.case_id, self.books, self.rep)
@@ -4040,7 +4039,7 @@ class _Classes:
     def serial_reused(self, payer, payee):
         return any(row["id"] in self.reused_serial_rows or row["id"] in self.reused_numbers for row in (payer, payee))
 
-    @cached_property
+    @db.cached_read
     def books(self):
         if self._indexed:
             from .mirror_candidates import Roster

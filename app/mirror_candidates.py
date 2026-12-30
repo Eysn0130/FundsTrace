@@ -6,7 +6,6 @@ scope, time, order, balance, decisions and competition checks.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
-from functools import cached_property
 
 from . import db, mirror_relations, native
 
@@ -124,7 +123,6 @@ class Roster(dict):
     def __init__(self, case_id, accounts):
         super().__init__(accounts)
         self.case_id = int(case_id)
-        self._transaction = None
 
     def may_meet(self):
         """Negative proof for an unjudged case, before building the roster.
@@ -150,14 +148,18 @@ class Roster(dict):
     def retained(self, case_id):
         # Each roster belongs to the non-writing candidate phase of one
         # mirror rebuild. No suppressed reader may escape the outer write.
-        if (self.case_id == int(case_id) and self._transaction is not None
-                and self._transaction is getattr(db._transaction_state, "after", None)
+        reading = vars(self).get("_reading")
+        if (self.case_id == int(case_id) and reading is not None and reading[2] is not None
+                and reading[2] is getattr(db._transaction_state, "after", None)
                 and db._lock._is_owned() and getattr(db._transaction_state, "depth", 0)):
-            return self._numbers
+            return reading[1]
 
-
-    @cached_property
+    @property
     def selection(self):
+        return self._reading[0]
+
+    @db.cached_read
+    def _reading(self):
         from .mirror_pairs import _CURRENCIES_SQL
         cid = self.case_id
         roster = native.core.MirrorRoster()
@@ -202,10 +204,10 @@ class Roster(dict):
                 collect(batch)
                 populated = True
         output = roster.complete()
-        self._numbers = roster
-        if populated and together:
-            self._transaction = db._transaction_state.after
-        return output
+        # A concurrent first read may have completed in the meantime.
+        # Publish its result, serial index and owner as a single value.
+        transaction = db._transaction_state.after if populated and together else None
+        return output, roster, transaction
 
     def _read(self, ids, fields):
         found = []
@@ -237,8 +239,9 @@ class Roster(dict):
 
     def repeated(self, rep):
         from .mirror_pairs import _plain_serial
-        ids = self.selection[3]
+        selection, numbers, _ = self._reading
+        ids = selection[3]
         representatives = {key: kept for key in ids if (kept := rep(key)) != key}
-        ignored = {k for k, value in self._numbers.literals().items()
+        ignored = {k for k, value in numbers.literals().items()
                    if _plain_serial({"trade_no": value}) is None}
-        return frozenset(self._numbers.reused(representatives, ignored))
+        return frozenset(numbers.reused(representatives, ignored))

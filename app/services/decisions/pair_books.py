@@ -2,7 +2,6 @@
 the whole case. Every answer is the one a reading for that pair alone gives: rows are shared, never conclusions.
 """
 from collections import defaultdict
-from functools import cached_property
 
 from ... import balance_chain, db, mirror_pairs, native
 from . import counterparty_numbers, evidence_pair, evidence_rows, unread_postings
@@ -29,35 +28,35 @@ class Case:
         self.case_id, self.revision = case_id, revision
         self.ids = sorted({flow_id for pair in pairs for flow_id in pair})
 
-    @cached_property
+    @db.cached_read
     def reversals(self):
         return mirror_pairs._reversals(self.case_id)
 
-    @cached_property
+    @db.cached_read
     def names(self):
         """`holder_names` of every ledger of the case."""
         return holder_names(self.case_id)
 
-    @cached_property
+    @db.cached_read
     def unread(self):
         """The `Reading` of every row the case could not enter. Raises `unread_postings.Unread`."""
         return unread_postings.readings(self.case_id)
 
-    @cached_property
+    @db.cached_read
     def members(self):
         return mirror_pairs._PairRows(self.case_id, self.ids)
 
-    @cached_property
+    @db.cached_read
     def records(self):
         rows = [row for row in evidence_rows.by_id(self.case_id, evidence_pair._ROW_SQL, self.ids)
                 if row["trade_time"] is not None or row["trade_time_utc"] is not None]
         return {int(record.id): record for record in evidence_pair._records(self.case_id, rows, evidence_pair._ENDS)}
 
-    @cached_property
+    @db.cached_read
     def _aliases(self):
         return counterparty_numbers._aliases(self.case_id)
 
-    @cached_property
+    @db.cached_read
     def _own_rows(self):
         return counterparty_numbers.own_rows(self.case_id, self.ids)
 
@@ -83,7 +82,7 @@ class Books:
         return None if any(flow_id not in found for flow_id in pair) else evidence_pair.ordered(
             self.case_id, [found[flow_id] for flow_id in pair])
 
-    @cached_property
+    @db.cached_read
     def _originals(self):
         """The original rows, each source opened once. A source refused for one row is left out: `originals` asks it
         again for the pair alone."""
@@ -101,13 +100,13 @@ class Books:
             return {flow_id: self._originals[flow_id] for flow_id in ids}
         return evidence_pair.originals(self.case_id, records)
 
-    @cached_property
+    @db.cached_read
     def _rows(self):
         rows = self.case.members.rows
         accounts = {rows[flow_id]["self_account"] for pair in self._pairs for flow_id in pair if flow_id in rows}
         return balance_chain.movement_rows(self.case_id, sorted(accounts - {None}), _COLUMNS)
 
-    @cached_property
+    @db.cached_read
     def _positions(self):
         # Keep original row order, unknown clocks and cross-ledger
         # witnesses. The index is strictly local to this revision/share.
