@@ -39,6 +39,16 @@ it('takes a direction only on the rows of the review table whose original leaves
   expect(own.answerRowDirections).toHaveBeenCalledExactlyOnceWith('SYN-SOURCE',{rows:[{member_path:'table.csv',source_row:3,direction:'in'}]},expect.any(AbortSignal));
 });
 
+it('keeps what the original shows beside the direction the user gave',async()=>{
+  const proof='余额变动与原表写明的收付相反；由用户指定为收入';
+  const rows=[{...record(3,'imported',{direction:'in',answered:true}),details:{sign_convention:proof}}];
+  render(<ImportReview client={client({importReview:vi.fn(async(source:string)=>review(source,rows))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={vi.fn()}/>);
+  const answered=await screen.findByRole('combobox',{name:'原始第 3 行收付方向'}) as HTMLSelectElement;
+  expect(screen.getByTitle(proof)).toBe(answered);
+  // The answer can still be taken back.
+  expect([answered.value,[...answered.options].map(item=>item.value)]).toEqual(['in',['','in','out']]);
+});
+
 it('offers no direction in a review nobody can write to',async()=>{
   render(<ImportReview client={client({answerRowDirections:undefined,importReview:vi.fn(async(source:string)=>review(source,[record(3,'unresolved',open)]))})}
     scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={vi.fn()}/>);
@@ -57,6 +67,19 @@ it('settles the rows of the case one by one, the next one in the import that rep
   fireEvent.change(second,{target:{value:'in'}});
   await waitFor(()=>expect(settled).toHaveBeenCalledTimes(2));
   expect(vi.mocked(own.answerRowDirections!).mock.calls.map(call=>call[0])).toEqual(['a'.repeat(32),NEXT]);
+});
+
+it('asks of a row whose direction is told whether it counts, beside those that ask their direction',async()=>{
+  const page=listed(),answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true}));
+  const own=client({answerImport:answerImport as never,rowDirections:vi.fn(async()=>({...page,items:[{...page.items[0],row_status:{field:'status' as const,value:null,candidates:['counted' as const,'not_counted' as const]}},page.items[1]]}))}),settled=vi.fn();
+  render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={settled} onClose={vi.fn()}/>);
+  const counts=await screen.findByRole('combobox',{name:'合成.csv原始第 3 行是否计入',hidden:true}) as HTMLSelectElement;
+  expect(screen.queryByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true})).toBeNull();
+  fireEvent.change(counts,{target:{value:'not_counted'}});
+  await waitFor(()=>expect(settled).toHaveBeenCalledTimes(1));
+  expect(answerImport).toHaveBeenCalledWith('a'.repeat(32),{answers:[{member_path:'table.csv',source_row:3,field:'status',value:'not_counted'}]},expect.anything());
+  await waitFor(()=>expect(counts.value).toBe('not_counted'));
+  expect(own.answerRowDirections).not.toHaveBeenCalled();
 });
 
 it('says why a direction was refused and reads the rows again',async()=>{
@@ -82,4 +105,65 @@ it('goes on with the rows that moved up when some of a page were answered, and k
   expect(own.rowDirections).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole('button',{name:'下一页'}));
   await waitFor(()=>expect(own.rowDirections).toHaveBeenLastCalledWith(2,expect.any(AbortSignal)));
+});
+
+it('takes whose account stands above a table on the row that asks, and takes the answer back',async()=>{
+  const own=[{column:1,header:'交易金额',value:'50.00',fields:['amount']},{column:2,header:'账号',value:'SYN-ABOVE',fields:['self_account']}];
+  const rows=[{...record(3,'imported'),original:own,table_account:{value:null}},record(4,'imported')];
+  const answered=[{...record(3,'unresolved'),table_account:{value:'dealings' as const}},record(4,'unresolved')];
+  const answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true})),replaced=vi.fn();
+  const shown=render(<ImportReview client={client({answerImport,importReview:vi.fn(async(source:string)=>review(source,rows))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const asks=await screen.findByRole('combobox',{name:'原始第 3 行表上方的账号'}) as HTMLSelectElement;
+  expect([screen.getAllByRole('combobox').length,asks.value,[...asks.options].map(item=>item.value)]).toEqual([1,'',['','statement','dealings']]);
+  // The number it is about stands with it, beside the direction.
+  expect(asks.closest('td')?.textContent).toContain('SYN-ABOVE');
+  const heads=screen.getAllByRole('columnheader').map(head=>head.textContent);
+  expect(heads.findIndex(text=>text?.includes('本方账号'))-heads.findIndex(text=>text?.includes('交易方向'))).toBe(1);
+  fireEvent.change(asks,{target:{value:'dealings'}});
+  await waitFor(()=>expect(replaced).toHaveBeenCalledWith(expect.objectContaining({import_id:NEXT,stage:'done'})));
+  expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:3,field:'account',value:'dealings'}]},expect.any(AbortSignal));
+  shown.unmount();
+  // Where no row of the table counts any more, the column that takes the answer back still stands.
+  render(<ImportReview client={client({answerImport,importReview:vi.fn(async(source:string)=>({...review(source,answered),counts:{all:2,review:2,accepted:0}}))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const given=await screen.findByRole('combobox',{name:'原始第 3 行表上方的账号'}) as HTMLSelectElement;
+  expect(given.value).toBe('dealings');
+  fireEvent.change(given,{target:{value:''}});
+  await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:3,field:'account',value:null}]},expect.any(AbortSignal)));
+});
+
+it('says the same for every account of the table that asks, and takes all of them back at once',async()=>{
+  const answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true})),replaced=vi.fn();
+  const own=client({answerImport,importReview:vi.fn(async(source:string)=>review(source,[record(3,'imported',{...open,accounts:3}),record(4,'imported',{direction:'in',answered:true,accounts:12}),record(5,'imported',open)]))});
+  render(<ImportReview client={own} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const asks=await screen.findByRole('combobox',{name:'原始第 3 行收付方向'}) as HTMLSelectElement;
+  const values=(row:number)=>[...(screen.getByRole('combobox',{name:`原始第 ${row} 行收付方向`}) as HTMLSelectElement).options].map(item=>item.value);
+  expect([values(3),values(4),values(5)]).toEqual([['','in','out','all:in','all:out'],['','in','out','all:','all:out'],['','in','out']]);
+  expect([...document.querySelectorAll('optgroup')].map(group=>group.label)).toEqual(['本表 3 个账号相同','本表 12 个账号相同']);
+  fireEvent.change(asks,{target:{value:'all:in'}});
+  await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:3,field:'direction',value:'in'}],accounts:3},expect.any(AbortSignal)));
+  await waitFor(()=>expect(replaced).toHaveBeenCalledOnce());
+  await waitFor(()=>expect(asks.disabled).toBe(false));
+  fireEvent.change(screen.getByRole('combobox',{name:'原始第 4 行收付方向'}),{target:{value:'all:'}});
+  await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:4,field:'direction',value:null}],accounts:12},expect.any(AbortSignal)));
+  expect(own.answerRowDirections).not.toHaveBeenCalled();
+});
+
+it('takes whether a row counts, or which row of a pair, and shows what the original says against the answer',async()=>{
+  const rows=[{...record(3,'imported'),row_status:{field:'status' as const,value:null,candidates:['counted' as const,'not_counted' as const],reason:'交易状态认不出'}},record(4,'imported'),
+    {...record(5,'non_transaction'),row_status:{field:'status' as const,value:'not_counted' as const,candidates:['counted' as const,'not_counted' as const],against:'原件现在照常计入'}},
+    {...record(6,'imported'),row_status:{field:'status' as const,value:null,candidates:['both_counted' as const,'neither_counted' as const,'other_not_counted' as const]}},
+    {...record(7,'non_transaction'),original:null},{...record(8,'unresolved'),row_status:{field:'rows' as const,value:null,candidates:['counted' as const,'not_counted' as const]}}];
+  const answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true})),replaced=vi.fn();
+  render(<ImportReview client={client({answerImport,importReview:vi.fn(async(source:string)=>review(source,rows))})} scopeSignal={signal()} sourceId="SYN-SOURCE" memberPath="table.csv" onReplaced={replaced}/>);
+  const asks=await screen.findByRole('combobox',{name:'原始第 3 行是否计入'}) as HTMLSelectElement;
+  expect(screen.getAllByRole('combobox')).toHaveLength(4);
+  expect([...asks.options].map(item=>item.text)).toEqual(['待定','计入','不计入']);
+  expect([...(screen.getByRole('combobox',{name:'原始第 8 行是否计入'}) as HTMLSelectElement).options].map(item=>item.text)).toEqual(['待定','整段计入','整段不计入']);
+  expect(screen.getByTitle('交易状态认不出')).toBe(asks);
+  expect([...(screen.getByRole('combobox',{name:'原始第 6 行是否计入'}) as HTMLSelectElement).options].map(item=>item.text)).toEqual(['待定','两行都计入','两行都不计入','只计入本行']);
+  expect(screen.getByText('原件现在照常计入').closest('tr')?.getAttribute('data-record')).toBe('4');
+  expect(screen.getAllByText('原始单元格不可用')).toHaveLength(1);
+  fireEvent.change(screen.getByRole('combobox',{name:'原始第 5 行是否计入'}),{target:{value:''}});
+  await waitFor(()=>expect(replaced).toHaveBeenCalledTimes(1));
+  expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:5,field:'status',value:null}]},expect.any(AbortSignal));
 });

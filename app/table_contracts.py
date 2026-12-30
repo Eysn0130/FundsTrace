@@ -144,7 +144,7 @@ def validate_details(details, disposition, reason=None):
     present = DETAILS_FIELDS.intersection(details)
     if not present:
         return (disposition in {"auxiliary", "non_transaction", "unresolved"} and reason in {
-            "preamble", "blank_record", "repeated_header", "unknown_table", "row_width", "region_mapping_conflict"})
+            "preamble", "blank_record", "repeated_header", "unknown_table", "row_width", "region_mapping_conflict", "left_out_by_user"})
     if (not {"source_contract", "contract_sha256", "amount_model", "candidate_scope"} <= present
             or details.get("source_contract") != VERSION
             or not re.fullmatch(r"[0-9a-f]{64}", details.get("contract_sha256", ""))

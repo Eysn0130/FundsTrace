@@ -44,9 +44,13 @@ VERSION = 1
 FLAGS = "_direction_values_v1"
 # What the user said the open columns of the other party hold (`RepreviewRequest.party_columns`).
 PARTIES = "_party_columns_v1"
-# The rows the user gave a direction (`RowDirectionsRequest`): [{member_path, source_row, direction}].
+# What the user said at single rows (`import_answers`): [{member_path, source_row, direction}], and for every other
+# question [{member_path, source_row, field, value, at}].
 ROWS = "_row_directions_v1"
 # In an import that only gives rows a direction, or takes it back: [[member_path, source_row, direction or None]].
+STATUS = "status"    # the field of an answer in ROWS that says whether a row counts
+PARTS = "rows"        # the field that says whether the rows of a table that may be another table's count
+ACCOUNT = "account"  # the field of an answer in ROWS that says whose account stands above a table
 ANSWERING = "_row_directions_given_v1"
 # With it: the registration the first of these answers replaced.
 FIRST_READING = "_row_directions_first_v1"
@@ -87,7 +91,20 @@ def region_readings(request):
     if stated := request.get(PARTIES):
         found["party_uses"] = {_flag_place(item): item["use"] for item in stated}
     if answers := request.get(ROWS):
-        found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers}
+        found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers if "direction" in item}
+        found["table_accounts"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ACCOUNT}
+        found["part_counts"] = {
+            (item["member_path"], line): (item["value"], item["source_row"])
+            for item in sorted((item for item in answers if item.get("field") == PARTS), key=lambda item: item["at"])
+            for first, last in item["lines"] for line in range(first, last + 1)}
+        found["row_counts"] = counts = {}
+        for item in sorted((item for item in answers if item.get("field") == STATUS), key=lambda item: (item["at"], "other" in item)):
+            # The last word holds where one row was answered at itself and at the row that names it.
+            path, row, value = item["member_path"], item["source_row"], item["value"]
+            counts[path, row] = "not_counted" if value in ("not_counted", "neither_counted") else "counted", None
+            if "other" in item:
+                counts[path, item["other"]] = "counted" if value == "both_counted" else "not_counted", row
+        found["confirmed_counts"] = {(item["member_path"], item["source_row"]) for item in answers if item.get("confirmed")}
     return found or None
 
 
@@ -153,7 +170,7 @@ def kept_rows(import_id):
 
 def check_rows(request, plan):
     """An import that only gives rows a direction writes nothing where one of them does not read as given."""
-    given = {(path, row): way for path, row, way in request.get(ANSWERING, ())}
+    given = {(path, row): way for path, row, way in request.get(ANSWERING, ()) if way != ""}   # "": of another field
     if not given:
         return
     read = {}

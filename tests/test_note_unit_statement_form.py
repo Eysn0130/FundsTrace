@@ -498,14 +498,16 @@ def test_a_table_scale_without_one_distinct_original_amount_column_holds_the_reg
 @pytest.mark.parametrize("note,where", [("本行开具的各笔流水金额以万元列示", "表尾"),
                                        ("导出金额 = 原值 ÷ 100", "表尾"),
                                        ("Amounts in billions of CNY", "表尾")])
-def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, database, make_case, note, where):
+def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, database, make_case, monkeypatch, note, where):
     raw = astra_table(note, where)
     cid = make_case("Synthetic R1 ambiguous scale")
-    with unit_statement_reading.reading(False):
-        view = preview(client, cid, raw)
-    _former(database, view)
-    job = complete(client, cid, view)
-    assert (job["stage"], job["error_code"]) == ("error", unit_statement_reading.REPREVIEW), job
+    with monkeypatch.context() as older:
+        older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
+        with unit_statement_reading.reading(False):
+            view = preview(client, cid, raw)
+        _former(database, view)
+        job = complete(client, cid, view)
+        assert (job["stage"], job["error_code"]) == ("error", unit_statement_reading.REPREVIEW), job
     view = preview(client, cid, raw)
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 0, job

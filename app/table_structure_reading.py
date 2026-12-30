@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v25).
+"""Ordinary statement structures read by rule (table-structure-reading-v26).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -116,13 +116,14 @@ for a new preview when the reading changes its rows (``AFFECTED``).
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+import functools
 import json
 import re
 import unicodedata
 
 
-VERSION = 25
-POLICY = "table-structure-reading-v25"
+VERSION = 26
+POLICY = "table-structure-reading-v26"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -172,7 +173,7 @@ PLAN_FLAG = "_table_structure_read"
 # unit (款项多少(元), 款项多少(万元)). It books nothing by itself; the chosen column is read in that unit.
 # v23 reads a table whose cells hold bare quotation marks (bare_quotes, table_quotes); before, the file was refused.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = tuple(range(2, 25))
+_REPLAYED = tuple(range(2, 26))
 # A version's place is its number: a gap made originals recorded under v12 be read as if by none, and what they
 # print again counted twice.
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
@@ -182,7 +183,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
-            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", POLICY)
+            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -310,6 +311,11 @@ def clocks_and_parties():
     return _since(25)
 
 
+def words_beside():
+    """Whether a column of direction words that no heading names is heard where the balances alone tell the direction."""
+    return _since(26)
+
+
 def bare_quotes():
     """F94. A replay of an earlier version refuses the file, as it did; a closed layout keeps its version in _FIXED."""
     version = _ACTIVE.get() or _FIXED.get()
@@ -401,10 +407,46 @@ SUMMARY_NAMES = frozenset(("摘要名称", "文字摘要"))
 _DESCRIBED_SINCE = {SUMMARY_DESCRIPTION: 5, **dict.fromkeys(SUMMARY_NAMES, 14)}
 
 
+# A heading that plainly names a remark, by whose or what it is (客户附言, 业务摘要, 资金来源和用途, 备注1). Not one of a
+# party, an account or a code (对方备注, 交易账户备注, 摘要代码): those say something of their own. What a bank calls the
+# transaction (交易名称, 交易代码描述) is one too.
+_REMARK = re.compile(
+    "(?:本笔|本次|交易|业务|转账|汇款|支付|付款|资金来源|资金|客户|用户|银行|行内|柜员|柜面|网银|零售|对公|存取款|存款|取款|技术|系统|"
+    "扩充|扩展|附加|补充|其他|其它|详细|原始|中文|长)*"
+    "(?:(?:摘要|附言|附注|附记|备注|用途|留言|事由)+(?:(?:附加|详细|长)?(?:信息|内容|说明|描述|文字|栏))?|(?<=交易)(?:描述|内容|说明)|(?<=附加)(?:信息|说明|内容)|(?<=补充)(?:信息|说明))[0-9一二三]{0,2}|"
+    "(?:交易|业务|记账)(?:类型|类别|种类|代码|码)?(?:名称|描述|说明)|附加描述|"
+    "(?:transaction|trans|trade|txn|payment|customer|bank)?(?:remarks?|memo|narrative|description|particulars)[0-9]?")
+
+
+def remark_columns():
+    """Whether every column whose heading plainly names a remark is read, so that no 冲正 stands there unseen."""
+    return _since(25)
+
+
+@functools.lru_cache(4096)
+def remark_heading(name):
+    """Whether a heading (_norm) plainly names a remark of the payment."""
+    return bool(_REMARK.fullmatch(re.sub("[/、,，()（）和与及_ -]", "", name)))
+
+
+def _described_since(name):
+    return _DESCRIBED_SINCE.get(name) or (25 if remark_heading(name) and not _read_before(name) else None)
+
+
+def newly_read_remark(name):
+    """Whether v25 is the first to read this heading, and it is a remark, not the bank's label of a kind (交易名称, 业务类型说明)."""
+    return _described_since(name) == 25 and not re.search("名称|代?码|类型|类别|种类|^交易(?:描述|内容|说明)", name)
+
+
+def _read_before(name):
+    from .table_import import _ALIASES, _READING_FIELDS
+    return name in _ALIASES["summary"] or name in _READING_FIELDS
+
+
 def description_column(entry):
     """A mapped description, including the column suffix on duplicate labels."""
     return (entry.get("field") == "summary"
-            and _description(entry) in _DESCRIBED_SINCE)
+            and _described_since(_description(entry)) is not None)
 
 
 def _description(entry):
@@ -417,7 +459,7 @@ def description_regions(plan):
     for entry in plan.get("mapping_evidence", ()):
         if description_column(entry):
             region = entry["member_path"], entry["header_row"]
-            found[region] = max(found.get(region, 0), _DESCRIBED_SINCE[_description(entry)])
+            found[region] = max(found.get(region, 0), _described_since(_description(entry)))
     return found
 
 
@@ -432,6 +474,7 @@ AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 SYNONYM_BASIS = "reading_header_alias"
 PARTY_BASIS = "party_word_and_values"
+CLOCK_BASIS = "clock_column_beside_its_day"
 EITHER_WAY_BASIS = "either_way_heading_over_flags"
 QUERY_OWNER_BASIS = "query_condition_owner"
 NAMED_ACCOUNT_BASIS = "own_account_in_name"
@@ -495,6 +538,23 @@ def source_name():
     return _SOURCE_NAME.get()
 
 
+_PACKAGE_NAME = ContextVar("table_structure_package_name", default="")
+
+
+@contextmanager
+def packed_in(name):
+    """The name of the package whose members are read inside the block."""
+    token = _PACKAGE_NAME.set(name or "")
+    try:
+        yield
+    finally:
+        _PACKAGE_NAME.reset(token)
+
+
+def package_name():
+    return _PACKAGE_NAME.get()
+
+
 def active():
     """False when off, True for current, or 2-13 on replay (including archive members)."""
     return _ACTIVE.get()
@@ -536,6 +596,10 @@ def plain(text):
 
 PENDING_FIELD = "pending_mapping"
 OWN_ACCOUNT_BASIS = "own_account_above_header"
+SHOP_STATEMENT = "各行同一商户、不同卡号，可能是商户的收款流水，卡号是顾客的；无法证明这是谁的流水，请指定本方账号"
+LISTED_NUMBERS = "本表没有对方列，这些账号可能是本方的，也可能是对方的（如代发工资、收费名单）；请确认：是本方账号，还是对方账号"
+LISTED_ONE_BOOK = "本表没有对方列，余额跨不同账号连续变动，像是同一本账，这些账号很可能是对方的；请确认：是本方账号，还是对方账号"
+ONE_BOOK_ACROSS = "余额跨这一列的不同号码连续变动，像是同一本账，这些号码不像本方账号；请确认：是本方账号，还是对方账号"
 PENDING_OWN_ACCOUNT = "表头上方写有多个或遮蔽的本方账号、卡号，本方账号待选定"
 # v6: an exact own-account or own-card heading of importer.OWN_IDENTITY_SYNONYMS.
 OWN_IDENTITY_BASIS = "own_identity_heading"
@@ -549,9 +613,14 @@ _ACCOUNT_LABELS = ("本方账号", "本方帐号", "本方卡号", "客户账号
 _NAME_LABELS = ("账户名称", "帐户名称", "客户名称", "客户姓名", "账户名", "帐户名", "户名", "姓名")
 # Query conditions (F48): never an own account by their label alone.
 _QUERY_LABELS = ("查询卡号", "查询账号", "查询帐号")
+# v25: read only above a table that states no number by the labels above.
+_LATER_ACCOUNT_LABELS = ("资金账号", "资金帐号", "资金账户", "资金帐户", "户口号码", "户口号", "戶口號碼", "戶口號", "賬戶號碼", "帳戶號碼", "賬戶號", "帳戶號", "賬號", "帳號")
+_LATER_NAME_LABELS = ("戶名", "賬戶名稱", "帳戶名稱", "客戶名稱", "客戶姓名", "户口名称", "戶口名稱")
+_LABELS = (("account", _ACCOUNT_LABELS), ("name", _NAME_LABELS), ("query", _QUERY_LABELS),
+           ("later account", _LATER_ACCOUNT_LABELS), ("later name", _LATER_NAME_LABELS))
 _LABELLED = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s*:\s*([^\s,;|:]+)")
-             for kind, labels in (("account", _ACCOUNT_LABELS), ("name", _NAME_LABELS), ("query", _QUERY_LABELS))}
-_BARE = {"account": frozenset(_ACCOUNT_LABELS), "name": frozenset(_NAME_LABELS), "query": frozenset(_QUERY_LABELS)}
+             for kind, labels in _LABELS}
+_BARE = {kind: frozenset(labels) for kind, labels in _LABELS}
 _ACCOUNT_VALUE = re.compile(r"[0-9A-Za-z*][0-9A-Za-z*\-]{3,63}")
 
 
@@ -569,7 +638,7 @@ _STATED_LENGTH = 200
 _DASHES = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63]")
 _INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff]")
 _LABEL_START = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s{0,20}:")
-                for kind, labels in (("account", _ACCOUNT_LABELS), ("query", _QUERY_LABELS))}
+                for kind, labels in _LABELS}
 # A label has no digit, bracket or separator, so it never takes the number's last group.
 _NEXT_LABEL = re.compile(r"[^\s,;；，、。|:/()\[\]{}<>【】*\-_0-9]{1,20}\s{0,20}:")
 _MONEY_SIGNS = {"US$": "USD", "HK$": "HKD", "NT$": "TWD", "MOP$": "MOP", "C$": "CAD", "A$": "AUD", "S$": "SGD"}
@@ -825,9 +894,14 @@ def beside_own_numbers(rows, text):
             for cell in _stated_numbers(rows, text, kind)] if whole_own_number() else []
 
 
+def without_written_times(text):
+    """A text whose days, clocks and spans are taken out, so that no figure of theirs reads as a number."""
+    return _WRITTEN_TIME.sub("；", _INVISIBLE.sub("", _DASHES.sub("-", text)))
+
+
 def states_own_number(row, text):
     """Whether a line states an own or query number by its label."""
-    return any(_stated_numbers([row], text, kind) for kind in ("account", "query"))
+    return any(_stated_numbers([row], text, kind) for kind in ("account", "query", *(("later account",) if clocks_and_parties() else ())))
 
 
 def _without_fragments(cells):
@@ -853,7 +927,7 @@ def _stated(rows, text, kind):
     and 查询账号 are not the own account. The value follows a colon in the same
     cell, or is the next written cell of a bare label.
     """
-    valid = _name_value if kind == "name" else _account_value
+    valid = _name_value if kind.endswith("name") else _account_value
     found = []
     for number, row in enumerate(rows, 1):
         cells = [unicodedata.normalize("NFKC", text(cell)).strip() for cell in row or ()]
@@ -883,6 +957,90 @@ def _replaced_number(rows, text, number):
     return None
 
 
+_THEIR_SIDE = r"(?:对方|对手|对端|收款|付款|汇款|受益|往来|转入|转出|汇入|汇出|供应|供货)"
+_OTHER_PARTY_LABEL = (rf"(?:(?:交易|实际)?{_THEIR_SIDE}(?:方|人|单位|客户|公司|企业|商|户)?(?:开户|账户|[账帐]户)?(?:户名|名称?|姓名|全称)|(?:交易)?(?:对方|对手|对端)(?:方|单位|客户|公司|企业)?(?:[账帐]户)?"
+                      rf"|(?:实际)?{_THEIR_SIDE}(?:方|人|单位|客户|公司|企业|商|户)|(?:payee|payer|beneficiary|counter\s?-?party|remitter)(?:'s)?(?:\s*name)?)(?:\s*\([^()\d]{{1,8}}\))?")
+_PARTY_STEP = re.compile(
+    rf"(?P<theirs>(?:交易)?(?:对方|对手|对端|收款|付款|往来|汇款)(?:方|人|单位|客户)?(?:银行)?(?:[账帐卡][户戶]?号码?))\s*[:]?\s*[\d*][\d* \-]{{6,}}[\d*]"
+    rf"|(?P<section>(?:交易)?(?:对方|对手|对端|收款|付款|往来)(?:方|人|单位|客户)?(?:账户)?(?:信息|资料))"
+    rf"|(?P<other>(?<![^\W\d_])(?:{_OTHER_PARTY_LABEL}))(?=\s*(?::|$)|\s)"
+    rf"|(?P<own>(?:本方|我方|本户|本人|户主|持卡人|开户人|申请人)|(?P<name>(?:客户|账户|单位|公司)(?:名称?|姓名)|户名))"
+    rf"|(?P<number>(?<![\d*])[\d*](?:[ \-]?[\d*]){{7,}}(?![\d*]))", re.I)
+_THEIR_NUMBER = re.compile(r"(?:交易)?(?:对方|对手|对端|收款|付款|往来|汇款)(?:方|人|单位|客户)?(?:银行)?[账帐卡][户戶]?号码?\s*:?\s*")
+# Behind a label of the other party: nobody in particular, as the conditions of a query print it.
+_NOBODY = re.compile(r"(?:全部|所有|不限|任意|未(?:选择?|指定|填写?)|请选择|无|空|\\N|[-—_/*.]+)(?=$|[;,|]|\s)|(?:all|any|none|null|n/?a)(?=$|[;,|]|\s+[账帐卡]|\s+a(?:/c|cc))", re.I)
+_OF_A_BANK_ONLY = re.compile(r"\s*(?:开户|所属|收款|付款)?(?:银?行|网点|机构)(?:名称?|行?号|地址)?\s*(?::.*)?", re.S)
+
+
+def _names_nobody(cells, column, end):
+    """Whether the label of another party that ends there has no name behind it (对方户名：全部 账号：…, 对方户名： 账号：…)."""
+    rest = cells[column][end:].lstrip(" :")
+    if not rest.strip():
+        after = [cell for cell in cells[column + 1:] if cell.strip()]
+        if not after:
+            return True
+        rest = after[0].strip()
+    step = _PARTY_STEP.match(rest) or re.match(r"[^\W\d_]{0,4}[账帐卡][户戶]?号码?", rest)
+    if step and step.lastgroup == "number":
+        return False  # 收款人：13800138000: the party is named by it.
+    return bool(step) or bool(_NOBODY.match(rest))
+
+
+def without_other_party(rows, text):
+    """``rows`` in the same places, without the numbers that stand behind another party's name (ruling of 2026-12-30).
+
+    对方户名：虚构乙 账号：6000…, 收款人：虚构乙 with 账号：6000… beside or below it, 对方信息 above 户名 and 账号: 账号 alone does
+    not say there whose it is, the name before it does. The holder's own name (户名, 本方) ends it, and so does a number
+    that itself says 对方账号. A label with nobody behind it (对方户名：全部) is a condition of the query and names no party."""
+    kept, state, taken = [], None, False
+    lines = [[unicodedata.normalize("NFKC", text(cell)) for cell in row or ()] for row in rows]
+    for at, row in enumerate(rows):
+        cells = lines[at]
+        written = [cell for cell in cells if cell.strip()]
+        theirs = {}  # {column: a cell of the number that the label 对方账号 before it says}
+        for column, cell in enumerate(cells):
+            if _THEIR_NUMBER.fullmatch(cell) and (after := next((later for later in range(column + 1, len(cells)) if cells[later].strip()), None)):
+                theirs[after] = True
+        if state and (taken or not written):
+            state, taken = None, False
+        carried, changed, steps = state, None, 0
+        for column, cell in enumerate(cells):
+            cut = []
+            if column in theirs and re.fullmatch(r"\s*[\d*][\d* \-]{6,}[\d*]\s*", cell):
+                state, taken = None, False
+                continue
+            for found in _PARTY_STEP.finditer(cell):
+                steps += 1
+                if found["theirs"]:
+                    state, taken = None, False
+                elif found["section"]:
+                    state, taken = "section", False
+                elif found["other"]:
+                    alone = len(written) == 1 and not cell[found.end():].strip(": ")
+                    if alone:  # A heading, unless the next line goes on with a number and no name.
+                        below = next(([cell for cell in line if cell.strip()] for line in lines[at + 1:] if any(cell.strip() for cell in line)), [""])
+                        nobody = bool(re.match(r"\s*[^\W\d_]{0,4}[账帐卡][户戶]?号码?", below[0])) and ":" in cell
+                    else:
+                        nobody = _names_nobody(cells, column, found.end())
+                    state, taken = None if nobody else "section" if alone else "name", False
+                elif found["own"]:
+                    if state == "name" or not found["name"]:
+                        state, taken = None, False
+                elif state:
+                    taken = True
+                    cut.append(found.span())
+            if cut:
+                changed = changed or list(row)
+                for start, end in reversed(cut):
+                    cell = cell[:start] + cell[end:]
+                changed[column] = cell
+        if carried == "name" and state == "name" and not taken and not (
+                steps and any(found["other"] for cell in cells for found in _PARTY_STEP.finditer(cell))) and not all(map(_OF_A_BANK_ONLY.fullmatch, written)):
+            state = None  # Another line of words stands between: what follows is no longer that party's.
+        kept.append(changed or row)
+    return kept
+
+
 def own_account(rows, text):
     """The own account that the rows above a header state, or None without one.
 
@@ -892,11 +1050,15 @@ def own_account(rows, text):
     count only where no own account is labelled; the caller decides whether
     the table lets a query condition be the own one (F48).
     """
+    if clocks_and_parties():
+        rows = without_other_party(rows, text)
     stated = _stated_numbers if whole_own_number() else _stated
     cells = stated(rows, text, "account")
     query = not cells
     if query:
         cells = stated(rows, text, "query")
+    if not cells and clocks_and_parties():
+        cells, query = stated(rows, text, "later account"), False
     if not cells:
         return None
     if whole_own_number():
@@ -921,14 +1083,14 @@ def own_account(rows, text):
     if clocks_and_parties() and not query and (newer := _replaced_number(rows, text, next(iter(numbers)))):
         # 账号：B（已销户） 新账号：A: which of the two the payments below belong to is not said.
         return {"status": "pending", "cells": [{key: cells[0][key] for key in ("row", "column", "value")}, newer]}
-    names = _stated(rows, text, "name")
+    names = _stated(rows, text, "name") or clocks_and_parties() and _stated(rows, text, "later name") or []
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
 
 
 def stated_names(rows, text):
     """Each cell of ``rows`` that states a holder by its label."""
-    return _stated(rows, text, "name")
+    return _stated(rows, text, "name") or clocks_and_parties() and _stated(rows, text, "later name") or []
 
 
 def same_own_number(first, second):
@@ -949,7 +1111,9 @@ def split_own_number(text):
 
 def stated_own_numbers(rows, text):
     """The own or query numbers some lines state whole, each by its key (number_key)."""
-    return frozenset(_number_key(cell["value"]) for kind in ("account", "query") for cell in _stated_numbers(rows, text, kind)
+    if clocks_and_parties():
+        rows = without_other_party(rows, text)
+    return frozenset(_number_key(cell["value"]) for kind in ("account", "query", *(("later account",) if clocks_and_parties() else ())) for cell in _stated_numbers(rows, text, kind)
                      if cell["whole"])
 
 
@@ -1231,8 +1395,25 @@ _OTHER_PARTY_HEADING = re.compile(r"对方|对手|对端|收付款[方人]")
 _LABEL = re.compile(r"[^\d:：,，。;；!！?？]{2,20}")
 
 
+# The same in further words (v25). 客户 and 本人 mean the own side only beside a group of the other one (_groups).
+_LATER_PARTY_GROUPS = {label + rest: party for party, labels in {
+    "本方": ("客户", "本人", "己方"), "对方": ("交易对象", "往来方", "往来单位")}.items()
+    for label in labels for rest in ("", "信息", "资料", "账户", "帐户", "账户信息", "帐户信息")}
+
+
+_KNOWN_GROUPS = {**_PARTY_GROUPS, **_LATER_PARTY_GROUPS}
+_GROUPS_ALONE = {label: party for label, party in _KNOWN_GROUPS.items() if label in _PARTY_GROUPS or party == "对方"}
+
+
+def _groups(above=()):
+    """The labels that name a side, over a header whose upper row is ``above``."""
+    if not clocks_and_parties():
+        return _PARTY_GROUPS
+    return _KNOWN_GROUPS if any(_KNOWN_GROUPS.get(label) == "对方" for label in above) else _GROUPS_ALONE
+
+
 def _names_party(label):
-    return label in _PARTY_GROUPS or bool(_OTHER_PARTY_HEADING.search(label) and _LABEL.fullmatch(label))
+    return label in _groups() or bool(_OTHER_PARTY_HEADING.search(label) and _LABEL.fullmatch(label))
 
 
 # A title that speaks of the other party (交易对手明细表) groups no columns.
@@ -1250,7 +1431,7 @@ def _party_title(label, column, above, below, spans):
     if column in spans and all(leaf in _PARTY_LEAVES for leaf in below[column - 1:spans[column]] if leaf):
         return False
     words = [match.end() for match in _PARTY_TITLE.finditer(label)]
-    return (label not in _PARTY_GROUPS and _names_party(label) and len(label) in words
+    return (label not in _groups() and _names_party(label) and len(label) in words
             and column == 1 and sum(map(bool, above)) == 1 and any(_ATTRIBUTED_ACCOUNT.fullmatch(leaf) for leaf in below))
 
 
@@ -1280,6 +1461,7 @@ def party_header(upper, lower, upper_row, merges, text):
     below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
     spans = {left: right for left, first, right, last in merges or () if first == last == upper_row and left < right}
     above = ["" if _party_title(label, column, above, below, spans) else label for column, label in enumerate(above, 1)]
+    groups = _groups(above)
     if not any(map(_names_party, above)) or not any(leaf in _PARTY_LEAVES for leaf in below):
         return None
     parent, reach = {}, []
@@ -1289,21 +1471,21 @@ def party_header(upper, lower, upper_row, merges, text):
     for column, label in enumerate(above, 1):
         if column in spans:
             covered = range(column, min(spans[column], width) + 1)
-            if label in _PARTY_GROUPS or not _names_party(label):
+            if label in groups or not _names_party(label):
                 parent.update((place, label) for place in covered)
             elif len(covered) >= sum(map(bool, below)):
                 # A title over the whole table names no group of columns.
                 continue
             else:
                 parent.update((place, None) for place in covered if below[place - 1] in _PARTY_LEAVES)
-        elif _names_party(label):
+        elif _names_party(label) or label in groups:
             taken = set()
             for covered in range(column, width + 1):
                 leaf = below[covered - 1]
                 if covered > column and above[covered - 1] or leaf not in _PARTY_LEAVES or leaf in taken:
                     break
                 taken.add(leaf)
-                parent[covered] = label if label in _PARTY_GROUPS else None
+                parent[covered] = label if label in groups else None
             reach.append((column, len(taken)))
             # The label may stand over the middle or the end of its columns.
             left, seen = [], {below[column - 1]}
@@ -1340,9 +1522,9 @@ def party_header(upper, lower, upper_row, merges, text):
         elif label is None:
             bound = True
             labels.append(written + PARTY_UNTOLD)
-        elif label in _PARTY_GROUPS and leaf in _PARTY_LEAVES:
+        elif label in groups and leaf in _PARTY_LEAVES:
             bound = True
-            labels.append(_PARTY_GROUPS[label] + _PARTY_SPELLINGS.get(leaf, leaf))
+            labels.append(groups[label] + _PARTY_SPELLINGS.get(leaf, leaf))
         elif label in _MOVEMENT_PARENTS and _child_side(leaf):
             labels.append(f"{label}·{leaf}")
         else:
@@ -1470,9 +1652,23 @@ _TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报
 _NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
 
 
+def names_side(text):
+    """Whether a cell above a heading names one side of the payments (对方, 本方信息, 交易对象)."""
+    return bool(_SIDE_WORD.search(text) or re.search("交易对象|往来", text))
+
+
+def _spaced_title(text):
+    """A title that parts the bank's name from its last word by a space (云岭村镇银行 账户交易明细, v25). What writes a
+    day with its clock, a sum or a long number behind such a space is a cell of a payment."""
+    if not clocks_and_parties() or len(text) > 60 or re.search(r"\d:\d|\d[.,]\d|\d{5}", text):
+        return False
+    *names, last = text.split()
+    return bool(names and (_TITLE.fullmatch(last) or re.fullmatch(r"(?:账户|资金)明细[表单]?", last)))
+
+
 def title_or_note(text):
     """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
     heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
     text = unicodedata.normalize("NFKC", text).strip()
     return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
-                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))
+                or (_TITLE.fullmatch(text) or _spaced_title(text)) and not _SIDE_WORD.search(text))

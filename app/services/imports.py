@@ -32,7 +32,7 @@ import anyio
 
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import case_derivation, diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import table_amount_sign
+from app import owed_tables, table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
@@ -142,6 +142,10 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
            "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
+           "answer_unread": "这一行另有内容读不出，按所选答案仍不能计入，原记录未改动",
+           "answer_pair_unread": "问题点名的另一行另有内容读不出，不能两行都计入，原记录未改动；可改选只计入本行",
+           "answer_part_unread": "按上方的表头，这一段没有一行读得出，仍不能计入，原记录未改动",
+           "answer_still_counted": "按所选答案仍会计入这一行，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -678,7 +682,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                                             _trial_members=trial_members, member_isolation=member_isolation,
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                                             narrative_decisions=narrative_decisions, amount_sign=amount_sign,
-                                            structure_reading=structure_reading, long_numbers=long_numbers,
+                                            structure_reading=structure_reading, long_numbers=long_numbers, source_name=source_name,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -2643,9 +2647,9 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
         for index, entry in enumerate(done, 1):
             names, result, found = entry
             others = set(notes) - set(found.get("notes", ()))
-            letters = set(table_archive.LETTER_NOTES.values())
-            if (found.get("defaulted") and others - letters
-                    or found.get("lone") and table_archive.LETTER_NOTES["pair"] in notes and others & letters):
+            letters, units = set(table_archive.LETTER_NOTES.values()), {note for note in others if note.startswith(table_archive.UNIT_NOTE)}
+            if (found.get("defaulted") and others - letters - units or units
+                    or found.get("lone") and others & letters):
                 if cancelled.is_set():
                     raise _PreviewCancelled()
                 _discard_ready([result["import_id"]])
@@ -4419,6 +4423,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     receipt["table_summary"]["export_limit_suspects"] = cut
                 if limits := export_limits.query_limits(session["case_id"], import_id):
                     receipt["table_summary"]["query_limits"] = limits
+            if request.get(import_column_decision.ROWS):
+                from . import import_answers
+                import_answers.write(session["case_id"], import_id, request)
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
@@ -4452,8 +4459,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
-                from . import import_row_direction_answer
+                from . import import_answers, import_row_direction_answer
                 import_row_direction_answer.require_counted(session["case_id"], import_id, request)
+                import_answers.require_status(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
@@ -5941,9 +5949,19 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 when self_account=payee_account then 'in' end way from flows
                 where case_id=? and id in (select unnest(?::bigint[])) and payer_account is distinct from payee_account''',
                 [cid, [int(item['flow_id']) for item in items if item['flow_id'] is not None]])}
+            from . import import_answers, import_row_direction_answer
+            alike = {}
+            if any(owed_tables.asks_of_an_account(item['details'].get(table_import.table_amount_sign.QUESTION))
+                   or item['details'].get(table_import.table_amount_sign.ANSWER) for item in items):
+                alike = import_row_direction_answer.accounts_alike(cid, source_id, {member_path}, json.loads(session['request_json'] or '{}'))
             for item in items:
                 if (choice := table_import.table_amount_sign.choice(item['disposition'], item['details'], booked.get(item['flow_id']))) is not None:
-                    item['row_direction'] = choice
+                    accounts = len(alike.get((member_path, item['source_row']), ()))
+                    item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
+                if (whose := import_answers.account_choice(item['details'])) is not None:
+                    item['table_account'] = whose
+                if (counted := import_answers.status_choice(item['details'], item['disposition'])) is not None:
+                    item['row_status'] = counted
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}

@@ -461,7 +461,7 @@ def test_an_undated_total_only_hands_its_balance_on(word, at):
     assert flows(plan) == [(value, "CNY") for value in column(rows, "变动金额")] and not questions(plan)
 
 
-@pytest.mark.parametrize("title", ("账户：乙 {}", "账号：人民币 {}", "账号为{}", "账号【{}】", "账号：NRA{}", "账户编号：{}", "账户编号：{}|9000.00"))
+@pytest.mark.parametrize("title", ("账户：乙 {}", "账号：人民币 {}", "账号为{}", "账号【{}】", "账号：NRA{}", "账户编号：{}"))
 def test_every_way_to_state_the_next_account_parts_the_book(title):
     first, second = ledger(), ledger(rows=6, equal=False)
     for row in second[1:]:
@@ -472,12 +472,14 @@ def test_every_way_to_state_the_next_account_parts_the_book(title):
             *([row[0], *row[2:]] for row in second[1:])]
     plan = read(rows)
     assert flows(plan)[-6:] == [(value, "USD") for value in column(second, "原币金额")]
+    assert {row["self_account"].removeprefix("NRA") for row in plan["rows"][-6:]} == {OTHER}
 
 
-def test_an_amount_beside_the_next_account_leaves_both_its_sides_to_nobody():
+@pytest.mark.parametrize("label", ("账号", "账户编号"))
+def test_an_amount_beside_the_next_account_leaves_both_its_sides_to_nobody(label):
     # By F89 such a line may as well be the total of the rows above it: whose they are is then not told.
     first, second = ledger(), ledger(rows=6, equal=False)
-    rows = [[f"账号：{OWN}", *[""] * 6], *([row[0], *row[2:]] for row in first), [f"账号：{OTHER}", "", "", "", "", "9000.00", "90000.00"],
+    rows = [[f"账号：{OWN}", *[""] * 6], *([row[0], *row[2:]] for row in first), [f"{label}：{OTHER}", "", "", "", "", "9000.00", "90000.00"],
             *([row[0], *row[2:]] for row in second[1:])]
     plan = read(rows)
     assert plan["rows"] == [] and Counter(record["reason_code"] for record in plan["records"])["missing_identity"] == 18

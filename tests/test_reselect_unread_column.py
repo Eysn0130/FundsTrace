@@ -9,7 +9,7 @@ import pytest
 
 OWN, CARD = "6200990000000000001", "6217000000000000019"
 OTHERS = [f"60009900000000000{number}" for number in range(11, 20)]
-UNREAD = "对方单位账号"
+UNREAD = "对方资金账号"
 
 
 def table(headings, count, **columns):

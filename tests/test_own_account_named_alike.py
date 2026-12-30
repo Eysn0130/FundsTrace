@@ -19,7 +19,7 @@ def table(heads, *own):
 @pytest.mark.parametrize("heads, own, expected", [
     (["交易账号", "交易卡号"], ["SYN-A", "SYN-C1"], "SYN-A"), (["交易账号", "交易卡号"], [ACCOUNT, CARD], ACCOUNT),
     (["交易卡号", "交易账号"], [CARD, ACCOUNT], ACCOUNT), (["交易账号", "交易卡号"], ["", CARD], CARD), (["交易账号", "交易卡号"], [ACCOUNT, ""], ACCOUNT),
-    (["交易账号", "交易卡号"], ["-", CARD], CARD), (["本方账号", "本方卡号"], ["SYN-A", "SYN-C1"], "SYN-A"), (["本方账号", "本方卡号"], ["虚构甲", CARD], CARD),
+    (["交易账号", "交易卡号"], ["-", CARD], CARD), (["本方账号", "本方卡号"], ["SYN-A", "SYN-C1"], "SYN-A"), (["本方账号", "本方卡号"], ["虚构甲", CARD], CARD), (["本方账号", "本方卡号"], ["Anne-Marie", CARD], CARD),
     (["账户", "卡号"], ["虚构本方公司", CARD], CARD), (["账户", "卡号"], [ACCOUNT, CARD], ACCOUNT)])
 def test_every_way_in_names_the_same_own_account(client, database, make_case, heads, own, expected):
     payload, named = table(heads, *own), {}
