@@ -1,7 +1,7 @@
 //! Bounded fast paths for ordinary statement cells. Declining leaves the
 //! versioned spelling, unit, precision and error rules to the original reader.
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 /// At most 16 integral places and two fractional places in base units.
 /// Preserve negative zero and the exponent of the Python cent quantizer.
@@ -524,7 +524,58 @@ fn mapped_amounts(cells: &Bound<'_, PyList>) -> PyResult<Vec<Option<String>>> {
     })
 }
 
+/// All header cells and literals in one page must match the first row of
+/// the entire run exactly. Do not call user equality on a workbook value,
+/// coerce two types or equate an empty string with an absent cell.
+fn same_row(left: &Bound<'_, PyAny>, right: &Bound<'_, PyAny>) -> Option<bool> {
+    let a = left.cast_exact::<PyTuple>().ok()?;
+    let b = right.cast_exact::<PyTuple>().ok()?;
+    if a.len() != 2 || b.len() != 2 {
+        return None;
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        let l = x.cast_exact::<PyTuple>().ok()?;
+        let r = y.cast_exact::<PyTuple>().ok()?;
+        if l.len() != r.len() {
+            return Some(false);
+        }
+        for (s, t) in l.iter().zip(r.iter()) {
+            if s.is_none() && t.is_none() {
+                continue;
+            }
+            if !s.is_exact_instance_of::<PyString>() || !t.is_exact_instance_of::<PyString>() {
+                return None;
+            }
+            if !s.eq(t).ok()? {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+#[pyfunction]
+fn same_statement_page(first: &Bound<'_, PyAny>, rows: &Bound<'_, PyAny>) -> PyResult<bool> {
+    crate::guarded(|| {
+        let Ok(rows) = rows.cast_exact::<PyList>() else {
+            return crate::declined();
+        };
+        if !(1..=1024).contains(&rows.len()) {
+            return crate::declined();
+        }
+        for row in rows.iter() {
+            match same_row(first, &row) {
+                Some(true) => (),
+                Some(false) => return Ok(false),
+                None => return crate::declined(),
+            }
+        }
+        Ok(true)
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(same_statement_page, m)?)?;
     m.add_function(wrap_pyfunction!(mapped_text, m)?)?;
     m.add_function(wrap_pyfunction!(mapped_amounts, m)?)?;
     m.add_function(wrap_pyfunction!(statement_language, m)?)?;

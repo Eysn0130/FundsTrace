@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 from zipfile import BadZipFile
 
-from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, same_ledger_repeat, table_archive, table_import as table, time_precision
+from app import balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, importer, native, same_ledger_repeat, table_archive, table_import as table, time_precision
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -1396,6 +1396,33 @@ def _trade_heading(item, original, mapped):
              if index < len(headings) and index < len(literals) and _cell_literal(literals[index])
              and _number_reading(_cell_literal(literals[index])) == reading}
     return found.pop() if len(found) == 1 else None
+
+
+def _identical_region(present):
+    """Can one other row stand for every peer's *input* to _unmapped_relation?
+
+    Only one physical member, region and recognized column set. Compare
+    every heading and literal to the same anchor, including the last
+    page. Unknown or heterogeneous input takes the ordinary pair walk.
+    """
+    if native.core is None or len(present) < 16:
+        return False
+    _, path, _, first = present[0]
+    if not first or len(first) < 11 or first[2] is None:
+        return False
+    try:
+        for start in range(0, len(present), 1024):
+            page = []
+            for _, member, _, row in present[start:start + 1024]:
+                if (path != member or not row or len(row) < 11 or row[0] != first[0]
+                        or row[10] != first[10] or row[2] is None):
+                    return False
+                page.append(row[2])
+            if not native.core.same_statement_page(first[2], page):
+                return False
+    except native.core.Declined:
+        return False
+    return True
 
 
 def _unmapped_relation(item, original, other, mapped):
@@ -3108,13 +3135,27 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                      if present[index][1] == path}
             return twin_rows[number]
 
-        def peers_of(item, original):
+        # Each physical row still receives its own decision. Only a pure
+        # "apart" result below repeats the very same write for every
+        # peer. Never compress a balance proof, a union, a pending
+        # question, a cross-file comparison or the later history scan.
+        uniform = (within and not archived and not container and not paid_again
+                   and not loud_rows and not bound and len(alike_rows) == 1
+                   and len(authorized) == len(present) and _identical_region(present))
+
+        def peers_of(item, original, mapped):
             """The rows a row may meet in the loop below, in their order.
 
             A peer of other facts gets no relation; unless sources compare
             their originals, the loop then leaves it at once when neither row
             is unreadable in an archive or read in alternate columns.
             """
+            if uniform:
+                other = present[1 if present[0][0] is item else 0][3]
+                relation = _unmapped_relation(item, original, other, mapped)
+                if relation is not None and relation[0] == "apart":
+                    separated(item["_source_row"], relation[1], relation[2], "同表", basis="apart")
+                    return ()
             if compare_originals or _alternate(original, None) or archived and original is None:
                 return present
             return [present[index] for index in sorted({*alike_rows[facts(item)], *loud_rows})]
@@ -3473,7 +3514,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             scope = item.get("_occurrence_scope")
             verified = collision_records[pos].verified
             mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
-            for peer, peer_member, _, other in () if pos in bound or container and pos in replays else peers_of(item, original):
+            for peer, peer_member, _, other in () if pos in bound or container and pos in replays else peers_of(item, original, mapped):
                 unreadable_member = archived and (original is None or other is None)
                 # Fact-equal rows of one standalone table: the cells no field
                 # reads say whether they are one posting or two (ruling D3).

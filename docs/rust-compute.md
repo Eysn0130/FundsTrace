@@ -155,3 +155,11 @@ out=$(mktemp -d)
 交易按本方、币种和原记账时刻排序。`app/statement_offsets.py` 在原生分支把账本序号、微秒时刻、收付分值、余额分值和冲正标记交给 `returning_movements`。每页至多 8192 行，另带上页最后五行。检查四笔及首尾同刻竞争，跨页的最后两个候选等到下一页。空余额、同刻并列或加法越界均不能成立。Rust 返回候选位置，Python 按原件和现有认定核查，统一使用当前的有效流水投影。独立分支用 Python 整数差复算。
 
 将 `FUNDS_TRACE_NATIVE` 分别设为 `1` 和 `0`，运行 `.venv/bin/python scripts/test.py tests/test_statement_offsets.py tests/test_upgrade_receipt_time.py`。前者还要验证产品导入确实调用原生窗口。详见[金额契约](money-contract.md)。升级测量把余额窗口、登记、合格对数和慢锁等候分列，只记录固定操作名和数值。
+
+### 完全相同的同表原格
+
+同表同刻的收付可能是多笔。预览和写入仍给每一条物理原行自己的判断、说明和去向。单个成员、同一表区、相同规范事实、相同识别列且至少 16 条时，`same_statement_page` 每次最多比对 1024 行。每页都与整组第一行比较，逐列核表头和字面量，保留空值、前导零、宽窄字形和空白的区别。不是精确的字符串或空值则退回原读法。无抽样和摘要替代。
+
+仅当每个对手在未映射单元格比较中的输入完全相同，且原规则要求把本行和每个对手分开登记，才把本行反复写同一说明的工作合为一次。没有合并这些行。同表的唯一指令号、余额、疑问与裁决仍由原规则处理。压缩包、跨件历史、异表区、还原后再付、另种映射与匹配候选仍走完整核对。
+
+分别用 `FUNDS_TRACE_NATIVE=1` 和 `FUNDS_TRACE_NATIVE=0` 运行 `.venv/bin/python scripts/test.py tests/test_native_repeated_rows.py tests/test_booking_clocks.py::test_dense_clock_review`。检查末页最后一格、逐笔来源、首末竞争、重传、冷开和实际调用。独立读法保留原有两两比较。
