@@ -1777,7 +1777,8 @@ class Flows:
 
     def _days_alone(self, db, stamps):
         """Of these records and times, the records whose original leaves the clock open. Such a day is kept as its midnight
-        and is told as the day alone, never as 00:00:00."""
+        and is told as the day alone, never as 00:00:00. A midnight the original writes among other clocks stays
+        (`case_database.written_midnights`)."""
         midnight = [flow for flow, when in stamps if when and when.time() == MIDNIGHT]
         if midnight:
             # A proved instant tells its clock, whether or not the original's own cell can be read back.
@@ -1787,8 +1788,9 @@ class Flows:
             midnight = sorted(midnight)
             if self.snap.unread:
                 self.snap.clocks(midnight)
-            return set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
+            bare = set(midnight) - {row[0] for row in db.execute("""select distinct flow_no from source_records
                 where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [midnight]).fetchall()}
+            return bare - database.written_midnights(self.snap, {flow: when for flow, when in stamps if flow in bare})
         return set()
 
     def _listed(self, db, order, limit, where, params, original):
@@ -1834,7 +1836,7 @@ class Flows:
             position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
             lines.append(_cells(when, flow in days, payer, payee, currency, amount, summary, state, trade, position))
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
-                one = f"{str(when)[:10] + '（时刻不明）' if dated else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
+                one = f"{str(when)[:10] + '（时刻不明）' if dated and flow in days else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
                 first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
@@ -1979,12 +1981,15 @@ def counted(db, given):
     return db.execute(_BASE + f"select count(distinct coalesce(fact_key,'flow:'||flow_no)) from base where {where}", params).fetchone()[0]
 
 
-def times(db, given):
-    """When each payment was, one that two ledgers have told of once; an unknown time of day by its day alone."""
+def times(snap, given):
+    """When each payment was, one that two ledgers have told of once. An unknown time of day by its day alone, a midnight
+    the original writes out as it stands (`case_database.written_midnights`)."""
     where, params, _ = _where(given)
-    return [row[0] or "未写时间" for row in db.execute(_BASE + f"""select case when min("time")=date_trunc('day',min("time"))
-        and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0 then min("time")::date::varchar else min("time")::varchar end from base where {where}
-        group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()]
+    rows = snap.connection.execute(_BASE + f"""select min("time"), min("time")=date_trunc('day',min("time"))
+        and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0, list(flow_no) from base where {where}
+        group by coalesce(fact_key,'flow:'||flow_no) order by 1 nulls last""", params).fetchall()
+    written = database.written_midnights(snap, {flow: when for when, bare, flows in rows if bare for flow in flows})
+    return ["未写时间" if when is None else str(when.date() if bare and written.isdisjoint(flows) else when) for when, bare, flows in rows]
 
 
 def other_side(db, number, side):
