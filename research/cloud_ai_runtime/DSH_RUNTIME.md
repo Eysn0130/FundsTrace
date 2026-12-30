@@ -1073,3 +1073,12 @@ a root cause, delivered review or disposition. Keep it separate from
 both 1,800-second histories, issuer mixed replies and bounded stream
 prefixes. No replay, subclass normalization, scoring or financial
 action in this runtime study.
+
+### V6 retrieval observation
+
+[The measured V6 study](ft25/KNOWLEDGE.md#v6--measured-lookup-packing)
+preserved full vector bytes, rival ordering and revocation on 300
+synthetic queries, including withdrawals. The end-to-end wall
+difference was dominated by unequal cold setup. This is a separate
+retrieval result. It supplies no investigation terminal, decision
+authority or performance credit on the two historical timeout cases.

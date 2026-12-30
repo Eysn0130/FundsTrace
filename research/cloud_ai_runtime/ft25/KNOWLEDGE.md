@@ -703,3 +703,69 @@ the registered uniqueness check. Text counts alone cannot establish
 duplicate records or explain the carrier. Retain all three ambiguous
 results, no inferred rank or automatic adoption. No business verification.
 A different Linux importer or client must requalify separately.
+
+## V6 · measured lookup packing
+
+The [four-arm receipt](../evidence/ft25_cohorts.json) covers the
+registered CPU order. Both modes answered **144 of 144** eligible
+lookups correctly and withheld all six withdrawn queries after native
+return. Per order, all 75 vector hashes, input hashes and token counts
+matched, as did the three source vectors, all 72 released full rankings,
+all 72 citations and the denial. The reverse-order self comparisons
+also matched. Each arm started one worker. No timeout, stale release,
+survivor or memory limit event. There is no financial write measurement.
+
+| Position | Full wall s | Setup s | 24 positive groups s | Withdrawn group s | Child CPU s |
+|---|---:|---:|---:|---:|---:|
+| single_ab | 26.222 | 8.160 | 17.226 | 0.711 | 80.231 |
+| packed_ab | 20.520 | 2.876 | 16.812 | 0.691 | 72.724 |
+| packed_ba | 20.183 | 2.746 | 16.655 | 0.661 | 71.643 |
+| single_ba | 20.428 | 2.825 | 16.736 | 0.707 | 72.232 |
+
+| Measure over both visits | Single | Packed |
+|---|---:|---:|
+| Calls including source index | 152 | 52 |
+| Input tokens | 4576 | 4576 |
+| Positive group P50 / P95 ms, 48 per mode | 705.351 / 762.576 | 690.915 / 747.220 |
+| Queue / preflight / native s | 0.012 / 0.495 / 34.997 | 0.006 / 0.475 / 34.702 |
+| Verification / load / readback s | 2.952 / 6.902 / 0.104 | 2.000 / 2.464 / 0.100 |
+| Full wall s / peak tree KiB | 46.650 / 1653016 | 40.703 / 1654204 |
+| Correct citations per full wall minute | 185.210 | 212.268 |
+| Child CPU s per correct citation | 1.0588 | 1.0025 |
+
+Packing was faster for 20 of 24 positive groups forward and 13 of 24
+in reverse. Their combined times fell by 414.371 ms and 80.946 ms,
+respectively. The apparent 14.6% wall-rate gain includes a large cold
+imbalance. Setup accounts for 5.363 of the 5.946 seconds saved. The
+first single process alone spent 5.619 s loading. File cache state was
+uncontrolled. Preserve single lookup as fallback. Treat this as support
+for an opt-in batch of three already pending inputs within one current
+grant. There is no evidence that delaying an interactive arrival to
+accumulate a group helps.
+
+### Reproduce the observation
+
+Use the original checkout below, the M69 build check above and a new
+empty trial store. On any failure retain the position and stop. Use
+only the last command for public readback with the checked-in receipt.
+
+```sh
+set -eC
+revision=3bb37b5d17e33e6ab9a45a139f762799cb7f0f2d
+binary=1c46e3e055b854f1540963ee9fe2f84775d85984384a89d6cf272c4ffae33765
+expected=11e1752d41fa6cd11e290c006f6ad08a704f66d4e0425c41923bb593c7236993
+for name in single_ab packed_ab packed_ba single_ba
+do
+  python3 -B "$P/ft25/lookup_box.py" "$R" "$name" "$binary"
+done
+python3 -B "$P/ft25/lookup_readback.py" publish "$R" "$revision" "$binary" > "$R/ft25/cohorts.public"
+file="$P/evidence/ft25_cohorts.json"
+python3 -B "$P/ft25/lookup_readback.py" verify "$file" "$revision" "$binary" "$expected"
+```
+
+Seventeen input and publication tests passed. The verified summary
+including its newline hashes to
+`edacac6c0f71b9ad78198b9a0832a0b323dfab8774d9efe56a7d86de89cd3cfa`.
+The public reader checks the original input schedule, worker profile,
+coverage, costs and digests. Only the private reader can verify actual
+vector bytes and source re-reads against the captured measurements.

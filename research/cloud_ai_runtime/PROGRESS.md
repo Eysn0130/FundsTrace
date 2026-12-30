@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M96 Close all four real V6 retrieval positions
+Verified parent 3bb37b5d17e33e6ab9a45a139f762799cb7f0f2d.
+M69 lookup 1c46e3e0, M22 4cc957b0, public receipt 11e1752d. Both
+modes 144/144 correct citations, six withdrawn, all vectors and
+ranks matched. 185.210 to 212.268 correct per minute, 90% of wall
+difference in setup. See ft25/KNOWLEDGE.md. Seventeen tests passed.
+Peer a13e3cd89da739f405b075fff265a5b3aab9205d. No jobs live.
+Next keep checkout fixed through four V7 arms in ft25/INTAKE.md.
+Verify release first. Then V8, V9 host and registered independent
+trials. Do not open or resume incomplete M22. Preserve first failures
+including pilot, pressure, timeouts, cuts and missed abstentions.
+
 ### M95 Verify both isolated V9 release builds
 Verified parent 814799d6533e9757c260e6f66fe9190500f9671a.
 M94 814799d6533e9757c260e6f66fe9190500f9671a. All three ELF copies
