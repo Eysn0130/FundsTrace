@@ -1031,7 +1031,7 @@ def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=(), wa
 
 
 def _decorate_open_rows(case_id, nodes):
-    """The rows of an account's own book that count nowhere because their direction is open: one line on its node."""
+    """The rows of an account's own book that count nowhere because their direction, or whether they count, is open: one line on its node."""
     from . import source_ledger
     waiting = defaultdict(list)
     for row in source_ledger.open_rows(case_id):
@@ -3568,7 +3568,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             if snapshot["open_rows"]:
                 pd.DataFrame([{"来源文件": row["filename"], "表区": row["member_path"], "原始行": row["source_row"],
                                "交易时间": row["written_time"], "金额": row["amount"], "币种": row["currency"] or "币种待定",
-                               "摘要": row["summary"], "收付方向": "待定，未计入资金统计", "说明": row["note"]}
+                               "摘要": row["summary"], "收付方向": "待定，未计入资金统计" if row["field"] == "direction" else "是否计入待定，未计入资金统计", "说明": row["note"]}
                               for row in snapshot["open_rows"]]).pipe(w.add, "收付待定")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):

@@ -12870,6 +12870,16 @@
             "title": "Record No",
             "type": "integer"
           },
+          "row_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowStatusChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_id": {
             "title": "Source Id",
             "type": "string"
@@ -12912,7 +12922,7 @@
       },
       "RowDirectionPage": {
         "additionalProperties": false,
-        "description": "The rows whose direction their original leaves open, the ones the user answered among them.",
+        "description": "The rows whose direction their original leaves open, or whether they count, the ones the user answered among them.",
         "properties": {
           "case_id": {
             "pattern": "^[1-9][0-9]*$",
@@ -12970,7 +12980,7 @@
       },
       "RowStatusChoice": {
         "additionalProperties": false,
-        "description": "Whether a row counts (``field`` status), or a stretch of rows that may be another table's (rows), as the user says;\n``value`` null where the row asks. ``candidates``: what may be said, of the row alone or also of the other one its\nquestion names; \"all_left_out\" alone where no heading of the table can count the stretch. ``against``: what the original, as it is read now, says otherwise.\n``reason``: why the row asks.",
+        "description": "Whether a row counts (``field`` status), or a stretch of rows that may be another table's (rows), as the user says;\n``value`` null where the row asks. ``candidates``: what may be said, of the row alone or also of the other one its\nquestion names; \"all_left_out\" alone where no heading of the table can count the stretch. ``against``: what the\noriginal, as it is read now, says otherwise. ``reason``: why the row asks.",
         "properties": {
           "against": {
             "anyOf": [

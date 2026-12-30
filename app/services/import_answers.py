@@ -13,7 +13,7 @@ details of the row it was given at (``FIELD``), so that a case package holds it.
 import json
 from typing import Callable, NamedTuple
 
-from app import db
+from app import db, table_status
 from app.table_amount_sign import ALL_LEFT_OUT, ANSWER_AGAINST, PAIR_ANSWERS, QUESTION, USER_ANSWERS as FIELD, valid_question
 
 from . import import_column_decision, import_row_direction_answer, imports
@@ -116,17 +116,22 @@ def _part_answers(value):
     return [ALL_LEFT_OUT] if value == ALL_LEFT_OUT else ["counted", "not_counted"]
 
 
-def status_choice(details):
-    """What a row says of whether it counts, or the rows it speaks for: {"field", "value", "candidates", "against", "reason"}, ``value`` None where it asks,
-    or None. ``reason``: why it asks. ``against``: what its original says otherwise, as it is read now."""
+def status_choice(details, disposition=None):
+    """What a row says of whether it counts, or the rows it speaks for: {"field", "value", "candidates", "against", "reason"},
+    ``value`` None where it asks, or None. ``disposition``: of its record; no text says "counts" of one that doesn't.
+    ``reason``: why it asks. ``against``: what its original says otherwise, as it is read now."""
     asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
     said = next((item for item in json.loads(details.get(FIELD) or "[]") if item["field"] in (PARTS, STATUS)), None)
     if said is None and asked.get("field") not in (PARTS, STATUS):
         return None
-    pair = said["value"] in PAIR_ANSWERS if said else asked["field"] == STATUS and bool(asked.get("other"))
-    return {"field": (said or asked)["field"], "value": said and said["value"],
-            "candidates": sorted(PAIR_ANSWERS) if pair else _part_answers(said["value"]) if said else asked["candidates"],
-            "against": details.get(ANSWER_AGAINST), "reason": asked["reason"] if asked and not said else None}
+    # An answer that the original speaks against asks to be confirmed (``ANSWER_AGAINST`` says what it is).
+    asks = asked.get("field") in (PARTS, STATUS)
+    against = details.get(ANSWER_AGAINST)
+    if said and not asks and said["value"] in ("counted", "both_counted", "other_not_counted") and disposition in ("non_transaction", "cancelled", "auxiliary"):
+        against = table_status.STILL_OUT.format(details.get("reason") or "")
+    return {"field": (asked if asks else said)["field"], "value": None if asks else said["value"],
+            "candidates": asked["candidates"] if asks else sorted(PAIR_ANSWERS) if said["value"] in PAIR_ANSWERS else _part_answers(said["value"]),
+            "against": against, "reason": asked["reason"] if asks else None}
 
 
 def _status_rows(case_id, source_id, places):
@@ -147,8 +152,14 @@ def _answer_status(case_id, source_id, given):
         rows = list(request.get(import_column_decision.ROWS, ()))
         kept = {(item["member_path"], item["source_row"]): item for item in rows if item.get("field") == STATUS}
         others = [item for item in rows if item.get("field") != STATUS]
-        # An answer that came with that of another print of the payment is changed where it was given.
+        # An answer that came with that of another print of the payment, or of the row that names this one, is changed
+        # where it was given.
         at = {place: tuple(kept[place]["of"]) if kept.get(place, {}).get("of") else place for place in given}
+        for place, lead in at.items():
+            if place != lead and kept[lead].get("other") == place[1] and given[place] is not None:
+                given[place] = {"counted": "both_counted", "not_counted": "other_not_counted"}.get(given[place])
+                if given[place] is None:
+                    raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
         if len(set(at.values())) != len(at):
             raise ServiceError(422, "answer_invalid", "一次只能回答同一类问题，同一原行只能回答一次")
         given = {at[place]: value for place, value in given.items()}
@@ -161,10 +172,11 @@ def _answer_status(case_id, source_id, given):
             asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
             if before is None and asked.get("field") != STATUS:
                 raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
-            other = before.get("other") if before else asked.get("other")
+            asks = asked.get("field") == STATUS
+            other = asked.get("other") if asks else before.get("other")
             if value is not None and value not in (PAIR_ANSWERS if other else ("counted", "not_counted")):
                 raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
-            if value == (before or {}).get("value"):
+            if value == (before or {}).get("value") and not (asks and value):
                 raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
             for copy in [copy for copy, item in kept.items() if tuple(item.get("of") or ()) == place]:
                 kept.pop(copy)
@@ -172,14 +184,28 @@ def _answer_status(case_id, source_id, given):
             if value is None:
                 continue
             said = {"field": STATUS, "at": now}
-            kept[place] = {"member_path": place[0], "source_row": place[1], "value": value, **said, **({"other": other} if other else {})}
+            kept[place] = {"member_path": place[0], "source_row": place[1], "value": value, **said, **({"other": other} if other else {}),
+                           # Said again of a row since read as a total: asked no more.
+                           **({"confirmed": True} if before and (asks or before.get("confirmed")) and value == "counted" else {})}
+            partner = (place[0], other) if other else None
             gone = {place} if value in ("not_counted", "neither_counted") else set()
             if value in ("neither_counted", "other_not_counted"):
-                gone.add((place[0], other))
+                gone.add(partner)
             out |= gone
-            prints = {**copied, **import_row_direction_answer._copies(case_id, source_id, gone - {place})}
-            asking = _status_rows(case_id, source_id, set(prints.get(place, ()))) if place not in gone else {}
-            for row in {place, *gone}:
+            rows_said = {place, *([partner] if partner else ())}
+            prints = {**copied, **import_row_direction_answer._copies(case_id, source_id, rows_said - {place})}
+            asking = _status_rows(case_id, source_id, {copy for row in rows_said - gone for copy in prints.get(row, ())})
+            if partner:
+                # What was said of the other row before gives way, and its row shows what holds now.
+                if partner in given:
+                    raise ServiceError(422, "answer_invalid", "同一笔的两行不能分别回答")
+                for copy in [copy for copy, item in kept.items() if tuple(item.get("of") or ()) == partner]:
+                    kept.pop(copy)
+                    changed.add(copy)
+                kept[partner] = {"member_path": partner[0], "source_row": partner[1], "value": "not_counted" if partner in gone else "counted",
+                                 **said, "of": list(place)}
+                changed.add(partner)
+            for row in rows_said:
                 for copy in prints.get(row, ()):
                     if copy in given or copy == place:
                         raise ServiceError(422, "answer_invalid", "同一笔的两行不能分别回答")
@@ -224,7 +250,7 @@ def require_status(case_id, source_id, request):
     for item in request.get(import_column_decision.ROWS, ()):
         if item.get("field") == PARTS and item["value"] == "counted" and (item["member_path"], item["source_row"]) in given and not (
                 _counted(case_id, source_id, item["member_path"]) > _counted(case_id, request[imports.REREAD_REPLACES_KEY], item["member_path"])):
-            raise ServiceError(409, "answer_unread", "按上方的表头，这一段没有一行读得出，仍不能计入，原记录未改动")
+            raise ServiceError(409, "answer_part_unread", imports._errors["answer_part_unread"])
     items = [item for item in request.get(import_column_decision.ROWS, ()) if item.get("field") == STATUS
              and (item["member_path"], item["source_row"]) in given]
     counted = said_to_count(request)
@@ -232,11 +258,13 @@ def require_status(case_id, source_id, request):
         (item["member_path"], item["other"]) for item in items if item["value"] in ("neither_counted", "other_not_counted")}
     if not items:
         return
+    others = {(item["member_path"], item["other"]) for item in items if item.get("other") and item["value"] == "both_counted"}
     for place, (disposition, details) in _status_rows(case_id, source_id, counted | left).items():
-        if place in counted and disposition not in ("imported", "duplicate") and not (disposition == "unresolved" and QUESTION in details):
-            raise ServiceError(409, "answer_unread", "这一行另有内容读不出，按所选答案仍不能计入，原记录未改动")
+        if place in counted and disposition not in ("imported", "duplicate") and (place in others or not (disposition == "unresolved" and QUESTION in details)):
+            code = "answer_pair_unread" if place in others else "answer_unread"
+            raise ServiceError(409, code, imports._errors[code])
         if place in left and disposition in ("imported", "duplicate", "unresolved"):
-            raise ServiceError(409, "answer_unread", "按所选答案仍会计入这一行，原记录未改动")
+            raise ServiceError(409, "answer_still_counted", imports._errors["answer_still_counted"])
 
 
 def _counted(case_id, source_id, member_path):

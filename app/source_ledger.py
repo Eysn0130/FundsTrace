@@ -1657,8 +1657,9 @@ _ROW_DIRECTIONS = {}   # Last rows read for each case, by database, case and com
 
 
 def open_rows(case_id):
-    """The original rows that count nowhere because their direction is open, with what each would move: ``{source_id,
-    record_no, member_path, source_row, filename, currency, amount, account, trade_time, note, summary}``.
+    """The original rows that count nowhere because their direction, or whether they count, is open, with what each would
+    move: ``{source_id, record_no, member_path, source_row, filename, field ("direction" or "status"), candidates,
+    currency, amount, account, trade_time, note, summary}``.
     ``amount`` is None where the row writes none that can be read; ``account`` is the case's account of the row's own
     number, None where nothing else of the case names it. In the order of their files and rows."""
     return [dict(row) for row in _row_directions(case_id)[0]]
@@ -1700,7 +1701,7 @@ def _open_rows(case_id):
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
     # A payment the table prints twice waits once, at its first print.
     asked = list({(item["source_id"], item["fact"]): item for item in reversed(open_questions(case_id))
-                  if item["field"] == "direction" and item["state"] == "pending"}.values())
+                  if item["field"] in ("direction", "status") and item["state"] == "pending"}.values())
     if not asked:
         return []
     found = db.q_raw(f"""with asked as (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no,unnest(?::varchar[]) currency),
@@ -1737,7 +1738,7 @@ def _open_rows(case_id):
                       # As a file for a reader states it: an unknown time of day by its day alone.
                       "written_time": time and (time if midnights & clocked else transaction_time.written_cell(
                           time, stamp, next((clock["utc"] for clock in clocks if clock.get("utc")), None))),
-                      "note": question["reason"],
+                      "note": question["reason"], "field": question["field"], "candidates": question["candidates"],
                       "summary": next((cell["raw"] for cell in question["cells"] if cell["role"] == "summary" and cell["raw"]), "")})
     return items
 
@@ -1904,9 +1905,11 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
              for field, count in counted([item for item in here if item["state"] != "counted"])]
     apart += [f"本案 {count} 条{'两端式记录' if field == 'orientation' else '原行'}{_subject(field)}未能认定"
               for field, count in counted([item for item in questions if item["flow_id"] is None])]
-    if amounts := open_row_totals(open_rows(case_id)):
-        apart.append("其中收付方向未定的原行金额 " + "、".join(
-            f"{item['amount'] or '待定'} {item['currency'] or '币种待定'}（{item['count']} 条）" for item in amounts))
+    waiting = open_rows(case_id)
+    for field, what in (("direction", "收付方向"), ("status", "是否计入")):
+        if amounts := open_row_totals([row for row in waiting if row["field"] == field]):
+            apart.append(f"其中{what}未定的原行金额 " + "、".join(
+                f"{item['amount'] or '待定'} {item['currency'] or '币种待定'}（{item['count']} 条）" for item in amounts))
     notes = ["另有 " + "，".join(apart) + "，均待判定，未计入资金统计"] if apart else []
     # A move inside one account whose direction nobody could tell counts on neither side, whatever else it asks.
     neither = {str(row["id"]) for row in db.q_raw(

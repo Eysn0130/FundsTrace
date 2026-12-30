@@ -69,6 +69,19 @@ it('settles the rows of the case one by one, the next one in the import that rep
   expect(vi.mocked(own.answerRowDirections!).mock.calls.map(call=>call[0])).toEqual(['a'.repeat(32),NEXT]);
 });
 
+it('asks of a row whose direction is told whether it counts, beside those that ask their direction',async()=>{
+  const page=listed(),answerImport=vi.fn(async()=>({case_id:'1',import_id:NEXT,started:true}));
+  const own=client({answerImport:answerImport as never,rowDirections:vi.fn(async()=>({...page,items:[{...page.items[0],row_status:{field:'status' as const,value:null,candidates:['counted' as const,'not_counted' as const]}},page.items[1]]}))}),settled=vi.fn();
+  render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={settled} onClose={vi.fn()}/>);
+  const counts=await screen.findByRole('combobox',{name:'合成.csv原始第 3 行是否计入',hidden:true}) as HTMLSelectElement;
+  expect(screen.queryByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true})).toBeNull();
+  fireEvent.change(counts,{target:{value:'not_counted'}});
+  await waitFor(()=>expect(settled).toHaveBeenCalledTimes(1));
+  expect(answerImport).toHaveBeenCalledWith('a'.repeat(32),{answers:[{member_path:'table.csv',source_row:3,field:'status',value:'not_counted'}]},expect.anything());
+  await waitFor(()=>expect(counts.value).toBe('not_counted'));
+  expect(own.answerRowDirections).not.toHaveBeenCalled();
+});
+
 it('says why a direction was refused and reads the rows again',async()=>{
   const own=client({rowDirections:vi.fn(async()=>listed()),job:vi.fn(async()=>job('error','按所选方向仍不能入账，原记录未改动'))}),settled=vi.fn();
   render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={settled} onClose={vi.fn()}/>);

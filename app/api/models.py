@@ -1034,6 +1034,18 @@ class RowDirection(ContractModel):
     direction: Literal["in", "out"] | None
 
 
+class RowStatusChoice(ContractModel):
+    """Whether a row counts (``field`` status), or a stretch of rows that may be another table's (rows), as the user says;
+    ``value`` null where the row asks. ``candidates``: what may be said, of the row alone or also of the other one its
+    question names; "all_left_out" alone where no heading of the table can count the stretch. ``against``: what the
+    original, as it is read now, says otherwise. ``reason``: why the row asks."""
+    field: Literal["status", "rows"]
+    value: Literal["counted", "not_counted", "all_left_out", "both_counted", "neither_counted", "other_not_counted"] | None
+    candidates: list[Literal["counted", "not_counted", "all_left_out", "both_counted", "neither_counted", "other_not_counted"]]
+    against: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class RowDirectionItem(ContractModel):
     source_id: str
     record_no: int
@@ -1046,10 +1058,12 @@ class RowDirectionItem(ContractModel):
     summary: str
     note: str
     direction: Literal["in", "out"] | None
+    # Where the original leaves open whether the row counts, and not its direction.
+    row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RowDirectionPage(ContractModel):
-    """The rows whose direction their original leaves open, the ones the user answered among them."""
+    """The rows whose direction their original leaves open, or whether they count, the ones the user answered among them."""
     case_id: Identifier
     page: int
     page_size: int
@@ -2000,18 +2014,6 @@ class RowDirectionChoice(ContractModel):
 class TableAccountChoice(ContractModel):
     """Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks."""
     value: Literal["statement", "dealings"] | None
-
-
-class RowStatusChoice(ContractModel):
-    """Whether a row counts (``field`` status), or a stretch of rows that may be another table's (rows), as the user says;
-    ``value`` null where the row asks. ``candidates``: what may be said, of the row alone or also of the other one its
-    question names; "all_left_out" alone where no heading of the table can count the stretch. ``against``: what the original, as it is read now, says otherwise.
-    ``reason``: why the row asks."""
-    field: Literal["status", "rows"]
-    value: Literal["counted", "not_counted", "all_left_out", "both_counted", "neither_counted", "other_not_counted"] | None
-    candidates: list[Literal["counted", "not_counted", "all_left_out", "both_counted", "neither_counted", "other_not_counted"]]
-    against: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportReviewRecord(ImportRecord):
