@@ -157,3 +157,11 @@ Reading the previous 7999 log reproduced all six published tables exactly. The s
 [Both fresh profiles](BOUNDARY.md#fresh-8000-series-by-block) completed all declared member and source checks. The first pair again had 170 order and visual differences, including all fan images. Later-page p95 was 2951.4 ms on full JS and 4043.6 ms on Rust. Foreground waits covered a median 91.89% and 92.37% of later page time respectively. Server times also rose in the Rust profile. The longest measured frame gaps were 508.3 and 698.3 ms. These numbers are separate from the interrupted trial and do not isolate the renderer.
 
 The reversed pair is active. Next verify it, then the two 8001 blocks and the independent drawing, source, accessibility, gesture, edit, memory and regression checks. Leave the measured code unchanged through the series.
+
+## M79 · 2026-12-30 UTC · complete fresh 8000 series
+
+[The four-profile series](BOUNDARY.md#8000-accounts) matched all checked ledger fields over 70220 row appearances and 40 originals per arm. Both strict reports still failed on 340 paired differences. These include both sorted model digests at every camera and all 20 fan images. Walks 3–10 agreed with walk 2 within each profile. The clipped and obstructed fan captions remain.
+
+Subsequent page p95 was 3408.1 ms on full JS and 3985.7 ms on Rust. Maximum observed frame gaps were 827.4 and 698.3 ms. Combined RSS reached 1863.12 and 1870.33 MiB respectively. Foreground counts and bytes matched but service tails differed. The original interrupted log still has its recorded digest. These series stay separate.
+
+Both 8001 blocks are next in the same serial queue. Verify source coverage, input and frame tails, memory and strict differences. Then compare actual item and shape fields on crossed orders, use the isolated drawing controls and continue direct access, editing, lifetime and regression checks.
