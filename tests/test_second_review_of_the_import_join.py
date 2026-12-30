@@ -135,13 +135,12 @@ def test_an_account_opened_where_the_one_above_ends_at_nothing_is_its_own(label,
     assert [reason for _, reason in asked] == ([] if label == "账号" else [table_import.UNSAID_LABEL_REASON])
 
 
-@pytest.mark.parametrize("title, asks", [
-    ("贷款账户明细", True), ("个人贷款还款明细", True), ("房贷账户明细", True), ("交易明细", True), ("信用卡账户交易明细", False), ("信用卡还款明细", False)])
+@pytest.mark.parametrize("title", ["贷款账户明细", "个人贷款还款明细", "信用卡账户交易明细"])
 @pytest.mark.parametrize("heading, flag", [("借贷标志", "贷"), ("借贷标志", "C"), ("交易方向(D:借|C:贷)", "C")])
-def test_the_title_of_a_loan_takes_no_question_away(title, asks, heading, flag):
+def test_what_repays_a_debt_is_received_by_its_own_account(title, heading, flag):
+    """The own account is the loan or the card: a repayment is credited to it, and its balance falls."""
     held, lines = 50000, [[title], [f"账号：{OWN}"], ["交易时间", "交易金额", heading, "对方账号", "账户余额", "摘要"]]
     for at in range(6):
         held -= 1000 + at
         lines.append([f"2026-05-0{at + 1} 08:01:02", 1000 + at, flag, f"60009900000000005{at:02d}", held, "归还贷款"])
-    owns, ways, asked = read(lines)
-    assert (owns, ways) == ([OWN] * 6, "iiiiii") and [reason for _, reason in asked] == [table_amount_sign.BOOK_DOUBT_REASON] * asks
+    assert read(lines) == ([OWN] * 6, "iiiiii", [])
