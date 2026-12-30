@@ -1070,3 +1070,9 @@ Verified 6308429c3ed22d7fdeb391f3c2d7f780043c4769. native_recovery --authorize e
 Read-only DSH_RUNTIME.md at f1e13934d72eae13b83617d538afa0f7cc1d0fa7 matches SHA256 f64d529729f47d6d83519818b6cf0666f719d26a0b7cec98cf0301a38eb77397. The published reference and pinned efforts do not establish an accepted candidate. The peer recommends keeping registered serial placement. No declared alternative for this study, no controller intervention, promotion or repeated control run. runtime_decision.json is bound to the original plan. The earlier canonical build proof remains separate from runtime observations.
 
 Next independently recheck publication and start only the fourth enrolled position. The original failure continues to prevent full observation and scoring. No change to prior scores or budgets.
+
+### Supplemental fourth lifecycle · 2026-12-30 05:33 UTC
+
+Verified 65a758a76fd08664f3931424413f647dbf539d45. Rechecked the prior public receipt, runtime decision and absence of a prior attempt. native_recovery --run fourth measure exited 0 across measurement, withdrawal and empty reopen in 127.708, 32.487 and 16.696 seconds respectively. --check fourth and native_stage fourth --record independently verified the application and current chain. Receipt SHA256 b1d8770e937f7e9b2e7b8248467b4635a6c6cd01c0ad327b3151804f7881ca48. Retain all six positions and the original failed attempt. No key or individual outcome published, no scoring or activation.
+
+Next verify native_stage fourth and the decision, then start only the untouched fifth position via native_recovery --run fifth measure after checking for prior starts. Monitor, recheck and publish its exact history. Preserve every denial and the original scoring barrier.
