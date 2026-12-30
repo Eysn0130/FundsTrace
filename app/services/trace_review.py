@@ -547,6 +547,7 @@ def _decorate_rows(case_id, rows, roles):
                 row["same_side_role"] = "kept" if fold["kept_id"] == fold["flow_id"] else "folded"
                 row["same_side_kept_id"] = str(fold["kept_id"])
     _recorded_counter_columns(case_id, locators)
+    time_precision.show_midnights(case_id, rows.values())
     for row in rows.values():
         row["review_roles"] = roles.get(row["id"], [])
         locator = locators.get(row["id"])
@@ -589,13 +590,19 @@ def _line_evidence(case_id, rows):
     members = event_resolution.members(case_id, [row["id"] for row in rows]) if confirmed else []
     ids = {member["flow_id"] for member in members if member["event_id"] in confirmed}
     proved = _ordered([row for row in rows if str(row["id"]) in ids])
-    stamps = [transaction_time.text(row["trade_time"]) for row in proved if row.get("trade_time")]
+    timed = [row for row in proved if row.get("trade_time")]
+    stamps = [transaction_time.text(row["trade_time"]) for row in timed]
     # Do not place a date-only or unqualified observation ahead of a clock in
     # a different basis. The source dates remain available in each record.
     comparable = len({transaction_time.basis(row) for row in proved if row.get("trade_time")}) <= 1
     notes = [row.get("review_fields", {}).get("remark") for row in proved]
     summaries = [row.get("summary") for row in proved]
-    return funds, booked, {"times": [stamps[0], stamps[-1]] if stamps and comparable else [],
+    times = [stamps[0], stamps[-1]] if stamps and comparable else []
+    # A bound's midnight is stated where every payment there writes it out (_decorate_rows marks them).
+    midnights = [day for day in dict.fromkeys(stamp[:10] for stamp in times)
+                 if (there := [row for row, stamp in zip(timed, stamps) if stamp == f"{day} 00:00:00"])
+                 and all(row.get("trade_time_utc") or day in row.get("written_midnights", ()) for row in there)]
+    return funds, booked, {"times": times, **({"written_midnights": midnights} if midnights else {}),
                    "remarks": list(dict.fromkeys(filter(None, notes)))[:6],
                    "summaries": list(dict.fromkeys(filter(None, summaries)))[:6]}
 
@@ -1479,6 +1486,9 @@ def _mirror_groups(case_id, rows, anchor_id=None):
     groups = [group for group in mirror_pairs.groups_for_rows(case_id, [int(key) for key in rows])
               if group["verdict"] is None or anchor_id is not None and str(anchor_id) in group["member_ids"]]
     if anchor_id is not None:
+        # What this record may be one with is asked once the other's own question is answered: that one is shown.
+        held = {group["group_key"] for group in groups}
+        groups += [group for group in mirror_pairs.questions_before(case_id, [int(anchor_id)]) if group["group_key"] not in held]
         groups += mirror_pairs.rule_groups(case_id, [int(anchor_id)])
         held = [set(group["member_ids"]) for group in groups]
         groups += [group for group in mirror_pairs.fact_groups(case_id, [int(anchor_id)])

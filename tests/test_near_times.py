@@ -148,6 +148,8 @@ def test_what_is_two_payments_stays_two_and_nobody_is_asked_without_a_reason(cli
     shared = book(5, twenty)
     lone = [payment(DAY + timedelta(days=8, minutes=5 * turn), 77, 500_000 - 77 * turn, f"90417{turn}8823305517") for turn in range(2)]
     add("clocks agree", ([*shared, lone[0]], "the same", neither), ([*shared, lone[1]], "the same", neither), (26, 1))
+    # A book of its own: two accounts that list one book are asked about all of it (``_copied_rows``).
+    shared = book(9, twenty)
     add("far apart", ([*shared, lone[0]], "the same", neither), ([*shared, {**lone[1], "at": lone[1]["at"] + timedelta(minutes=30)}], "the same", neither), (26, 0))
     shared, late = book(8, twenty), {**lone[0], "at": lone[1]["at"]}
     add("clocks agree, one number", ([*shared, lone[0]], "the same", number), ([*shared, late], "the same", number), (26, 1))
@@ -199,7 +201,7 @@ def test_an_existing_case_is_compared_again_without_reading_its_files_and_a_with
         truth[own] = want
     with monkeypatch.context() as old:
         old.setattr(same_side_pairs, "POLICY", "same-side-pending-v24")
-        old.setattr(near_times, "compared", lambda case_id: (set(), set(), {}))
+        old.setattr(near_times, "compared", lambda *_: (set(), set(), {}))
         brought(client, case, *files)
         assert set(counted(case).values()) == {(8, 0)}
     assert int(case) in same_side_pairs.stale()

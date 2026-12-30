@@ -160,7 +160,8 @@ def even(facts):
 
 def questions(case_id, keys):
     """{group: [every open question of the same two books]} of these open groups, itself among them; each as {key, facts, score,
-    oversize, sides}. A group whose rows stand in more than two books is asked about by itself."""
+    oversize, sides}. A group whose rows stand in more than two books is asked about by itself, and so is one payment the two
+    write in unlike amounts (mirror_unequal): what counts of it no answer about the others says."""
     rows = db.q_raw("""with placed as materialized (
             select g.group_key,m.flow_id,m.side,coalesce(i.ledger,f.self_account) own from mirror_groups g
                 join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
@@ -174,7 +175,10 @@ def questions(case_id, keys):
                     [case_id, case_id, sorted(keys)]) if keys else []
     of = defaultdict(list)
     for row in rows:
-        of[row["one"], row["two"]].append({"key": row["group_key"], "facts": json.loads(row["facts_json"]), "score": row["score_same"],
+        facts = json.loads(row["facts_json"])
+        if (facts.get("lead") or {}).get("payer"):
+            continue
+        of[row["one"], row["two"]].append({"key": row["group_key"], "facts": facts, "score": row["score_same"],
                                            "oversize": row["oversize"], "sides": dict(zip(map(int, row["ids"]), row["sides"]))})
     return {one["key"]: held for held in of.values() for one in held if one["key"] in keys}
 

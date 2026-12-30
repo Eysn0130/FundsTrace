@@ -38,7 +38,28 @@ class OpenRowTotal(ContractModel):
     amount: Amount | None
 
 
+class CertainAmount(ContractModel):
+    currency: str
+    amount: Amount | None
+    # Its payments, where the sum beside it states them by currency too.
+    count: int | None = None
+
+
+class CertainPart(ContractModel):
+    cnt: int
+    amount_totals: list[CertainAmount]
+
+
+class Certainty(ContractModel):
+    """What of a counted sum holds whichever way the open questions are answered, and what may still fall away.
+    Both parts add up to it. Neither is stated while the books are being compared, or could not be."""
+    state: Literal["settled", "pending", "failed"]
+    confirmed: CertainPart | None
+    open: CertainPart | None
+
+
 class CaseListItem(Case):
+    certainty: Certainty | None = None
     # Present only when asked for (with_counts).
     flow_count: int | None = None
     account_count: int | None = None
@@ -193,6 +214,7 @@ class CaseStats(ContractModel):
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
     undecided_groups: list[CurrencyCount] | None = None
+    certainty: Certainty | None = None
     # The rows among them that count nowhere because their direction is open.
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
@@ -242,6 +264,9 @@ class PreviewFlow(ContractModel):
     trade_time_original: str | None = None
     trade_time_offset: str | None = None
     trade_time_basis: Literal["utc", "unqualified"] = "unqualified"
+    # The day of a midnight the payment's own clock cell writes out beside other clocks of its column: a screen
+    # shows it. Its time of day stays unproved wherever payments are compared (time_precision.written_midnights).
+    written_midnights: list[str] = Field(default_factory=list)
     payer_name: str
     payer_account: str
     payer_bank: str
@@ -261,6 +286,8 @@ class PreviewFlow(ContractModel):
 
 
 class Flow(PreviewFlow):
+    # Whether it and another payment may be one, or its own row asks something: the question is open.
+    undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
@@ -304,6 +331,7 @@ class FlowPage(ContractModel):
     # The filtered range's transactions as currently decided; total counts listed rows.
     cnt: int | None = None
     amount_totals: list[ProjectedCurrencyAmount] | None = None
+    certainty: Certainty | None = None
     total: int
     page: int
     page_size: int
@@ -1337,7 +1365,8 @@ class MirrorDecisionRequest(ContractModel):
     A whole-group answer to an
     oversized group (more than 64 members), and a whole-group "same" whose
     suggested pairs do not pair every member, are refused with 409
-    ``mirror_pair_scope_required``. Other refusals name their reason:
+    ``mirror_pair_scope_required``. "Same" for records of unlike amounts is
+    refused with ``mirror_unequal_amounts``. Other refusals name their reason:
     ``analysis_revision_stale``, ``mirror_group_changed``, and for a pair
     ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
     ``mirror_pair_already_judged``. ``verdict`` "open" takes the standing
@@ -1473,6 +1502,10 @@ class SameSidePairCandidate(ContractModel):
     # the exact difference of the two amounts (null across currencies).
     kept: Literal["left", "right", "other"] | None = None
     amount_difference: Amount | None = None
+    # Where one table lists the same rows under two own numbers, one answer
+    # (or taking it back) holds for this many rows of these two numbers.
+    covers_rows: int | None = None
+    covers_accounts: list[str] | None = None
 
 
 class SameSidePairPage(ContractModel):
@@ -2184,12 +2217,17 @@ class ImportReportDirectional(ContractModel):
     net_amount: Amount | None
 
 
-class ImportReportSummary(ImportReportDirectional):
+class ImportReportCertain(ImportReportDirectional):
+    in_certainty: Certainty | None = None
+    out_certainty: Certainty | None = None
+
+
+class ImportReportSummary(ImportReportCertain):
     transaction_count: int
     amount: Amount | None
 
 
-class ImportReportAccount(ImportReportDirectional):
+class ImportReportAccount(ImportReportCertain):
     account: str
     account_number: str
     account_numbers: list[str]

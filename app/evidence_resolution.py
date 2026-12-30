@@ -1804,7 +1804,7 @@ def ensure_card_projection(only=None):
                 if not renamed and counterparty_copies.follow_folds(case_id):
                     account_keys.refresh(case_id)
                     same_side = True
-                if renamed or mirror_pairs.rebuild(case_id) or same_side or case_id in former:
+                if renamed or mirror_pairs.derive(case_id) or same_side or case_id in former:
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         if only is None:
             with db._lock:

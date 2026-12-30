@@ -247,6 +247,13 @@ describe('AccountWorkspace', () => {
     expect((screen.getByLabelText('身份证号') as HTMLInputElement).value).toBe('00000020000101000X');
   });
 
+  it('states the first and last time by the day alone where no clock is known', async () => {
+    const h = fixture(); h.api.profile = async () => profile(accountA, '1', { tmin: '2026-01-01 00:00:00', tmax: '2026-01-20 12:30:00' });
+    render(<AccountWorkspace {...h.props} />); await ready();
+    expect(within(details()).getByText('最早交易时间').nextElementSibling?.textContent).toBe('2026-01-01');
+    expect(within(details()).getByText('最晚交易时间').nextElementSibling?.textContent).toBe('2026-01-20 12:30:00');
+  });
+
   it('saves identity input as a string and requires explicit confirmation to clear the saved identity', async () => {
     const h = fixture(); let idNo = '';
     h.api.profile = async () => profile(accountA, '1', { id_no: idNo });
@@ -539,6 +546,46 @@ describe('AccountWorkspace', () => {
     const row = screen.getByRole('button', { name: '选择账户 ' + accountA }).closest('tr')!;
     expect(row.textContent).toContain('9,999,999,999,999,999.99'); expect(row.textContent).toContain('2026-01-01');
     expect(row.textContent).not.toMatch(/0\.00|NaN/);
+  });
+
+  it('leads with what is certain of each account and sets what is open beside it', async () => {
+    const split = (cnt: number, amount: string, open: number, waiting: string) => ({ state: 'settled' as const, confirmed: { cnt, amount_totals: [{ currency: 'CNY', amount }] },
+      open: { cnt: open, amount_totals: open ? [{ currency: 'CNY', amount: waiting, count: open }] : [] } });
+    const figures = { cnt: 7, in_cnt: 3, out_cnt: 4, in_totals: [{ currency: 'CNY', amount: '300.00' }], out_totals: [{ currency: 'CNY', amount: '400.00' }], tmin: null, tmax: null, questions_elsewhere: 2,
+      certainty: split(6, '600.00', 1, '100.00'), in_certainty: split(2, '200.00', 1, '100.00'), out_certainty: split(4, '400.00', 0, '') };
+    const h = fixture(); h.api.profile = async () => profile(accountA, '1', figures);
+    h.api.activity = vi.fn(async (caseId, query) => ({ case_id: caseId, source: query.source, total: 2, page: query.page, page_size: query.pageSize, items: [row(accountA, figures),
+      row(accountB, { ...figures, questions_elsewhere: 0, ...Object.fromEntries(['certainty', 'in_certainty', 'out_certainty'].map(key => [key, { state: 'pending', confirmed: null, open: null }])) })] }));
+    render(<AccountWorkspace {...h.props} />); await ready();
+    const cells = (account: string) => [...screen.getByRole('button', { name: '选择账户 ' + account }).closest('tr')!.querySelectorAll('.aw-number')].map(cell => cell.textContent!.replace(/\s+/g, ' '));
+    await waitFor(() => expect(cells(accountA)).toEqual(['6待认定 1 笔2 笔可能与其他账户的同一笔，待认定', '200.00 CNY待认定 1 笔 100.00 CNY', '400.00 CNY']));
+    expect(cells(accountB)).toEqual(['7待重新核对', '300.00 CNY待重新核对', '400.00 CNY待重新核对']);
+    expect(within(details()).getByText('交易笔数').nextElementSibling?.textContent).toBe('6待认定 1 笔');
+    expect(within(details()).getByText('收入笔数').nextElementSibling?.textContent).toBe('2');
+    expect(within(within(details()).getByRole('table', { name: '收支合计' })).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['200.00 CNY待认定 1 笔 100.00 CNY', '400.00 CNY']);
+    expect(within(details()).getByText('2 笔可能与其他账户的同一笔，待认定')).toBeTruthy();
+  });
+
+  it('reads the accounts again by itself once the books are compared, and asks no more', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const h = fixture(), all = (certainty: object) => Object.fromEntries(['certainty', 'in_certainty', 'out_certainty'].map(key => [key, certainty]));
+      let figures: object = all({ state: 'pending', confirmed: null, open: null });
+      const counted = { cnt: 7, in_cnt: 3, out_cnt: 4, in_totals: [{ currency: 'CNY', amount: '300.00' }], out_totals: [{ currency: 'CNY', amount: '400.00' }], tmin: null, tmax: null };
+      h.api.profile = async () => profile(accountA, '1', { ...counted, ...figures });
+      h.api.activity = vi.fn(async (caseId, query) => ({ case_id: caseId, source: query.source, total: 2, page: query.page, page_size: query.pageSize,
+        items: [row(accountA, { ...counted, ...figures }), row(accountB, { ...counted, ...figures })] }));
+      const view = render(<AccountWorkspace {...h.props} />); await ready();
+      await waitFor(() => expect(screen.getAllByText('待重新核对').length).toBeGreaterThan(6));
+      figures = all({ state: 'settled', confirmed: { cnt: 7, amount_totals: counted.in_totals }, open: { cnt: 0, amount_totals: [] } });
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
+      await ready();
+      const calls = vi.mocked(h.api.activity!).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(h.api.activity).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
   });
 
   it('orders the list by the service, one currency for amounts, and falls back when the service refuses the order', async () => {

@@ -324,15 +324,16 @@ def test_another_ledgers_equal_amount_outside_the_interval_leaves_a_match_unprov
 
 
 @pytest.mark.parametrize("direction", ["target", "source"])
-def test_without_another_ledgers_equal_amount_the_match_holds(client, make_case, direction):
-    """Control: 乙's ledger writes only a transfer of 3.00 with a third party: the 95 match stands."""
+def test_without_another_ledgers_equal_amount_the_one_match_is_read(client, make_case, direction):
+    """Control: 乙's ledger writes only a transfer of 3.00 with a third party: the one equal amount is
+    read. 甲's ledger writes no balance, so it stays open for that."""
     cid = make_case(f"SYN equal nowhere {direction}")
     register(client, cid, book("a.csv", [row("2041-02-20 08:00:00", A, Z, "借", 1), row("09:00:00", A, B, "贷", 100, "", "SYN-A100"),
                                          row("11:00:00", A, B, "借", 100, "", "SYN-A999"),
                                          row("2041-03-06 09:00:00", A, Z, "贷", 7)]))
     register(client, cid, book("b.csv", [row("2041-02-20 08:00:00", B, Z, "借", 3)]))
     found = trace_step(client, cid, "SYN-A100" if direction == "target" else "SYN-A999", direction)
-    assert found["status"] == "proven" and found["proof"]["score"] == 95
+    assert (found["status"], found["rule"]) == ("pending", "equal_sum_alone") and "proof" not in found
 
 
 def run_books(others):
@@ -345,7 +346,7 @@ def run_books(others):
     return [book("a.csv", a), book("b.csv", b)]
 
 
-@pytest.mark.parametrize("others,proven", [
+@pytest.mark.parametrize("others,read", [
     # In 甲's ledger, 75.00 after the 25.00 would be another run of 100.00 (advisor review of 11ffce8).
     ([row("2041-03-03 13:00:00", B, A, "贷", 75, "", "SYN-B075")], False),
     ([row("2041-03-03 13:00:00", B, A, "贷", 30, "", "SYN-B030"), row("2041-03-03 14:00:00", B, A, "贷", 70, "", "SYN-B070")], False),
@@ -353,12 +354,12 @@ def run_books(others):
     ([], True),
     ([row("2041-03-07 13:00:00", B, A, "贷", 75, "", "SYN-B075")], True),
 ])
-def test_another_ledgers_record_in_the_window_leaves_a_run_unproven(client, make_case, others, proven):
-    cid = make_case(f"SYN run elsewhere {len(others)} {proven}")
+def test_another_ledgers_record_in_the_window_leaves_a_run_unproven(client, make_case, others, read):
+    cid = make_case(f"SYN run elsewhere {len(others)} {read}")
     for item in run_books(others):
         register(client, cid, item)
     found = trace_step(client, cid, "SYN-A100", "target")
-    assert (found["status"], found["rule"]) == (("proven", "exact_sum") if proven else ("pending", "order_unknown"))
+    assert (found["status"], found["rule"]) == ("pending", "equal_sum_alone" if read else "order_unknown")
 
 
 @pytest.mark.parametrize("payer_note,payee_note", [

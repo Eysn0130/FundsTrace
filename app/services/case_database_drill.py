@@ -74,6 +74,7 @@ def _chosen(connection, checked):
 
 
 def _read(snap, page, limit):
+    """The columns, the rows and, of single records, the days whose clock is unknown (`database.bare_days`)."""
     if page.by not in GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
@@ -118,7 +119,7 @@ def _read(snap, page, limit):
             if snap.unread:
                 snap.clocks([row[0] for row in snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset]).fetchall()])
         cursor = snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset])
-        return [d[0] for d in cursor.description], cursor.fetchall()
+        return [d[0] for d in cursor.description], cursor.fetchall(), () if page.group is None else database.bare_days(snap)
 
 
 def _original(snap, place, limit, seen=None):
@@ -188,8 +189,9 @@ def _original(snap, place, limit, seen=None):
 class Drill:
     """Short-lived handles live with one tool registration, never with the shared case snapshot."""
 
-    def __init__(self, permitted, rows, chars, *, log=False, by_number=False, shown=None):
+    def __init__(self, permitted, rows, chars, *, log=False, by_number=False, shown=None, days_alone=False):
         self.log, self.by_number = log, by_number
+        self.days_alone = days_alone  # An unknown clock is left out of the lines, as in `case_database.query`.
         # What the reader may see of a text value (`case_database.query`); None shows it as registered.
         self.shown = shown
         self.permitted = permitted
@@ -217,14 +219,16 @@ class Drill:
                 return _original(snap, page, self.chars, self.shown)
         else:
             page = Page(target["sql"], target["by"])
-        columns, rows = _read(snap, page, self.rows)
+        columns, rows, days = _read(snap, page, self.rows)
         grouping = page.group is None
         lines = ["handle | " + " | ".join(columns)]
         used = len(lines[0])
         clipped = False
         for row in rows[:self.rows]:
+            # A record whose own cell writes a clock keeps its midnight.
+            known = not self.days_alone or not days or row[columns.index("time_precision")] in ("minute", "second", "fraction")
             cells = [database._cell(database.seen(self.shown, name, v), database.CELL_LIMIT)
-                     for name, v in zip(columns, row)]
+                     for name, v in zip(columns, row if known else database._day_alone(columns, row, days))]
             line = " | ".join(cells)
             if used + len(line) + 17 > self.chars - 105:
                 break

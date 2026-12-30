@@ -204,3 +204,18 @@ def test_an_answer_to_a_group_that_changed_is_refused(client, make_case):
     refused = _answer(client, cid, "same", group={**group, "member_ids": [*group["member_ids"], "999999"]})
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "mirror_group_changed" and _asked(cid)[0] == 12
     assert _answer(client, cid, "open").json()["error"]["code"] == "mirror_pair_not_judged"
+
+
+def test_a_payment_the_books_write_in_unlike_amounts_is_not_in_the_answer(client, make_case):
+    one, two = _books()
+    # A little less came in than went out, and each names the other in full (mirror_unequal, "short").
+    one[-1:-1] = [_row(A, B, -1, "2041-03-20 10:00:00", "640.00", "", "SYN-SH1")]
+    two[-1:-1] = [_row(B, A, 1, "2041-03-20 10:00:20", "638.00", "", "SYN-SH2")]
+    # That rule reads accounts written in digits only.
+    digits = {A: "6217000000001110001", B: "6217000000001110002"}
+    cid = _case(client, make_case, *([[digits.get(cell, cell) for cell in row] for row in rows] for rows in (one, two)))
+    unlike = [group for group in _open(cid) if (group["facts"].get("lead") or {}).get("payer")]
+    rows, couple = _asked(cid)
+    assert len(unlike) == 1 and rows == 14 and couple["questions"] == couple["payments"] == 6
+    _answer(client, cid, "same").raise_for_status()
+    assert len(_rules(cid)) == 6 and [group["group_key"] for group in _open(cid)] == [unlike[0]["group_key"]]

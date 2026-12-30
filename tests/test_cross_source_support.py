@@ -288,7 +288,7 @@ def test_first_carrier_withdrawn_after_preview_fails_without_partial_write(clien
     if response.status_code == 200:
         deadline = time.monotonic() + 30
         while (job := client.get(url).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
-            time.sleep(.01)
+            time.sleep(.05)
     observations = funds(client, cid)[0]
     # Either the stale link is refused as a whole, or the confirmation re-binds
     # to the current state and imports each row once. Never a link to a
@@ -631,15 +631,15 @@ def _fee_counts(client, cid):
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
 @pytest.mark.parametrize("change,counts", [
-    ({}, (4, "111.00", 1)), ({"owns": ("000810", "000811", "000812")}, (4, "111.00", 1)),
-    ({"balance": ""}, (4, "111.00", 1)), ({"at": "2032-06-07"}, (5, "111.50", 1)), ({"at": "2032-06-07 09:05"}, (5, "111.50", 1)),
+    ({}, (5, "111.50", 1)), ({"owns": ("000810", "000811", "000812")}, (6, "112.00", 1)),
+    ({"balance": ""}, (5, "111.50", 1)), ({"at": "2032-06-07"}, (5, "111.50", 1)), ({"at": "2032-06-07 09:05"}, (5, "111.50", 1)),
     ({"number": "0000"}, (4, "111.00", 1)), ({"led": True}, (6, "141.50", 1)), ({"names": ("李四", "王五")}, (5, "111.50", 1)),
     ({"number": "PAY-1"}, (5, "111.50", 1)),
 ], ids=["one", "three accounts", "no balance", "day only", "whole minute", "zeros", "two by the balances", "two holders", "a number of one digit"])
 def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file_alike(
         client, make_case, fee_headings, change, counts, order):
-    """The first file lists the fee under both accounts of one holder, one posting by its five facts; short of the
-    second, or with a book or a holder of its own for each account, it counts for each. The other file writes another
+    """The first file lists the fee under both accounts of one holder: it counts for each, and is asked (ruling of
+    2026-12-29), but for two holders. The other file writes another
     real number on it: that counts too, and is asked, whatever the balance (decision table, row 1; ruling of
     2026-12-25). Whichever file came first."""
     cid, _ = _fee_case(client, make_case, _fee_files(**change), order)
@@ -651,11 +651,11 @@ def test_a_fee_listed_under_two_accounts_meets_the_shared_number_of_another_file
 @pytest.mark.parametrize("owns", [("000810",), ("000810", "000811")], ids=["one account", "two accounts"])
 def test_what_stays_after_a_withdrawal_counts_its_fee(client, make_case, fee_headings, owns, order, leaves):
     """Each file writes a number of its own on the fee: both count, and are asked. Whichever file is withdrawn, the
-    other still counts all it lists, and nothing is asked any more."""
+    other still counts all it lists, and nothing is asked any more but the fee one file lists under two accounts."""
     cid, sources = _fee_case(client, make_case, _fee_files(owns=owns), order)
-    assert _fee_counts(client, cid) == (4, "111.00", 1)
+    assert _fee_counts(client, cid) == ((4, "111.00", 1) if len(owns) == 1 else (5, "111.50", 1))
     client.delete(f"/api/batches/{sources[leaves]['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _fee_counts(client, cid) == ((2, "60.50", 0) if leaves == 0 else (2, "50.50", 0))
+    assert _fee_counts(client, cid) == ((2, "60.50", 0) if leaves == 0 else (2, "50.50", 0) if len(owns) == 1 else (3, "51.00", 1))
 
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
@@ -672,11 +672,12 @@ def test_a_fee_three_files_number_otherwise_counts_for_each_and_is_asked(client,
 
 @pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (1, 2, 0), (2, 1, 0)])
 def test_a_third_file_of_the_second_account_adds_no_fee(client, make_case, fee_headings, order):
-    """It writes the first file's number: only the second file's own number still counts beside it, and is asked."""
+    """It writes the first file's number: only the second file's own number still counts beside it. The fee of the first
+    file counts for each of its two accounts. Both are asked."""
     files = _fee_files()
     third = csv_carrier([posting("PAY-70310291", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号="000811", 本方户名="李四")])
     cid, _ = _fee_case(client, make_case, [*files, ("third.csv", third[1])], order)
-    assert _fee_counts(client, cid) == (4, "111.00", 1)
+    assert _fee_counts(client, cid) == (5, "111.50", 1)
 
 
 @pytest.mark.parametrize("own,name", [("000812", "王五"), ("000812", "李四")], ids=["another holder", "another account"])
@@ -684,7 +685,7 @@ def test_a_fee_whose_first_booking_left_is_not_another_account_s_of_the_same_num
     other = csv_carrier([posting("PAY-81450362", FEE_AT, "0.50", "支", counter="10009", 交易余额="99.50", 本方卡号="", 本方账号=own, 本方户名=name)])
     cid, sources = _fee_case(client, make_case, [*_fee_files(), ("other.csv", other[1])], (1, 0, 2))
     client.delete(f"/api/batches/{sources[1]['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _fee_counts(client, cid) == (3, "51.00", 0)
+    assert _fee_counts(client, cid) == (4, "51.50", 1)
 
 
 @pytest.mark.parametrize("number,counts", [("PAY-81450362", (2, "60.50", 0)), ("PAY-30471589", (3, "61.00", 1))])

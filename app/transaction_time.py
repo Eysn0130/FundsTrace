@@ -74,14 +74,15 @@ _PAYMENT_TIMES = frozenset({"trade_time", "trade_time_wall", "time", "start_time
                             "tmin", "tmax", "time_min", "time_max", "source_time", "cancellation_time"})
 
 
-def written(value, utc=None):
+def written(value, utc=None, midnights=()):
     """A payment's time as a file for a reader states it, as text.
 
     A midnight without an explicit offset proves no time of day (time_precision.of):
     the file states its day alone. ``utc`` is the payment's instant, where its
-    source writes an offset; its midnight is then a time and stays."""
+    source writes an offset; its midnight is then a time and stays. So does that of the
+    days ``midnights``, where the original itself writes it (time_precision.written_midnights)."""
     value = text(value)
-    if utc is None and isinstance(value, str) and (bare := _BARE_MIDNIGHT.fullmatch(value)):
+    if utc is None and isinstance(value, str) and (bare := _BARE_MIDNIGHT.fullmatch(value)) and bare[1] not in midnights:
         return bare[1]
     return value
 
@@ -97,10 +98,12 @@ def written_times(value):
     """``value``, a result of dicts and lists, with every payment's time in it as ``written``.
 
     A proved midnight is known by its own Z or offset, by the instant beside it, or by the mark
-    ``midnight`` a posting carries: False where the source writes an offset (table_amount_sign)."""
+    ``midnight`` a posting carries: False where the source writes an offset (table_amount_sign). One its original
+    writes out is known by its day in ``written_midnights`` (time_precision.show_midnights)."""
     if isinstance(value, dict):
         utc = value.get("trade_time_utc") or value.get("source_time_utc") or value.get("midnight") is False or None
-        return {key: written(item, utc) if key in _PAYMENT_TIMES and isinstance(item, (str, datetime))
+        midnights = value.get("written_midnights") or ()
+        return {key: written(item, utc, midnights) if key in _PAYMENT_TIMES and isinstance(item, (str, datetime))
                 else written_times(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [written_times(item) for item in value]
