@@ -1268,7 +1268,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v26 binds customer, issuing bank and sub-account to their registered physical roles on each page.
 # v27 retains the separate cell evidence of a two-ended instruction when a customer note joins its summary.
 # v28 compares the complete instruction across all carriers, including a stated own account.
-POSTING_IDENTITY_VERSION = 28
+# v29: a balance that never moves reads like a blank cell beside another file's (import_reprints.still_flows).
+POSTING_IDENTITY_VERSION = 29
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -3941,8 +3942,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
     replays_here = set()
-    similar = import_reprints.candidates(case, incoming, history, replays_here)
-    by_position = {row["_source_row"]: row for row in rows}
+    by_position = import_reprints.by_position(plan, rows)
+    similar = import_reprints.candidates(case, incoming, history, replays_here, by_position.still, excluded)
 
     def file_of(member):
         """The physical file a member belongs to (H2): every sheet of one workbook is one file."""

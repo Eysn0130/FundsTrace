@@ -452,13 +452,15 @@ from .cases import ServiceError
 #      unit-statement-reading-v11 takes no currency from the letters of a
 #      customer's or a voucher's number. A column no rule knows holds no row
 #      whose own currency column names its currency.
+#      posting-identity-v29: a balance that stays the same while money moves
+#      is no balance beside another file's. It reads like an empty column.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {128: "c81cce6e4b814dac31d6438f76befe4d"}
+READINGS_PINNED = {128: "67e114f58532caa3f3011792d41c919c"}
 
 
 def readings_digest():

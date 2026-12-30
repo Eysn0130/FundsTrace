@@ -26,7 +26,7 @@ WIDE = ["付款卡号", "收款卡号", "付款方户名", "收款方户名", "�
 CELLS = [PAYER, PAYEE, "合成甲", "合成乙", BANK, "合成乙银行", "支付", "交易成功", BANK, "付", PAYER, "SYN-PAY-A", "合成甲", BANK]
 ROLES = ["payer_card", "payee_card", "payer_name", "payee_name", "payer_bank", "payee_bank", "activity", "status",
          "self_bank", "direction", "self_card", "self_account", "self_name", "issuer"]
-READING = "posting-identity-v28+unmapped-source-reference-v5"
+READING = "posting-identity-v29+unmapped-source-reference-v5"
 
 
 def _file(extra, *lines, hour=False, notes=None):
