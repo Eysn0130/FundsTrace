@@ -25,18 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M111 Bind the separate V10.1 CLI clock and original scorer
-Verified parent 1da29ff8ae6dd4b1dfc559345a8155da4cc5043e.
-M110 1da29ff8 registration 2db428b8, binary fcd6255e unchanged.
-31 checks passed including launch source differences, separate
-storage and rejection of invalid clocks. First series 2fb8f77f
-still 16 failures. M22 partial still unopened. No live jobs.
-Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. Next verify remote, run
-qcpu_ms_box.py check and proof, then run the separate study
-at this exact revision per ft25/QWEN_CPU.md. Preserve every
-position. On reconnect inspect only boundary and live processes.
-Score after all 16 close. Apply the M110 rule to this new series
-only, then proceed to V12 placement after any foreground study.
+### M112 Verify V10.1 recovery and retain the ik confidence drift
+Verified parent f8c2d600e32835c6e606b35cf65ba2e1816845cf.
+Host f8c2d600, Rust fcd6255e, M22 4cc957b0. Receipt f5cc7433.
+16/16 consistent, all unresolved. 32 whole launches, 48 Qwen
+calls, 16 verified deliveries. ik 0.99 vs 1.00 both visits.
+Flash won wall twice. Read lowered RSS but raised anonymous
+memory and recorded 17805 maximum events. No OOMs. No change
+to decisions. 31 checks passed. First V10 still 16 failures.
+M22 partial still sealed. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
+No active job. See ft25/QWEN_CPU.md. Next register V11
+resident, stock, flash, read then reverse on M84 using the
+M110 rule, before implementing that foreground controller.
+Then test V12 equal-width placement independently.
 
 ## Permanent priority · ordinary Windows laptops
 

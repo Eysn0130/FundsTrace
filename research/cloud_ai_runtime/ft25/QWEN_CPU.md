@@ -417,3 +417,120 @@ python3 -B "$P/ft25/qcpu_ms_box.py" run "$R" "$host"
 python3 -B "$P/ft25/qcpu_ms_box.py" boundary "$R" "$host"
 python3 -B "$P/ft25/qcpu_ms_observe.py" "$R" "$host" > "$R/ft25/qcpu_ms.public"
 ```
+
+## V10.1 measured recovery · new positions only
+
+**All 16 reviews completed and all 16 dispositions remained
+unresolved.** This is one development question, repeated. Every
+position produced a source-consistent blind answer and a
+source-consistent cited final answer. Fourteen matched every
+M88 historical control. Both ik launches changed the final answer
+bytes and confidence. Do not infer equivalence from the chosen
+option alone. No business verification, measured financial write
+or deployment qualification. The separate V10 cohort still has
+16 failures, zero Qwen dispatches and no selection.
+
+The [new receipt](../evidence/ft25_qcpu_ms.json) has SHA-256
+`f5cc7433db6a459cc5363a33a93f2ab07dee8092c8d160a33457e238307162b1`.
+Collector `f8c2d600e32835c6e606b35cf65ba2e1816845cf` verified
+the original 29 identities plus seven additional inputs, aggregate
+`841a2fc5ab91e799d30ded934a5588a791ed32694facc6665a0a8ec6baa15cee`.
+The new startup probe reached a blocked first chat at 359,999 ms,
+discarding 931,693 ns without a model or tool call. All 16 real
+positions closed before opening, with the last stamp
+`416025912a7ce3f9fd3f85012994e0fa8d276f7208501cdb2fdffbd96ab0852b`.
+No replacements, retries, timeouts, surviving processes or OOMs.
+All 32 actual CLI handoffs used 359,986 to 359,995 whole milliseconds.
+Each position retained at least 1,543 s of its overall budget.
+
+### Wall time, CPU and memory
+
+| Profile | Forward / reverse wall s | Consistent reviews/min | CPU s/consistent review | Peak tree / anonymous GiB | Exact vs M88 visits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| stock | 168.361 / 142.896 | 0.3855 | 518.877 | 9.439 / 4.081 | 2 / 2 |
+| release | 168.696 / 142.092 | 0.3861 | 520.961 | 9.465 / 4.101 | 2 / 2 |
+| ik | 236.022 / 126.541 | 0.3310 | 623.293 | 6.810 / 1.446 | 0 / 2 |
+| mmap | 256.962 / 172.773 | 0.2792 | 727.717 | 9.448 / 4.084 | 2 / 2 |
+| read | 186.127 / 148.122 | 0.3590 | 533.814 | 6.899 / 6.815 | 2 / 2 |
+| flash | 153.130 / 132.770 | 0.4197 | 454.586 | 9.445 / 4.082 | 2 / 2 |
+| q8 | 141.728 / 144.715 | 0.4189 | 475.336 | 8.974 / 3.615 | 2 / 2 |
+| q4 | 154.400 / 139.846 | 0.4078 | 495.061 | 8.724 / 3.362 | 2 / 2 |
+
+The complete wall denominator was 2,615.180 s and included all
+native work, two CLI launches per position, readback and cleanup.
+Outer collection took 2,617.405 s and measured child CPU totaled
+8,699.294 s. Peak is the larger sample across two visits. Two cold
+visits cannot support a P95 estimate per setting. The two orders
+and variability in the unchanged first stage matter.
+
+* Requesting Flash Attention finished 9.05% and 7.09% sooner than
+  stock. Pooled throughput rose 8.87% and CPU per consistent answer
+  fell 12.39%. This is the selected latency lead. Kernel selection
+  was not independently observed. The configuration result cannot
+  establish why wall time changed.
+* Explicit read loading beat explicit mapping twice. Against stock,
+  tree RSS fell 26.85% and 26.92%, but aggregate wall rose 7.39%
+  and peak anonymous memory rose 67.01%. The two read visits alone
+  recorded 10,945 and 6,860 cgroup maximum events. Charging both
+  metrics is important. The memory rule selects read for a
+  foreground test. It is unsafe to assume additional headroom
+  from lower tree RSS. Retain the original envelope and guard.
+* Release traded order wins. Explicit mapping lost twice. Both
+  quantized cache configurations reduced RSS against flash. Neither
+  beat flash on latency twice. The ik visits used less memory but
+  did not preserve final confidence or output length. No backend
+  substitution. The original reference stays available.
+
+### Stage attribution
+
+| Profile | Both first pairs s | Qwen setup s | Prefill / decode s | Blind first content forward / reverse s | Final call first content forward / reverse s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| stock | 36.472 | 25.204 | 191.351 / 45.180 | 15.867 / 14.364 | 39.642 / 33.939 |
+| release | 35.172 | 27.002 | 195.289 / 39.836 | 15.186 / 18.643 | 43.362 / 32.644 |
+| ik | 50.095 | 20.678 | 185.314 / 90.772 | 11.438 / 13.800 | 51.699 / 26.814 |
+| mmap | 39.520 | 36.735 | 271.335 / 66.658 | 26.059 / 19.123 | 60.161 / 46.187 |
+| read | 47.791 | 39.748 | 188.448 / 43.183 | 15.365 / 14.390 | 32.218 / 35.185 |
+| flash | 41.042 | 28.484 | 163.589 / 35.344 | 14.510 / 13.596 | 34.099 / 31.482 |
+| q8 | 35.504 | 23.664 | 178.639 / 35.832 | 13.467 / 14.866 | 43.246 / 35.413 |
+| q4 | 36.030 | 24.677 | 184.849 / 37.187 | 14.260 / 14.141 | 35.284 / 35.335 |
+
+Stage totals sum both visits. Content times start with each physical
+generation request. All 16 intervening source requests began with
+tool fragments and had no first content. The earlier arrival and
+complete stage clocks are separately recorded. The 32 first calls
+matched 201 and 404 input tokens respectively, zero output. Both
+existing cuts returned disagreement. Internal serial queue ranged
+from 0.040 to 0.308 ms. Per-position preparation took 3.280 to
+9.594 s. Qwen setup includes identity checks, process cold load
+and attach. Each position started two first workers and one Qwen
+process. All 208 Rust admission and callback resource checks passed.
+
+Each review used 352, 877 and 843 rendered input tokens. Across all
+48 Qwen calls there were 33,152 prompt tokens, zero actual cache
+hits, 1,184 generated tokens, 1,558.813 prefill seconds and 393.991
+decode seconds. The separate ik timing field for cache count was
+absent. Usage reported zero. Each blind pass used six generated
+tokens and the tool request 36. Final generation used 29 tokens
+and confidence 1.00 except for ik, which used 53 and 0.99 twice.
+Across all 16 comparisons against first M88, raw CLI and native
+requests matched for the first two calls and differed on the final
+one. Every rendered prompt and checked ID-normalized request matched.
+Every raw Qwen response digest differed. Preserve these distinct
+observations.
+
+Each position made one authorized read and delivered the identical
+source with three rivals. Tool execution took 0.060 to 0.107 ms,
+its exchange 0.120 to 0.360 ms. Original readback took 0.610 to
+1.555 ms. The one question reconciled at scale two, two CNY
+transactions totaling 24,689 minor units and one EUR transaction
+totaling 12,345. No multiplication of original amounts by visit count.
+
+```sh
+host=f8c2d600e32835c6e606b35cf65ba2e1816845cf
+python3 -B "$P/ft25/qcpu_ms_verify.py" "$P/evidence/ft25_qcpu_ms.json" "$host" \
+  f5cc7433db6a459cc5363a33a93f2ab07dee8092c8d160a33457e238307162b1
+```
+
+The registered follow-up now compares resident, stock bridge,
+flash and read in that order and the reverse on the original
+persistent grounded foreground program. No threshold changes.
