@@ -103,8 +103,31 @@ def verify(data: bytes) -> None:
     check(before == [(432, 5_091_816)], "A payment predates the receipt")
     later = [p for p in transfers if p.time > link.time]
     check(len(later) == 11 and sum(p.cents for p in later) == 52_259_786, "Subsequent activity")
+    check([round(Decimal(v) * 100 / outgoing[HUB], 2) for _, v in targets.most_common()] ==
+          list(map(Decimal, ["30.31", "25.35", "21.50", "19.72", "3.12"])), "Five recipient shares")
+    totals: Counter[str] = Counter()
+    source_rows: dict[str, list[int]] = {}
+    for p in later:
+        totals[names[p.payee]] += p.cents
+        source_rows.setdefault(names[p.payee], []).append(p.row)
+    check(totals.most_common() == [
+        ("柘台包装", 11_085_856), ("照岛运输", 9_905_667), ("砂湾货运", 9_657_204),
+        ("滩坪包装", 7_817_811), ("皓渡实业", 4_948_011), ("沁麓果业", 4_741_868),
+        ("泓麓汽配", 2_608_187), ("晴渡仓储", 886_242), ("潞林汽配", 608_940),
+    ], "Recipients strictly after row 443")
+    check([source_rows[n] for n, _ in totals.most_common()] ==
+          [[469, 697], [510], [536], [497], [514, 903], [956], [445], [476], [479]], "Later rows")
+    check([p.cents for p in later if p.row in {469, 697}] == [5_787_023, 5_298_833], "Repeated recipient")
+    subtotal = sum(cents for _, cents in totals.most_common(3))
+    check(subtotal == 30_648_727 and round(Decimal(subtotal) * 100 / totals.total(), 2) ==
+          Decimal("58.65"), "Later concentration")
+    check(totals.total() - link.cents == 16_131_794, "Payment total above that one receipt")
+    check((link.time - transfers[0].time).total_seconds() == 75567, "20 h 59 m 27 s prior")
+    check((later[0].time - link.time).total_seconds() == 3079, "51 m 19 s later")
+    check(names[transfers[0].payee] == "沁麓果业" == names[later[-1].payee], "Same recipient across cutoff")
     print("1,202 transactions · 1,024 accounts · 1,065 directed pairs · CNY")
     print(f"亭岫联运 · top three recipients {top / 100:,.2f} / {outgoing[HUB] / 100:,.2f} = {share:.2f}%")
+    print("After receipt · 11 payments to nine accounts, top three 306,487.27 / 522,597.86 = 58.65%")
     print("霜亭仓储 · row 432 precedes row 443. The source of later payments is undetermined.")
 
 
