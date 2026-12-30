@@ -49,7 +49,7 @@ def _asked(plan):
 def test_another_column_names_no_cell_that_speaks_of_another_currency_or_writes_a_scale(cell, account, counted):
     plan = _read(HEAD, _row(currency=cell, account=account))
     assert _booked(plan) == ([("50.00", counted)] if counted else [])
-    if counted not in ("CNY", "USD", "HKD", "KRW", "JPY"):
+    if counted not in ("CNY", "USD", "HKD", "KRW", "JPY", "NOK"):
         assert counted is None or _asked(plan) == [2]
 
 
@@ -70,8 +70,7 @@ def test_a_sum_never_takes_in_the_cell_that_speaks_of_another_currency(client, m
     _import(client, cid, "a.csv", _csv(HEAD, [_row(day=1, amount="15.00"), _row(currency="840", account="人民币"),
                                               _row(currency="人民币万元", account="人民币", day=3)]))
     totals = {item["currency"]: item["amount"] for item in client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]}
-    assert totals["CNY"] == "15.00" and totals["840"] == "50.00"
-    assert {group["currency"]: group["count"] for group in cases.undecided_groups(int(cid))}["840"] == 1
+    assert totals["CNY"] == "15.00" and totals["USD"] == "50.00"  # 840 is the number of the dollar.
 
 
 @pytest.mark.parametrize("version", [12, 13])

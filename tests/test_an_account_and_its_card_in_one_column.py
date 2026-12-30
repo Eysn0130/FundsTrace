@@ -41,8 +41,11 @@ def test_a_heading_that_says_whose_the_numbers_are_asks_nothing():
 
 @pytest.mark.parametrize("numbers", [
     [CARD, SECOND, CARD, SECOND, CARD, SECOND, CARD, SECOND],                      # two cards
-    [ACCOUNT, CARD, ACCOUNT, SECOND, CARD, ACCOUNT, SECOND, CARD],                 # three numbers
-    [ACCOUNT, ACCOUNT, ACCOUNT, CARD, ACCOUNT, ACCOUNT, ACCOUNT, ACCOUNT]])        # the card once
-def test_other_numbers_on_one_balance_wait_as_before(numbers):
-    owns, _ = read("账号", numbers)
-    assert owns == [] or numbers.count(CARD) == 1
+    [ACCOUNT, CARD, ACCOUNT, SECOND, CARD, ACCOUNT, SECOND, CARD]])                # an account and two cards
+def test_a_few_numbers_that_take_turns_count_and_ask_once(numbers):
+    owns, asked = read("账号", numbers)
+    assert owns == numbers and len(asked) == 1
+
+
+def test_numbers_that_change_from_row_to_row_wait_as_before():
+    assert read("账号", [f"62009900000001{n:05d}" for n in range(8)])[0] == []

@@ -47,7 +47,7 @@ from . import pdf_ledger, pdf_tables
 from . import identity_complement, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
-    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, identifier_shape, masked as _masked_number, spelling_key as _spelling_key,
+    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
 )
 from . import same_ledger_repeat
 
@@ -3440,14 +3440,10 @@ def _own_by_balance(headers, found, region_rows):
 def _not_the_own_account(headers, found, region_rows):
     """Whether the numbers of the own column change from row to row while one balance runs on across them (2026-12-29)."""
     own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
-    if not own or not found.get("trade_time") or not found.get("balance") or any(
-            _SAID_OWN.search(_norm(_text(headers[item["index"]]))) for item in own):
-        return False  # 本方账号 says whose the numbers are: an account and its card may share one balance.
+    if not own or not found.get("trade_time") or not found.get("balance"):
+        return False
     # The first few thousand payments tell it; a column of one number tells it at once.
-    paid = list(islice(_region_payments(*region_rows[:2], len(headers)), 5000))
-    numbers, alone, across = _runs_on(paid, found, own)
-    if len(numbers) * 2 <= len(paid):
-        return False  # An account and its cards share one balance too, and come back; those who are paid change.
+    numbers, alone, across = _runs_on(islice(_region_payments(*region_rows[:2], len(headers)), 5000), found, own)
     steps = [step for found_steps in alone.values() for step in found_steps]
     return len(numbers) > 1 and len(across) >= 3 and sum(across) * 5 >= len(across) * 4 and not (steps and sum(steps) * 5 >= len(steps) * 4)
 
@@ -3624,8 +3620,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties() and (
             told := table_structure_reading.SHOP_STATEMENT if _shop_statement(headers, found, region_rows) else _listed_numbers(headers, found, region_rows)):
-        if told == table_structure_reading.LISTED_ONE_BOOK and _account_and_card(headers, found, region_rows):
-            found["trade_time"][0]["own_pair"] = True  # Counts, and asks once for the table.
+        if told == table_structure_reading.LISTED_ONE_BOOK and _numbers_come_back(headers, found, region_rows):
+            if not _says_own(headers, found):
+                found["trade_time"][0]["own_pair"] = True  # Counts, and asks once for the table.
         else:
             found["trade_time"][0]["others_numbers"] = told, next(
                 item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
@@ -3633,8 +3630,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                 found.pop(field, None)
     elif defined and region_rows is not None and not query_owner:
         _own_by_balance(headers, found, region_rows)
-        if _not_the_own_account(headers, found, region_rows) and _account_and_card(headers, found, region_rows):
-            found["trade_time"][0]["own_pair"] = True
+        if _not_the_own_account(headers, found, region_rows) and _numbers_come_back(headers, found, region_rows):
+            if not _says_own(headers, found):
+                found["trade_time"][0]["own_pair"] = True
         elif _not_the_own_account(headers, found, region_rows):
             found["trade_time"][0]["others_numbers"] = table_structure_reading.ONE_BOOK_ACROSS, next(
                 item["index"] for field in ("self_card", "self_account") for item in found.get(field, ()) if "index" in item)
@@ -3942,9 +3940,6 @@ def _shop_statement(headers, found, region_rows):
         return False
     rows, first = region_rows[:2]
     paid, filled, one, names, numbers = 0, 0, {}, set(), defaultdict(set)
-    others = [item for field in ("counter_account", "counter_card") for item in found.get(field, ()) if "index" in item
-              and re.search("对手|对方|对端", _norm(_text(headers[item["index"]])))]
-    sides = set()
     amounts = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
     last, steps = {}, []
     for row, words in _region_rows(rows, first):
@@ -3953,7 +3948,6 @@ def _shop_statement(headers, found, region_rows):
         paid += 1
         told = {index: text for index in shops if index < len(row) and (text := _text(row[index])) and not _no_entry(text)}
         filled += bool(told)
-        sides.add(any(_text(_value(row, item)) for item in others))
         for index, text in told.items():
             if one.setdefault(index, text) != text:
                 return False  # Two shops: these are the payments of the cards.
@@ -3969,8 +3963,6 @@ def _shop_statement(headers, found, region_rows):
                 if key in last and last[key][0] != held:
                     steps.append(abs(held - last[key][0]) in money | last[key][1])
                 last[key] = held, money
-    if sides == {True}:
-        return False  # 交易账号 beside 交易对手账号, both written on every row: the headings say whose each number is.
     if not paid or filled * 5 < paid * 4 or any(len(numbers[item["index"]]) == 1 for item in own) and paid > 1:
         return False
     if paid > 1 and len(names) == 1 or steps and sum(steps) * 5 >= len(steps) * 4:
@@ -3979,16 +3971,18 @@ def _shop_statement(headers, found, region_rows):
     return not any(re.sub(r"\D", "", number) in above for found_numbers in numbers.values() for number in found_numbers)
 
 
-def _account_and_card(headers, found, region_rows):
-    """Whether the own column holds two numbers alone, one the shape of an account and one of a card, each on two rows or
-    more: a common print of an account beside its own card, both on one balance (review of 2026-12-29)."""
+def _says_own(headers, found):
+    """Whether the heading says whose the numbers are (本方账号), so that an account beside its card asks nothing."""
+    return any(_SAID_OWN.search(_norm(_text(headers[item["index"]]))) for field in ("self_account", "self_card")
+               for item in found.get(field, ()) if "index" in item)
+
+
+def _numbers_come_back(headers, found, region_rows):
+    """Whether the few numbers of the own column take turns: an account and its cards share one balance too, and come
+    back; those who are paid change from row to row (review of 2026-12-29)."""
     own = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
-    often = Counter()
-    for row in _region_payments(*region_rows[:2], len(headers)):
-        often[next((text for item in own if (text := re.sub(r"[\s\-]", "", _text(_value(row, item))))), "")] += 1
-        if len(often) > 2:
-            return False
-    return len(often) == 2 and min(often.values()) >= 2 and {identifier_shape(number) for number in often} == {"account", "card"}
+    paid = list(islice(_region_payments(*region_rows[:2], len(headers)), 5000))
+    return len(_runs_on(paid, found, own)[0]) * 2 <= len(paid)
 
 
 # A heading that says account or card and not whose.
@@ -14463,7 +14457,12 @@ def _letters_read(doubt, company, raw_rows, header, candidates, headers, cache, 
         header = _headed_at(raw_rows, header, candidates, headers, cache, path, at)
     found = _flags_all(lambda flags: table_amount_sign.pinyin_letters(flags, company), raw_rows, header, candidates, headers, cache, path, row,
                        apart=apart)
-    return f"{found}|{path}|{header}" if found == table_amount_sign.LONE_LETTER else found
+    if found != table_amount_sign.LONE_LETTER:
+        return found
+    heading = next((_text(headers[item["index"]]) for item in candidates.get("direction", ()) if "index" in item and item["index"] < len(headers)), "")
+    if (told := table_amount_sign.letter_explained(heading)) == "dj":
+        return told
+    return None if told else f"{found}|{path}|{header}|{company or 'debit'}"
 
 
 # Status values the reading before D1/F4 already counted.
@@ -15047,7 +15046,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     notes.update(_asked_currency(row, candidates))
 
 
-OWN_PAIR_REASON = "本表一列里写着一个账号和一张卡号，余额跨两个号码连续变动：像是同一户的账户和它的卡，也可能是往来对方的号码；各行已照两个都是本方的计入，全表只问这一次"
+OWN_PAIR_REASON = "本表一列里几个号码轮流出现，余额跨这些号码连续变动：像是同一户的账户和它的卡，也可能是往来对方的号码；各行已照这些都是本方的计入，全表只问这一次"
 OTHER_ACCOUNT_REASON = "表上方写有账号，而本表像是往来账或明细账：看不出这是该账号自己的流水，还是与该账号的户主往来的账；各行已照该账号是本方账号计入，全表只问这一次"
 DEALINGS_REASON = "用户指明表上方的账号不是本方的，本表是与其户主往来的账；本方账号未知，未计入资金统计"
 OPEN_ACCOUNT_REASON = "表内另有写明账号的行，看不出它上下各行属于哪个账号，这一段各行待核"

@@ -157,8 +157,8 @@ def test_the_answer_for_a_code_turns_the_rows_the_balances_tell(client, make_cas
     case = _booked(client, make_case("SYN code"), table(ONE_CODE, head=HEAD + ",收付标志", more=("2",)))["case_id"]
     before = _ways(case)
     settle(client, db, case, "out", row=2)
-    # Read so, no balance reaches the last row, and one code on every row tells nothing of it: it waits in sight.
-    assert (before, _ways(case)) == ({2: "in", 3: "in", 4: "in"}, {2: "out", 3: "out"})
+    # Read so, no balance reaches the last row: it turns with the others and asks (ruling of 2026-12-29).
+    assert (before, _ways(case)) == ({2: "in", 3: "in", 4: "in"}, {2: "out", 3: "out", 4: "out"})
     settle(client, db, case, None, row=2)
     assert _ways(case) == before
 

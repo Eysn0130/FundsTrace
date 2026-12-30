@@ -474,8 +474,10 @@ def moved(*moves, codes=("0", "1"), day="", up=False, own="SYN-OWN", start=1000)
 def test_a_few_rows_whose_balances_close_tell_what_two_codes_mean(codes, moves, day, up):
     """Equal amounts in one moment close down the page and up it: the codes keep one meaning in one order only. A page
     of one day, or of equal sums in turn, closes the other way round too where each balance stands before its payment:
-    1 and 0 settle that. Codes nobody has read ask once and count, about the order or whether the balance is money held."""
-    open_ = codes != ("1", "0")
+    then 1 and 0 ask once as well (ruling of 2026-12-29), and nothing where only one order closes. Codes nobody has read
+    ask once and count, about the order or whether the balance is money held."""
+    one_way = not day and moves in ((5, -3, -7, 9), (5, 5, -5, -5))
+    open_ = codes != ("1", "0") or not one_way
     expected = [("in" if move > 0 else "out", f"{abs(move)}.00", "CNY", None) for move in moves]
     found = read([*FLAGGED, "余额"], moved(*moves, codes=codes, day=day, up=up))
     assert [(*row[:3], None) for row in found] == (expected[::-1] if up else expected)

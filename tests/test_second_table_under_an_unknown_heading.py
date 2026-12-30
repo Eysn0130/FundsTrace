@@ -518,10 +518,6 @@ def test_accounts_that_change_on_the_way_are_no_sign_of_another_table(payers, ta
         lines.append([own, f"2024-03-{n + 5:02d} 09:30:0{n}", amount, way, other, f"虚构{n}公司", "" if balance == "none" else f"{left:.2f}"])
     if balance == "own" and (payers, takers) == ("many", "one"):
         return  # Written just like the other party's own book below this one: it waits (none-accounts above).
-    if balance == "breaks" and payers == "many" and after == 5:
-        # One balance runs on across four numbers and not under the one that comes again: it is asked whose they are (PR 920).
-        assert read(HEAD, *lines)[0] == []
-        return
     assert read(HEAD, *lines)[0] == [(line[0], line[2]) for line in lines]
 
 

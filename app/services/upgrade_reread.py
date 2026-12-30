@@ -386,7 +386,7 @@ from .cases import ServiceError
 #      table-structure-reading-v26: where only the balances tell how the rows of a ledger moved, and a column nobody has
 #      read writes a direction on every row that says the opposite (付 on each payment whose balance rises), the balance
 #      may be money owed: those rows wait. Formerly each counted the wrong way round where it was. So do the rows of a table that writes only D, or only
-#      J, and whose own balances prove no direction. A heading printed again in English no longer loses the other party. The original waits for the user, its earlier reading still counted.
+#      J, and whose balances disagree; where they show nothing a D counts, as beside its J elsewhere in the file or as debit, and the table asks once. A heading printed again in English no longer loses the other party. The original waits for the user, its earlier reading still counted.
 #      The same reading: a table that writes no direction, and whose balances fit as well when each stands before its payment
 #      (all on one day without clocks), counts as before and asks one question for the table. Formerly it asked nothing.
 #      The same reading: a line that names another account in any words makes the rows below wait, an account's own block
@@ -395,7 +395,7 @@ from .cases import ServiceError
 #      says so, and a list of days and figures below the payments waits; formerly both counted.
 #      A 冲正标志 written as 1 pairs only with its one proven partner, else its row counts and asks; headings the administrator's
 #      templates define are read (借款金额 beside 贷款金额, 往来标志, 交易币种代码, 当前余额); a column whose numbers change while one balance
-#      runs on across them is not the own account; an order number is not the bank's number of a payment.
+#      runs on across them is not the own account, but a few numbers that come back are (an account and its card), asked about once; an order number is not the bank's number of a payment.
 #      Nor does an order or voucher number (订单号, 凭证号) make two rows one: without a balance that tells, both count and ask.
 REREAD_GENERATION = 98
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
