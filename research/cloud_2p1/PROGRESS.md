@@ -1250,3 +1250,9 @@ Run the untouched dual_new application stages in order on the same registered st
 Verified b2a84682bc8680a8b18cd7f4dfc1d208568f99be. dual_new --run apply and dual_new --run cold exited zero on the published separate registration. Both sets of twelve source, completion and process witnesses revalidated. The closed application and all its current file hashes match a read-only recovery inventory in private scratch. No evaluation lookup, additional source upload or authority change. The public runtime handoff remains unchanged at a5d63090eb386d0d200c2c5dca77a1b52eea9815.
 
 Run dual_new --run retire then --run empty on the original registered store if not started. Bind all four stage inventories and publish them before --verify and --report. Do not execute the recovery copy.
+
+### Dual-currency separate challenge observation commitment · 2026-12-30 07:31 UTC
+
+Verified 06ff025b257efe130790e6e1031a4036d4449acf. The committed enrollment was b2a84682bc8680a8b18cd7f4dfc1d208568f99be. Each of apply, cold, retire and empty exited zero with 12 receipts. Preserved and byte-verified the closed state before retirement. dual_new --observe checked all 48 receipts, the stock policy, extension, full literal ledger, every stage witness and the complete matrix. Aggregate commitment 8177074a95cd0a39f68c72c7de0d97695fce46ab4a966d59481c65de2bc3d3a1. No comparison against this population's signed journal yet. No inference, production authority or new result for any earlier study.
+
+Verify dual_new --verify after publication. Only then run --report, publish the aggregate, and reproduce it with --check. Do not open any prior closed reference. Complete the combined public evidence check and handoff.
