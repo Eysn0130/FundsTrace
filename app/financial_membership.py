@@ -61,6 +61,7 @@ class _Selection:
     connection: object
     omitted: str
     transaction: object
+    cancelled: bool
     cache: dict = field(default_factory=dict)
     active: bool = True
 
@@ -82,6 +83,25 @@ def _binding(case_id):
 def scoped(case_id, name):
     if snapshot := _binding(case_id):
         return f"{name}({snapshot.case},'{snapshot.omitted}'::bigint[])"
+
+
+def physical_page(case_id):
+    """List originals, keeping the counted set separate in the same read.
+
+    In the absence of legacy cancellations the only exclusions are
+    non-financial ledger rows and statement returns. Both sets appear
+    in visible_ledger_index. Otherwise each excluded id needs its own
+    visible witness. The payload reader still resolves every page row.
+    """
+    snapshot = _binding(case_id)
+    if not snapshot:
+        return
+    listed = f"select f.* from main.flows f where f.case_id={snapshot.case}"
+    if snapshot.cancelled and snapshot.omitted != "[]":
+        listed += f""" and (f.id not in (select unnest('{snapshot.omitted}'::bigint[]))
+            or exists (select 1 from visible_ledger_index v
+                       where v.case_id=f.case_id and v.flow_id=f.id))"""
+    return listed, scoped(case_id, "scoped_source_rows")
 
 
 def source_cache(case_id):
@@ -198,7 +218,7 @@ def fixed(case_id):
     # Only signed integer IDs from this transaction enter the typed
     # literal. No user text, and no long series of bound scalar parameters.
     omitted = "[" + ",".join(str(int(item["id"])) for item in rows) + "]"
-    selection = _Selection(get_ident(), int(case_id), connection, omitted, _transaction())
+    selection = _Selection(get_ident(), int(case_id), connection, omitted, _transaction(), bool(cancelled))
     token = _SCOPE.set(selection)
     try:
         yield

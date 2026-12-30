@@ -635,7 +635,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             _require_canvas(case_id, canvas_id)
             canvas = {"case_id": case_id, "canvas_id": canvas_id,
                       "membership_digest": trace_review.canvas_membership(case_id, canvas_id)}
-        from . import funds_projection, scoped_flows, source_ledger
+        from . import scoped_flows, source_ledger
         if leaf:
             # A canvas's counterparty known by name only: the records its leaf stands for, under its own account alone.
             found = scoped_flows.found(case_id, f"""select string_agg(f.id,',') ids from ({counterparty.leaf_source("select * from {flows}")}) f
@@ -651,10 +651,8 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         # Keep identity filters bound to this case and committed snapshot.
         if granularity not in {"events", "observations"}:
             raise HTTPException(422, "无效的明细粒度")
-        chosen, chosen_params, financial = source_ledger.visible_selection(case_id, where, params)
-        listing = funds_projection.ledger_page(
-            chosen, chosen_params, size, (page - 1) * size,
-            payload=("select * from visible_flow_rows(?,?::bigint[])", [case_id]), observations=granularity == "observations", financial=financial)
+        listing = source_ledger.visible_page(
+            case_id, where, params, size, (page - 1) * size, observations=granularity == "observations")
         # Match db.q's legacy wire conversion after the bounded raw lookup.
         rows = listing.rows
         for row in rows:

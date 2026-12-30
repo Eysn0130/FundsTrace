@@ -1189,6 +1189,32 @@ def decorate(case_id, rows):
 _PROJECTED = re.compile(r"account|bank|card|counter|resolution|own_transfer")
 
 
+def visible_page(case_id, where, params, size, offset, *, observations, order=None):
+    """List and count before leaving the caller's committed view.
+
+    Physical columns suffice for the ordering, membership and facts.
+    Mapped filters still require the full, live identity projection.
+    """
+    from contextlib import nullcontext
+    from . import financial_membership, funds_projection
+
+    case = int(case_id)
+    projected = _PROJECTED.search(where)
+    with nullcontext() if projected else financial_membership.fixed(case):
+        scope = None if projected else financial_membership.physical_page(case)
+        if scope:
+            listed, counted = scope
+            chosen = f"select * from ({listed}) as flows where {where}"
+            financial = funds_projection.Financial(
+                f"select * from {counted} as flows where {where}", None,
+                f"select * from {counted} where id in (select unnest(?::bigint[]))", [])
+        else:
+            chosen, params, financial = visible_selection(case, where, params)
+        return funds_projection.ledger_page(
+            chosen, params, size, offset, payload=("select * from visible_flow_rows(?,?::bigint[])", [case]),
+            observations=observations, order=order, financial=financial)
+
+
 def visible_selection(case_id, where, params):
     """The records of ``effective_visible_flows as flows`` that meet ``where``, for a reader of their own columns only:
     their SQL, its parameters, and how their totals are read (funds_projection.Financial): from the financial

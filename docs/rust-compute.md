@@ -198,3 +198,9 @@ FUNDS_TRACE_NATIVE=0 .venv/bin/python -B scripts/test.py -q tests/test_ledger_re
 补测用 `tests/test_mirror_history_upgrade.py`、`tests/test_mirror_replay_package.py`、`tests/test_replaced_mirror_members.py` 和 `tests/test_rebound_user_answers.py`。新层的两个文件及原版本的解释见[导入生命周期](import-lifecycle.md)。
 
 应用在刷新配对与账号时另外记下决定的用途。助手的 `pairs_known` 按本案当前两侧的代表查 `mirror_pair_decisions`，不看旧成员碰巧命中了哪一侧。账本的 `ledger_proof.readings` 按本案、流水和原号查 `account_reading_decisions`，有明确回答的遮号也保留回答出处。两者使用本次已经判定生效的答案。只换出处也要更新分析。改答、中断、冷开、撤回及删案见 `tests/test_mirror_rebound_proof.py`。这两张派生表不进包，旧库升级时从原有证据重新判定。
+
+### 首屏原行与统计范围
+
+列表的来源可见性与资金成员资格分别判断。旧接口和 v1 的明细共用 `source_ledger.visible_page`。仅在启用原生模块且 `financial_membership.fixed` 已在本次锁或读快照内核完排除项时，才可从原行排序取页。冲正与非资金记录仍可见。若有旧式取消，每个被排除的编号还要核对本案的 `visible_ledger_index`。逐行内容一律按列示时的投影还原。涉及账号等映射的筛选仍从完整投影选择。
+
+统计与明细各自使用所在读快照的资金范围，不在请求之间传递结果。账户补集与排除项分别设有容量界限，溢出时回到完整规则。金额按币种保持定点精度。关闭原生模块可重走原读法。这里改变的是数据库查询计划，不把 SQL 计作 Rust 计算。检查见 `tests/test_source_book_page.py`。

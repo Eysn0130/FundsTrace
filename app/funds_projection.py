@@ -696,7 +696,9 @@ def case_totals(case_id, extras):
     unresolved observations or per-currency arithmetic. Extra accounts
     from visible records have already been bounded under the same lock.
     """
-    query = totals_cte("select * from effective_flows where case_id=?") + f"""
+    from . import financial_membership
+    source = financial_membership.scoped(case_id, "scoped_case_rows") or "effective_flows"
+    query = totals_cte(f"select * from {source} where case_id=?") + f"""
         , selected_totals as materialized (
             select case_id,amount,currency,fact_status,observation_count,fact_time_pending,fact_pair_pending,
                    payer_account,payee_account from ordinary_facts

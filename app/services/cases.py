@@ -164,10 +164,14 @@ def _supplements(case_id):
 
 def case_summary(case_id):
     """The caller holds one snapshot or the writers' lock."""
-    from app import funds_projection
-    extra = _supplements(case_id)
-    if extra is not None:
-        return funds_projection.case_totals(case_id, extra)
+    from app import financial_membership, funds_projection
+    with financial_membership.fixed(case_id):
+        if financial_membership.scoped(case_id, "scoped_case_rows"):
+            extra = _extra_accounts(case_id)
+        else:
+            extra = _supplements(case_id)
+        if extra is not None:
+            return funds_projection.case_totals(case_id, extra)
     return funds_projection.summaries(
         "select * from effective_flows where case_id=?", [case_id], unique=True), None
 
@@ -308,7 +312,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
             conditions.append("(summary ilike ? or trade_no ilike ?)")
             params += [f"%{kw.strip()}%"] * 2
         filters, bindings, zoned = _flow_filters(time_from, time_to, min_amount, max_amount, currency)
-        from app import funds_projection, source_ledger
+        from app import source_ledger
         if zoned and not source_ledger.any_zoned(cid, " and ".join(conditions), params):
             raise ServiceError(422, "time_basis_incomparable", "当前范围没有可与UTC窗口比较的显式时区记录")
         conditions += filters
@@ -316,11 +320,9 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         where = " and ".join(conditions)
         # effective_visible_flows preserves one row per case/id: its source is flows
         # with existence filters and endpoint/entity joins on unique keys.
-        chosen, chosen_params, financial = source_ledger.visible_selection(cid, where, params)
-        listing = funds_projection.ledger_page(
-            chosen, chosen_params, page_size, (page - 1) * page_size,
-            payload=("select * from visible_flow_rows(?,?::bigint[])", [cid]), observations=granularity == "observations", order=FLOW_ORDERS[sort],
-            financial=financial)
+        listing = source_ledger.visible_page(
+            cid, where, params, page_size, (page - 1) * page_size,
+            observations=granularity == "observations", order=FLOW_ORDERS[sort])
         if sort.startswith("amount") and not currency and listing.currencies > 1:
             raise ServiceError(422, "currency_required", "所选范围有多个币种，按金额排序须指定币种")
         rows, funds, selected = listing.rows, listing.funds, listing.selected
