@@ -731,7 +731,7 @@ def ledger_evidence(case_id, flow_ids):
 
 
 
-def closed_rows(case_id, account, currency, start, end, *, after=True, once=False):
+def closed_rows(case_id, account, currency, start, end, *, after=True):
     """The records of one own ledger from ``start`` to ``end`` in posting order when it is closed and gapless
     there, else None (P0-M; T-A).
 
@@ -745,9 +745,8 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, once=Fals
     pending row, a segment start or end inside the interval, or records of
     several members that no single segment orders is not closed (a break
     before the earlier neighbour only starts the segment). The rows come
-    with the earlier neighbour first; read-only. ``once``: a payment that two of the account's numbers list, or two rows
-    judged one, stands there by the row kept for it; read with every print, no such book is closed."""
-    found = _span_rows(case_id, account, currency, start, end, after, once=once)
+    with the earlier neighbour first; read-only."""
+    found = _span_rows(case_id, account, currency, start, end, after)
     return None if found is None else _closed(found, ledger_evidence(case_id, found))
 
 
@@ -755,7 +754,7 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, once=Fals
 NEIGHBOUR_TIES = 64
 
 
-def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True, once=False):
+def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True):
     """{flow_id: row} of closed_rows' interval with every record at the nearest earlier (and later) time, or
     None when there is none on a side or too many tie there: ties at a neighbouring time are read whole and
     ordered by the chain, never by ID. With ``whole`` false (closed_spans' merged read) a missing or
@@ -768,7 +767,7 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     sides = [(1, "<", start, "desc")] + ([(2, ">", end, "asc")] if after else [])
     found = db.q_raw(f"""with ledger as materialized (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time from {scoped_flows.of(case_id, [account])}
-            where self_account=? and currency=? and trade_time is not null{" and id not in (select flow_id from same_side_folds where case_id=" + str(int(case_id)) + " and flow_id<>kept_id)" if once else ""})
+            where self_account=? and currency=? and trade_time is not null)
         select *,0 _side from ledger where trade_time between ? and ?""" + "".join(
         f" union all (select *,{side} from ledger where trade_time {comparison} ? order by trade_time {order} limit ?)"
         for side, comparison, _, order in sides),
