@@ -292,15 +292,12 @@ def test_the_balance_or_the_title_tells_which_side_is_money_received(client, mak
 @pytest.mark.parametrize("line", ["公司：临溪纺织有限公司", "编制单位：临溪纺织有限公司", "单位：临溪纺织有限公司"])
 @pytest.mark.parametrize("title,own", [("银行日记账", True), ("明细账", False)])
 def test_a_cash_book_under_its_companys_line(client, make_case, title, own, line):
-    """Without a balance the title proves the side, or one question covers the table. Where the line is still taken for a
-    unit of the amounts, the rows wait; they are never counted the wrong way in silence."""
+    """Without a balance the title proves the side, or one question covers the table."""
     headers, rows = _split(PLAIN, balance=False)
     headers, rows = [*headers, "对手方名称", "对手方账号"], [[*row, "北屿纺织有限公司", "8203612129589877"] for row in rows]
     ways, waits, _, records, _ = _read(client, make_case, [[title], [line, f"银行账号：{OWN}"]], headers, rows)
-    if waits:
-        assert ways == {} and not line.startswith("公司")
-    elif own:
-        assert ways == _truth(PLAIN) and not any(table_amount_sign.QUESTION in item["details"] for item in records.values())
+    if own:
+        assert waits == [] and ways == _truth(PLAIN) and not any(table_amount_sign.QUESTION in item["details"] for item in records.values())
     else:
         _counted_with_one_question(ways, waits, records, _truth(PLAIN), owed_tables.WAITS[owed_tables.BOOK])
 

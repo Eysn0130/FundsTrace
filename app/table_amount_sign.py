@@ -6140,7 +6140,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 ("direction", fact["direction"], fact["basis"]) if fact["status"] == DECIDED else None),
             {RUNNING_BASIS, SIGN_BASIS, CODE_BASIS, "explicit_signed_amount"}, apart, lambda rows: _chain_movements(rows, (), chain_breaks(rows))):
         reason = owed_tables.WAITS["held"]
-        told = owed_tables.COUNTED[reason]
+        told = owed_tables.COUNTED[reason] + owed_tables.moved_by(table)
         if any(_asks((fact["path"], fact["row"]), fallback if watched(fact) else final, asked, (*TABLE_REASONS, EITHER_WAY_REASON, LONE_REASON)) for fact in table):
             continue  # One question stands for the table already.
         # An answer says what the balance of its own account is, so each account without proof asks once.
