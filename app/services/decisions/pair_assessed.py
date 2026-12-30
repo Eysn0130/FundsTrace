@@ -22,7 +22,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import (account_identity, account_keys, balance_chain, counterparty, db, ledger_joinings, ledger_sequences,
+from ... import (account_identity, account_keys, balance_chain, counterparty, db, ledger_joinings, ledger_sequences, reversal_spelling,
                  mirror_pairs, principal_ledger, source_ledger, table_amount_sign, table_import, transaction_time, time_precision)
 from . import claims, pair_books, registry, unread_postings
 
@@ -71,8 +71,7 @@ class Rival(NamedTuple):
 
 # Words that make a posting the return, the correction or somebody else's payment of another one.
 _OTHER_EVENT = re.compile(
-    "|".join(table_amount_sign.REVERSAL_WORDS)
-    + "|退回|退款|退票|退还|返还|冲[账帐]|冲红|红冲|冲回|冲抵|撤消|撤回|抹[账帐]|更正|调[账帐]|失败|未入[账帐]|挂[账帐]"
+    reversal_spelling.pattern("撤销|冲正|冲销|抹账|红冲|冲红|冲回|冲抵|冲账") + "|退回|退款|退票|退还|返还|撤回|更正|调[账帐]|失败|未入[账帐]|挂[账帐]"
     "|代付|代收|代发|代扣|代缴|代转|代理|代办|委托|垫付|第三方|refund|revers|chargeback|cancel|returned", re.I)
 # Cells that write a holder, a bank or a number: such a word there is part of a name.
 _NAMING = re.compile("(?:_name|_account|_card|_bank|_branch)$")

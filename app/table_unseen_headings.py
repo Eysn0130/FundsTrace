@@ -12,6 +12,7 @@ import re
 import unicodedata
 
 from . import owed_tables
+from . import reversal_spelling
 from .importer import UNSEEN_SYNONYMS
 
 
@@ -843,6 +844,24 @@ _NOTE_END = re.compile(r"(?:备注|備註|附言|附注|附註|附记|说明|說
 _NAMES_A_KIND = re.compile("(?:交易|业务|类型|类别|种类|代码|码|方式|渠道|摘要|用途|事项|功能|科目)名称$")
 
 
+def note_heading(heading):
+    """Whether a heading is a remark by its last word, whatever stands before it (柜员备注, 核对说明)."""
+    return bool(_NOTE_END.search(heading)) and not re.search("[对對](?:方|手)|收款|付款", heading) and not _names_a_party(_own_words(heading))
+
+
+def read_numbered_reversal(parser, headers, found, dated):
+    """Read a column no rule reads as a remark where its heading is one by its last word and one of its cells writes a
+    reversal and names the 原流水号 of the payment. The pair is proved as any other; other headings count and ask."""
+    sign = parser.table_amount_sign
+    placed = {item["index"] for items in found.values() for item in items if "index" in item}
+    placed |= {index for index, _heading in parser._status_columns(headers)[0]} | {*parser._reversal_mark_columns(headers), *parser._posting_kind_columns(headers)}
+    for index, header in enumerate(headers):
+        name = parser._norm(parser._text(header))
+        if index not in placed and note_heading(name) and any(
+                sign.original_number(text) and _reversing(parser, text) for row in dated() if index < len(row) and (text := parser._text(row[index]).strip())):
+            found.setdefault("summary", []).append({"index": index, "source_name": name, "remark": True, "factor": 1, "unit": "", "signed": False, "unit_currency": "", "basis": parser.table_structure_reading.SYNONYM_BASIS})
+
+
 def _own_words(heading):
     """The heading of a remark without the place, shop or bank's staff it names, and 业务类型名称 without 名称, which
     names nobody there; any other heading as it is."""
@@ -900,7 +919,7 @@ def legend(parser, cells):
     return found if outcomes else {}
 
 
-_OUTCOME = re.compile("成功|失败|拒|未|不|无效|撤销|冲|fail|succ|reject|declin|cancel|revers|void", re.I)
+_OUTCOME = re.compile("成功|失败|拒|未|不|无效|撤|冲|沖|fail|succ|reject|declin|cancel|revers|void", re.I)
 
 
 def beside_legend(cell):
@@ -1237,9 +1256,9 @@ class Unsaid:
                 index, text = told
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
-                for asks, beside in ((record, other), (other, record)):
+                for asks in (record, other):
                     write(asks, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.UNREAD_WORD_REASON.format(
-                        word=record["source_row"], other=beside["source_row"]), field="status"))
+                        word=record["source_row"], other=other["source_row"]), field="status"))
             for record, (index, text) in region["told"]:
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
@@ -1248,7 +1267,7 @@ class Unsaid:
 
 def _of_else(sign, text):
     """A sentence that calls off something else; but an order cancelled and paid back is a payment of its own."""
-    return sign.speaks_of_else(text) and not (re.search("退款|退货|退貨|退订", text) and not re.search("[冲沖]|撤[销銷]", text))
+    return sign.speaks_of_else(text) and not (re.search("退款|退货|退貨|退订", text) and not re.search("[冲沖]|撤[销銷消]", text))
 
 
 def _told_of(sign, says, text):
@@ -1260,6 +1279,7 @@ def _said(sign, heading, text):
 
 
 def _taken_back(text):
+    text = reversal_spelling.read(text)
     return bool(_TAKEN_BACK.search(text) and not _NOT_TAKEN_BACK.search(text))
 
 
@@ -1269,6 +1289,7 @@ _CALLED_OFF = re.compile(r"撤[消回单單]|取消|错账|錯賬|返销|作废|
 
 
 def _called_off(text):
+    text = reversal_spelling.read(text)
     return bool(_CALLED_OFF.search(text)) and _taken_back(text) and not re.search("退款|退货|退貨|退订|refund", text, re.I)
 
 

@@ -397,6 +397,10 @@ from .cases import ServiceError
 #      templates define are read (借款金额 beside 贷款金额, 往来标志, 交易币种代码, 当前余额); a column whose numbers change while one balance
 #      runs on across them is not the own account, but a few numbers that come back are (an account and its card), asked about once; an order number is not the bank's number of a payment.
 #      Nor does an order or voucher number (订单号, 凭证号) make two rows one: without a balance that tells, both count and ask.
+#  97  table-structure-reading-v25, 撤消, 冲消, 沖正, 抹賬, 撤单 and every other spelling (reversal_spelling): a payment and its
+#      reversal so written leave the count together; formerly both counted. A closed bank layout (31 and 37 columns)
+#      records no structure reading, so only this generation has it read again: there 红冲, 反交易 and 冲红 counted as well,
+#      and the charge 冲正手续费 left the count with its payment. 冲借, 冲贷, 账务调整 and 调账 count and ask beside a payment they may undo.
 REREAD_GENERATION = 98
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

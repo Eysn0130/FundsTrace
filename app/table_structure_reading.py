@@ -316,6 +316,13 @@ def words_beside():
     return _since(26)
 
 
+def reversal_words():
+    """Whether every word and spelling of a reversal is known (reversal_spelling), in a closed bank layout too, which keeps
+    its version in _FIXED: its 红冲 and 撤消 counted in silence, and the charge 冲正手续费 left with the payment it pays for."""
+    version = _ACTIVE.get() or _FIXED.get()
+    return version is True or version >= 25
+
+
 def bare_quotes():
     """F94. A replay of an earlier version refuses the file, as it did; a closed layout keeps its version in _FIXED."""
     version = _ACTIVE.get() or _FIXED.get()
@@ -436,6 +443,11 @@ def _described_since(name):
 def newly_read_remark(name):
     """Whether v25 is the first to read this heading, and it is a remark, not the bank's label of a kind (交易名称, 业务类型说明)."""
     return _described_since(name) == 25 and not re.search("名称|代?码|类型|类别|种类|^交易(?:描述|内容|说明)", name)
+
+
+def known_remark(name):
+    """Whether this heading is read as a remark by its name, in any version."""
+    return _read_before(name) or _described_since(name) is not None
 
 
 def _read_before(name):

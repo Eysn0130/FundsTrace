@@ -202,13 +202,19 @@ REFUSED_REASON = "本列问是否成功，本行写 2 或 02，即未成功，�
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
 
 
-@functools.lru_cache(4096)
 def _plain(text):
+    """A cell of an outcome, folded; since table-structure-reading-v25 with every spelling of a reversal (已沖正, 已冲消)."""
+    from . import reversal_spelling
+    return reversal_spelling.read(_folded(text))
+
+
+@functools.lru_cache(4096)
+def _folded(text):
     return re.sub(r"\s", "", unicodedata.normalize("NFKC", text or "")).lower().translate(_SIMPLIFIED)
 
 
 def _bare(name, plain=lambda bracket: True):
-    return re.sub(r"[_\-?？:：]", "", _BRACKET.sub(lambda match: "" if plain(match[0][1:-1]) else match[0], _plain(name)))
+    return re.sub(r"[_\-?？:：]", "", _BRACKET.sub(lambda match: "" if plain(match[0][1:-1]) else match[0], _folded(name)))
 
 
 def _listed(bracket):
@@ -227,7 +233,7 @@ def _heading(name):
 def _unsure(name):
     """The heading without its brackets where one of them leaves open whether it tells of the transaction: 是否到账(实时),
     处理结果(投诉), 状态(冲正成功/冲正失败). None where none does, or where one names something else (状态(账户))."""
-    brackets = [bracket[1:-1] for bracket in _BRACKET.findall(_plain(name)) if not _listed(bracket[1:-1])]
+    brackets = [bracket[1:-1] for bracket in _BRACKET.findall(_folded(name)) if not _listed(bracket[1:-1])]
     if not brackets or any(_OTHER_SUBJECT.search(bracket) and not _VALUE.search(bracket) for bracket in brackets):
         return None
     bare = _bare(name)
@@ -279,11 +285,14 @@ def _english(text):
     return _ENGLISH.search(_CAMEL.sub(" ", unicodedata.normalize("NFKC", text)))
 
 
-@functools.lru_cache(8192)
 def _told(name, text):
+    return _told_as(name, text, _plain(text))
+
+
+@functools.lru_cache(8192)
+def _told_as(name, text, value):
     from .source_posting_scope import _claims
 
-    value = _plain(text)
     if _ASKS_VOID.fullmatch(name) and value in YES | {"1", "01"} or _ASKS_VALID.fullmatch(name) and value in NO | {"无效", "0", "00"}:
         return True
     if any(kind != "positive" for *_, kind in _claims(text, 0, statement_field=False, mention=False, identifiers=False)):
@@ -490,14 +499,17 @@ def limit_label(text):
 
     "limit" where the type says that no money moves, "load" for 圈存, which may
     also be a payment out of the account into a card, else None."""
-    if not _HOLD_TYPE.fullmatch(text or ""):
+    from . import reversal_spelling
+    text = reversal_spelling.read(text)
+    if not _HOLD_TYPE.fullmatch(text):
         return None
     return "load" if "圈存" in text else "limit"
 
 
 def action(text):
     """'payment', 'hold', 'unclear' or None for the row's business action text."""
-    text = _NO_HOLD.sub(" ", text or "")
+    from . import reversal_spelling
+    text = _NO_HOLD.sub(" ", reversal_spelling.read(text))
     if any(word in text for word in PAYMENT_ACTIONS):
         return "payment"
     if any(word in text for word in HOLD_ACTIONS):

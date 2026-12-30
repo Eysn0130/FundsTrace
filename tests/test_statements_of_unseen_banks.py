@@ -6,12 +6,14 @@ it. Each rule has its near misses: what must be read, and what must be left to t
 import asyncio
 from decimal import Decimal
 import io
+import json
+import re
 
 from fastapi import UploadFile
 import openpyxl
 import pytest
 
-from app import table_movement_units, table_structure_reading, table_unseen_headings
+from app import table_import, table_movement_units, table_structure_reading, table_unseen_headings
 from app.services import imports
 
 OWN, PARTY = "6200990000000000001", "6000990000000000011"
@@ -618,6 +620,9 @@ def test_a_cancellation_in_a_remark_is_asked_about_whoever_the_remark_belongs_to
     for heading in ("柜员备注", "经办行附言", "操作员说明", "网点备注", "机构附言", "商户说明", "柜员批注", "备注", "附言", "交易描述", "客户附言"):
         for said in ("该笔2025030100001已取消", "客户撤单", "作废", "cancelled"):
             counted, waits, records = upload(*reversed_book("转账", said, heading=heading))
+            if said == "客户撤单" and heading in ("备注", "交易描述"):  # 撤单 is 撤销 in other letters: in a remark the rules read, the proven pair goes out.
+                assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {}), heading
+                continue
             assert (sums(counted), waits, asked(records)) == (whole, {}, [2, 3]), (heading, said)
     # The words the rules know take nothing out in a column no rule reads: they ask.
     for heading in ("柜员说明", "网点备注", "商户附言"):
@@ -1034,7 +1039,7 @@ def test_a_sentence_on_an_order_a_ticket_or_a_debt_asks_only_beside_an_equal_pay
     if heading in ("摘要", "备注"):  # The payment itself taken back is no such sentence.
         for said in ("订单支付撤销", "冲正机票款", "交易撤销 订单退回"):
             counted, waits, records = upload(*two_ways(heading, said))
-            assert not waits and (sums(counted) == {3: "-10.00"} or 2 in asked(records) or "possible_reversal_reason" in str(records[2]["details"])), said
+            assert not waits and (sums(counted) == {3: "-10.00"} or 2 in asked(records) or "possible_reversal_reason" in json.dumps(dict(records[2]["details"]))), said
 
 
 def ended(days, clocks, apart=True):
@@ -1145,13 +1150,21 @@ def _taken_back(heading, word, original, day, number=""):
             ["2025-03-21", "10.00", "", "9990.00", "合成乙", PARTY, "20250321000003", "货款"]]
 
 
-@pytest.mark.parametrize("word", ["冲正-酒店房费", "冲正：物流运费", "冲正-会员年费", "抹账-保险理赔", "冲正-偿还借款张三", "活动冲正 重复入账", "冲正酒店房费"])
+@pytest.mark.parametrize("word", ["冲正-酒店房费", "冲正：物流运费", "冲正-会员年费", "抹账-保险理赔", "冲正-偿还借款张三", "冲正酒店房费"])
 def test_the_banks_word_before_the_text_of_the_original_pairs(upload, word):
     original = word.partition("-")[2] or word.partition("：")[2] or "酒店房费"
     for day in ("2025-03-02", "2025-03-20"):
         counted, waits, _records = upload(*_taken_back("摘要", word, original, day))
         plain, held, _records = upload(*_taken_back("摘要", "冲正", original, day))
         assert (sums(counted), waits) == (sums(plain), held) == ({3: "-10.00"}, {}), day
+
+
+@pytest.mark.parametrize("word", ["冲正-酒店房费", "活动冲正 重复入账", "冲正器退货"])
+def test_the_banks_word_before_another_text_counts(upload, word):
+    """Not the text of the payment before it: the words are no bank's note on that payment, and the row asks."""
+    counted, waits, records = upload(*_taken_back("摘要", word, "货款", "2025-03-02"))
+    assert (sums(counted), waits) == ({1: "-5000.00", 2: "5000.00", 3: "-10.00"}, {})
+    assert "possible_reversal_reason" in records[2]["details"]
 
 
 def test_a_stated_number_of_the_original_keeps_the_pair(upload):
@@ -1220,3 +1233,64 @@ def test_a_company_s_cash_book_counts_its_debit_side_as_money_in(upload):
     # A bank's own statement of the same company: its debit side is money out.
     counted, waits, _ = of_company(upload, "单位：云岭信息技术有限公司", heads=("借方金额", "贷方金额"))
     assert (sums(counted), waits) == ({1: "50.00", 2: "-20.00", 3: "70.00", 4: "-30.00"}, {})
+
+
+@pytest.mark.parametrize("heading", ["柜员备注", "网点附言", "核对说明", "核心附加备注", "经办摘要"])
+def test_a_remark_by_its_last_word_pairs_where_it_names_the_payment(upload, heading):
+    for said in ("冲正 原流水号2025030100001", "冲正-货款 原流水号2025030100001"):
+        counted, waits, _records = upload(*reversed_book("转账", said, heading=heading))
+        assert (sums(counted), waits) == ({1: "50.00", 4: "-5.00"}, {}), said
+    # Without the number both count; 柜员备注 was read by its name before, so the bank's word alone pairs there.
+    for said in ("冲正", "冲正-酒店房费")[heading == "柜员备注":]:
+        counted, waits, records = upload(*reversed_book("转账", said, heading=heading))
+        assert (sums(counted), waits) == ({1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}, {}) and 3 in asked(records), said
+
+
+@pytest.mark.parametrize("heading,said", [("XQ", "冲正 原流水号2025030100001"), ("项目", "冲正 原流水号2025030100001"),
+                                          ("客户备注", "归还，冲销往来 原流水号2025030100001"), ("对方备注", "冲正 原流水号2025030100001")])
+def test_other_headings_and_the_payers_sentences_never_pair(upload, heading, said):
+    counted, waits, records = upload(*reversed_book("转账", said, heading=heading))
+    assert (sums(counted), waits) == ({1: "50.00", 2: "-10.00", 3: "10.00", 4: "-5.00"}, {})
+
+
+def test_the_question_names_two_different_rows(upload):
+    _counted, _waits, records = upload(*two_ways("摘要", "撤销婚礼预订的违约金"))
+    for at in (1, 2):
+        reason = json.loads(records[at]["details"]["amount_sign_question"])["reason"]
+        assert len({*re.findall(r"原第 (\d+) 行", reason)}) == 2, reason
+
+
+PAGED = ["交易时间", "收入金额", "支出金额", "余额", "对方账号", "对方户名"]
+
+
+def second_page(*between):
+    """(payments counted, reasons of the payments that wait) of twelve rows under one account, with these lines after the sixth."""
+    left, rows = 5000, []
+    for day in range(1, 13):
+        into, out = (day * 7, 0) if day % 3 else (0, day * 5)
+        left += into - out
+        rows.append([f"2025-03-{day:02d} 09:00:00", f"{into}.00" if into else "", f"{out}.00" if out else "", f"{left}.00", "6000990000000000011", "虚构公司"])
+    lines = [["交易明细"], ["账号：6200990000000000001"], PAGED, *rows[:6], *between, *rows[6:]]
+    raw = "\n".join(",".join([*line, *[""] * (6 - len(line))]) for line in lines).encode()
+    plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    return [row["self_account"] for row in plan["rows"]], [
+        record["reason_code"] for record in plan["records"] if record["disposition"] == "unresolved" and record["source_row"] > 9 + len(between)]
+
+
+@pytest.mark.parametrize("mark", ["续表", "（续表）", "接上页", "续上页", "转下页", "第 2 页"])
+def test_a_page_mark_between_two_pages_holds_nothing_back(mark):
+    own = "6200990000000000001"
+    for between in ([[mark], PAGED], [[mark], ["交易明细"], [f"账号：{own}"], PAGED], [["交易明细"], [mark], PAGED]):
+        assert second_page(*between) == ([own] * 12, []), between
+
+
+@pytest.mark.parametrize("mark", ["续表二 理财产品", "其他账户明细续表", "续表 另一账户"])
+def test_more_than_the_page_mark_still_holds_the_rows_back(mark):
+    counted, waits = second_page([mark], PAGED)
+    assert len(counted) == 6 and len(waits) == 6
+
+
+def test_a_page_mark_hides_no_other_account():
+    first, second = "6200990000000000001", "6200990000000000028"
+    counted, _ = second_page(["续表"], [f"账号：{second}"], PAGED)
+    assert counted[:6] == [first] * 6 and first not in counted[6:]
