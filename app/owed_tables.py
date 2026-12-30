@@ -69,18 +69,19 @@ _CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|钛金�
 _HELD_CARDS = re.compile(r"借记|储蓄|存款|活期|工资|代发|社保|还款|\bdebit\b|\bsavings\b", re.I)
 # Named by its grade alone, a card may as well be a debit card.
 _CREDIT_CARDS = re.compile(r"信用卡|贷记卡|公务卡|白金卡|钻石卡|钛金卡?|运通|visa|master\s?card|\bjcb\b|amex|american express|(?:credit|platinum|titanium|signature)\s?card", re.I)
-# The names banks bear before 银行: the national ones, those of provinces and cities, and what the local ones end with.
-_BANKS = ("中国 人民 工商 农业 建设 交通 邮政 储蓄 邮储 开发 进出口 发展 招商 中信 光大 华夏 民生 广发 兴业 平安 浦发 浙商 渤海 恒丰 汇丰 渣打 花旗 东亚 恒生 星展 华侨 大华 三井住友 瑞穗 三菱 "
-          "商业 农商 农村 农合 合作 村镇 城市 民营 百信 微众 网商 新网 苏宁 众邦 亿联 三湘 华瑞 富民 金城 锡商 蓝海 裕民 客商 新安 华通 中关村 "
-          "北京 上海 天津 重庆 广州 深圳 杭州 宁波 温州 台州 泰隆 民泰 稠州 嘉兴 湖州 绍兴 金华 南京 江苏 苏州 徽商 厦门 福建 海峡 泉州 江西 九江 赣州 上饶 齐鲁 青岛 威海 烟台 日照 潍坊 济宁 莱商 "
-          "临商 德州 东营 枣庄 泰安 齐商 郑州 中原 洛阳 平顶山 焦作 汉口 湖北 武汉 长沙 湖南 华融湘江 东莞 珠海 华润 南粤 华兴 海南 桂林 北部湾 柳州 成都 四川 绵阳 天府 乐山 自贡 泸州 宜宾 遂宁 攀枝花 "
-          "达州 雅安 凉山 长城 贵阳 贵州 富滇 曲靖 红塔 云南 西藏 西安 长安 秦农 兰州 甘肃 青海 宁夏 石嘴山 乌鲁木齐 新疆 昆仑 库尔勒 哈密 内蒙古 包商 蒙商 鄂尔多斯 乌海 晋商 山西 大同 晋城 晋中 长治 阳泉 河北 "
-          "邯郸 邢台 沧州 廊坊 保定 张家口 承德 唐山 秦皇岛 衡水 盛京 沈阳 大连 锦州 葫芦岛 营口 鞍山 抚顺 本溪 丹东 阜新 辽阳 铁岭 朝阳 盘锦 辽宁 吉林 长春 哈尔滨 龙江 亚洲 永丰 南洋").split()
-# 银行存款 in the name of a ledger is a company's own book, whatever stands before it (本单位, 工程项目, 2025年度). Behind
-# a bank's name (中国银行存款明细账) it may be that bank's book of a deposit or a company's of its account there.
-_DEPOSIT_BOOK = rf"银行存款(?:日记|明细|总|序时)?(?:分类)?{_ACCOUNT}(?![户号卡单])"
-_DEPOSIT_MONEY = re.compile(rf"(?:^|\s|[一-龥\d)）】》])(?:{_DEPOSIT_BOOK}|银行存款(?:明细)?(?=\s|$))")
-_OWN_BOOK = re.compile(rf"{''.join(f'(?<!{name})' for name in _BANKS)}{_DEPOSIT_BOOK}|(?:银行|存款|现金|出纳)日记{_ACCOUNT}"
+# 银行存款 in the name of a ledger is a company's own book where nothing else stands before it than words no bank is named
+# by, or the holder's own name. Anything else may be a bank's name (中国银行存款明细账), and that title is open: a word
+# missing here costs a question, never a direction.
+_DEPOSIT_BOOK = re.compile(rf"银行存款(?:日记|明细|总|序时)?(?:分类)?{_ACCOUNT}(?![户号卡单])")
+_DEPOSIT_MONEY = re.compile(r"^[^:：]*银行存款(?:明细)?(?=\s|$)")
+_NAMED_HOLDER = re.compile(r"(?:单位|户名|名称|公司|企业)[:：]\s*([^\s:：]{2,})")
+_NO_BANKS_NAME = re.compile(
+    r"(?:(?!银行)[一-龥()·])*(?:公司|集团|项目部?)|[本我](?:单位|司|部|校|院|厂|店|年度?|月|期)|单位|编制|名称|科目|工厂|门店|学校|医院|食堂|工会"
+    r"|财务[部处科室]?|会计[部处科室]?|出纳|工程部?|销售部|采购部|办公室|总部|本部|基建[部处科]?|后勤[部处科]?"
+    r"|人民币|美元|美金|港[币元]|欧元|日元|英镑|澳元|加元|外币|本币|(?<![a-z])(?:rmb|cny|usd|hkd|eur|jpy|gbp|aud|cad|sgd)(?![a-z])"
+    r"|\d+(?:年度|月份|[年月日/.~至到-]|\s|(?=[\s/.~至到-]))|第?[一二三四1-4]季度|[上下]半年|全年|年度|月[份度]"
+    r"|(?:基本|一般|专用)(?:存款)?(?:账?户)?|专户|募集资金|专项资金|的|[\s/.~至到_:,、()\[\]《》【】—-]", re.I)
+_OWN_BOOK = re.compile(rf"(?:银行|存款|现金|出纳)日记{_ACCOUNT}"
                        r"|科目.{0,14}银行存款|(?<!\d)1002\d{0,8}[\s\-_:.]*银行存款")
 _ANY_BOOK = re.compile(rf"(?:明细|总|台|流水|辅助(?:明细|核算)?){_ACCOUNT}(?![户号卡单])|资金日报|科目明细")
 _DIARY = re.compile(rf"(?:日记|序时|出纳|(?<=银行)|(?<=现金)){_ACCOUNT}(?![户号卡单])")
@@ -124,19 +125,36 @@ def _plain(text):
     return " ".join(unicodedata.normalize("NFKC", text).split()) if isinstance(text, str) else ""
 
 
+def _names_deposit(text):
+    return bool(_DEPOSIT_BOOK.search(text) or _DEPOSIT_MONEY.search(text))
+
+
+def _own_deposit(texts):
+    """Whether a title names a ledger of 银行存款 and nothing before it can be a bank's name."""
+    holders = {name for text in texts for name in _NAMED_HOLDER.findall(text) if "银行" not in name}
+    for text in texts:
+        for found in _DEPOSIT_BOOK.finditer(text):
+            before = text[:found.start()]
+            for name in sorted(holders, key=len, reverse=True):
+                before = before.replace(name, "")
+            if not _NO_BANKS_NAME.sub("", before):
+                return True
+    return False
+
+
 def title(cells, headers=(), sheet_name=""):
     """PARTY, CARD, SHOPS, OWN (a company's own cash book, in which 借 is money held) or None."""
     # The lines above may come with the header itself, whose names (往来账号) say whose the other end is, not what the table is.
     named = {_plain(name) for name in headers}
     # A long line is a note about something, not the name of the table.
     texts = [text for cell in (*cells, sheet_name) if (text := _plain(cell)) and text not in named and len(text) <= 60]
-    if any(_OWN_BOOK.search(text) for text in texts):
+    if any(_OWN_BOOK.search(text) for text in texts) or _own_deposit(texts):
         return OWN
     if any(_DIARY.search(text) for text in texts):
         return DIARY
     if any(_BETWEEN.search(text.replace(" ", "")) for text in texts):
         return PARTY
-    if any(_DEPOSIT_MONEY.search(text) for text in texts):
+    if any(_names_deposit(text) for text in texts):
         return None if names_bank(texts, headers) else BOOK
     if any(_HELD_CARDS.search(text) for text in texts):
         return None
@@ -169,7 +187,7 @@ def names_branch(cells):
 def names_money(cells):
     """Whether the lines above the header name an account that holds money: its kind, or a statement with holder and number."""
     text = " ".join(filter(None, map(_plain, cells)))
-    return "deposit" if HOLDING.search(text) or any(_DEPOSIT_MONEY.search(_plain(cell)) for cell in cells) else "statement" if STATEMENT.search(text) and HOLDER.search(text) and NUMBER.search(text) else None
+    return "deposit" if HOLDING.search(text) or any(_names_deposit(_plain(cell)) for cell in cells) else "statement" if STATEMENT.search(text) and HOLDER.search(text) and NUMBER.search(text) else None
 
 
 def received(text):
