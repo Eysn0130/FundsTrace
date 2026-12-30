@@ -257,3 +257,88 @@ The first pair reproduced the 170 differences seen at 8000. Both model digests, 
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | Full JS | 98.66% | 92.24% | 266.6 | 1957.4 | 2046.2 | 3702.9 | 582.2 |
 | 1 | Rust | 98.65% | 92.28% | 233.5 | 1833.3 | 2473.7 | 3250.9 | 509.9 |
+| 2 | Rust | 98.77% | 92.17% | 252.0 | 2030.7 | 2538.3 | 3626.5 | 731.9 |
+| 2 | Full JS | 98.70% | 92.30% | 211.1 | 1721.6 | 2029.7 | 3123.0 | 664.9 |
+
+## 8001 accounts
+
+All four profiles opened one NDJSON response. Removal and restoration each retained 8000 node and 8001 directed relationship rows by reference over JSON. Opening and closing inventories matched all 9002 tracked IDs, 8001 nodes and 8001 links. Foreground requests again totaled 2820 and 148228380 encoded bytes per arm.
+
+Each strict report exited 1 with 340 paired differences. All 80 paired cameras differed on projection and G6 group order and the sorted node and edge model digests. All 20 fan images differed. Members, page sequences, original cells, captions, positions, cameras and center picks matched. The fan still had two blocked centers and up to 18 clipped captions. Each arm had 278 differences from its first walk, including retained selection. Walks 3–10 agreed with walk 2 in every profile.
+
+The mixed opening p95 was higher on Rust. Its subsequent page p95 was slightly lower across blocks, with the direction reversed in block two. Rust had a higher worst subsequent page time, more frame gaps above 100 ms and a longer maximum gap. All four paired whole-visit median differences changed sign with block order. These data do not establish a speedup.
+
+### Matched visits
+
+| View | Interval | Full JS ms | Rust ms | Earlier | Median Δ | Block medians |
+| --- | --- | --- | --- | --- | --- | --- |
+| mixed | Enter | 20654.9 / 23895.0 / 30644.7 | 22955.0 / 31245.7 / 31575.0 | 6 | 1525.4 | 1525.4 / 2621.3 |
+| mixed | Pick to open | 20993.8 / 24162.3 / 30888.9 | 23306.0 / 31645.1 / 31796.5 | 6 | 1532.5 | 1532.5 / 2705.9 |
+| mixed | Whole visit | 61749.1 / 80582.5 / 88063.2 | 65363.8 / 79661.1 / 82299.5 | 7 | 5912.2 | -3626.7 / 9781.8 |
+| edge | Enter | 2250.7 / 3339.8 / 3656.6 | 2135.8 / 3429.0 / 3450.3 | 12 | -74.8 | -157.4 / 18.4 |
+| edge | Pick to open | 2626.2 / 3647.0 / 4328.1 | 2458.7 / 3730.9 / 3850.6 | 12 | -80.2 | -184.3 / 27.1 |
+| edge | Whole visit | 40941.5 / 52556.0 / 60640.1 | 45267.4 / 51204.5 / 55112.5 | 6 | 3336.8 | -2053.0 / 4386.8 |
+| fan | Enter | 5955.5 / 10477.0 / 11117.9 | 5669.0 / 9125.2 / 11540.3 | 10 | -138.1 | 360.9 / -604.0 |
+| fan | Pick to open | 6238.9 / 10730.6 / 11504.1 | 5948.4 / 9648.0 / 12108.4 | 11 | -138.2 | 502.5 / -666.3 |
+| fan | Whole visit | 65512.8 / 85122.2 / 85151.3 | 63472.2 / 78692.4 / 84260.3 | 9 | 1046.3 | -5606.9 / 5955.4 |
+| unknown | Enter | 8523.6 / 12818.4 / 13028.9 | 8192.0 / 12283.4 / 13328.8 | 11 | -251.8 | -2240.5 / 1377.8 |
+| unknown | Pick to open | 8732.2 / 13071.2 / 13235.4 | 8423.0 / 12744.5 / 13588.5 | 11 | -250.0 | -2256.7 / 1363.0 |
+| unknown | Whole visit | 25243.7 / 35982.7 / 41079.3 | 25827.7 / 31035.9 / 32810.1 | 9 | 1566.3 | -3707.2 / 2971.7 |
+
+### Trusted inputs
+
+| Input | Count | Full JS ms | Rust ms | Queue p95 | Gap p95 | Worst gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| pick | 80 | 220.9 / 434.0 / 641.6 | 229.7 / 393.1 / 467.9 | 7.5 / 21.2 | 297.6 / 307.1 | 582.2 / 412.1 |
+| mixed-open | 20 | 20654.9 / 23895.0 / 30644.7 | 22955.0 / 31245.7 / 31575.0 | 5.3 / 2.1 | 422.2 / 482.2 | 578.3 / 509.9 |
+| edge-open | 20 | 2250.7 / 3339.8 / 3656.6 | 2135.8 / 3429.0 / 3450.3 | 4.0 / 4.7 | 157.9 / 206.2 | 201.8 / 235.0 |
+| fan-open | 20 | 5955.5 / 10477.0 / 11117.9 | 5669.0 / 9125.2 / 11540.3 | 4.4 / 5.2 | 306.1 / 251.3 | 367.2 / 326.7 |
+| unknown-open | 20 | 8523.6 / 12818.4 / 13028.9 | 8192.0 / 12283.4 / 13328.8 | 3.2 / 2.5 | 273.0 / 230.5 | 358.9 / 240.2 |
+| observations | 620 | 1155.2 / 2058.9 / 3229.5 | 1209.4 / 2036.0 / 3509.0 | 9.5 / 7.7 | 230.2 / 215.3 | 616.0 / 407.1 |
+| events | 660 | 2361.0 / 3966.7 / 5106.2 | 2351.0 / 3960.1 / 6361.9 | 8.9 / 9.9 | 224.4 / 230.1 | 544.0 / 381.5 |
+| relations | 220 | 1203.7 / 1965.7 / 3244.2 | 1191.4 / 2319.5 / 3888.5 | 7.7 / 7.7 | 201.9 / 236.2 | 437.1 / 731.9 |
+| interior | 1260 | 1626.4 / 3437.1 / 5106.2 | 1677.5 / 3361.8 / 5871.8 | 9.4 / 8.1 | 224.4 / 229.5 | 616.0 / 731.9 |
+| last | 140 | 1605.2 / 3335.8 / 4537.3 | 1669.9 / 3375.7 / 4810.7 | 4.8 / 7.9 | 210.3 / 196.1 | 300.0 / 352.1 |
+| later | 1500 | 1659.1 / 3445.5 / 5106.2 | 1696.9 / 3375.7 / 6361.9 | 9.2 / 8.5 | 224.2 / 226.2 | 616.0 / 731.9 |
+| article | 40 | 5901.2 / 10027.4 / 15094.0 | 6141.4 / 8071.8 / 10802.8 | 12.3 / 10.3 | 282.8 / 255.6 | 664.9 / 299.8 |
+| articleClose | 40 | 171.5 / 418.8 / 477.5 | 197.1 / 367.3 / 414.4 | 15.5 / 20.3 | 233.4 / 253.3 | 302.7 / 303.8 |
+| close | 80 | 133.9 / 245.9 / 332.0 | 139.1 / 258.9 / 443.6 | 10.6 / 8.7 | 121.7 / 137.8 | 163.4 / 252.3 |
+
+### Frame intervals and request coverage
+
+| Arm | Foreground | Other | Frame gaps | Above 50 ms | Above 100 ms | Exact account p95 | Covered p95 | Outside p95 | After last p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Full JS | 2820 | 1088 | 205148 | 4579 | 1176 | 17861.4 | 23610.2 | 475.0 | 179.4 |
+| Rust | 2820 | 1092 | 206764 | 4761 | 1299 | 22875.9 | 30835.1 | 586.9 | 162.2 |
+
+### Completed reads
+
+| Foreground route | Count | Bytes | Server p95 | Body p95 | Client p95 | Worst client |
+| --- | --- | --- | --- | --- | --- | --- |
+| account | 240 | 14098320 | 2046.2 / 2538.3 | 45.9 / 42.3 | 2054.7 / 2556.6 | 3282.6 / 3519.0 |
+| events | 680 | 45644740 | 1996.6 / 2005.4 | 4.9 / 4.9 | 2003.7 / 2026.7 | 2907.1 / 3058.0 |
+| ids | 1620 | 87492620 | 1871.6 / 1893.1 | 42.7 / 42.4 | 1894.0 / 1920.8 | 3304.9 / 3699.3 |
+| main | 60 | 120 | 135.5 / 143.6 | 7.9 / 3.8 | 145.8 / 174.9 | 220.9 / 241.9 |
+| profile | 60 | 435820 | 7584.8 / 8244.7 | 10.0 / 7.5 | 7591.7 / 8252.8 | 9394.7 / 9131.0 |
+| manifest | 40 | 211340 | 132.4 / 179.6 | 7.5 / 2.1 | 156.4 / 243.8 | 187.8 / 298.4 |
+| bind | 40 | 26000 | 2840.9 / 1973.8 | 49.1 / 48.2 | 2887.8 / 2022.8 | 4866.2 / 2507.3 |
+| original | 40 | 125380 | 4916.0 / 3599.5 | 47.9 / 48.4 | 4962.5 / 3647.5 | 6372.6 / 5404.7 |
+| journal | 40 | 194040 | 146.7 / 102.4 | 48.9 / 48.2 | 198.2 / 154.2 | 257.2 / 186.7 |
+
+### Memory and startup
+
+| Block | Arm | Startup ms | Overall MiB | Active MiB | Active samples | Sampler gap ms | Heap Δ MiB | Nodes / listeners Δ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Full JS | 13861.2 | 1318.05 / 1801.01 | 1277.07 / 1786.60 | 13595 | 666.1 / 666.1 | 1.76 | 0 / 0 |
+| 1 | Rust | 21122.6 | 1307.35 / 1838.80 | 1239.54 / 1784.00 | 12847 | 838.5 / 799.1 | 1.90 | 0 / 0 |
+| 2 | Rust | 19518.2 | 1304.93 / 1855.20 | 1263.14 / 1823.82 | 13310 | 771.0 / 771.0 | 1.79 | 0 / 0 |
+| 2 | Full JS | 15835.29 | 1312.99 / 1867.72 | 1269.76 / 1855.38 | 12558 | 828.8 / 828.8 | 1.13 | 0 / 0 |
+
+### Camera checks
+
+| View | Text | Minimum px | Clipped | Small | Collisions | In-bounds picks | Wrong owner | Wrong text | Overlays | Blocked |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| mixed | 8 | 13 | 0 | 0 | 0 | 520 | 0 | 0 | 0 | 0 |
+| edge | 3 | 13 | 1 | 0 | 0 | 200 | 0 | 0 | 0 | 0 |
+| fan | 36 | 13 | 18 | 0 | 0 | 920 | 0 | 0 | 2 | 2 |
+| unknown | 7 | 13 | 1 | 0 | 0 | 440 | 0 | 0 | 0 | 0 |

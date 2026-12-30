@@ -173,3 +173,9 @@ Both 8001 blocks are next in the same serial queue. Verify source coverage, inpu
 An independent sweep of foreground starts and ends reproduced the request coverage and timing rows at all ten completed profiles. [The earlier 7999 profiles](BOUNDARY.md#7999-by-block) show the variation within a size. No extra timing runs were added.
 
 The reversed 8001 pair is active. Next verify all four profiles and both strict reports, then run the isolated drawing and field comparisons, account and direct pan controls, followed by the remaining V6 checks.
+
+## M81 · 2026-12-30 UTC · complete 8001 series
+
+[The four 8001 profiles](BOUNDARY.md#8001-accounts) matched 70220 row appearances and 40 unknown originals per arm. Both reports rejected 340 differences, including every fan image. Mixed Enter p95 reached 23895.0 ms on full JS and 31245.7 ms on Rust. Later page p95 measured 3445.5 and 3375.7 ms. The order changed between blocks. The maximum observed frame gaps were 664.9 and 731.9 ms, with sampled combined RSS peaks of 1867.72 and 1855.20 MiB. No speed conclusion.
+
+All twelve per-profile coverage rows passed a separate interval calculation. The three complete natural logs and the interrupted control have separate digests. The drawing, focus, account and direct pan pilots have started serially. Next verify the first outputs, resolve diagnostic failures and run the full crossed orders before the remaining access, edit, input, lifetime and regression checks.
