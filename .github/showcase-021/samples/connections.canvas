@@ -1,0 +1,360 @@
+{
+  "nodes": [
+    {
+      "id": "receipt",
+      "type": "group",
+      "x": 0,
+      "y": 0,
+      "width": 212,
+      "height": 498,
+      "label": "转入    /    5 户  ·  6 笔",
+      "color": "#308C81"
+    },
+    {
+      "id": "payment",
+      "type": "group",
+      "x": 630,
+      "y": 0,
+      "width": 212,
+      "height": 498,
+      "label": "转出    /    5 户  ·  5 笔",
+      "color": "#497EAD"
+    },
+    {
+      "id": "time",
+      "type": "group",
+      "x": 926,
+      "y": 0,
+      "width": 262,
+      "height": 498,
+      "label": "核对时间    /    霜亭仓储",
+      "color": "#B06B37"
+    },
+    {
+      "id": "TW-26275",
+      "type": "text",
+      "x": 14,
+      "y": 13,
+      "width": 184,
+      "height": 84,
+      "text": "柏塘供应链    ·    2 笔\n520,577.60 元\n原行  427、528",
+      "color": "#308C81"
+    },
+    {
+      "id": "TW-61131",
+      "type": "text",
+      "x": 14,
+      "y": 110,
+      "width": 184,
+      "height": 84,
+      "text": "荔邻商行    ·    1 笔\n438,596.83 元\n原行  423",
+      "color": "#308C81"
+    },
+    {
+      "id": "TW-51247",
+      "type": "text",
+      "x": 14,
+      "y": 207,
+      "width": 184,
+      "height": 84,
+      "text": "澄桥配货    ·    1 笔\n373,389.95 元\n原行  417",
+      "color": "#308C81"
+    },
+    {
+      "id": "TW-68808",
+      "type": "text",
+      "x": 14,
+      "y": 304,
+      "width": 184,
+      "height": 84,
+      "text": "池潭商行    ·    1 笔\n371,680.19 元\n原行  422",
+      "color": "#308C81"
+    },
+    {
+      "id": "TW-10628",
+      "type": "text",
+      "x": 14,
+      "y": 401,
+      "width": 184,
+      "height": 84,
+      "text": "紫海商行    ·    1 笔\n142,053.56 元\n原行  401",
+      "color": "#308C81"
+    },
+    {
+      "id": "TW-75730",
+      "type": "text",
+      "x": 644,
+      "y": 13,
+      "width": 184,
+      "height": 84,
+      "text": "映泉冷链    30.31%\n432,052.36 元\n原行  433",
+      "color": "#497EAD"
+    },
+    {
+      "id": "TW-12583",
+      "type": "text",
+      "x": 644,
+      "y": 110,
+      "width": 184,
+      "height": 84,
+      "text": "霜亭仓储    25.35%\n361,279.92 元\n原行  443",
+      "color": "#B06B37"
+    },
+    {
+      "id": "TW-70055",
+      "type": "text",
+      "x": 644,
+      "y": 207,
+      "width": 184,
+      "height": 84,
+      "text": "翰河冷链    21.50%\n306,482.01 元\n原行  426",
+      "color": "#497EAD"
+    },
+    {
+      "id": "TW-23633",
+      "type": "text",
+      "x": 644,
+      "y": 304,
+      "width": 184,
+      "height": 84,
+      "text": "滩河物联    19.72%\n281,108.48 元\n原行  425",
+      "color": "#497EAD"
+    },
+    {
+      "id": "TW-41229",
+      "type": "text",
+      "x": 644,
+      "y": 401,
+      "width": 184,
+      "height": 84,
+      "text": "朔塘仓储    3.12%\n44,446.57 元\n原行  429",
+      "color": "#497EAD"
+    },
+    {
+      "id": "hub",
+      "type": "text",
+      "x": 303,
+      "y": 178,
+      "width": 235,
+      "height": 142,
+      "text": "亭岫联运    ·    TW-40244\n\n收入    1,846,298.13 元\n支出    1,425,369.34 元\n净额       420,928.79 元",
+      "color": "#308C81"
+    },
+    {
+      "id": "spot",
+      "type": "text",
+      "x": 303,
+      "y": 23,
+      "width": 235,
+      "height": 87,
+      "text": "收付总额    /    全表第一\n3,271,667.47 元\n涉及 10 个交易对手",
+      "color": "#4C6A83"
+    },
+    {
+      "id": "conc",
+      "type": "text",
+      "x": 303,
+      "y": 375,
+      "width": 235,
+      "height": 99,
+      "text": "支出前三户合计\n1,099,814.29 元\n占本户支出的 77.16%",
+      "color": "#497EAD"
+    },
+    {
+      "id": "prior",
+      "type": "text",
+      "x": 941,
+      "y": 14,
+      "width": 232,
+      "height": 84,
+      "text": "04.17    11:27    ·    原行 432\n支出 50,918.16 元\n收款方    沁麓果业",
+      "color": "#4C6A83"
+    },
+    {
+      "id": "posted",
+      "type": "text",
+      "x": 941,
+      "y": 143,
+      "width": 232,
+      "height": 84,
+      "text": "04.18    08:26    ·    原行 443\n收入 361,279.92 元\n付款方    亭岫联运",
+      "color": "#B06B37"
+    },
+    {
+      "id": "after",
+      "type": "text",
+      "x": 941,
+      "y": 272,
+      "width": 232,
+      "height": 84,
+      "text": "04.18    09:17 至 04.23    15:07\n其后 11 笔支出合计\n522,597.86 元",
+      "color": "#4C6A83"
+    },
+    {
+      "id": "limit",
+      "type": "text",
+      "x": 941,
+      "y": 401,
+      "width": 232,
+      "height": 89,
+      "text": "复核意见\n按先后可排除 4 月 17 日的支出。\n后续付款仍需核对来源。",
+      "color": "#7778A6"
+    },
+    {
+      "id": "key",
+      "type": "text",
+      "x": 0,
+      "y": 524,
+      "width": 919,
+      "height": 48,
+      "text": "合成数据    /    S-1024.csv    ·    2026.04.07 — 04.28    ·    人民币    /    箭头表示付款方向，无箭头连线表示核查关系。",
+      "color": "#4C6A83"
+    }
+  ],
+  "edges": [
+    {
+      "id": "link-1",
+      "fromNode": "TW-26275",
+      "toNode": "hub",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#308C81"
+    },
+    {
+      "id": "link-2",
+      "fromNode": "TW-61131",
+      "toNode": "hub",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#308C81"
+    },
+    {
+      "id": "link-3",
+      "fromNode": "TW-51247",
+      "toNode": "hub",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#308C81"
+    },
+    {
+      "id": "link-4",
+      "fromNode": "TW-68808",
+      "toNode": "hub",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#308C81"
+    },
+    {
+      "id": "link-5",
+      "fromNode": "TW-10628",
+      "toNode": "hub",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#308C81"
+    },
+    {
+      "id": "link-6",
+      "fromNode": "hub",
+      "toNode": "TW-75730",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#497EAD"
+    },
+    {
+      "id": "link-7",
+      "fromNode": "hub",
+      "toNode": "TW-12583",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#B06B37"
+    },
+    {
+      "id": "link-8",
+      "fromNode": "hub",
+      "toNode": "TW-70055",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#497EAD"
+    },
+    {
+      "id": "link-9",
+      "fromNode": "hub",
+      "toNode": "TW-23633",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#497EAD"
+    },
+    {
+      "id": "link-10",
+      "fromNode": "hub",
+      "toNode": "TW-41229",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "arrow",
+      "color": "#497EAD"
+    },
+    {
+      "id": "link-11",
+      "fromNode": "hub",
+      "toNode": "spot",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "toEnd": "none",
+      "color": "#4C6A83"
+    },
+    {
+      "id": "link-12",
+      "fromNode": "hub",
+      "toNode": "conc",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none",
+      "color": "#497EAD"
+    },
+    {
+      "id": "link-13",
+      "fromNode": "TW-12583",
+      "toNode": "posted",
+      "fromSide": "right",
+      "toSide": "left",
+      "toEnd": "none",
+      "color": "#B06B37"
+    },
+    {
+      "id": "link-14",
+      "fromNode": "prior",
+      "toNode": "posted",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none",
+      "color": "#4C6A83"
+    },
+    {
+      "id": "link-15",
+      "fromNode": "posted",
+      "toNode": "after",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none",
+      "color": "#4C6A83"
+    },
+    {
+      "id": "link-16",
+      "fromNode": "after",
+      "toNode": "limit",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none",
+      "color": "#4C6A83"
+    }
+  ]
+}
