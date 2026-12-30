@@ -1088,3 +1088,9 @@ Next follow the fifth attempt to completion without repeating any request. Reche
 Verified 2c50a9c10ff1fae479f99bddcba9f127a43e092e. The fifth position is still active. No other model or application has started. See HINT_SCOPE.md for a separate public diagnostic. Checked eight new inputs with 144 signed movements, integer cents, a separate Decimal reconciliation and both opening positions. The code-pair control permits two opposite histories. All public source commitments match 8aaa78980fe4f47f61f3976a3f6ae5761d9c48a4b85e4daec148444a3d2a08f3. Importing the diagnostic opened no application or database.
 
 Next keep the native run isolated. After the remaining registered lifecycle checks run only the new demonstration previews and verify their original bytes, physical questions, live scope, refusals and empty financial state. Do not infer an answer for any private observation or count a shape check as proof.
+
+### Review deadline semantics · 2026-12-30 05:55 UTC
+
+Verified 0963bb93d01085ffe1fd5307f0cbd636ff495906. The fifth position is in progress. Checked the public gateway's _stage and _short_of_time paths. The 240 and 180 second values serve as a combined reserve for withholding another tool. An investigative HTTP grant can exceed the corresponding written allowance while the overall deadline remains in force. Retain the stricter accounting explicitly. native_limits examples passed 30 public boundary controls. No runtime, prompt, timer, score or invocation changed. No inference result read by the new check.
+
+Next continue the existing job through closure. Apply the supplemental eligibility check only to committed observations after transport verification. The interrupted pair remains unverified. Keep the eight public demonstration previews separate.
