@@ -184,6 +184,55 @@ def read_lock():
             yield
 
 
+# A reader may discover that a retained file has changed while a long
+# import owns the writer. The reader must be able to refuse immediately.
+# Hand the exact revision-conditional updates to that transaction, never
+# execute them in it. Only the outer writer and its connection may flush.
+_notice_lock = threading.Lock()
+_notices = None
+_retry_notices = None
+
+
+def observed_update(statement, parameters):
+    """After reader admission. Only for idempotent, version-bound updates."""
+    _require_writable()
+    if not _lock._is_owned():
+        with _notice_lock:
+            if _notices is not None:
+                _notices.setdefault((statement, parameters), None)
+                return
+    x(statement, parameters)
+
+
+def _save_notices(connection, updates):
+    for statement, parameters in updates:
+        connection.execute(statement, parameters)
+
+
+def _retry_observations(connection):
+    global _retry_notices
+    previous, updates = _retry_notices
+    if connection is not previous:
+        raise RuntimeError("Outstanding observations belong to a different database")
+    _save_notices(connection, updates)
+    _retry_notices = None
+
+
+def _finish_observations(connection):
+    global _notices, _retry_notices
+    with _notice_lock:
+        pending, _notices = _notices, None
+    if pending:
+        try:
+            _save_notices(connection, pending)
+        except Exception as error:
+            # Do not convert a committed import to a reported failure.
+            # Retry before any further admission, including a cold close.
+            _retry_notices = connection, pending
+            from . import diagnostics
+            diagnostics.record("observed_update_failed", error=error)
+
+
 def after_db_scope(callback, *args):
     """Persist an independent observation after the outer transaction (even on
     rollback) or after releasing read admission. Never write from a reader."""
@@ -204,7 +253,7 @@ def read_snapshot():
     """
     _require_snapshot_entry()
     ready = _read_ready
-    if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
+    if _retry_notices is not None or ready is None or ready[0] is not _con or ready[1] != DB_PATH:
         with _lock:  # Initialize before admission: writers acquire _lock first.
             con()
         ready = _read_ready
@@ -604,6 +653,7 @@ def transaction():
     context marks the whole operation rollback-only, even if its caller catches
     that failure before leaving the outer context.
     """
+    global _notices
     _require_writable()
     with _lock, ExitStack() as after:
         c = con()
@@ -613,6 +663,8 @@ def transaction():
             c.execute("begin transaction")
             state.after = after
             state.rollback_only = False
+            with _notice_lock:
+                _notices = {}
         state.depth = getattr(state, "depth", 0) + 1
         body_failed = False
         try:
@@ -642,6 +694,7 @@ def transaction():
                             raise
                 finally:
                     state.rollback_only = False
+                    _finish_observations(c)
 
 
 # Taken to open or close the time canvases may be saved beside a long write, and for each such save.
@@ -1492,6 +1545,8 @@ def close(timeout=10):
     account_identity.stop(timeout)
     global _con, _closed
     with _lock:
+        if _retry_notices is not None:
+            _retry_observations(_con)
         _closed = True
         if _con is not None:
             from . import balance_chain
@@ -1517,6 +1572,8 @@ def con():
         # transaction may be open on it.
         _violation("shared_connection_without_writers_lock", product_only=True)
     with _lock:
+        if _retry_notices is not None:
+            _retry_observations(_con)
         if _con is None:
             if _closed:
                 # A worker that outlived the wait in close() finds the database closed, not reopened.

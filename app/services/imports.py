@@ -355,10 +355,18 @@ def _path(import_id, suffix):
 def _retire_source_grants(session):
     """A changed registration invalidates its open copies too. Capture the
     actual revisions now so a delayed reader cannot revoke a newer preview."""
-    from .decisions.import_queue import COMMITTED_REVISION
-
     if session.get("case_id") is None:
         return
+    if db.in_read_snapshot() or db._lock._is_owned():
+        _observed_grants(session)
+    else:
+        with db.read_snapshot():
+            _observed_grants(session)
+
+
+def _observed_grants(session):
+    from .decisions.import_queue import COMMITTED_REVISION
+
     source = session["import_id"]
     # Older implicit replacements kept neither revision. Their session is
     # still a revocation target, never a grant for column decisions.
@@ -377,9 +385,13 @@ def _retire_source_grants(session):
           and {revision} is not null and revoked_revision is distinct from {revision}""",
         [session["case_id"], source, source])
     if affected:
-        db.after_db_scope(db.x, f"""update import_sessions set revoked_revision={revision}
+        # The same committed observation from several readers needs one
+        # update. A replacement may already have issued a new revision.
+        pairs = sorted((row["import_id"], row["revision"]) for row in affected)
+        identifiers, revisions = zip(*pairs)
+        db.after_db_scope(db.observed_update, f"""update import_sessions set revoked_revision={revision}
             where case_id=? and (import_id, {revision}) in (select unnest(?), unnest(?))""",
-            [session["case_id"], [r["import_id"] for r in affected], [r["revision"] for r in affected]])
+            (session["case_id"], identifiers, revisions))
 
 
 def _source(session, *, snapshot=False, check_name=False):
@@ -4845,6 +4857,13 @@ def source_is_available(case_id, source_id, verify=False):
     """Display hint by default. A financial witness also needs its registered content."""
     try:
         session = _source_session(case_id, source_id)
+    except ServiceError:
+        return False
+    return session_available(session, verify=verify)
+
+
+def session_available(session, *, verify):
+    try:
         if not _source_available(session):
             return False
         if verify:
