@@ -1010,3 +1010,11 @@ Verified b9248ef4ab3fdddb47f2065f8e834ca785aab289. After remote confirmation inc
 All 23 live singles completed. The 23 paired attempts yielded nine complete first pairs, eight payment deadlines with only one partial transport each and six tracing denials with both partial receipts. One tracing input had no live question. One of the nine complete pairs routed to a review that timed out after two tool deliveries. No terminal. These events do not establish a negative financial fact. See DSH_REPLAY.md for separate domain evidence and uncertainty.
 
 Next verify the aggregate publication, then use the unchanged independent ledger protocol. Preserve the original incomplete status and all positions. No inference yet on the separate native study.
+
+### First additional ledger check stopped · 2026-12-30 04:04 UTC
+
+Verified f7e6b4d5920b6ad8b7fc2f55043131be0341e0f8. All released comparison totals retain digest 93d024f6412772a5496e47ca3e879336b050c0ff57f8f22eecf588751d1cb39a. The separate incident_ledger --record stopped on inconsistent financial readback inside books_from at the comparison of an original physical row with Posting.cells(). No ledger receipt was emitted. Preserve the entire first failure privately. No new product operation or inference ran.
+
+A public reducer check on books.P and books.Q confirmed the original shape and reproduced the exception by independently removing one of columns 9, 10, 11, 13 or 14. The constructor derives issuer fields and holder text from other cells. A rejection here cannot identify the specific trial difference or prove any posting right or wrong.
+
+Next keep the v1 failure binding. Use a separate read-only population check of the registered application bytes with all 72 rows of evidence, including all denials. Test a literal 15-cell comparison on independent public examples. Grant no authority for mismatched declarations, do not fabricate a field and do not read the protected answer key. The separate locked native study remains pending.
