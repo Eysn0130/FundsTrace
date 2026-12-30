@@ -957,15 +957,31 @@ def _replaced_number(rows, text, number):
     return None
 
 
-_OTHER_PARTY_LABEL = (r"(?:交易)?(?:对方|对手|对端)(?:方|单位|客户)?(?:账户)?(?:户名|名称|姓名|全称)?|(?:收款|付款|往来|汇款)(?:方|人|单位|客户)(?:账户)?(?:户名|名称|姓名|全称)?"
-                      r"|(?:收款|付款|汇款)(?:账户)?(?:户名|名称|姓名)|(?:payee|payer|beneficiary|counter\s?-?party|remitter)(?:'s)?(?:\s*name)?")
+_THEIR_SIDE = r"(?:对方|对手|对端|收款|付款|汇款|受益|往来|转入|转出|汇入|汇出|供应|供货)"
+_OTHER_PARTY_LABEL = (rf"(?:(?:交易|实际)?{_THEIR_SIDE}(?:方|人|单位|客户|公司|企业|商|户)?(?:开户|账户|[账帐]户)?(?:户名|名称?|姓名|全称)|(?:交易)?(?:对方|对手|对端)(?:方|单位|客户|公司|企业)?(?:[账帐]户)?"
+                      rf"|(?:实际)?{_THEIR_SIDE}(?:方|人|单位|客户|公司|企业|商|户)|(?:payee|payer|beneficiary|counter\s?-?party|remitter)(?:'s)?(?:\s*name)?)(?:\s*\([^()\d]{{1,8}}\))?")
 _PARTY_STEP = re.compile(
     rf"(?P<theirs>(?:交易)?(?:对方|对手|对端|收款|付款|往来|汇款)(?:方|人|单位|客户)?(?:银行)?(?:[账帐卡][户戶]?号码?))\s*[:]?\s*[\d*][\d* \-]{{6,}}[\d*]"
     rf"|(?P<section>(?:交易)?(?:对方|对手|对端|收款|付款|往来)(?:方|人|单位|客户)?(?:账户)?(?:信息|资料))"
     rf"|(?P<other>(?<![^\W\d_])(?:{_OTHER_PARTY_LABEL}))(?=\s*(?::|$)|\s)"
     rf"|(?P<own>(?:本方|我方|本户|本人|户主|持卡人|开户人|申请人)|(?P<name>(?:客户|账户|单位|公司)(?:名称?|姓名)|户名))"
     rf"|(?P<number>(?<![\d*])[\d*](?:[ \-]?[\d*]){{7,}}(?![\d*]))", re.I)
+_THEIR_NUMBER = re.compile(r"(?:交易)?(?:对方|对手|对端|收款|付款|往来|汇款)(?:方|人|单位|客户)?(?:银行)?[账帐卡][户戶]?号码?\s*:?\s*")
+# Behind a label of the other party: nobody in particular, as the conditions of a query print it.
+_NOBODY = re.compile(r"(?:全部|所有|不限|任意|未(?:选择?|指定|填写?)|请选择|无|空|\\N|[-—_/*.]+)(?=$|[;,|]|\s)|(?:all|any|none|null|n/?a)(?=$|[;,|]|\s+[账帐卡]|\s+a(?:/c|cc))", re.I)
 _OF_A_BANK_ONLY = re.compile(r"\s*(?:开户|所属|收款|付款)?(?:银?行|网点|机构)(?:名称?|行?号|地址)?\s*(?::.*)?", re.S)
+
+
+def _names_nobody(cells, column, end):
+    """Whether the label of another party that ends there has no name behind it (对方户名：全部 账号：…, 对方户名： 账号：…)."""
+    rest = cells[column][end:].lstrip(" :")
+    if not rest.strip():
+        after = [cell for cell in cells[column + 1:] if cell.strip()]
+        if not after:
+            return True
+        rest = after[0].strip()
+    step = _PARTY_STEP.match(rest) or re.match(r"[^\W\d_]{0,4}[账帐卡][户戶]?号码?", rest)
+    return bool(step) or bool(_NOBODY.match(rest))
 
 
 def without_other_party(rows, text):
@@ -973,16 +989,24 @@ def without_other_party(rows, text):
 
     对方户名：虚构乙 账号：6000…, 收款人：虚构乙 with 账号：6000… beside or below it, 对方信息 above 户名 and 账号: 账号 alone does
     not say there whose it is, the name before it does. The holder's own name (户名, 本方) ends it, and so does a number
-    that itself says 对方账号."""
+    that itself says 对方账号. A label with nobody behind it (对方户名：全部) is a condition of the query and names no party."""
     kept, state, taken = [], None, False
-    for row in rows:
-        cells = [unicodedata.normalize("NFKC", text(cell)) for cell in row or ()]
+    lines = [[unicodedata.normalize("NFKC", text(cell)) for cell in row or ()] for row in rows]
+    for at, row in enumerate(rows):
+        cells = lines[at]
         written = [cell for cell in cells if cell.strip()]
+        theirs = {}  # {column: a cell of the number that the label 对方账号 before it says}
+        for column, cell in enumerate(cells):
+            if _THEIR_NUMBER.fullmatch(cell) and (after := next((later for later in range(column + 1, len(cells)) if cells[later].strip()), None)):
+                theirs[after] = True
         if state and (taken or not written):
             state, taken = None, False
         carried, changed, steps = state, None, 0
         for column, cell in enumerate(cells):
             cut = []
+            if column in theirs and re.fullmatch(r"\s*[\d*][\d* \-]{6,}[\d*]\s*", cell):
+                state, taken = None, False
+                continue
             for found in _PARTY_STEP.finditer(cell):
                 steps += 1
                 if found["theirs"]:
@@ -991,7 +1015,12 @@ def without_other_party(rows, text):
                     state, taken = "section", False
                 elif found["other"]:
                     alone = len(written) == 1 and not cell[found.end():].strip(": ")
-                    state, taken = "section" if alone else "name", False
+                    if alone:  # A heading, unless the next line goes on with a number and no name.
+                        below = next(([cell for cell in line if cell.strip()] for line in lines[at + 1:] if any(cell.strip() for cell in line)), [""])
+                        nobody = bool(re.match(r"\s*[^\W\d_]{0,4}[账帐卡][户戶]?号码?", below[0])) and ":" in cell
+                    else:
+                        nobody = _names_nobody(cells, column, found.end())
+                    state, taken = None if nobody else "section" if alone else "name", False
                 elif found["own"]:
                     if state == "name" or not found["name"]:
                         state, taken = None, False
