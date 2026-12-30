@@ -1061,6 +1061,20 @@ class RowDirectionsRequest(ContractModel):
     rows: list[RowDirection] = Field(min_length=1, max_length=256)
 
 
+class ImportAnswer(ContractModel):
+    """What the user says of a table at the original row that asks for it; null takes it back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    field: Annotated[str, Field(min_length=1, max_length=32)]
+    value: Annotated[str, Field(min_length=1, max_length=64)] | None
+
+
+class ImportAnswersRequest(ContractModel):
+    answers: list[ImportAnswer] = Field(min_length=1, max_length=256)
+    # The one direction given holds for this many own accounts of the table that ask the same.
+    accounts: Annotated[int, Field(ge=2)] | None = None
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -1980,11 +1994,18 @@ class RowDirectionChoice(ContractModel):
     """How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row."""
     direction: Literal["in", "out"] | None
     answered: bool
+    accounts: int | None = Field(default=None, exclude_if=lambda value: value is None)  # own accounts of its table one answer may settle together
+
+
+class TableAccountChoice(ContractModel):
+    """Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks."""
+    value: Literal["statement", "dealings"] | None
 
 
 class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
     row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    table_account: TableAccountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):

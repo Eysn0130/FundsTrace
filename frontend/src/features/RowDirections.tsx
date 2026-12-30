@@ -11,20 +11,37 @@ type Place = Readonly<{ member_path: string; source_row: number }>;
 /** Say in or out for one original row, or take it back; resolves with the finished import that replaced its source. */
 export async function settleRowDirection(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, direction: RowWay, signal: AbortSignal): Promise<ImportJob> {
   if (!client.answerRowDirections) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
-  const started = await client.answerRowDirections(sourceId, { rows: [{ member_path, source_row, direction }] }, signal);
+  return finished(client, (await client.answerRowDirections(sourceId, { rows: [{ member_path, source_row, direction }] }, signal)).import_id, '收付方向', signal);
+}
+
+/** The same said at once for the ``accounts`` own accounts of the row's table that ask it, or taken back for those told so. */
+export async function settleAccountsAlike(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, direction: RowWay, accounts: number, signal: AbortSignal): Promise<ImportJob> {
+  if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+  return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'direction', value: direction }], accounts }, signal)).import_id, '收付方向', signal);
+}
+
+export type TableAccount = 'statement' | 'dealings' | null;
+
+/** Say whether the account printed above the row's table is the holder's own, or take it back. */
+export async function settleTableAccount(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, value: TableAccount, signal: AbortSignal): Promise<ImportJob> {
+  if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+  return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'account', value }] }, signal)).import_id, '本方账号', signal);
+}
+
+async function finished(client: FundsCaseClientV1, importId: string, what: string, signal: AbortSignal): Promise<ImportJob> {
   for (let delay = 150; ; delay = Math.min(delay * 1.5, 2000)) {
-    const job = await client.job(started.import_id, signal);
-    if (job.case_id !== client.binding.caseId || job.import_id !== started.import_id) throw new Error('导入进度与当前案件不一致。');
+    const job = await client.job(importId, signal);
+    if (job.case_id !== client.binding.caseId || job.import_id !== importId) throw new Error('导入进度与当前案件不一致。');
     if (job.stage === 'done') return job;
-    if (job.stage === 'error') throw new Error(job.error || '收付方向未能写入，原记录未改动。');
+    if (job.stage === 'error') throw new Error(job.error || `${what}未能写入，原记录未改动。`);
     await new Promise(resolve => setTimeout(resolve, delay));
     if (signal.aborted) throw new DOMException('操作已中止。', 'AbortError');
   }
 }
 
 /** ``settled``: the direction shown comes from the whole column or from a rule, so that there is no answer of the row to
- * take back; ``basis`` says what it rests on. */
-export function RowDirectionSelect({ value, place, disabled, settled = false, basis, onChange }: { value: RowWay; place: string; disabled: boolean; settled?: boolean; basis?: string; onChange: (value: RowWay) => void }) {
+ * take back; ``basis`` says what it rests on; ``accounts``: how many accounts of its table one answer may settle. */
+export function RowDirectionSelect({ value, place, disabled, settled = false, basis, accounts, onChange }: { value: RowWay; place: string; disabled: boolean; settled?: boolean; basis?: string; accounts?: number; onChange: (value: RowWay, accounts?: number) => void }) {
   // The control that was used is disabled while its answer is written, and takes the focus back after it.
   const control = useRef<HTMLSelectElement>(null), used = useRef(false);
   useEffect(() => {
@@ -34,8 +51,22 @@ export function RowDirectionSelect({ value, place, disabled, settled = false, ba
     if (!now || now === document.body || now.contains(control.current)) control.current?.focus({ preventScroll: true });
   }, [disabled]);
   return <select ref={control} className="ft-row-direction" aria-label={`${place}收付方向`} title={basis} aria-description={basis} value={value ?? ''} disabled={disabled}
-    onChange={event => { used.current = true; onChange((event.target.value || null) as RowWay); }}>
+    onChange={event => {
+      used.current = true;
+      const [all, way] = event.target.value.split(':');
+      if (way === undefined) onChange((all || null) as RowWay); else onChange((way || null) as RowWay, accounts);
+    }}>
     {!(settled && value) && <option value="">待定</option>}<option value="in">收入</option><option value="out">支出</option>
+    {!!accounts && <optgroup label={`本表 ${accounts} 个账号相同`}>
+      {([['', '待定'], ['in', '收入'], ['out', '支出']] as const).filter(([way]) => way !== (value ?? '')).map(([way, name]) => <option key={way} value={`all:${way}`}>{name}</option>)}
+    </optgroup>}
+  </select>;
+}
+
+export function TableAccountSelect({ value, place, disabled, onChange }: { value: TableAccount; place: string; disabled: boolean; onChange: (value: TableAccount) => void }) {
+  return <select className="ft-row-direction" aria-label={`${place}表上方的账号`} value={value ?? ''} disabled={disabled}
+    onChange={event => onChange((event.target.value || null) as TableAccount)}>
+    <option value="">待定</option><option value="statement">本方账号</option><option value="dealings">对方账号</option>
   </select>;
 }
 

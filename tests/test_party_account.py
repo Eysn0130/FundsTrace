@@ -1,4 +1,5 @@
-"""The other party's account under a heading of no known meaning, told by heading and values together (F85). Synthetic."""
+"""The other party's account under a heading of no known meaning, told by heading and values together (F85), as readings before
+the 25th did. Later ones leave such a heading open: 对方号码 is a telephone in some exports. Synthetic."""
 import csv
 import io
 
@@ -13,7 +14,7 @@ def account(i):
     return f"62220000{i % 6:08d}"
 
 
-def read(head=HEAD, value=account, name=lambda i: f"合成乙{i % 6}", rows=24, more=lambda i: (), version=True):
+def read(head=HEAD, value=account, name=lambda i: f"合成乙{i % 6}", rows=24, more=lambda i: (), version=24):
     out, balance = [head], 100000
     for i in range(rows):
         amount, side = 100 + i, "收" if i % 3 == 0 else "付"
@@ -38,6 +39,13 @@ def test_a_column_named_for_the_other_party_and_holding_accounts_is_its_account(
         assert (row[other], row[own]) == (account(i), "6222000099990001")
     [evidence] = [item for item in plan["mapping_evidence"] if item["field"] == "counter_account"]
     assert evidence["basis"] == table_structure_reading.PARTY_BASIS
+
+
+@pytest.mark.parametrize("heading", ["往来单位代码", "对方代码", "交易对手编码", "收付款方代码", "对方号码", "对端号码", "对方编号", "对方标识"])
+def test_a_heading_that_names_no_account_now_stays_open_whatever_its_values(heading):
+    plan = read([*HEAD[:3], heading, *HEAD[4:]], version=True)
+    assert not counter(plan) and len(plan["rows"]) == 24
+    assert {row["payer_account"] or row["payee_account"] for row in plan["rows"]} == {"6222000099990001"}
 
 
 @pytest.mark.parametrize("head, value, name", [
