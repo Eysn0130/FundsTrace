@@ -204,3 +204,25 @@ in the previous readers. Public results include role and source digests,
 aggregate exact amounts by currency, the registered masks and timing
 observations. No executable, local identity, raw evidence or answer key
 is included.
+
+## V12 development commitment
+
+[Commitment](../evidence/ft25_pin_development_frozen.json) SHA-256
+`f9f22c4651258b20da900aa66b93fec8951a3b7480b8c0986489a2241bd1e3a4`.
+The operator ran at
+`6b3248c31d1127220c4ff01d3aaed4c8fac3ebbc`.
+Use the subsequent commit containing this commitment as the trial
+checkout. All 14 positions, 336 offers and 47 comparisons are bound
+before exposure. Verify the published file against the independent
+private copy and the pinned sources using `check` above. No results
+were collected at registration. Only the original development inputs are eligible.
+No earlier incomplete trial may contribute a result.
+
+The release probe checked all 15 masks and returned SHA-256
+`66728accd59ade222e6e386d3d51ee450082528311a9235215ffef864f87d59c`.
+It observed restoration after 15 launches and 15 injected failures.
+The isolated smoke check exercised the five V12 handshakes and the
+original V9 handshake, rejected the unsupported three-copy launch
+and left zero survivors. No inference. The 30 bound sources include
+the observer and probe. Request, oracle, source, inventory and
+population digests match the V9 development commitment.

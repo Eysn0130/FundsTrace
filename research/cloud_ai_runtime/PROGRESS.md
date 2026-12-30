@@ -25,6 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M122 Freeze V12 development before exposure
+Verified parent 6b3248c31d1127220c4ff01d3aaed4c8fac3ebbc.
+Launcher 6b3248c31d1127220c4ff01d3aaed4c8fac3ebbc, Rust 1bf2b16b,
+commitment f9f22c4651258b20da900aa66b93fec8951a3b7480b8c0986489a2241bd1e3a4.
+All five population digests match V9 development. 30 source pins,
+20 controls, six handshakes, one refusal and probe 66728acc
+verified. 14 positions and 336 offers. No model input or active job.
+Retain M22 partial, V10 failures and V11 regressions. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
+Next run pin_panel development at this commitment checkout only.
+Check closure and no partial position before reveal. No retries.
+Use the registered confirmation rule in ft25/PINNING.md, then
+consolidate the public CPU evidence and remaining gates.
+
 ### M121 Bind the V12 host and independent mask readback
 Verified parent 31fb869d48fc25cf658a90984416b77c6c5d4816.
 Registration ba283b24, source f0557f4c, Rust 1bf2b16b, build 86394645.
