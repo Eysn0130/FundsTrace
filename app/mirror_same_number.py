@@ -68,14 +68,23 @@ def bank_given(case_id, numbers):
     a number supports, but one voucher may cover several payments. So the cell that holds the number is asked for its heading."""
     if not numbers:
         return set()
-    return {row["flow_id"] for row in db.q_raw("""select fs.flow_id,json_extract_string(r.details_json,'$.source_field_evidence') cells
-            from flow_sources fs join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-                join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')
-                and json_extract_string(r.details_json,'$.source_field_evidence_limited') is null
-                and coalesce(json_extract_string(r.details_json,'$.trade_no_basis'),'source_transaction_id')='source_transaction_id'""",
-                                               [case_id, sorted(numbers)])
-            if account_identity._transaction_serial(json.loads(row["cells"] or "[]"), (numbers[row["flow_id"]] or "").strip())}
+    places = db.q_raw("""select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs
+        join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(numbers)])
+    if not places:
+        return set()
+    # Only the notes of the rows asked about are looked into, and each once: a condition on what a note says would read it again.
+    noted = db.noted_sql(case_id, {row["source_id"] for row in places},
+                         "json_extract_string(details_json,['$.source_field_evidence_limited','$.trade_no_basis','$.source_field_evidence']) said",
+                         f"""disposition in ('imported','duplicate') and record_no in ({",".join(map(str, sorted({int(row["source_row"]) for row in places})))})""")
+    said = {(row["source_id"], row["record_no"]): row["said"] for row in db.q_raw(f"select source_id,record_no,said from ({noted})")}
+    cells = {}
+    for row in places:
+        limited, basis, evidence = said.get((row["source_id"], row["source_row"])) or (True, None, None)
+        if limited is None and basis in (None, "source_transaction_id"):
+            cells.setdefault(row["flow_id"], []).append(json.loads(evidence or "[]"))
+    return {flow_id for flow_id, found in cells.items()
+            if any(account_identity._transaction_serial(one, (numbers[flow_id] or "").strip()) for one in found)}
 
 
 def _number(row, dated):
