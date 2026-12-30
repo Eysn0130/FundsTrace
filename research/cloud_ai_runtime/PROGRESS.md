@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M118 Lock V12 equal-width placement comparisons
+Verified parent 014f09d21cd5009f5f5d9a7b10fb8e859fb01db4.
+M117 014f09d21cd5009f5f5d9a7b10fb8e859fb01db4. First-judge sources V9
+814799d6 and M22 45d5ddae. Plan bfcbef57. Four controls passed.
+14 positions, 336 offers, 47 comparisons. Fresh only on the
+registered trigger. No switching in flight. V10 failures and M22
+partial preserved. No active jobs. Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab.
+Next build the Rust placement controller around V9 lifecycle and
+test inheritance, restore and group checks. Verify two builds and
+the host, then freeze all requests before collection. See
+ft25/PINNING.md. Consolidated CPU readback follows.
+
 ### M117 Preserve both V11 orders and the grounded latency regression
 Verified parent e9dfdfb6f4ea7ea66d4c7f4beec4955b82a4ad09.
 Host e9dfdfb6f4ea7ea66d4c7f4beec4955b82a4ad09, Rust 46adc937, receipt 7a44431c.

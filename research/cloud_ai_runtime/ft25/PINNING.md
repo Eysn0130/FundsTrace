@@ -1,0 +1,92 @@
+# V12 · CPU placement for independent first judges
+
+## Registration
+
+The [development comparison](LANES.md#v9-development-results--six-owners-per-wave)
+showed a reversal. With one D1 and two D3 servers at one inference
+thread each, both-correct throughput was 3.118 and 4.133 pairs/minute.
+Serial reached 3.437 and 3.496. The three-process group used fewer CPU
+seconds per correct pair and had a worse end-to-end P95. The gap was
+visible in the native calls. The cause remains unknown.
+
+On the [independent V9 draw](../evidence/ft25_lanes_fresh.json)
+two D3 copies lost 17.15% and 23.40% in the same throughput measure
+against the serial path. Three D3 copies gained 3.70% and 5.81% on
+that draw, losing 1.27% and 4.08% on development. On the independent
+draw their P95 improved by 3.46% but the median rose 24.53% and only
+157 MiB remained above the reserved envelopes and guard at minimum.
+The two-copy configuration is the object of a placement test because
+of its order reversal and smaller footprint. No result here can
+qualify the three-copy configuration or count the old draw again.
+
+Test a fixed placement before the first input to a new worker. Keep
+every earlier score and comparison separate. The [V4 study](TOPOLOGY.md)
+tested four allowed CPUs for a different supervisor and task. Here the
+unit is one complete server group per worker including its adapter.
+The VM reports five eligible logical CPUs numbered 0–4, L2 lists
+`0-1`, `2-3`, `4`, one NUMA node and four vCPUs of quota.
+These guest reports do not identify the physical host topology.
+Under [Linux thread affinity](https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html),
+a child inherits its caller's mask across fork and exec.
+Check the kernel's effective masks. Do not change a running worker,
+the collector, unrelated processes, global settings or the cgroup.
+
+Run the following in order, then in exact reverse order. Give every
+position new processes in its own private namespace. The last five
+positions use one separately identified controller. The original
+M22 and V9 positions measure interleaved controls for this experiment.
+Never infer an improvement from an earlier absolute time.
+
+| Name | Controller | D1 eligible | D3 first copy | D3 second copy |
+| --- | --- | --- | --- | --- |
+| serial | M22, four inference threads sequentially | all | all | absent |
+| two | Original V9, one thread per worker | all | all | all |
+| ambient | V12, same layout as two, no restriction | all | all | all |
+| near0 | V12 | 4 | 0 | 1 |
+| far0 | V12 | 4 | 0 | 2 |
+| far1 | V12 | 4 | 3 | 1 |
+| near1 | V12 | 4 | 3 | 2 |
+
+In each near/far comparison, only the second D3 mask changes.
+Across the mirrors, each family includes each of CPUs 0–3 once.
+This design tests whole-group placement including helper activity.
+It cannot isolate a cache, frequency, simultaneous multithreading,
+thermal or background-load effect. Do not count a short first reply
+as a faster complete pair. No physical card or Windows inference.
+
+```sh
+python3 -B "$P/ft25/test_pin_plan.py"
+python3 -B "$P/ft25/pin_plan.py"
+```
+
+The [registered contract](pin_plan.py) including canonical trailing
+newline has SHA-256
+`bfcbef57fafe9cafb652def337aef0bdbc9b13861529f3a8aad6269eb60349de`.
+Use the exact V9 [inputs, queues and clocks](LANES.md#registration-before-implementation).
+Run the same 24 development requests, six owners per wave, including
+reversals under new bindings. There are 336 offers and 47 comparisons.
+No changes to model flags, cache, context, precision, evidence, request,
+calibration, host limits, verifier or scoring contract. Never grant a
+new deadline, retry a position or transfer V9 measurements. Freeze
+every source, code and executable commitment before collecting.
+An incomplete series remains closed. Record all refusals. No business
+verification or financial adoption is available on this path.
+
+### Confirmation rule
+
+Use the same V9 readback accounting for every profile. An exact match
+against serial on both visits is mandatory for all seven profiles.
+Require all responses, tokens, probabilities, choices, confidence, both
+gates, complete original evidence and routes unchanged. No pressure
+event, timeout or surviving process. For a family to trigger confirmation,
+both mirrors must each beat serial, original two and ambient on correct
+pairs/minute **in both orders**. Each must also have lower CPU seconds per
+correct pair and no higher arrival-to-verified P95 on the 48 offers
+than each of these controls. Report every memory and fairness cost.
+
+Only if a family passes, generate a separate 192-bit source draw,
+independently audit it, freeze the commitment and repeat all seven
+profiles in the same orders, three owners per wave. Never reuse an
+earlier trial as the new confirmation. Apply the same criteria to the
+independent set and require the same family. Retain serial as fallback.
+There is no default change. Roll back by omitting this experiment.
