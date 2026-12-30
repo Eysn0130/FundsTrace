@@ -297,3 +297,52 @@ immutable source inputs, both independent binaries, the staged copy,
 24 development packet identities, 36 original rows and the M79 prior.
 There are 35 ordered comparisons per complete set. This preparation
 does not qualify a measured profile.
+
+## V9 live process controls
+
+The [control receipt](../evidence/ft25_lanes_controls.json) covers
+the seven positions launched from
+`c0570cab84e6aa47149753e0da32feb35a90807b`.
+The Rust controller was the independently reproduced M94 release.
+The original 743-byte M79 synthetic development packet entered each
+namespace without its expected answers. All observations below are
+Linux CPU controls. None contributes an offer to either queue study.
+
+| Intervention | Code | Native starts | Origin to closed ms | Trigger to closed ms |
+| --- | --- | ---: | ---: | ---: |
+| Lost host | host_lost | 2 | 6264.543 | 66.942 |
+| Withdrawal | withdrawn | 2 | 3886.971 | 84.711 |
+| Partial pair cancellation | cancelled | 2 | 9511.332 | 58.627 |
+| Owned worker terminated | worker_exited | 2 | 3974.627 | 70.087 |
+| Full deadline | timeout | 2 | 180053.439 | 176471.485 |
+| Retired grants | old_generation | 4 | 36392.145 | 106.288 |
+| Retired boot | reopen | 0 | 6.725 | 0.215 |
+
+There were 14 native launches, no pair delivered after intervention
+and no immediate or delayed survivors. D1 reached the second owner
+while D3 was stopped in the cancellation test and reached both
+remaining owners in the expiry test. Stopping D3 at 3581.954 ms
+did not restart the expiry budget. The closed notice arrived
+53.439 ms after the cutoff. The three valid pairs before rebinding
+matched both original M79 response digests in all three scopes.
+Peak sampled tree RSS was 10,244,912 KiB on that four-process
+profile. The seven collections took 241.746 wall seconds and
+180.430 namespace child CPU seconds. No cgroup maximum events
+or OOMs. Each intervention has one observation, with no P95 claim.
+
+The first four triggers were pipe closure, grant withdrawal, explicit
+cancellation after the first D1 callback, and termination of the owned
+D3 server. The expiry clock starts before launching the controller.
+Closing time includes native cleanup. The last two challenges used
+retired grants and a retired boot respectively. A rejection can
+invalidate the whole wave. It cannot grant a partial answer.
+
+```sh
+python3 -B "$P/ft25/lane_controls.py" verify "$P/evidence/ft25_lanes_controls.json" \
+  c0570cab84e6aa47149753e0da32feb35a90807b \
+  f7fd69a7e9396c31b0c3ca8c72f3ed5a164b4e627d2021dc3f2ef8e8eaa93031
+```
+
+Keep this control package separate from throughput and financial
+readback. The private process and permission identifiers stay in
+the closed measurements.

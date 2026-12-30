@@ -25,6 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M100 Verify all seven V9 native process controls
+Verified parent c0570cab84e6aa47149753e0da32feb35a90807b.
+M99 host, Rust 95bf5ac6. Receipt f7fd69a7. All seven denials, 14
+native launches, zero later deliveries, no survivors. All three
+valid pairs before rebinding matched M79. Full expiry closed
+53.439 ms after cutoff. See ft25/LANES.md. Thirty focused checks
+passed. Peer 2a8ecb858a3f9a96bbb68c0a0d3f52ea7d4b0238.
+No jobs live. Next freeze development via lane_panel.py, publish
+and verify the commitment before collecting any of 14 positions.
+Keep fresh separate and M22 partial unopened. Retain prior errors,
+including the earlier pilot and mandatory abstention failures.
+
 ### M99 Bind V9 isolated host and independent comparison
 Verified parent 6e6f71034f16b34c95c4b0c322ee001567dcf197.
 Use ft25/LANES.md. Rust 814799d6 binary 95bf5ac6 with M22 4cc957b0.
