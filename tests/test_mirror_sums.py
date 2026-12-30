@@ -76,11 +76,12 @@ def _balanced(book, moves):
 
 # D says it paid A long before; A's book is whole there.
 SAID = ("2041-02-15 10:00:00", "出", A, "77.00")
+ITS_ROW = (("2041-02-15 10:00:01", "进", "", "77.00"),)
 
 
 @pytest.mark.parametrize("own,folded", [
     ((), 0),  # A's book has no such row.
-    ((("2041-02-15 10:00:01", "进", "", "77.00"),), 4),
+    (ITS_ROW, 4),
     ((("2041-02-17 10:00:01", "进", "", "77.00"),), 4),  # Booked two days later.
     ((("2041-02-15 10:00:01", "进", "", "76.50"),), 4),  # Less a fee.
     ((("2041-02-15 10:00:01", "进", "", "50.00"),), 0),
@@ -91,8 +92,10 @@ def test_a_book_that_leaves_out_a_transfer_others_name_proves_nothing(client, ma
     members = [one for one in _members() if A[-3:] not in one[0]]
     cid = _case(client, make_case, _balanced(A, moves), *members, _book(D, "", SAID))
     rules, _, waiting = _state(client, cid)
-    # What A and D write of each other is a question of its own where A's row may be it.
-    assert len(rules) == folded and waiting >= 4 - folded
+    # What A and D write of each other is a question of its own where A's row may be it. D names A, A's book is whole and
+    # holds one such row a second later: that is the transfer, by the rule for a named book.
+    named = own == ITS_ROW
+    assert rules == ["number"] * folded + ["named"] * named and waiting >= 4 - folded
 
 
 def test_a_book_whose_balances_do_not_tell_is_not_said_to_leave_out(client, make_case):

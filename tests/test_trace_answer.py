@@ -146,11 +146,12 @@ def test_the_dot_of_an_automatic_step_is_answered_at_the_record_that_shows_it(cl
     """The step belongs to 乙's own record of the transfer; the canvas shows 甲's record of it, and the dot there."""
     cid = make_case("SYN answered at the folded record")
     imported(client, cid, closing(C, ("2026-06-01 08:00:00", E, "进", "1.00")), "c.csv", mark_own=True)
-    imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
-                                  ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
+    # Nothing lies in either account before the money comes: 甲's step is proven by the balances and drawn.
+    imported(client, cid, closing(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-16 09:00:00", E, "出", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
+                                  ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "进", "5.00"), opening="0.00"),
              "a.csv", mark_own=True)
-    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
-                                  ("2026-06-17 10:00:00", C, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
+    imported(client, cid, closing(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-16 09:00:00", E, "出", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
+                                  ("2026-06-17 10:00:00", C, "出", "100.00"), ("2026-06-18 08:00:00", E, "进", "5.00"), opening="0.00"),
              "b.csv", mark_own=True)
     imported(client, cid, statement(E, ("2026-06-17 09:30:00", B, "出", "30.00")), "e.csv")
     ids = rows_by(client, cid)

@@ -34,6 +34,9 @@ def _payer(number, time="10:00:00"):
 
 BOOK = _ledger("own.csv", OWN, ("08:00:00", RIGHT, "贷", "5.00", "5.00"), ("10:00:20", LEFT, "贷", "10.25", "15.25"),
                ("10:05:00", RIGHT, "借", "10.25", "5.00"), ("12:00:00", RIGHT, "借", "1.00", "4.00"))
+# The same book with nothing in it before the receipt: only there do the balances prove what the equal payment was paid from.
+EMPTY = _ledger("own.csv", OWN, ("08:00:00", RIGHT, "贷", "5.00", "5.00"), ("09:30:00", RIGHT, "借", "5.00", "0.00"),
+                ("10:00:20", LEFT, "贷", "10.25", "10.25"), ("10:05:00", RIGHT, "借", "10.25", "0.00"), ("12:00:00", RIGHT, "贷", "1.00", "1.00"))
 
 
 def _registered(client, cid, *cards):
@@ -109,7 +112,7 @@ def test_a_register_that_comes_after_the_trace_decides_the_step_again(client, da
     drawn = {}
     for number in (OWN, CARD):
         cid = make_case(f"SYN card traced {number}")
-        for book in (_payer(number), BOOK):
+        for book in (_payer(number), EMPTY):
             register(client, cid, book)
         rows = {row["trade_time"][-8:]: int(row["id"]) for row in listing(client, cid)["items"]}
         client.post("/api/main-accounts", json={"case_id": cid, "account": number})

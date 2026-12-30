@@ -34,10 +34,11 @@ def _route(client, make_case, *headings, paid=300, second=False):
     """SHOP pays A; A pays N; the receipt of N stands in the book of B, which pays C; C pays D. B's own statement writes N
     under each of ``headings``. ``second``: E's book has a receipt of A of that amount and time as well."""
     cid = make_case("SYN route through a number")
-    books = [_book(A, 1000, ("08:00:00", SHOP, "进", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2)),
-             _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", paid), ("11:00:00", C, "出", paid), ("18:00:00", SHOP, "进", 2),
+    # Every book is empty before its receipt: the equal payment is the receipt's by the balances too.
+    books = [_book(A, 1, ("08:00:00", SHOP, "出", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2)),
+             _book(B, 1, ("08:00:00", SHOP, "出", 1), ("10:00:02", A, "进", paid), ("11:00:00", C, "出", paid), ("18:00:00", SHOP, "进", 2),
                    extra=[(heading, N) if type(heading) is str else heading for heading in headings]),
-             _book(C, 3000, ("08:00:00", SHOP, "进", 1), ("11:00:02", B, "进", paid), ("12:00:00", D, "出", paid), ("18:00:00", SHOP, "进", 2))]
+             _book(C, 1, ("08:00:00", SHOP, "出", 1), ("11:00:02", B, "进", paid), ("12:00:00", D, "出", paid), ("18:00:00", SHOP, "进", 2))]
     if second:
         books.append(_book(E, 4000, ("08:00:00", SHOP, "进", 1), ("10:00:05", A, "进", 300), ("18:00:00", SHOP, "进", 2)))
     for at, content in enumerate(books):
@@ -710,8 +711,8 @@ def test_a_second_batch_of_a_number_passes_by_the_same_place(client, make_case, 
     _models(local, monkeypatch, {})
     assert _ask(client, cid) == [("adopted", None)]
     for at, content in enumerate((
-            _book(A, 1003, ("08:00:00", SHOP, "进", came), ("10:00:00", N, "出", 410), ("18:00:00", SHOP, "进", 2)),
-            _book(B, 2003, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 410), ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N)]))):
+            _book(A, 2, ("08:00:00", SHOP, "进", came), ("10:00:00", N, "出", 410), ("18:00:00", SHOP, "进", 2)),
+            _book(B, 2, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 410), ("18:00:00", SHOP, "进", 2), extra=[("本户卡片", N)]))):
         imported(client, cid, content.replace(DAY.encode(), b"2026-03-09 "), f"later-{at}.csv")
     assert [one.number for one in number_question.candidates(cid, analysis_snapshot.revision(cid))] == [N]
     assert _ask(client, cid) == [("adopted", None)] * 2

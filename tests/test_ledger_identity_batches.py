@@ -8,7 +8,7 @@ from itertools import permutations
 
 import pytest
 
-from app import account_identity
+from app import account_identity, db
 from app.same_side_pairs import undecided_count
 from test_cross_source_support import register
 from test_ledger_fold_evidence import _check
@@ -73,8 +73,9 @@ def test_the_third_account_tells_in_every_order(client, make_case, order):
     assert undecided_count(case) == 16
 
 
-def test_one_book_listed_twice_counts_once_beside_its_payer(client, make_case):
-    """The other half of each payment bears its number on the payer's own account: the same sum, the other way."""
+def test_a_loan_listed_twice_is_asked_beside_its_payer(client, make_case):
+    """The other half of each payment bears its number on the payer's own account: the same sum, the other way. The book
+    of one lender alone may be two loans: every row of both numbers counts and is asked, and the payer's row never adds one unasked."""
     loan = _loan()
     payer = "6230000000000907"
     # Sums the payer keeps as its own balance; the first row runs the other way.
@@ -88,7 +89,12 @@ def test_one_book_listed_twice_counts_once_beside_its_payer(client, make_case):
     register(client, case, _table("payer.csv", [(payer, _rows(book))]))
     account_identity.ensure_all()
     assert account_identity.wait_idle(60) and account_identity.unread(int(case)) is None
-    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 16 and undecided_count(case) == 0
+    assert undecided_count(case) == 16
+    folded = {row["flow_id"] for row in db.q("select flow_id from mirror_pairs where case_id=?", [case])}
+    asked = {row["flow_id"] for row in db.q("select flow_id from mirror_group_members where case_id=?", [case])}
+    paid = {row["id"] for row in db.q("select id from flows where case_id=? and self_account=?", [case, payer])}
+    assert len(paid) == 16 and paid <= folded | asked
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 32 + len(paid - folded)
 
 
 @pytest.mark.parametrize("dealings", [True, False], ids=["a holder's dealings", "a loan"])
