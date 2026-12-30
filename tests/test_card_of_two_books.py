@@ -92,6 +92,15 @@ def test_a_bank_number_that_may_prove_the_transfer_folds_as_before(client, make_
         assert now == ([], [pair])
 
 
+def test_a_number_of_a_book_that_numbers_batches_proves_nothing_though_its_other_payments_name_the_card(client, make_case):
+    cid = make_case("SYN batch numbers to a card")
+    batch = [("08:00:00", "出", CARD, amount, {"交易流水号": NUMBER[::-1]}) for amount in ("41.00", "42.00")]
+    for member in (_book(TWO, CA, *batch, ("10:00:00", "出", CARD, "300.00", {"交易流水号": NUMBER})), _book(ONE, CARD),
+                   _book(FOUR, "", ("10:00:00", "进", TWO, "300.00", {"交易流水号": NUMBER})), _holders((FOUR, CARD, NAME))):
+        accepted(client, cid, [member], scope_bank=None)
+    assert _found(cid) == ([], [f"{NUMBER}+{NUMBER}"])
+
+
 @pytest.mark.parametrize("rows", LISTS)
 def test_a_card_one_book_alone_prints_still_matches(client, make_case, rows):
     cid = _case(client, make_case, LISTS[rows], (TWO, CA, PAID), (ONE, CARD, ("10:00:03", "进", TWO, "r1")), (FOUR, ""))

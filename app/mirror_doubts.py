@@ -72,7 +72,11 @@ def card_of_two_books(case_id, pairs, classes):
     shown = {(row["flow_id"], mirror_cards._whole(row["own_card"])) for row in db.q_raw("""select distinct flow_id,own_card from flow_source_cards
         where case_id=? and own_card<>own_account and flow_id in (select unnest(?::bigint[]))""", [case_id, sorted({one for of in copies.values() for one in of})])}
     open_to = {payer["id"]: (payer, payee) for (payer, payee), met, card in found if not any((one, card) in shown for one in copies[met])}
-    read = [tuple({**rows[row["id"]], "written": [(rows[row["id"]]["payer_account"], rows[row["id"]]["payee_account"])],
+    def written(row):
+        """The row's two ends as read and, since a card may be read as the other book's account here alone, as the row names it."""
+        paying, named = row["self_account"] == row["payer_account"], {row["number"], mirror_cards._whole(row["number"])} - {None, ""}
+        return [(row["payer_account"], row["payee_account"]), *((row["self_account"], end)[::1 if paying else -1] for end in named)]
+    read = [tuple({**rows[row["id"]], "written": written(rows[row["id"]]),
                    "self_account": book(row["self_account"]), "payer_account": book(payer["self_account"]), "payee_account": book(payee["self_account"])}
                   for row in (payer, payee)) for payer, payee in open_to.values() if payer["id"] in rows and payee["id"] in rows]
     return open_to.keys() - mirror_same_number.numbered(case_id, read, classes)
