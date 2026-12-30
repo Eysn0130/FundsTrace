@@ -25,6 +25,20 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
+### M103 Freeze the V9 independent series before collection
+Verified parent 3f0116d96e55b7a6051391c7894c63cc5dc9a56d.
+Committed source audit 6b39c4a1. M22 4cc957b0, V9 95bf5ac6.
+New draw, 12 originals and 12 reversals. All 30 checks passed.
+Peer 0963bb93d01085ffe1fd5307f0cbd636ff495906 retains the same
+public replay. No active collection at save. Next verify remote
+and start lane_panel.py run for fresh from this exact checkout.
+On reconnect check jobs and opaque boundary before action. Keep
+inputs, checkout and workers fixed for all 14 positions. Never
+replace or expose a partial position. Open only after all 336
+offers close. Keep M22 partial unopened, M102 order reversal and
+prior failures. Read ft25/LANES.md. Then review V10 Qwen CPU
+recovery with M88 source evidence under a separate registration.
+
 ### M102 Close and verify all V9 development positions
 Verified parent f1e13934d72eae13b83617d538afa0f7cc1d0fa7.
 V9 95bf5ac6 and M22 4cc957b0. Receipt 37ac18eb from M101,

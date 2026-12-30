@@ -463,3 +463,16 @@ python3 -B "$P/ft25/lane_verify.py" "$P/evidence/ft25_lanes_development.json" \
 
 The verified summary including newline hashes to
 `ef932a426d421b45de8bb5f425fab8e2cdd383fd216be023ae5641660d08cdc0`.
+
+## V9 fresh commitment
+
+[Commitment](../evidence/ft25_lanes_fresh_frozen.json) SHA-256
+`6b39c4a12390c6f87fccfbad6ae90729a387d19e8f785cdad5d78cff4076b05e`.
+The operator ran at
+`3f0116d96e55b7a6051391c7894c63cc5dc9a56d`.
+Use the subsequent commit containing this commitment as the trial
+checkout. All 14 positions, 336 offers and 35 comparisons are bound
+before exposure. Verify the published file against the independent
+private copy and the pinned sources using `check` above. No results
+were collected at registration. Only this new source draw is eligible.
+No earlier incomplete trial may contribute a result.

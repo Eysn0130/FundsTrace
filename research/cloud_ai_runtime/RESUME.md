@@ -25,19 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M102 Close and verify all V9 development positions
-Verified parent f1e13934d72eae13b83617d538afa0f7cc1d0fa7.
-V9 95bf5ac6 and M22 4cc957b0. Receipt 37ac18eb from M101,
-all 336 offers, 35 exact comparisons and 30 focused checks.
-Serial 3.466 both correct/min. Two D3 workers 3.554 pooled
-but slower in the first order, higher P95 and higher RSS.
-Only 16/36 required abstentions correct together per profile.
-No fresh claim, gate change or financial authority. Earlier
-M22 partial still sealed. Peer 2c50a9c10ff1fae479f99bddcba9f127a43e092e
-has the same replay digest. No active collection. Next freeze
-the independent V9 source block with lane_panel.py from this
-verified revision and push its commitment before collection.
-See ft25/LANES.md for the original order and clocks.
+### M103 Freeze the V9 independent series before collection
+Verified parent 3f0116d96e55b7a6051391c7894c63cc5dc9a56d.
+Committed source audit 6b39c4a1. M22 4cc957b0, V9 95bf5ac6.
+New draw, 12 originals and 12 reversals. All 30 checks passed.
+Peer 0963bb93d01085ffe1fd5307f0cbd636ff495906 retains the same
+public replay. No active collection at save. Next verify remote
+and start lane_panel.py run for fresh from this exact checkout.
+On reconnect check jobs and opaque boundary before action. Keep
+inputs, checkout and workers fixed for all 14 positions. Never
+replace or expose a partial position. Open only after all 336
+offers close. Keep M22 partial unopened, M102 order reversal and
+prior failures. Read ft25/LANES.md. Then review V10 Qwen CPU
+recovery with M88 source evidence under a separate registration.
 
 ## Permanent priority · ordinary Windows laptops
 
