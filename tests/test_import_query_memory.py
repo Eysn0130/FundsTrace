@@ -424,3 +424,25 @@ def test_the_files_beside_a_withdrawn_one_are_compared_in_groups(database, wide_
             captured(RECORDS)
     finally:
         dropped()
+
+
+def test_the_rows_beside_a_named_pair_are_not_held(database, make_case):
+    """Five looks at what else of the case may be either row of a pair: the pairs are held, and the case's rows stream past."""
+    from types import SimpleNamespace
+    from app import mirror_named
+    case, rows = make_case("SYN-named-rows"), 300_000
+    with database.transaction() as c:
+        c.execute(f"""insert into flows(id,case_id,self_account,payer_account,payee_account,amount,currency,trade_time)
+            select 2000000+i,?,own,case when i%2=0 then own else far end,case when i%2=0 then far else own end,(i%90000)/100.0+1,'CNY',timestamp '2041-01-01'+to_seconds(i*60)
+            from (select i,'BOOK-'||(i%40) own,'SYN-far-'||md5(i::varchar) far from range({rows}) t(i))""", [case])
+        c.executemany("""insert into flows(id,case_id,self_account,payer_account,payee_account,amount,currency,trade_time)
+            values (?,?,?,?,?,?,'CNY',timestamp '2041-01-01'+to_seconds(?))""", [
+            (1, case, "BOOK-1", "BOOK-1", "BOOK-2", 77777, 1000), (2, case, "BOOK-2", "", "BOOK-2", 77777, 1010),
+            (3, case, "BOOK-3", "BOOK-3", "BOOK-2", 88888, 1000), (4, case, "BOOK-2", "", "BOOK-2", 88888, 1010), (5, case, "BOOK-2", "", "BOOK-2", 88888, 90000),
+            (6, case, "BOOK-4", "BOOK-4", "BOOK-2", 99999, 1000), (7, case, "BOOK-2", "", "BOOK-2", 99999, 1010), (8, case, "", "BOOK-5", "BOOK-2", 99999, 1005)])
+    database.con().execute("checkpoint")
+    links = SimpleNamespace(pairs=set, known=set())
+    database.con().execute("set memory_limit='416MiB'")
+    with database.import_transaction(single_thread=True):
+        found = mirror_named._met(case, links, SimpleNamespace(one_book={}, kept={}), {}, {})
+    assert {(one["namer"], one["silent"]): set(one["against"] or ()) for one in found} == {(1, 2): set(), (3, 4): {"rival"}, (6, 7): {"listed"}}
