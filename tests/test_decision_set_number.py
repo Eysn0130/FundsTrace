@@ -7,10 +7,11 @@ from test_number_question import A, B, C, D, N, SHOP, _BAD, _NO, _YES, _book, _m
 
 
 def _files(heading):
-    return {"one.csv": _book(A, 1000, ("08:00:00", SHOP, "进", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2)),
-            "two.csv": _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:00", C, "出", 300), ("18:00:00", SHOP, "进", 2),
+    # Every book is empty before its receipt: the equal payment is the receipt's by the balances too.
+    return {"one.csv": _book(A, 1, ("08:00:00", SHOP, "出", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2)),
+            "two.csv": _book(B, 1, ("08:00:00", SHOP, "出", 1), ("10:00:02", A, "进", 300), ("11:00:00", C, "出", 300), ("18:00:00", SHOP, "进", 2),
                              extra=[(heading, N)]),
-            "three.csv": _book(C, 3000, ("08:00:00", SHOP, "进", 1), ("11:00:02", B, "进", 300), ("12:00:00", D, "出", 300), ("18:00:00", SHOP, "进", 2))}
+            "three.csv": _book(C, 1, ("08:00:00", SHOP, "出", 1), ("11:00:02", B, "进", 300), ("12:00:00", D, "出", 300), ("18:00:00", SHOP, "进", 2))}
 
 
 CASE = {"id": "s1", "files": ["one.csv", "two.csv", "three.csv"], "books": [A, B, C], "credits": [["one.csv", 3], ["two.csv", 3]]}
