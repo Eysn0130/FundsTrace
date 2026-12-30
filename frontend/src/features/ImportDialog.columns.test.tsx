@@ -777,10 +777,10 @@ it('shows restored locations without using the old withdrawal or confirmation', 
 
 describe('a column that names the other party without a rule', () => {
   const heading = '往来方信息', headings = [...columns, heading];
-  const open = (use: string | null, waiting: number) => {
+  const open = (use: string | null, waiting: number, suggested?: { use: string; numbers: number }) => {
     const base = summary(preview.mapping);
     return { ...preview, columns: headings, column_questions: 0, table_summary: { ...base, documents: [{ ...base.documents[0], columns: headings,
-      party_columns: [{ header_row: 1, column: 4, heading, rows: 5, waiting, use }] }] } } as unknown as ImportPreview;
+      party_columns: [{ header_row: 1, column: 4, heading, rows: 5, waiting, use, suggested }] }] } } as unknown as ImportPreview;
   };
   const said = () => screen.findByRole('combobox', { name: /“往来方信息”写的是/ }) as Promise<HTMLSelectElement>;
   it('asks once for the column, sends the answer in one preview and takes it back', async () => {
@@ -803,6 +803,14 @@ describe('a column that names the other party without a rule', () => {
     fireEvent.change(await said(), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
     await waitFor(() => expect(client.repreview).toHaveBeenLastCalledWith(preview.import_id, expect.objectContaining({ party_columns: [] }), expect.any(AbortSignal)));
+  });
+  it('shows what speaks for an answer and chooses nothing by itself', async () => {
+    const client = clientFor([{ pending: 0 }]);
+    client.preview = vi.fn(async () => open(null, 5, { use: 'account', numbers: 3 }));
+    show(client);
+    expect((await said()).value).toBe('');
+    expect(row(heading).textContent).toContain('建议：对方账号（列内 3 个不同号码，均非本方账号）');
+    expect(row(heading).textContent).toContain('对方信息待指定');
   });
   it('says how many rows the answer leaves open', async () => {
     const client = clientFor([{ pending: 0 }]);
