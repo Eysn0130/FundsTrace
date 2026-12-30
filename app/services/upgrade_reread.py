@@ -554,7 +554,7 @@ def _unjudged(row):
     return [item for item in json.loads((row or {}).get("review_json") or "[]") if item.get("reason") == UNJUDGED]
 
 
-def _set(case_id, **fields):
+def _set(case_id, *, verified_sources=(), **fields):
     current = _row(case_id) or {"case_id": case_id, "generation": 0, "declined_generation": 0, "state": "none",
                                 "snapshot_dir": None, "staging_dir": None, "write_revision": None,
                                 "summary_json": None, "progress_done": 0, "progress_total": 0,
@@ -563,15 +563,26 @@ def _set(case_id, **fields):
         # What a re-read lists does not end these: each stays until its own registration is gone.
         fields["review_json"] = json.dumps([*json.loads(fields["review_json"] or "[]"), *unjudged], ensure_ascii=False)
     if "review_json" in fields:
-        # Losing access to the original cannot resolve the earlier dispute.
-        # The user still sees the current reason (for example, a missing disk).
+        # An omitted source is not a successful comparison. In particular, a
+        # missing archive can prevent checking a *different*, readable copy.
+        # A new complete loss comparison supersedes the old scope for that
+        # registration. Unrelated warnings must not overwrite that comparison.
         prior = _money_reviews(current)
-        if prior:
+        pending = prior.keys() - set(verified_sources) - _money_reviews(fields).keys()
+        if pending:
+            active = {row["source_id"] for row in db.q_raw("""select distinct source_id from import_source_operations
+                where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, sorted(pending)])}
             items = json.loads(fields["review_json"] or "[]")
-            for item in items:
-                source = item["source_id"]
-                if source in prior and item["reason"] != LOSES:
-                    item["_affected_records"] = prior[source]
+            listed = {item["source_id"]: item for item in items if item["reason"] != UNJUDGED}
+            for previous in json.loads(current["review_json"]):
+                source = previous["source_id"]
+                if source not in active or previous["reason"] == UNJUDGED:
+                    continue
+                if source not in listed:
+                    listed[source] = dict(previous)
+                    items.append(listed[source])
+                listed[source]["_affected_records"] = prior[source]
+                active.remove(source)
             fields["review_json"] = json.dumps(items, ensure_ascii=False)
     # A refused read retains the old booking. Its certainty can change even
     # when the observation rows, user choices and import receipts do not.
@@ -1572,8 +1583,9 @@ def _counted_among(case_id, import_id, rows):
 
 
 class _LostPayments(ServiceError):
-    def __init__(self, records):
-        super().__init__(409, LOSES, "新的读法会漏掉已经计入的流水，仍按原读法保留，其中的金额可能有误")
+    def __init__(self, records, refusal=None):
+        super().__init__(409, LOSES if refusal is None else refusal.code,
+                         "新的读法会漏掉已经计入的流水，仍按原读法保留，其中的金额可能有误" if refusal is None else str(refusal))
         self.records = records
 
 
@@ -1684,12 +1696,18 @@ def _prepare(case_id, old, replacing, budget, gives_way):
         if (preview.get("automatic") is not True or fewer or preview.get("mode") != frozen.get("mode")
                 or not (mapped or other_side) or _new_mapped_column(preview, old) or unread):
             if other_side:
-                raise lacking
-            if unread:
-                raise ServiceError(409, ZERO_ROWS, "原先按零金额略过的行写有未认定的数，请重新导入这份原件核对")
-            if fewer and preview.get("automatic") is True and mapped and preview.get("mode") == frozen.get("mode"):
+                refusal = lacking
+            elif unread:
+                refusal = ServiceError(409, ZERO_ROWS, "原先按零金额略过的行写有未认定的数，请重新导入这份原件核对")
+            elif fewer and preview.get("automatic") is True and mapped and preview.get("mode") == frozen.get("mode"):
                 raise _LostPayments(disputed)
-            raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
+            else:
+                refusal = ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
+            # Even an entirely held preview can contradict an old booking.
+            # Keep its more specific public reason and private effect together.
+            if fewer:
+                raise _LostPayments(disputed, refusal)
+            raise refusal
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None
         # The user's own-account choice is read again; main marks are kept as they are.
@@ -2026,7 +2044,7 @@ def _reread_pass(case_id, gives_way, left):
     try:
         for done, old in enumerate(sources, 1):
             if refusal := left.get(old["import_id"]):
-                skipped.append(_review_item(old, refusal[0], affected=refusal[1] if len(refusal) > 1 else ()))
+                skipped.append(_review_item(old, refusal[0], affected=refusal[1] if len(refusal) > 1 else None))
                 continue
             itself = frozenset({old["import_id"]})
             copies = itself | {source for source in sharing.get(old["import_id"], ()) if source not in left}
@@ -2043,7 +2061,7 @@ def _reread_pass(case_id, gives_way, left):
                     together.add(old["import_id"])
             except ServiceError as error:
                 gives_way.check()  # its reading was cut short: that says nothing about the original
-                skipped.append(_review_item(old, error.code, affected=error.records if isinstance(error, _LostPayments) else ()))
+                skipped.append(_review_item(old, error.code, affected=error.records if isinstance(error, _LostPayments) else None))
             with db.transaction():
                 _set(case_id, progress_done=done)
             gives_way.check()
@@ -2173,12 +2191,14 @@ def _reread_pass(case_id, gives_way, left):
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
             _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (), cells)
+            verified = {old["import_id"] for old, *_ in prepared}
             if restoring:  # the same upgrade: its state, snapshot and revert stay as they are
-                _set(case_id, restore_due=False, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
+                _set(case_id, verified_sources=verified, restore_due=False, progress_done=len(sources),
+                     review_json=json.dumps(skipped, ensure_ascii=False))
             else:
                 state = previous.get("state") if previous.get("state") in ("current", "reverted") else "none"
-                _set(case_id, generation=REREAD_GENERATION, staging_dir=None, attempts=0, forced=False, state=state,
-                     progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False),
+                _set(case_id, verified_sources=verified, generation=REREAD_GENERATION, staging_dir=None,
+                     attempts=0, forced=False, state=state, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False),
                      **_unreachable(previous, state))
         _discard(prepared, staging)
         _drain_folders()
@@ -2343,10 +2363,10 @@ def _unreachable(previous, state):
     return {"snapshot_dir": None}
 
 
-def _review_item(old, reason, rows=None, *, affected=()):
+def _review_item(old, reason, rows=None, *, affected=None):
     return {"source_id": old["import_id"], "filename": old["filename"], "reason": reason,
             **({"rows": rows} if rows is not None else {}),
-            **({"_affected_records": affected} if affected else {})}
+            **({"_affected_records": affected} if affected is not None else {})}
 
 
 def _public_reviews(items):
@@ -2357,9 +2377,17 @@ def _public_reviews(items):
 def _money_reviews(row):
     # Older refusal records carry no usable row detail. Keep the source open
     # until a fresh reading, independent support or a withdrawal resolves it.
-    return {entry["source_id"]: entry.get("_affected_records") or []
-            for entry in json.loads(row.get("review_json") or "[]")
-            if entry["reason"] == LOSES or "_affected_records" in entry}
+    held = {}
+    for item in json.loads(row.get("review_json") or "[]"):
+        if item["reason"] != LOSES and "_affected_records" not in item:
+            continue
+        source = item["source_id"]
+        records = item.get("_affected_records")
+        if not records:
+            held[source] = None  # unknown coverage includes the whole source
+        elif source not in held or held[source] is not None:
+            held.setdefault(source, set()).update(records)
+    return {key: sorted(rows) if rows else [] for key, rows in held.items()}
 
 
 def has_pending_payment_review(case_id):

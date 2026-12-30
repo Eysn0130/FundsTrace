@@ -19,7 +19,10 @@ def _review(cid, ids):
                                                        "reason": reread.LOSES, "_affected_records": []})
         entry["_affected_records"].append(row["record_no"])
     with db.transaction():
-        reread._set(cid, generation=reread.REREAD_GENERATION, state="none", review_json=json.dumps(list(grouped.values())))
+        # This fixture specifies a complete new assessment, not a partial retry.
+        prior = reread._money_reviews(reread._row(cid) or {})
+        reread._set(cid, verified_sources=prior, generation=reread.REREAD_GENERATION, state="none",
+                    review_json=json.dumps(list(grouped.values())))
 
 
 def _selected(cid, ids):
