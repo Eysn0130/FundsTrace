@@ -1126,3 +1126,11 @@ The distinct business store's precise source and continuity checks found one act
 Verified 116547d1922386becee6790c14bc817cf4178fb3. native_transport rechecked after publication. native_limits record produced 1b432021c5947daab7511a8bb2c1637d84690bacb49e055aff19ff44f4713c58 across 18 generations in seven saved arms. The ten first requests and two blind requests were within their limits. Six investigative requests had grants exceeding the stricter written duration. All four tool-enabled turns reached or exceeded 240 seconds. Both tool-free final requests reached or exceeded 180 seconds. Two investigative requests started below the 420-second reserve. Neither saved investigation produced a qualifying terminal. Keep the missing pair unverified. No runtime change.
 
 Next verify native_limits against this publication. Run the public hint scope diagnostic and recheck the two deadline failures against the sealed transport without reading any answers.
+
+### Public hint scope evidence · 2026-12-30 06:20 UTC
+
+Verified 624594d34766b5c37d3f979881d3704aebdec2ef. native_limits check confirmed the stricter timing result. hint_scope preview registered eight new public previews and hint_scope record reopened them. The receipt a798c2ca52744d3cd62f8d8d2e65c26a6d707b1f5bf41ac0966e093bc194094a covers 144 movements, 16 direction questions and 16 substituted source or revision denials. No preview generated any financial batch, persisted column decision or model request.
+
+Both columns passed the shape test with conflicting opening movements, indistinguishable flags and opaque J/D codes with no balance evidence. For two later timed conflicts the veto distinguished the candidate columns. The application balance check and the prior isolated rule withheld all eight cases including four with exactly one fully reconciled column. One opening conflict was the last physical row. No claim about the private missing paired decision.
+
+Next recheck these public originals cold and isolate the reason for the four conservative refusals. Do not repeat an upload or edit the earlier rule, test or receipt. Check stage evidence of the two new issuer timeouts separately.
