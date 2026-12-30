@@ -510,9 +510,13 @@ def _may_be_one(case_id):
                 join same_side_groups g using(case_id,group_key) where case_id=? and g.oversize and not coalesce(g.settled,false)""", [case_id, case_id]):
         one, other = (lots.setdefault(flow_id, {flow_id}) for flow_id in (row["one"], row["other"]))
         if one is not other:
+            # The smaller joins the larger: a group of thousands is one record beside each other one.
+            if len(one) < len(other):
+                one, other = other, one
             one |= other
             lots.update(dict.fromkeys(other, one))
-    return {flow_id: min(lot) for flow_id, lot in lots.items()}
+    first = {id(lot): min(lot) for lot in {id(lot): lot for lot in lots.values()}.values()}
+    return {flow_id: first[id(lot)] for flow_id, lot in lots.items()}
 
 
 def _one_number(case_id, links, classes, settled, apart, withheld, lots):
