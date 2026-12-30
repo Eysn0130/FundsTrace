@@ -2432,6 +2432,7 @@ def _marked_print(case_id, books):
 # ``off`` reads nothing.
 _guard = threading.Lock()
 _pending = {}  # the cases that wait for the worker, in order; guarded by _guard
+_verifying = set()  # witness checks queued or running, under the same guard
 _retried = set()  # cases a start tries again after a read that ran short of memory; guarded by _guard
 # Cases read since their last write, or since the start queued them: the writer and the worker both
 # come to read a written case, and whichever comes second does not try a read that failed again.
@@ -2751,6 +2752,38 @@ def unread(case_id):
     return "pending" if db.q_raw("select 1 from flows where case_id=? limit 1", [case_id]) else None
 
 
+def verify_later(case_id):
+    """A committed read observed a changed file. Coalesce concurrent readers."""
+    from . import diagnostics
+    try:
+        _queue([case_id], verify=True)
+    except Exception as error:
+        # No result was returned to the reader. The next request or
+        # startup can retry even if this worker could not be started.
+        diagnostics.record("ledger_identity_failed", error=error, code="failed")
+
+
+def _verify_retention(case_id):
+    from . import db, listed_books, statement_offsets, statement_support
+
+    _step()
+    with db.case_headroom("ledger_identity", case_id), db.transaction():
+        _step()
+        # A writer may have replaced the registration, or the original
+        # may have returned since the reader released its snapshot.
+        books, offsets = statement_support.changed(case_id)
+        if not (books or offsets):
+            return
+        if offsets:
+            statement_offsets.refresh(case_id)
+        retire_statement(case_id)
+        if statement_offsets.moved(case_id):
+            raise listed_books.SupportChanged("Statement support changed during retirement")
+        _step()
+    with _guard:
+        _tried.discard(case_id)
+
+
 def _work():
     global _worker
     while True:
@@ -2761,12 +2794,20 @@ def _work():
                 return
             case_id = next(iter(_pending))
             del _pending[case_id]
-            if case_id in _tried:
+            verify = case_id in _verifying
+            if not verify and case_id in _tried:
                 # Its writer read it once its write committed (read_now).
                 continue
         try:
             # A write of the case holds the database until it has committed: the read starts after it.
-            _read(case_id)
+            if verify:
+                try:
+                    _verify_retention(case_id)
+                finally:
+                    with _guard:
+                        _verifying.discard(case_id)
+            if enabled():
+                _read(case_id)
         except _Cancelled:
             with _guard:
                 _tried.discard(case_id)
@@ -2780,11 +2821,15 @@ def _work():
                 _failed(case_id, error)
 
 
-def _queue(case_ids):
+def _queue(case_ids, *, verify=False):
     global _worker
     with _guard:
         # A case that already waits is read once, whatever the number of writes since.
         requested = dict.fromkeys(case_ids)
+        if verify:
+            if _cancel.is_set():
+                return
+            requested = {case: None for case in requested if case not in _verifying}
         if _worker is None and (_pending or requested):
             # _work takes _guard before reading the queue. A failed start
             # must leave neither a joinable-looking worker nor an orphan
@@ -2793,6 +2838,8 @@ def _queue(case_ids):
             worker.start()
             _worker = worker
         _pending.update(requested)
+        if verify:
+            _verifying.update(requested)
 
 
 _reporting = threading.local()
@@ -3121,6 +3168,7 @@ def stop(timeout=None):
     _outside_transaction()
     with _guard:
         _pending.clear()
+        _verifying.clear()
         _tried.clear()
         _retried.clear()
         if _worker is not None:

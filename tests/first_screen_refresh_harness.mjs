@@ -781,6 +781,124 @@ for (const cut of ['stats', 'canvases']) {
   assert.equal(h.state.screenFailed, true);
 }
 
+// Evidence removed while this case is open. Only an explicit retirement
+// can dismiss a settled screen. A late page cannot put its figures back.
+for (const outcome of ['recovered', 'switched', 'unavailable', 'conflict']) {
+  const held = deferred(), waits = [], paths = [];
+  let epoch = before;
+  const h = workbench(async (key, n) => {
+    if (key === 'flows' && n === 2) { await held.promise; return before.flows; }
+    if (key === 'flows' && n === 3) {
+      const canvasError = outcome === 'conflict' ? 'revision' : 'statement-pending';
+      throw Object.assign(Error('SYN'), { status: 409, canvasError });
+    }
+    return epoch[key];
+  });
+  const c = h.context;
+  c.AbortController = AbortController;
+  c.setTimeout = (run, delay) => { if (delay < 60000) waits.push({ run, delay }); };
+  c.fetch = async path => {
+    if (path.endsWith('/reread')) return { ok: true, json: async () => ({
+      case_id: path.split('/').at(-2), state: 'none',
+    }) };
+    paths.push(path);
+    if (paths.length === 1) return { ok: false, status: 409, headers: {
+      get: name => name === 'X-FundsTrace-Canvas-Error' ?
+        (outcome === 'unavailable' ? 'statement-unavailable' : 'statement-pending') : null,
+    } };
+    return { ok: true, json: async () => ({
+      analysis_revision: after.graph.analysis_revision, ledgers_unread: null,
+    }) };
+  };
+  vm.runInContext(source('unified-import'), c);
+  await h.start(); check(h, before);
+  waits.length = 0;
+  const late = c.doSearch();
+  assert.equal(await c.doSearch(), false);
+  held.resolve();
+  assert.equal(await late, false);
+  if (outcome === 'conflict') {
+    check(h, before);
+    assert.equal(waits.length, 0);
+    continue;
+  }
+  function retired() {
+    assert.equal(h.state.screenRefreshRequired, true);
+    assert.equal(h.state.tracked.size, 0);
+    assert.equal(h.state.lastGraph.edges.length, 0);
+    assert.equal(h.state.stats.analysis_revision, undefined);
+    assert.deepEqual(h.rows(), []);
+  }
+  retired();
+  assert.equal(waits.length, 1);
+  await waits.shift().run(); await flush();
+  assert.deepEqual(paths, ['/api/graph/ledgers-unread?case_id=' + cid]);
+  retired();
+  if (outcome === 'unavailable') {
+    assert.equal(waits.length, 0);
+    continue;
+  }
+  assert.equal(waits.length, 1);
+  const reads = h.reads.length;
+  if (outcome === 'switched') c.selectCase(1);
+  epoch = after;
+  await waits.shift().run(); await flush();
+  if (outcome === 'switched') {
+    assert.equal(h.reads.length, reads);
+    assert.equal(paths.length, 1);
+  } else {
+    check(h, after);
+    assert.equal(waits.length, 0);
+  }
+}
+
+// A stale workbook must retire the screen even if its HTTP body cannot
+// be read. An obsolete export job cannot retire a newer binding.
+for (const current of [false, true]) {
+  const h = workbench(key => before[key]), c = h.context;
+  await h.start(); check(h, before);
+  vm.runInContext(section(app, 'async function reconcileCanvasError(', 'function bindCanvases()'), c);
+  vm.runInContext(section(app, 'async function exportResponse(', 'async function executeExportFormat('), c);
+  let cancelled = 0, decoded = 0;
+  const response = {
+    ok: false, status: 409, body: { async cancel() { cancelled++; } },
+    headers: { get: key => key === 'X-FundsTrace-Canvas-Error' ? 'statement-unavailable' : null },
+    async text() { decoded++; throw Error('SYN body unavailable'); },
+  };
+  const binding = c.caseContext();
+  const result = c.exportResponse(response, () => current, binding);
+  if (current) {
+    await assert.rejects(result, error => error.status === 409 && error.canvasError === 'statement-unavailable');
+    assert.deepEqual(h.rows(), []);
+    assert.equal(h.state.lastGraph.edges.length, 0);
+    assert.equal(h.state.screenRefreshRequired, true);
+    vm.runInContext(section(app, 'async function api(', 'const jsonOpts ='), c);
+    c.fetch = async () => response;
+    await assert.rejects(c.api('/api/flows'), error => error.status === 409 && error.canvasError === 'statement-unavailable');
+  } else {
+    assert.equal(await result, null);
+    check(h, before);
+  }
+  assert.equal(cancelled, current ? 2 : 0);
+  assert.equal(decoded, 0);
+}
+
+// A running status poll can itself be the first observer of the loss.
+{
+  const h = workbench(key => before[key]), c = h.context, timers = [];
+  await h.start(); check(h, before);
+  c.AbortController = AbortController;
+  c.setTimeout = (run, delay) => { if (delay < 60000) timers.push(run); };
+  c.fetch = async () => ({ ok: false, status: 409, headers: { get: () => 'statement-pending' } });
+  vm.runInContext(source('unified-import'), c);
+  c.window.FundsUnifiedImport.watchLedger(c.caseContext(), { ledgers_unread: 'pending' }, h.state.lastGraph);
+  assert.equal(timers.length, 1);
+  await timers.shift()(); await flush();
+  assert.deepEqual(h.rows(), []);
+  assert.equal(h.state.screenRefreshRequired, true);
+  assert.equal(timers.length, 1);
+}
+
 // A denied replacement retires even an older successful response still in flight.
 for (const status of [403, 404, 503]) {
   const held = deferred();

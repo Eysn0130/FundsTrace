@@ -267,6 +267,8 @@ def _stats(case_id):
     from .services import book_scope
     if books := book_scope.active:
         books.require_projection(case_id)
+    from . import statement_support
+    statement_support.require(case_id)
     # Missing generations initialize the source index before any facts are read.
     revision = analysis_snapshot.revision(case_id) if db.q_raw("select 1 from cases where id=?", [case_id]) else None
     funds, fields, _ = funds_projection.summaries("select * from effective_flows where case_id=?", [case_id], unique=True)
@@ -3041,8 +3043,9 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
     if case_id is None:
         return ""
-    from . import analysis_snapshot, mirror_pairs, same_side_pairs, source_ledger
+    from . import analysis_snapshot, mirror_pairs, same_side_pairs, source_ledger, statement_support
     with db._lock:
+        statement_support.require(case_id)
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
@@ -3166,7 +3169,8 @@ def _png_to_pdf_lossless(png: bytes, description: Optional[str] = None) -> bytes
 def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None,
                    membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
     with db._lock:
-        from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
+        from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs, statement_support
+        statement_support.require(case_id)
         revision = analysis_snapshot.revision(case_id, expected_revision)
         _check_canvas_membership(case_id, canvas_id, membership_digest)
         _check_tracing_current(case_id, canvas_id)

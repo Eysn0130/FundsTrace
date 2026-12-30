@@ -4892,6 +4892,18 @@ def source_is_available(case_id, source_id, verify=False):
     return session_available(session, verify=verify)
 
 
+def statement_sessions(case_id, sources):
+    """The same upload and digest binding as _source_session, without
+    copying a request, result or source inventory into the assistant."""
+    rows = db.q_raw("""select s.case_id,s.import_id,s.source_state,s.suffix,s.size_bytes,s.sha256
+            from import_sources p join import_sessions s
+              on s.case_id=p.case_id and s.import_id=p.source_id
+              and s.sha256=p.sha256 and s.size_bytes=p.size_bytes
+            where p.origin='upload' and p.case_id=? and p.source_id in (select unnest(?::varchar[]))""",
+                    [case_id, list(sources)])
+    return {row["import_id"]: row for row in rows}
+
+
 def session_available(session, *, verify):
     try:
         if not _source_available(session):

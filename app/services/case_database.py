@@ -168,25 +168,40 @@ where case_id=$1 and pending_group is not null and status='unknown'
 
 # Established relations only (nothing pending): the two-ledger folds (mirror_pairs, a
 # rule code, or ``decided_same`` and the standing "same" decision naming the record),
-# the same-side folds (a standing "same" decision naming the record, else the number
-# rule), and the records a confirmed settlement notice joins (event_members, the
-# lowest record kept). A same-side fold wins over a mirror row of the same record,
-# as fact_fold_members reads them.
+# same-side folds (an answer naming both endpoints, a current ledger leg,
+# or group membership without a direct attribution), and the records a
+# confirmed settlement notice joins (event_members, the lowest record kept).
+# A same-side fold wins over a mirror row of the same record, as in
+# fact_fold_members. One endpoint can belong to several different answers.
 _PAIRS_SQL = """with mirror_standing as (
     select d.decision_id,d.actor,d.seq,m.flow_id from mirror_decisions d
     join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
     where d.case_id=$1 and d.verdict='same'
       and not exists(select 1 from mirror_decisions n where n.case_id=d.case_id and n.supersedes=d.decision_id)
 ), side_standing as (
-    select d.decision_id,d.actor,d.seq,m.flow_id from same_side_decisions d
+    select distinct d.decision_id,d.actor,d.seq,m.flow_id,m.side from same_side_decisions d
     join same_side_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
-    where d.case_id=$1 and d.verdict='same'
+    where d.case_id=$1 and d.verdict='same' and m.side in ('left','right')
       and not exists(select 1 from same_side_decisions n where n.case_id=d.case_id and n.supersedes=d.decision_id)
+), named as (
+    select s.flow_id,s.kept_id,a.decision_id,a.actor from same_side_folds s
+    join side_standing a on a.flow_id=s.flow_id
+    join side_standing b on b.decision_id=a.decision_id and b.side<>a.side and b.flow_id=s.kept_id
+    where s.case_id=$1 and s.flow_id<>s.kept_id
+    qualify row_number() over (partition by s.flow_id order by a.seq desc,a.decision_id)=1
+), touched as (
+    select distinct s.kept_id from same_side_folds s
+    join side_standing d on d.flow_id=s.flow_id where s.case_id=$1
+), legs as (
+    select flow_id,leg from standing_ledger_leg_folds where case_id=$1 and held is null
 ), side as (
-    select s.flow_id,s.kept_id,
-      (select decision_id from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) decision_id,
-      (select actor from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) actor
-    from same_side_folds s where s.case_id=$1 and s.flow_id<>s.kept_id
+    select s.flow_id,s.kept_id,d.decision_id,d.actor,a.leg=b.leg same_leg,t.kept_id is not null has_ruling
+    from same_side_folds s
+    left join named d on d.flow_id=s.flow_id and d.kept_id=s.kept_id
+    left join touched t on t.kept_id=s.kept_id
+    left join legs a on a.flow_id=s.flow_id
+    left join legs b on b.flow_id=s.kept_id
+    where s.case_id=$1 and s.flow_id<>s.kept_id
 ), mirror as (
     select mp.flow_id,mp.kept_id,mp.rule,
       (select decision_id from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) decision_id,
@@ -199,7 +214,8 @@ _PAIRS_SQL = """with mirror_standing as (
 )
 select * from (
 select flow_id::varchar flow_no,kept_id::varchar kept_flow_no,'同侧重复' kind,
-    coalesce(decision_id,'same_side_number') basis,coalesce(actor,'rule') decided_by from side
+    coalesce(decision_id,case when same_leg then 'same_ledger_leg' else 'same_side_group' end) basis,
+    coalesce(actor,case when same_leg or not has_ruling then 'rule' else 'unrecorded' end) decided_by from side
 union all
 select flow_id::varchar,kept_id::varchar,'两侧账本同笔',
     case when rule='decided_same' then coalesce(decision_id,rule) else rule end,
@@ -262,9 +278,9 @@ DESCRIPTIONS = {
     "pairs_known": ("已认定的同笔或重复关系，每条被并入的流水一行；待定的不在其中", {
         "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
         "kind": "两侧账本同笔、同侧重复，或清算说明同笔",
-        "basis": "规则码（120s 两分钟内、same_day 同日、three_day 三日内、same_side_number 同侧号码相连等）"
-                 "或决定编号、清算事件编号",
-        "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）"}),
+        "basis": "规则码（120s 两分钟内、same_day 同日、three_day 三日内、same_ledger_leg 同一账本的同一笔）、"
+                 "决定编号、清算事件编号，或 same_side_group 同侧同组（不能据此推断两条流水的号码相同）",
+        "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示未记录或不能归于一项直接认定"}),
 }
 
 # Front-end defaults; the background review sets its own smaller limits.

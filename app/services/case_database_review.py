@@ -15,7 +15,7 @@ SUMMARY_TOOL = "case_db_summary"
 DRILL_TOOL = "case_db_drill"
 # The tools as a review meets them: their columns, groups, limits and texts. Part of the reviewer's name
 # (decisions.review.REVIEW_VERSION), so a change of any of them is measured anew.
-VERSION = "case-tools-v2"
+VERSION = "case-tools-v2-62d3-ledger-1"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
 SQL_LIMIT = 2000
@@ -42,6 +42,8 @@ def _snapshot(case_id, facts=None, *, query=None):
         if query is not None:
             return case_database.snapshot(case_id, query=query)
         return case_database.snapshot(case_id)
+    except HTTPException:
+        raise evidence.Unavailable("stale") from None
     except case_database.SnapshotError as error:
         if facts is not None and error.code == "memory":
             # A question is told so. It is no reason to break off without a word.
@@ -232,26 +234,39 @@ def _bound(scope, active, permitted, *, canvas):
     pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=bool(canvas),
                         by_number=bool(canvas))
 
-    def current(binding):
-        with analysis_snapshot.registration_read(case_id):
-            registered(binding)
-
-    def registered(binding):
+    def require_live():
         nonlocal revoked
-        if _case(binding) != case_id or {k: v for k, v in binding.items() if k != "seen"} != expected:
-            raise evidence.Unavailable("stale")
         if revoked or not active():
             revoked = True
             raise evidence.Unavailable("stale")
+
+    def current(binding):
+        nonlocal revoked
+        if _case(binding) != case_id or {k: v for k, v in binding.items() if k != "seen"} != expected:
+            raise evidence.Unavailable("stale")
+        # The question callback revalidates a writer-protected review
+        # card. Never enter that registry inside a private reader. Check
+        # it on both sides, since the retained file may take time to read.
+        # The canvas callback reads case identity in the committed view.
+        if canvas is None and db.in_read_snapshot():
+            revoked = True
+            raise evidence.Unavailable("stale")
         try:
-            analysis_snapshot.revision(case_id, revision)
+            if canvas is None:
+                require_live()
+            with analysis_snapshot.registration_read(case_id):
+                if canvas is not None:
+                    require_live()
+                analysis_snapshot.revision(case_id, revision)
+                if canvas and expected["canvas_id"] and not db.q_raw(
+                        "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
+                    revoked = True
+                    raise evidence.Unavailable("stale")
+            if canvas is None:
+                require_live()
         except HTTPException:
             revoked = True
             raise evidence.Unavailable("stale") from None
-        if canvas and expected["canvas_id"] and not db.q_raw(
-                "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
-            revoked = True
-            raise evidence.Unavailable("stale")
 
     def read(binding, target, name):
         nonlocal described, revoked

@@ -222,12 +222,13 @@
     ledgerBinding = null;
     ledgerNotice('');
   }
-  function watchLedger(context, stats, graph) {
+  function watchLedger(context, stats, graph, withdrawn = false) {
     if (!isCurrentCase(context)) return;
     const values = [stats?.ledgers_unread, graph?.ledgers_unread];
     const pending = values.includes('pending');
     const revision = stats?.analysis_revision || graph?.analysis_revision;
-    if (ledgerWatch && isCurrentCase(ledgerWatch.context) && pending && ledgerWatch.revision === revision) return;
+    if (ledgerWatch && isCurrentCase(ledgerWatch.context) && pending && ledgerWatch.revision === revision
+        && ledgerWatch.withdrawn === withdrawn) return;
     stopLedger();
     const reason = pending ? '正在核对同一账本的重复记录。'
       : values.includes('memory') ? '内存不足，未完成同账核对。'
@@ -236,13 +237,16 @@
         ? '还有记录待认定。' : '';
     if (!reason) return;
     ledgerBinding = context;
-    const warning = '当前笔数和金额可能包含重复记录。';
+    const warning = withdrawn ? '原件状态已变，已暂停显示旧金额。' : '当前笔数和金额可能包含重复记录。';
     ledgerNotice(reason + warning);
     if (!pending) return;
     const controller = new AbortController();
-    const owner = ledgerWatch = { context, revision, controller };
-    const live = () => ledgerWatch === owner && isCurrentCase(context);
-    const busy = () => state.firstScreen || state.graphLoading || pendingWithdrawal(context);
+    const owner = ledgerWatch = { context, revision, controller, withdrawn };
+    const live = () => ledgerWatch === owner && isCurrentCase(context)
+      && (!withdrawn || state.screenRefreshRequired);
+    // Withdrawing a stale graph holds graphLoading until it is replaced.
+    // The bound status poll itself must be able to request that replacement.
+    const busy = () => state.firstScreen || (!withdrawn && state.graphLoading) || pendingWithdrawal(context);
     const schedule = delay => { if (live()) owner.timer = setTimeout(check, delay); };
     async function check() {
       if (!live()) return;
@@ -258,6 +262,15 @@
         if (!live()) return;
         if ([401, 403, 404, 405, 410].includes(response.status)) {
           ledgerNotice('当前无法读取核对状态。' + warning);
+          return;
+        }
+        const canvasError = response.headers?.get?.('X-FundsTrace-Canvas-Error');
+        if (response.status === 409 && ['statement-pending', 'statement-unavailable'].includes(canvasError)) {
+          if (!withdrawn || canvasError === 'statement-unavailable') {
+            rejectedScreenRead({ status: 409, canvasError, message: '原件状态已变，请重新核对。' }, context);
+            return;
+          }
+          schedule(2000);
           return;
         }
         if (!response.ok) throw new Error('未取得核对状态');

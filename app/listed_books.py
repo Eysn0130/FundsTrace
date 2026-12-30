@@ -67,6 +67,15 @@ def _entry(item, owner, row_number, packaged):
     return key, (item["account_column"], value, clock, cells)
 
 
+def package_account(mapping_json):
+    """Only an explicit mapped account can certify a packaged listing."""
+    from . import table_import
+    mapping = json.loads(mapping_json)
+    return (isinstance(mapping, dict) and isinstance(mapping.get("self_account"), str)
+            and table_import._norm(mapping["self_account"]) in {"本方账号", "本方帐号", "交易账号"}
+            and not mapping.get("self_card"))
+
+
 def _physical(case_id, info, query, step, claims):
     """Compare a page of the left block with its corresponding page on the right."""
     # Validate the full journal even if a retained upload has gone
@@ -74,13 +83,8 @@ def _physical(case_id, info, query, step, claims):
     if info["origin"] not in ("upload", "package"):
         return
     packaged = info["origin"] == "package"
-    if packaged:
-        from . import table_import
-        mapping = json.loads(info["mapping_json"])
-        if (not isinstance(mapping, dict) or not isinstance(mapping.get("self_account"), str)
-                or table_import._norm(mapping["self_account"]) not in {"本方账号", "本方帐号", "交易账号"}
-                or mapping.get("self_card")):
-            return
+    if packaged and not package_account(info["mapping_json"]):
+        return
     n = info["n"] // 2
     sequence = []
     for start in range(1, n + 1, 512):
@@ -203,11 +207,14 @@ class SupportChanged(RuntimeError):
     """A validated statement's retention changed before publication."""
 
 
+def required_originals(stamp):
+    return _remembered(stamp) if stamp and ":statement:" in stamp else {}
+
+
 def check_print(case_id, stamp):
-    if stamp and ":statement:" in stamp:
-        originals = _remembered(stamp)
-        if originals is None or originals != _observe(case_id, originals):
-            raise SupportChanged("Ledger support changed before publication")
+    originals = required_originals(stamp)
+    if originals is None or originals != _observe(case_id, originals):
+        raise SupportChanged("Ledger support changed before publication")
 
 
 def current(case_id, pairs):

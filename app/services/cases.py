@@ -65,8 +65,10 @@ def undecided_groups(case_id):
 
 @analysis_snapshot.beside_writes("case_counts")
 def _case_counts(cid):
-    from app import funds_projection
+    from app import funds_projection, statement_support
     with db.read_lock():
+        if status := statement_support.stale(cid):
+            return {"ledgers_unread": status}
         if not raw_query("select 1 from cases where id=?", [cid]):
             return None  # Deleted since the list was read.
         key, revision = (str(db.DB_PATH), cid), analysis_snapshot.revision(cid)

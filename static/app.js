@@ -132,6 +132,11 @@ async function api(path, { stopOnDenial = false, ...opts } = {}) {
         void res.body?.cancel().catch(() => {});
         throw Object.assign(new Error('核对授权已失效'), { status: res.status });
       }
+      const tag = res.headers?.get?.('X-FundsTrace-Canvas-Error');
+      if (res.status === 409 && ['statement-pending', 'statement-unavailable'].includes(tag)) {
+        void res.body?.cancel().catch(() => {});
+        throw Object.assign(new Error('原件状态已变，账簿需要重新核对。'), { canvasError: tag });
+      }
       let msg = await res.text();
       // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
       // body with neither is never shown raw.
@@ -422,6 +427,19 @@ function revokeCanvasOutputs() {
 // Only a required, current screen read can revoke the binding. Optional
 // endpoints (for example reread status in a restricted book) may deny access.
 function rejectedScreenRead(error, context) {
+  if (error?.status === 409 && ['statement-pending', 'statement-unavailable'].includes(error.canvasError)
+      && isCurrentCase(context)) {
+    // Only the service's explicit refusal withdraws a settled screen.
+    // A generic conflict may belong to a single command or stale draft.
+    withdrawFirstScreen(error);
+    resetBatchView();
+    window.FundsCanvasActions?.revoke();
+    window.FundsAppNavigation?.invalidateCaseData?.();
+    syncScreenAccess();
+    const pending = error.canvasError === 'statement-pending';
+    window.FundsUnifiedImport?.watchLedger?.(context, { ledgers_unread: pending ? 'pending' : 'failed' }, null, true);
+    return true;
+  }
   if (![403, 404].includes(error?.status) || !isCurrentCase(context)) return false;
   retireScreen(error, context);
   return true;
@@ -4366,6 +4384,7 @@ function retireMissingCanvas(context) {
 // screen. A missing flow or rejected optional command does not.
 async function reconcileCanvasError(error, context) {
   if (!isCurrentCase(context)) return;
+  if (error.status === 409 && rejectedScreenRead(error, context)) return;
   if (error.status === 404 && error.message === '案件不存在') {
     retireScreen(new Error('案件不存在，请重新选择案件'), context, { missing: true });
   } else if ((error.status === 404 && (error.canvasError === 'missing' || error.message === '画布不存在'))
@@ -11261,6 +11280,13 @@ function bindUI() {
   async function exportResponse(response, current, context) {
     if (!current()) return null;
     if (!response.ok) {
+      const tag = response.headers?.get?.('X-FundsTrace-Canvas-Error');
+      if (response.status === 409 && ['statement-pending', 'statement-unavailable'].includes(tag)) {
+        void response.body?.cancel().catch(() => {});
+        const error = Object.assign(new Error('原件状态已变，账簿需要重新核对。'), { status: 409, canvasError: tag });
+        await reconcileCanvasError(error, context);
+        throw error;
+      }
       let detail = '';
       try { detail = await response.text(); try { detail = JSON.parse(detail).detail || detail; } catch (_) { /* plain text */ } } catch (_) { /* HTTP status remains useful */ }
       if (!current()) return null;

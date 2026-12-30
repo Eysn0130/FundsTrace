@@ -40,6 +40,15 @@ def error_response(status, code, message):
 
 
 def http_error_response(error):
+    tag = (getattr(error, "headers", None) or {}).get("X-FundsTrace-Canvas-Error")
+    if error.status_code == 409 and tag in ("statement-pending", "statement-unavailable"):
+        # Only these fixed reasons can invalidate a display of retained
+        # evidence. Do not relay arbitrary detail or other headers.
+        pending = tag == "statement-pending"
+        response = error_response(409, "statement_pending" if pending else "statement_unavailable",
+                                  "原件状态已变，请稍后刷新。" if pending else "账簿核对未完成，请核实原件后重新打开。")
+        response.headers["X-FundsTrace-Canvas-Error"] = tag
+        return response
     messages = {400: "请求无效，请检查输入", 403: "系统未激活，请先完成激活", 404: "资源不存在，请重新选择",
                 405: "请求方法不支持", 413: "文件过大，请拆分后重新上传"}
     response = error_response(error.status_code, f"http_{error.status_code}",

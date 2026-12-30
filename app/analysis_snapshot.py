@@ -70,6 +70,11 @@ def beside_writes(reason, *, whole_case=True):
         from .services.upgrade_reread import large_write
         return large_write(found[0]["id"])
 
+    def check(case_id):
+        if reason == "ledger_status" or whole_case and reason != "case_counts":
+            from . import statement_support
+            statement_support.require(case_id)
+
     def decorate(read):
         @functools.wraps(read)
         def reading(case_id, *args, **options):
@@ -78,17 +83,19 @@ def beside_writes(reason, *, whole_case=True):
             try:
                 with db.read_snapshot():
                     if not waits(case_id):
+                        check(case_id)
                         return read(case_id, *args, **options)
             except db.duckdb.OutOfMemoryException:
                 pass
             with db.memory_headroom(reason), db._lock:
+                check(case_id)
                 return read(case_id, *args, **options)
         return reading
     return decorate
 
 
 @contextmanager
-def case_read_snapshot(case_id, *, book=False):
+def case_read_snapshot(case_id, *, book=False, registration=False):
     """Keep the entire case analysis read in one committed view.
 
     A new/old case without a generation must initialize under the writer lock,
@@ -99,8 +106,13 @@ def case_read_snapshot(case_id, *, book=False):
     With ``book``, a small case's flows are resolved once for the whole read (case_book): for a page
     that reads them many times, and no other case's.
     """
+    def check():
+        if not registration:
+            from . import statement_support
+            statement_support.require(case_id)
     db._require_snapshot_entry()
     with db.read_snapshot() as active:
+        check()
         if not active:
             with db.transaction():
                 revision(case_id)
@@ -116,6 +128,7 @@ def case_read_snapshot(case_id, *, book=False):
     with db._lock:
         with db.transaction():
             revision(case_id)
+        check()
         yield
 
 
@@ -128,8 +141,12 @@ def registration_read(case_id):
     by this thread supplies its own view. New uninitialized cases keep the
     existing serialized initialization path.
     """
+    from . import statement_support
     if db.in_read_snapshot() or db._lock._is_owned():
         yield
+        registration = statement_support.capture(case_id)
     else:
-        with case_read_snapshot(case_id):
+        with case_read_snapshot(case_id, registration=True):
             yield
+            registration = statement_support.capture(case_id)
+    statement_support.authorize(case_id, registration)

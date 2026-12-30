@@ -194,7 +194,9 @@ def export_package(case_id):
                 con.complete()
             return con.sql(query, params=params)
 
+        from . import statement_support
         case_name = require_case(case_id)["name"]
+        statement_support.require_package(case_id)
         has_zoned = bool(con.execute("select 1 from flows where case_id=? and trade_time_utc is not null limit 1", [case_id]).fetchone())
         buf = io.BytesIO()
         cancellation_profiles = sorted(feedback_import.CANCELLATION_PROFILES)
@@ -395,6 +397,7 @@ def export_package(case_id):
             archive.writestr("meta.json", _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)}))
         # The central directory and end record also count toward the input limit.
         _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
+        statement_support.require_package(case_id)
         return buf.getvalue(), case_name
 
 

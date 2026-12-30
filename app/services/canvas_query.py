@@ -61,10 +61,13 @@ class _Task:
         from . import imports
         if not self.active():
             raise HTTPException(409)
-        for source in self.sources:
-            with analysis_snapshot.registration_read(self.case_id):
-                session = imports._source_session(self.case_id, source)
-            imports._source(session)
+        if self.sources:
+            # Pin the cells together. The final registration check also
+            # verifies every statement witness, once for the whole set.
+            with db.read_snapshot():
+                sessions = [imports._source_session(self.case_id, source) for source in self.sources]
+            for session in sessions:
+                imports._source(session, check_name=True)
         with analysis_snapshot.registration_read(self.case_id):
             analysis_snapshot.revision(self.case_id, self.revision)
             if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
