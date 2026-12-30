@@ -320,6 +320,7 @@ class Snapshot:
     lock: threading.Lock = field(default_factory=threading.Lock)
     closed: bool = False
     closing: bool = False  # Whoever still reads it stops (`release`).
+    has_reread_holds: bool = False
     stopped: threading.Event = field(default_factory=threading.Event)  # The running read is out of time.
 
     def clocks(self, flows=None):
@@ -558,6 +559,8 @@ def _load(connection, case_id):
             revision, registry = _now(case_id)
             parts = _take(folder, case_id)
             _copy(connection, "pending_members", _PENDING_SQL, [case_id])
+            from . import upgrade_reread
+            held = upgrade_reread.disputed_payments(case_id)
             _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
             documents = _documents(case_id)
 
@@ -604,7 +607,13 @@ def _load(connection, case_id):
     for table in ("main_marks", "chosen", "event_labels"):
         connection.execute(f"drop table {table}")
     canvas_sums.load(connection, _insert, registered)
-    return revision, registry, documents
+    if held:
+        # These are not duplicate groups. Preserve original amounts and mark
+        # only their affected rows on the private projection of this revision.
+        connection.execute("alter table sided_rows add column reread_pending boolean default false")
+        connection.execute("""update sided_rows set pending=true, reread_pending=true
+            where flow_no in (select unnest(?::bigint[]))""", [sorted(held)])
+    return revision, registry, documents, bool(held)
 
 
 def _bound(connection, memory):
@@ -666,7 +675,7 @@ def build(case_id, *, store="memory"):
         connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
-        revision, registry, documents = _load(connection, case_id)
+        revision, registry, documents, held = _load(connection, case_id)
         if not (later := connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE):
             _clocks(connection, documents)
         if path is not None:
@@ -682,7 +691,7 @@ def build(case_id, *, store="memory"):
         if isinstance(error, duckdb.OutOfMemoryException):
             raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
-    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later)
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later, has_reread_holds=held)
 
 
 def _registry(case_id):

@@ -284,31 +284,56 @@ def _linked(words, flow):
 _LOCATION_ESCAPES = str.maketrans({c: f"%{ord(c):02X}" for c in "%|<`\r\n"})
 
 
+def _location_part(value, office):
+    # Only names containing a boundary or the quoting marks need quoting.
+    # One name containing the separator cannot read as two components.
+    if any(t in value for t in (" · ", "；", "「", "」", "〔", "〕")):
+        value = "「" + value.replace("「", "「「").replace("」", "」」") + "」"
+    return value if office else value.translate(_LOCATION_ESCAPES)
+
+
 def located(case_id, records, *, for_office=False):
     """{(source, record): where it stands}, as whoever imported it knows it: the file's own name, the member of an
     archive, the sheet, and the row. The case's own label for a file, and the names a lone table and a folder are kept
     under, say nothing."""
     if not records:
         return {}
+    from .. import rar_archive
     from . import imports
     with database.committed(case_id):
         database.give_way(case_id)
-        rows = books.q_raw("""select r.source_id,r.record_no,s.filename,r.member_path,r.source_row,
+        rows = books.q_raw("""with scope as (
+                select source_id,filename,case_id,
+                       row_number() over (partition by filename order by imported_at,source_id) same_number,
+                       count(*) over (partition by filename) namesakes
+                from import_sources where case_id=?),
+            wanted as (select distinct unnest(?::varchar[]) source_id, unnest(?::bigint[]) record_no)
+            select r.source_id,r.record_no,s.filename,s.same_number,s.namesakes,r.member_path,r.source_row,
                 json_extract_string(r.details_json,'$.sheet') sheet,json_extract_string(r.details_json,'$.document_page') page,
                 json_extract_string(r.details_json,'$.document_line') line,
                 json_extract_string(session.result_json,'$.table_summary.member_names') names
-            from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-            left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-            where r.case_id=? and r.source_id in (select unnest(?::varchar[])) and r.record_no in (select unnest(?::bigint[]))""",
+            from import_records r join scope s on s.case_id=r.case_id and s.source_id=r.source_id
+            join wanted w on w.source_id=r.source_id and w.record_no=r.record_no
+            left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id""",
             [case_id, [source for source, _ in records], [record for _, record in records]])
     found = {}
     for row in rows:
         path = re.sub(r"(?:^|/)worksheets/\d{4}$", "", row["member_path"] or "")
         shown = json.loads(row["names"] or "{}")
         shown = re.sub(r"(?:^|/)worksheets/\d{4}$", "", shown.get(row["member_path"], shown.get(path, path)))
-        parts = [*([row["filename"]] if row["filename"] != imports._DIRECTORY_ORIGINAL else []), *([shown] if path and path not in ("table.csv", row["filename"]) else []), None if row["page"] else row["sheet"]]
-        found[row["source_id"], row["record_no"]] = " · ".join(
-            part if for_office else part.translate(_LOCATION_ESCAPES) for part in parts if part) + (
+        filename = row["filename"]
+        packed = filename.lower().endswith(tuple(rar_archive.ARCHIVE_SUFFIXES))
+        # A flat directory member must differ from the same standalone
+        # filename. table.csv is synthetic only for a standalone document.
+        container = filename == imports._DIRECTORY_ORIGINAL
+        display_member = path and (packed or path not in ("table.csv", filename))
+        parts = [None if container else filename, shown if display_member else None,
+                 None if row["page"] else row["sheet"]]
+        distinction = f"〔同名原件 {row['same_number']}〕" if row["namesakes"] > 1 else ""
+        if container:
+            distinction += "〔目录原件内〕"
+        found[row["source_id"], row["record_no"]] = distinction + " · ".join(
+            _location_part(part, for_office) for part in parts if part) + (
                 f" 第 {row['page']} 页第 {row['line']} 笔" if row["page"] else f" 第 {row['source_row']} 行")
     return found
 
@@ -897,10 +922,11 @@ class Flows:
     def _exported(self, db, given, where, params, title, notes):
         by = given.get("by", "不分组")
         rows = db.execute(_BASE + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
-                order by flow_no) rn, list(struct_pack(source_id,record_no,sheet,src_row)) over (partition by coalesce(fact_key,'flow:'||flow_no)
+                order by flow_no) rn, bool_or(pending) over (partition by coalesce(fact_key,'flow:'||flow_no)) any_pending,
+                list(struct_pack(source_id,record_no,sheet,src_row)) over (partition by coalesce(fact_key,'flow:'||flow_no)
                 order by flow_no rows between unbounded preceding and unbounded following) places from base where {where})
             select flow_no,"time",payer_label,payer_account,payee_label,payee_account,currency,amount,summary,trade_no,places,
-                fact_key is null conflicted,pending from chosen where rn=1
+                fact_key is null conflicted,any_pending from chosen where rn=1
             order by "time" nulls last, flow_no limit ?""", [*params, EXPORT_ROWS + 1]).fetchall()
         if len(rows) > EXPORT_ROWS:
             raise Refused(f"符合条件的流水超过 {EXPORT_ROWS} 笔，一个文件放不下。请按时间、对方或金额缩小范围。")
@@ -1530,7 +1556,12 @@ class Flows:
         """What the undecided groups among the chosen records leave open, and whether anything is."""
         key = "undecided", where, tuple(map(str, params)), directed
         if key not in self.sums:
-            self.sums[key] = self._open(db, where, params, directed)
+            message, pending = self._open(db, where, params, directed)
+            if self.snap.has_reread_holds and db.execute(
+                    _BASE + f"select 1 from base where ({where}) and reread_pending limit 1", params).fetchone():
+                message = "原件重读后仍有金额待核，所列合计保留原入账金额。" + message
+                pending = True
+            self.sums[key] = message, pending
         return self.sums[key]
 
     def _open(self, db, where, params, directed):
@@ -1735,12 +1766,13 @@ class Flows:
         # Those that stand level with it, or the first of several would pass for the only one.
         level = "partition by currency,amount" if by_amount else 'partition by "time"'
         rows = db.execute(_BASE + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
-                order by flow_no) rn from base where {where}),
+                order by flow_no) rn, bool_or(pending) over (partition by coalesce(fact_key,'flow:'||flow_no)) any_pending
+                from base where {where}),
             placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many,
                 count(*) over ({level}) alike
                 from chosen where rn=1)
             select flow_no,"time",payer_label,payee_label,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
-                fact_key is null conflicted,pending,place,many,alike from placed where place<=?
+                fact_key is null conflicted,any_pending,place,many,alike from placed where place<=?
             order by {"currency nulls last," if by_amount else ""} place""", [*params, limit]).fetchall()
         named = next(name for name, sql in ORDERS.items() if sql == order)
         asked = _asked_order(self.facts.question) == named
@@ -1793,7 +1825,12 @@ class Flows:
         (paid, theirs), (got, more) = (_named(side, person) if person else ("false", []) for side in ("payer", "payee"))
         joined = """select a.payer_party party,a.flow_no paid,b.flow_no got from outs a join ins b on {} and a.currency=b.currency and a.amount=b.amount"""
         name = f"starts_with(a.payer_key,'{counterparty.LEAF_PREFIX}') or starts_with(b.payee_key,'{counterparty.LEAF_PREFIX}')"
-        found = _BASE + f""", chosen as (select *,coalesce(fact_key,'flow:'||flow_no) payment,coalesce("time",timestamp 'infinity') moment from base where {where}),
+        # Keep duplicate uncertainty separate. A single selected alias of
+        # either payment can carry a dispute about its retained original.
+        held = ("bool_or(reread_pending) over (partition by coalesce(fact_key,'flow:'||flow_no))"
+                if self.snap.has_reread_holds else "false")
+        found = _BASE + f""", chosen as (select *,coalesce(fact_key,'flow:'||flow_no) payment,
+                {held} held_payment,coalesce("time",timestamp 'infinity') moment from base where {where}),
             outs as (select * from chosen c where way='出' or payer_key is distinct from payee_key and (way is null or {paid} and not exists(
                 select 1 from chosen o where c.payer_own and o.way='出' and o.payer_party=c.payer_party and o.currency=c.currency and o.amount=c.amount))),
             ins as (select * from chosen c where way='入' or payer_key is distinct from payee_key and (way is null or {got} and not exists(
@@ -1810,7 +1847,8 @@ class Flows:
             """
         rows = db.execute(found + f"""select a.flow_no,a."time",a.payer_label,a.payee_label,a.currency,a.amount,
                 b.flow_no,b."time",b.payer_label,b.payee_label,
-                a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful, {name},
+                a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful,
+                a.held_payment or b.held_payment rereading, {name},
                 count(*) over (partition by party,a.payee_party,b.payer_party,a.currency,a.amount,a."time",b."time")>1, count(*) over (), bool_and(own) over ()
             from pairs join chosen a on a.flow_no=paid join chosen b on b.flow_no=got
             order by (a.payee_label=b.payer_label) desc, a.amount desc, a."time", b."time", a.flow_no, b.flow_no limit ?""",
@@ -1821,11 +1859,12 @@ class Flows:
             whose = "本方" if beside else ""
             return "\n\n".join([f"没有同一{whose}账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else ""), *beside])
         lines, days = [], self._days_alone(db, [stamp for row in rows for stamp in (row[:2], row[6:8])])
-        for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, named, again, count, own in rows:
+        for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, rereading, named, again, count, own in rows:
             lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", _moment(out_time, out in days),
                           f"{_text(back_payer)} 付给 {_text(back_payee)}", _moment(back_time, back in days),
                           "、".join(word_ for word_, on in (
-                              ("待核", doubtful), ("没有账号，按户名配", named), ("与另一对两端、金额、时间都相同，可能重复", again)) if on)])
+                              ("待核（原件重读）" if rereading else "待核", doubtful or rereading),
+                              ("没有账号，按户名配", named), ("与另一对两端、金额、时间都相同，可能重复", again)) if on)])
         return "\n\n".join([(f"其中一笔有这个摘要，{other}。" if word else "") + f"同一{'本方' if own else ''}账户付出又收进相同金额的，有 {count} 对。金额相同不等于就是还款，是不是要另行核实，摘要只作线索。",
                             _table(["币种", "金额", "付出", "付出时间", "收进", "收进时间", "状态"], lines)]
                            + ([f"另有 {count - len(rows)} 对未列。"] if count > len(rows) else []) + beside)

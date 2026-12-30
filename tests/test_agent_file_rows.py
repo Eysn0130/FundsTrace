@@ -101,3 +101,147 @@ def test_equal_payments_in_distinct_sheets_keep_their_exact_source(client, deskt
     finally:
         send(desktop, {"method": "revoke", "grant": grant})
         case_database.release(cid)
+
+
+def test_two_origin_names_cannot_move_the_boundary_between_a_file_and_sheet(client, desktop, make_case):
+    import io
+    from openpyxl import Workbook
+    from app import analysis_snapshot, db
+    from app.services import case_database, canvas_flows
+    from test_automatic_table_import import complete, preview
+
+    cid = make_case("Synthetic ambiguous file and sheet")
+    labels = [("A.xlsx", "B.xlsx · C"), ("A.xlsx · B.xlsx", "C"),
+              ("same.xlsx", "C"), ("same.xlsx", "C"), ("末；列.xlsx", "手工「标记」")]
+    ids = []
+    for i, (file, sheet) in enumerate(labels, 1):
+        book, image = Workbook(), io.BytesIO()
+        page = book.active
+        page.title = sheet
+        page.append(["交易流水号", "交易时间", "本方账号", "付款账号", "收款账号", "交易金额", "交易币种"])
+        page.append([f"SYN-{i}", f"2026-04-0{i} 09:00:00", "SYN-A", "SYN-A", "SYN-B", "41.07", "CNY"])
+        book.save(image)
+        book.close()
+        view = preview(client, cid, image.getvalue(), file)
+        assert complete(client, cid, view)["stage"] == "done"
+        [row] = db.q_raw("select record_no from import_records where case_id=? and source_id=? and disposition='imported'",
+                         [cid, view["import_id"]])
+        ids.append((view["import_id"], row["record_no"]))
+    for office in (False, True):
+        places = canvas_flows.located(cid, ids, for_office=office)
+        assert len(set(places.values())) == len(ids), places
+        for key in ids:
+            assert canvas_flows.located(cid, [key], for_office=office) == {key: places[key]}
+            assert key[0] not in places[key]
+    grant = register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}))
+    try:
+        rows = export(desktop, grant, conditions={})["rows"]
+        assert {row[8]: row[9] for row in rows} == {f"SYN-{i}": places[key] for i, key in enumerate(ids, 1)}
+        assert {row[6] for row in rows} == {"41.07"}
+    finally:
+        send(desktop, {"method": "revoke", "grant": grant})
+        case_database.release(cid)
+
+
+def test_a_reread_warning_is_visible_in_office_and_flow_answers(client, desktop, make_case):
+    from app import analysis_snapshot, db
+    from app.services import case_database, canvas_flows
+    from test_automatic_table_import import complete, preview
+    from test_reread_money_effects import _review
+
+    cid = make_case("Synthetic held Office entry")
+    raw = ("交易流水号,交易时间,本方账号,付款账号,收款账号,交易金额,交易币种\n"
+           "SYN-401,2031-02-01 10:00:00,SYN-A,SYN-A,SYN-B,400.00,CNY\n"
+           "SYN-402,2031-02-02 10:00:00,SYN-A,SYN-A,SYN-B,0.75,CNY\n")
+    view = preview(client, cid, raw.encode())
+    assert complete(client, cid, view)["stage"] == "done"
+    [row] = db.q_raw("select id from flows where case_id=? and amount=400", [cid])
+    for pending in (False, True, False):
+        _review(cid, {row["id"]} if pending else set())
+        grant = register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}))
+        try:
+            reply = export(desktop, grant, conditions={})
+            assert {(r[6], r[10]) for r in reply["rows"]} == {
+                ("400.00", "待核" if pending else ""), ("0.75", "")}
+            tool = canvas_flows.Flows(canvas_flows.Facts(), lambda *_: None)
+            text = tool.read(case_database.snapshot(cid), {"order": "时间从早到晚"})
+            [held] = [line for line in text.splitlines() if "400.00" in line and "第 2 行" in line]
+            assert ("待核" in held) == pending
+            assert ("重读" in text) == pending
+            assert "和别的流水是否同一笔" not in text
+        finally:
+            send(desktop, {"method": "revoke", "grant": grant})
+            case_database.release(cid)
+
+def test_a_selected_payment_keeps_its_source_warning_in_a_return_pair(client, make_case):
+    from app import db
+    from app.services import case_database
+    from test_canvas_sums import accepted, asker, csv_rows
+    from test_reread_money_effects import _review
+
+    own, other, last = ("6222000000000011", "钱乙"), ("6200000000000777", "周测试"), ("6200000000000999", "孙丙")
+    for reverse in (False, True):
+        case = make_case(f"Synthetic pair held on either side {int(reverse)}")
+        rows = [{"交易流水号": f"SYN{n:06d}", "交易时间": f"2026-02-0{n} 09:00:00",
+                 "本方账号": own[0], "本方户名": own[1], "付款账号": payer[0], "付款人名称": payer[1],
+                 "收款账号": payee[0], "收款人名称": payee[1], "交易金额": "400.00", "交易币种": "CNY", "摘要": "往来款"}
+                for n, payer, payee in ((1, own, other), (2, last, own))]
+        accepted(client, case, [("two.csv", csv_rows(rows[::-1] if reverse else rows))], scope_bank=None)
+        a, b = [row["id"] for row in db.q_raw("select id from flows where case_id=? order by trade_time", [case])]
+        for disputed in (set(), {a}, {b}, {a, b}, set()):
+            _review(case, disputed)
+            try:
+                for variant in ({}, {"party": "钱乙"}):
+                    response = asker(case)(by="同额往返", **variant)
+                    [pair] = [line for line in response.splitlines() if "400.00" in line]
+                    assert ("待核" in pair) == bool(disputed), (disputed, pair)
+                    assert "有 1 对" in response
+            finally:
+                case_database.release(case)
+
+
+def test_flat_directory_and_archive_locators_cannot_look_like_a_standalone_book(client, make_case):
+    import io
+    from openpyxl import Workbook
+    from app import db
+    from app.services import canvas_flows
+    from test_automatic_table_import import preview
+    from test_folder_evidence import archive, complete, preview as folder
+
+    case = make_case("Synthetic container identity")
+    def workbook(n):
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "C"
+        sheet.append(["交易流水号","交易时间","本方账号","付款账号","收款账号","交易金额","交易币种"])
+        sheet.append([f"SYN-{n}",f"2026-04-0{n} 09:00:00","SYN-A","SYN-A","SYN-B","41.07","CNY"])
+        out = io.BytesIO()
+        book.save(out)
+        book.close()
+        return out.getvalue()
+
+    ids = []
+    for n in range(1, 6):
+        if n == 1:
+            view = preview(client, case, workbook(n), "same.xlsx")
+        elif n in (2, 3):
+            member = "same.xlsx" if n == 2 else "in/same.xlsx"
+            view = folder(client, case, [(member, workbook(n))], scope_bank=None)
+        elif n == 4:
+            view = preview(client, case, archive([("same.xlsx", workbook(n))]), "same.zip")
+        else:
+            data = ("交易流水号,交易时间,本方账号,付款账号,收款账号,交易金额,交易币种\n"
+                    "SYN-5,2026-04-05 09:00:00,SYN-A,SYN-A,SYN-B,41.07,CNY\n").encode()
+            view = preview(client, case, archive([("table.csv", data)]), "export.zip")
+        assert complete(client, case, view)["stage"] == "done"
+        [r] = db.q_raw("select record_no from import_records where case_id=? and source_id=? and disposition='imported'",
+                       [case, view["import_id"]])
+        ids.append((view["import_id"], r["record_no"]))
+        for office in (False, True):
+            rendered = canvas_flows.located(case, ids, for_office=office)
+            assert len(set(rendered.values())) == len(ids), list(rendered.values())
+            if n == 5:
+                assert "table.csv" in rendered[ids[-1]]
+            for key in ids:
+                assert canvas_flows.located(case, [key], for_office=office) == {key: rendered[key]}
+                assert key[0] not in rendered[key]
