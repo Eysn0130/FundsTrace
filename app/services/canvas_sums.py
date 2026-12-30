@@ -5,6 +5,7 @@ How a payment both ledgers state is counted, which relation it is counted on and
 asked of the functions the canvas draws from, in a read of the case at the snapshot's own revision.
 """
 from collections import Counter, defaultdict
+import contextlib
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
@@ -342,21 +343,56 @@ def undecided(snap, payments):
         return snap.kept[key]
 
 
+@contextlib.contextmanager
+def _questions(snap):
+    """The case's open questions (``confirmed_totals.Reading``) at the revision of the snapshot, waiting for no writer."""
+    from .. import analysis_snapshot, confirmed_totals
+    from . import case_database
+    with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
+        _at(snap)
+        yield confirmed_totals.Reading(snap.case_id)
+
+
 def open_part(snap, flows, back, ending, account):
     """``confirmed_totals.state``, and what may fall away of the sum of these records: ``{currency: (payments, amount)}``.
     Each picks among the records of payments in question. ``flows``: those the answer counts. ``back``: those that went the
     other way between the same ends. ``ending``: of the first, those counted only as far as they reached the payee; of a
     payment two books write in two amounts the payer's row then falls away. ``account``: the sum is of one party's own, so
     a record whose direction or party is asked is open too."""
-    from .. import analysis_snapshot, confirmed_totals
-    from . import case_database
-    with analysis_snapshot.case_read_snapshot(snap.case_id):
-        case_database.give_way(snap.case_id)
-        _at(snap)
-        read = confirmed_totals.Reading(snap.case_id)
+    from .. import confirmed_totals
+    with _questions(snap) as read:
         if read.state != "settled" or not read.questions.fact_of:
             return read.state, {}
         known = sorted(read.questions.fact_of)
         chosen = flows(known)
         facts, turned, reached = (confirmed_totals.among(read, some) for some in (chosen, back(known), ending(chosen)))
         return read.state, read.questions.open_part(facts, facts | turned, account, reached)
+
+
+def open_parts(snap, chosen, beside, reached=False):
+    """``open_part`` of several sums that stand beside each other, each one party's own: ``(state, {sum: its part}, asked)``.
+    ``chosen`` names of the records of payments in question those of each sum: ``{sum: records}``, and ``beside`` those that
+    count in none of them and may yet be one payment with one that does. ``reached``: the sums are
+    of what somebody was paid. ``asked``: ``{record: (payment, field)}`` of the counted records with a question of their own,
+    whose answer may take them to another of the sums."""
+    from .. import confirmed_totals, source_ledger
+    with _questions(snap) as read:
+        if read.state != "settled" or not read.questions.fact_of:
+            return read.state, {}, {}
+        known = sorted(read.questions.fact_of)
+        sums = {name: confirmed_totals.among(read, flows) for name, flows in chosen(known).items()}
+        every = confirmed_totals.among(read, beside(known)).union(*sums.values())
+        parts = {name: read.questions.open_part(facts, every, True, facts if reached else frozenset()) for name, facts in sums.items()}
+        if "asked" not in snap.kept:
+            questions = source_ledger.open_questions(snap.case_id)
+            fields = dict.fromkeys(source_ledger.directions_asked_elsewhere(snap.case_id, questions), "direction")
+            snap.kept["asked"] = {**fields, **{int(one["flow_id"]): one["field"] for one in questions if one["state"] == "counted"}}
+        return read.state, parts, {flow: (read.questions.fact_of[flow], name) for flow, name in snap.kept["asked"].items() if flow in read.questions.fact_of}
+
+
+def waiting(snap):
+    """The original rows that count nowhere because their direction is open, as the case's page lists them."""
+    from .. import source_ledger
+    with _questions(snap):
+        return source_ledger.open_rows(snap.case_id)
