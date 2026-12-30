@@ -37,6 +37,6 @@
 - [Word 专报](analysis.docx?raw=1)的第四、五节说明按户统计和逐笔累计。附表二列出霜亭仓储全部 13 笔收付。
 - [PowerPoint 简报](concentration.pptx?raw=1)第 6 至 9 页依次展示来款前后、按笔与按户的区别、累计支出、九户明细。
 - [Excel 工作簿](transfers.xlsx?raw=1)可复算每笔的累计值。[Canvas 白板](connections.canvas?raw=1)把两户各自的收款范围放在一起。
-- [Wiki 笔记](../assets/chronology.webp)与[知识图谱](../assets/references.webp)取自循迹离线只读视图。沿「亭岫联运的收付范围 → 霜亭仓储的收付时序 → 第八笔付款 → 累计支出阶梯图」回到[简报第 8 页](../assets/reference-page.webp)。图中箭头表示引用。
+- [Wiki 笔记](../assets/timeline-note.webp)与[知识图谱](../assets/references.webp)取自循迹离线只读视图。沿「亭岫联运的收付范围 → 霜亭仓储的收付时序 → 第八笔付款 → 累计支出阶梯图」回到[简报第 8 页](../assets/reference-page.webp)。图中箭头表示引用。
 
 以上材料都由作者根据同一份合成流水编制。相互引用不能增加独立证据的数量。
