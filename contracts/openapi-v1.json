@@ -604,6 +604,16 @@
             "title": "Currency Counts",
             "type": "array"
           },
+          "currency_files": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrencyFiles"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "event_summary": {
             "anyOf": [
               {
@@ -1918,6 +1928,113 @@
           "count"
         ],
         "title": "CurrencyCount",
+        "type": "object"
+      },
+      "CurrencyFiles": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "title": "Answered",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "waiting",
+          "answered"
+        ],
+        "title": "CurrencyFiles",
+        "type": "object"
+      },
+      "CurrencyQuestion": {
+        "additionalProperties": false,
+        "description": "The rows of one account that a file lists without a currency; ``proven``: the currency others of its rows are proven in.",
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "proven": {
+            "title": "Proven",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "source_id",
+          "member_path",
+          "source_row",
+          "filename",
+          "account",
+          "rows",
+          "proven",
+          "value"
+        ],
+        "title": "CurrencyQuestion",
+        "type": "object"
+      },
+      "CurrencyQuestionList": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "currencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Currencies",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyQuestion"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "currencies",
+          "items"
+        ],
+        "title": "CurrencyQuestionList",
         "type": "object"
       },
       "DecisionEnded": {
@@ -14985,6 +15102,110 @@
           }
         },
         "summary": "Create Case",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/currency-questions": {
+      "get": {
+        "description": "The files that state no currency where other rows of theirs are proven to be in a foreign one, the answered among them.",
+        "operationId": "v1_currency_questions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyQuestionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Currency Questions",
         "tags": [
           "v1"
         ]

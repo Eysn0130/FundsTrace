@@ -44,7 +44,7 @@ def wide_case(request, database, make_case):
 
 
 def _ask(name, case, asked):
-    from app import balance_chain, event_resolution, evidence_resolution, mirror_pairs, mirror_unequal, table_import
+    from app import assumed_currency, balance_chain, event_resolution, evidence_resolution, mirror_pairs, mirror_unequal, table_import
     from app.services import import_posting_overlap, import_reprints
     if name == "original rows":
         assert mirror_pairs._pair_sources(case, asked) == {
@@ -66,6 +66,8 @@ def _ask(name, case, asked):
         rows = {i: SimpleNamespace(fees=set(), rates=set()) for i in asked}
         mirror_unequal._figures(case, rows, SimpleNamespace(of=lambda flow_id: [flow_id]))
         assert all(row.fees == row.rates == set() for row in rows.values())
+    elif name == "currencies nobody states":
+        assert {row["flow_id"] for row in assumed_currency._places(case, sorted(asked))} == asked
     elif name == "trial tables":
         plan = {"profile": table_import.TRIAL_MEMBER_ARCHIVE_PROFILE, "rows": [{}], "members": [{"member_path": "table.csv", "sha256": "SYN-other"}]}
         assert evidence_resolution.trial_occurrence_links(case, plan) == {}
@@ -75,7 +77,7 @@ def _ask(name, case, asked):
 
 @pytest.mark.parametrize("name", ["original rows", "declared references", "off the balance chain", "written ways",
                                   "stated by a reprint", "stated by each row", "trial tables", "repeated numbers",
-                                  "figures in columns of their own"])
+                                  "figures in columns of their own", "currencies nobody states"])
 def test_a_few_records_are_read_in_a_small_budget(database, wide_case, name):
     asked = {1_000_000 + i for i in (*range(1, 40), RECORDS // 2, RECORDS)}
     database.con().execute("set memory_limit='64MiB'")

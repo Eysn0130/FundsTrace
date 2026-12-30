@@ -1420,6 +1420,20 @@ create table if not exists same_side_own_prints (
     case_id integer not null, flow_id bigint not null,
     primary key (case_id, flow_id)
 );
+-- Rows whose original states no currency, and the currency it probably is (assumed_currency.py): what they are compared in,
+-- settled where a row that states it counts them, file names the original that asks whether the row is in it.
+create table if not exists assumed_currencies (
+    case_id integer not null, flow_id bigint not null, currency varchar not null,
+    compared boolean not null, settled boolean not null, file varchar,
+    primary key (case_id, flow_id)
+);
+-- Such rows that another account's book states, or may state, as one payment in a foreign currency: they show that one,
+-- ``joined`` where the two are counted once, else while the question between the two books is open. ``told``: the user
+-- said the currency of the rows of their file.
+create table if not exists lent_currencies (
+    case_id integer not null, flow_id bigint not null, currency varchar not null, joined boolean not null, told boolean not null,
+    primary key (case_id, flow_id)
+);
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each
 -- side names the original rows (source digest and size, member path and
 -- digest, physical row) of one flow when the user answered.
@@ -1798,6 +1812,8 @@ def con():
                     and feedback_proofs all start there): such a case has none, and need not look.
                     ``paired``: with the rows of a pair that stands in two files (case_reversals)."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    lent, shown = ("", "") if paired else (
+                        "left join lent_currencies lent on lent.case_id=f.case_id and lent.flow_id=f.id", "lent.currency,")
                     across = "" if paired else """anti join (select case_id,flow_id from case_reversals
                       where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id"""
                     nonfinancial = f"""nonfinancial as materialized (
@@ -1805,7 +1821,8 @@ def con():
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     ), printed_twins as materialized ({source_ledger.open_currency_twins_sql(case)})
-                    select f.* replace(coalesce(twin.currency,f.currency) as currency) from {rows} f
+                    select f.* replace(coalesce({shown}twin.currency,f.currency) as currency) from {rows} f
+                    {lent}
                     left join printed_twins twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
                     anti join (select * from printed_twins where flow_id<>kept_id) again on again.case_id=f.case_id and again.flow_id=f.id
