@@ -2552,10 +2552,11 @@ def _validate_package(content, directory, unlike=None):
                     paths[table] = normalized
                 if table == "import_sources" and SOURCE_READINGS_COL in cols:
                     from .importer import valid_readings
+                    from .reading_lineage import decode_object
                     for (value,) in check.execute(
                             f"select distinct {SOURCE_READINGS_COL} from import_sources where {SOURCE_READINGS_COL} is not null").fetchall():
                         try:
-                            readings = json.loads(value)
+                            readings = decode_object(value)
                         except (TypeError, ValueError, RecursionError):
                             readings = None
                         if not valid_readings(readings):

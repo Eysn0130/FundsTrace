@@ -29,16 +29,58 @@ def compatible_receipt(readings):
             and readings.get("posting_identity") == "posting-identity-v12+unmapped-source-reference-v5")
 
 
+def decode_object(text):
+    """Do not let different readers choose different copies of a version.
+
+    The exception has no label, path or content from the request.
+    """
+    def single(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Repeated field")
+        return result
+
+    value = json.loads(text, object_pairs_hook=single)
+    if not isinstance(value, dict):
+        raise ValueError("Expected an object")
+    return value
+
+
+def _versions(request, saved):
+    """Validate both historical and named labels, even when one would win."""
+    from .services import imports
+
+    current = imports._current_readings()
+    if not isinstance(saved, dict) or not saved.keys() <= current.keys():
+        return False
+    for name, value in saved.items():
+        if type(value) is not int or not 0 <= value <= current[name]:
+            return False
+    for name, legacy in imports._LEGACY_READING_KEYS.items():
+        if legacy in request:
+            value = request[legacy]
+            if (name not in current or type(value) is not int or not 0 <= value <= current[name]
+                    or name in saved and saved[name] != value):
+                return False
+    if imports.SOURCE_CURRENCY_INTERPRETATION_KEY in request:
+        currency = request[imports.SOURCE_CURRENCY_INTERPRETATION_KEY]
+        if type(currency) is not int or not 0 <= currency <= imports.SOURCE_CURRENCY_INTERPRETATION_VERSION:
+            return False
+    return True
+
+
 def compatible_request(request, generation):
     """A full ready/commit envelope, before comparing a frozen request or using its readers."""
-    saved = request.get("_readings") or {}
-    if not isinstance(saved, dict):
+    if not isinstance(request, dict):
+        return False
+    saved = request.get("_readings", {})
+    if not _versions(request, saved):
         return False
     family = request.get(KEY)
     if family is not None and family != FAMILY:
         return False
     written = request.get("_interpretation_generation", 0)
-    if type(written) is not int or written > generation or written >= FIRST and family != FAMILY:
+    if type(written) is not int or not 0 <= written <= generation or written >= FIRST and family != FAMILY:
         return False
     version = saved.get("table_structure", request.get("_table_structure_reading"))
     direction = saved.get("amount_sign", request.get("_amount_sign_interpretation"))
@@ -46,7 +88,7 @@ def compatible_request(request, generation):
     if cell is not None and (type(cell) is not int or cell > 8 or cell == 8 and family != FAMILY):
         return False
     posting = request.get("_posting_identity_interpretation")
-    if posting is not None and (type(posting) is not int or posting > 13 or posting == 13 and family != FAMILY):
+    if posting is not None and (type(posting) is not int or not 0 <= posting <= 13 or posting == 13 and family != FAMILY):
         return False
     if direction is not None and (type(direction) is not int or direction > 12):
         return False
@@ -96,7 +138,7 @@ def check_database(con):
         for case, raw in con.execute("""select distinct case_id, readings_json from import_sources
                                        where readings_json is not null""").fetchall():
             try:
-                recorded = json.loads(raw)
+                recorded = decode_object(raw)
             except (ValueError, TypeError, RecursionError):
                 raise IncompatibleDatabase(INCOMPATIBLE) from None
             if not importer.valid_readings(recorded):
@@ -106,17 +148,24 @@ def check_database(con):
     if recovering:
         raise IncompatibleDatabase(INCOMPATIBLE)
     if "request_json" in columns.get("import_sessions", ()):
-        keys = ("_interpretation_generation", KEY, "_readings", "_table_structure_reading",
-                "_amount_sign_interpretation", "_posting_identity_interpretation", "_cell_reading_interpretation")
-        # DuckDB's ordinary JSON exception quotes part of the request.
-        rows = con.execute("""select distinct try(json_extract(request_json, ?::varchar[])) from import_sessions
-            where request_json is not null""", [["$." + key for key in keys]])
+        from .services import imports
+
+        keys = ("_interpretation_generation", KEY, "_readings", "_posting_identity_interpretation",
+                imports.SOURCE_CURRENCY_INTERPRETATION_KEY, *imports._LEGACY_READING_KEYS.values())
+        # Only the labels leave the engine. Check unique top-level keys too:
+        # json_extract can select a different occurrence from json.loads.
+        # TRY prevents a malformed document appearing in the open error.
+        rows = con.execute("""select distinct try(case when json_type(request_json)='OBJECT'
+                and len(json_keys(request_json))=list_unique(json_keys(request_json))
+                then json_extract(request_json, ?::varchar[]) end)
+            from import_sessions where request_json is not null""", [["$." + key for key in keys]])
         while batch := rows.fetchmany(256):
             for values, in batch:
                 if values is None:
                     raise IncompatibleDatabase(INCOMPATIBLE)
                 try:
-                    request = {key: json.loads(value) for key, value in zip(keys, values) if value is not None}
+                    request = {key: decode_object(value) if key == "_readings" else json.loads(value)
+                               for key, value in zip(keys, values) if value is not None}
                 except (TypeError, ValueError, RecursionError):
                     raise IncompatibleDatabase(INCOMPATIBLE) from None
                 if not compatible_request(request, generation):

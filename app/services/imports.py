@@ -3444,6 +3444,16 @@ def _require_known_readings(request):
         raise ServiceError(409, "preview_changed", "原件读法与本版本不兼容，请用同一原件重新预览")
 
 
+def _frozen_request(raw):
+    """Require one unambiguous label set before accepting or replaying a write."""
+    try:
+        request = reading_lineage.decode_object(raw if raw is not None else "{}")
+    except (TypeError, ValueError, RecursionError):
+        request = None
+    _require_known_readings(request)
+    return request
+
+
 def _session_reading(request, name):
     """The version of reading ``name`` a session was prepared under, or None."""
     readings = request.get(READINGS_KEY)
@@ -3670,7 +3680,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if not found:
                 return
             session = found[0]
-        request = json.loads(session["request_json"])
+        request = _frozen_request(session["request_json"])
         if defer_events and not (request.get(UPGRADE_REREAD_KEY) and getattr(db._transaction_state, "depth", 0)):
             raise RuntimeError("Event deferral requires the enclosing case re-read")
         from . import ordinary_posting_review as posting_owner
@@ -4451,8 +4461,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
 
                 if import_column_trial.mapping_conflict(session):
                     raise ServiceError(409, "trial_source_role_conflict", "原件说明与已登记映射冲突，请核对原件并重新预览")
-            stored = json.loads(session.get("request_json") or "{}")
-            _require_known_readings(stored)
+            stored = _frozen_request(session.get("request_json"))
             if revision is None:
                 require_replacement(session, stored, bind=True)
                 # The old program could retire the original without marking
@@ -5764,7 +5773,14 @@ def recover_interrupted():
                                   and (s.owner_token is null or s.owner_token<>?)""", [OWNER_TOKEN])
         unavailable = 0
         for row in interrupted:
-            request = json.loads(row["request_json"] or "{}")
+            # Committed receipts were reported above, even if no longer
+            # reproducible. Only uncommitted work needs a verified reader.
+            try:
+                request = _frozen_request(row["request_json"])
+            except ServiceError:
+                # Let the interrupted-session update below report and
+                # count this one. It must never take a retry.
+                continue
             if ("mode" not in request or request.get(_RESUMED_AFTER_RESTART) or request.get(UPGRADE_REREAD_KEY)
                     or not row["case_exists"]):
                 continue
@@ -5772,10 +5788,6 @@ def recover_interrupted():
                 if code := _replacement_read_error(request, issue):
                     _leave_interrupted(row["import_id"], code)
                     unavailable += 1
-                continue
-            from . import upgrade_reread
-            if not reading_lineage.compatible_request(request, upgrade_reread.REREAD_GENERATION):
-                _leave_interrupted(row["import_id"], "import_interrupted")
                 continue
             same_code = request.get(_CODE_IDENTITY_KEY) == code_identity()
             # Marked once here: a redo stopped again is never redone. A request
