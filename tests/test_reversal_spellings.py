@@ -487,10 +487,38 @@ def test_a_refund_whose_words_come_close_to_a_reversal_stays(told, heading):
     for text in ("诉讼撤销退费", "撤销担保退保证金", "红冲重开发票款", "冲正器退货", "补上次冲正差额", "借款冲销", "货款冲销"):
         assert read(text) == ["counts", "asks"], text
         assert read(text, between=True) == ["counts", "counts", "asks"], text
-    # Even directly after its payment, a refund is one.
-    assert read("诉讼撤销退费", day=3) == ["counts", "asks"]
+        # Directly after an equal opposite payment the balance is always back: that proves nothing.
+        assert read(text, day=3) == ["counts", "asks"], text
     # Without an equal payment before it nothing is asked.
     assert told(_day((3, "09:00", "出", "5.00", SERIAL(1), "货款", "甲"), (6, "10:00", "进", "1722.29", SERIAL(2), "诉讼撤销退费", "甲"), heading=heading)) == ["counts"] * 2
+
+
+@pytest.mark.parametrize("heading", ["摘要", "备注", "交易类型"])
+@pytest.mark.parametrize("first,then", [("出", "进"), ("进", "出")])
+def test_two_genuine_payments_side_by_side_stay(told, heading, first, then):
+    for text in ("借款冲销", "冲销借支", "押金冲销", "备用金冲销", "撤销担保金", "撤销投资款", "诉讼撤销费", "撤销后重付", "冲正后重新付款", "上月多付冲正"):
+        for party in ("甲", ""):
+            assert told(_day((3, "09:00", first, "10.00", SERIAL(1), "借款", "甲"), (3, "10:00", then, "10.00", SERIAL(2), text, party),
+                             (3, "11:00", "出", "4.00", SERIAL(3), "餐费", "丙"), heading=heading)) == ["counts", "asks", "counts"], (text, party)
+
+
+@pytest.mark.parametrize("serial", [SERIAL(1), "1"])
+def test_a_label_pairs_no_two_people(told, serial):
+    def row(at, way, amount, party):
+        return 3, f"09:{at:02d}", way, amount, serial, LABEL, party
+    assert told(_day(row(0, "出", "10.00", "甲"), row(1, "进", "10.00", "乙"))) == ["counts", "asks"]
+    assert told(_day(row(0, "出", "10.00", "甲"), row(1, "进", "10.00", "甲"))) == ["pair", "pair"]
+    # One serial on a batch of four people.
+    assert told(_day(row(0, "出", "10.00", "甲"), row(1, "出", "20.00", "乙"), row(2, "进", "20.00", "丙"), row(3, "进", "10.00", "丁"))) == [
+        "counts", "counts", "asks", "asks"]
+
+
+def test_the_banks_word_alone_beside_another_party_is_asked_by_the_file(told):
+    """The whole case then lets a single fitting payment go (test_reversal_other_party.py)."""
+    for text in ("冲正", "撤销", "抹账"):
+        for heading in ("摘要", "交易类型"):
+            assert told(_day((3, "09:00", "出", "10.00", SERIAL(1), "货款", "甲"), (3, "09:01", "进", "10.00", SERIAL(2), text, "乙"),
+                             heading=heading)) == ["counts", "asks"], (text, heading)
 
 
 @pytest.mark.parametrize("heading", ["摘要", "备注", "交易类型"])
@@ -499,12 +527,12 @@ def test_the_banks_word_with_its_own_additions_states_a_reversal(told, heading):
         return told(_day((3, "09:00", "出", "10.00", SERIAL(1), "货款", "甲"), *([(3, "09:30", "出", "3.00", SERIAL(4), "餐费", "丙")] if between else []),
                          (day, "10:00", "进", "10.00", SERIAL(2), text, party), heading=heading))
     for text in ("冲正", "撤消", "撤单", "沖正", "抹账", "反交易", "当日冲正", "交易撤销", "系统冲正", "自动冲正交易", "错账冲正", "冲销原交易", "REVERSAL", "消费撤销",
-                 "记账差错冲正", f"冲正 原流水号{SERIAL(1)}", f"撤销 原交易流水号：{SERIAL(1)}"):
+                 "红字冲销", "记账差错冲正", f"冲正 原流水号{SERIAL(1)}", f"撤销 原交易流水号：{SERIAL(1)}"):
         assert read(text) == ["pair", "pair"], text
         assert read(text, between=True) == ["pair", "counts", "pair"], text
     # 记账差错，冲回 …: the pair, or a question; never silence.
     assert read(f"记账差错，冲回{SERIAL(1)}", between=True)[-1] in ("pair", "asks")
-    # Directly after the payment of the day with the balance back, a longer text is one too; not to another party.
-    assert read("撤单 重新下单") == ["pair", "pair"]
+    # Directly after the payment of the day with the balance back, a longer text is still a sentence.
+    assert read("撤单 重新下单") == ["counts", "asks"]
     assert read("撤单 重新下单", party="丁") == ["counts", "asks"]
     assert read("撤单 重新下单", between=True) == ["counts", "counts", "asks"]

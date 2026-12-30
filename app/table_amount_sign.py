@@ -587,7 +587,7 @@ def customers_sentence(heading, text):
     return bool(left.strip())
 
 
-_BESIDE_THE_WORD = re.compile(r"[冲沖衝][回正][了的]?|回冲|记账|記賬|入账|账务|賬務|更正|调整|调账|差额|错误|失误|重复|隔日|次日|日终|批量|联机|柜员|终端|银联|渠道|全额|部分|ATM|POS|CRS|EPAY", re.I)
+_BESIDE_THE_WORD = re.compile(r"[冲沖衝][回正][了的]?|回冲|记账|記賬|入账|账务|賬務|更正|调整|调账|差额|错误|失误|重复|红字|紅字|隔日|次日|日终|批量|联机|柜员|终端|银联|渠道|全额|部分|ATM|POS|CRS|EPAY", re.I)
 _COUNTER_WORDS = re.compile("货款|貨款|工资")
 
 
@@ -3469,10 +3469,6 @@ def _before(fact, ledgers, excluded=(), within=ADJACENT_DAYS):
             yield other
 
 
-# A sentence that gives money back or makes up for something speaks of a payment of its own.
-_GIVES_BACK = re.compile("[退还還返补補]")
-
-
 def _bare(text):
     return re.sub(r"[\W_]", "", _one_spelling(text)).casefold()
 
@@ -3481,7 +3477,8 @@ def _settle_sentences(facts, ledgers, taken):
     """{(path, row): its partner's row} of the rows whose text only speaks of a reversal and whose payment is proved
     (ruling of 2026-12-29). It went to the same party, the balance is back where it was before it, and
     the text names its number; or begins with the bank's word and goes on with nothing but the text of that payment
-    (冲正-酒店房费 after 酒店房费); or the row stands directly after it on its day and gives nothing back by its words."""
+    (冲正-酒店房费 after 酒店房费). Standing directly after it proves nothing: after an equal opposite payment the balance is
+    always back (借款, then 借款冲销)."""
     found, taken = {}, set(taken)
     for fact in sorted((fact for fact in facts if fact.get("mentions") and not _says(fact) and not fact.get("label") and _pairable(fact)
                         and (fact["path"], fact["row"]) in ledgers.line), key=lambda fact: (ledgers.moment(fact), ledgers.place(fact))):
@@ -3496,9 +3493,7 @@ def _settle_sentences(facts, ledgers, taken):
                 return False
             if number:
                 return _issued(other) == number
-            return bool(rest) and rest in map(_bare, other.get("said") or ()) or (
-                ledgers.place(fact) - ledgers.place(other) == 1 and other["time"][:10] == fact["time"][:10] and not _GIVES_BACK.search(said)
-                and not any(min(other["row"], fact["row"]) < row < max(other["row"], fact["row"]) for row in ledgers.loose.get(fact["path"], ())))
+            return bool(rest) and rest in map(_bare, other.get("said") or ())
         if other := next(filter(proved, _before(fact, ledgers, taken, None if number or rest else ADJACENT_DAYS)), None):
             fact["reversal"] = True
             pair = {(fact["path"], fact["row"]): other["row"], (fact["path"], other["row"]): fact["row"]}
@@ -3515,7 +3510,7 @@ def _issued(fact):
 def _settle_labels(facts, ledgers, taken, beside):
     """{(path, row): its partner's row} of the rows under a label of two kinds that a payment is proved for, both of one
     serial, the balance back where it stood before that very payment: ``beside``, the payment stands directly before the
-    row, however many others bear its serial; else it is the only free one that does. Neither the serial nor the balance
+    row, however many others bear its serial; else it is the only free one that does. No pair stands between two parties. Neither the serial nor the balance
     settles it alone: of 409 real rows with the serial of an equal payment 19 had the balance back (2026-12-29). A short
     counter starts again each day. No row of ``taken`` is part of such a pair, and the pair is the one that was proved."""
     found, taken = {}, set(taken)
@@ -3525,7 +3520,8 @@ def _settle_labels(facts, ledgers, taken, beside):
         if key in taken:
             continue
         fitting = [other for other in _before(fact, ledgers, taken) if _issued(other) == _issued(fact)
-                   and (_serial(_issued(fact)) or other["time"][:10] == fact["time"][:10])]
+                   and (_serial(_issued(fact)) or other["time"][:10] == fact["time"][:10])
+                   and _one_party(other, fact)]
         if beside:
             fitting = [other for other in fitting if ledgers.place(fact) - ledgers.place(other) == 1 and ledgers.balance(other) is not None and not any(
                 min(other["row"], fact["row"]) < row < max(other["row"], fact["row"]) for row in ledgers.loose.get(fact["path"], ()))]
