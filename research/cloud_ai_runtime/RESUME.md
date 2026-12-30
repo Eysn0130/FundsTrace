@@ -25,17 +25,19 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M101 Freeze the V9 development series before collection
-Verified parent c9a77a419ae8b395e7a9265ab248d7a99411489a.
-Commitment 254a62be, M22 4cc957b0, V9 95bf5ac6, verified launcher
-at parent. All 30 checks passed, 23 source identities, 14 positions,
-336 offers. Peer 2a8ecb858a3f9a96bbb68c0a0d3f52ea7d4b0238.
-No collector at save. Next verify remote and run the development
-series once with this checkout per ft25/LANES.md. On reconnect
-check jobs and lane_panel.py boundary first. Do not change the
-checkout, restart an active arm or open any answers before closure.
-Preserve every incomplete arm and old failures. M22 partial remains
-unopened. After development verification freeze separate fresh set.
+### M102 Close and verify all V9 development positions
+Verified parent f1e13934d72eae13b83617d538afa0f7cc1d0fa7.
+V9 95bf5ac6 and M22 4cc957b0. Receipt 37ac18eb from M101,
+all 336 offers, 35 exact comparisons and 30 focused checks.
+Serial 3.466 both correct/min. Two D3 workers 3.554 pooled
+but slower in the first order, higher P95 and higher RSS.
+Only 16/36 required abstentions correct together per profile.
+No fresh claim, gate change or financial authority. Earlier
+M22 partial still sealed. Peer 2c50a9c10ff1fae479f99bddcba9f127a43e092e
+has the same replay digest. No active collection. Next freeze
+the independent V9 source block with lane_panel.py from this
+verified revision and push its commitment before collection.
+See ft25/LANES.md for the original order and clocks.
 
 ## Permanent priority · ordinary Windows laptops
 

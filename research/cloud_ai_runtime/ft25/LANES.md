@@ -359,3 +359,107 @@ before exposure. Verify the published file against the independent
 private copy and the pinned sources using `check` above. No results
 were collected at registration. Only the original development inputs are eligible.
 No earlier incomplete trial may contribute a result.
+
+## V9 development results · six owners per wave
+
+The [sealed development readback](../evidence/ft25_lanes_development.json)
+covers 336 scheduled pairs, 672 native calls, 34 native launches and
+14 cleanly closed positions. No denial, timeout, memory pressure
+event, survivor, replacement or extra attempt. The last chain
+digest was `a542e24d3ddceda7fe16c310be47bb6a73f65c39321af5774cb64af02b9aa165`.
+Both the M22 and V9 controllers ran on the same Linux CPU allocation.
+
+**Keep serial as the reference.** No other profile beat its end-to-end
+rate in both orders. Two D3 processes had the highest pooled rate,
+2.54% above serial. They lost 9.29% in the first order and gained
+18.22% in reverse. Compared with serial their P95 rose 7.61%, sampled
+tree RSS rose 58.94% and CPU seconds per correct pair fell from
+57.688 to 43.479. On these visits the native D3 P95 changed from
+37.436 to 18.200 s while total worker verification and loading
+increased from 13.61 to 15.28 s. The difference is visible in
+inference. These clocks cannot attribute it to a specific cause.
+
+| Profile | Both correct/min forward / reverse | Pooled | Charged s | CPU s/correct | Peak tree / anonymous GiB | Host verified P50 / P95 / max s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| serial | 3.437 / 3.496 | 3.466 | 484.708 | 57.688 | 4.490 / 1.064 | 37.997 / 60.971 / 69.075 |
+| paired13 | 3.264 / 3.300 | 3.282 | 511.946 | 57.640 | 4.490 / 1.062 | 38.028 / 65.872 / 69.839 |
+| barrier | 3.207 / 3.320 | 3.263 | 514.939 | 56.813 | 4.489 / 1.062 | 36.611 / 66.309 / 66.881 |
+| ahead | 3.295 / 3.231 | 3.263 | 514.907 | 55.664 | 4.490 / 1.062 | 41.755 / 65.794 / 67.771 |
+| unit | 2.026 / 1.916 | 1.970 | 852.988 | 40.999 | 4.490 / 1.062 | 65.773 / 112.445 / 118.932 |
+| two | 3.118 / 4.133 | 3.554 | 472.685 | 43.479 | 7.137 / 1.326 | 38.331 / 65.613 / 76.314 |
+| three | 3.393 / 3.353 | 3.373 | 498.072 | 62.968 | 9.785 / 1.590 | 37.834 / 65.280 / 67.885 |
+
+Charges include collection, preparation and post-run readback. CPU
+uses child usage plus preparation and readback CPU. The table has
+48 offers per profile. Each visit repeats the same 24 inputs.
+Sampled tree RSS can count the same file pages more than once.
+The memory check debits full envelopes. The four-process controller
+had as little as 182 MiB above its reservation including the 2 GiB
+guard. Do not extrapolate to a smaller host.
+
+| Profile | First native start P50 / P95 / max s | First judge P50 / P95 s | Cold verified P50 / max s | Warm verified P50 / P95 s | Multi-owner overlap s | Most places overtaken |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| serial | 28.695 / 50.976 / 59.385 | 30.433 / 52.707 | 40.443 / 69.075 | 29.882 / 60.050 | 0 | 0 |
+| paired13 | 25.133 / 54.404 / 60.100 | 34.062 / 61.539 | 38.028 / 69.839 | 32.079 / 63.376 | 0 | 0 |
+| barrier | 24.859 / 55.287 / 56.894 | 33.761 / 61.527 | 36.611 / 66.881 | 33.510 / 65.150 | 0 | 0 |
+| ahead | 16.221 / 42.023 / 48.577 | 24.135 / 49.918 | 42.313 / 67.771 | 41.415 / 65.794 | 252.082 | 0 |
+| unit | 14.882 / 31.933 / 39.688 | 20.045 / 39.687 | 72.375 / 117.052 | 65.480 / 112.445 | 235.346 | 0 |
+| two | 15.397 / 37.364 / 42.052 | 20.642 / 42.169 | 39.367 / 76.314 | 33.084 / 63.697 | 437.581 | 2 |
+| three | 5.412 / 37.762 / 40.719 | 24.929 / 49.794 | 40.726 / 67.885 | 34.375 / 62.487 | 469.610 | 3 |
+
+Times start at wave arrival. The two cold waves contain 12 offers and
+the warm waves 36. Cold means new processes. OS page caches were left
+alone. The original supervisor measured internal queue P50 / P95
+of 28.691 / 50.974 s serial and 25.126 / 54.402 s paired. For V9 use
+the common arrival clock and the role issue times in the receipt.
+The ahead controller overlapped owners for 252.082 seconds versus
+zero with the barrier. This reduced first-judge latency but left
+the pooled correct rate nearly unchanged. The widest controller
+reached four simultaneous native calls, with no owner loss. Every
+wave finished within its limit. Caching was disabled and the first
+judges returned zero output tokens. No separate hit count was reported.
+
+### Development agreement and retained errors
+
+All 35 comparisons matched exactly for role replies, choices,
+probabilities, confidences, input tokens, threshold crossings,
+correctness and routes. Both visits per profile matched the earlier
+development role digests. Each profile counted 9,816 D1 and 19,728
+D3 input tokens. D1 was correct on 36 of 48 and D3 on 28. Both
+were correct together on 28, including 16 of 36 required abstentions.
+D3 changed its choice on four reversal comparisons per profile,
+D1 on none. Twenty required abstentions per profile did not get
+the right response from both models. Do not use agreement alone.
+
+Both locked cutpoints returned twelve correct proposals, zero
+incorrect proposals, twelve disagreements and eight weak pairs per
+profile. The lower cut had 14 abstentions and two weak abstentions.
+The higher had four and twelve. Correct proposals per minute were
+1.485 serial and 1.523 with two D3 processes. Neither measures a
+settled task. All financial writes and business verification remain
+unmeasured. The source audit retained 36 distinct original rows,
+with counts and exact scale-two totals in minor units.
+
+| Currency | Count | Minor units |
+| --- | ---: | ---: |
+| CNY | 16 | 4000000000000089068 |
+| EUR | 15 | 4000000000000067035 |
+| USD | 5 | 1000000000000022499 |
+
+### Recheck the development projection
+
+Run from the dedicated checkout root with `P=research/cloud_ai_runtime`.
+The verifier checks the published positions and the exact commitment
+at collection revision `f1e13934d72eae13b83617d538afa0f7cc1d0fa7`.
+No model, unpublished label or mounted worker is needed.
+
+```sh
+python3 -B "$P/ft25/lane_verify.py" "$P/evidence/ft25_lanes_development.json" \
+  37ac18eb257923cfcfbef8dea661141355fd1f62f27fd2bcaf7bfb1c268fe197 \
+  "$P/evidence/ft25_lanes_development_frozen.json" \
+  254a62be7c922d61971e2a2da147e3747c63f980b06088bd21024f737e63f50d \
+  f1e13934d72eae13b83617d538afa0f7cc1d0fa7
+```
+
+The verified summary including newline hashes to
+`ef932a426d421b45de8bb5f425fab8e2cdd383fd216be023ae5641660d08cdc0`.
