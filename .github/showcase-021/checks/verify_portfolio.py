@@ -18,8 +18,8 @@ from verify_network import HUB, NEXT, SOURCE, check, parse, verify
 DIGESTS = {
     "analysis.docx": "dff43c53b139159db65f0d4c1a946c3e38efdd027fea28438edc4173f7688c00",
     "concentration.pptx": "0c63446154bb3ccf6ce9859df2e537f0354b36bbb3f85ba6fc4556fe4f8db65a",
-    "connections.canvas": "94ae3e36a502edbdbbd9b1c0aaf5b8efc49fa080879819610219714e33b1cafb",
-    "transfers.xlsx": "69b2ae735c42254371eeddefdadf85e9cedc7b2fad42756ab0e83de879cf9894",
+    "connections.canvas": "d705600c3684abff2180bbbd1eed1e7ae87db128360c4f0d4f0c5a3b95f6fd66",
+    "transfers.xlsx": "1866756dbf18942c70c5d32b638f078e9685167c681e291a050e77a266538863",
 }
 ROOT = SOURCE.parent
 ONE_DAY = 86_400
@@ -57,9 +57,11 @@ def table(archive, index, strings):
 def workbook(path: Path, names, payments) -> None:
     with ZipFile(path) as archive:
         strings = [s.text for s in ET.fromstring(archive.read("xl/sharedStrings.xml")).findall(".//{*}t")]
-        content = [table(archive, i, strings) for i in range(1, 7)]
-        check([count for _, count in content] == [22, 110, 6144, 15, 26, 1202], "Formula counts")
-        home, daily, accounts, targets, sequence, ledger = [cells for cells, _ in content]
+        content = [table(archive, i, strings) for i in range(1, 9)]
+        check([count for _, count in content] == [34, 110, 6144, 15, 26, 36, 33, 1202], "Formula counts")
+        home, daily, accounts, targets, sequence, destinations, steps, ledger = (
+            cells for cells, _ in content
+        )
 
     def expect(sheet, cell, expected):
         if sheet.get(cell) != expected:
@@ -141,6 +143,36 @@ def workbook(path: Path, names, payments) -> None:
     for i, cents in enumerate([movement[0].cents, movement[1].cents, sum(p.cents for p in movement[2:])]):
         expect(home, "C" + str(16 + i), Decimal(cents) / 100)
 
+    after = movement[2:]
+    keys = Counter()
+    count = Counter()
+    running = 0
+    for j, p in enumerate(after):
+        running += p.cents
+        keys[p.payee] += p.cents
+        count[p.payee] += 1
+        for letter, value in zip("ABDEFGH", (
+            j + 1, p.row, p.payee, names[p.payee], Decimal(p.cents) / 100,
+            Decimal(running) / 100, Decimal(running - movement[1].cents) / 100,
+        )):
+            expect(steps, letter + str(j + 5), value)
+        elapsed = int((p.time - epoch).total_seconds())
+        check(abs(steps[f"C{j + 5}"] * ONE_DAY - elapsed) < Decimal("0.001"), "Payment time")
+        expect(steps, "I" + str(j + 5), "低于" if j < 7 else "首次超过" if j == 7 else "高于")
+    running = 0
+    for j, (key, total) in enumerate(keys.most_common()):
+        r = str(j + 5)
+        running += total
+        original = [p.row for p in after if p.payee == key]
+        for letter, value in zip("ABCDEHI", (j + 1, names[key], key, count[key], Decimal(total) / 100,
+                                              original[0], original[1] if count[key] == 2 else None)):
+            expect(destinations, letter + r, value)
+        pct(destinations, "F" + r, total, keys.total())
+        pct(destinations, "G" + r, running, keys.total())
+        if j < 3:
+            for col, letter in zip("ABCDEFGH", "BCDEFGHI"):
+                expect(home, col + str(22 + j), destinations.get(letter + r))
+
 
 def documents(names, payments):
     with ZipFile(ROOT / "analysis.docx") as archive:
@@ -210,7 +242,7 @@ def main():
     raw = (ROOT / "connections.canvas").read_text(encoding="utf-8")
     board = loads(raw)
     nodes = {v["id"]: v for v in board["nodes"]}
-    check(len(nodes) == 21 and len(board["edges"]) == 16, "Board size")
+    check(len(nodes) == len(board["nodes"]) == 35 and len(board["edges"]) == 25, "Board size")
     check(all(v["type"] in {"group", "text"} for v in nodes.values()), "Unexpected attachment")
     links = set()
     for e in board["edges"]:
@@ -218,15 +250,31 @@ def main():
         if e["toEnd"] == "arrow":
             links.add(tuple(HUB if x == "hub" else x for x in (e["fromNode"], e["toNode"])))
     focus = [p for p in payments if HUB in (p.payer, p.payee)]
-    check(links == {(p.payer, p.payee) for p in focus}, "Directed links")
-    for key in {x for pair in links for x in pair} - {HUB}:
+    after = [p for p in payments if p.payer == NEXT and p.row > 443]
+    check(nodes["after"]["type"] == "text" and NEXT in nodes["after"]["text"], "Second account")
+    check(links == {(p.payer, p.payee) for p in focus} | {("after", p.payee) for p in after},
+          "Directed links")
+    check(sum(e["toEnd"] == "arrow" for e in board["edges"]) == 19, "Payment groups")
+    references = {(e["fromNode"], e["toNode"]) for e in board["edges"] if e["toEnd"] == "none"}
+    check(references == {("hub", "spot"), ("hub", "conc"), (NEXT, "posted"), ("prior", "posted"),
+                         ("posted", "after"), ("after", "limit")}, "Evidence links")
+    amounts = Counter()
+    for p in after:
+        amounts[p.payee] += p.cents
+    for key, total in amounts.items():
+        content = nodes[key]["text"]
+        original = "、".join(str(p.row) for p in after if p.payee == key)
+        share = f"{number(Decimal(total) * 100 / amounts.total())}%"
+        check(all(s in content for s in [names[key], money(total), original, share]), "Second ranking")
+    for key in {x for p in focus for x in (p.payer, p.payee)} - {HUB}:
         matches = [p for p in focus if key in (p.payer, p.payee)]
         check(names[key] in nodes[key]["text"] and money(sum(p.cents for p in matches)) in nodes[key]["text"],
               "Board counterparty")
         check(all(str(p.row) in nodes[key]["text"] for p in matches), "Row number")
-    for value in ("77.16%", "1,846,298.13", "1,425,369.34", "361,279.92", "50,918.16", "522,597.86"):
+    for value in ("77.16%", "1,846,298.13", "1,425,369.34", "361,279.92", "50,918.16",
+                  "522,597.86", "58.65%", "19,430.15"):
         check(all(value in t for t in (report, deck, raw)), f"Text in three formats · {value}")
-    print("10 report tables · 10 slides · 7,519 formula results · 10 payment arrows · 6 reference links")
+    print("10 report tables · 10 slides · 7,600 formula results · 19 payment arrows · 6 reference links")
 
 
 if __name__ == "__main__":
