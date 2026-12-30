@@ -652,10 +652,11 @@ def test_the_background_asks_both_layers_of_a_route_by_itself(client, make_case,
     other = "6222000066660001"
     cid = make_case("SYN two numbers on a route")
     for at, content in enumerate((
-            _book(A, 1000, ("08:00:00", SHOP, "进", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2)),
-            _book(B, 2000, ("08:00:00", SHOP, "进", 1), ("10:00:02", A, "进", 300), ("11:00:00", other, "出", 300), ("18:00:00", SHOP, "进", 2),
+            # Every book is empty before its receipt: the equal payment is the receipt's by the balances too.
+            _book(A, 1, ("08:00:00", SHOP, "出", 1), ("09:00:00", SHOP, "进", 300), ("10:00:00", N, "出", 300), ("18:00:00", SHOP, "进", 2)),
+            _book(B, 1, ("08:00:00", SHOP, "出", 1), ("10:00:02", A, "进", 300), ("11:00:00", other, "出", 300), ("18:00:00", SHOP, "进", 2),
                   extra=[("本户卡片", N)]),
-            _book(C, 3000, ("08:00:00", SHOP, "进", 1), ("11:00:02", B, "进", 300), ("12:00:00", D, "出", 300), ("18:00:00", SHOP, "进", 2),
+            _book(C, 1, ("08:00:00", SHOP, "出", 1), ("11:00:02", B, "进", 300), ("12:00:00", D, "出", 300), ("18:00:00", SHOP, "进", 2),
                   extra=[("主卡号码", other)]))):
         imported(client, cid, content, f"book-{at}.csv")
     for account in (A, B, C):

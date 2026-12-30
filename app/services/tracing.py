@@ -17,6 +17,7 @@ import contextlib
 import json
 import threading
 from datetime import datetime, time, timedelta
+from decimal import Decimal
 
 from app import counterparty, db, ledger_navigation, principal_ledger, scoped_flows, time_precision, transaction_time
 
@@ -67,7 +68,9 @@ BATCH_STEP_LIMIT = 10
 # v38: a waiting or reversed row stands at the time its cell writes, as an import reads it: 2026年3月2日10:00:00 was the 21st.
 # v39: an equal amount or sum is proven only where the balances show that the whole of it came from the anchor.
 # v41: the same rules in train 4, whose trials also bore v40.
-TRACE_POLICY = "trace-window-v41"
+# v42: a receipt that is the first record of its ledger states by its own balance what was there before it.
+# v43: beyond equal amounts too; overdrafts, debts paid off and later shares go by the balances.
+TRACE_POLICY = "trace-window-v43"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -606,10 +609,12 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
 
 
 def _with_route(decision, receipt):
-    if receipt["row_ids"] != [str(row["id"]) for row in decision["candidates"]]:
+    # A payment that took the account below zero ends what the receipt can have gone into: the later ones are none of it.
+    rows = decision["candidates"][:len(receipt["row_ids"])] if receipt.get("overdrawn") else decision["candidates"]
+    if receipt["row_ids"] != [str(row["id"]) for row in rows]:
         return decision
     if receipt["result"] == "destination":
-        decision = {**decision, "status": "proven", "rule": "verified_balance_route", "rows": decision["candidates"]}
+        decision = {**decision, "status": "proven", "rule": "verified_balance_route", "rows": rows}
     return {**decision, "_route": receipt}
 
 
@@ -1379,16 +1384,17 @@ def _catch_up(case_id, *, report=True, end=None):
     return not waiting
 
 
-# What a step reads of a record beside its written facts: its ends, its clock, what it is counted with, and the
-# original rows that state it (their precision and order).
-_STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
-        m.kept_id,s.kept_id own_kept,p.rule='mutual_group' grouped,e.event_id,coalesce(l.links,0) links
-    from {flows} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
+# What a step reads of a record beside its written facts: its ends, its clock, what it is counted with or answered
+# one payment with, and the original rows that state it (their precision and order).
+_STANDING = f"""select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
+        m.kept_id,s.kept_id own_kept,p.rule='mutual_group' grouped,e.event_id,a.unit answered,coalesce(l.links,0) links
+    from {{flows}} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
     left join mirror_pairs p on p.case_id=m.case_id and p.flow_id=f.id
     left join same_side_folds s on s.case_id=m.case_id and s.flow_id=f.id
     left join (select flow_id,sum(hash(source_id,source_row,disposition)) links from flow_sources
                where case_id=? group by flow_id) l on l.flow_id=f.id
     left join event_members e on e.case_id=? and e.flow_id=f.id and e.status='confirmed'
+    left join {ledger_navigation.ANSWERED_ONE} a on a.case_id=f.case_id and a.flow_id=f.id
     where f.self_account in (select unnest(?::varchar[])) or f.payer_account in (select unnest(?::varchar[]))
        or f.payee_account in (select unnest(?::varchar[]))"""
 
@@ -1817,8 +1823,11 @@ def _ledger_end(case_id, account, anchor, direction, others_kind=frozenset()):
                 join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id where m.case_id=? and w.self_account=?
             union all select m.flow_id from event_members m join event_members o on o.case_id=m.case_id and o.event_id=m.event_id
                 join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id
-                where m.case_id=? and w.self_account=? and m.status='confirmed' and o.status='confirmed')""",
-        [case_id, account, account, edge, *ids, case_id, account, case_id, account]))
+                where m.case_id=? and w.self_account=? and m.status='confirmed' and o.status='confirmed'
+            union all select m.flow_id from {ledger_navigation.ANSWERED_ONE} m join {ledger_navigation.ANSWERED_ONE} o
+                on o.case_id=m.case_id and o.unit=m.unit and o.side<>m.side
+                join ledger_key_flows w on w.case_id=o.case_id and w.id=o.flow_id where m.case_id=? and w.self_account=?)""",
+        [case_id, account, account, edge, *ids, case_id, account, case_id, account, case_id, account]))
     if any((row["currency"] or currency) == currency for row in others):
         return {"state": "elsewhere"}
     rows_held, unread = _held_rows(case_id, account, zoned)
@@ -2014,6 +2023,7 @@ def traced_steps(case_id, canvas_id, anchor_id):
                           **({"party_basis": "judged", "answer": {"open": False, "party": True, "mark": _mark(None, receipt)}}
                              if receipt.get("judged") else
                              {"answer": {"open": True, "mark": ""}} if requests[direction]["pending_reason"] else {})})
+            _beyond(case_id, account, anchor, found[-1])
             continue
         decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
                     else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
@@ -2025,8 +2035,7 @@ def traced_steps(case_id, canvas_id, anchor_id):
             step["answer"] = {"open": False, "mark": _mark(judgment), "row_ids": [str(flow) for flow in judgment["chosen"] if flow != int(anchor_id)]}
         elif decision["status"] == "pending" and (judgment or requests[direction]["pending_reason"]):
             step["answer"] = {"open": True, "mark": _mark(judgment)}
-        if (direction == "target" and not judgment and decision["status"] == "pending"
-                and requests[direction]["origin"] == "user"):
+        if direction == "target" and not judgment and decision["status"] == "pending":
             from .decisions import trace_route
             if bounds := trace_route.conditional_range(case_id, int(anchor_id), decision["rule"]):
                 step.update(conditional_range=True, row_ids=bounds["row_ids"], proof=bounds["proof"])
@@ -2038,6 +2047,11 @@ def traced_steps(case_id, canvas_id, anchor_id):
                                if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
         if decision["status"] == "none" and decision["rule"] == ledger_navigation.RETAINED:
             step.update(basis=decision["rule"], until=decision["until"])
+            # What was paid after that is no destination the step draws. What the balances prove of it is shown.
+            if direction == "target" and (later := ledger_navigation.later_shares(case_id, account, decision.get("_from") or anchor)):
+                step.update(conditional_range=True, **later)
+        elif decision["status"] == "none" and decision["rule"] == ledger_navigation.COVERED:
+            step.update(basis=decision["rule"], debt=str(decision["debt"]))
         elif decision["status"] == "none" and decision["rule"] == ledger_navigation.SHARED:
             step.update(conditional_range=True, row_ids=decision["shared"], proof=decision["proof"])
         elif decision["status"] == "none":
@@ -2048,12 +2062,35 @@ def traced_steps(case_id, canvas_id, anchor_id):
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
             step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
             step["proof"] = ledger_navigation.proof(case_id, account, anchor, decision, direction)
+        _beyond(case_id, account, decision.get("_from") or anchor, step)
         if requests[direction]["origin"] == "auto":
             step["origin"] = "auto"
             if requests[direction]["withdrawn"]:
                 step["withdrawn"] = requests[direction]["withdrawn"]
         found.append(step)
     return found
+
+
+def _beyond(case_id, account, anchor, step):
+    """What the balances prove of the payments after those the step names, and whether anything of the receipt was left
+    for them. All parts proved of one receipt come from one reading, so they never exceed it together."""
+    if step["direction"] != "target" or not (proof := step.get("proof")) or step["status"] == "judged":
+        return
+    # A debt the receipt covered first is none of it that could go on.
+    amount, held = Decimal(str(anchor["amount"])), anchor.get("balance")
+    followed = min(amount, Decimal(str(held))) if held is not None and Decimal(str(held)) > 0 else amount
+    if proof.get("certain") and Decimal(proof["certain"]) == followed:
+        step["used_up"] = True
+        return
+    rest = []
+    if "used_up" not in step and (later := ledger_navigation.later_shares(case_id, account, anchor)):
+        step["used_up"] = later["used_up"]
+        if rest := [share for share in later["proof"]["allocations"] if share["flow_id"] not in step["row_ids"]]:
+            step["later"] = {"currency": later["proof"]["currency"], "allocations": rest}
+    # What is left out is said, unless nothing of the receipt was left for it.
+    if not step.get("used_up") and (left := ledger_navigation.payments_after(
+            case_id, account, anchor, {*step["row_ids"], *(share["flow_id"] for share in rest)})):
+        step["left_out"] = left
 
 
 def affirmed(case_id, canvas_id, flow_ids):
@@ -2135,8 +2172,10 @@ def _reachable(case_id, requests, changed, gone):
     for row in db.q(f"""select a.flow_id anchor_id,m.flow_id from {ledger_navigation.SAME_PAYMENT} a join {ledger_navigation.SAME_PAYMENT} m
                 on m.case_id=? and m.kept_id=a.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))
             union select a.flow_id,m.flow_id from event_members a join event_members m on m.case_id=? and m.event_id=a.event_id
-                where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'""",
-                    [*ids, *ids]):
+                where a.case_id=? and a.flow_id in (select unnest(?::bigint[])) and a.status='confirmed' and m.status='confirmed'
+            union select a.flow_id,m.flow_id from {ledger_navigation.ANSWERED_ONE} a join {ledger_navigation.ANSWERED_ONE} m
+                on m.case_id=? and m.unit=a.unit and m.side<>a.side where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))""",
+                    [*ids, *ids, *ids]):
         own_payment.setdefault(row["anchor_id"], set()).add(row["flow_id"])
     # The step of what another ledger books is read from the account's own record of it (ledger_navigation.own_record).
     stated = {}
@@ -2162,6 +2201,10 @@ def _reachable(case_id, requests, changed, gone):
         if not relevant:
             if touching and answered:
                 beyond.append((request, anchor, account))
+            continue
+        # Past a payment that was sent back the step reads on, however far that is.
+        if request["direction"] == "target" and ledger_navigation.returns(case_id, account):
+            found.append((request, anchor, account))
             continue
         # A row that waits is no record of a window: a whole ledger alone is read against it.
         place = beyond if answered and all(item.get("waiting") for item in relevant) else found
@@ -2277,7 +2320,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
     reach): a proven (or judged) step draws its records again, except those
     the user removed; an undecided one shows its dot; one whose drawn records
     were withdrawn (``gone``) and has nothing now shows a dot saying so
-    (``destination_withdrawn``). The steps' proven records are checked
+    (``destination_withdrawn``), and keeps it as long as it has nothing: a withdrawal decides a step several times. The steps' proven records are checked
     against their originals in one pass. With ``only``, just those
     ``(canvas, anchor, direction)``. More steps than ``limit`` are left to
     the background refresh. Returns how many automatic steps it
@@ -2320,6 +2363,8 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
         mark_stale(case_id)
         refresh_later(case_id)
         return 0
+    emptied = {(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
+        "select canvas_id,anchor_id,direction from trace_pending where case_id=? and reason='destination_withdrawn'", [case_id])}
     removals = {}
 
     def removed_on(canvas_id):
@@ -2360,7 +2405,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
                 and all(paid.get(flow) == account for flow in drawn)):
             record(case_id, canvas_id, anchor_id, direction, decision, [{"id": flow} for flow in drawn])
             continue
-        if decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])) and not automatic:
+        if decision["status"] == "none" and not automatic and (gone & set(drawn) or (canvas_id, anchor_id, direction) in emptied):
             decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
         elif automatic and decision["status"] == "none" and not decision.get("rule"):
             # Why an automatic step went is named, never the bare status (Mid 1 of the review of 88545dc).

@@ -1845,6 +1845,7 @@ def _traced(body):
                                         "range" if decision is not None and tracing.range_settled(decision) else
                                         "pending" if decision is not None and decision["status"] == "pending" else
                                         "retained_until" if decision is not None and decision["rule"] == ledger_navigation.RETAINED else
+                                        "debt_covered" if decision is not None and decision["rule"] == ledger_navigation.COVERED else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
                 if detail[-1]["reason"] == "pending":
                     # Where the dot is: the anchor's edge, or its own subtotal

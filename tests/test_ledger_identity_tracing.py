@@ -66,7 +66,10 @@ def test_a_step_stays_with_its_payment_when_a_table_prints_the_book_under_a_seco
     busy, payer, on = _busy(), "6217000000000099", "6217000000000777"
     stamp, _, side, first, balance, _ = busy[0]
     left, stamp, amount, number = balance - first * (1 if side == "贷" else -1), stamp - timedelta(hours=1), Decimal("777.77"), "SYN-IN-1"
-    rows = [(stamp, payer, "贷", amount, left + amount, number), (stamp + timedelta(minutes=2), on, "借", amount, left, "SYN-ON-1"), *busy]
+    # Nothing is in the account before the receipt: no older money can have paid the equal amount (2026-12-29).
+    rows = [(stamp, payer, "贷", amount, amount, number),
+            (stamp + timedelta(minutes=2), on, "借", amount, Decimal(0), "SYN-ON-1"),
+            (stamp + timedelta(minutes=5), "6217000000000888", "贷", left, left, "SYN-OLD-1"), *busy]
     cid, _ = _traced(client, make_case, _book("acc.csv", "本方账号", ACCOUNT, rows),
                      _book("payer.csv", "本方账号", payer, [(stamp, ACCOUNT, "借", amount, 5000 - amount, number)]))
     [anchor] = db.q_raw("select id from flows where case_id=? and self_account=?", [cid, payer])
@@ -81,6 +84,29 @@ def test_a_step_stays_with_its_payment_when_a_table_prints_the_book_under_a_seco
     assert after == before
     assert withdraw(client, cid, listed) == 200
     assert _settled(client, cid) == before
+
+
+@pytest.mark.parametrize("first", ["own", "listed"])
+def test_two_joined_exports_print_a_proved_payment_once_whichever_came_first(client, make_case, first):
+    from app import balance_chain
+    busy, payer, on = _busy(), "6217000000000099", "6217000000000777"
+    stamp, amount = busy[0][0] - timedelta(hours=1), Decimal("777.77")
+    opened = busy[0][4] - busy[0][3] * (1 if busy[0][2] == "贷" else -1)
+    rows = [(stamp, payer, "贷", amount, amount, "SYN-IN-1"), (stamp + timedelta(minutes=2), on, "借", amount, Decimal(0), "SYN-ON-1"),
+            (stamp + timedelta(minutes=5), "6217000000000888", "贷", opened, opened, "SYN-OLD-1"), *busy]
+    books = [_book("acc.csv", "本方账号", ACCOUNT, rows), _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows)])]
+    cid, _ = _traced(client, make_case, _book("payer.csv", "本方账号", payer, [(stamp, ACCOUNT, "借", amount, 5000 - amount, "SYN-IN-1")]),
+                     *(books if first == "own" else books[::-1]))
+    [anchor] = db.q_raw("select id from flows where case_id=? and self_account=?", [cid, payer])
+    trace(client, cid, anchor["id"])
+    assert (ACCOUNT, on, 1) in _settled(client, cid)[0]
+
+    # A pair held for a judgment is two rows until it is answered.
+    [fold, *_] = db.q_raw("select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null and leg<>flow_id order by 1", [cid])
+    both = {fold["flow_id"]: {}, fold["leg"]: {}}
+    assert set(balance_chain._read_once(cid, both)) == {fold["leg"]}
+    db.x("update ledger_leg_folds set held='open' where case_id=? and flow_id=?", [cid, fold["flow_id"]])
+    assert set(balance_chain._read_once(cid, both)) == set(both)
 
 
 def test_books_that_may_be_one_have_the_steps_decided_again_when_they_come_and_go(client, make_case, monkeypatch):

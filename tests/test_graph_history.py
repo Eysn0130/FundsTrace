@@ -4,7 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from app import main
+from test_balance_chain import imported
 from test_cases import insert_flow
+from test_proven_destinations import A, B, C, closed
 
 
 def tracked_ids(client, case_id, canvas_id=0):
@@ -148,18 +150,19 @@ def test_bulk_tracking_returns_complete_canvas_set_for_compensation(client, data
     case_id = make_case()
     canvas_id = create_canvas(client, case_id) if private_canvas else 0
     unrelated = insert_flow(database, case_id, flow_row, payer_account="SYN-C", payee_account="SYN-D")
-    # SYN-B's own record: of a receipt only the payer's ledger states, SYN-B's could not say what came after it.
-    anchor = insert_flow(database, case_id, flow_row, trade_no="SYN-ANCHOR", self_account="SYN-B")
-    next_flow = insert_flow(database, case_id, flow_row, trade_no="SYN-NEXT1", payer_account="SYN-B",
-                            payee_account="SYN-E", self_account="SYN-B", trade_time="2026-01-01 10:05:00")
-    # Another canvas's record of another relation: an equal second payment to SYN-B on its day, in a ledger
-    # not SYN-B's, would leave the step unproven (second external review of 2026-12-10, item 1).
+    # SYN-B's own ledger, imported: empty before the receipt and after the payment, so that its balances prove the step.
+    own = A
+    imported(client, case_id, closed(own, ("2026-01-01 10:00:00", B, "进", "123.45"), ("2026-01-01 10:05:00", C, "出", "123.45")))
+    anchor, next_flow = [database.q("select id from effective_flows where case_id=? and self_account=? and amount=123.45 and "
+                                    + end + "=?", [case_id, own, own])[0]["id"] for end in ("payee_account", "payer_account")]
+    # Another canvas's record of another relation: an equal second payment to that account on its day, in a ledger
+    # not its own, would leave the step unproven (second external review of 2026-12-10, item 1).
     excluded = insert_flow(database, case_id, flow_row, trade_no="SYN-OTHER-CANVAS", payer_account="SYN-F",
                            payee_account="SYN-G")
     other_canvas = create_canvas(client, case_id, "Other canvas")
     for target_canvas, ids in [(canvas_id, [unrelated]), (other_canvas, [excluded])]:
         assert client.post("/api/track", json={"case_id": case_id, "canvas_id": target_canvas, "flow_ids": ids}).status_code == 200
-    database.x("insert into main_accounts(case_id,account,name) values (?,'SYN-B','Synthetic recipient')", [case_id])
+    database.x("insert into main_accounts(case_id,account,name) values (?,?,'Synthetic recipient')", [case_id, own])
 
     response = client.post("/api/track/bulk", json={"case_id": case_id, "canvas_id": canvas_id,
                                                    "flow_ids": [str(anchor) if text_ids else anchor], "direction": "target", "x": 1})

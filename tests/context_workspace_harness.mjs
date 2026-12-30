@@ -327,6 +327,52 @@ test('a filter that leaves only part of an existing clue hides its complete scor
   assert.equal(h.trackCalls.length, 0);
 });
 
+test('a range is shown though a payment of it lies past the loaded rows, and a filter still hides it', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'none',rule:'retained_until',basis:'retained_until',until:'2026-10-18 08:00:00',
+    conditional_range:true,row_ids:['13','999'],proof:{grade:'balance_partial',score:70,sentence:'合计至少 0.20 来自本笔入账。',currency:'CNY',
+      allocations:[{flow_id:'13',lower:'0.20',upper:'0.60',source_row:7},{flow_id:'999',lower:'0.00',upper:'0.40',source_row:91}]}}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /原第 7 行/);
+  assert.match(h.element('ctxSuggest').innerHTML, /原第 91 行/);
+  h.network(async () => ({}));
+  await h.change('ctxEnd', '2026-10-17');
+  assert.doesNotMatch(h.element('ctxSuggest').innerHTML, /原第 91 行|合计至少/);
+});
+
+test('a receipt a debt swallowed says that nothing is left to follow', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'none',rule:'debt_covered',basis:'debt_covered',debt:'250.00'}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /全部用于抵欠款/);
+  assert.match(h.element('ctxSuggest').innerHTML, /250.00/);
+});
+
+test('a drawn payment names the later ones that hold a part of the receipt, and says when nothing is left', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'proven',rule:'verified_balance_route',row_ids:['13'],used_up:true,
+    proof:{grade:'balance_proven',score:100,sentence:'整笔来自本笔入账。',currency:'CNY'},
+    later:{currency:'CNY',allocations:[{flow_id:'999',lower:'55.00',upper:'60.00',source_row:91}]}}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /原第 91 行/);
+  assert.match(h.element('ctxSuggest').innerHTML, /再往后的支出与本笔无关/);
+});
+
+test('an automatic step that stays open says so in its review, or states its range though it was taken off the canvas', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{direction:'target',status:'pending',rule:'several_exact_amounts',origin:'auto'}];
+  await opened(h, data);
+  assert.match(h.element('ctxSuggest').innerHTML, /自动追踪未能认定本笔的去向，未画上图，待核。/);
+
+  const other = harness(), part = result();
+  part.review.trace_steps = [{direction:'target',status:'pending',rule:'balance_share',origin:'auto',withdrawn:'balance_share',
+    conditional_range:true,row_ids:['13'],proof:{grade:'balance_range',score:95,sentence:'至少一部分来自本笔入账。',currency:'CNY',
+      allocations:[{flow_id:'13',lower:'95.00',upper:'100.00',source_row:5}]}}];
+  await opened(other, part);
+  assert.match(other.element('ctxSuggest').innerHTML, /原第 5 行 · 本笔可分配 .*95\.00.*100\.00/);
+  assert.doesNotMatch(other.element('ctxSuggest').innerHTML, /自动追踪未能认定/);
+});
+
 test('screening out an anchor hides the aggregate judgment while source mode alone keeps it', async () => {
   const h = harness(), data = result();
   data.suggestions.sources[0].anchor_ids = ['12', '14'];

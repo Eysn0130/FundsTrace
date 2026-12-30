@@ -8835,19 +8835,30 @@ function renderSuggestions(rows) {
     }).join('');
     const settled = step?.status === 'none';
     const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true) || step?.conditional_range === true;
-    const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
-      && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
+    // A range draws nothing, and its payments may lie past the rows loaded here: only one filtered away hides it.
+    const inView = id => visible.has(String(id)) || reviewedRange && selection.mode !== (role === 'target' ? 'source' : 'target')
+      && !selection.data.rows.some(row => String(row.id) === String(id));
+    const proof = (step?.status === 'proven' && !step.withdrawn || reviewedRange) && visible.has(String(selection.flowId))
+      && step.row_ids?.length && step.row_ids.every(inView) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
       ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>'
-      : settled && step.until ? `<p class="sg-step-proof">本笔全额留存在账上，直到 ${esc(step.until)} 的下一笔转出。之后的去向待核。</p>` : '';
+      : settled && step.until ? `<p class="sg-step-proof">本笔全额留存在账上，直到 ${esc(step.until)} 的下一笔转出。之后的去向待核。</p>`
+        : settled && step.debt ? `<p class="sg-step-proof">入账前账上欠 ${moneyHtml(step.debt, selection.data.anchor.currency)}，本笔全部用于抵欠款，没有余下可追踪的金额。</p>` : '';
     const withdrawn = step?.rule === 'destination_withdrawn'
       ? `<p class="sg-step-proof">此前选定的${role === 'source' ? '入账' : '出账'}所属批次已撤回。</p>` : '';
     const grade = proof && Number.isInteger(proof.score) && proof.sentence
       ? `<p class="sg-step-proof"><b>${proof.grade === 'amount_match' ? '金额对应' : proof.grade === 'balance_partial' ? '部分对应' : proof.grade === 'balance_range' ? '区间已核实程度' : '余额核对'} ${esc(proof.score)} 分</b> · ${esc(proof.sentence)}</p>`
       : '';
-    const allocations = proof && reviewedRange && Array.isArray(proof.allocations)
-      ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row =>
-        `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, proof.currency)} 至 ${moneyHtml(row.upper, proof.currency)}</p>`).join('') : '';
+    // An automatic step that stays open is not drawn and may have no dot: it is said here, or nowhere.
+    const open = step?.origin === 'auto' && step.status === 'pending' && !grade && !refusal && !withdrawn
+      ? `<p class="sg-step-proof">自动追踪未能认定本笔的${role === 'source' ? '来源' : '去向'}，未画上图，待核。</p>` : '';
+    const share = (row, currency) =>
+      `<p class="sg-step-proof">原第 ${esc(row.source_row)} 行 · 本笔可分配 ${moneyHtml(row.lower, currency)} 至 ${moneyHtml(row.upper, currency)}</p>`;
+    const later = proof && step.later ? '<p class="sg-step-proof">之后的支出：</p>' + step.later.allocations.map(row => share(row, step.later.currency)).join('') : '';
+    const allocations = (proof && reviewedRange && Array.isArray(proof.allocations)
+      ? proof.allocations.filter(row => step.row_ids.includes(row.flow_id)).map(row => share(row, proof.currency)).join('') : '')
+      + later + (proof && step.used_up ? '<p class="sg-step-proof">本笔到此全部付出，再往后的支出与本笔无关。</p>'
+        : proof && step.left_out ? `<p class="sg-step-proof">再往后还有 ${esc(step.left_out)} 笔支出未列出，本笔在其中的份额待核。</p>` : '');
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
       : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
@@ -8862,7 +8873,7 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${open}${grade}${allocations}${observed}${list || (refusal || withdrawn || open || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
         step?.answer?.open ? traceAnswerMarkup(step.answer, role) : ''}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
@@ -11053,7 +11064,7 @@ function bindUI() {
         ...jsonOpts({ case_id: state.caseId, flow_ids: ids, direction: dir, x, canvas_id: state.canvasId || 0 }) });
       const dirLabel = dir === 'source' ? '来源' : '去向';
       const notMain = (r.skipped_not_main || []).length;
-      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && !['pending', 'retained_until', 'range'].includes(d.reason)).length;
+      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && !['pending', 'retained_until', 'range', 'debt_covered'].includes(d.reason)).length;
       const kept = (r.detail || []).filter(d => ['retained_until', 'range'].includes(d.reason)).length;
       const pendingRows = (r.detail || []).filter(d => d.reason === 'pending'), pending = pendingRows.length;
       // Where each dot is: the record's edge, or its own node's subtotal line
@@ -11066,6 +11077,8 @@ function bindUI() {
       if (r.undrawable?.count) msg += `；${r.undrawable.count} 条两端都没有可显示的账号，未追踪`;
       if (notMain) msg += `；${notMain} 条起点记录被跳过（${dirLabel === '来源' ? '付款' : '收款'}方不是主账号，无法追踪）`;
       if (zero) msg += `；${zero} 条起点记录在本方账单中无${dirLabel}流水（仅上图了该记录）`;
+      const covered = (r.detail || []).filter(d => d.reason === 'debt_covered').length;
+      if (covered) msg += `；${covered} 条起点记录全部用于抵欠款，没有余下可追踪的金额`;
       if (pending + kept) msg += `；${pending + kept} 条起点记录的${dirLabel}未能唯一认定，未上图`
         + (pending ? `，${kept ? `其中 ${pending} 条` : ''}已在${dotPlace}标出小黄点` : '');
       if (r.recorded_destination) msg += '。已找到共同下游原行，可在画布追踪核对查看资金上限。';

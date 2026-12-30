@@ -113,3 +113,30 @@ def test_a_register_that_comes_later_ties_the_accounts(client, make_case):
     assert _held(cid)
     client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
     assert not _held(cid)
+
+
+S = "100000000044440004"
+
+
+def _taken_back(own, card):
+    """Two records at 10:00 that take each other back: no balance of another ledger shows them."""
+    return [_row(own, card, "3 10:00:00", "出", "3.00", "", "T0"), _row(own, card, "3 10:01:00", "进", "3.00", "", "T1")]
+
+
+@pytest.mark.parametrize("parents,held", [((M,), False), ((A,), True), ((S,), False), ((M, A), True), (("1000000000****0003",), True)],
+                         ids=["another", "the_account", "itself", "two", "masked"])
+def test_a_subaccount_is_of_the_account_it_is_declared_under(client, make_case, parents, held):
+    """S writes a card the register gives to N, so whose it is stays open; the source writes the account it stands under."""
+    others = _taken_back(S, CARD_N) + _book(N, "") + _book(M, "")
+    cid = _case(client, make_case, others, [(N, CARD_N)])
+    accepted(client, cid, [("sub.csv", table("subaccount", [{"银行名称": "Synthetic bank", "开户账号": parent, "子账户账号": S}
+                                                            for parent in parents]))])
+    assert _held(cid) is held
+
+
+@pytest.mark.parametrize("own,card,held", [(N, CARD_N + "_1", False), (N, CARD_A + "_1", True), ("", CARD_N + "_1", True)],
+                         ids=["another", "the_account", "card_alone"])
+def test_a_card_numbered_within_is_read_with_the_account_written_beside_it(client, make_case, own, card, held):
+    """One of several books under a card. Which account it is of says the account in the same row, and nothing where there is none."""
+    others = _taken_back(own, card) + _book(N, CARD_N)
+    assert _held(_case(client, make_case, others, [(M, CARD_N), (M, CARD_N + "_1")] if own else [(N, CARD_N)])) is held
