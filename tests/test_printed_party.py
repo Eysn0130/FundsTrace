@@ -118,7 +118,7 @@ def left(printed, headings, cells, passed, noted=lambda n: True, **options):
 
 def test_what_is_no_plain_other_party_is_noted(printed):
     left(printed, ["实际收付方", "真实对手方"], lambda n: [f"虚构甲{n}", f"虚构乙{n}"], ["实际收付方", "真实对手方"])
-    for cell in ("合成甲", "合*甲", "*成甲", "网联清算有限公司", "货款", "冲正", "POS消费", "其他", "转账 消费"):  # The holder, a company, no name.
+    for cell in ("合成甲", "合*甲", "*成甲", "网联清算有限公司", "货款", "冲正", "POS消费", "其他", "转账 消费", "待确认", "见备注", "暂收款", "内部户", "部门2", "*先生"):  # The holder, a company, no name.
         left(printed, [REAL], lambda n: [cell], [REAL])
 
 
