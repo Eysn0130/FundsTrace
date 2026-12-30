@@ -108,3 +108,11 @@ def test_a_claim_of_a_later_file_undoes_the_set(client, make_case):
     cid, _, _ = _ran(client, make_case, _a(*THREE), _b(*GOT))
     accepted(client, cid, [_book(D, "", _got(15))], scope_bank=None)
     assert _facts(client, cid)[0] == []
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_set_of_which_one_payment_came_back_is_asked_about(client, make_case, back):
+    """The payer names the book. One of three payments comes back two days later: a stranger's receipt may stand in its place."""
+    paid = [_paid(day, B) for day in DAYS] + [("2041-03-18 10:00:00", "进", "", "300.00")] * back
+    cid, (rules, count, waiting), sets = _ran(client, make_case, _a(*paid), _b(*(_got(day, peer="") for day in DAYS)))
+    assert (rules, sets) == (([], []) if back else (["mutual_group"] * 3, [6])) and count == (7 if back else 3) and bool(waiting) is back

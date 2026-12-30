@@ -295,3 +295,59 @@ def test_a_number_that_meets_a_third_book_refuses_the_suggestion_and_not_the_que
     groups = _open(cid)
     couples = {couple["id"]: couple for couple in mirror_couples.summary(cid, groups).values()}
     assert _rules(cid) == [] and sorted((couple["payments"], couple["leaning"]) for couple in couples.values()) == [(4, False), (6, False)]
+
+
+def _beside_the_books(paid, got, amount="77.00"):
+    """The books of six days, and on a day of its own payments and receipts of one more amount, by their clocks."""
+    one, two = _books()
+    one[-1:-1] = [_row(A, B, -1, f"2041-03-20 {clock}", amount, "", f"SYN-EP{n}", account=X) for n, clock in enumerate(paid)]
+    two[-1:-1] = [_row(B, A, 1, f"2041-03-20 {clock}", amount, "", f"SYN-ER{n}", account=Y) for n, clock in enumerate(got)]
+    return one, two
+
+
+def _of(cid, amount="77.00"):
+    return [group for group in _open(cid) if group["facts"]["amount"] == amount]
+
+
+def test_as_many_payments_as_receipts_are_in_the_answer_in_the_order_of_time(client, make_case):
+    """Each receipt stands near two payments, so no pair is suggested for either; between these two books the order of time gives one for each."""
+    cid = _case(client, make_case, *_beside_the_books(("10:00:00", "10:03:00"), ("10:01:30", "10:04:30")))
+    [even], (rows, couple) = _of(cid), _asked(cid)
+    assert len(even["member_ids"]) == 4 and even["facts"]["pair_count"] == 0
+    assert rows == 16 and (couple["payments"], couple["uneven"], couple["unpaired"]) == (8, 0, 0) and couple["sums"][0]["amount"] == "499.00"
+    _answer(client, cid, "same").raise_for_status()
+    assert len(_rules(cid)) == 8 and _open(cid) == []
+    clocks = {frozenset(str(row[side])[11:] for side in ("one", "two")) for row in db.q_raw("""select f.trade_time one,p.trade_time two from mirror_pairs m
+        join flows f on f.id=m.flow_id join flows p on p.id=m.peer_id where m.case_id=? and f.amount=77 and m.flow_id<>m.peer_id""", [cid])}
+    assert clocks == {frozenset(("10:00:00", "10:01:30")), frozenset(("10:03:00", "10:04:30"))}
+
+
+def test_a_pair_told_apart_keeps_an_even_question_out_of_the_answer(client, make_case):
+    cid = _case(client, make_case, *_beside_the_books(("10:00:00", "10:03:00"), ("10:01:30", "10:04:30")))
+    [even] = _of(cid)
+    first = [min(even[side], key=lambda one: db.q_raw("select trade_time t from flows where id=?", [int(one)])[0]["t"]) for side in ("payer_ids", "payee_ids")]
+    _answer(client, cid, "separate", "pair", {**even, "member_ids": first}).raise_for_status()
+    _, couple = _asked(cid)
+    assert (couple["payments"], couple["uneven"], couple["unpaired"]) == (6, 0, 1)
+    _answer(client, cid, "same").raise_for_status()
+    assert len(_rules(cid)) == 6 and len(_of(cid)) == 1
+
+
+def test_a_payment_whose_receipt_has_a_nearer_one_is_named_as_left_over_and_asked_after_two(client, make_case):
+    cid = _case(client, make_case, *_beside_the_books(("10:00:00", "10:05:00"), ("10:00:40",)))
+    [near], (_, couple) = _of(cid), _asked(cid)
+    [late] = db.q_raw("select id from flows where case_id=? and trade_time='2041-03-20 10:05:00'", [cid])
+    assert len(near["member_ids"]) == 2 and near["facts"]["beside"] == [late["id"]] and (couple["payments"], couple["beside"]) == (7, 1)
+    _answer(client, cid, "separate").raise_for_status()
+    [again] = _of(cid)
+    assert str(late["id"]) in again["member_ids"] and db.q_raw("select 1 from mirror_decision_members where case_id=? and flow_id=?", [cid, late["id"]]) == []
+
+
+def test_a_question_refused_for_a_disputed_card_is_in_neither_the_number_nor_the_answer(client, make_case, monkeypatch):
+    cid = _case(client, make_case, *_books())
+    disputed = mirror_couples.stated(next(iter(mirror_couples.questions(cid, {_open(cid)[0]["group_key"]}).values()))[0])
+    monkeypatch.setattr(mirror_pairs, "refused_cards", lambda case_id, pairs: set(disputed) & set(pairs))
+    _, couple = _asked(cid)
+    assert (couple["questions"], couple["payments"], couple["disputed"]) == (6, 5, 1)
+    _answer(client, cid, "same").raise_for_status()
+    assert len(_rules(cid)) == 5 and len(_open(cid)) == 1

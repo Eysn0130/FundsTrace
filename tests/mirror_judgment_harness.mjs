@@ -789,6 +789,8 @@ test('the questions of two books are answered together once, and each stays by i
   assert.deepEqual(coupleButtons([coupled('g1', { ...COUPLE, uneven: 7, payments: 0, sums: [] })]).map(one => one.verdict), ['separate']);
   assert.deepEqual(coupleButtons([coupled('g1', { answered: 7 }, { verdict: 'separate' })]).map(one => one.verdict), ['open']);
   assert.equal(coupleButtons([coupled('g1', undefined)]).length, 0);
+  const kept = coupleButtons([coupled('g1', { ...COUPLE, uneven: 2, unpaired: 3, disputed: 1 })])[0].html;
+  assert.ok(kept.includes('2 处两侧条数不同、3 处时间或号码对不上、1 处号码归属有争议，仍须逐笔认定'));
   const vague = coupleButtons([coupled('g1', { ...COUPLE, uneven: 0, beside: 3, leaning: false })])[0].html;
   assert.ok(vague.includes('除金额和时间外没有别的依据') && vague.includes('另有 3 行同额流水') && !vague.includes('按建议配对'));
 });

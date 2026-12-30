@@ -152,7 +152,8 @@ from .table_import import _ISO_CURRENCIES
 # v84: equal payments between two whole books of which one names the other, as many as receipts and each beside its own, are
 # proved as a set by their count (mirror_named._sets). A pair of two books without a relation is asked about where each is the
 # only row the other may be: two such pairs within a minute, or one within three seconds (mirror_couples).
-POLICY = "ledger-mirror-pairs-v84"
+# v85: a payment whose amount comes back in the payer's own book is asked about, not joined by the name it writes (mirror_named).
+POLICY = "ledger-mirror-pairs-v85"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -6232,6 +6233,18 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
             "sources": sources, "kept": kept}
 
 
+def refused_cards(case_id, pairs):
+    """Of these (payment, receipt) pairs those the user's "same" is refused for: the card one of them writes is another account's."""
+    if not pairs:
+        return set()
+    tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw("select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
+    links = _card_links(case_id, [pair for pair in pairs if not tied & {pair, pair[::-1]}])
+    disputed = _disputed_cards(case_id, _answered_numbers(case_id, list(links)))
+    bound = _card_bindings(case_id, {card for card, _ in links.values()})
+    return {pair for pair, (card, account) in links.items()
+            if bound.get(card, {account}) - ({card} if (card, account) in disputed else set()) != {account}}
+
+
 def _checked_couple(case_id, group, named, verdict):
     """What one answer about two books states: the same of each of their open questions, as ``_checked`` has it for one of them.
     "Same" leaves out a question whose suggested pairs do not take in every record, and one ``_checked`` would refuse: they stay
@@ -6251,19 +6264,11 @@ def _checked_couple(case_id, group, named, verdict):
     asked = mirror_couples.questions(case_id, {group}).get(group, [])
     if named != next((set(one["sides"]) for one in asked if one["key"] == group), None):
         raise ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
-    chosen = [(one, [sorted(one["sides"])] if verdict == "separate" else
-               [tuple(sorted((int(pair["kept"]), int(pair["folded"])), key=lambda flow_id: one["sides"][flow_id] != "payer")) for pair in one["facts"]["pairs"]])
-              for one in asked if not one["oversize"] and (verdict == "separate" or mirror_couples.even(one["facts"]) and not one["facts"].get("answer_contradicted"))]
     against = {}
-    if verdict == "same":
-        pairs = [pair for _, stated in chosen for pair in stated]
-        tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw("select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
-        links = _card_links(case_id, [pair for pair in pairs if not tied & {pair, pair[::-1]}])
-        disputed = _disputed_cards(case_id, _answered_numbers(case_id, list(links)))
-        bound = _card_bindings(case_id, {card for card, _ in links.values()})
-        refused = {pair for pair, (card, account) in links.items()
-                   if bound.get(card, {account}) - ({card} if (card, account) in disputed else set()) != {account}}
-        chosen = [(one, stated) for one, stated in chosen if refused.isdisjoint(stated)]
+    if verdict == "separate":
+        chosen = [(one, [sorted(one["sides"])]) for one in asked if not one["oversize"]]
+    else:
+        chosen = [(one, mirror_couples.stated(one)) for one in mirror_couples.answerable(case_id, asked)[0]]
         against = mirror_cards.rivals(case_id, [pair for _, stated in chosen for pair in stated])
     if not chosen:
         raise ServiceError(409, "mirror_pair_scope_required", "这两本账之间没有可以一并认定的配对，请逐笔认定")
