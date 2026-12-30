@@ -2073,7 +2073,7 @@ def _proof(case_id, account, anchor, decision, direction):
     if len(clocks) != len(ids) or any(value is None for value in clocks.values()) or _dated(case_id, [
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
-    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
+    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False, once=True)
     if rows is None or told_by_balances(case_id, account, rows):
         return unverified()
     try:

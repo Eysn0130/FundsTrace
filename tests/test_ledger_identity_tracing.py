@@ -66,13 +66,16 @@ def test_a_step_stays_with_its_payment_when_a_table_prints_the_book_under_a_seco
     busy, payer, on = _busy(), "6217000000000099", "6217000000000777"
     stamp, _, side, first, balance, _ = busy[0]
     left, stamp, amount, number = balance - first * (1 if side == "贷" else -1), stamp - timedelta(hours=1), Decimal("777.77"), "SYN-IN-1"
-    rows = [(stamp, payer, "贷", amount, left + amount, number), (stamp + timedelta(minutes=2), on, "借", amount, left, "SYN-ON-1"), *busy]
+    # Nothing else was in the account, so the payment is made of the receipt (``ledger_navigation._by_balances``).
+    rows = [(stamp - timedelta(hours=2), "6217000000000793", "贷", Decimal(30), Decimal(30), "SYN-IN-0"),
+            (stamp - timedelta(hours=1), "6217000000000785", "借", Decimal(30), Decimal(0), "SYN-ON-0"), (stamp, payer, "贷", amount, amount, number), (stamp + timedelta(minutes=2), on, "借", amount, Decimal(0), "SYN-ON-1"),
+            (stamp + timedelta(minutes=9), "6217000000000785", "贷", left, left, "SYN-IN-2"), *busy]
     cid, _ = _traced(client, make_case, _book("acc.csv", "本方账号", ACCOUNT, rows),
                      _book("payer.csv", "本方账号", payer, [(stamp, ACCOUNT, "借", amount, 5000 - amount, number)]))
     [anchor] = db.q_raw("select id from flows where case_id=? and self_account=?", [cid, payer])
     trace(client, cid, anchor["id"])
     before = _settled(client, cid)
-    listed = register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:30] + rows[31:] if short else rows)]))
+    listed = register(client, cid, _sheet("listed.csv", [(ACCOUNT, rows), (THIRD, rows[:33] + rows[34:] if short else rows)]))
     after = _settled(client, cid)
     verdicts = {row["verdict"] for row in db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid])}
     assert ("counted_once" if short else "same") in verdicts
