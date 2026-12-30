@@ -1166,3 +1166,9 @@ Verified d9d87c9a813fb45da4c530d866b45ba140f5fab5. A cold opening_practice repro
 opening_checks --record verified all five ordinary histories and the separate cancellation. It refused 206 mutations including 48 changes with recalculated cold digests, changes to all eight final physical cells and forged proof, scope and lifecycle records. Receipt 6bb681103a2d87eceaf62f6d032377d7d51bbdeaed5372ca5b69c60f2af02337. Checked the closed list of twenty files and 68 public book fingerprints. See OPENING_STUDY.md for the predeclared independent twenty-position design. No enrolled draw or application yet.
 
 Next read the controls from the verified commit, enroll the synthetic comparison once, and publish the commitments before starting any application stage.
+
+### Separate synthetic opening enrollment · 2026-12-30 06:47 UTC
+
+Verified 4061c155dc5e9026abd1524c34075a23ca42bd9e. opening_checks reproduced the complete public controls. opening_trial --prepare ran once and committed the fresh source and salted reference by digest under the predeclared protocol. Plan 571cf4fcae2cea4ddf487b3fecadd72cff0932d1cf655f080f9535c2653639c4. All twenty book fingerprints are distinct and disjoint from the public development list. Keep unseen inputs, order, reference, logs and per-position records in the isolated store. No reference lookup or inference. All original papers, scores and first failures stay intact.
+
+Next verify the plan on the remote, start apply once and follow the durable lifecycle markers through cold, retire and empty. Preserve any interruption in place. Do not infer lack of a start from this note alone.
