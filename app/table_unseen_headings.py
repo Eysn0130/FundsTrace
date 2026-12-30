@@ -760,7 +760,8 @@ def opening_way(parser, rows, header, candidates):
     if down == up:
         return {}
     line, amount, balance, printed = lines[0] if down else lines[-1]
-    if len(before) == 1 and None not in {one[3] for one in lines} and all(abs(one[2] - one[3]) == one[1] for one in lines):
+    if len(before) == 1 and None not in {one[3] for one in lines} and all(abs(one[2] - one[3]) == one[1] for one in lines
+                                                                       ) and not _unread_way(parser, rows, lines, candidates):
         stated.add(printed)
     if len(stated) != 1 or None in stated:
         return {}
@@ -768,6 +769,16 @@ def opening_way(parser, rows, header, candidates):
     return {line: "in" if balance > opening else "out"} if abs(balance - opening) == amount else {}
 
 
+def _unread_way(parser, rows, lines, candidates):
+    """Whether a column nobody reads writes 借 or 贷, 收 or 支 in the payments (本账借贷标记): it is asked about, and held
+    against every balance (import_proofs), before anything is told without it."""
+    read = {item["index"] for items in candidates.values() for item in items if item.get("index") is not None}
+    payments = [rows[one[0] - 1] for one in lines]
+    return any((said := {text for row in payments if at < len(row) and (text := parser._text(row[at]).strip())}) and all(
+        _WAY_WORD.fullmatch(text) for text in said) for at in range(max(map(len, payments))) if at not in read)
+
+
+_WAY_WORD = re.compile(r"[借贷貸收支付出入进進来來往]方?|收入|支出|转入|转出|dr\.?|cr\.?|d|c|debit|credit|in|out", re.I)
 _OPENS_WITH = re.compile(r"(?:期初|上期|上日|昨日|上月|承前|承前页|上页|起始)(?:账户|帐户)?(?:余额|餘額|结余|結餘|结存|結存)\s*(?::\s*([-+]?[0-9][0-9,]*(?:\.[0-9]+)?)?)?\s*元?")
 _BOOKED_AT = re.compile("[入记過过][账帐](?:日期?|时间|日期时间)")
 

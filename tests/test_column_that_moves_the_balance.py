@@ -212,6 +212,11 @@ def test_the_balance_printed_before_the_first_payment_tells_its_way(upload):  # 
     rows = [[row[0], row[2], format(Decimal(row[3]) - Decimal(move), ".2f"), *row[3:]] for row, move in zip(ledger(), MOVES)]
     above = [["虚构商业银行 账户交易明细"], TITLE[1]]
     assert sums(upload(head, *rows, above=above)[0]) == TRUE
+    # A column of sides nobody reads is asked about first, whether it fits the balances or not.
+    for turned in (False, True):
+        flagged = [[*row, "贷" if (Decimal(move) > 0) != turned else "借"] for row, move in zip(rows, MOVES)]
+        counted, waits, _ = upload([*head, "本账借贷标记"], *flagged, above=above)
+        assert 1 not in counted and 1 in waits, turned
     # One that does not fit its own row is a balance of something else.
     rows[4][2] = "1.00"
     counted, waits, _ = upload(head, *rows, above=above)
