@@ -44,6 +44,20 @@ def install(connection, qualified, case_projection, key_projection, ledger_chang
     connection.execute("create or replace macro scoped_mirror_keys(cid,excluded_ids) as table "
                        + qualified(connection, sql))
 
+    # For pair display the original cell, each displayed spelling and
+    # the effective account are separate. Even without aliases, apply
+    # all ledger restatements and internal movements to the keys.
+    members = """with keyed as (
+        select f.*, f.payer_account raw_payer_account, f.payee_account raw_payee_account,
+               f.self_account raw_self_account, f.payer_account payer_display_account,
+               f.payee_account payee_display_account, f.self_account self_display_account,
+               null::varchar payer_card, null::varchar payee_card, null::varchar self_card,
+               null::varchar self_source_card, ot.direction _moved, ot.own _own
+        from case_uncancelled_flows(cid) f
+        left join own_transfers ot on ot.case_id=f.case_id and ot.flow_id=f.id)"""
+    sql = own_transfers.sql_projection(members + ledger_changes)
+    connection.execute("create or replace macro unmapped_pair_rows(cid) as table " + qualified(connection, sql))
+
 
 def _connection():
     from . import db
@@ -112,6 +126,34 @@ def source_cache(case_id):
         return snapshot.cache
 
 
+def _has_mappings(case_id):
+    from . import db
+    # The card view can emit nothing without either an original card
+    # or a live mirror alias. Test both before building its joins.
+    return bool(db.q_raw("""select 1 from account_spellings where case_id=?
+             union all select 1 from account_partials where case_id=?
+             union all select 1 from resolved_endpoints where case_id=?
+             union all select 1 from mirror_card_aliases where case_id=?
+             union all select 1 from flow_source_cards where case_id=? limit 1""", [case_id] * 5))
+
+
+def pair_members(case_id, ids):
+    """Projection for exactly these IDs, only under the caller's current view."""
+    from . import counterparty, db
+    if native.core is None or _connection() is None or not ids or len(ids) > _MAX_EXCLUDED:
+        return
+    if _has_mappings(case_id) or db.q_raw("""select 1 from import_records
+            where case_id=? and disposition='cancelled' limit 1""", [case_id]):
+        return
+    if db.q_raw(f"""select 1 from flows where case_id=? and id in (select unnest(?::bigint[]))
+             and id between ?::bigint and ?::bigint
+             and ({counterparty.sql_is_placeholder("payer_account")}
+                or {counterparty.sql_is_placeholder("payee_account")}) limit 1""",
+                [case_id, ids, ids[0], ids[-1]]):
+        return
+    return f"unmapped_pair_rows({int(case_id)})"
+
+
 def unmapped(case_id, *, mirror=False):
     """Exact keys in a fixed source scope, for immediate use under its lock.
 
@@ -124,13 +166,7 @@ def unmapped(case_id, *, mirror=False):
     snapshot = _binding(case_id)
     if not snapshot or not native.core:
         return
-    # The card view can emit nothing without either an original card
-    # or a live mirror alias. Test both before building its joins.
-    if db.q_raw("""select 1 from account_spellings where case_id=?
-             union all select 1 from account_partials where case_id=?
-             union all select 1 from resolved_endpoints where case_id=?
-             union all select 1 from mirror_card_aliases where case_id=?
-             union all select 1 from flow_source_cards where case_id=? limit 1""", [case_id] * 5):
+    if _has_mappings(case_id):
         return
     if "placeholders" not in snapshot.cache:
         # A non-zero ASCII digit survives removal of punctuation. It

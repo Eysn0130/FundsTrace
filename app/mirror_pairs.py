@@ -4740,7 +4740,9 @@ def _member_rows(case_id, flow_ids):
     ids = sorted(flow_ids)
     if not ids:
         return {}
-    return {row["id"]: row for row in db.q_raw(_ROW_SQL.format(flows=db.case_flows(case_id)), [case_id, ids, ids[0], ids[-1]])}
+    from . import financial_membership
+    flows = financial_membership.pair_members(case_id, ids) or db.case_flows(case_id)
+    return {row["id"]: row for row in db.q_raw(_ROW_SQL.format(flows=flows), [case_id, ids, ids[0], ids[-1]])}
 
 
 PAIR_PAGE = 20
@@ -5190,6 +5192,7 @@ def _pair_row(row, source=None):
             "source_row": source.get("source_row")}
 
 
+@db.read_lock()
 def pair_page(case_id, group_key, offset=0, limit=PAIR_PAGE, anchor=None):
     """One page of a pending group's candidate pairs, for naming one pair.
 
