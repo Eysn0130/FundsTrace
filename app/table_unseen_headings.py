@@ -8,6 +8,7 @@ from collections import Counter
 import datetime as dt
 from decimal import Decimal
 from functools import lru_cache, partial
+import json
 import re
 import unicodedata
 
@@ -882,6 +883,28 @@ def owner_above(parser, preamble, candidates, rows):
 
 
 UNREAD_COLUMNS = "unread_columns"
+_UNREAD_LIMIT = 1000  # A package keeps 1,024 bytes of such a note, and a Chinese character takes three.
+
+
+def unread_note(columns):
+    """The unread columns of one table, ``[(number, heading)]``, as its first payment keeps them: as many as fit, and how many there are."""
+    kept, note = len(columns), ""
+    while len((note := json.dumps({"columns": columns[:kept], "total": len(columns)}, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")) > _UNREAD_LIMIT:
+        kept -= 1
+    return note
+
+
+def read_unread_note(value):
+    """``([(number, heading)], how many there are)`` of such a note, None where it is none."""
+    try:
+        note = json.loads(value)
+    except (RecursionError, TypeError, ValueError):
+        return None
+    if not (isinstance(note, dict) and set(note) == {"columns", "total"} and isinstance(note["columns"], list) and type(note["total"]) is int and all(
+            isinstance(entry, list) and len(entry) == 2 and type(entry[0]) is int and entry[0] > 0 and isinstance(entry[1], str) for entry in note["columns"])
+            and note["total"] >= len(note["columns"])):
+        return None
+    return [tuple(entry) for entry in note["columns"]], note["total"]
 
 
 class Unsaid:
@@ -891,6 +914,8 @@ class Unsaid:
 
     def __init__(self, parser):
         self.parser, self.regions, self.places, self.numbers, self.remarks = parser, {}, {}, set(), {}
+        self.printed = {}  # {(member, header row): what the table prints of its other parties (table_printed_party)}
+        self.turns = []  # [(first counted record, its table)] wherever a member goes on with another table
 
     def region(self, path, header_row, headers, candidates, rows):
         """The columns of this table no rule reads, and which of them may tell of the outcome."""
@@ -992,6 +1017,8 @@ class Unsaid:
 
     def counted(self, record, result, row, region, candidates):
         """Note a counted row where its table leaves something to ask."""
+        if not self.turns or self.turns[-1][1] is not region:
+            self.turns.append((record, region))
         own, payer, payee = (result.get(field) or "" for field in ("self_account", "payer_account", "payee_account"))
         if not own:
             region["ended"] += 1
@@ -1031,12 +1058,16 @@ class Unsaid:
     def finish(self, plan, write):
         """Put the questions on the rows that count, and name the unread columns of each table."""
         sign, status = self.parser.table_amount_sign, self.parser.table_status
-        documents = {item["member_path"]: item for item in plan["documents"]}
+        documents, unread = {item["member_path"]: item for item in plan["documents"]}, {}
         for region in self.regions.values():
             document = documents.get(region["path"])
-            if document is not None and region["left"]:
+            printed = [reading for place, reading in self.printed.items() if self.places.get(place) is region]
+            passed = {index: heading for reading in printed for index, heading in reading.unread.items()}
+            left = {**{index: heading for index, heading in region["left"].items() if not any(index in reading.used for reading in printed)}, **passed}
+            if document is not None and left:
                 document.setdefault(UNREAD_COLUMNS, []).extend(
-                    {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in list(region["left"].items())[:64])
+                    {"header_row": region["header"], "column": index + 1, "heading": heading[:40]} for index, heading in sorted(left.items())[:64])
+                unread[region["path"], region["header"]] = [[index + 1, heading if len(heading) <= 40 else heading[:39] + "…"] for index, heading in sorted(left.items())]
             if region["ended"] > 1 and region["first"][1]:
                 record, cells = region["first"]
                 write(record, sign.PARTY_FIELD, sign.question({f"column_{cell['column']}" for cell in cells}, cells, sign.OWN_OPEN_REASON, field="party"))
@@ -1051,6 +1082,11 @@ class Unsaid:
                 heading = region["read"][index][1] if index in region["read"] else region["left"].get(index, "")
                 cell = {"role": "status", "column": index + 1, "heading": heading[:40], "raw": text[:80]}
                 write(record, sign.QUESTION, sign.question({"counted", "not_counted"}, [cell], status.LOST_REMARK_REASON if index in region["lost"] else status.SENTENCE_REASON if index in region["said"] else status.UNREAD_REVERSAL_REASON, field="status"))
+        # The list above stays with the import. The first payment of each table takes it along when the case is exported.
+        said = {path for path, _header in unread}
+        for record, region in self.turns:
+            if region["path"] in said:
+                write(record, UNREAD_COLUMNS, unread_note(unread.get((region["path"], region["header"]), [])))
 
 
 def _of_else(sign, text):

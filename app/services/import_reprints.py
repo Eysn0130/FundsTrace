@@ -20,8 +20,9 @@ import datetime as dt
 import json
 import re
 
-from app import balance_chain, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
+from app import balance_chain, counterparty, db, evidence_resolution, import_validation, importer, interval_walk, posting_prints, same_ledger_repeat, source_ledger, table_amount_sign as sign, table_import as table
 from app import time_precision
+from app.table_printed_party import clearer
 from . import import_posting_overlap as overlap
 
 PLAN_KEY = "_relisted_rows"
@@ -1053,12 +1054,19 @@ def _by_cells(case, plan, by_position, session, snapshot, excluded):
     return found
 
 
+def _party_account(row):
+    """The other party's account of a row. A cell that stands for none (an exported null, 无, -) names nobody, as a blank one."""
+    account = row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or ""
+    return account if counterparty.given(account) else ""
+
+
 def _written(row, still=frozenset()):
     """What a row writes beside its own account, moment, amount and side (``posting_prints.agree``)."""
     other = "payee" if _own_side(row) == "payer" else "payer"
     balance, number = row.get("balance"), overlap._number_reading(overlap.stated_trade_no(row))
+    name = row.get(other + "_name") or ""
     return {"own": {own_of(row)},
-            "number": number, "digits": overlap._merged(number), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
+            "number": number, "digits": overlap._merged(number), "account": _party_account(row), "name": name if counterparty.given(name, name=True) else "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
@@ -1159,8 +1167,10 @@ def candidates(case, incoming, history, replays):
                [row.get("trade_time_utc") or row["trade_time"] for row in wanted], [row["amount"] for row in wanted],
                [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
-               [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
+               [_party_account(row) for row in wanted],
                [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
+    named = lambda row: (row.get("payee_name" if _own_side(row) == "payer" else "payer_name") or "")
+    companies = {row["_source_row"] for row in wanted if named(row) and clearer(named(row))}
     asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                      unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
                      unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
@@ -1168,6 +1178,7 @@ def candidates(case, incoming, history, replays):
     booked = """(v.trade_time_utc is not null)=w.utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
               and v.amount=w.amt and v.currency=w.cur and v.self_account=w.own and (v.payer_account=v.self_account)=w.paid"""
     there = "case when w.paid then v.payee_account else v.payer_account end"
+    there = f"(case when {counterparty.sql_given(f'({there})')} then {there} else '' end)"
     # A crowd: rows and flows of one account, moment, amount and side that could make more pairs than are compared.
     # They are never paired in the database, whose work would grow with the square of their number.
     crowds = {row["crowd"]: row["rows_of"] for row in db.q_raw(f"""
@@ -1179,10 +1190,12 @@ def candidates(case, incoming, history, replays):
         apart = [[value for pos, value in zip(columns[0], column) if pos in crowded] for column in columns]
         columns = [[value for pos, value in zip(columns[0], column) if pos not in crowded] for column in columns]
         pairs = _crowd_pairs(
-            crowds, {row["pos"]: row for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
-            db.q_raw(f"""with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
-                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number
-                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case]))
+            # The payment company one of the two names is no other counterparty (posting_prints.agree): as if it were not written.
+            crowds, {row["pos"]: {**row, "other": "" if row["pos"] in companies else row["other"]} for row in db.q_raw(f"with {asked} select pos,bal,other,number from w", apart)},
+            [{**row, "other": "" if row["name"] and clearer(row["name"]) else row["other"]} for row in db.q_raw(f"""
+                         with {asked}, same as (select utc,tm,amt,cur,own,paid,min(pos) crowd from w group by all)
+                         select w.crowd,v.id,v.balance bal,{there} other,v.trade_no number,case when w.paid then v.payee_name else v.payer_name end "name"
+                         from flows v join same w on {booked} where v.case_id=? order by v.id""", [*apart, case])])
         flows = {row["id"]: row for row in db.q_raw(
             f"select id,{','.join(FIELDS)} from flows where case_id=? and id in (select unnest(?::bigint[]))",
             [case, sorted({flow for _, flow in pairs})])} if pairs else {}
@@ -1191,12 +1204,16 @@ def candidates(case, incoming, history, replays):
     if columns[0]:
         for row in db.q_raw(f"""
                 with {asked}
-                select w.pos,v.id,{",".join("v." + name for name in FIELDS)}
+                select w.pos,v.id,(w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal) meets,
+                       {",".join("v." + name for name in FIELDS)}
                 from flows v join w on {booked}
                 where v.case_id=? and (v.balance is null or w.bal is null or v.balance=w.bal)
-                  and (w.other='' or {there} in ('',w.other) or w.number<>'' and v.trade_no=w.number and v.balance=w.bal)""",
+                  and (w.other='' or {there} in ('',w.other) or v.balance=w.bal or w.number<>'' and v.trade_no=w.number)""",
                             [*columns, case]):
-            found[row.pop("pos")][row["id"]] = row
+            pos, meets, name = row.pop("pos"), row.pop("meets"), named(row)
+            # The payment company one of the two names is no other counterparty, beside one number or balance (posting_prints.agree).
+            if meets or bool(name and clearer(name)) != (pos in companies):
+                found[pos][row["id"]] = row
     return found
 
 
@@ -1678,6 +1695,13 @@ def one_by_balance(case, pairs, vouched=()):
                 return True
         return False
     return {pair for pair in pairs if written.keys() >= set(pair) and one(*pair)}
+
+
+def unmoved(case, accounts):
+    """Own accounts of the case whose written balance never follows their postings (``still_accounts``)."""
+    return {row["own"] for row in db.q_raw("""select self_account own from flows where case_id=? and self_account in (select unnest(?::varchar[]))
+        and balance is not null and amount<>0 group by 1 having min(balance)=max(balance) and (max(balance)=0
+          or count(distinct (trade_time_utc is not null,coalesce(trade_time_utc,trade_time),amount,payer_account=self_account))>1)""", [case, sorted(accounts)])}
 
 
 def balance_tells_nothing(case, by_position, positions, excluded=()):

@@ -18,6 +18,7 @@ import unicodedata
 from functools import lru_cache
 
 from . import counterparty, db
+from .table_printed_party import clearer
 
 SCHEMA = """create table if not exists counterparty_copies (
     case_id integer not null, flow_id bigint not null, side varchar not null, account varchar not null, name varchar not null,
@@ -389,7 +390,10 @@ def _party(own, prints, cells, linked, holders_of):
     the one the numbered rows do. ``others``: the numbers not drawn."""
     from .account_keys import FULL_DIGITS, partial_number
     [[own]] = own
-
+    # A payment company that one print names is no other party beside the one another names (posting_prints.agree).
+    if any(name and not clearer(name) for _, name in prints) and (companies := {(account, name) for account, name in prints if name and clearer(name)}):
+        through = {account for account, _ in companies}
+        prints = [(account, name) for account, name in prints if (account, name) not in companies and (name or account not in through)]
 
     def owned(account):
         """Whether it is an own account of the case."""

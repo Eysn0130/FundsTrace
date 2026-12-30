@@ -32,6 +32,8 @@ import hashlib
 import re
 import unicodedata
 
+from .table_printed_party import clearer
+
 # So many rows proved to be listed twice show that the table lists its rows again: a row of it whose neighbours
 # are missing is one of them too. A stretch listed again shows this many different balances. Rows that write no balance have only their
 # seconds, and accounts that a schedule pays show the same seconds month after month: they need more.
@@ -405,6 +407,16 @@ def joined(rows):
     return said
 
 
+def _beside_a_company(one, other):
+    """Both rows, a payment company or clearing account named by one of them left blank where the other names somebody
+    else: a book may print the company a payment went through or the party it was for. Two companies stay two. That makes no
+    two rows one payment: an equal, moving balance or the same transaction number has to (ruling of 2026-12-29)."""
+    if one["name"] and other["name"] and one["name"] != other["name"] and (company := clearer(one["name"])) != clearer(other["name"]):
+        blank = {"name": "", "account": ""}
+        return ({**one, **blank}, other) if company else (one, {**other, **blank})
+    return one, other
+
+
 def named_apart(one, other):
     """Whether two rows name two counterparties: by account, or by name where one of them writes no account."""
     return bool(one["account"] and other["account"] and one["account"] != other["account"]
@@ -428,7 +440,7 @@ def agree_all(row, rows):
     reasons = [agree(row, one) for one in every]
     for proof in ("posting", "number", "balance"):
         if proof in reasons:
-            if proof != "posting" and any(named_apart(row, one) for one in every) and not any(
+            if proof != "posting" and any(named_apart(*_beside_a_company(row, one)) for one in every) and not any(
                     named_apart(one, other) for one, other in combinations(rows, 2)):
                 return None
             return proof
@@ -465,11 +477,13 @@ def agree(one, other):
     second's to be told by a "text", and numbers that only leading zeros tell apart prove nothing by themselves.
     Without a number or a balance two summaries that both rows write leave them unlike, and nothing proves them one:
     both count and are asked (ruling of 2026-12-25). It is not the summary that proves a second posting. One that adds
-    the text of a further column (``；``) to the other's is not unlike it.
+    the text of a further column (``；``) to the other's is not unlike it. The payment company one row names beside
+    the party the other names is no other counterparty (2026-12-29).
     """
     def apart(left, right):
         return bool(left and right and left != right)
 
+    written, (one, other) = (one, other), _beside_a_company(one, other)
     balances = one["balance"], other["balance"]
     if apart(one["digits"], other["digits"]) or None not in balances and balances[0] != balances[1]:
         return None
@@ -483,6 +497,8 @@ def agree(one, other):
     # An account paid out ends at zero after any payment: that balance alone names none.
     if number or balance and balances[0]:
         return "number" if number else "balance"
+    if (one, other) != written:
+        return None  # Second and amount alone: both count.
     # A number that only one row writes may be another posting's (B1): both count, and are asked.
     if one["number"] or other["number"] or named:
         return None
