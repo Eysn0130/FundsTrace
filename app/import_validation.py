@@ -136,9 +136,11 @@ def _facts(row):
                    _money(row["amount"]), _money(row.get("balance"), nullable=True)])
     from .services.import_posting_overlap import is_placeholder
     # The duplicate decision's reading (F77): a placeholder transaction number
-    # is a blank one. Compared only where a duplicate links a stored flow.
-    stated = facts if not texts[0] or not is_placeholder(texts[0]) else _hash(
-        [*extra, timestamp.isoformat(timespec="microseconds"), "", *texts[1:],
+    # is a blank one. Compared only where a duplicate links a stored flow. So is a time in China's clock, whichever
+    # offset either print writes it with.
+    placeholder = bool(texts[0]) and is_placeholder(texts[0])
+    stated = facts if not placeholder and (utc is not None or not extra) else _hash(
+        [*(extra if utc is not None else ()), timestamp.isoformat(timespec="microseconds"), "" if placeholder else texts[0], *texts[1:],
          _money(row["amount"]), _money(row.get("balance"), nullable=True)])
     return facts, _hash([_text(row.get("self_account")), _text(row.get("self_name"))]), stated
 
