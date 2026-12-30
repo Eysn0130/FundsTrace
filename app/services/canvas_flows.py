@@ -1747,7 +1747,7 @@ class Flows:
         if state != "settled":
             return "各份流水的比对未完成，这里的笔数和合计尚未确认。", True
         rows = db.execute(_BASE + f"""select b.flow_no,coalesce(b.fact_key,'flow:'||b.flow_no),p.kind||':'||p.group_key
-            from base b join pending_members p on p.flow_no=b.flow_no where {where} order by all""", params).fetchall()
+            from (select * from base where {where}) b join pending_members p on p.flow_no=b.flow_no order by all""", params).fetchall()
         if not rows and not part:
             return "", False
         payments, groups = {}, {}

@@ -958,7 +958,8 @@ def test_what_the_canvas_in_front_shows_is_told_where_it_is_less(client, two):
     rows = {row["id"]: row for row in reference.rows(db, two)}
     [large] = [flow for flow, row in rows.items() if row["amount"] == "120000.00"]
     db.x("delete from tracked_flows where case_id=? and flow_id=?", [two, large])
-    assert first(asker(two)(**given)).endswith("当前画布上显示 2 笔，合计 CNY 16,000.00。")
+    assert first(asker(two)(**given)).endswith(
+        "当前画布上显示 2 笔，合计 CNY 16,000.00。其中 1 组待核，暂按原样分别计。已确认 1 笔 CNY 8,000.00，待认定 1 笔 CNY 8,000.00。")
     assert first(asker(two)()).endswith("当前画布上显示 7 笔。")
     db.x("delete from tracked_flows where case_id=? and flow_id not in (select id from flows where case_id=? and amount=70000)", [two, two])
     assert first(asker(two)(**given)).endswith("当前画布上没有显示这些流水。")
