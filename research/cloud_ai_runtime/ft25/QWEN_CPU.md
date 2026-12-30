@@ -380,3 +380,40 @@ Only the last two commands need the staged CLI, prepared idle CPU
 host and an unused private directory for collection. The four clock
 checks include all allowed integer milliseconds, the submillisecond
 refusal, changed receipts and the full separate registration.
+
+## V10.1 host and parity checks
+
+The [new entry point](qcpu_ms_live.py) records the handoff time and
+passes whole milliseconds directly to the unmodified CLI process.
+The [collector](qcpu_ms_box.py) compares the source of the launcher
+and stage with the original functions before use. The only permitted
+launch edits pass the integer, retain the original remaining seconds
+for the host clock and record the two values. The outer host and
+collector functions, scoring arithmetic and comparison rule must
+match source text. The other score helpers are the original functions.
+Neither original module is patched. A distinct schema and separate
+storage bind the original failure receipt, startup controls, plan
+and actual host version. All earlier binaries stay unchanged.
+
+[The observer](qcpu_ms_observe.py) checks that each measured handoff
+followed stage readiness, preceded serialization and preserved the
+original remaining nanoseconds. The [public reader](qcpu_ms_verify.py)
+also recomputes the whole milliseconds and both stage limits. There
+were 31 focused checks including six [new controls](test_qcpu_ms.py).
+Run the live startup check from an idle prepared host with the
+original Rust roots. It must reach the blocked chat through the
+new CLI adapter without dispatching model work. Collect only after
+that check succeeds. Use unused private folders, preserve any partial,
+verify all 16 stamps before readback and never pool the two series.
+
+```sh
+set -eC
+umask 077
+test "$(git rev-parse HEAD)" = "$host"
+python3 -B "$P/ft25/test_qcpu_ms.py"
+python3 -B "$P/ft25/qcpu_ms_box.py" check "$R"
+python3 -B "$P/ft25/qcpu_ms_box.py" proof "$R"
+python3 -B "$P/ft25/qcpu_ms_box.py" run "$R" "$host"
+python3 -B "$P/ft25/qcpu_ms_box.py" boundary "$R" "$host"
+python3 -B "$P/ft25/qcpu_ms_observe.py" "$R" "$host" > "$R/ft25/qcpu_ms.public"
+```

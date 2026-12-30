@@ -25,17 +25,18 @@ Check Cloud 2 DSH_REPLAY.md by pinned SHA at milestones. Use no sealed
 data or keys. Publish runtime observations only. Cloud 2 verifies business
 outcomes independently. Resume the standing CPU mission alongside this.
 
-### M110 Isolate the official CLI startup refusal and register V10.1
-Verified parent 5fa8d0307bc4700d58b15cbfc481e0a1fb63abf4.
-First series 2fb8f77f remains failed. Eight CLI controls 21914b02.
-Six whole millisecond values reached blocked chat, two fractional
-values failed after setup with timeoutMs. No model or tool call.
-Four clock controls passed. Registration 2db428b8. Preserve all
-deadlines and the original binary fcd6255e. No active jobs.
-Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. M22 partial remains sealed.
-Next implement the separate whole-millisecond host, prove the
-source differences, then run the 16 new positions with the
-same scorer and no retries. See ft25/QWEN_CPU.md.
+### M111 Bind the separate V10.1 CLI clock and original scorer
+Verified parent 1da29ff8ae6dd4b1dfc559345a8155da4cc5043e.
+M110 1da29ff8 registration 2db428b8, binary fcd6255e unchanged.
+31 checks passed including launch source differences, separate
+storage and rejection of invalid clocks. First series 2fb8f77f
+still 16 failures. M22 partial still unopened. No live jobs.
+Peer f503f5ebdb2a3f3c6cb081a0584726658137d4ab. Next verify remote, run
+qcpu_ms_box.py check and proof, then run the separate study
+at this exact revision per ft25/QWEN_CPU.md. Preserve every
+position. On reconnect inspect only boundary and live processes.
+Score after all 16 close. Apply the M110 rule to this new series
+only, then proceed to V12 placement after any foreground study.
 
 ## Permanent priority · ordinary Windows laptops
 
