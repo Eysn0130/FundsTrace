@@ -198,7 +198,8 @@ def test_no_table_writes_an_unknown_hour_as_midnight(client, make_case, given):
         for number, when, payer, payee in (("SYN-1", "2026-03-01 00:00:00", "SYN-A", "SYN-B"), ("SYN-2", "2026-03-04 08:30:00", "SYN-B", "SYN-A"),
                                            ("SYN-3", "2026-03-05", "SYN-B", "SYN-A"))]))], scope_bank=None)
     text = canvas_flows.Flows(canvas_flows.Facts(), print).read(case_database.snapshot(cid), given)
-    assert all(f"| {when} |" in text for when in ("2026-03-01", "2026-03-04 08:30:00", "2026-03-05")) and "00:00:00" not in text
+    # SYN-1 writes its midnight out in a column of other clocks, which `time_precision.written_midnights` keeps; SYN-3 writes a day alone.
+    assert all(f"| {when} |" in text for when in ("2026-03-01 00:00:00", "2026-03-04 08:30:00", "2026-03-05")) and "2026-03-05 00:00:00" not in text
     case_database.release(cid)
 
 
