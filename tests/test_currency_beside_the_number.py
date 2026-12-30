@@ -98,3 +98,51 @@ def test_a_sign_of_another_currency_at_a_sum_or_its_balance_leaves_the_row_open(
     rows = [ROW.replace("12.34", cell * place.startswith("amount") + "12.34") + "," + cell * place.startswith("balance") + "100.00"]
     booked, _, _ = read(client, make_case, LINE, head=head, rows=rows)
     assert "HKD" not in {item["currency"] for item in booked[1]}, booked
+
+
+OTHER = "6200990000000000099"
+DOLLARS = f"账号：{OWN},币种：美元"
+
+
+@pytest.mark.parametrize("note", ["金额单位：人民币元", "以上金额均为人民币", "以下金额已折算为人民币", "币种：人民币", "人民币账户明细", "本表金额以RMB列示"])
+def test_a_line_that_says_yuan_leaves_the_table_open(client, make_case, note):
+    more = ROW.replace("12.34", "3.00").replace("01-02", "01-03")
+    for lines, after, rows in (((note, DOLLARS), (), (ROW,)), ((DOLLARS, note), (), (ROW,)), ((DOLLARS,), (note,), (ROW,)), ((DOLLARS,), (), (ROW, note, more)),
+                               ((f"{DOLLARS},{note}",), (), (ROW,))):
+        booked, _, _ = read(client, make_case, *lines, after=after, rows=rows)
+        assert "USD" not in {item["currency"] for item in booked[1]}, (lines, after, rows)
+
+
+def test_a_bare_unit_of_yuan_or_dollars_changes_nothing(client, make_case):
+    for note in ("单位：元", "金额单位：元"):
+        assert read(client, make_case, DOLLARS, note)[0] == (1, [{"currency": "USD", "amount": "12.34"}])
+
+
+def test_a_second_account_in_yuan_leaves_the_first_in_dollars(client, make_case):
+    after = ("", f"账号：{OTHER},币种：人民币", HEAD, ROW.replace("12.34", "56.78"))
+    booked, _, _ = read(client, make_case, DOLLARS, after=after)
+    got = {item["amount"]: item["currency"] for item in booked[1]}
+    assert got["12.34"] == "USD" and got["56.78"] != "USD"
+
+
+@pytest.mark.parametrize("lines", [
+    (f"账号：{OWN}", f"关联账号：{OTHER}，币种：美元"), (f"账号：{OWN}", f"关联账号：{OTHER},币种：美元"), (f"账号：{OWN},关联账号：{OTHER},币种：美元",),
+    (f"账号：{OWN} 关联账号：{OTHER} 币种：美元",), (f"账号：{OWN}", f"关联账号：{OTHER}", "币种：美元"), (f"账号：{OWN},对方账户：北屿公司,币种：美元",),
+    (f"账号：{OWN},{OTHER},币种：美元",), (f"关联账号：{OTHER},币种：美元,账号：{OWN}",), (f"账号：{OWN}", f"还款账号：{OTHER}/USD")])
+def test_the_currency_of_another_account_is_not_taken(client, make_case, lines):
+    booked, _, _ = read(client, make_case, *lines)
+    assert "USD" not in {item["currency"] for item in booked[1]}, booked
+
+
+@pytest.mark.parametrize("line", [f"账号：{OWN},币种：美元,关联账号：{OTHER}", f"币种：美元,账号：{OWN}", f"账号：{OWN},户名：合成甲,日期：2026-01-01至2026-01-31,币种：美元",
+                                  f"账号：6200 9900 0000 0000 001 币种：美元"])
+def test_its_own_currency_is_taken_beside_other_facts(client, make_case, line):
+    booked, _, _ = read(client, make_case, line)
+    assert booked == (1, [{"currency": "USD", "amount": "12.34"}])
+
+
+@pytest.mark.parametrize("name,cells,taken", [("备用", ("人民币", "人民币"), False), ("钞汇标志", ("CNY", "CNY"), False), ("备用", ("人民币", ""), True), ("备用", ("美元", "美元"), True)])
+def test_a_column_that_says_nothing_but_another_currency_holds_the_rows(client, make_case, name, cells, taken):
+    rows = [f"{row},{cell}" for row, cell in zip((ROW, ROW.replace("12.34", "3.00").replace("01-02", "01-03")), cells)]
+    booked, _, _ = read(client, make_case, DOLLARS, head=f"{HEAD},{name}", rows=rows)
+    assert ("USD" in {item["currency"] for item in booked[1]}) == taken, booked

@@ -951,14 +951,70 @@ def currencies_in_heading(text):
     return found
 
 
-def _otherwise_named(notes, told):
-    """The first line outside the payments that names another currency than the one beside the own number, or one nobody
-    can read, or None. Two accounts of one sheet in two currencies are each told by their own line."""
+_OF_AN_ACCOUNT = re.compile(
+    r"(?P<whose>[^\s,;、|()\[\]:/]{0,12}?)(?:账号|账户号码?|账户|卡号|户口号码?|户口|account\s*(?:no\.?|number)?|a/c(?:\s*no\.?)?|iban)"
+    r"\s*(?P<colon>[:,|]*)\s*(?P<number>[0-9][0-9*xX \-]{3,}[0-9]|[A-Z]{2,4}[0-9][0-9A-Z*\-]{6,})?", re.I)
+_OF_ANOTHER = re.compile(r"(?:关联|对方|对手|交易对|收款|付款|担保|还款|绑定|转入|转出|归集|上级|母公司|子公司)[^\s,;、|:]{0,8}\s*[:|,]")
+
+
+class _CurrencyOfOwn(dict):
+    """_currency_of_own, asked once of a line and an account and not of each row."""
+
+    def __call__(self, rows, path, line, header, code, own):
+        key = path, line, header, own
+        if key not in self:
+            first = max(line - 12, 1)  # The lines right above it and those down to the header.
+            self[key] = _currency_of_own({at: rows[at - 1] for at in range(first, max(line, header - 1) + 1)}, line, code, own)
+        return self[key]
+
+
+def _currency_of_own(notes, line, code, own):
+    """Whether ``code`` in ``line`` is said of the own account: every mention of it there follows the own number and no
+    other account (账号：甲，关联账号：乙，币种：美元 speaks of 乙), or stands before the own number where none precedes."""
+    text, start, end = "", 0, 0
     for number, cells in sorted(notes.items()):
-        if cells and _preamble_withholds_cny([cells]):
-            named = _currency_codes(_simplified(" ".join(_text(cell) for cell in cells)))
-            if not named or named - told:
+        if number == line:
+            start = len(text)
+        text += ",".join(filter(None, (_simplified(unicodedata.normalize("NFKC", _text(cell))).strip() for cell in cells or ()))) + "\n"
+        if number == line:
+            end = len(text)
+    key = lambda number: re.sub("[^0-9A-Z*]", "", number.upper())
+    marks = []
+    for found in _OF_AN_ACCOUNT.finditer(text):
+        if found["number"]:
+            marks.append((found.start(), key(found["number"]) == key(own)))
+        elif found["colon"] and found["whose"] and _OF_ANOTHER.match(found["whose"] + ":"):
+            marks.append((found.start(), False))
+    marks += [(found.start(), key(found[0]) == key(own)) for found in re.finditer(r"(?<![0-9])[0-9]{12,}(?![0-9])", text)]
+    marks += [(found.start(), False) for found in _OF_ANOTHER.finditer(text)]
+    marks.sort()
+    said = [found.start() for found in _currency_mention().finditer(text, start, end) if code in _currency_codes(found[0])]
+
+    def owned(place):
+        before = [mine for at, mine in marks if at <= place]
+        after = [mine for at, mine in marks if at > place]
+        return before[-1] if before else bool(after) and after[0]
+    return bool(said) and all(map(owned, said))
+
+
+def _otherwise_named(notes, told):
+    """The first line outside the payments that names another currency than the one beside the own number (以上金额均为人民币),
+    or one nobody can read, or None. ``told``: {line: its currency}. Another account of the sheet is told by its own line."""
+    codes, accounts = set(told.values()), {number for number, cells in notes.items() if cells and table_structure_reading.states_own_number(cells, _text)}
+    for number, cells in sorted(notes.items()):
+        if not cells:
+            continue
+        named = currencies_in_heading(" ".join(_text(cell) for cell in cells))
+        if number in told:
+            if named - {told[number]}:
                 return number
+            continue
+        if number in accounts and len(named) == 1 and "" not in named:
+            continue
+        if named - codes or named and len(codes) > 1:
+            return number
+        if _preamble_withholds_cny([cells]) and not _currency_codes(_simplified(" ".join(_text(cell) for cell in cells))):
+            return number
     return None
 
 
@@ -18503,7 +18559,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed, blank_read = {}, {}, set(), set(), set()
-    told_beside = {}  # {sheet: currencies its rows took from beside the own number}, where no column names one.
+    told_beside = {}  # {sheet: {line: the currency its rows took from beside the own number}}, where no column names one.
+    told_columns = {}  # {(sheet, heading row, line that named the currency): the columns that say nothing but another currency in every row}
+    whose_currency = _CurrencyOfOwn()
     heads_read = {}  # The currencies each heading row names, for the line above it (_money_names_another).
     precision_candidates, chain_rows, kept_readings, measured_rows = {}, {}, {}, {}
     # (member, row) -> (own account cell, own card cell) of rows read by tier (I1).
@@ -19837,10 +19895,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     currency_reason = None
                 if (open_currency and block_currency and in_block and not forced and not foreign_elsewhere and not format_column
                         and preamble_withhold and named_line == block_line and table_structure_reading.clocks_and_parties()
-                        and not _money_names_another(headers, row, row_candidates, block_currency, heads_read)):
+                        and not _money_names_another(headers, row, row_candidates, block_currency, heads_read)
+                        and whose_currency(raw_rows, sheet["path"], block_line, document["header_rows"][-1], block_currency, result["self_account"] or "")):
                     # The account's own line says it (账号：6222… 币种：港元), and no column is there to say otherwise. What
                     # another line of the sheet names is looked at once all of it is read (_otherwise_named).
-                    told_beside.setdefault(sheet["path"], set()).add(block_currency)
+                    told_beside.setdefault(sheet["path"], {})[block_line] = block_currency
+                    says = {at for at, cell in enumerate(row) if (code := _source_currency(_text(cell).strip())) in _ISO_CURRENCIES and code != block_currency}
+                    told_columns[held] = told_columns.get(held := (sheet["path"], document["header_rows"][-1], block_line), says) & says
                     result = {**result, "currency": block_currency}
                     parsed_details.update(currency_basis=NUMBER_CURRENCY_BASIS, flow_sha256=flow_digest(result))
                     parsed_details.pop("source_ledger_evidence", None)
@@ -20666,7 +20727,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 _currency_question(notes[other], note_rows[other].get(notes[other]), names[other])
                                 if _block_currency_read() else None)
         for path, told in told_beside.items():
-            if other := _otherwise_named(note_rows[path], told):
+            other = _otherwise_named(note_rows[path], told) or next(
+                (line for (sheet_path, _header, line), columns in told_columns.items() if sheet_path == path and columns), None)
+            if other:
                 needed[path] = (f"原表第 {other} 行的币种说明不能确认为人民币，金额待核。", _currency_question(other, note_rows[path].get(other)))
         yen_needed = {path: f"原表第 {row} 行写到日元，本行币种格的¥不能确认为人民币，金额待核。"
                       for path in yen_signed if (row := _yen_note_row(note_rows[path], note_transactions[path]))}
