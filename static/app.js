@@ -8167,9 +8167,11 @@ function mirrorCouplesMarkup(groups) {
     shown.add(couple.id);
     const sums = couple.sums.map(sum => moneyHtml(sum.amount, sum.currency)).join('、');
     const spare = couple.beside ? `；另有 ${fmtCount(couple.beside)} 行同额流水没有对应的一笔，不在答案之内` : '';
-    const left = couple.uneven ? `；${fmtCount(couple.uneven)} 处两侧条数不同，仍须逐笔认定` : '';
+    const reasons = [[couple.uneven, '两侧条数不同'], [couple.unpaired, '时间或号码对不上'], [couple.disputed, '号码归属有争议'], [couple.oversize, '记录过多']]
+      .filter(([count]) => count).map(([count, why]) => `${fmtCount(count)} 处${why}`);
+    const left = reasons.length ? `；${reasons.join('、')}，仍须逐笔认定` : '';
     const whole = `这两本账之间待定 ${fmtCount(couple.questions)} 处`;
-    const same = couple.uneven === couple.questions ? '' : option('same', '全部同一笔', `${whole} · 可能重复 ${fmtCount(couple.payments)} 笔 · ${sums} · ${couple.leaning === false ? '除金额和时间外没有别的依据，按时间最近配对' : '按建议配对'}${left}${spare}`);
+    const same = !couple.payments ? '' : option('same', '全部同一笔', `${whole} · 可能重复 ${fmtCount(couple.payments)} 笔 · ${sums} · ${couple.leaning === false ? '除金额和时间外没有别的依据，按时间最近配对' : '按建议配对'}${left}${spare}`);
     return `<div class="sg-entry">${same}${option('separate', '全部两笔', `${whole} · 各计各的${couple.oversize ? `；${fmtCount(couple.oversize)} 处记录过多，仍须逐笔认定` : ''}`,
       couple.oversize === couple.questions)}</div>`;
   }).join('');

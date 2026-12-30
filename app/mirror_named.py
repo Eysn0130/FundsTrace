@@ -16,7 +16,8 @@ What must hold, each by the records and never by a remark:
   payment may lie in a sum, and the row that fits may have gone to a third party.
 - For REACH either side no other row of A's book may be the payment (``rival``): one counts that no proof has given its own
   counterpart and that does not name another book here, whatever it writes. So does one near it that may hold the amount with
-  its fee (``fee``), and one that brings the amount back, from A or from anyone who has no book here (``back``). No other row claims it, in any book (``claim``).
+  its fee (``fee``), and one that brings the amount back, from A or from anyone who has no book here (``back``). Nor does a payment
+  that names the book come back to its payer in the payer's own book, from there or from nobody who has a book here (``returned``). No other row claims it, in any book (``claim``).
 - The number the row writes belongs to nobody else the case knows, meets no other book (``number_proof``), and comes to one book by this rule.
 - No name, reference, bank number, balance or other row speaks against the two. A name beside a holder nobody knows waits.
 
@@ -154,6 +155,10 @@ def _met(case_id, links, classes, peers, cards):
                 union select m.namer,m.silent,'back',null from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying<>m.paying and r.clock between m.clock-{reach} and m.clock+{reach}
                     where not r.inside and not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book,false)
+                -- The payment came back to the payer: the receipt beside it may be a stranger's.
+                union select m.namer,m.silent,'returned',null from met m join open r on r.book=m.book and r.amount=m.amount and r.currency=m.currency
+                    and not m.paying and not r.paying and r.clock between m.namer_clock and m.namer_clock+{reach}
+                    where not r.inside and not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.named,false)
                 union select m.namer,m.silent,case when r.book=m.book then 'again' else 'claim' end,
                         case when r.book=m.book and abs(epoch(r.clock)-epoch(m.clock))<={_APART.total_seconds()} then r.posting end from met m join (
                         select posting,book,far,amount,currency,paying,clock from open where not inside
@@ -193,7 +198,7 @@ def _records(case_id, links, classes, met, apart, withheld, census, cards):
     pairs = []
     for one in met:
         if one["against"]:
-            census[min(({"again": "claim"}.get(kind, kind) for kind in one["against"]), key=("rival", "claim", "back", "fee", "listed").index)] += 1
+            census[min(({"again": "claim"}.get(kind, kind) for kind in one["against"]), key=("rival", "claim", "back", "returned", "fee", "listed").index)] += 1
         else:
             pairs.append(one)
     if not pairs:

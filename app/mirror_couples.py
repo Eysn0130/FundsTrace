@@ -18,7 +18,7 @@ Two parts:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import time, timedelta
 import hashlib
 import json
 
@@ -196,7 +196,7 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), census=None
         related |= more
         fitting = _rows_that_fit(case_id, links, classes, settled, related, None)
     single = _alone(fitting, related)
-    alone = {(one["payer"], one["payee"]): one["gap"] <= AT_ONCE for one in single}
+    alone = {(one["payer"], one["payee"]): one["gap"] <= AT_ONCE and not one["lone"] for one in single}
     linked = defaultdict(dict)
     for one, payer, payee in fitting:
         if one["books"] in related and frozenset((payer["id"], payee["id"])) not in apart:
@@ -215,8 +215,13 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), census=None
             if step == "without a relation":
                 if (payer["id"], payee["id"]) not in alone or both & waiting:
                     continue
-            elif (one["books"] not in related or (one["gap"] <= _NEAR) is not (step == "two minutes")
-                    or (both <= waiting if step == "two minutes" else both & waiting)):
+            elif one["books"] not in related or (one["gap"] <= _NEAR) is not (step == "two minutes") or both <= waiting:
+                continue
+            elif step == "further off" and both & waiting:
+                # The row that waits has a nearer counterpart: the other is shown beside that question as left over.
+                for row, other in ((payer["id"], payee["id"]), (payee["id"], payer["id"])):
+                    if row in waiting:
+                        classes.beside[row].add(other)
                 continue
             elif clear.get(payer["id"]) != payee["id"] and both & taken.keys():
                 # One of them has its clear counterpart: this one is shown beside that question, not drawn into it.
@@ -230,19 +235,53 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), census=None
                 classes.alike |= both
                 if census is not None:
                     census["in the list of the case"] += 1
-            added |= both
+            # A pair told apart is listed with its answer, and holds neither row from what else it may be.
+            if frozenset(both) not in apart:
+                added |= both
             pairs.append(({**payer, "other": payer["payee_account"]}, {**payee, "other": payee["payer_account"]}))
         waiting |= added
         if census is not None:
             census["asked, " + step] += len(added)
+    # What waits after all is left over by no question.
+    for row, others in classes.beside.items():
+        others -= waiting
     if census is not None:
         census["clear pairs"] += len(clear)
+        census["left over beside a question"] += len(set().union(*classes.beside.values()))
     return pairs
 
 
 def even(facts):
     """Whether a question's suggested pairs take in every record of it."""
     return bool(facts.get("pair_count")) and facts["pair_count"] == facts.get("payer_count") == facts.get("payee_count")
+
+
+def _in_order(case_id, held):
+    """Give the questions of a couple that have as many payments as receipts, and no full set of suggested pairs, one in the order of
+    time: which account a row means may be open, but not between these two books. Each pair no further apart than ``WITHIN``, or on
+    one day where a row has no clock, and none told apart or of contradicting numbers; else the question is left as it is."""
+    from . import event_resolution
+    lacking = [one for one in held if not one["oversize"] and one["facts"].get("payer_count") == one["facts"].get("payee_count") and not even(one["facts"])]
+    if not lacking:
+        return
+    ids = sorted({flow_id for one in lacking for flow_id in one["sides"]})
+    rows = {row["id"]: row for row in db.q_raw("""select id,trade_time,case when trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+        coalesce(trade_time_utc,trade_time) clock from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    references = event_resolution.declared_references(case_id, ids)
+    apart = {pair for pair, (relation, _) in mirror_pairs._standing_facts(case_id)[0].items() if relation == "separate"}
+    dayless = lambda row: row["trade_time"].time() == time.min
+    for one in lacking:
+        payers, payees = (sorted((rows[flow_id] for flow_id, at in one["sides"].items() if at == side and flow_id in rows and rows[flow_id]["trade_time"]),
+                                 key=lambda row: (row["clock"], row["id"])) for side in ("payer", "payee"))
+        pairs = list(zip(payers, payees))
+        if len(payers) != len(payees) or len(payers) + len(payees) != len(one["sides"]) or any(
+                paid["basis"] != got["basis"] or frozenset((paid["id"], got["id"])) in apart or mirror_pairs._numbers_contradict(references, paid["id"], got["id"])
+                or (paid["trade_time"].date() != got["trade_time"].date() if dayless(paid) or dayless(got) else abs(paid["clock"] - got["clock"]) > WITHIN)
+                for paid, got in pairs):
+            continue
+        one["facts"] = {**one["facts"], "pair_count": len(pairs), "pairs": [
+            {"kept": str(paid["id"]), "folded": str(got["id"]), "gap_seconds": None if dayless(paid) or dayless(got) else int(abs((paid["clock"] - got["clock"]).total_seconds())),
+             "dates": sorted({paid["trade_time"].date().isoformat(), got["trade_time"].date().isoformat()})} for paid, got in pairs]}
 
 
 def questions(case_id, keys):
@@ -268,30 +307,57 @@ def questions(case_id, keys):
             continue
         of[row["one"], row["two"]].append({"key": row["group_key"], "facts": facts, "score": row["score_same"],
                                            "oversize": row["oversize"], "sides": dict(zip(map(int, row["ids"]), row["sides"]))})
+    for held in of.values():
+        _in_order(case_id, held)
     return {one["key"]: held for held in of.values() for one in held if one["key"] in keys}
+
+
+def answerable(case_id, held):
+    """Of these questions of a couple those that "the same" answers, and why each of the others is left out: ``([question], {key: reason})``."""
+    why = {}
+    for one in held:
+        facts = one["facts"]
+        if one["oversize"]:
+            why[one["key"]] = "oversize"
+        elif facts.get("payer_count") != facts.get("payee_count"):
+            why[one["key"]] = "uneven"
+        elif not even(facts) or facts.get("answer_contradicted"):
+            why[one["key"]] = "unpaired"
+    left = {one["key"]: stated(one) for one in held if one["key"] not in why}
+    refused = mirror_pairs.refused_cards(case_id, [pair for pairs in left.values() for pair in pairs])
+    why |= {key: "disputed" for key, pairs in left.items() if not refused.isdisjoint(pairs)}
+    return [one for one in held if one["key"] not in why], why
+
+
+def stated(one):
+    """[(payment, receipt)] of a question's suggested pairs."""
+    return [tuple(sorted((int(pair["kept"]), int(pair["folded"])), key=lambda flow_id: one["sides"][flow_id] != "payer")) for pair in one["facts"]["pairs"]]
 
 
 def summary(case_id, groups):
     """{group: what is asked about its two books altogether} of the open groups among these; and, of one that was answered so,
     how many stand by that answer."""
-    found = {}
+    found, told = {}, {}
     # The rows beside a clear pair are those left over that no question holds.
     in_question = lambda ids: {row["flow_id"] for row in db.q_raw("""select m.flow_id from mirror_group_members m join mirror_groups g
         on g.case_id=m.case_id and g.group_key=m.group_key where m.case_id=? and m.flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(ids)])} if ids else set()
     for key, held in questions(case_id, {group["group_key"] for group in groups if group["verdict"] is None}).items():
         if len(held) < 2:
             continue
+        if held[0]["key"] in told:
+            found[key] = told[held[0]["key"]]
+            continue
         beside = {row for one in held for row in one["facts"].get("beside", ())}
         sums = Counter()
         # Number and sum are of what "the same" would write, and of nothing else.
-        answerable = [one for one in held if not one["oversize"] and even(one["facts"]) and not one["facts"].get("answer_contradicted")]
-        for one in answerable:
+        answered_by_one, why = answerable(case_id, held)
+        for one in answered_by_one:
             sums[one["facts"]["currency"]] += mirror_pairs.Decimal(one["facts"]["amount"]) * one["facts"]["pair_count"]
-        found[key] = {"id": held[0]["key"], "questions": len(held), "payments": sum(one["facts"]["pair_count"] for one in answerable),
+        found[key] = told[held[0]["key"]] = {"id": held[0]["key"], "questions": len(held), "payments": sum(one["facts"]["pair_count"] for one in answered_by_one),
                       "sums": [{"currency": currency, "amount": format(amount, ".2f")} for currency, amount in sorted(sums.items())],
                       "leaning": not any(one["facts"].get("only_amount_and_time") for one in held),
                       "beside": len(beside - in_question(beside)),
-                      "uneven": len(held) - len(answerable), "oversize": sum(bool(one["oversize"]) for one in held)}
+                      **{reason: sum(one == reason for one in why.values()) for reason in ("uneven", "unpaired", "disputed", "oversize")}}
     answers = _given(case_id) if any(group["verdict"] for group in groups) else {}
     for group in groups:
         if group["verdict"] and (held := answers.get(step := _step_of(answers, map(int, group["member_ids"])))) and len(held) > 1:
