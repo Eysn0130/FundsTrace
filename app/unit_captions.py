@@ -284,16 +284,14 @@ _TOTAL = re.compile(r"(?:合计|总计|共计|小计|总额|余额|结余)[^\d]{
 def total_in_another_unit(rows):
     """(line, unit, text) of a total written in 万元 whose figure is the plain sum of a column, of one side of it, or its
     last balance: the column is then counted in 万元 as well, though no line says so. 合计：0.43 万元 of 4,290.22 is not."""
-    totals, lines = [], []
-    for number, row in enumerate(rows, 1):
-        if any(source._time(cell) is not None for cell in row or ()):
-            lines.append([source._text(cell) for cell in row])
-            continue
-        for cell in row or ():
-            totals += [(number, found[2], found[0], Decimal(found[1].replace(",", ""))) for found in _TOTAL.finditer(_flat(cell))
-                       if Decimal(found[1].replace(",", ""))]
+    # The total is looked for first: hardly a file has one, and reading every cell of a long table for its time costs much.
+    totals = [(number, found[2], found[0], figure) for number, row in enumerate(rows, 1)
+              if any(isinstance(cell, str) and re.search("[元圆圓]", cell) for cell in row or ())
+              and not any(source._time(cell) is not None for cell in row)
+              for cell in row for found in _TOTAL.finditer(_flat(cell)) if (figure := Decimal(found[1].replace(",", "") or 0))]
     if not totals:
         return None
+    lines = [[source._text(cell) for cell in row] for row in rows if any(source._time(cell) is not None for cell in row or ())]
     sums = set()
     for column in range(max(map(len, lines), default=0)):
         cells = [(line, Decimal(text)) for line in lines if column < len(line)

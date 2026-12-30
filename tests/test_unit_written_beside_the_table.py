@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import table_import
+from app import table_import, unit_captions
 
 HEAD = ["交易时间", "本方账号", "交易金额", "收付标志", "余额", "对方账号", "对方户名", "摘要"]
 OWN = "6200990000000000001"
@@ -434,3 +434,9 @@ def test_a_total_in_another_unit_that_is_the_plain_sum_asks_once(line, asks):
         assert len(_asked_units(plan)) == asks, (line, place)
     said = _plan([["单位：万元"], ["合计：75.00万元"]])
     assert [str(row["amount"]) for row in said["rows"]] == ["125000.00"] * 6 and not _asked_units(said)
+
+
+def test_a_total_without_a_figure_is_no_total():
+    rows = [["交易时间", "金额"], ["2024-01-01 10:00:00", "75.00"]]
+    assert unit_captions.total_in_another_unit([*rows, ["合计：，万元"]]) is None
+    assert unit_captions.total_in_another_unit([*rows, ["合计：75.00万元"]])[:2] == (3, "万元")
