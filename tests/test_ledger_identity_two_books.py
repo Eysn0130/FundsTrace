@@ -185,25 +185,29 @@ def test_two_files_that_name_two_parties_state_two_postings(client, make_case, l
     assert len(_standing(case)) == 83
 
 
-def _still(count, serial="SYN-S-2030{:04d}77", seconds=True, own=True):
-    """A book whose balance never moves. ``own``: what is paid are the holder's payments, an amount hardly returns."""
-    return [(START.replace(second=0) + timedelta(hours=n, seconds=n % 50 + 1 if seconds else 0), COUNTERS[n % 5], "借" if n % 2 else "贷", Decimal(20 + (n if own else n % 9)), Decimal(0),
+def _still(count, serial="SYN-S-2030{:04d}77", seconds=True, own=True, apart=1):
+    """A book whose balance never moves, a row every ``apart`` hours. ``own``: what is paid are the holder's payments, an
+    amount hardly returns."""
+    return [(START.replace(second=0) + timedelta(hours=n * apart, seconds=n % 50 + 1 if seconds else 0), COUNTERS[n % 5], "借" if n % 2 else "贷", Decimal(20 + (n if own else n % 9)), Decimal(0),
              serial.format(n), "王五") for n in range(count)]
 
 
 @pytest.mark.parametrize("first,second,counted,asked,one", [
-    (_still(20), _still(20), 20, 0, True),
+    # A balance that never moves proves nothing. The bank's own numbers do, with four parties paid on three days
+    # (rulings of 2026-12-29); twenty rows of one hour each lie on two days.
+    (_still(20, apart=5), _still(20, apart=5), 20, 0, True),
+    (_still(20), _still(20), 40, 20, False),
     (_still(21), _still(20), 41, 20, False),
     (_still(9), _still(9), 18, 9, False),
     (_still(20, "{}"), _still(20, "{}"), 40, 20, False),
-    (_still(120, ""), _still(120, ""), 120, 0, True),
+    (_still(120, ""), _still(120, ""), 240, 120, False),
     (_still(99, ""), _still(99, ""), 198, 99, False),
     (_still(121, ""), _still(120, ""), 241, 120, False),
     (_still(120, "", seconds=False), _still(120, "", seconds=False), 240, 120, False),
     # The same few amounts again and again: a batch may pay and debit two accounts so (ruling of 2026-12-29).
     (_still(20, own=False), _still(20, own=False), 40, 20, False),
     (_still(120, "", own=False), _still(120, "", own=False), 240, 120, False),
-], ids=["twenty numbers", "one row more in one list", "nine numbers", "a counter", "no number, 120 seconds", "no number, 99 rows",
+], ids=["twenty numbers", "twenty numbers, two days", "one row more in one list", "nine numbers", "a counter", "no number, 120 seconds", "no number, 99 rows",
         "no number, one row more", "no number, whole minutes", "what a batch may do, numbered", "what a batch may do, no number"])
 @pytest.mark.parametrize("balance", [0, 500])
 def test_two_lists_whose_balance_never_moves(client, make_case, first, second, counted, asked, one, balance):
