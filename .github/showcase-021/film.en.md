@@ -5,9 +5,36 @@
 
 [Back to FundsTrace](README.en.md) · [User guide](https://fundstrace.cn/docs.html)
 
-[Agent](#agent) · [Library](#library) · [Notes](#notes) · [Trace](#trace) · [Canvas](#coast) · [Payee](#meeting) · [Export](#export) · [Timeline](#time)
+[Brand film](#film) · [Agent](#agent) · [Library](#library) · [Notes](#notes) · [Trace](#trace) · [Canvas](#coast) · [Payee](#meeting) · [Export](#export) · [Timeline](#time)
 
 All videos are silent. The walkthroughs use synthetic data. Some sequences have been edited or retimed. The Chinese interface was recorded with synthetic data using the FundsTrace 0.2.1 source. Check GitHub Releases for the installer version.
+
+<a name="film"></a>
+
+## Row Eight
+
+[Watch Row Eight · 42 s](assets/fundstrace.mp4?raw=1) · [Full-size still](assets/premiere.webp?raw=1) · [Visual descriptions (VTT)](site/tracks/en/fundstrace.vtt?raw=1)
+
+From a network of 1,024 accounts, the film cuts to a separate freight bill. Which two dispatch slips explain the extra CNY 320 in the draft?
+
+A silent film with 3D animation and footage of the Chinese interface. Both datasets are synthetic. The conversation is scripted. The report, board and slides were prepared in advance.
+
+- `00:00` A gold edge marks CNY 361,279.92. The camera moves through 1,202 synthetic transactions into the FundsTrace graph.
+- `00:03` From a graph of 1,024 accounts, the film picks out the recipient, TW-12583, then the payer, TW-40244. CNY 361,279.92 stays in the centre of both views.
+- `00:06` A separate case opens. The question in the Agent panel asks why the draft freight bill for April was CNY 320 too high.
+- `00:09` A scripted reply plays back. The trucks left at night on April 22 and 27. The night rate included handling, yet the draft added CNY 160 twice.
+- `00:12` The final bill matches the payments. Row 8 shows CNY 12,430.86 and row 11 shows CNY 1,860.79, a total of CNY 14,291.65.
+- `00:14` A third prompt requests a review. The reply lists its sources and limits the finding to these two payments.
+- `00:17` The camera moves from the reply to a prepared Word memo. It records the extra charge in the draft and the final CNY 14,291.65.
+- `00:19` On the Canvas board, lines connect the total to rates, dispatch records and payments.
+- `00:22` Three prepared slides show the difference, the two departure times and the amount paid.
+- `00:25` A link in the Wiki note leads to a method for checking overnight deliveries. Here the departure time determines the rate.
+- `00:28` Three links on the knowledge graph lead from the April 22 dispatch through the two-trip summary and the review note to the final bill summary.
+- `00:30` Back on the freight graph, a double-click on FT-3917 leaves just this account and its five direct neighbours on screen.
+- `00:32` Two more double-clicks focus on FT-8046, then FT-8603. Both FT-8046 and FT-9381 paid FT-8603. The graph alone cannot tell us which receipts funded those payments.
+- `00:35` We return to the freight statement. A gold glint travels along the glass as 22 pages fan out, one per synthetic transaction.
+- `00:38` A lens magnifies row 08, dated May 7 at 17:34:31. The amount is CNY 12,430.86.
+- `00:40` The icon and the name 循迹 FundsTrace remain on a dark background.
 
 <a name="agent"></a>
 

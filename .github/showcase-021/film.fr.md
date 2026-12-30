@@ -5,9 +5,36 @@
 
 [Retour à FundsTrace](README.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html)
 
-[Agent](#agent) · [Bibliothèque](#library) · [Notes](#notes) · [Suivi](#trace) · [Graphe](#coast) · [Bénéficiaire](#meeting) · [Export](#export) · [Chronologie](#time)
+[Film de présentation](#film) · [Agent](#agent) · [Bibliothèque](#library) · [Notes](#notes) · [Suivi](#trace) · [Graphe](#coast) · [Bénéficiaire](#meeting) · [Export](#export) · [Chronologie](#time)
 
 Toutes les vidéos sont sans son. Les démonstrations utilisent des données fictives. Certaines séquences ont été montées ou leur vitesse modifiée. Les captures montrent l’interface chinoise exécutée à partir du code source de FundsTrace 0.2.1 avec des données fictives. GitHub Releases indique la version de l’installateur.
+
+<a name="film"></a>
+
+## La huitième ligne
+
+[Voir La huitième ligne · 42 s](assets/fundstrace.mp4?raw=1) · [Image en taille réelle](assets/premiere.webp?raw=1) · [Description des images (VTT)](site/tracks/fr/fundstrace.vtt?raw=1)
+
+Après un graphe de 1 024 comptes, le film passe à un autre dossier. Quels sont les deux bons de transport qui expliquent les 320 CNY en trop sur la facture provisoire ?
+
+Film muet mêlant animation 3D et captures de l’interface en chinois. Les deux jeux de données sont fictifs. Le dialogue suit un scénario. Le rapport, le tableau et les diapositives ont été préparés à l’avance.
+
+- `00:00` Un liseré doré fait ressortir un montant de 361 279,92 CNY. La caméra traverse 1 202 opérations fictives et entre dans le graphe de FundsTrace.
+- `00:03` Parmi 1 024 comptes, on voit d’abord celui du bénéficiaire TW-12583, puis celui du payeur TW-40244. Le montant de 361 279,92 CNY reste au centre.
+- `00:06` Un autre dossier s’ouvre. La question adressée à l’Agent porte sur les 320 CNY en trop sur la facture provisoire du transport d’avril.
+- `00:09` Le dialogue suit un scénario. Les départs des 22 et 27 avril ont eu lieu de nuit. Le tarif inclut la manutention, pourtant la facture provisoire ajoute deux fois 160 CNY.
+- `00:12` La ligne 8 indique 12 430,86 CNY et la ligne 11, 1 860,79 CNY. Le total de 14 291,65 CNY correspond à la facture définitive.
+- `00:14` La troisième demande porte sur la rédaction d’un avis. La réponse cite les pièces à l’appui et se limite aux deux paiements.
+- `00:17` La caméra passe de la réponse à une note Word préparée pour le film. On y lit le supplément facturé à tort et le total définitif de 14 291,65 CNY.
+- `00:19` Sur le tableau Canvas, des traits relient le montant aux tarifs, aux bons de transport et aux règlements.
+- `00:22` Trois diapositives préparées à l’avance montrent l’écart, les deux heures de départ et le total payé.
+- `00:25` La note du Wiki renvoie à une méthode de contrôle des livraisons signées le lendemain. Ici, c’est l’heure de départ qui détermine le tarif.
+- `00:28` Dans le graphe de connaissances, trois liens mènent du bon du 22 avril au résumé de la facture définitive en passant par la synthèse des deux trajets et la note de contrôle.
+- `00:30` Retour au graphe du transport. Après un double-clic sur FT-3917, il ne reste des 16 comptes que celui-ci et ses cinq contreparties directes.
+- `00:32` Deux autres doubles-clics isolent les relations de FT-8046, puis de FT-8603. FT-8046 et FT-9381 ont tous deux payé FT-8603. Ces liens ne permettent pas de déterminer quelles recettes ont financé ces paiements.
+- `00:35` Retour au relevé de transport. Un reflet doré longe le verre et 22 feuilles se déploient en éventail, une par opération fictive.
+- `00:38` Une loupe agrandit le numéro 08. Le 7 mai à 17 h 34 min 31 s, le montant est de 12 430,86 CNY.
+- `00:40` Sur fond sombre, il ne reste que l’icône et le nom 循迹 FundsTrace.
 
 <a name="agent"></a>
 

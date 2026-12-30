@@ -4,7 +4,7 @@
 
 <p align="center"><strong>運賃の請求案、なぜ 320 元多い？</strong><br>手元のパソコンで資金の流れをたどり、元の取引明細と照合できます。</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>サ&#8288;イ&#8288;ト</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>実&#8288;演</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>サ&#8288;イ&#8288;ト</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>ガ&#8288;イ&#8288;ド</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>動&#8288;画</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹のデスクトップ全体。左の水色の矢印が選択中の取引を示し、右の Agent の回答には振込 2 件の日時、金額、元の行番号が並ぶ。" width="1200"></a></p>
 
@@ -19,6 +19,12 @@
 > Agent の初期設定は「完全权限」です。ローカルファイルとネットワークにアクセスできます。外部モデル、プラグイン、MCP サービスはパソコンの外に情報を送信することがあります。有効にする前に権限、送信先、送信範囲を確認してください。
 
 <p><a href="../../docs/case-database-tools.md">案件照会の権限</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent の権限</a></p>
+
+## 8行目
+
+<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="ガラスの金色の縁が、架空の明細の 8 行目と同じ 12,430.86 元を照らしています。" width="1200"></a></p>
+
+<p align="center"><sub>1,024 口座の取引図から、別の運賃請求書へ。初稿に 320 元多く計上された理由は、どの 2 枚の配車票からわかるでしょうか。<br>3D アニメーションと中国語の画面収録を組み合わせた無音の映像です。どちらの例も架空のデータを使用し、会話は台本に沿って再生しています。文書、ボード、スライドは事前に作成しました。<br><a href="assets/fundstrace.mp4?raw=1">『8行目』を見る（42秒）</a> &nbsp;·&nbsp; <a href="film.ja.md#film">映像の内容を読む</a></sub></p>
 
 <details>
 <summary>運賃の振込 2 件を照合する</summary>

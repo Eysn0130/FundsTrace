@@ -5,9 +5,36 @@
 
 [Voltar ao FundsTrace](README.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html)
 
-[Agent](#agent) · [Acervo](#library) · [Notas](#notes) · [Rastrear](#trace) · [Grafo](#coast) · [Destino](#meeting) · [Exportar](#export) · [Cronologia](#time)
+[Filme de apresentação](#film) · [Agent](#agent) · [Acervo](#library) · [Notas](#notes) · [Rastrear](#trace) · [Grafo](#coast) · [Destino](#meeting) · [Exportar](#export) · [Cronologia](#time)
 
 Todos os vídeos são silenciosos. As demonstrações usam dados fictícios. Algumas cenas foram editadas ou tiveram a velocidade alterada. As imagens mostram a interface em chinês com dados fictícios, a partir do código-fonte do FundsTrace 0.2.1. Confira a versão do instalador na seção Releases do GitHub.
+
+<a name="film"></a>
+
+## Linha oito
+
+[Assistir a Linha oito · 42 s](assets/fundstrace.mp4?raw=1) · [Imagem em tamanho real](assets/premiere.webp?raw=1) · [Descrição das cenas (VTT)](site/tracks/pt-BR/fundstrace.vtt?raw=1)
+
+Depois de uma rede com 1.024 contas, o filme passa a outro caso. Quais são as duas ordens de transporte que explicam os 320 CNY a mais na cobrança provisória de frete?
+
+Filme sem som com animação 3D e gravações da interface em chinês. Os dois conjuntos de dados são fictícios. A conversa segue um roteiro. O parecer, o quadro e os slides foram preparados antes da gravação.
+
+- `00:00` Um filete dourado destaca 361.279,92 CNY. A câmera passa entre 1.202 transações fictícias até entrar no grafo do FundsTrace.
+- `00:03` Entre 1.024 contas, vemos primeiro a que recebeu, TW-12583, e depois a que pagou, TW-40244. O valor de 361.279,92 CNY permanece no centro.
+- `00:06` O filme muda de caso. A pergunta digitada no painel do Agente é sobre os 320 CNY a mais na cobrança provisória de frete de abril.
+- `00:09` Começa a conversa roteirizada. Os caminhões saíram à noite nos dias 22 e 27 de abril. A tarifa já incluía carga e descarga, mas o rascunho acrescentou 160 CNY duas vezes.
+- `00:12` Na linha 8 constam 12.430,86 CNY e na linha 11, 1.860,79 CNY. Os 14.291,65 CNY pagos conferem com a fatura final.
+- `00:14` Na terceira pergunta, o pedido é um parecer. A resposta cita as fontes e limita a conclusão aos dois pagamentos.
+- `00:17` A câmera passa da resposta para o parecer em Word preparado para o filme. O texto mostra a cobrança a mais e o total final de 14.291,65 CNY.
+- `00:19` No quadro do Canvas, as linhas ligam o valor aos critérios de cobrança, às ordens de transporte e aos pagamentos.
+- `00:22` Três slides preparados para o filme apresentam a diferença, os dois horários de saída e o total pago.
+- `00:25` Uma nota na Wiki recebe um link para a conferência de entregas assinadas no dia seguinte. Neste caso, a hora de saída define a tarifa.
+- `00:28` Três links no grafo de conhecimento ligam a ordem do dia 22 de abril ao resumo da fatura final, passando pela síntese das duas viagens e pela nota de conferência.
+- `00:30` De volta ao grafo do frete, clique duas vezes em FT-3917. Das 16 contas, restam seis. São a conta selecionada e as cinco com transferências diretas para ela ou a partir dela.
+- `00:32` Dois cliques duplos mostram as relações de FT-8046 e, em seguida, as de FT-8603. Tanto FT-8046 quanto FT-9381 pagaram a FT-8603. Só o grafo não permite saber quais entradas financiaram esses pagamentos.
+- `00:35` Voltamos ao extrato do frete. Um reflexo dourado percorre a borda do vidro e 22 folhas se abrem em leque, uma para cada transação fictícia.
+- `00:38` A lente amplia a linha 08. Em 7 de maio, às 17h34min31s, o valor foi de 12.430,86 CNY.
+- `00:40` O ícone e o nome 循迹 FundsTrace ficam sobre um fundo escuro.
 
 <a name="agent"></a>
 

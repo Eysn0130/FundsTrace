@@ -4,7 +4,7 @@
 
 <p align="center"><strong>D’où viennent les 320 CNY de trop sur la facture de transport ?</strong><br>Sur votre PC, remontez les flux entre comptes jusqu’aux relevés d’origine.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Démo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>Film</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="La fenêtre de FundsTrace en entier. À gauche, une flèche turquoise indique la relation sélectionnée. À droite, la réponse de l’Agent donne la date, le montant et la ligne d’origine des deux virements." width="1200"></a></p>
 
@@ -19,6 +19,12 @@ Le modèle choisit l’outil de recherche. Le logiciel calcule les montants. Seu
 > Par défaut, l’Agent dispose de toutes les autorisations, y compris l’accès aux fichiers locaux et au réseau. Les modèles distants, les extensions et les services MCP peuvent transmettre du contenu hors de votre ordinateur. Vérifiez les autorisations, les destinataires et les données concernées avant de les activer.
 
 <p><a href="../../docs/case-database-tools.md">Accès aux données du dossier</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Autorisations de l’Agent</a></p>
+
+## La huitième ligne
+
+<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="Un liseré doré éclaire sur le verre le montant de la ligne 8 du relevé fictif, soit 12 430,86 CNY." width="1200"></a></p>
+
+<p align="center"><sub>Après un graphe de 1 024 comptes, le film passe à un autre dossier. Quels sont les deux bons de transport qui expliquent les 320 CNY en trop sur la facture provisoire ?<br>Film muet mêlant animation 3D et captures de l’interface en chinois. Les deux jeux de données sont fictifs. Le dialogue suit un scénario. Le rapport, le tableau et les diapositives ont été préparés à l’avance.<br><a href="assets/fundstrace.mp4?raw=1">Voir La huitième ligne · 42 s</a> &nbsp;·&nbsp; <a href="film.fr.md#film">Lire la description des scènes</a></sub></p>
 
 <details>
 <summary>Vérifier les deux règlements du transport</summary>

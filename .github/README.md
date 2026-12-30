@@ -4,7 +4,7 @@
 
 <p align="center"><strong>运费差了 320 元，怎么查？</strong><br>在本机看资金流向，沿连线查回原始账单。</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="showcase-021/assets/conversation.mp4?raw=1"><strong>演&#8288;示</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;网</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="showcase-021/assets/fundstrace.mp4?raw=1"><strong>短&#8288;片</strong></a></p>
 
 <p align="center"><a href="showcase-021/assets/north.webp"><img src="showcase-021/assets/north-desktop.webp" alt="循迹完整桌面。左侧青色箭头标出一组转账，右侧 Agent 回复按时间列出两笔金额及原始行号。" width="1200"></a></p>
 
@@ -19,6 +19,12 @@
 > 助手初始设置为「完全权限」，可访问本机文件和网络。外部模型、插件和 MCP 服务可能把内容发出本机。启用前请核对权限、接收方和发送范围。
 
 <p><a href="../docs/case-database-tools.md">案件查询权限</a> &nbsp;·&nbsp; <a href="../desktop/harness/policy/README.md">助手权限</a></p>
+
+## 第八行
+
+<p align="center"><a href="showcase-021/assets/fundstrace.mp4?raw=1"><img src="showcase-021/assets/premiere.webp" alt="玻璃上的金边照亮 12,430.86 元。这是合成账单第 8 行的金额。" width="1200"></a></p>
+
+<p align="center"><sub>从 1,024 个账户的图谱切到另一份账单。北仓运费初稿多出的 320 元，能从哪两张派车单查清？<br>无声品牌片，结合三维动画与中文界面实拍。两组数据均为合成，对话按脚本回放，文稿、白板和简报预先编制。<br><a href="showcase-021/assets/fundstrace.mp4?raw=1">看《第八行》 · 42 秒</a> &nbsp;·&nbsp; <a href="showcase-021/film.md#film">分镜文字说明</a></sub></p>
 
 <details>
 <summary>拿这两笔运费对一次账</summary>

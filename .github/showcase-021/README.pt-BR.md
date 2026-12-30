@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Por que a conta do frete veio com 320 CNY a mais?</strong><br>Acompanhe as transferências no seu computador e confira cada lançamento no extrato original.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Vídeo</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guia</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>Filme</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Janela completa do FundsTrace. À esquerda, a seta azul-clara marca a relação selecionada. À direita, o Agente lista data, valor e linha de origem das duas transferências." width="1200"></a></p>
 
@@ -19,6 +19,12 @@ O modelo escolhe a consulta. O programa calcula os valores. Só modelos locais a
 > Por padrão, o Agent tem permissões completas, inclusive para acessar arquivos locais e a rede. Modelos externos, plugins e serviços MCP podem transmitir conteúdo para fora do computador. Confira as permissões, os destinatários e os dados envolvidos antes de ativá-los.
 
 <p><a href="../../docs/case-database-tools.md">Permissões de consulta ao caso</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Permissões do Agent</a></p>
+
+## Linha oito
+
+<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="Um filete dourado ilumina no vidro o valor da linha 8 do extrato fictício, 12.430,86 CNY." width="1200"></a></p>
+
+<p align="center"><sub>Depois de uma rede com 1.024 contas, o filme passa a outro caso. Quais são as duas ordens de transporte que explicam os 320 CNY a mais na cobrança provisória de frete?<br>Filme sem som com animação 3D e gravações da interface em chinês. Os dois conjuntos de dados são fictícios. A conversa segue um roteiro. O parecer, o quadro e os slides foram preparados antes da gravação.<br><a href="assets/fundstrace.mp4?raw=1">Assistir a Linha oito · 42 s</a> &nbsp;·&nbsp; <a href="film.pt-BR.md#film">Ler a descrição das cenas</a></sub></p>
 
 <details>
 <summary>Conferir os dois pagamentos de frete</summary>

@@ -37,6 +37,8 @@
 
 1200 × 630 · [下载整窗配图](assets/desk-agent.jpg?raw=1) · [查看原图](assets/north.webp?raw=1) · [看三轮问答 · 42 秒](assets/conversation.mp4?raw=1)
 
+[看《第八行》 · 42 秒](assets/fundstrace.mp4?raw=1) · 无声品牌片，结合三维动画与中文界面实拍。两组数据均为合成，对话按脚本回放，文稿、白板和简报预先编制。
+
 [返回首页](../README.md) · [全部影片与说明](film.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下载说明](https://fundstrace.cn/download.html)
 
 <a name="en"></a>
@@ -69,6 +71,8 @@ Why was the draft freight bill CNY 320 too high? The night rate included handlin
 FundsTrace with synthetic data in Chinese. A payment graph is on the left. The scripted Agent reply on the right lists two payments totaling CNY 14,291.65.
 
 1200 × 630 · [Download the full-window image](assets/desk-agent.jpg?raw=1) · [Full size](assets/north.webp?raw=1) · [Watch the three exchanges · 42 s](assets/conversation.mp4?raw=1)
+
+[Watch Row Eight · 42 s](assets/fundstrace.mp4?raw=1) · A silent film with 3D animation and footage of the Chinese interface. Both datasets are synthetic. The conversation is scripted. The report, board and slides were prepared in advance.
 
 [Back to the project](README.en.md) · [All videos and transcripts](film.en.md) · [User guide](https://fundstrace.cn/docs.html) · [Windows download guide](https://fundstrace.cn/download.html)
 
@@ -103,6 +107,8 @@ FundsTrace with synthetic data in Chinese. A payment graph is on the left. The s
 
 1200 × 630 · [ウィンドウ全体の画像をダウンロード](assets/desk-agent.jpg?raw=1) · [原寸で見る](assets/north.webp?raw=1) · [3 往復のやりとりを見る（42 秒）](assets/conversation.mp4?raw=1)
 
+[『8行目』を見る（42秒）](assets/fundstrace.mp4?raw=1) · 3D アニメーションと中国語の画面収録を組み合わせた無音の映像です。どちらの例も架空のデータを使用し、会話は台本に沿って再生しています。文書、ボード、スライドは事前に作成しました。
+
 [プロジェクトに戻る](README.ja.md) · [すべての映像と説明](film.ja.md) · [利用ガイド](https://fundstrace.cn/docs.html) · [Windows 版の入手方法](https://fundstrace.cn/download.html)
 
 <a name="fr"></a>
@@ -135,6 +141,8 @@ D’où viennent les 320 CNY de trop ? Le tarif de nuit incluait la manutention.
 FundsTrace en chinois, données fictives. À gauche, le graphe des flux. À droite, la réponse préparée de l’Agent détaille deux paiements pour un total de 14 291,65 CNY.
 
 1200 × 630 · [Télécharger l’image de la fenêtre entière](assets/desk-agent.jpg?raw=1) · [Voir en grand](assets/north.webp?raw=1) · [Voir les trois échanges · 42 s](assets/conversation.mp4?raw=1)
+
+[Voir La huitième ligne · 42 s](assets/fundstrace.mp4?raw=1) · Film muet mêlant animation 3D et captures de l’interface en chinois. Les deux jeux de données sont fictifs. Le dialogue suit un scénario. Le rapport, le tableau et les diapositives ont été préparés à l’avance.
 
 [Retour au projet](README.fr.md) · [Toutes les vidéos et leurs descriptions](film.fr.md) · [Guide d’utilisation](https://fundstrace.cn/docs.html) · [Téléchargement pour Windows](https://fundstrace.cn/download.html)
 
@@ -169,6 +177,8 @@ FundsTrace на китайском языке, вымышленные данны
 
 1200 × 630 · [Скачать изображение всего окна](assets/desk-agent.jpg?raw=1) · [Открыть оригинал](assets/north.webp?raw=1) · [Посмотреть три вопроса и ответа · 42 с](assets/conversation.mp4?raw=1)
 
+[Смотреть «Восьмую строку» · 42 с](assets/fundstrace.mp4?raw=1) · В ролике без звука совмещены 3D-анимация и запись китайского интерфейса. Оба набора данных вымышлены. Диалог записан по сценарию. Заключение, доска и слайды подготовлены заранее.
+
 [К проекту](README.ru.md) · [Все видео и описания](film.ru.md) · [Руководство](https://fundstrace.cn/docs.html) · [Загрузка для Windows](https://fundstrace.cn/download.html)
 
 <a name="pt-br"></a>
@@ -201,6 +211,8 @@ Por que a prévia do frete ficou CNY 320 acima do devido? A tarifa noturna já i
 FundsTrace em chinês, com dados fictícios. À esquerda, o grafo de transferências. À direita, a resposta roteirizada do Agente lista dois pagamentos que somam CNY 14.291,65.
 
 1200 × 630 · [Baixar a imagem da janela inteira](assets/desk-agent.jpg?raw=1) · [Ver em tamanho real](assets/north.webp?raw=1) · [Ver as três perguntas e respostas · 42 s](assets/conversation.mp4?raw=1)
+
+[Assistir a Linha oito · 42 s](assets/fundstrace.mp4?raw=1) · Filme sem som com animação 3D e gravações da interface em chinês. Os dois conjuntos de dados são fictícios. A conversa segue um roteiro. O parecer, o quadro e os slides foram preparados antes da gravação.
 
 [Voltar ao projeto](README.pt-BR.md) · [Todos os vídeos e descrições](film.pt-BR.md) · [Guia de uso](https://fundstrace.cn/docs.html) · [Guia de download para Windows](https://fundstrace.cn/download.html)
 
@@ -235,6 +247,8 @@ FundsTrace em chinês, com dados fictícios. À esquerda, o grafo de transferên
 
 1200 × 630 · [전체 창 이미지 다운로드](assets/desk-agent.jpg?raw=1) · [원본 크기로 보기](assets/north.webp?raw=1) · [세 번의 문답 보기 · 42초](assets/conversation.mp4?raw=1)
 
+[〈여덟 번째 줄〉 보기 · 42초](assets/fundstrace.mp4?raw=1) · 3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 두 사례 모두 가상 데이터를 썼습니다. 대화는 대본에 따라 재생했고 검토서와 보드, 슬라이드는 미리 만들었습니다.
+
 [프로젝트로 돌아가기](README.ko.md) · [모든 영상과 장면 설명](film.ko.md) · [사용 안내서](https://fundstrace.cn/docs.html) · [Windows 다운로드 안내](https://fundstrace.cn/download.html)
 
 <a name="zh-tw"></a>
@@ -267,5 +281,7 @@ FundsTrace em chinês, com dados fictícios. À esquerda, o grafo de transferên
 循迹中文示範，使用模擬資料。左側是資金流向圖，右側重播的 Agent 回覆列出兩筆實付款，合計人民幣 14,291.65 元。
 
 1200 × 630 · [下載完整視窗配圖](assets/desk-agent.jpg?raw=1) · [查看原圖](assets/north.webp?raw=1) · [觀看三輪問答 · 42 秒](assets/conversation.mp4?raw=1)
+
+[看《第八列》 · 42 秒](assets/fundstrace.mp4?raw=1) · 無聲品牌短片，結合 3D 動畫與簡體中文介面錄影。兩組資料均為模擬資料，對話依腳本重播，文件、白板與簡報事先編製。
 
 [返回首頁](README.zh-TW.md) · [所有影片與說明](film.zh-TW.md) · [使用指南](https://fundstrace.cn/docs.html) · [Windows 下載說明](https://fundstrace.cn/download.html)

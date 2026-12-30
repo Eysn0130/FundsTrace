@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Why was the draft freight bill CNY 320 too high?</strong><br>Trace payments on your PC, right back to the original statement.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Tour</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Site</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Guide</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>Film</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="The full FundsTrace window. A cyan arrow marks the selected transfers on the left. The Agent reply on the right lists both amounts, timestamps and source rows." width="1200"></a></p>
 
@@ -19,6 +19,12 @@ The model selects a query. The software calculates the amounts. The canvas query
 > The assistant starts with full permissions, including access to local files and the network. External models, plugins and MCP services may send content off your computer. Check permissions, recipients and the scope of any transfer before you enable them.
 
 <p><a href="../../docs/case-database-tools.md">Case query permissions</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Assistant permissions</a></p>
+
+## Row Eight
+
+<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="A gold edge lights up CNY 12,430.86 on glass, the amount on row 8 of the synthetic statement." width="1200"></a></p>
+
+<p align="center"><sub>From a network of 1,024 accounts, the film cuts to a separate freight bill. Which two dispatch slips explain the extra CNY 320 in the draft?<br>A silent film with 3D animation and footage of the Chinese interface. Both datasets are synthetic. The conversation is scripted. The report, board and slides were prepared in advance.<br><a href="assets/fundstrace.mp4?raw=1">Watch Row Eight · 42 s</a> &nbsp;·&nbsp; <a href="film.en.md#film">Read the visual transcript</a></sub></p>
 
 <details>
 <summary>Reconcile the two freight payments</summary>

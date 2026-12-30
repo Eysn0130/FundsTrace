@@ -4,7 +4,7 @@
 
 <p align="center"><strong>運費差了人民幣 320 元，怎麼查？</strong><br>在本機查看資金流向，沿連線查回原始對帳單。</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>錄&#8288;影</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>官&#8288;網</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows&nbsp;版</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>指&#8288;南</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>短&#8288;片</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="循迹完整桌面。左側的青色箭頭標出一組轉帳，右側 Agent 回覆按時間列出兩筆金額和原始列號。" width="1200"></a></p>
 
@@ -19,6 +19,12 @@
 > 助手預設為「完全权限」，可以存取本機檔案與網路。外部模型、外掛程式和 MCP 服務可能將內容傳出電腦。啟用前請確認權限、接收方與傳送範圍。
 
 <p><a href="../../docs/case-database-tools.md">案件查詢權限</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">助手權限</a></p>
+
+## 第八列
+
+<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="玻璃上的金邊照亮 12,430.86 元人民幣，正是模擬帳單第 8 列的金額。" width="1200"></a></p>
+
+<p align="center"><sub>從 1,024 個帳戶的關係圖切換到另一份帳單。北倉運費初稿多出的 320 元人民幣，能從哪兩張派車單查清楚？<br>無聲品牌短片，結合 3D 動畫與簡體中文介面錄影。兩組資料均為模擬資料，對話依腳本重播，文件、白板與簡報事先編製。<br><a href="assets/fundstrace.mp4?raw=1">看《第八列》 · 42 秒</a> &nbsp;·&nbsp; <a href="film.zh-TW.md#film">閱讀分鏡說明</a></sub></p>
 
 <details>
 <summary>用這兩筆運費對一次帳</summary>

@@ -22,6 +22,7 @@ GUIDE = "https://fundstrace.cn/download.html"
 LATEST = "https://github.com/Eysn0130/FundsTrace/releases/latest"
 # Basename, poster, seconds, frames per second, cues per language.
 MOVIES = (
+    ("fundstrace", "premiere", 42, 30, 16),
     ("conversation", "north", 42, 24, 8),
     ("library", "library", 35, 24, 6),
     ("citations", "note-path", 24, 24, 7),
@@ -113,8 +114,8 @@ def check_paths(language, films):
     require(set(page.players) == set(page.clips) == expected, site.name)
     require({GUIDE, LATEST} <= links, f"{language} Windows links")
     require(all(f'href="{u}"' in article for u in (GUIDE, LATEST)), home.name)
-    starts = [a.get("href") for a in page.links if a.get("data-start") == "agent"]
-    require(starts and set(starts) == {"#agent"}, f"{language} start")
+    starts = [a.get("href") for a in page.links if a.get("data-start") == "film"]
+    require(starts == ["#film"], f"{language} start")
     for name, poster, duration, _, count in films:
         raw = f"assets/{name}.mp4?raw=1"
         src = f"../assets/{name}.mp4"
@@ -145,6 +146,12 @@ def probe(path, duration, rate):
     require(video["r_frame_rate"] == f"{rate}/1", path.name)
     require(Decimal(video["duration"]) == duration, path.name)
     require(int(video["nb_frames"]) == duration * rate, path.name)
+    if path.name == "fundstrace.mp4":
+        require(video.get("field_order") == "progressive", "Expected progressive frames")
+        require(video.get("sample_aspect_ratio") == "1:1", "Expected square pixels")
+        require(video.get("color_range") == "tv", "Expected limited-range video")
+        for field in ("color_space", "color_primaries", "color_transfer"):
+            require(video.get(field) == "bt709", f"Expected BT.709 for {field}")
     fields = set(data["format"].get("tags", {})) | set(video.get("tags", {}))
     allowed = {"major_brand", "minor_version", "compatible_brands", "language",
                "handler_name", "vendor_id", "encoder"}

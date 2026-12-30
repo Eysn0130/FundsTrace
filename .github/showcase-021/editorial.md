@@ -37,3 +37,35 @@
 [逐项核对产品陈述](editor/claims.md) · [发行材料的替换条件](editor/target.md) · [商宣镜头复盘](editor/motion.md)
 
 [八语字幕断行与译文取舍](editor/subtitles.md)
+
+## 主片的八语字幕校读
+
+主表按同一镜头记一次取舍。下表只记译稿再改的 25 处，不将翻译重复计入主表。先看动作和金额，再按每条字幕实际可读的时间缩句。原账单和答复为中文，译文沿用相同的账号、币种与原行。问答是脚本回放，Word、Canvas 和 PPT 均为预先编制的样张。下列比较用的句子只供编辑判断。
+
+| 语种与时间 | 选用 | 对照一 | 对照二 | 理由 |
+| --- | --- | --- | --- | --- |
+| en 00:17 | The sample Word memo explains why. | A prepared Word memo explains the difference. | A memo lays out the calculation. | 标明样张，缩短到一个停顿。 |
+| en 00:19 | Canvas links figures to records. | Sources on Canvas. | The figures on a whiteboard. | 让读者知道连线两端各是什么。 |
+| en 00:25 | A Wiki link for next-day sign-offs. | A Wiki link explains overnight trips. | Wiki notes on checking delivery times. | 跨日的是签收，发车日期决定运价。 |
+| en 00:30 | Double-click account FT-3917. | Double-click FT-3917 to see direct transfers. | FT-3917 and its direct transfers. | 两秒内只给一个动作和一个账号。 |
+| ja 00:09 | 会話の再生。夜間運賃は荷役料込み。 | 会話の再生。夜間運賃には荷役料も含まれます。 | 夜間の運賃には荷役料が含まれます。 | 保留回放标签，腾出时间看回复。 |
+| ja 00:17 | 差額を記した Word の資料例。 | 差額を記した Word の報告書。 | Word で差額を照合。 | 保留预先准备的样张性质。 |
+| fr 00:09 | Réponse simulée. Manutention incluse. | Scénario. Manutention incluse la nuit. | Le tarif de nuit comprend la manutention. | 先交代预写回答，再讲装卸费。 |
+| fr 00:17 | La note Word détaille l’écart. | Une note Word préparée à l’avance détaille l’écart. | Le calcul dans un document Word. | 短句说清用途，预制条件保留在长说明中。 |
+| fr 00:19 | Canvas relie les montants aux pièces. | Les pièces dans Canvas. | Les chiffres sur le tableau Canvas. | 白板里连起来的是金额与依据。 |
+| fr 00:25 | Wiki. Réception signée le lendemain. | Un lien Wiki sur les livraisons à J+1. | Livraison de nuit dans le wiki. | 跨日指签收日期。 |
+| fr 00:30 | FT-3917 et ses virements directs. | Qui a échangé avec FT-3917 ? | Les comptes liés à FT-3917. | 点明转账，避免把关系泛化为联系。 |
+| ru 00:06 | Другой пример. За что ещё 320 юаней? | Другой счёт. Откуда лишние 320 юаней? | Лишние 320 юаней за перевозку? | 俄语的账单和账号可以同形，明确换例。 |
+| ru 00:09 | Повтор. Погрузка и разгрузка включены. | По сценарию. Разгрузка включена. | Полная цена ночного рейса. | 装卸费中的装与卸都计入运价。 |
+| ru 00:17 | Разница видна в отчёте Word. | В готовой записке Word объясняется расхождение. | Расчёт в документе Word. | 停留两秒多，保留差额和格式。 |
+| ru 00:25 | В Wiki добавляют ссылку на сверку дат. | В Wiki заносят ссылку на правило сверки. | Запись в Wiki о ночной доставке. | 突出保存的链接与跨日核对。 |
+| pt-BR 00:09 | Simulação. Carga e descarga incluídas. | Diálogo escrito. A taxa já estava inclusa. | Diálogo simulado. Frete noturno. | 原来只说费用，补明装卸两项。 |
+| pt-BR 00:17 | O parecer em Word explica a diferença. | O parecer preparado no Word explica a diferença. | O cálculo no arquivo do Word. | 保留复核意见，预制条件见长说明。 |
+| pt-BR 00:19 | O Canvas liga valores a documentos. | As fontes no Canvas. | As contas no quadro Canvas. | 给白板上的连线一个具体用途。 |
+| pt-BR 00:25 | Na Wiki, a confirmação no dia seguinte. | Na Wiki, entregas no dia seguinte. | Na Wiki, como conferir as viagens. | 避免把次日签收写成次日运输。 |
+| pt-BR 00:30 | Transferências de e para FT-3917. | Quem negociou com FT-3917? | Contas ligadas a FT-3917. | 明确收付两向，不能据此断言有交易合同。 |
+| ko 00:00 | 가상 거래 1,202건이 FundsTrace로 모입니다. | 가상 거래 1,202건이 모입니다. | 가상 거래 1,202건으로 시작합니다. | 节奏允许，写出产品名。 |
+| ko 00:09 | 대화 재생. 야간 운임은 상하차비 포함. | 대화 재생. 야간 요금은 상하차비 포함입니다. | 야간 운임에 상하차비가 포함됩니다. | 保留回放标签，采用物流词汇。 |
+| ko 00:17 | Word 예시 문서에 차액을 적었습니다. | 미리 작성한 Word 검토서에 차액이 나옵니다. | 검토서에 담긴 차액을 확인합니다. | 让样张标注和数字同镜。 |
+| ko 00:30 | FT-3917과 거래한 계좌입니다. | FT-3917과 직접 거래한 상대를 봅니다. | FT-3917의 입출금 내역입니다. | 画面给出相邻账号，避免将图说成清单。 |
+| zh-TW 00:03 | 匯出、入帳都是人民幣 361,279.92 元。 | 匯款與入帳金額都是 361,279.92 元。 | 款項從一端轉到另一端。 | 第一次出现金额时明确人民币。 |

@@ -10,6 +10,7 @@
 | [图谱与 Agent 的分享图](../assets/desk-agent.jpg) | [原窗](../assets/north.webp)、[构图、文案与元数据](publishing.md) | 全窗实拍置于三维场景，合成账单和脚本回放。装饰只在窗口外。 |
 | 账单与核对材料 | [样张](continuity.md#对外样张与复算)、[练习账单](journey.md) | 北仓演示与官网练习分别计数。 |
 | 八语示意图 | [排版审查](plates.md)、[两组付款](films.md#对照两个付款人的共同收款方) | 复审、引用、架构和分支四类，分别提供两种配色。 |
+| [《第八行》](../assets/fundstrace.mp4?raw=1)与[八语分镜](../film.md#film) | [合成来源](continuity.md)、[镜头与字幕](motion.md)、[海报](../assets/premiere.webp) | 42 秒无声品牌片，1920 × 1080，每秒 30 帧。原始窗口放入三维场景，近景只用于本片。Word、Canvas、PPT 预先编制。 |
 | 三维造型与镜头 | [原始提示与材质](production.md)、[机位](motion.md) | ImageGen 只供概念和材质参考。图谱、文字、账户与产品窗口直接取自相应实物、排印或界面。 |
 | 社区与语言 | [观测点与归属](community.md) | 不代入虚构的排行榜名次、推荐或贡献者账号。 |
 
@@ -19,11 +20,11 @@
 
 ```sh
 python3 .github/showcase-021/checks/verify_media.py
-python3 .github/showcase-021/checks/verify_media.py --only citations --probe
+python3 .github/showcase-021/checks/verify_media.py --only fundstrace --probe
 python3 .github/showcase-021/checks/verify_media.py --archive FundsTrace-site.zip
 ```
 
-第二行只复核笔记短片，另需可用的 `ffprobe` 来查验时长、画面、声轨和标签。第三行用于同一修订的离线包，无需解压。程序逐项比较八个页面、所用素材、中文许可、第三方声明和旗帜说明，检查条目范围与校验清单。包内的 `START.txt` 只核对清单所载摘要。
+第二行只复核品牌短片，另需可用的 `ffprobe` 来查验时长、画面、声轨和标签。主片还检查正方形像素、逐行扫描、亮度范围、色彩矩阵、原色和传递特性。第三行用于同一修订的离线包，无需解压。程序逐项比较八个页面、所用素材、中文许可、第三方声明和旗帜说明，检查条目范围与校验清单。包内的 `START.txt` 只核对清单所载摘要。
 
 ## 先前方案的溯源记录
 

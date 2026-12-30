@@ -16,7 +16,7 @@
 
 ## 文字选择
 
-38 条字幕轨共有 88 处调整。其中 75 处只调整行分界，13 处修改措辞。另有 6 处图说或逐镜说明改写。与[原稿取舍](lines.tsv)分开计数。表内名称为影片文件名，省略扩展名，时间取画面说明显示的整秒。
+39 条字幕轨共有 89 处调整。其中 76 处只调整行分界，13 处修改措辞。另有 8 处图说或逐镜说明改写。与[原稿取舍](lines.tsv)分开计数。表内名称为影片文件名，省略扩展名，时间取画面说明显示的整秒。
 
 | 语种和镜头 | 采用 | 另案一 | 另案二 | 取舍理由 |
 | --- | --- | --- | --- | --- |
@@ -33,7 +33,9 @@
 | pt-BR · conversation 00:19 | Duas taxas de carga e descarga explicam a diferença? Confira os registros. | A diferença bate com duas taxas de carga e descarga. Confira os documentos. | A diferença equivale a duas cobranças. | 保留追问与核对动作，把完整收费名称放在同一行。 |
 | pt-BR · conversation 00:31 | À noite, a tarifa inclui carga e descarga. Foram deduzidos 320 CNY. | A tarifa noturna cobre a carga. | O valor noturno já inclui carga e descarga. Desconto de 320 CNY. | 先写夜间运价含装卸，再写调减金额。 |
 | pt-BR · library 00:16 | À direita, veja a tarifa noturna e as condições de carga e descarga. | À direita, o trecho sobre tarifa noturna e manuseio. | À direita, a cláusula da tarifa noturna. | 按装卸条款统一术语，保留出现位置。 |
+| pt-BR · fundstrace 00:30 说明 | De volta ao grafo do frete, clique duas vezes em FT-3917. Das 16 contas, restam seis. São a conta selecionada e as cinco com transferências diretas para ela ou a partir dela. | Ao voltar ao grafo, vemos seis contas. | O clique duplo revela os vizinhos de FT-3917. | 保留付款和收款两向，交代选择后共六户。 |
 | pt-BR · meeting 00:03 说明 | Ficam seis contas ao todo. Cinco delas têm transferências diretas com FT-3917. | As contas têm ligação direta. | Ficam a conta e as cinco que negociaram diretamente com ela. | 只说账上有转账，不推断双方生意。 |
+| ko · fundstrace 00:30 说明 | 운송비 그래프로 돌아가 FT-3917을 더블 클릭합니다. 16개 중 FT-3917과 그 입출금 상대 계좌 5개, 모두 6개만 남습니다. | FT-3917을 선택하면 계좌 6개가 남습니다. | FT-3917과 그 거래 상대를 살펴봅니다. | 指出所选账户及其余五户，限定收付关系。 |
 | ko · meeting 00:03 说明 | 화면에는 FT-3917과 거래 상대 계좌 5개를 합쳐 총 6개가 남습니다. | 상대 계좌 5개가 보입니다. | 선택한 계좌와 직접 거래한 계좌 다섯 개가 남습니다. | 让五个对手方与总数六户同句。 |
 | ja · meeting 00:03 说明 | FT-3917 と、その送金元・送金先にあたる 5 口座の計 6 口座が残ります。 | 5 口座が表示されます。 | FT-3917 と直接取引のある 5 口座が残ります。 | 明确中心账户仍在画布上，避免误读为总共五户。 |
 | pt-BR · library 00:16 说明 | Selecione a cláusula sobre a tarifa noturna e os serviços de carga e descarga. O trecho original aparece à direita. | O trecho sobre a tarifa aparece à direita. | Confira os custos de carga e descarga à direita. | 保留动作与原文位置，和账单使用同一运价术语。 |

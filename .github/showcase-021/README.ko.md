@@ -4,7 +4,7 @@
 
 <p align="center"><strong>운송비 초안은 왜 320위안 더 많았을까요?</strong><br>내 PC에서 자금 흐름을 따라가며 거래 내역 원본과 대조하세요.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>시&#8288;연</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>홈&#8288;페&#8288;이&#8288;지</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>가&#8288;이&#8288;드</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>영&#8288;상</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="FundsTrace 전체 창. 왼쪽의 하늘색 화살표는 선택한 거래 관계를 나타내며 오른쪽 Agent 답변에는 이체 두 건의 일시, 금액, 원본 행 번호가 표시된다." width="1200"></a></p>
 
@@ -19,6 +19,12 @@
 > Agent의 기본값은 「完全权限」입니다. 로컬 파일과 네트워크에 접근할 수 있습니다. 외부 모델, 플러그인, MCP 서비스는 컴퓨터 외부로 내용을 전송할 수 있습니다. 사용하기 전에 권한과 수신자, 전송 범위를 확인하세요.
 
 <p><a href="../../docs/case-database-tools.md">사건 조회 권한</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Agent 권한</a></p>
+
+## 여덟 번째 줄
+
+<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="유리의 금빛 테두리가 가상 명세서 8행의 금액인 12,430.86위안을 비춥니다." width="1200"></a></p>
+
+<p align="center"><sub>계좌 1,024개의 거래망에서 별도의 운송비 명세서로 장면이 바뀝니다. 어떤 배차 전표 두 장을 보면 초안에 320위안이 더 청구된 이유를 알 수 있을까요?<br>3D 애니메이션과 중국어 화면 녹화를 결합한 무음 영상입니다. 두 사례 모두 가상 데이터를 썼습니다. 대화는 대본에 따라 재생했고 검토서와 보드, 슬라이드는 미리 만들었습니다.<br><a href="assets/fundstrace.mp4?raw=1">〈여덟 번째 줄〉 보기 · 42초</a> &nbsp;·&nbsp; <a href="film.ko.md#film">장면 설명 읽기</a></sub></p>
 
 <details>
 <summary>운임 지급 내역 두 건 대조하기</summary>

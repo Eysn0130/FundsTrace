@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Откуда в счёте за перевозку лишние 320 юаней?</strong><br>Проследите путь платежей на своём компьютере и сверьте их с исходной выпиской.</p>
 
-<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Гид</strong></a> · <a href="assets/conversation.mp4?raw=1"><strong>Обзор</strong></a></p>
+<p align="center"><a href="https://fundstrace.cn/"><strong>Сайт</strong></a> · <a href="https://fundstrace.cn/download.html"><strong>Windows</strong></a> · <a href="https://fundstrace.cn/docs.html"><strong>Гид</strong></a> · <a href="assets/fundstrace.mp4?raw=1"><strong>Фильм</strong></a></p>
 
 <p align="center"><a href="assets/north.webp"><img src="assets/north-desktop.webp" alt="Всё окно FundsTrace. Слева бирюзовая стрелка отмечает выбранную связь. Справа в ответе агента указаны время, суммы и номера исходных строк двух переводов." width="1200"></a></p>
 
@@ -19,6 +19,12 @@
 > По умолчанию у помощника полный доступ, в том числе к локальным файлам и сети. Внешние модели, плагины и службы MCP могут передавать данные за пределы компьютера. До включения проверьте разрешения, получателя и состав данных.
 
 <p><a href="../../docs/case-database-tools.md">Доступ к данным дела</a> &nbsp;·&nbsp; <a href="../../desktop/harness/policy/README.md">Разрешения помощника</a></p>
+
+## Восьмая строка
+
+<p align="center"><a href="assets/fundstrace.mp4?raw=1"><img src="assets/premiere.webp" alt="Золотистая кромка стекла подсвечивает сумму из восьмой строки учебной выписки — 12 430,86 юаня." width="1200"></a></p>
+
+<p align="center"><sub>За графом из 1 024 счетов следует другой пример. Какие два путевых листа объясняют лишние 320 юаней в черновике счёта за перевозку?<br>В ролике без звука совмещены 3D-анимация и запись китайского интерфейса. Оба набора данных вымышлены. Диалог записан по сценарию. Заключение, доска и слайды подготовлены заранее.<br><a href="assets/fundstrace.mp4?raw=1">Смотреть «Восьмую строку» · 42 с</a> &nbsp;·&nbsp; <a href="film.ru.md#film">Прочитать описание сцен</a></sub></p>
 
 <details>
 <summary>Сверить два платежа за перевозку</summary>
