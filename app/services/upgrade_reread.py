@@ -377,13 +377,16 @@ from .cases import ServiceError
 #  99  More headings and clocks of unknown banks are read, and debts by the way their balances move (911, 921, 922). A party
 #      printed outside its own column is one only under a heading that names a party, else a note on the payment (937). The
 #      columns and rows nobody read are noted on the payments beside them, so an exported case keeps them (940).
-REREAD_GENERATION = 99
+#  102 posting-identity-v23: a balance that stays the same while money moves is no balance beside another file's: it reads
+#      like an empty column. Formerly every payment of the two files counted twice without a question.
+#      (100 and 101 stand on other branches.)
+REREAD_GENERATION = 102
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {99: "a8cf4d3708c135d3104d8d951fb2821d"}
+READINGS_PINNED = {102: "7643de1ef406aa2426455eb1f33e879a"}
 
 
 def readings_digest():
