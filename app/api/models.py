@@ -1061,6 +1061,18 @@ class RowDirectionsRequest(ContractModel):
     rows: list[RowDirection] = Field(min_length=1, max_length=256)
 
 
+class ImportAnswer(ContractModel):
+    """What the user says of a table at the original row that asks for it; null takes it back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    field: Annotated[str, Field(min_length=1, max_length=32)]
+    value: Annotated[str, Field(min_length=1, max_length=64)] | None
+
+
+class ImportAnswersRequest(ContractModel):
+    answers: list[ImportAnswer] = Field(min_length=1, max_length=256)
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -1982,9 +1994,15 @@ class RowDirectionChoice(ContractModel):
     answered: bool
 
 
+class TableAccountChoice(ContractModel):
+    """Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks."""
+    value: Literal["statement", "dealings"] | None
+
+
 class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
     row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    table_account: TableAccountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):

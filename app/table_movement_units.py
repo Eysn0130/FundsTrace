@@ -67,8 +67,34 @@ _FOOTNOTE = re.compile(r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附�
 _WIDER_THAN_ROW = re.compile(r"出具|开具|签发|打印|全[表部]|整[表份]|各笔|每笔|所有|其余|其他|本表|本文件|后同")
 
 
+# 单位：某某公司 names whose book it is. The whole value is one name that ends as organisations do; one that begins with
+# a unit (万元科技有限公司) or says anything of money stays a caption nobody can read.
+_WHOSE_BOOK = re.compile(
+    r"(?:开户|開戶|编制|編製|编报|填报|核算|记账|记帐|会计|使用|存款|客户|本)?[单單]位(?:名称|名稱|全称)?\s*:\s*(?P<name>[\u4e00-\u9fffA-Za-z0-9()·&.\-]{4,60})"
+    r"(?:\s+(?:日期|期间|年度|会计期间)?\s*:?\s*(?:19|20)[0-9]{2}[0-9年月日./\-至到~\s]*|\s+第\s*[0-9]+\s*[页頁])?")
+_ORGANISATION = re.compile(
+    r"(?:公司|集团|集團|工厂|工廠|[^\W\d]厂|商行|商店|商场|超市|酒店|宾馆|经营部|门市部|服务部|工作室|事务所|合作社|合作联社|信用社|银行|[支分]行|"
+    r"学校|[中小大]学|学院|研究院|研究所|幼儿园|医院|卫生院|委员会|村委会|居委会|政府|[^\W\d]局|财政所|管理所|派出所|法院|检察院|协会|商会|基金会|中心|"
+    r"办事处|街道办|管理处|项目部|个体工商户|limited|ltd\.?|inc\.?|co\.)$", re.I)
+_SAYS_A_UNIT = re.compile(
+    r"[十拾百佰千仟万萬亿億]+(?:[元圆圓]|[美港欧歐日韩韓英澳加新泰][元圆圓币幣镑鎊铢銖金])|^(?:泰[铢銖]|英[镑鎊]|澳[元币]|加[元币]|新加坡元)|"
+    r"^(?:美[元金]|[港欧日韩][币元])|人民[币幣]|金额|金額|计量|计价|换算|单位|單位|除外|均[为以]|^(?:rmb|cny|usd|hkd)", re.I)
+
+
+def names_the_company(text):
+    """Whether a cell states whose book it is (单位：某某公司) and no unit of measure (v25)."""
+    found = source.table_structure_reading.clocks_and_parties() and _WHOSE_BOOK.fullmatch(unicodedata.normalize("NFKC", text).strip())
+    return bool(found and _ORGANISATION.search(found["name"]) and not _SAYS_A_UNIT.search(found["name"]) and not _scaled_currency(found["name"]))
+
+
+def _scaled_currency(name):
+    """Whether a scale stands right before a currency (万台币, 千瑞士法郎, 万USD); a name such as 福林 may be a company's."""
+    names = sorted({*source._foreign_currency_names()} - {"福林", "兰特", "円"}, key=len, reverse=True)
+    return bool(re.search(rf"[十拾百佰千仟万萬亿億](?:{'|'.join(map(re.escape, names))}|{source._foreign_currency_code()})", name))
+
+
 def _statement(text):
-    if not isinstance(text, str) or len(text) < 3:
+    if not isinstance(text, str) or len(text) < 3 or names_the_company(text):
         return None
     value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
     if _BASE_UNIT_CAPTION.fullmatch(value):

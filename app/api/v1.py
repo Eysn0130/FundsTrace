@@ -17,7 +17,7 @@ from app.services import assistance, cases, imports, import_intake_queue, import
 from app import diagnostics, evidence_resolution, foreground, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
-                     CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
+                     CommitStarted, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
@@ -746,6 +746,15 @@ def answer_row_directions(case_id: CaseId, source_id: ImportId, body: RowDirecti
 
     cases.require_case(case_id)
     return import_row_direction_answer.answer(int(case_id), source_id, [row.model_dump() for row in body.rows])
+
+
+@router.post("/cases/{case_id}/imports/{source_id}/answers", response_model=CommitStarted, operation_id="v1_answer_import")
+def answer_import(case_id: CaseId, source_id: ImportId, body: ImportAnswersRequest):
+    """Answer what an import asks of a table, by field. A direction starts the import that replaces this one."""
+    from app.services import import_answers
+
+    cases.require_case(case_id)
+    return import_answers.answer(int(case_id), source_id, [item.model_dump() for item in body.answers])
 
 
 @router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")
