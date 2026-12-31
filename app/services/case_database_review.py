@@ -244,6 +244,13 @@ def pair(case_id, revision, facts):
             pair = canvas_pairs.plain(snap.connection, facts.question)
             return (pair,) if pair else tuple(canvas_pairs.chain(snap.connection, facts.question, whole=True))
     except (case_database.SnapshotError, case_database.QueryError) as error:
+        # A time or memory limit does not revoke an otherwise live case.
+        # Mark just this requested sum unfinished. Any stale source still
+        # invalidates the entire answer, including the rows read earlier.
+        if (isinstance(error, case_database.QueryError) and error.code in {"memory", "timeout"}
+                and not snap.closed and not snap.closing and snap.revision == revision
+                and case_database.support_current(facts.carrier_stamps)):
+            raise
         raise evidence.Unavailable(error.code) from None
 
 

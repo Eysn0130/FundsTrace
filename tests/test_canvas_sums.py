@@ -1338,3 +1338,31 @@ def test_what_went_both_ways_with_an_own_holder_is_never_one_sum(client, make_ca
         assert asked(payer="周测试").startswith("**收款方：周测试" if question in ("一共付给周测试多少钱？", "周测试是谁？一共付给他多少钱？") else ("**付款方：周测试", "核对条件"))
     finally:
         case_database.release(cid)
+
+
+@pytest.mark.parametrize("failure", ["InterruptException", "OutOfMemoryException"])
+def test_a_failed_sum_cannot_keep_a_revoked_snapshot(two, client, desktop, monkeypatch, failure):  # noqa: F811
+    import duckdb
+    from app.services import canvas_pairs
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+    question = "林合成付给周测试一共多少钱？"
+    changed = False
+    original = case_database.support_current
+
+    def unavailable(*_):
+        nonlocal changed
+        changed = True
+        raise getattr(duckdb, failure)("synthetic")
+
+    def request(name, args):
+        return {"method": "tools/call", "grant": grant,
+                "params": {"name": name, "question": question, "arguments": args}}
+
+    send(desktop, request("case_db_summary", {"payer": "林合成", "payee": "丁测试"}))
+    monkeypatch.setattr(case_database, "support_current", lambda value: not changed and original(value))
+    monkeypatch.setattr(canvas_pairs, "plain", unavailable)
+    send(desktop, request("case_db_answer", {"text": "[[R1]]"}), 409)
+    assert changed
+    changed = False
+    # Reappearing files cannot revive the request that lost its authority.
+    send(desktop, request("case_db_answer", {"text": "[[R1]]", "late": True}), 409)
