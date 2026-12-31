@@ -89,12 +89,20 @@ def test_conditions(ask):
     assert "SYN0014" in ask()(order="时间从晚到早", limit=1)
 
 
-def test_a_trade_number_is_found_and_its_original_read(ask):
+def test_a_trade_number_is_found_and_its_original_read(ask, database):
     asked = ask()
     text = asked(trade_no="syn0009", original=True)
-    assert "| 合成甲 | 合成丁 | USD | 3,000.00 | 境外汇款 | SYN0009 | 二月.csv 第 5 行 |" in text  # Of a folder, the path within it.
-    assert "原件 二月.csv 第 5 行原格" in text and "= 3000.00" in text and "= USD" in text
-    assert len(asked.opened) == 1
+    # The directory archive and member distinguish this location from the
+    # same name imported on its own. Check the registered row independently.
+    [original] = database.q_raw("""select i.filename, r.member_path, r.source_row, s.source_id
+        from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
+        where f.case_id=? and f.trade_no='SYN0009'""", [asked.case])
+    assert (original["filename"], original["member_path"], original["source_row"]) == ("目录原件.zip", "二月.csv", 5)
+    assert "| 合成甲 | 合成丁 | USD | 3,000.00 | 境外汇款 | SYN0009 | 目录原件.zip · 二月.csv 第 5 行 |" in text
+    assert "原件 目录原件.zip · 二月.csv 第 5 行原格" in text and "= 3000.00" in text and "= USD" in text
+    assert asked.opened == [original["source_id"]]
 
 
 def test_a_place_is_written_with_the_files_own_name_and_opens_that_record(client, database, make_case):
