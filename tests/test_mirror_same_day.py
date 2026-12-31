@@ -141,7 +141,31 @@ def test_what_speaks_against_it_or_says_too_little_asks_nothing(client, make_cas
     cid = make_case("Synthetic silent")
     book(client, cid, A, [payment])
     book(client, cid, B, receipts, day=day)
-    assert folded(cid) == 0 and groups(cid) == []
+    assert folded(cid) == 0
+    if len(receipts) == 1:
+        assert groups(cid) == []
+        return
+    # The posting-day column provides no order of payment. Under v84 the two
+    # prints that are themselves in question leave *both* competitors visible.
+    # No automatic choice and no reduction in the number of observations.
+    from test_competing_book_51 import _check
+    assert day and len(receipts) == 2
+    payment_id, one, two = moved(cid)
+    [pair] = db.q_raw("select left_id,right_id,judged from same_side_group_pairs where case_id=?", [cid])
+    assert pair["judged"] is None and {pair["left_id"], pair["right_id"]} == {one, two}
+    assert groups(cid) == [[payment_id, one, two]]
+    positions = [("table.csv", 3, A), ("table.csv", 3, B), ("table.csv", 4, B)]
+    _check(client, cid, "4300.17", positions, 1, 2)
+
+
+def test_two_unrelated_candidates_cannot_be_offered_as_one(client, make_case):
+    # With different source precision these two receipts are not an open
+    # same-side pair. Amount, date and the account alone cannot pick either.
+    cid = make_case("Synthetic unmatched receipts")
+    book(client, cid, A, [(PAID, B, "李四", True)])
+    book(client, cid, B, [(GOT, "", "", False), ("2041-03-15", "", "", False)], day=True)
+    assert not db.q_raw("select 1 from same_side_group_pairs where case_id=?", [cid])
+    assert len(moved(cid)) == 3 and folded(cid) == 0 and groups(cid) == []
 
 
 @pytest.mark.parametrize("third", [("2041-03-15 10:30:00", B, "李四", True), ("2041-03-15 10:30:00", "", "", True)])
