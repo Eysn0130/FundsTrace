@@ -2803,8 +2803,11 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             csv_format=part.get("_csv_format"))
                                     elif (fallback := part.pop(table_import.table_amount_sign.FALLBACK, None)) and (
                                             fallback["extra"]):
+                                        interval_read = part.get(table_import.return_interval.PLAN_FLAG, False)
                                         part = reparse({"direction": {**fallback["base"]["direction"], **fallback["extra"]},
                                                         "status": fallback["base"]["status"]})
+                                        if interval_read:
+                                            part[table_import.return_interval.PLAN_FLAG] = True
                                 finally:
                                     part.pop("_csv_format", None)
                                     part.pop(table_import.table_amount_sign.FALLBACK, None)
@@ -2824,6 +2827,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:
                                 raise
+                        if part.pop(table_import.return_interval.PLAN_FLAG, None):
+                            plan[table_import.return_interval.PLAN_FLAG] = True
                         if part.pop(table_import.BALANCE_AFFECTED, None):
                             plan[table_import.BALANCE_AFFECTED] = True
                         if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:

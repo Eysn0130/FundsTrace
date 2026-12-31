@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from app import importer, same_ledger_repeat, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
+from app import importer, return_interval, same_ledger_repeat, table_amount_sign, table_import, table_structure_reading, unit_statement_reading
 from app.services import import_posting_overlap, upgrade_reread
 
 # name: (the version in force, how it is written, the first version a source ever recorded)
@@ -17,6 +17,7 @@ READINGS = {
     "posting_identity": (import_posting_overlap.POSTING_IDENTITY_VERSION,
                          "posting-identity-v{}+" + import_posting_overlap.SOURCE_REFERENCE_POLICY, 6),
     "unit_statement": (unit_statement_reading.VERSION, "unit-statement-reading-v{}", 1),
+    "return_interval": (return_interval.VERSION, "return-interval-v{}", 1),
     "same_ledger_repeat": (same_ledger_repeat.VERSION, "same-ledger-repeat-v{}", 1),
     "cell_reading": (table_import.CELL_READING_VERSION, "cell-reading-v{}", 7),
 }

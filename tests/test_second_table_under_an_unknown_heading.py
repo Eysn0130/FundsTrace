@@ -484,6 +484,11 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
         name, data = "statement.zip", packed.getvalue()
     case = int(make_case())
     with monkeypatch.context() as older:
+        if form == "unit":
+            # The old reader predates both checks. Since v5 the unit reader
+            # alone would already hold the fourth payment in our setup.
+            from app import unit_statement_reading
+            older.setattr(unit_statement_reading, "version", lambda: 4)
         older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
         former, read_as = table_import._money, {"corrected": {"400.00": (Decimal("350.00"), None)}, "zero": {"0.00": (Decimal("400.00"), None)}}.get(form, {})
         read_as = {**read_as, "50.00": (None, "invalid_amount")}
@@ -491,6 +496,8 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
         load(client, case, data, name)
     before = facts(database, case)
     assert len(before["flows"]) == (5 if form == "two members" else 4)
+    if form == "unit":
+        assert sorted(Decimal(row["amount"]) for row in before["flows"]) == [100, 200, 300, 400]
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
     upgrade_reread.run_pending()
     after, state = facts(database, case), status(client, case)

@@ -4410,7 +4410,53 @@ def _read_amount_index(case_id):
          where case_id=? and policy=? and amount_links is not null""", [case_id, POLICY])}
 
 
-def indirect_amount_overlaps(case_id, pending):
+def _compatible_copy_paths(edges, missing, forbidden):
+    """Only a path whose members can all be the same payment can imply an overlap.
+
+    A forbidden pair cannot be bypassed by an intermediate copy. On an
+    unusually complex graph a bounded search can leave an overlap possible,
+    but it must never claim a separation without proving the absence of a path.
+    """
+    if not forbidden:
+        yield from missing
+        return
+    vertices = sorted({i for edge in edges for i in edge})
+    bits = {value: 1 << place for place, value in enumerate(vertices)}
+    neighbours = defaultdict(int)
+    denied = defaultdict(int)
+    for a, b in edges:
+        neighbours[bits[a]] |= bits[b]
+        neighbours[bits[b]] |= bits[a]
+    for a, b in forbidden:
+        denied[bits[a]] |= bits[b]
+        denied[bits[b]] |= bits[a]
+    budget = 8192
+
+    def possible(vertex, target, allowed):
+        nonlocal budget
+        next_steps = neighbours[vertex] & allowed
+        if next_steps & target:
+            return True
+        if budget <= 0:
+            return True
+        budget -= 1
+        while next_steps:
+            step = next_steps & -next_steps
+            next_steps ^= step
+            if possible(step, target, allowed & ~step & ~denied[step]):
+                return True
+        return False
+
+    available = (1 << len(vertices)) - 1
+    for pair in missing:
+        if pair in forbidden:
+            continue
+        a, b = (bits[member] for member in pair)
+        if possible(a, b, available & ~a & ~denied[a] & ~denied[b]):
+            yield pair
+
+
+def indirect_amount_overlaps(case_id, pending, *, separations=None):
     """Possible overlap for the confirmed floor only. Never a new question or a fold.
 
     A--B and B--C can become one payment even if no question directly
@@ -4431,7 +4477,9 @@ def indirect_amount_overlaps(case_id, pending):
         code = index.get(key, "")
         mask = code[64:]
         edges = [(int(left), int(right)) for left, right in pairs]
-        if (len(mask) == len(missing) and set(mask) <= {"0", "1"}
+        # A cached refusal could increase confirmed money when an old
+        # barrier disappeared. Recheck every refusal on the live snapshot.
+        if (len(mask) == len(missing) and set(mask) == {"1"}
                 and code[:64] == _amount_stamp(case_id, key, edges, mask)):
             yield from (edge for edge, bit in zip(missing, mask) if bit == "1")
             continue
@@ -4439,13 +4487,18 @@ def indirect_amount_overlaps(case_id, pending):
             groups, rows = _groups(case_id)
             classes, apart, _, _ = _resolve(case_id, groups, rows)
             check_mirror = _mirror_checker(case_id, groups, rows, classes, apart)
-        for left, right in missing:
-            if left not in rows or right not in rows:
-                # A missing observation cannot certify a second payment.
-                yield left, right
-            elif (not _conflicts(rows, classes, left, right, apart)
-                  and not check_mirror(left, right)):
-                yield left, right
+        # A missing observation cannot certify a second payment.
+        forbidden = {(left, right) for left, right in missing if left in rows and right in rows and (
+            _conflicts(rows, classes, left, right, apart) or check_mirror(left, right))}
+        if not forbidden:
+            yield from missing
+            continue
+        possible = set(_compatible_copy_paths(edges, missing, forbidden))
+        for pair in missing:
+            if pair in possible:
+                yield pair
+            elif separations is not None:
+                separations.add(pair)
 
 
 def outside_count(case_id, canvas_id=None, flow_ids=None):

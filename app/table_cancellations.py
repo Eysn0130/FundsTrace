@@ -545,6 +545,10 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     new = reparse({"direction": {**fallback["base"]["direction"], **extra, **pairs},
                    "status": fallback["base"]["status"], "marks": marks})
     new.pop(FALLBACK, None)
+    # The replacement materializes earlier decisions. It cannot rediscover
+    # which readings gave them, whether the carrier was an archive or CSV.
+    if part.get(table_import.return_interval.PLAN_FLAG):
+        new[table_import.return_interval.PLAN_FLAG] = True
     if record:
         apply(new, payload, allow_feedback28=allow_feedback28, csv_format=csv_format, reading=True)
         _mark_pairs(new, postings)

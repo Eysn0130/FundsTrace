@@ -56,6 +56,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
+from . import return_interval
 from .table_structure_reading import split_own_number
 
 POLICY = "amount-sign-direction-v1"
@@ -2432,6 +2433,8 @@ class Ended(NamedTuple):
     original_number: str
     waits: str = ""
     failed: bool = False
+    zoned: bool = False
+    interval_seconds: bool = False
 
 
 def two_ended(facts, numbers=()):
@@ -4755,7 +4758,258 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
+def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blocked, endpoint_rows):
+    """Count a returned payment and its retries in one source range.
+
+    Two different cell patterns describe opposite edges between two balances.
+    Starting at the pre-payment balance, every feasible walk alternates. With
+    at least one pair, the only possible excess is zero or one payment. The
+    next posting's starting balance decides which. Print counts are capacities,
+    never amounts. Neither gross multiplicity nor a particular copy is proved.
+    """
+    def key(f):
+        return f["path"], f["row"]
+
+    def reliable(f):
+        return (_plain_flag(f) and f["direction"] == f["flag"] and f["countable"]
+                and f["currency"] and f["own"] and f.get("cells") and f["chain_balance"]
+                and f["amount"] and f["balance"] is not None and not f["reason"] and not f["strict"]
+                and not any(f.get(k) for k in ("before", "held", "standing", "unreached", "utc",
+                                               "card_ledger", "card_named", "open_currency", "reversed"))
+                and f.get("balance_kind") not in {"owed", "unclear"} and key(f) not in blocked)
+
+    def boundary(rows):
+        return (len({f["cells"] for f in rows}) == 1 and all(
+            reliable(f) and not _says(f) and key(f) not in paired
+            and not any(final.get(key(f), ())[3:])
+            and final.get(key(f), ("direction", f["flag"]))[:2] == ("direction", f["flag"])
+            for f in rows))
+
+    def prove(run, left, right, payments, returns):
+        if _ledger(run[0])[:2] in unlocated:
+            return "表区有未定位的记录，需核实账号、币种和时间"
+        if _ledger(run[0])[:2] in idle:
+            return "需排除同表区失败或未入账记录的影响"
+        if not boundary(left):
+            return "需唯一可信的同币种前一笔余额"
+        if not boundary(right):
+            return "需同币种后一笔唯一可信的余额、金额和收付方向"
+        if not all(map(reliable, run)) or len({f["card"] for f in (*left, *run, *right)}) != 1:
+            return "需核实同一账卡的余额、状态和明示收付方向"
+        d, r = payments[0], returns[0]
+        if len({f["interval_bank"] for f in (*left, *run, *right) if f.get("interval_bank")}) > 1:
+            return "需核对本方开户行与余额所属账本"
+        if not d["counter"] or len({(f["counter"], f["counter_name"]) for f in run}) != 1:
+            return "需核实原交易与冲正的对方账号及户名"
+        if (len({f["number"] for f in run}) != 1 or any(f["row_number"] for f in run)
+                or any(f["original_number"] and (not f["reversal"] or placeholder_number(d["number"])
+                                                 or f["original_number"] != d["number"]) for f in run)):
+            return "需核实交易流水号和原交易引用"
+        if (len({(f["cells"], _printed(f), f["reversal"]) for f in run}) != 2
+                or len({f["time"] for f in run if not f["midnight"]}) > 1
+                or _says(d) or d["refund"] or d["flag"] == r["flag"] or d["amount"] != r["amount"]):
+            return "需分清同一时段的其他交易及重印记录"
+        start, end = left[0], right[0]
+        opening = ledgers.balance(start)
+        paid = opening + ledgers.change(d, d["flag"])
+        closing = ledgers.balance(end) - ledgers.change(end, end["flag"])
+        if (ledgers.balance(r) != opening or ledgers.balance(d) != paid
+                or closing not in (opening, paid) or paid == opening):
+            return "需核对冲正前后余额和区间内缺漏的交易"
+        retry = closing == paid
+        if len(payments) < 1 + retry:
+            return "余额显示再次收付，缺少重付原行"
+
+        # Prefer an existing reciprocal link. A second containing redundant
+        # prints can defeat the full sequence check. Require the same matcher
+        # to find a pair on the shortest feasible walk of actual source rows.
+        pairs = paired
+        reverse_rows = {f["row"] for f in returns}
+        anchor = next((f for f in payments if pairs.get(key(f)) in reverse_rows
+                       and pairs.get((f["path"], pairs[key(f)])) == f["row"]), None)
+        if anchor is None:
+            sample = [start, *payments[:1 + retry], r, end]
+            pairs = _told_pairs(sample, _Ledgers(sample, {}))
+            anchor = next((f for f in payments if pairs.get(key(f)) == r["row"]), None)
+        if anchor is None:
+            return "缺少可核实的原交易与冲正配对"
+        # Allocate only after proof. Preserve an already free representative
+        # where possible. For interchangeable prints retain the matcher's
+        # nearest-copy convention for links, never for the count.
+        free = min((key(f) for f in payments if f is not anchor),
+                   key=lambda k: (k in paired, k not in folded, -abs(k[1] - pairs[key(anchor)]))) if retry else None
+        originals = {f["row"] for f in payments if key(f) != free}
+        # A later printing needs the same opening entry, the exact payment
+        # and return cells, and the same closing operation. Conflicting
+        # closings can only leave a proposed payment open for review.
+        close = tuple(end.get(field) for field in (
+            "time", "amount", "flag", "sign", "card", "counter", "counter_name", "number", "original_number"))
+        signature = (_book(d), d.get("sub"), start["cells"], close, d["cells"], r["cells"])
+        intervals.append((left, run, right, signature))
+        for f in run:
+            k = key(f)
+            link(k, key(anchor))
+            old = paired.get(k)
+            if k == free:
+                proposed[k] = None
+            elif f["reversal"]:
+                proposed[k] = old if old in originals else anchor["row"]
+            else:
+                proposed[k] = old if old in reverse_rows else pairs[key(anchor)]
+        return None
+
+    def link(a, b):
+        links[a].append(b)
+        links[b].append(a)
+
+    # A different book cannot supply an edge or the closing balance.
+    involved = {_ledger(f) for f in facts if f.get("time") and f.get("reversal")}
+    books, links, notes, proposed = defaultdict(list), defaultdict(list), {}, {}
+    intervals = []
+    for f in facts:
+        if f["time"] and _ledger(f) in involved:
+            books[_ledger(f)].append(f)
+    for rows in books.values():
+        if not any(f["reversal"] for f in rows):
+            continue
+        days = {f["time"][:10] for f in rows if f["midnight"]}
+
+        def moment(f):
+            return f["time"][:10] if f["time"][:10] in days else f["time"]
+
+        groups = [list(g) for _, g in groupby(sorted(rows, key=moment), moment)]
+        for i, run in enumerate(groups):
+            if len(run) < 3 or not any(f["reversal"] for f in run):
+                continue
+            payments = [f for f in run if not f["reversal"]]
+            returns = [f for f in run if f["reversal"]]
+            if not payments or len({f.get("cells") for f in run}) == len(run):
+                continue
+            shared = {f["amount"] for f in payments} & {f["amount"] for f in returns}
+            if not shared:
+                continue
+            why = prove(run, groups[i - 1] if i else [], groups[i + 1] if i + 1 < len(groups) else [],
+                        payments, returns)
+            if why:
+                notes.update((key(f), "重付笔数未定：" + why) for f in run if f["amount"] in shared)
+
+    # A physical header does not start another account. Check other
+    # sections of the book, including an unlocated row or a link whose two
+    # ends are both in proposed. Freeze the vetoes before applying a change.
+    if not intervals:
+        if notes:
+            return_interval.observed()
+        return notes
+
+    owners = {}
+    closings = defaultdict(set)
+    regions = defaultdict(set)
+    touched = {_book(run[0]) for _, run, _, _ in intervals}
+    incomplete = set()
+    unknown = {path for path, _ in unlocated | idle}
+    for f in facts:
+        book = _book(f)
+        if book in touched:
+            regions[book].add(f["header"])
+            if not f.get("time") or f.get("utc"):
+                incomplete.add(book)
+        if not f.get("own") or not f.get("currency") or f.get("open_currency"):
+            unknown.add(f["path"])
+    # Tables headed payer and payee enter a separate reading. An operation
+    # there can still be the use of the balance in this account's interval.
+    extra = defaultdict(list)
+    for record in endpoint_rows:
+        if not all(record.ends) or not record.currency or record.waits:
+            unknown.add(record.path)
+        for account in set(record.ends):
+            book = record.path, account, record.currency
+            if book not in touched:
+                continue
+            if not record.time or record.failed or record.zoned:
+                incomplete.add(book)
+            else:
+                extra[book].append(record)
+    incomplete.update(book for book in touched if book[0] in unknown)
+    overlapping = {k for k, headers in regions.items() if len(headers) > 1} | extra.keys() | incomplete
+    for _, run, right, signature in intervals:
+        closings[signature].add(ledgers.balance(right[0]))
+        for f in run:
+            owners[key(f)] = signature
+    veto = set()
+    if overlapping:
+        # A day, a minute, a second and an exact instant are different
+        # intervals. Use the coarser of a boundary and an outside posting
+        # for each comparison. A second strictly past the close cannot
+        # account for money that had already moved.
+        def width(f):
+            if f.get("midnight"):
+                return 10
+            stamp = f["time"]
+            if stamp.endswith(":00") and not f.get("interval_seconds"):
+                return 16
+            return 26 if len(stamp) > 19 else 19
+
+        timeline = defaultdict(list)
+        copies = defaultdict(set)
+        for f in facts:
+            if (book := _book(f)) in overlapping and f.get("time"):
+                extent = width(f)
+                timeline[book, extent].append((f["time"][:extent], f["row"], f["header"], f.get("sub") or ""))
+        for book, entries in extra.items():
+            for entry in entries:
+                extent = width({"time": entry.time, "midnight": entry.time.endswith(" 00:00:00"),
+                                "interval_seconds": entry.interval_seconds})
+                timeline[book, extent].append((entry.time[:extent], entry.row, -1, ""))
+        for values in timeline.values():
+            values.sort()
+        for left, run, right, signature in intervals:
+            if signature[0] in overlapping:
+                for f in (*left, *run, *right):
+                    copies[key(f)].add(signature)
+        for left, run, right, signature in intervals:
+            book = signature[0]
+            if book not in overlapping:
+                continue
+            for extent in (10, 16, 19, 26):
+                values = timeline.get((book, extent), ())
+                start, stop = left[0], right[0]
+                first = bisect_left(values, (start["time"][:min(extent, width(start))],))
+                last = bisect_left(values, (stop["time"][:min(extent, width(stop))] + "~",))
+                if (book in incomplete or last - first > 512
+                        or any(header != run[0]["header"]
+                               and not (sub and signature[1] and sub != signature[1])
+                               and signature not in copies.get((book[0], row), ())
+                               for _, row, header, sub in values[first:last])):
+                    veto.add(key(run[0]))
+                    break
+    for k, row in paired.items():
+        other = k[0], row
+        if k in proposed or other in proposed:
+            link(k, other)
+            if owners.get(k) != owners.get(other):
+                veto.update((k, other))
+    pending = list((links.keys() - proposed.keys()) | veto)
+    while pending:
+        for k in links[pending.pop()]:
+            if k in proposed:
+                del proposed[k]
+                notes[k] = "重付笔数未定：需核实跨区间的冲正配对"
+                pending.append(k)
+    if notes or proposed:
+        return_interval.observed()
+    for k, row in proposed.items():
+        if row is None:
+            notes[k] = (return_interval.CONFLICT if len(closings[owners[k]]) > 1 else
+                        "同一时段有重印记录，前后余额证实冲正后仍有一笔收付。相同原行中哪一行是再次收付，无法区分。")
+            paired.pop(k, None)
+            final.pop(k, None)
+        else:
+            paired[k] = row
+            final[k] = "pair", row
+    return notes
+
+
+def decide(facts, unlocated, failed=(), answers=None, no_payment=None, *, endpoint_rows=()):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -5384,6 +5638,13 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
             result[key] = outcome
         return result
 
+    limits = {}
+    if PAIRS and return_interval.active() and any(f.get("reversal") for f in facts):
+        limits = _bounded_returns(
+            facts, ledgers, paired, final, folded, unlocated, {(f["path"], f["header"]) for f in idle},
+            owing | constant | doubtful | unread | set(status_final) | set(answers or ()) | set(taken) | apart,
+            endpoint_rows)
+
     outcomes = {**final, **fallback}
 
     counted_rows = {(fact["path"], number) for fact in facts if fact.get("row_number") and (number := _bare_number(fact["number"]))}
@@ -5412,6 +5673,16 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None):
         if (key not in taken and outcomes.get(key, ("",))[0] == "direction"
                 and (by_key[key]["reason"] in _PAIRABLE_REASONS or status_final.get(key) == "counted")):
             marks.setdefault(key, {"why": MINUS_REASON})
+    # An interval explanation must never take the place reserved for a
+    # reversal partner, a warning or a strict-reading mark. In particular a
+    # suspect which has no declared role still needs the explicit null role.
+    for key, reason in limits.items():
+        primary = held_marks if watched_rows[key] else marks
+        mark = primary.setdefault(key, {"role": None})
+        if mark.get("note") != FAILED_NOTE:
+            mark["note"] = "。".join(filter(None, (mark.get("note"), reason)))
+        if reason == return_interval.CONFLICT:
+            mark["disputed_interval"] = True
     if refused and PAIRS:
         rescue.update(held_never)
         rescue.update(_undone(facts, refused, {**paired, **rescue}, watched, owing))

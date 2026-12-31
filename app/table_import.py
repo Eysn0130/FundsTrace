@@ -41,7 +41,7 @@ from . import table_amount_sign, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading
-from . import unit_statement_reading
+from . import return_interval, unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
 from . import printed_figures
@@ -9180,6 +9180,8 @@ def source_readings(plan):
         # The plan states the amount-sign reading read it (a frozen profile is
         # read by its own rules and records none).
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING
+    if plan.get(return_interval.PLAN_FLAG):
+        readings[return_interval.RECEIPT_KEY] = return_interval.POLICY
     if plan.get(same_ledger_repeat.PLAN_KEY):
         # Recorded only where the reading wrote a row as a same-ledger repeat (I7).
         readings[same_ledger_repeat.RECEIPT_KEY] = same_ledger_repeat.POLICY
@@ -13237,7 +13239,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.FACT] = {
             "ends": (fields["payer_account"], fields["payee_account"]), "amount": format(amount.copy_abs(), ".2f"),
             "negative": amount < 0, "currency": currency or "CNY", "number": fields["trade_no"] or "",
-            "time": times[0].isoformat(sep=" "),
+            "time": times[0].isoformat(sep=" "), "zoned": bool(zoned_fields and zoned_fields.get("trade_time_utc")),
             "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
             "original_number": table_amount_sign.original_number(words), "waits": (state or doubt) if doubt else ""}
     if issues:
@@ -13267,6 +13269,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             {"cny", "other"}, _question_cells(row, candidates, currency=True), CURRENCY_REASON, field="currency")
         # Each account whose name leaves its currency open is asked about.
         notes[OPEN_CURRENCY] = " ".join((open_currency, *(item["told_open"] for item in currency_candidates if item.get("told_open"))))
+    if reversal_role and reversal_role.get("disputed_interval") and table_amount_sign.QUESTION not in notes:
+        # Competing closing observations prove neither which printed closing
+        # is the right one nor whether this payment was made again.
+        notes[table_amount_sign.QUESTION] = table_amount_sign.question(
+            {"counted", "not_counted"}, _question_cells(row, candidates), return_interval.CONFLICT, field="status")
     if open_code:
         notes[OPEN_STATUS] = table_amount_sign.question(
             {"counted", "not_counted"}, _question_cells(row, candidates, status_places), table_status.UNKNOWN_REASON, field="status")
@@ -17577,7 +17584,8 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, _pdf=True, **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, _pdf=True,
+          _return_interval=None, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
@@ -17598,6 +17606,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     days = bool(options.get("_amount_sign")) and profile in SOURCE_LEDGER_PROFILES | CSV_DIRECT_ORIGINAL_PROFILES
     with (table_structure_reading.reading(enabled, _source_name, fixed and _structure_reading, days), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
+          return_interval.reading(_return_interval), return_interval.recording() as repeated,
           pdf_tables.headings(pdf_raw is not None)):
         plan = _parse_entry(source, **options)
         unit_read = unit_statement_reading.version()
@@ -17612,6 +17621,8 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
         plan[unit_statement_reading.PLAN_FLAG] = unit_read
+        if repeated[0]:
+            plan[return_interval.PLAN_FLAG] = True
         if long_numbers[0]:
             plan[long_number_reading.AFFECTED] = True
         if pdf_raw is not None:
@@ -19954,6 +19965,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
                                            "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
                                            "cells": table_amount_sign.cells_digest(row),
+                                           "interval_bank": _field(row, candidates, "self_bank", []),
                                            # Only the ordinary balance vocabulary feeds the chain.
                                            "chain_balance": _chain_columns(candidates, headers)})
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
@@ -20056,6 +20068,28 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         ensure_ascii=False, separators=(",", ":"))
                     if limited:
                         details["source_time_evidence_limited"] = "true"
+                    # Only the original clock can distinguish a timestamp that ends
+                    # in :00 from a whole minute. Preserve that one bit for the
+                    # interval check without holding a second copy of the cells.
+                    if sign_reading and return_interval.active():
+                        account_row = sign_facts[-1] if sign_facts else None
+                        endpoint = two_ended[-1] if two_ended else None
+                        if account_row and account_row["path"] == sheet["path"] and account_row["row"] == index:
+                            stamp = account_row["time"]
+                        elif endpoint and endpoint.path == sheet["path"] and endpoint.row == index:
+                            stamp = endpoint.time
+                            account_row = None
+                        else:
+                            stamp = None
+                        if stamp and stamp.endswith(":00") and not stamp.endswith(" 00:00:00"):
+                            from . import time_precision
+                            if time_precision.writes_seconds(
+                                    {"time_evidence": details["source_time_evidence"], "time_evidence_limited": limited},
+                                    stamp=stamp):
+                                if account_row:
+                                    account_row["interval_seconds"] = True
+                                else:
+                                    two_ended[-1] = endpoint._replace(interval_seconds=True)
                     if reason == "invalid_time" and any(value["role"] != "posting" and value["basis"] == "explicit_offset" for value in values):
                         reason = "unsupported_timezone"
                         details["validation_issues"] = ",".join([reason, *[issue for issue in details.get("validation_issues", "").split(",") if issue and issue != "invalid_time"]])
@@ -20449,7 +20483,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if fact["row"] in beyond.get((fact["path"], fact["header"]), ()):
                     fact["unreached"] = True
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment)
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts),
+                                                 no_payment, endpoint_rows=two_ended)
             if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():

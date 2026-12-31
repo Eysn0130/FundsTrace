@@ -86,7 +86,9 @@ class Questions:
                 pairs += [((int(one),), (int(other),)) for one, other in group["open_pairs"]]
         # The displayed pairs are choices, not proof that two unconnected
         # endpoints must stay separate after the intervening answers.
-        pairs.extend(((left,), (right,)) for left, right in same_side_pairs.indirect_amount_overlaps(case_id, pending))
+        copy_barriers = set()
+        pairs.extend(((left,), (right,)) for left, right in same_side_pairs.indirect_amount_overlaps(
+            case_id, pending, separations=copy_barriers))
         questions = source_ledger.open_questions(case_id)
         asked = dict.fromkeys(source_ledger.directions_asked_elsewhere(case_id, questions), "direction")
         asked |= {int(item["flow_id"]): item["field"] for item in questions if item["state"] == "counted"}
@@ -229,7 +231,7 @@ class Questions:
                 apart = [pair for pair, (relation, _) in standing.items() if relation == "separate"]
                 # The accepted pair itself can never fall away again.
                 self.blocks.extend(_copy_mirrors(self.fact_of, self.money, legs, same_side,
-                                                [*two_books, *mirrors], [*apart, *paid_short]))
+                                                [*two_books, *mirrors], [*apart, *paid_short, *copy_barriers]))
         self.within = defaultdict(list)  # payment: (block, side) it stands on
         for number, sides in enumerate(self.blocks):
             for side, facts in enumerate(sides):
@@ -353,7 +355,7 @@ class Questions:
                         result[currency] = number, amount
         # Exchange can reduce the total count only once. For a settled
         # exchange the two currency exposures already share one count.
-        if fewer := self._fewer(facts - removed):
+        if fewer := self._fewer(facts - removed, by_currency, result):
             result[None] = fewer, Decimal(0)
         return _OpenAmounts(result, open_count(result) - joined) if joined else result
 
@@ -563,11 +565,25 @@ class Questions:
             minimum = min(minimum, candidate)
         return minimum, floor
 
-    def _fewer(self, facts):
-        """How many payments fewer these may be because two of two currencies are one: of the payments such pairs join,
-        no more than touch them all."""
-        left, fewer = {fact for fact in facts if not self.across.get(fact, _NONE).isdisjoint(facts)}, 0
-        while left:
+    def _fewer(self, facts, by_currency, part):
+        """An exchange consumes one remaining payment on each side, never two copies.
+
+        Each additional surviving representative could support at most one
+        additional exchange. Even if different answers would preserve more
+        representatives, those cannot decrease the combined payment count.
+        Per-currency amounts are unaffected by a cross-currency match.
+        """
+        left = {fact for fact in facts if not self.across.get(fact, _NONE).isdisjoint(facts)}
+        if not left:
+            return 0
+        # Bound by the available distinct exposures and by all currencies
+        # except the largest one. The cover below bounds the actual links.
+        capacity = [min(len(chosen & left), len(chosen) - part.get(currency, (0,))[0])
+                    for currency, chosen in by_currency.items() if currency]
+        total = sum(capacity)
+        limit = min(total // 2, total - max(capacity, default=0))
+        fewer = 0
+        while left and fewer < limit:
             most = max(left, key=lambda fact: (len(self.across[fact] & left), -fact))
             left.discard(most)
             left = {fact for fact in left if self.across[fact] & left}
