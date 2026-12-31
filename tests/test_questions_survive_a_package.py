@@ -61,6 +61,14 @@ def _stands_still():
                       (OWN, "出", "330.00", "1000.00", "9")])))
 
 
+def _disputed_return():
+    """One possible debit remains after a reversal. The repeated section disagrees on the closing balance."""
+    from test_return_interval_boundaries import _rows, _statement
+    second = _rows("offset")
+    second[2:6] = [second[3], second[2], second[5], second[4]]
+    return _statement([*_rows("copy"), *second]).decode("utf-8-sig")
+
+
 def _original_amounts():
     rows = [("付", "700.00", "CNY", "700.00"), ("收", "111.00", "USD", "737.00"), ("付", "122.00", "USD", "774.00"),
             ("收", "811.00", "CNY", "811.00"), ("付", "144.00", "USD", "848.00"), ("收", "155.00", "USD", "885.00")]
@@ -115,6 +123,7 @@ CASES = {
     "status, a code": [_ledger(("币种", "交易状态"), (PEER, "出", "10.00", "人民币", "I"), (PEER, "出", "11.00", "人民币", "A"))],
     "status, a type of the bank": [_ledger(("交易类型",), (PEER, "出", "5.00", "消费"), (PEER, "", "7.00", "预授权冻结"))],
     "status, the balance stands still": [_stands_still()],
+    "status, a return with conflicting closing balances": [_disputed_return()],
     "direction, a debt": ["\n".join(["贷款账户明细", *loans._table()]) + "\n"],
     "account": [_accounts()],
     "a line like a total": [_lines(("交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "交易流水号", "摘要"),
