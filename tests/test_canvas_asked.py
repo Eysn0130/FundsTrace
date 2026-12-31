@@ -222,7 +222,15 @@ def test_days_of_the_week_are_read(text, rest, days):
     assert canvas_dates.weekly(text)[:2] == (rest, days)
 
 
-@pytest.mark.parametrize("text", ["上周二", "下周二", "本周二", "第一个周二", "周二三百元", "周二三笔", "周二日均", "周三一", "周二三十元以上的付款", "周五六十元以上的支出", "周一二季度的支出", "周二三倍", "周二三月", "5月", "周转", "周一和上周三"])
+@pytest.mark.parametrize("text, day, rest", [
+    ("周二三百元", 2, "的三百元"), ("周二三十元以上的付款", 2, "的三十元以上的付款"),
+    ("周五六十元以上的支出", 5, "的六十元以上的支出")])
+def test_the_amount_after_a_weekday_keeps_every_digit(text, day, rest):
+    # The unit belongs to the amount. A following numeral cannot name another weekday here.
+    assert canvas_dates.weekly(text) == (rest, frozenset({day}), text[:2])
+
+
+@pytest.mark.parametrize("text", ["上周二", "下周二", "本周二", "第一个周二", "周二三笔", "周二日均", "周三一", "周一二季度的支出", "周二三倍", "周二三月", "5月", "周转", "周一和上周三"])
 def test_what_is_no_day_of_every_week_is_not_read(text):
     assert canvas_dates.weekly(text) is None
 
@@ -310,7 +318,7 @@ def test_the_whole_case_stays_where_it_is_asked_for(told):
 
 def test_a_table_of_the_model_s_own_is_as_any_other(lenient):
     _, _, shown = lenient("最早的一笔流水是什么？", "SELECT flow_no FROM ledger_rows ORDER BY time LIMIT 1")
-    assert "| SYN0001 | [A.csv 第 2 行](ftrow:1) |" in shown and "| 时间 | 付款方 | 收款方 | 币种 | 金额 | 摘要 | 交易流水号 | 原件位置 |" in shown
+    assert "| SYN0001 | [目录原件.zip · A.csv 第 2 行](ftrow:1) |" in shown and "| 时间 | 付款方 | 收款方 | 币种 | 金额 | 摘要 | 交易流水号 | 原件位置 |" in shown
     assert "**最早的一笔**：2026-04-02 08:15:20，测试远山贸易 付给 测试林一 CNY 88,000.00" in shown and "列出 1 笔，另有 21 笔未列" in shown
 
 
@@ -460,7 +468,7 @@ def test_a_time_the_model_never_searched_by_is_named(told, question):
 
 def test_a_pair_leads_to_both_of_its_rows(told):
     _, shown = told("有没有同样金额一出一进的？", {"by": "同额往返"})
-    assert "SYN0003，[A.csv 第 4 行](ftrow:3)" in shown and "SYN0009，[A.csv 第 10 行](ftrow:9)" in shown, shown
+    assert "SYN0003，[目录原件.zip · A.csv 第 4 行](ftrow:3)" in shown and "SYN0009，[目录原件.zip · A.csv 第 10 行](ftrow:9)" in shown, shown
 
 
 def test_a_payment_listed_twice_is_said_to_be_one(told):
