@@ -41,7 +41,7 @@ from . import table_amount_sign, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading
-from . import return_interval, unit_statement_reading
+from . import return_interval, statement_evidence, unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
 from . import printed_figures
@@ -5335,7 +5335,18 @@ def _settle_balance_questions(rows, headers, checks, records, start, pool):
                         record["details"] = pool.pack(details) if pool is not None else details
 
 
-def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=()):
+def _balance_movement_agrees(change, posting, row, candidates):
+    # A split column can contain a negative return. Check the resolved
+    # payer and payee rather than inferring direction from its heading.
+    if posting and (owner := posting.get("self_account")):
+        pays, receives = posting.get("payer_account") == owner, posting.get("payee_account") == owner
+        if pays != receives:
+            return receives == (change > 0)
+    return _moves_by(change, _movement(row, candidates))
+
+
+def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(),
+                  *, posting_row=None):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
 
     ``word`` None: the row says nothing of the kind, and its amount is its balance. Where the row before has that
@@ -5394,6 +5405,12 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
     if table_structure_reading.ask_balance_lookalikes() and posting and kind == "carried" and table_row_doubts.names_balance(text):
         return None  # 消费 paid from the 余额.
     heading = _text(headers[column]) if column < len(headers) and _text(headers[column]) else f"第 {column + 1} 列"
+    if (statement_evidence.active() and balance is not None and before is not None
+            and abs(balance - before) == amount
+            and (kind != "carried" or abs(balance) == amount)
+            and not _balance_movement_agrees(balance - before, posting_row, row, candidates)):
+        statement_evidence.observed()
+        return f"“{heading}”写「{text}」，收付方向与余额变动相反，不能据金额相同认定为交易。保留原行，待核。"
     if kind == "carried":
         if balance is None or abs(balance) != amount:
             return None
@@ -9180,6 +9197,8 @@ def source_readings(plan):
         # The plan states the amount-sign reading read it (a frozen profile is
         # read by its own rules and records none).
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING
+    if plan.get(statement_evidence.PLAN_FLAG):
+        readings[statement_evidence.RECEIPT_KEY] = statement_evidence.POLICY
     if plan.get(return_interval.PLAN_FLAG):
         readings[return_interval.RECEIPT_KEY] = return_interval.POLICY
     if plan.get(same_ledger_repeat.PLAN_KEY):
@@ -13240,7 +13259,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             "ends": (fields["payer_account"], fields["payee_account"]), "amount": format(amount.copy_abs(), ".2f"),
             "negative": amount < 0, "currency": currency or "CNY", "number": fields["trade_no"] or "",
             "time": times[0].isoformat(sep=" "), "zoned": bool(zoned_fields and zoned_fields.get("trade_time_utc")),
-            "reversal": bool(amount_sign.get("mark")) or table_amount_sign.reversal(words),
+            "reversal": not _opposed_reversal(amount_sign.get("mark"), words, notes) and (
+                amount_sign.get("mark") in ("reversal", "reversed") or table_amount_sign.reversal(words)),
             "original_number": table_amount_sign.original_number(words), "waits": (state or doubt) if doubt else ""}
     if issues:
         if notes.get("currency_basis", "").startswith((OPEN_CURRENCY_BASIS, TOLD_OPEN_CURRENCY_BASIS[:5])):
@@ -13921,6 +13941,37 @@ def _reversal_mark_columns(headers, _cache={}):
     return _cache[key]
 
 
+def _statement_reversal_mark(headers, row, candidates):
+    """A negative own-reversal flag is evidence, not an omitted indicator."""
+    marked, denied, affirmative = None, False, False
+    for column in _reversal_mark_columns(headers):
+        if column >= len(row):
+            continue
+        name, value = _norm(headers[column]), _text(row[column])
+        role = table_amount_sign.marked(name, value)
+        marked = marked or role
+        affirmative |= role == "reversal"
+        if (statement_evidence.active() and name in table_amount_sign.REVERSAL_MARK_HEADINGS
+                and statement_evidence.denies(value)):
+            denied = True
+    candidate = marked or _flag_mark(row, candidates)
+    if denied:
+        # A debit may have been reversed without being a reversal itself.
+        if affirmative or candidate == "reversal":
+            return "opposed"
+        return candidate or "denied"
+    return candidate
+
+
+def _opposed_reversal(mark, text, notes):
+    if mark == "opposed" or mark == "denied" and (table_amount_sign.reversal(text) or table_amount_sign.offset(text)):
+        statement_evidence.observed()
+        notes[table_amount_sign.SUSPECT_FIELD] = ""
+        notes[table_amount_sign.SUSPECT_REASON_FIELD] = statement_evidence.DENIAL
+        return True
+    return False
+
+
 _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_direction", "negative_amount",
                                    "missing_direction", "invalid_direction", "balance_direction_conflict",
                                    "unknown_status"))
@@ -13957,6 +14008,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     # A number that only counts the rows is none of the posting's, yet a reversal of this table may name its original by it.
     row_count = next((_text(_value(row, {"index": item["row_count"]})) for item in candidates.get("trade_time", ())
                       if "row_count" in item and not fields.get("trade_no")), "")
+    opposed = _opposed_reversal(mark, text, notes)
     notes[table_amount_sign.FACT] = {
         "status": status, "direction": sign["direction"] if sign else None, "basis": sign["basis"] if sign else None,
         "candidates": sorted(sign["candidates"]) if sign else [], "flag": sign["flag"] if sign else None,
@@ -13965,8 +14017,9 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
         "came_back": table_amount_sign.came_back(text),
         # F69: the one reversal recognition and the original its text names.
-        "reversal": mark == "reversal" or table_amount_sign.reversal(text), "marked": mark == "reversal",
-        "offset": mark != "reversed" and table_amount_sign.offset(text), "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
+        "reversal": not opposed and (mark == "reversal" or table_amount_sign.reversal(text)), "marked": mark == "reversal",
+        "offset": not opposed and mark != "reversed" and table_amount_sign.offset(text),
+        "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
         "original_number": table_amount_sign.original_number(text),
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,
@@ -17585,7 +17638,7 @@ SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
 def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, _unit_statement=None, _pdf=True,
-          _return_interval=None, **options):
+          _return_interval=None, _explicit_statement=None, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
@@ -17607,6 +17660,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     with (table_structure_reading.reading(enabled, _source_name, fixed and _structure_reading, days), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
           return_interval.reading(_return_interval), return_interval.recording() as repeated,
+          statement_evidence.reading(_explicit_statement), statement_evidence.recording() as declared,
           pdf_tables.headings(pdf_raw is not None)):
         plan = _parse_entry(source, **options)
         unit_read = unit_statement_reading.version()
@@ -17621,6 +17675,8 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
         plan[unit_statement_reading.PLAN_FLAG] = unit_read
+        if declared[0]:
+            plan[statement_evidence.PLAN_FLAG] = True
         if repeated[0]:
             plan[return_interval.PLAN_FLAG] = True
         if long_numbers[0]:
@@ -18927,6 +18983,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
 
         balance_checks, record_start = defaultdict(list), len(plan["records"])
         unit_boundaries = defaultdict(dict)
+        scales = statement_evidence.Scales() if statement_evidence.active() and header_no is not None else None
         for index, row in enumerate(raw_rows, start=1):
             balance_question = None
             one_code = None
@@ -18949,6 +19006,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 spent = index
             if header_no is not None and index == header_no + 1:
                 region_header, since_header = [_text(cell) for cell in row], []
+                if scales is not None:
+                    scales.enter(raw_rows, index, included)
                 document["header_rows"].append(index)
                 states = _state_places(headers, candidates) if follow_states else {}
                 second_parts, second_heads, printed_again, stands_beside = look_below(index, candidates, own_segments)
@@ -19031,6 +19090,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 recorded_tier = True
             elif index == pending_leaf:
                 pending_leaf = None
+                if scales is not None:
+                    scales.enter(raw_rows, index, included)
                 document["header_rows"].append(index)
                 disposition, reason = "non_transaction", "repeated_header"
                 if tier_binding is not None:
@@ -19065,6 +19126,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details.update(financial_effect="undetermined", validation_issues=reason)
                 details[table_tiered_headers.LEAF_PROOF_FIELD] = table_tiered_headers.encode(orphan)
                 details[table_tiered_headers.BINDING_FIELD] = table_tiered_headers.binding(sheet["sha256"], orphan)
+                if scales is not None:
+                    scales.enter(raw_rows, index, included)
                 document["header_rows"].append(index)
                 _remember_layout(ambiguous_layouts, candidates)
                 declarations, tier_binding = (), None
@@ -19243,6 +19306,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 page_sums = (page_sums.carried() if [_text(cell) for cell in row] == region_header
                              else _PageSums())
                 region_header, since_header = [_text(cell) for cell in row], []
+                if scales is not None:
+                    scales.enter(raw_rows, index, included)
                 document["header_rows"].append(index)
                 if follow_states:
                     lost_states = _lost_states(former, headers, states, candidates, lost_states)
@@ -19331,6 +19396,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 unit_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
                                 places, headers, header_no + 1, candidates))):
                     money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
+                if (scales is not None and scales.claim and not money_problem
+                        and document["header_rows"][-1] == scales.header
+                        and any(_text(_value(row, item)) for field in _FOOTER_MONEY_FIELDS
+                                for item in row_money_candidates.get(field, ()))):
+                    row_money_candidates, money_problem, caption = scales.apply(row, row_money_candidates)
+                    unit_origin = "；".join(value for value in (unit_origin, caption) if value)
                 if money_problem is None and unit_statement_reading.version() >= 5:
                     conflict = _unit_conflict(row, row_money_candidates, unit_boundaries.get(document["header_rows"][-1]))
                     if conflict:
@@ -19485,9 +19556,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  "asked": (amount_sign_overrides or {}).get("asked", {}).get((sheet["path"], index)),
                                  "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
-                                 "mark": next(filter(None, (table_amount_sign.marked(_norm(headers[column]), _text(row[column]))
-                                                            for column in _reversal_mark_columns(headers) if column < len(row))),
-                                              _flag_mark(row, row_money_candidates))}
+                                 "mark": _statement_reversal_mark(headers, row, row_money_candidates)}
                                 if sign_reading else None)
 
                 # F92: the currency column names 原币金额, not this row's own amount.
@@ -20006,7 +20075,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                                  last_entry.setdefault("following", {}))
                                               if not word and table_structure_reading.ask_balance_lookalikes()
                                               else islice(raw_rows, index, None), region_header, last_entry.get("order"),
-                                              own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else ())
+                                              own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
+                                              posting_row=result)
                 if doubt == table_row_doubts.LIKE_BALANCE_REASON:
                     balance_question = table_amount_sign.question(
                         {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status")
@@ -20289,6 +20359,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())),
                                         line=line, typed=evidence[1])
+            if scales is not None and scales.checking:
+                scales.finish(disposition == "accepted" and result is not None)
             if (unit_statement_reading.version() >= 5 and section is not None and section < index
                     and disposition != "accepted" and (unit := _unit_boundary(row)) is not None):
                 unit_boundaries[section].setdefault(unit, index)

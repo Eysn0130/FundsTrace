@@ -36,7 +36,7 @@ from app import table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
-from app import return_interval, unit_statement_reading
+from app import return_interval, statement_evidence, unit_statement_reading
 from app import identity_complement as identity_reading
 from app import same_ledger_repeat, time_precision, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
@@ -153,6 +153,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            PDF_INTERRUPTED: "有 PDF 这次没有读完或读出的结果与预览时不同，本次未写入任何资金。请重新预览后再确认。",
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            return_interval.REPREVIEW: return_interval.REPREVIEW_MESSAGE,
+           statement_evidence.REPREVIEW: statement_evidence.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
            same_ledger_repeat.REPREVIEW: same_ledger_repeat.REPREVIEW_MESSAGE,
@@ -514,7 +515,7 @@ def _accounts(rows):
 
 
 def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None,
-           unit_statement=None, retry_balance=None, **options):
+           unit_statement=None, retry_balance=None, explicit_statement=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -532,7 +533,8 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     try:
         with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
               table_import.region_readings(**(region_readings or {})),
-              unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance)):
+              unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance),
+              statement_evidence.reading(explicit_statement)):
             identity_version = identity_reading.version()
             parsed = _parse_read(source, mode, mapping, **options)
     except table_import.ModelColumnError as error:
@@ -3127,6 +3129,10 @@ def _retry_enabled(request):
     return return_interval.saved(_session_reading(request, return_interval.RECEIPT_KEY))
 
 
+def _explicit_statement(request):
+    return statement_evidence.saved(_session_reading(request, statement_evidence.RECEIPT_KEY))
+
+
 def _unit_version(request):
     return unit_statement_reading.saved(_session_reading(request, unit_statement_reading.RECEIPT_KEY))
 
@@ -3138,6 +3144,7 @@ def _reading_options(session, request):
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
             "retry_balance": _retry_enabled(request),
+            "explicit_statement": _explicit_statement(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
             "unit_statement": _unit_version(request),
             "identity_complement": identity_reading.saved(_session_reading(request, identity_reading.RECEIPT_KEY)),
@@ -3779,6 +3786,7 @@ _READING_GATES = {
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
     return_interval.RECEIPT_KEY: (return_interval.VERSION, return_interval.REPREVIEW),
+    statement_evidence.RECEIPT_KEY: (statement_evidence.VERSION, statement_evidence.REPREVIEW),
     table_import.BALANCE_READING_RECEIPT_KEY: (table_import.BALANCE_READING_VERSION, "balance_reading_repreview"),
     long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
     unit_statement_reading.RECEIPT_KEY: (unit_statement_reading.VERSION, unit_statement_reading.REPREVIEW),
@@ -3802,6 +3810,8 @@ _READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
 _READING_DETAILS[return_interval.RECEIPT_KEY] = _READING_DETAILS[table_amount_sign.RECEIPT_KEY] | {table_amount_sign.ROLE_NOTE_FIELD}
+_READING_DETAILS[statement_evidence.RECEIPT_KEY] = _READING_DETAILS[return_interval.RECEIPT_KEY] | {
+    table_amount_sign.SUSPECT_REASON_FIELD, unit_statement_reading.CURRENCY_QUESTION_FIELD}
 # Unit-statement reading v4 asks which currency a heading line leaves open.
 _READING_DETAILS[unit_statement_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {unit_statement_reading.CURRENCY_QUESTION_FIELD}
 # I1 (H3): the columns a row's own identity came from, its marks, and its own
@@ -3825,6 +3835,8 @@ def _reading_off(name, request):
     """
     if name == table_import.CELL_READING_RECEIPT_KEY:
         return {"cell_reading": False}
+    if name == statement_evidence.RECEIPT_KEY:
+        return {"explicit_statement": _explicit_statement(request)}
     if name == return_interval.RECEIPT_KEY:
         return {"retry_balance": _retry_enabled(request)}
     if name == table_amount_sign.RECEIPT_KEY:
@@ -3853,6 +3865,7 @@ def _readings_off(names, request):
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
                   return_interval.RECEIPT_KEY: return_interval.LABEL,
+                  statement_evidence.RECEIPT_KEY: statement_evidence.LABEL,
                   table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
                   long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
                   unit_statement_reading.RECEIPT_KEY: unit_statement_reading.LABEL,
@@ -3883,7 +3896,8 @@ def _pending_readings(request):
     """The readings a session was not prepared under in their current version."""
     return [name for name, (version, _code) in _READING_GATES.items()
             if (_session_reading(request, name) != version
-                or name == return_interval.RECEIPT_KEY and not _retry_enabled(request))]
+                or name == return_interval.RECEIPT_KEY and not _retry_enabled(request)
+                or name == statement_evidence.RECEIPT_KEY and not _explicit_statement(request))]
 
 
 def _refuse_changed_readings(parsed, request, pending, former, import_id):
@@ -3914,6 +3928,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
         if name == same_ledger_repeat.RECEIPT_KEY:
             continue  # Read while binding: _refuse_same_ledger_repeats.
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
+            continue
+        if name == statement_evidence.RECEIPT_KEY and not (plan or {}).get(statement_evidence.PLAN_FLAG):
             continue
         if name == return_interval.RECEIPT_KEY and not (plan or {}).get(return_interval.PLAN_FLAG):
             continue  # Neither a changed assignment nor an unresolved interval was found.
@@ -4078,7 +4094,8 @@ def _read_committed(session, request):
                     # that a session prepared under the reported endpoint
                     # layout (v158) may no longer be read by it.
                     concerned = [name for name in pending if name not in {
-                                 table_amount_sign.RECEIPT_KEY, return_interval.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
+                                 table_amount_sign.RECEIPT_KEY, return_interval.RECEIPT_KEY,
+                                 statement_evidence.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
                                  long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY,
                                  same_ledger_repeat.RECEIPT_KEY} and (
                                  name != identity_reading.RECEIPT_KEY
@@ -4692,6 +4709,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
                                       _unit_statement=_unit_version(stored), _return_interval=_retry_enabled(stored),
+                                      _explicit_statement=_explicit_statement(stored),
                                       _amount_sign=table_amount_sign.session_read(stored),
                                       _structure_reading=table_structure_reading.session_reading(_session_reading(stored, table_structure_reading.RECEIPT_KEY)),
                                       _source_name=session["filename"])
@@ -4844,6 +4862,7 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    voucher_reference=stored.get("reference_policy") is not None,
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
                    _unit_statement=_unit_version(stored), _return_interval=_retry_enabled(stored),
+                   _explicit_statement=_explicit_statement(stored),
                    _amount_sign=table_amount_sign.session_read(stored))
     try:
         plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]

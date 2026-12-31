@@ -384,13 +384,14 @@ from .cases import ServiceError
 #      a label and value in separate cells. Keep the original booking pending review.
 # 104  return-interval-v1: retain a further payment when the two boundary balances prove it
 #      despite an extra printing of the reversal. Do not reinterpret frozen or restored evidence.
-REREAD_GENERATION = 104
+# 105  statement-evidence-v1 checks the signed balance, reversal denial and the latest scoped unit.
+REREAD_GENERATION = 105
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {104: "a630c7a64fafbed8e770b793e585c524"}
+READINGS_PINNED = {105: "646d10cb3e439d989a2873f8213742b9"}
 
 
 def readings_digest():
@@ -458,7 +459,7 @@ def _data_readings():
     """Readings a source records only when its rows needed them, so a profile cannot state them
     (``current_readings``): {name: whether a recorded version is the one this program writes}.
     A recorded one is current when it names that version; its absence is current too."""
-    from app import identity_complement, long_number_reading, return_interval, same_ledger_repeat, table_import, table_structure_reading
+    from app import identity_complement, long_number_reading, return_interval, same_ledger_repeat, statement_evidence, table_import, table_structure_reading
     from . import trial_trace_decision
     from app import importer
     decoding = importer.SOURCE_READINGS[table_structure_reading.DECODING_KEY]
@@ -468,6 +469,7 @@ def _data_readings():
             identity_complement.RECEIPT_KEY: lambda value: value == identity_complement.POLICY,
             same_ledger_repeat.RECEIPT_KEY: lambda value: value == same_ledger_repeat.POLICY,
             return_interval.RECEIPT_KEY: lambda value: value == return_interval.POLICY,
+            statement_evidence.RECEIPT_KEY: lambda value: value == statement_evidence.POLICY,
             table_structure_reading.DECODING_KEY: lambda value: value in decoding}
 
 
