@@ -186,6 +186,24 @@ class FormedFirst(Mapping):
         return f"FormedFirst({dict(self._answers)!r})"
 
 
+def _check_first_receipts(pair, transport):
+    # The native replies are immutable. The public counters can change during a callback.
+    digest, size = sha256(pair.request).hexdigest(), len(pair.request)
+    expected = {tag: {"request_sha256": digest, "request_bytes": size,
+                      **json.loads(pair.responses[tag])["usage"]} for tag in _FIRST}
+    if (transport is None or _transport_receipts(transport, digest, size) != expected
+            or transport != expected or pair.receipts != expected):
+        raise ProviderError("first transport changed")
+
+
+def _check_first_lease(provider, deadline):
+    # A callback can shorten a stage, never extend it.
+    if provider.preempted:
+        raise ProviderError("model lease ended")
+    if monotonic() >= min(deadline, provider.deadline):
+        raise ProviderError("model deadline reached")
+
+
 def first_review(provider, decision, request, active, *, after_blind=False):
     """Match the current decision and its live source check, even for byte-identical questions."""
     transport = getattr(provider, "first_transport", None)
@@ -198,16 +216,32 @@ def first_review(provider, decision, request, active, *, after_blind=False):
     if (current is None or current.active is not active or current.pair.answers is not decision.first
             or current.pair.request != request):
         raise ProviderError("first review mismatch")
-    if current.pair.receipts != transport:
-        provider._first_review = None
-        raise ProviderError("first transport changed")
     if after_blind:
         if current.blind is not decision:
             raise ProviderError("blind review mismatch")
-        provider._first_review = None
     elif current.blind is not None:
         raise ProviderError("first review already used")
-    return current
+    pair, deadline = current.pair, provider.deadline
+    try:
+        # Source checks may themselves preempt this lease or replace the exchange.
+        if active is not None and not active():
+            raise ProviderError("first review revoked")
+        if (current.pair is not pair or current.active is not active or decision.first is not pair.answers
+                or pair.request != request or getattr(provider, "first_transport", None) is not transport):
+            raise ProviderError("first review changed")
+        _check_first_receipts(pair, transport)
+        with provider._flight_lock:
+            _check_first_lease(provider, deadline)
+            if provider._first_review is not current or current.blind is not (decision if after_blind else None):
+                raise ProviderError("first review changed")
+            if after_blind:
+                provider._first_review = None
+            return current
+    except BaseException:
+        with provider._flight_lock:
+            if provider._first_review is current:
+                provider._first_review = None
+        raise
 
 
 @contextmanager
@@ -244,25 +278,34 @@ def first_answers(provider, material, question, options, active):
 
 def _first_exchange(provider, material, question, options, active):
     kept = _kept_first.get()
+    loopback = isinstance(provider, _LoopbackProvider)
+    deadline = provider.deadline if loopback else None
     body = _first_packet(material, question, options)
     digest = sha256(body).hexdigest()
     transport = getattr(provider, "first_transport", None)
-    native = isinstance(provider, _LoopbackProvider) and transport is not None
-    if native:
+    native = loopback and transport is not None
+    if loopback:
         provider._first_review = None
     if transport is not None:
         transport.clear()  # Repeated questions cannot borrow an earlier request's proof.
 
     def bind(pair):
-        if native:
+        if loopback:
             # The last liveness callback can revoke the lease or replace the
             # options. A saved pair needs the same check as a fresh exchange.
             if _first_packet(material, question, options) != body:
                 raise ProviderError("first question changed")
-            provider._remaining()
-            if pair.request != body or pair.responses.keys() != set(_FIRST):
-                raise ProviderError("incomplete first exchange")
-            provider._first_review = _FirstReview(pair, active)
+            if getattr(provider, "first_transport", None) is not transport:
+                raise ProviderError("first transport changed")
+            if native:
+                if pair.request != body or pair.responses.keys() != set(_FIRST):
+                    raise ProviderError("incomplete first exchange")
+                _check_first_receipts(pair, transport)
+            with provider._flight_lock:
+                _check_first_lease(provider, deadline)
+                if native:
+                    provider._first_review = _FirstReview(pair, active)
+        if native:
             if kept is not None:
                 kept[2].callback(setattr, provider, "_first_review", None)
             return pair.answers
@@ -728,6 +771,7 @@ class _LoopbackProvider:
         """
         with self._flight_lock:
             self.preempted = True
+            self._first_review = None
             self.deadline = monotonic()
             flights = list(self._flights)
         for sock in flights:
