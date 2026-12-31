@@ -248,7 +248,10 @@ def latest(case_id, domain, positions, *, live_plan=False):
     found = {}
     for row in rows:
         outcome, reason = row["outcome"], row["reason"]
-        if live_plan and unfinished_column_review(domain, outcome, reason, row["pending"]):
+        # A first abstention already exposes the retry action and must keep
+        # its original reason. Only a provisional closing choice hides it.
+        if (live_plan and unfinished_column_review(domain, outcome, reason, row["pending"])
+                and reason_class(reason) != "unfinished"):
             reason = "investigation_unserved"
         found[row["position"]] = outcome, reason
     return found

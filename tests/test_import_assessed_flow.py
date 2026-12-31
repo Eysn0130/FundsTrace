@@ -480,7 +480,7 @@ def test_unserved_review_can_retry_without_replacing_a_visible_offer(
     questions = staged(client, case, view).raise_for_status().json()["questions"]
     [column] = [q for q in questions if q["field"] == "C3"]
     assert column["state"] == "undecided" and column["reason_class"] == "unfinished"
-    assert column["reason"] == "investigation_unserved"
+    assert column["reason"] == ("investigation_unserved" if said == "NEW" else "first_abstained")
     assert attempts(case)["c3"] == ("undecided", "new_column_suggested" if said == "NEW" else "first_abstained")
     assert column["column"] == 3 and column["member_path"] == "table.csv" and column["header_row"] == 1
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
