@@ -7,11 +7,13 @@ import re
 
 import pytest
 
-from app import confirmed_totals
+from app import account_identity, analysis_snapshot, confirmed_totals, mirror_pairs
 from app.services import canvas_flows, case_database
-from test_cross_source_support import register
+from test_agent_file_rows import export
+from test_canvas_query import binding, desktop, register as grant, send  # noqa: F401
+from test_cross_source_support import cold_reopen, register
 from test_confirmed_totals import HOLDER, PAYER as A, asked  # noqa: F401
-from test_mirror_unequal import ASKED, PAYEE, PAYER, questions
+from test_mirror_unequal import ASKED, NAMES, PAYEE, PAYER, questions
 from test_mirror_unequal_answers import answer
 
 
@@ -25,6 +27,23 @@ def ask(case, **target):
 
 def first(text):
     return text.split("\n\n")[1]
+
+
+def office(client, desktop, case, **target):
+    scope = {"case_id": case, "analysis_revision": analysis_snapshot.revision(case)}
+    key = grant(desktop, binding(client, scope))
+    try:
+        return export(desktop, key, conditions=target)
+    finally:
+        send(desktop, {"method": "revoke", "grant": key})
+
+
+def reopen(database, case):
+    assert account_identity.wait_idle(120)
+    case_database.release(case)
+    cold_reopen(database)
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120) and account_identity.unread(case) is None
 
 
 def test_an_answer_states_what_is_certain_and_what_is_open_as_the_screens_do(client, asked):  # noqa: F811
@@ -48,22 +67,75 @@ def test_nothing_is_called_certain_before_the_books_are_compared(asked, monkeypa
 
 
 LEFT = "在收款方账上没有对应的收款"
+CARD = "6222000191000017"
 
 
-@pytest.mark.parametrize("form, open_, sure, falls, left", [
-    ("fee in its own column", "共 2 笔，合计 CNY 2,005.00", "1 笔 CNY 1,000.00", "1 笔 CNY 1,005.00", "CNY 5.00，"),
-    ("one part of two is held", "共 2 笔，合计 CNY 2,884.30", "1 笔 CNY 721.07", "1 笔 CNY 2,163.23", "CNY 1,442.16（1 笔），")])
-def test_a_sum_paid_to_someone_holds_what_reached_them(client, make_case, form, open_, sure, falls, left):
-    case, [question] = questions(client, make_case, *ASKED[form][1])
+def receipt_books(client, make_case, form, delivery):
+    books = ASKED[form][1]
+    if delivery == "archive":
+        case, [question] = questions(client, make_case, *books)
+        return case, question, (PAYEE, NAMES[PAYEE])
+    # The payer gives the card. The receiving ledger names both its own account and the card.
+    case = make_case("Synthetic card and account")
+    (_, debit), (_, credit) = books
+    debit = debit.replace(f",{PAYEE},", f",{CARD},")
+    credit = credit.replace("本方账号,", "本方账号,本方卡号,").replace(f",{PAYEE},", f",{PAYEE},{CARD},")
+    files = [("payer.csv", debit.encode()), ("receipt.csv", credit.encode())]
+    if delivery == "receipt first":
+        files.reverse()
+    sources = [register(client, case, file) for file in files]
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120) and account_identity.unread(case) is None
+    ids = [row["flow_id"] for source in sources for row in source["rows"].values() if row["flow_id"]]
+    [group] = mirror_pairs.groups_for_rows(case, ids)
+    assert (int(group["payer_ids"][0]) < int(group["payee_ids"][0])) == (delivery == "payer first")
+    return case, {"key": group["group_key"], "ids": group["member_ids"]}, (PAYEE, NAMES[PAYEE], CARD)
+
+
+@pytest.mark.parametrize("delivery", ["archive", "payer first", "receipt first"])
+@pytest.mark.parametrize("form, gross, receipt, debit, left", [
+    ("fee in its own column", "2,005.00", "1,000.00", "1,005.00", "CNY 5.00，"),
+    ("one part of two is held", "2,884.30", "721.07", "2,163.23", "CNY 1,442.16（1 笔），")], ids=["fee", "partial"])
+def test_a_sum_paid_to_someone_holds_what_reached_them(client, make_case, desktop, database, form, gross, receipt, debit, left, delivery):
+    case, question, recipients = receipt_books(client, make_case, form, delivery)
     both = {"payer": PAYER, "payee": PAYEE}
-    assert first(ask(case, **both)).endswith(f"{open_}。其中 1 组待核，暂按原样分别计。已确认 {sure}，待认定 {falls}。")
+    payer_only = {"payer": PAYER, "at_least": "700"}  # Leaves the two disputed records, no recipient filter.
+
+    def read(**target):
+        return canvas_flows.Flows(canvas_flows.Facts(), lambda _: None).read(case_database.snapshot(case), target)
+
+    def check_open():
+        split = f"其中 1 组待核，暂按原样分别计。已确认 1 笔 CNY {receipt}，待认定 1 笔 CNY {debit}。"
+        for recipient in recipients:
+            target = {"payer": PAYER, "payee": recipient}
+            said = first(read(**target))
+            result = office(client, desktop, case, **target)
+            assert said.endswith(f"共 2 笔，合计 CNY {gross}。{split}") and split in result["notes"], (said, result)
+            assert [row[-3:] for row in result["sums"]] == [["CNY", "2", gross.replace(",", "")]]
+            assert sorted(row[6] for row in result["rows"]) == sorted(x.replace(",", "") for x in (receipt, debit))
+        # The payer and recipient have different guaranteed amounts.
+        assert first(read(**payer_only)).endswith(f"已确认 1 笔 CNY {debit}，待认定 1 笔 CNY {receipt}。")
+        for recipient in (PAYEE, NAMES[PAYEE]):
+            received = first(read(party=recipient, at_least="700"))
+            assert f"收进中 CNY 已确认 1 笔 {receipt}，待认定 1 笔 {debit}" in received, received
+
+    check_open()
     assert answer(client, case, question, "same").status_code == 200
-    count, amount = sure.split(" 笔 ")
-    for target in (both, {"payee": PAYEE}, {"party": PAYEE}):
-        said = ask(case, **target)
-        assert f"付款方账上多记的 {left}{LEFT}（手续费等差额，或另一部分款），没有计入。" in said and "待认定" not in said, (target, said)
+    reopen(database, case)
+    omitted = f"付款方账上多记的 {left}{LEFT}（手续费等差额，或另一部分款），没有计入。"
+    for recipient in recipients:
+        target = {"payer": PAYER, "payee": recipient}
+        said = read(**target)
+        assert first(said).endswith(f"共 1 笔，合计 CNY {receipt}。") and omitted in said and "待认定" not in said, said
+        result = office(client, desktop, case, **target)
+        assert [row[-3:] for row in result["sums"]] == [["CNY", "1", receipt.replace(",", "")]]
+        assert omitted in result["notes"] and "冲突或待核" not in "".join(result["notes"]), result["notes"]
+        assert any("明细逐笔相加与分组合计不同" in note and "合计按画布口径计" in note for note in result["notes"])
+    for target in ({"payee": PAYEE}, {"party": PAYEE}):
+        said = read(**target)
+        assert omitted in said and "待认定" not in said, (target, said)
     # What was called certain before is what is counted now.
-    assert first(ask(case, **both)).endswith(f"共 {count} 笔，合计 {amount}。")
+    assert first(ask(case, **both)).endswith(f"共 1 笔，合计 CNY {receipt}。")
     received = client.get("/api/account-registry/profile", params={"case_id": case, "account": PAYEE}).json()["in_amt"]
     assert f"，合计 CNY {Decimal(received):,.2f}，" in first(ask(case, payee=PAYEE))
     # The payer did pay it: it stands in what went out, beside no one more.
@@ -76,13 +148,20 @@ def test_a_sum_paid_to_someone_holds_what_reached_them(client, make_case, form, 
     paid = [Decimal(amount.replace(",", "")) for amount in re.findall(r"\| ([\d,.]+) \|$", said, re.M)]
     assert "| 收款方账上没有对应的部分 |" in said and len(paid) == 9 and "未写对方" not in said
     assert sum(paid) == Decimal(out["out_amt"]) and f"合计 CNY {sum(paid):,.2f}" in said, (out, said)
+    out_count = 1 if form == "fee in its own column" else 2
+    assert first(ask(case, **payer_only)) == (
+        f"合成甲木 付出共 {out_count} 笔，合计 CNY {debit}，其中 1 笔 CNY {receipt} 是本方账户之间互转。")
+    assert answer(client, case, question, "open").status_code == 200
+    reopen(database, case)
+    check_open()
+    case_database.release(case)
 
 
 def test_a_payment_written_in_two_currencies_is_one_in_each(client, make_case):
     case, [question] = questions(client, make_case, *ASKED["exchange, dollars to yuan"][1])
     both = {"payer": PAYER, "payee": PAYEE}
     sums = "合计 CNY 25,276.78（1 笔）、USD 3,499.00（1 笔）。"
-    assert first(ask(case, **both)).endswith("共 2 笔，" + sums + "其中 1 组待核，暂按原样分别计。有 1 笔可能与另一币种的一笔是同一笔：各币种的金额已确认，总笔数中 1 笔待认定。")
+    assert first(ask(case, **both)).endswith("共 2 笔，" + sums + "其中 1 组待核，暂按原样分别计。有 1 笔可能与另一币种的一笔是同一笔：这不影响各币种的金额，总笔数中 1 笔待认定。")
     assert answer(client, case, question, "same").status_code == 200
     said = ask(case, **both)
     assert first(said).endswith("共 1 笔，" + sums) and "其中 1 笔两边的账各写一种币种，是同一笔：每种币种各列一次，总笔数只计一次。" in said

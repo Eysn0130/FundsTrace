@@ -14,6 +14,7 @@ from . import canvas_dates, canvas_limits
 _TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9_/-]*[A-Za-z0-9])?"
 _CALLED = r"(?:(?:银行|交易|业务)?流水(?:编号|单号|号码?)|交易(?:编号|号码?))"
 _SAID = re.compile(rf"{_CALLED}(?:是|为)?[:“\"']*\s*(?P<all>{_TOKEN}(?:[”\"']?(?:\s*[、,和与及跟]\s*|\s+)[“\"']?{_TOKEN})*)")
+_IN_FILE = re.compile(rf"文件\s*(?:[里中内上]面?的?|的)\s*(?={_CALLED})")
 _THIS = re.compile(rf"(?<![A-Za-z0-9_/-])({_TOKEN})[”\"']?\s*(?:的)?[这那该](?:一)?[笔条]")
 # 流水 SYN0999 and SYN0999 号交易 are said of a payment as well.
 _OF = re.compile(rf"(?:流水|交易)[:“\"']*\s*({_TOKEN})(?![A-Za-z0-9_/-])|(?<![A-Za-z0-9_/-])({_TOKEN})\s*号?的?(?:流水|交易)(?!号|编号)")
@@ -33,7 +34,7 @@ _PAYMENT = re.compile("|".join((
     "谁(?:付|转|打|汇|支付)(?:款|钱|账)?给(?:了)?谁|从谁到谁|谁(?:付|转|打|汇|收)(?:的|了|到)?(?:款|钱)?(?:的)?|(?:付|转|打|汇)给(?:了)?谁|是谁(?:的$|(?![的付转打汇收给]))|(?:付|转|打|汇|收)的?$",
     rf"{_WHO}(?:的?(?:户名|名字|姓名|账号))?(?=是|叫|$|[,、和])",
     "(?:付|转|打|汇|收)了?多少|多少|(?:金额|币种|时间|日期|摘要|备注|用途)(?!的.)|什么时候|什么时间|什么|何时|哪一?天|几点|几号|详情|详细|情况|信息|内容|明细|具体|"
-    "原件|原文|原始|文件|材料|位置|哪里|哪儿|第几[行页]|哪一?[个份行页]|怎么[写回]|写|事|存不存在|存在|有没有|是不是|是|有|在|的|了|吗|呢|啊|干|做|为|到账|还是|和|及|与|[,、:;“”\"']")))
+    "原件|原文|原格|原始|文件|材料|位置|哪里|哪儿|第几[行页]|哪一?[个份行页]|怎么[写回]|写|事|存不存在|存在|有没有|是不是|是|有|在|的|了|吗|呢|啊|干|做|为|到账|还是|和|及|与|[,、:;“”\"']")))
 _CURRENCY = re.compile("元|块|人民币|美元|港币")
 
 WEEK = "周[一二三四五六日天]"
@@ -85,6 +86,19 @@ def only(question, named):
     return not _CURRENCY.sub("", _PAYMENT.sub("", _ITSELF.sub("", plain, count=1))).strip("?。.!")
 
 
+def numbered_file(facts, number):
+    """A single file explicitly qualifying this printed number. Keep the condition even after withdrawal."""
+    if not number or not facts.pieces:
+        return None
+    words = _even(facts.worded)
+    if not any((said := _SAID.match(words, at.end())) and number.upper() in re.findall(_TOKEN, said["all"].upper())
+               for at in _IN_FILE.finditer(words)):
+        return None
+    files = [name for name in facts.pieces if re.search(r"\.[A-Z][A-Z0-9]{1,4}$", name)]
+    if len(files) == 1:
+        return next((name for name in facts.sources if name.upper() == files[0]), files[0])
+
+
 def look(facts, run, held):
     """The program's own search by each number. `held`: which of some numbers a payment has."""
     named, perhaps = numbers(facts.question)
@@ -94,12 +108,13 @@ def look(facts, run, held):
     facts.numbers = [*named, *(one for one in perhaps if one in there)][:5]
     if not facts.numbers:
         return
-    facts.only = only(facts.question, facts.numbers)
+    question = _IN_FILE.sub("", _even(facts.worded)) if any(numbered_file(facts, one) for one in facts.numbers) else facts.question
+    facts.only = only(question, facts.numbers)
     original = bool(re.search("原件|原文|原格|原始|怎么写", facts.question))
     for one in facts.numbers:
         run("case_db_summary", {"trade_no": one, **({"original": True} if original and one in there else {})})
-        if one not in there:
-            # Asked for as a payment's number, it may stand in a summary.
+        if one not in there and not facts.only and not original and not numbered_file(facts, one):
+            # A remark can help a broader inquiry, but cannot identify the payment or its original.
             kept = facts.kept()
             run("case_db_summary", {"summary": one})
             if not facts.searches or facts.searches[-1].given.get("summary") != one or facts.searches[-1].block not in facts.found():
@@ -187,8 +202,12 @@ def of_numbers(facts):
     """[the results for the numbers the question names], or [] where not each of them has one."""
     found = []
     for one in facts.numbers:
-        mine = [search.block for search in facts.searches if {key: str(value).upper() for key, value in search.holds()} in (
-            {"trade_no": one}, {"summary": one}) and not search.timed and search.days is None]
+        file = numbered_file(facts, one)
+        conditions = [{"trade_no": one, "file": file.upper()}] if file else [{"trade_no": one}]
+        if not facts.only and not file:
+            conditions.append({"summary": one})
+        mine = [search.block for search in facts.searches if not search.timed and search.days is None
+                and {key: str(value).upper() for key, value in search.holds()} in conditions]
         if not any(search.block in mine and "trade_no" in search.given for search in facts.searches):
             return []
         found += mine

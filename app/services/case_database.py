@@ -31,7 +31,7 @@ from pathlib import Path
 
 import duckdb
 
-from .. import counterparty, counterparty_copies, db, duckdb_engine, funds_projection, source_ledger, table_import, table_time_formats, time_precision
+from .. import counterparty, counterparty_copies, db, duckdb_engine, funds_projection, rar_archive, source_ledger, table_import, table_time_formats, time_precision
 from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
@@ -67,20 +67,37 @@ _RECORDS_SQL = """select source_id,record_no,member_path sheet,source_row src_ro
     json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited,
     json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope
     from import_records where case_id={case} and disposition<>'removed'"""
-_SOURCES_SQL = """select s.source_id,coalesce(mt.material_name,s.filename) file,s.parser_version,session.suffix is not null has_suffix,
+_SOURCES_SQL = """select s.source_id,coalesce(mt.material_name,s.filename) file,s.filename,s.parser_version,session.suffix is not null has_suffix,
+    json_extract(session.result_json,'$.table_summary.member_names') member_names,
     op.active is distinct from false standing
     from import_sources s left join import_materials mt using(case_id,source_id) left join import_source_operations op using(case_id,source_id)
     left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id where s.case_id={case}"""
 _PARTS = {"sides": _SIDES_SQL, "cards": _CARDS_SQL, "written": _WRITTEN_SQL, "facts": _FACTS_SQL, "members": _MEMBERS_SQL,
           "links": _LINKS_SQL, "records": _RECORDS_SQL, "sources": _SOURCES_SQL,
+          "sheets": "select source_id,member_path sheet from import_members where case_id={case}",
           "marks": "select account,source,name from effective_main_accounts where case_id={case}"}
 
-# One record per standing flow; when several original records support it, the one the review evidence tools cite
+# Private to canvas selection. Keep the real member key for joining and the name the user sees
+# for searching. Standalone readers also register keys (table.csv, worksheets/0001).
+_FILES_SQL = """create table file_members as
+    with labels as (select s.source_id,j.key path,json_extract_string(j.value,'$') label
+        from {sources} s, json_each(s.member_names) j where s.standing),
+    members as (select source_id,sheet,regexp_replace(sheet,'(^|/)worksheets/[0-9]{4}$','') path from {sheets})
+    select s.source_id,m.sheet,s.file,s.filename,s.has_suffix,
+        case when lower(regexp_extract(s.filename,'[.][^./]+$')) in (select unnest(?::varchar[]))
+            then regexp_replace(coalesce(a.label,b.label,m.path),'(^|/)worksheets/[0-9]{4}$','') end member_name
+    from members m join {sources} s using(source_id)
+    left join labels a on a.source_id=m.source_id and a.path=m.sheet
+    left join labels b on b.source_id=m.source_id and b.path=m.path
+    where s.standing"""
+
+# One record per standing flow, also within a named file: the one the review evidence tools cite
 # (decisions/evidence_pair._SOURCE_SQL, applied to the whole case): an active source operation, imported or duplicate,
 # a session with a suffix first, imported before duplicate, then the lowest source and record number.
-_CHOSEN_SQL = """create temp table chosen as select l.id,l.source_id,l.record_no,l.sheet,l.src_row,s.file from {links} l join {sources} s using(source_id)
+SOURCE_ORDER = "has_suffix desc,(disposition='imported') desc,source_id,record_no"
+_CHOSEN_SQL = f"""create temp table chosen as select l.id,l.source_id,l.record_no,l.sheet,l.src_row,s.file from {{links}} l join {{sources}} s using(source_id)
     where l.registered and s.standing and l.disposition in ('imported','duplicate')
-    qualify row_number() over (partition by l.id order by s.has_suffix desc,(l.disposition='imported') desc,l.source_id,l.record_no)=1"""
+    qualify row_number() over (partition by l.id order by {SOURCE_ORDER})=1"""
 # Every table is written in a stated order, its own key: a statement that names no order reads the rows as they were
 # written, and each snapshot of a revision must answer it alike. A conflicted observation stays searchable but is
 # outside the ordinary transaction totals. An event goes by one short, lossless label, which sets neither order nor
@@ -205,7 +222,7 @@ _SCHEMA = {
 # One sentence per column, shown by the schema tool (Chinese, the panel's language).
 DESCRIPTIONS = {
     "ledger_rows": ("本案生效观察，每个 flow_no 一行、只有一个方向。登记值，来源仅列首选项。同笔两侧可能都在", {
-        "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "流水号",
+        "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "内部观察号，用于下钻，银行交易流水号见 trade_no",
         "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
         "time": "登记本地时间，缺时退到 UTC，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
@@ -231,7 +248,7 @@ DESCRIPTIONS = {
         "main_mark": "主账号标记来源（manual 人工、auto 自动），不是主账号为空", "records": "记录数",
         "first_time": "最早交易时间", "last_time": "最晚交易时间"}),
     "pairs_known": ("已认定的同笔或重复关系，每条被并入的流水一行；待定的不在其中", {
-        "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
+        "flow_no": "被并入的内部观察号", "kept_flow_no": "代表这件事的内部观察号",
         "kind": "两侧账本同笔、两侧账本同组、同侧重复，或清算说明同笔；同笔金额不同是一笔付款对几条收款（或含手续费、换汇），"
                 "两边 fact_key 不同，合计时收款照计，付款行只计收款没有覆盖的部分",
         "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_name 双方互写而户名不同、mutual_later 双方互写而收款当日晚记、mutual_group 双方互写按笔数、card 按卡号对应账号、number 几本账写的同一号码只有一本账逐笔对上、named 一本账写明另一本账而后者完整且只有这一笔、same_side_number 同侧号码相连等）"
@@ -571,6 +588,7 @@ def _load(connection, case_id):
                 sql = sql.replace("{" + name + "}", reading)
             return connection.execute(sql, params)
 
+        run(_FILES_SQL, [sorted(rar_archive.ARCHIVE_SUFFIXES)])
         run(_CHOSEN_SQL)
         run("create temp table event_labels as select event_id,min(id) member_no from {members} where status='confirmed' group by event_id")
         for bounds in _stretches(connection, f"select id n from {parts['sides']}"):

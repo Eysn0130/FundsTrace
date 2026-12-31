@@ -61,6 +61,7 @@ ROWS = f"""create table sided_rows as with named as (
     from ledger_rows l left join flow_sides s on s.flow_no=l.flow_no
         left join parties a on a.key=s.payer_key left join parties b on b.key=s.payee_key)
     select n.*, strftime(n."time",'%Y-%m') "month",
+    true match_payee,  -- Turned off by canvas_flows._ending to identify a receipt selection.
     case when payer_own and payee_own then '内' when payer_own then '出' when payee_own then '入'
         when payer_key in (select key from own_alike) or payee_key in (select key from own_alike) then '名'
         when payer_key is not null or payee_key is not null then '外' end kind,
@@ -372,20 +373,24 @@ def open_part(snap, flows, back, ending, account):
         return read.state, read.questions.open_part(facts, facts | turned, account, reached)
 
 
-def open_parts(snap, chosen, beside, reached=False):
+def open_parts(snap, chosen, beside, reached=False, *, ending=None):
     """``open_part`` of several sums that stand beside each other, each one party's own: ``(state, {sum: its part}, asked)``.
     ``chosen`` names of the records of payments in question those of each sum: ``{sum: records}``, and ``beside`` those that
     count in none of them and may yet be one payment with one that does. ``reached``: the sums are
-    of what somebody was paid. ``asked``: ``{record: (payment, field)}`` of the counted records with a question of their own,
+    of what somebody was paid. Otherwise ``ending`` picks just the records selected by destination.
+    ``asked``: ``{record: (payment, field)}`` of the counted records with a question of their own,
     whose answer may take them to another of the sums."""
     from .. import confirmed_totals, source_ledger
     with _questions(snap) as read:
         if read.state != "settled" or not read.questions.fact_of:
             return read.state, {}, {}
         known = sorted(read.questions.fact_of)
-        sums = {name: confirmed_totals.among(read, flows) for name, flows in chosen(known).items()}
+        selected = chosen(known)
+        sums = {name: confirmed_totals.among(read, flows) for name, flows in selected.items()}
+        received = (confirmed_totals.among(read, ending([flow for rows in selected.values() for flow in rows]))
+                    if ending and not reached else frozenset())
         every = confirmed_totals.among(read, beside(known)).union(*sums.values())
-        parts = {name: read.questions.open_part(facts, every, True, facts if reached else frozenset()) for name, facts in sums.items()}
+        parts = {name: read.questions.open_part(facts, every, True, facts if reached else facts & received) for name, facts in sums.items()}
         if "asked" not in snap.kept:
             questions = source_ledger.open_questions(snap.case_id)
             fields = dict.fromkeys(source_ledger.directions_asked_elsewhere(snap.case_id, questions), "direction")
