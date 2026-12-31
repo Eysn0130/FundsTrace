@@ -238,5 +238,6 @@ def test_many_equal_rows_of_a_day_are_not_put_side_by_side(client, make_case):
     assert len(moved(cid)) == 40002
     links, classes = mirror_cards._Links(cid), mirror_pairs._Classes(cid)
     start = time.monotonic()
-    assert mirror_cards._same_day(cid, links, classes, frozenset(), frozenset()) == []
+    lots = mirror_cards._may_be_one(cid)
+    assert mirror_cards._same_day(cid, links, classes, frozenset(), frozenset(), lots) == []
     assert time.monotonic() - start < 10
