@@ -28,7 +28,7 @@ from ..cases import ServiceError
 from ..desktop_model_trial import Choice
 from . import calibration, claims, column_evidence, evidence_lines, gates, heading_meaning, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
 from . import procedures, review_trace, shown_text
-from .queue import Evidence, Pending, _outcome, for_app, runtime_revision
+from .queue import Evidence, Pending, _outcome, for_app, runtime_revision, state_for_app
 
 
 _log = logging.getLogger(__name__)
@@ -2375,7 +2375,8 @@ def settle(app, timeout):
         threads = list(_scheduled)
     for thread in threads:
         thread.join(timeout)
-    return for_app(app).wait_idle(timeout)
+    service = getattr(app.state, "decision_queue", None)
+    return service is None or service.wait_idle(timeout)
 
 
 def _require(case_id, import_id, revision, *, history=False):
@@ -2457,7 +2458,7 @@ def _poll_inputs(app, case_id, import_id, revision):
     planned = {key: item.position for key, item in items.items()} if ready else {}
     if left[:2] == (int(case_id), revision):
         planned.update(left[2])
-    queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
+    queued = {entry["position"] for entry in state_for_app(app, case_id)["pending"] if entry["domain"] == DOMAIN}
     return ready, planned, queued, planning
 
 

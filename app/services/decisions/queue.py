@@ -1159,6 +1159,16 @@ class DecisionQueue:
             self._record(item, outcome, reason, decision, revision)
 
 
+def state_for_app(app, case_id):
+    """A status read must not allocate a queue, register a listener or start a worker."""
+    with _creation:
+        queue = getattr(app.state, "decision_queue", None)
+    if queue is None:
+        return {"busy": False, "listing": False, "waiting": None, "pending": []}
+    # Release the creation lock before calling the existing service or runtime.
+    return queue.state(case_id)
+
+
 def for_app(app):
     """The application's queue, reading its model runtime on each item."""
     with _creation:

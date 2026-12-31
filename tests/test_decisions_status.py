@@ -31,7 +31,9 @@ def status(client, case):
 
 def test_without_a_runtime_the_status_says_so_and_nothing_is_pending(client, make_case):
     case = make_case()
+    prior = getattr(client.app.state, "decision_queue", None)
     value = status(client, case).raise_for_status().json()
+    assert getattr(client.app.state, "decision_queue", None) is prior
     assert value["models"] == {"state": "unavailable", "reason": "runtime_absent"}
     assert value["busy"] is False and value["pending"] == []
     assert len(value["analysis_revision"]) == 32
@@ -144,3 +146,21 @@ def test_every_reason_code_has_one_class(client):
     import pytest
     with pytest.raises(ValueError):
         registry.trace_position(1, 2, "sideways")
+
+
+
+def test_read_paths_never_register_a_queue_just_to_report_inactivity(client, make_case, monkeypatch):
+    from app.services.decisions import import_queue
+    from test_decisions_import_queue import NO_DIRECTION
+    from test_automatic_table_import import preview
+    # Own only this synthetic application's state. Existing live work is tested separately.
+    monkeypatch.delattr(client.app.state, "decision_queue", raising=False)
+    cid = make_case("Synthetic idle reads")
+    assert status(client, cid).raise_for_status().json()["pending"] == []
+    assert client.get("/api/v1/cases/999999/decisions/status").status_code == 404
+    view = preview(client, cid, NO_DIRECTION)
+    route = f"/api/v1/cases/{cid}/imports/{view['import_id']}/column-decisions"
+    response = client.get(route, params={"revision": view["ready_evidence"]["revision"]})
+    assert response.raise_for_status().json()["questions"] == []
+    assert import_queue.settle(client.app, 10)
+    assert getattr(client.app.state, "decision_queue", None) is None

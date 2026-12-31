@@ -804,7 +804,7 @@ def decision_status(case_id: CaseId, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     # Read live work first. A completion during the poll may need one more
     # poll, but an old receipt cannot make a just-finished answer disappear.
-    state = queue.for_app(request.app).state(case_id)
+    state = queue.state_for_app(request.app, case_id)
     asking = {(item["domain"], item["position"]) for item in state["pending"]}
 
     def committed(cid):
