@@ -1394,6 +1394,9 @@ create table if not exists same_side_groups (
 );
 -- An oversized group stores no pairs: ``settled`` when every pair is judged.
 alter table same_side_groups add column if not exists settled boolean default false;
+-- Optional, derived compatibility information for the monetary lower bound.
+-- Earlier writers omit it. A missing value always uses the source calculation.
+alter table same_side_groups add column if not exists amount_links varchar;
 create table if not exists same_side_group_members (
     case_id integer not null, group_key varchar not null, flow_id bigint not null,
     primary key (case_id, flow_id)

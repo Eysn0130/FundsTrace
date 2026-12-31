@@ -49,7 +49,7 @@ from decimal import Decimal
 import datetime
 import hashlib
 import heapq
-from itertools import chain, combinations, count, islice, product
+from itertools import chain, combinations, count, groupby, islice, product
 import json
 import re
 from typing import NamedTuple
@@ -4107,6 +4107,7 @@ def rebuild(case_id):
     counted, turned = dict(folds), {flow_id for flow_id, found in rows.items() if any(row.get("turned") for row in found)}
     pairs = [(*pair, COUNTED if judged is None and pair[1] in counted and counted[pair[1]] == counted.get(pair[2])
               and turned.isdisjoint(pair[1:3]) else judged) for *pair, judged in pairs]
+    amount_index = _amount_index(case_id, pairs, counted, rows, classes, apart)
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},
@@ -4114,14 +4115,14 @@ def rebuild(case_id):
             "select group_key,left_id,right_id,relation,judged from same_side_group_pairs where case_id=?", [case_id])},
         {(row["flow_id"], row["kept_id"]) for row in db.q_raw(
             "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])},
-        {(row["group_key"], bool(row["settled"])) for row in db.q_raw(
-            "select group_key,coalesce(settled,false) settled from same_side_groups where case_id=?", [case_id])})
+        {(row["group_key"], bool(row["settled"]), row["amount_links"]) for row in db.q_raw(
+            "select group_key,coalesce(settled,false) settled,amount_links from same_side_groups where case_id=?", [case_id])})
     for table in ("same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds"):
         db.x(f"delete from {table} where case_id=?", [case_id])
     if stored:
-        db.x("""insert into same_side_groups(case_id,group_key,oversize,settled,policy)
-                select ?,unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[]),?""",
-             [case_id, *map(list, zip(*stored)), POLICY])
+        db.x("""insert into same_side_groups(case_id,group_key,oversize,settled,policy,amount_links)
+                select ?,unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[]),?,unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*stored)), POLICY, [amount_index.get(key) for key, _, _ in stored]])
         db.x("""insert into same_side_group_members(case_id,group_key,flow_id)
                 select ?,unnest(?::varchar[]),unnest(?::bigint[])""", [case_id, *map(list, zip(*members))])
     if pairs:
@@ -4139,7 +4140,7 @@ def rebuild(case_id):
     db.x("""insert into same_side_state(case_id,policy,numbers_version) values (?,?,'')
             on conflict(case_id) do update set policy=excluded.policy""", [case_id, POLICY])
     after = ({(key, flow_id) for key, flow_id in members}, set(pairs), set(folds),
-             {(key, settled) for key, _, settled in stored})
+             {(key, settled, amount_index.get(key)) for key, _, settled in stored})
     changed = sorted({flow_id for flow_id, _ in before[2] ^ after[2]})
     if changed and db.q_raw("""select 1 from own_transfers where case_id=? and flow_id in (select unnest(?::bigint[]))
             limit 1""", [case_id, changed]):
@@ -4365,21 +4366,80 @@ def _indirect_candidates(open_pairs):
                     yield first, second
 
 
+def _amount_stamp(case_id, key, edges, mask):
+    """Bind the derived mask to this exact question graph. Never a decision or a source."""
+    values = ["copy-overlap-v1", POLICY, int(case_id), key, sorted(edges), mask]
+    return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+
+def _amount_index(case_id, pairs, folded, rows, classes, apart):
+    """Record the same-side barriers while the original classes are available.
+
+    A folded member may have a different representative in a displayed set.
+    Keep those groups and oversized sets on their original calculation.
+    """
+    # rebuild produces consecutive entries per group. Do not allocate a
+    # second case-wide copy of the open edges to process an occasional gap.
+    index = {}
+    for key, entries in groupby(pairs, key=lambda item: item[0]):
+        edges = []
+        for _, left, right, _, judged in entries:
+            if left in folded or right in folded:
+                edges.clear()
+                break
+            if judged is None:
+                edges.append((min(left, right), max(left, right)))
+        if len(edges) < 2:
+            continue
+        missing = sorted(_indirect_candidates(edges))
+        if not missing:
+            continue
+        mask = "".join("0" if _conflicts(rows, classes, left, right, apart) else "1" for left, right in missing)
+        index[key] = _amount_stamp(case_id, key, edges, mask) + mask
+    return index
+
+
+def _read_amount_index(case_id):
+    # A later mirror answer can impose an additional constraint. This index never
+    # represents the other ledger. Keep the live two-ledger check in that case.
+    from . import mirror_pairs
+    if mirror_pairs._standing(case_id)[0]:
+        return {}
+    return {row["group_key"]: row["amount_links"] for row in db.q_raw("""
+        select group_key, amount_links from same_side_groups
+         where case_id=? and policy=? and amount_links is not null""", [case_id, POLICY])}
+
+
 def indirect_amount_overlaps(case_id, pending):
     """Possible overlap for the confirmed floor only. Never a new question or a fold.
 
     A--B and B--C can become one payment even if no question directly
-    connects A to C. Reuse the actual decision barriers to keep proven
-    differences and prior answers. Only an incomplete component needs
-    the original classes, recovered once for the entire reading.
+    connects A to C. Use the same source barriers as the decision handler.
+    No case, owner or revision can lend a result to another reader.
     """
-    classes = None
+    classes, index = None, None
     for group in pending:
-        for left, right in _indirect_candidates(group["open_pairs"] or ()):
-            if classes is None:
-                groups, rows = _groups(case_id)
-                classes, apart, _, _ = _resolve(case_id, groups, rows)
-                check_mirror = _mirror_checker(case_id, groups, rows, classes, apart)
+        pairs = group["open_pairs"] or ()
+        if len(pairs) < 2:
+            continue
+        missing = sorted(_indirect_candidates(pairs))
+        if not missing:
+            continue
+        if index is None:
+            index = _read_amount_index(case_id)
+        key = group["group_key"]
+        code = index.get(key, "")
+        mask = code[64:]
+        edges = [(int(left), int(right)) for left, right in pairs]
+        if (len(mask) == len(missing) and set(mask) <= {"0", "1"}
+                and code[:64] == _amount_stamp(case_id, key, edges, mask)):
+            yield from (edge for edge, bit in zip(missing, mask) if bit == "1")
+            continue
+        if classes is None:
+            groups, rows = _groups(case_id)
+            classes, apart, _, _ = _resolve(case_id, groups, rows)
+            check_mirror = _mirror_checker(case_id, groups, rows, classes, apart)
+        for left, right in missing:
             if left not in rows or right not in rows:
                 # A missing observation cannot certify a second payment.
                 yield left, right
