@@ -43,6 +43,55 @@ fn original_order<'py>(py: Python<'py>, clocks: &[u8]) -> PyResult<Bound<'py, Py
     .or_else(|_| declined())
 }
 
+/// If a byte of the phrase is rare, look for that byte across the whole
+/// chunk. The two separators cannot occur in UTF-8. Complete matches can
+/// therefore neither cross a cell nor start in a different row. A sample
+/// only chooses an algorithm. If the distribution changes, rescan from
+/// byte zero using the bounded per-row search.
+fn sparse_hits(batch: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+    if batch.len() < 4096 || key.is_empty() || key.len() > 64 {
+        return None;
+    }
+    let mut freq = [0u16; 256];
+    for &byte in &batch[..2048] {
+        freq[byte.to_ascii_lowercase() as usize] += 1;
+    }
+    let pos = (0..key.len()).min_by_key(|&i| freq[key[i] as usize])?;
+    let byte = key[pos];
+    if freq[byte as usize] > 8 {
+        return None;
+    }
+    if batch.len() > MAX_ROWS && memchr::memchr_iter(255, batch).count() > MAX_ROWS {
+        return None;
+    }
+    let mut out = Vec::new();
+    let (mut base, mut row) = (0usize, 0usize);
+    let sites = memchr::memchr2_iter(byte, byte.to_ascii_uppercase(), batch);
+    for (seen, at) in sites.enumerate() {
+        if seen > batch.len() / 80 {
+            return None;
+        }
+        if at < pos || at - pos < base {
+            continue;
+        }
+        let start = at - pos;
+        let end = start + key.len();
+        if end > batch.len() || !batch[start..end].eq_ignore_ascii_case(key) {
+            continue;
+        }
+        let before = &batch[base..start];
+        row += memchr::memchr_iter(255, before).count();
+        let first = memchr::memrchr(255, before).map_or(0, |i| i + 1);
+        let col = memchr::memchr_iter(254, &before[first..]).count();
+        out.try_reserve(8).ok()?;
+        out.extend_from_slice(&(row as u32).to_ne_bytes());
+        out.extend_from_slice(&(col as u32).to_ne_bytes());
+        base = end + memchr::memchr(255, &batch[end..])? + 1;
+        row += 1;
+    }
+    Some(out)
+}
+
 /// Every valid UTF-8 cell ends in FE; FF ends a row. Neither sentinel can
 /// occur in a UTF-8 code point. Return the first matching column per row.
 /// Search uses the same ASCII case-insensitive substring test as Python.
@@ -62,30 +111,48 @@ fn original_hits<'py>(
         }
         let result = py.detach(move || {
             let key = needle.to_ascii_lowercase();
-            // Boyer-Moore-Horspool on the bytes of the phrase. The sentinel
-            // check below still walks each row once, independent of matches.
+            if let Some(matches) = sparse_hits(batch, &key) {
+                return Some(matches);
+            }
+            // For frequent matches, find row separators in bulk. Literal
+            // digits and non-ASCII text have no ASCII case variants.
+            let literal = !key.iter().any(u8::is_ascii_lowercase);
+            let finder = literal.then(|| memchr::memmem::Finder::new(&key));
             let mut shift = [key.len(); 256];
             for (i, &b) in key[..key.len() - 1].iter().enumerate() {
                 shift[b as usize] = key.len() - 1 - i;
+                shift[b.to_ascii_uppercase() as usize] = key.len() - 1 - i;
             }
             let mut out = Vec::new();
-            let rows = &batch[..batch.len() - 1];
-            for (i, row) in rows.split(|&b| b == 255).enumerate() {
+            let mut first = 0;
+            for (i, boundary) in memchr::memchr_iter(255, batch).enumerate() {
                 if i >= MAX_ROWS {
                     return None;
                 }
-                let mut end = key.len();
-                while end <= row.len() {
-                    let last = row[end - 1].to_ascii_lowercase();
-                    let start = end - key.len();
-                    if last == key[key.len() - 1] && row[start..end].eq_ignore_ascii_case(&key) {
-                        let col = row[..start].iter().filter(|&&b| b == 254).count();
-                        out.try_reserve(8).ok()?;
-                        out.extend_from_slice(&(i as u32).to_ne_bytes());
-                        out.extend_from_slice(&(col as u32).to_ne_bytes());
-                        break;
+                let row = &batch[first..boundary];
+                first = boundary + 1;
+                let mut found = None;
+                if let Some(finder) = &finder {
+                    found = finder.find(row);
+                } else {
+                    let mut end = key.len();
+                    while end <= row.len() {
+                        let last = row[end - 1];
+                        let start = end - key.len();
+                        if last.to_ascii_lowercase() == key[key.len() - 1]
+                            && row[start..end].eq_ignore_ascii_case(&key)
+                        {
+                            found = Some(start);
+                            break;
+                        }
+                        end += shift[last as usize];
                     }
-                    end += shift[last as usize];
+                }
+                if let Some(start) = found {
+                    let col = row[..start].iter().filter(|&&b| b == 254).count();
+                    out.try_reserve(8).ok()?;
+                    out.extend_from_slice(&(i as u32).to_ne_bytes());
+                    out.extend_from_slice(&(col as u32).to_ne_bytes());
                 }
             }
             Some(out)

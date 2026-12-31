@@ -135,3 +135,44 @@ def test_native_block_declines_without_a_partial_prefix():
     for page, col, offset in ((good, 256, 1), (good, 0, 2 ** 64 - 1), (good * 513, 0, 1), ([], 0, 0)):
         with pytest.raises(native.module.Declined):
             pack(page, col, offset)
+
+
+@pytest.mark.parametrize("seed", [3, 59, 1337])
+def test_sparse_dense_and_skewed_search_match_every_original_column(seed):
+    if native.module is None:
+        assert sheet._kernel("original_hits") is None
+        return
+    import random
+    rng = random.Random(seed)
+    tokens = ["", "\x00", "SYN-PAY", "alpha,ALPHA", "交易额", "1.00", "1a", "A", "Z", "“\n”",
+              "æ", "Æ", "￥", "ß", "00", "a1A", "表尾", "🔎"]
+    def expected(rows, needle):
+        pairs = array("I")
+        for line, cells in enumerate(rows):
+            for column, val in enumerate(cells):
+                if needle.lower() in val.lower():
+                    pairs.extend((line, column))
+                    break
+        return pairs.tobytes()
+
+    fixed = [["original", "1.00", "0"]] * 300
+    early = [["", "XXrAre", "rare"]] + fixed
+    late = [[], ["a", "1A"], ["0", "rare"], ["SYN-PAY", "🔎", "rArE", "rare"]]
+    for block in [early + late, fixed + [["rare"] * 64] * 250 + late,
+                  [["row", "1.00", "x"]] * 11000 + late,
+                  [[rng.choice(tokens) for _ in range(rng.randrange(16))] for _ in range(1170)]]:
+        rows = [[v.encode() for v in cells] for cells in block]
+        batch = b"".join(b"".join(x + b"\xfe" for x in row) + b"\xff" for row in rows)
+        assert len(batch) >= 4096
+        for item in [*tokens[1:], "missing", "RARE", "alpha", "OrigiNAL", "0row", "a1A", "1.000", "0" * 65]:
+            key = item.encode()
+            assert native.module.original_hits(batch, key) == expected(rows, key)
+
+
+def test_malformed_batches_and_row_count_limit_cannot_yield_a_partial_hit():
+    if native.module is None:
+        return
+    for batch, query in [(b"ok\xfe", b"o"), (b"\xff", b"\xfe"), (b"\xff", b""), (b"X\xff", b"\xff"),
+                         (b"\xff" * (sheet._MAX_ROWS + 1), b"missing")]:
+        with pytest.raises(native.module.Declined):
+            native.module.original_hits(batch, query)

@@ -92,6 +92,7 @@ The desktop backend carries one module compiled from `native/`, FundsTrace's own
 | Component | Licence used | Copyright |
 | --- | --- | --- |
 | [PyO3](https://github.com/PyO3/pyo3) 0.30.1 (`pyo3`, `pyo3-ffi`, and code written by `pyo3-macros` at build time) | MIT | 2017-present and 2023-present PyO3 Project and Contributors |
+| [memchr](https://github.com/BurntSushi/memchr) 2.8.4 | MIT | 2015 Andrew Gallant |
 | [flate2](https://github.com/rust-lang/flate2-rs) 1.1.11 | MIT | 2014-2026 Alex Crichton |
 | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) 0.6.10 | Zlib | 2024 Trifecta Tech Foundation |
 | [once_cell](https://github.com/matklad/once_cell) 1.21.4 | MIT | the once_cell authors |
