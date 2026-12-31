@@ -26,7 +26,11 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
           tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
           tracked: int = 0, canvas_id: Optional[int] = None,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
-          counter_exact: bool = False, entity: str = "", granularity: str = "events"):
+          counter_exact: bool = False, entity: str = "", granularity: str = "events",
+          edge_order: bool = False):
+    # This reference predates the separate canvas-order view.
+    # Reject a request outside its scope instead of comparing unrelated orders.
+    assert edge_order is False
     try:
         lower = money_decimal(min_amount) if min_amount not in (None, "") else None
         upper = money_decimal(max_amount) if max_amount not in (None, "") else None

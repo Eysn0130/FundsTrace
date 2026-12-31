@@ -75,7 +75,11 @@ def beside_writes(reason, *, whole_case=True, book=False):
         if not whole_case or db._active_headroom is None:
             return False
         from .services.upgrade_reread import large_write
-        return large_write(found[0]["id"])
+        large = large_write(found[0]["id"])
+        # 导入占用内存时，单案的可选计数不能挡住整张案件列表。
+        if large and reason == "case_counts" and foreground.reads():
+            raise foreground.KeptWaiting(same=False)
+        return large
 
     def known(case_id):
         found = db.q_raw("select id from cases where cast(id as varchar)=?", [str(case_id)])
