@@ -107,23 +107,39 @@ def test_a_stored_reason_this_program_does_not_know_still_reads_and_a_queued_one
     group = registry.pair_position("b" * 32)
     db.x("""insert into model_attempts(case_id, domain, position, binding_sha256, outcome, reason, gate_passed,
             counts_json, material_sha256, runtime_revision, recorded_at)
-            values (?, 'pair', ?, ?, 'undecided', 'renamed_long_ago', null, '{}', null, null, now())""",
+            values (?, 'pair', ?, ?, 'undecided', 'renamed_long_ago', null, '{}', null, null, timestamp '2000-01-01 00:00:00')""",
          [case, group, "8" * 64])
     [item] = status(client, case).raise_for_status().json()["ended"]
     assert item["reason"] == "renamed_long_ago" and item["reason_class"] == "unfinished"
     client.app.state.model_runtime = Runtime()
     queue = decision_queue.for_app(client.app)
-    hold = threading.Event()
+    rechecking, hold = threading.Event(), threading.Event()
+    submitted = threading.get_ident()
 
     def evidence():
+        # submit() reads the first binding synchronously. Hold the worker on
+        # its second read, while the previous unfinished receipt still exists.
+        if threading.get_ident() == submitted:
+            return Evidence({"source_revision": "s", "analysis_revision": "a", "policy": "p",
+                             "packet_version": "1", "question_version": "1", "threshold": "0.75"}, "d" * 64)
+        rechecking.set()
         hold.wait(10)
         return "stale"
 
     item = Pending(case, "pair", group, evidence, lambda provider, found: "model_error",
                    lambda decision, found: None)
     try:
-        queue.submit(item)
-        assert status(client, case).json()["ended"] == []
+        assert queue.submit(item)
+        assert rechecking.wait(10)
+        active = status(client, case).raise_for_status().json()
+        assert active["busy"] and active["pending"] == [{"domain": "pair", "position": group}]
+        assert active["ended"] == []
+        assert registry.ended(case, ["pair"])[0]["reason"] == "renamed_long_ago"
+        hold.set()
+        assert queue.wait_idle(10)
+        final = status(client, case).raise_for_status().json()
+        assert not final["busy"] and final["pending"] == [] and final["ended"] == []
+        assert registry.terminal(case, "pair", group, item.binding_sha256)["outcome"] == "stale"
     finally:
         hold.set()
         queue.wait_idle(10)
