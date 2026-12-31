@@ -1376,8 +1376,12 @@ def summary(case_id, *, account=None, include_rows=False):
         indexed = {row["flow_id"] for row in db.q_raw(
             "select flow_id from source_ledger_index where case_id=?", [case_id])}
         # The listing names the records a pair of two files takes out as it does these (information).
+        # An unresolved original can take part in a reversal by source and
+        # record number alone. It belongs in coverage, never in the set of
+        # booked flow ids used to fetch the ledger rows.
         across = {row["flow_id"] for row in db.q_raw(
-            "select distinct flow_id from case_reversals where case_id=? and paired", [case_id])} - indexed
+            "select distinct flow_id from case_reversals where case_id=? and paired and flow_id is not null",
+            [case_id])} - indexed
         query = "select f.id from visible_flow_rows(?,?::bigint[]) f where true"
         params = [case_id, sorted(indexed | across)]
         if account is not None:

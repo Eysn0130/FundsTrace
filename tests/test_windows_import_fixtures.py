@@ -283,3 +283,23 @@ def test_public_chain_under_the_current_amount_sign_reading(client, make_case, f
         assert restored.status_code == 200, restored.text
         restored_stats = client.get(f"/api/v1/cases/{restored.json()['case_id']}/stats").json()
         assert restored_stats['import_coverage']['unresolved_records'] == 5
+        # The installed-program check reads the restored case and then imports
+        # the archive again. The earlier unresolved entries stay tied to their
+        # original sources. Counting, coverage and amounts must not change.
+        from app import db, source_ledger
+        child = restored.json()['case_id']
+        _, job = upload(client, child, fixture_dir, 'chain-conflict.zip', 'nested.zip')
+        assert job["result"]["ok"] == 0
+        assert db.q_raw("select 1 from case_reversals where case_id=? and paired and flow_id is null",
+                        [child])
+        ledger = source_ledger.summary(child, include_rows=True)
+        assert ledger["count"] and len(ledger["records"]) == ledger["count"]
+        assert all(row["id"].isdigit() for row in ledger["records"])
+        again = client.get(f"/api/v1/cases/{child}/stats").raise_for_status().json()
+        assert again["import_coverage"]["unresolved_records"] == 5
+        assert again["import_coverage"] == restored_stats["import_coverage"]
+        assert again["accounts"] == restored_stats["accounts"] == 3
+        assert again["flows"] == 2
+        assert again["amount_totals"] == [{"currency": "CNY", "amount": "3.00"}]
+        assert again["funds"] == restored_stats["funds"]
+        assert again["certainty"] == restored_stats["certainty"]
