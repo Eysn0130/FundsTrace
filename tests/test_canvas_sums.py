@@ -83,8 +83,12 @@ def test_the_sum_is_the_canvass_own_and_says_what_is_undecided(client, two):
     assert (sum(edge["cnt"] for edge in drawn), sum(Decimal(edge["amount_totals"][0]["amount"]) for edge in drawn)) == (3, 136000)
     assert len(graph["mirror_pending"]) == 1
     text = asker(two)(payer="林合成", payee="周测试")
-    assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。若为同一笔，则为 2 笔 CNY 128,000.00。")
+    assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。已确认 2 笔 CNY 128,000.00，待认定 1 笔 CNY 8,000.00。")
     assert lines(text) == [("林合成", "周测试", "CNY", 3, 136000)]
+    # Asked both ways, each way has its own certain and open part.
+    assert first(asker(two)(party="林合成")).startswith(
+        "林合成 共 7 笔：付出 5 笔 CNY 184,000.00，收进 2 笔 CNY 3,500.00。付出中 CNY 已确认 4 笔 176,000.00，待认定 1 笔 8,000.00。")
+    assert "本方账户之间互转合计 CNY 139,000.00（4 笔，已确认 3 笔 131,000.00，待认定 1 笔 8,000.00）" in asker(two)()
     assert "反过来看，周测试 付给 林合成 CNY 3,000.00（1 笔）" in text
 
 
@@ -99,7 +103,7 @@ def test_once_judged_the_sum_follows(client, two):
 def test_a_payment_between_own_accounts_is_counted_once(two):
     text = asker(two)()
     assert first(text).startswith("共 8 笔（付出 3 笔，收入 1 笔，本方账户之间互转 4 笔，互转每笔只计一次）。")
-    assert "若为同一笔，就要少计 1 笔 CNY 8,000.00。" in first(text)
+    assert "待认定 1 笔 CNY 8,000.00，其余已确认。" in first(text)
     assert sum(count for *_, count, _ in lines(text)) == 8
     assert first(asker(two)(payer="林合成")).startswith(
         "林合成 付出共 5 笔，合计 CNY 184,000.00，其中 3 笔 CNY 136,000.00 是本方账户之间互转。")
@@ -139,7 +143,9 @@ def test_of_three_people_the_model_says_which(two):
     # Lent the other way: what the model filled in stands.
     ("林合成向周测试一共借了多少钱？", {"payer": "周测试", "payee": "林合成"}, "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
     ("林合成借了周测试多少钱？", {"payer": "周测试", "payee": "林合成"}, "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
-    ("林合成付给周测试以外的人多少？", {"payer": "林合成", "by": "对方"}, "林合成 付出共 5 笔"),
+    # 36,000 to 丁测试 and 12,000 to 戊测试. Where nobody else is named, an own person may be left out as an account or as
+    # the other side of each payment: that is named, not guessed.
+    ("林合成付给周测试以外的人多少？", {"payer": "林合成", "by": "对方"}, "林合成 付出共 2 笔，合计 CNY 48,000.00。"),
     ("除了周测试，本方一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("不算周测试，一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
     ("周测试以外的本方账户付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("本案一共付出多少，周测试占多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
     ("周测试的妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("周测试妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
@@ -238,7 +244,7 @@ def test_what_the_question_is_narrowed_to_comes_first(two, question, more):
     assert first(whole).startswith("林合成 付给 周测试 共 3 笔") and not ask.facts.first
     ask(payer="林合成", **more)
     ask(payer="林合成", by="月份")
-    shown = canvas_answer.answer(ask.facts, "[[R1]] [[R3]]")
+    shown = re.sub("^(?:以下是程序按“|注意：问话里的“一万以下”是按标题写的金额查的，).*\n\n", "", canvas_answer.answer(ask.facts, "[[R1]] [[R3]]"))
     assert first(shown).startswith("林合成 付给 周测试 共 2 笔，合计 CNY 16,000.00。") and "不是所问的" not in shown
 
 
@@ -835,7 +841,7 @@ def test_no_payment_stands_in_two_rows_under_two_names(four):
 def test_the_currencies_no_undecided_group_is_in_are_said_to_stay(client, make_case):
     cid = load(client, make_case, [*ROWS, (LIN, "2026-03-20 09:00:00", LIN, ZHOU, "9.00", "HKD")])
     try:
-        assert "若为同一笔，则为 2 笔 CNY 128,000.00，其余币种不变。" in asker(cid)(payer="林合成", payee="周测试")
+        assert "已确认 2 笔 CNY 128,000.00、1 笔 HKD 9.00，待认定 1 笔 CNY 8,000.00。" in asker(cid)(payer="林合成", payee="周测试")
     finally:
         case_database.release(cid)
 
@@ -956,7 +962,8 @@ def test_what_the_canvas_in_front_shows_is_told_where_it_is_less(client, two):
     rows = {row["id"]: row for row in reference.rows(db, two)}
     [large] = [flow for flow, row in rows.items() if row["amount"] == "120000.00"]
     db.x("delete from tracked_flows where case_id=? and flow_id=?", [two, large])
-    assert first(asker(two)(**given)).endswith("当前画布上显示 2 笔，合计 CNY 16,000.00。")
+    assert first(asker(two)(**given)).endswith(
+        "当前画布上显示 2 笔，合计 CNY 16,000.00。其中 1 组待核，暂按原样分别计。已确认 1 笔 CNY 8,000.00，待认定 1 笔 CNY 8,000.00。")
     assert first(asker(two)()).endswith("当前画布上显示 7 笔。")
     db.x("delete from tracked_flows where case_id=? and flow_id not in (select id from flows where case_id=? and amount=70000)", [two, two])
     assert first(asker(two)(**given)).endswith("当前画布上没有显示这些流水。")
@@ -1103,7 +1110,7 @@ def test_a_case_too_large_to_be_read_is_said_to_be_and_not_tried_again(two, monk
 @pytest.mark.parametrize("kind", ["InterruptException", "OutOfMemoryException"])
 def test_the_two_the_question_names_are_said_not_to_be_summed_when_looking_them_up_fails(two, client, desktop, monkeypatch, kind):  # noqa: F811
     import duckdb
-    from app.services import canvas_pairs
+    from app.services import canvas_kept, canvas_pairs
     grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
 
     def asked(name, **given):
@@ -1115,7 +1122,13 @@ def test_the_two_the_question_names_are_said_not_to_be_summed_when_looking_them_
     asked("case_db_summary", payer="林合成", payee="丁测试")
     with monkeypatch.context() as patch:
         patch.setattr(canvas_pairs, "plain", short)
-        shown = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+        with monkeypatch.context() as unread:
+            unread.setattr(canvas_kept, "lacking", lambda facts: [])
+            shown = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+        # The program's own search of what was asked still has the sum, and stands first.
+        asked("case_db_summary", payer="林合成", payee="丁测试")
+        found = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+    assert "136,000.00" in found.split(canvas_answer.OTHER)[0] and "没有算出来" not in found
     assert "36,000.00" in shown and "136,000.00" not in shown
     assert "两方之间的合计，这次没有算出来，以上结果不能代替" in shown
     # Looked up after all, the sum is there and nothing is said to be missing.

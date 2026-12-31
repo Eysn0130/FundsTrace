@@ -5,6 +5,7 @@ How a payment both ledgers state is counted, which relation it is counted on and
 asked of the functions the canvas draws from, in a read of the case at the snapshot's own revision.
 """
 from collections import Counter, defaultdict
+import contextlib
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
@@ -32,6 +33,8 @@ TABLES = {
     "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
     # Ends without an account in records of no one's ledger, by a name that may be the own side's: the account may be its or not.
     "own_alike": "create table own_alike (key varchar not null)",
+    # Records whose original states the day alone; filled when hours are first asked for (canvas_flows).
+    "clockless": "create table clockless (flow_no bigint not null)",
 }
 
 # Whether a side is the ledger's own account, and the name the record gives it: the holder's, where it is.
@@ -75,6 +78,8 @@ class Edge:
     currency: str
     count: int
     amount: Decimal | None  # None where a record's own amount could not be read.
+    joined: int = 0  # Of payments written in two currencies, those counted under the other one.
+    rest: int | None = None  # The payer's record, where this is only what no receipt of the payment covers: a fee, a part.
 
 
 def load(connection, insert, registered):
@@ -299,7 +304,7 @@ def edges(snap, where="true", params=(), label=None):
     with analysis_snapshot.case_read_snapshot(snap.case_id):
         case_database.give_way(snap.case_id)
         _at(snap)
-        rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount)
+        rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount),0 joined,null::bigint rest
             from sided_rows base where ({where}) and not decided group by all order by all""", params).fetchall()
         shared = snap.connection.execute(f"""select flow_no,payer_key,payee_key,amount::varchar,currency,{by}
             from sided_rows base where ({where}) and decided order by flow_no""", params).fetchall()
@@ -308,14 +313,15 @@ def edges(snap, where="true", params=(), label=None):
             source = """select ?::bigint case_id,unnest(?::bigint[]) id,unnest(?::varchar[]) payer_account,unnest(?::varchar[]) payee_account,
                 unnest(?::varchar[])::decimal(18,2) amount,unnest(?::varchar[]) currency,null::decimal(18,2) balance"""
             rows += [tuple(row.values()) for row in db.q_raw(funds_projection.totals_cte(source) + """
-                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) filter(where not fact_joined) cnt,count(amount) filter(where not fact_joined) known,sum(amount) amount
+                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) filter(where not fact_joined) cnt,count(amount) filter(where not fact_joined) known,sum(amount) amount,
+                    count(*) filter(where fact_joined and not fact_rest) joined,case when fact_rest then id end rest
                 from ordinary_facts f join (select unnest(?::bigint[]) flow,unnest(?::varchar[]) label) l on l.flow=f.id
                 group by all order by all""", [snap.case_id, flows, payers, payees, amounts, currencies, flows, labels])]
     sums = {}
-    for *key, count, known, amount in rows:
-        before = sums.get(tuple(key), (0, Decimal(0)))
-        sums[tuple(key)] = before[0] + count, None if before[1] is None or known < count else before[1] + amount
-    return [Edge(*key, count, amount) for key, (count, amount) in sums.items()]
+    for *key, count, known, amount, joined, rest in rows:
+        before = sums.get((*key, rest), (0, Decimal(0), 0))
+        sums[*key, rest] = before[0] + count, None if before[1] is None or known < count else before[1] + amount, before[2] + joined
+    return [Edge(*key, *found, rest) for (*key, rest), found in sums.items()]
 
 
 def drawn(snap, canvas_id):
@@ -337,3 +343,58 @@ def undecided(snap, payments):
         if key not in snap.kept:
             snap.kept[key] = funds_projection.undecided_among(snap.case_id, [payments])[0]
         return snap.kept[key]
+
+
+@contextlib.contextmanager
+def _questions(snap):
+    """The case's open questions (``confirmed_totals.Reading``) at the revision of the snapshot, waiting for no writer."""
+    from .. import analysis_snapshot, confirmed_totals
+    from . import case_database
+    with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
+        _at(snap)
+        yield confirmed_totals.Reading(snap.case_id)
+
+
+def open_part(snap, flows, back, ending, account):
+    """``confirmed_totals.state``, and what may fall away of the sum of these records: ``{currency: (payments, amount)}``.
+    Each picks among the records of payments in question. ``flows``: those the answer counts. ``back``: those that went the
+    other way between the same ends. ``ending``: of the first, those counted only as far as they reached the payee; of a
+    payment two books write in two amounts the payer's row then falls away. ``account``: the sum is of one party's own, so
+    a record whose direction or party is asked is open too."""
+    from .. import confirmed_totals
+    with _questions(snap) as read:
+        if read.state != "settled" or not read.questions.fact_of:
+            return read.state, {}
+        known = sorted(read.questions.fact_of)
+        chosen = flows(known)
+        facts, turned, reached = (confirmed_totals.among(read, some) for some in (chosen, back(known), ending(chosen)))
+        return read.state, read.questions.open_part(facts, facts | turned, account, reached)
+
+
+def open_parts(snap, chosen, beside, reached=False):
+    """``open_part`` of several sums that stand beside each other, each one party's own: ``(state, {sum: its part}, asked)``.
+    ``chosen`` names of the records of payments in question those of each sum: ``{sum: records}``, and ``beside`` those that
+    count in none of them and may yet be one payment with one that does. ``reached``: the sums are
+    of what somebody was paid. ``asked``: ``{record: (payment, field)}`` of the counted records with a question of their own,
+    whose answer may take them to another of the sums."""
+    from .. import confirmed_totals, source_ledger
+    with _questions(snap) as read:
+        if read.state != "settled" or not read.questions.fact_of:
+            return read.state, {}, {}
+        known = sorted(read.questions.fact_of)
+        sums = {name: confirmed_totals.among(read, flows) for name, flows in chosen(known).items()}
+        every = confirmed_totals.among(read, beside(known)).union(*sums.values())
+        parts = {name: read.questions.open_part(facts, every, True, facts if reached else frozenset()) for name, facts in sums.items()}
+        if "asked" not in snap.kept:
+            questions = source_ledger.open_questions(snap.case_id)
+            fields = dict.fromkeys(source_ledger.directions_asked_elsewhere(snap.case_id, questions), "direction")
+            snap.kept["asked"] = {**fields, **{int(one["flow_id"]): one["field"] for one in questions if one["state"] == "counted"}}
+        return read.state, parts, {flow: (read.questions.fact_of[flow], name) for flow, name in snap.kept["asked"].items() if flow in read.questions.fact_of}
+
+
+def waiting(snap):
+    """The original rows that count nowhere because their direction is open, as the case's page lists them."""
+    from .. import source_ledger
+    with _questions(snap):
+        return source_ledger.open_rows(snap.case_id)

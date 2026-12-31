@@ -232,7 +232,7 @@ def between(payer, payee, less=None):
     """The first sentence of an answer on two people as `missing` reads it, and what is left where the undecided two are one payment."""
     count, amount = paid(payer, payee)
     return [re.compile(rf"^[^\n]*\n\n{payer}付给{payee}共{count}笔合计CNY {amount}。" + (
-        rf"其中1组待核暂按原样分别计。若为同一笔则为{count - 1}笔CNY {Decimal(amount) - Decimal(less):.2f}。" if less else ""))]
+        rf"其中1组待核暂按原样分别计。已确认{count - 1}笔CNY {Decimal(amount) - Decimal(less):.2f}待认定1笔CNY {Decimal(less):.2f}。" if less else ""))]
 
 
 def of_one(name):

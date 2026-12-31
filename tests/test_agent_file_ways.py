@@ -334,7 +334,7 @@ def test_an_answer_on_payments_put_whole_has_each_of_them(question, whole, case,
         told = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})["content"][0]["text"]
     assert ("林合成 付给 周测试 共 2 笔，合计 CNY 128,000.00" in told) == whole
     if "丙测试商行" in question and whole:
-        assert "没有查到流水：付款方：周测试；收款方：丙测试商行" in told
+        assert "**没有查到符合条件的流水**：付款方：周测试；收款方：丙测试商行" in told
 
 
 @pytest.mark.parametrize("question,conditions,named,names,misnamed", [
