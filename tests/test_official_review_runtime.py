@@ -1496,3 +1496,23 @@ def test_a_late_container_interrupt_leaves_a_review_that_began_after_it(monkeypa
         assert not container._ended()
     container.interrupt(6.0)
     assert 7 in ended
+
+
+@installed
+@pytest.mark.parametrize("split", [False, True], ids=["weak", "split"])
+def test_optional_overlap_preserves_the_full_post_blind_proof(
+        subset, client, make_case, import_models, split, monkeypatch):
+    """Exercise the same real host, queue and assertions with two requests in flight."""
+    from app.services.decisions import import_columns
+
+    invoked = []
+    ordinary = import_columns.first_answers
+
+    def compare(provider, material, question, options, active):
+        result = ordinary(provider, material, question, options, active, overlap=True)
+        invoked.append(tuple(result) if result else ())
+        return result
+
+    monkeypatch.setattr(import_columns, "first_answers", compare)
+    test_native_pair_reaches_only_post_blind_investigation(subset, client, make_case, import_models, split)
+    assert invoked == [tuple(models._FIRST)]

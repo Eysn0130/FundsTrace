@@ -261,11 +261,15 @@ def keeping_first_answers(store, key):
             _kept_first.reset(token)
 
 
-def first_answers(provider, material, question, options, active):
-    """Ask both first models for one live question, or return None on revocation."""
+def first_answers(provider, material, question, options, active, *, overlap=False):
+    """Ask both first models for one live question, or return None on revocation.
+
+    Overlap is an explicit development comparison. Existing callers, including
+    every shipping queue and calibration path, remain on serial execution.
+    """
     result = None
     try:
-        result = _first_exchange(provider, material, question, options, active)
+        result = _first_exchange(provider, material, question, options, active, overlap=overlap)
         return result
     finally:
         if result is None and isinstance(provider, _LoopbackProvider):
@@ -276,7 +280,7 @@ def first_answers(provider, material, question, options, active):
                 transport.clear()
 
 
-def _first_exchange(provider, material, question, options, active):
+def _first_exchange(provider, material, question, options, active, *, overlap):
     kept = _kept_first.get()
     loopback = isinstance(provider, _LoopbackProvider)
     deadline = provider.deadline if loopback else None
@@ -288,6 +292,12 @@ def _first_exchange(provider, material, question, options, active):
         provider._first_review = None
     if transport is not None:
         transport.clear()  # Repeated questions cannot borrow an earlier request's proof.
+
+    if overlap:
+        if not native or not isinstance(transport, dict):
+            raise ProviderError("paired transport requires two leased first models")
+        if not options or not all(isinstance(code, str) and isinstance(text, str) for code, text in options.items()):
+            raise ValueError("single choice needs a first-answer model and labelled options")
 
     def bind(pair):
         if loopback:
@@ -312,7 +322,7 @@ def _first_exchange(provider, material, question, options, active):
         return dict(pair.answers)
 
     if kept is not None:
-        asked = (kept[1], digest)
+        asked = (kept[1], digest, "overlap-v1") if overlap else (kept[1], digest)
         if (saved := kept[0].get(asked)) is not None:
             if active is not None and not active():
                 return None
@@ -326,24 +336,36 @@ def _first_exchange(provider, material, question, options, active):
     responses = {}
     codes = frozenset(options)
     first = {}
-    for tag in _FIRST:
-        if active is not None and not active():
-            return None
-        grant = _FirstGrant(provider, active, body, tag, codes)
-        token = _first_grant.set(grant)
+    if overlap:
         try:
-            first[tag] = provider.single_choice(tag, material, question, options)
+            first, responses, proofs = provider._overlap(material, question, options, body, codes, active)
         except _RevokedFirst:
             return None
-        finally:
-            _first_grant.reset(token)
-        if native:
-            if grant.response is None or first[tag] != grant.choice:
-                raise ProviderError("first answer mismatch")
-            responses[tag] = grant.response
+    else:
+        for tag in _FIRST:
+            if active is not None and not active():
+                return None
+            grant = _FirstGrant(provider, active, body, tag, codes)
+            token = _first_grant.set(grant)
+            try:
+                first[tag] = provider.single_choice(tag, material, question, options)
+            except _RevokedFirst:
+                return None
+            finally:
+                _first_grant.reset(token)
+            if native:
+                if grant.response is None or first[tag] != grant.choice:
+                    raise ProviderError("first answer mismatch")
+                responses[tag] = grant.response
     if active is not None and not active():
         return None
-    receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
+    if overlap:
+        provider._remaining()
+        # Neither the private responses nor partial public receipts survive an aborted pair.
+        receipts = _transport_receipts(proofs, digest, len(body))
+        transport.update(proofs)
+    else:
+        receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
     pair = _FirstPair(MappingProxyType(first), receipts, body if native else b"", MappingProxyType(responses))
     result = bind(pair)
     if kept is not None:
@@ -839,9 +861,19 @@ class _LoopbackProvider:
         grant = _first_grant.get() if route == "/v1/systemone" else None
         if grant is not None and grant.provider is not self:
             grant = None
+        with self._sent(tag, route, body, grant, sending) as conn:
+            return self._read_reply(conn, tag, route, body, grant, getattr(self, "first_transport", None))
+
+    @contextmanager
+    def _sent(self, tag, route, body, grant, sending, *, distinct=None):
+        """Keep a request under its original deadline and preemption scope through the reply."""
         if len(body) > _MAX_BYTES:
             raise ProviderError("model input too large")
         host, port = self.endpoints[tag]
+        if distinct is not None:
+            if (host != "127.0.0.1" or type(port) is not int or not 0 < port <= 65535 or port in distinct):
+                raise ProviderError("paired first endpoints must be distinct local workers")
+            distinct.add(port)
         # A direct numeric-loopback connection has no environment proxy,
         # redirect handler or user-controlled URL path.
         conn = HTTPConnection(host, port, timeout=self._remaining())
@@ -849,14 +881,15 @@ class _LoopbackProvider:
             conn.connect()
             sock = conn.sock
             self._flying(sock)
-            timer = Timer(self._remaining(), _shutdown, args=(sock,))
-            timer.daemon = True
-            timer.start()
+            timer = None
             try:
+                timer = Timer(self._remaining(), _shutdown, args=(sock,))
+                timer.daemon = True
+                timer.start()
                 # A review must still own its grant after lazy loading and connecting.
                 with sending(conn.sock):
                     if grant is not None:
-                        if grant.request != body or grant.tag != tag or grant.response is not None:
+                        if grant.provider is not self or grant.request != body or grant.tag != tag or grant.response is not None:
                             raise ProviderError("first question mismatch")
                         if grant.active is not None and not grant.active():
                             raise _RevokedFirst
@@ -867,21 +900,32 @@ class _LoopbackProvider:
                         if slot:
                             headers.update(slot.headers())
                     conn.request("POST", route, body=body, headers=headers)
-                    with conn.getresponse() as response:
-                        length = response.getheader("Content-Length")
-                        transfer = response.getheader("Transfer-Encoding")
-                        if (response.status != 200
-                                or transfer is not None and transfer.lower() != "chunked"
-                                or length is not None and (response.length is None or not length.strip().isdecimal())
-                                or response.length is not None and response.length > _MAX_BYTES):
-                            raise ProviderError("model HTTP response rejected")
-                        # read(n) accepts a premature EOF even for a declared
-                        # length. Only use it for bounded, unknown-size bodies.
-                        data = response.read() if response.length is not None else response.read(_MAX_BYTES + 1)
+                    yield conn
                 self._remaining()
             finally:
-                timer.cancel()
+                if timer is not None:
+                    timer.cancel()
                 self._landed(sock)
+        except (OSError, HTTPException, ValueError, RecursionError):
+            raise ProviderError("model transport or response failed") from None
+        finally:
+            conn.close()
+
+    def _read_reply(self, conn, tag, route, body, grant, proofs):
+        self._remaining()
+        try:
+            with conn.getresponse() as response:
+                length = response.getheader("Content-Length")
+                transfer = response.getheader("Transfer-Encoding")
+                if (response.status != 200
+                        or transfer is not None and transfer.lower() != "chunked"
+                        or length is not None and (response.length is None or not length.strip().isdecimal())
+                        or response.length is not None and response.length > _MAX_BYTES):
+                    raise ProviderError("model HTTP response rejected")
+                # read(n) accepts a premature EOF even for a declared
+                # length. Only use it for bounded, unknown-size bodies.
+                data = response.read() if response.length is not None else response.read(_MAX_BYTES + 1)
+            self._remaining()
             if len(data) > _MAX_BYTES:
                 raise ProviderError("model response too large")
             if grant is not None and hasattr(self, "first_transport"):
@@ -891,8 +935,6 @@ class _LoopbackProvider:
                 value = json.loads(data)
         except (OSError, HTTPException, ValueError, RecursionError):
             raise ProviderError("model transport or response failed") from None
-        finally:
-            conn.close()
         if not isinstance(value, dict):
             raise ProviderError("model response is not an object")
         if route == "/v1/systemone" and hasattr(self, "first_transport"):
@@ -909,8 +951,31 @@ class _LoopbackProvider:
             if grant is not None:
                 grant.choice = _checked_response(tag, value, grant.options)
                 grant.response = raw
-            self.first_transport[tag] = proof
+            proofs[tag] = proof
         return value
+
+    def _overlap(self, material, question, options, body, codes, active):
+        """Start both independent inferences on the one lease owner, then drain both.
+
+        The per-request live check stays on the owning thread, including after
+        each lazy load. No second queue owner or reviewer slot is acquired.
+        """
+        pending, answers, responses, proofs, ports = [], {}, {}, {}, set()
+        with ExitStack() as stack:
+            for tag in _FIRST:
+                if active is not None and not active():
+                    raise _RevokedFirst
+                if _first_packet(material, question, options) != body:
+                    raise ProviderError("first question mismatch")
+                grant = _FirstGrant(self, active, body, tag, codes)
+                conn = stack.enter_context(self._sent(tag, "/v1/systemone", body, grant, nullcontext, distinct=ports))
+                pending.append((tag, grant, conn))
+            for tag, grant, conn in pending:
+                self._read_reply(conn, tag, "/v1/systemone", body, grant, proofs)
+                if grant.response is None or grant.choice is None:
+                    raise ProviderError("first answer mismatch")
+                answers[tag], responses[tag] = grant.choice, grant.response
+        return answers, responses, proofs
 
     def _native_answers(self, tag, state, questions):
         value = self._request(tag, "/v1/systemone", {"state": state, "questions": questions})
