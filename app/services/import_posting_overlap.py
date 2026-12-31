@@ -3038,8 +3038,14 @@ def _booked(case, excluded, *, detail=None, value=None, numbers=(), beside=None,
                     [case, *values, list(excluded)])
 
 
-def _of_plan(plan, rows, detail):
-    return [(row, told) for row in rows if (told := plan["records"][row["_source_row"] - 1]["details"].get(detail))]
+def _posting_notes(plan, rows):
+    """Read an occurrence's live direction evidence together.
+
+    The staged store can release a page as soon as we leave it. Keep
+    identifiers only, never reuse notes across preview, commit or a rebind.
+    """
+    for row in rows:
+        yield row, plan["records"][row["_source_row"] - 1]["details"]
 
 
 def _one_number(one, other):
@@ -3120,7 +3126,15 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
     from app import table_amount_sign as sign
     rows = [row for row in rows if row["_source_row"] not in held]
     counted, found = _by_posting(rows), set()
-    mine = {row["_source_row"] for row, told in _of_plan(plan, rows, "direction_basis") if told == sign.RUNNING_BASIS}
+    mine, answered, said = set(), set(), set()
+    for row, notes in _posting_notes(plan, rows):
+        number = row["_source_row"]
+        if notes.get("direction_basis") == sign.RUNNING_BASIS:
+            mine.add(number)
+        if (given := notes.get(sign.ANSWER)) and sign.answered(given):
+            answered.add(number)
+        if notes.get("sign_convention") == sign.TURNED_ANSWER_CONVENTION:
+            said.add(number)
     theirs = _by_posting(_booked(case, excluded, detail="direction_basis", value=sign.RUNNING_BASIS,
                                  own={row["self_account"] for row in rows}))
     turned = [row for row in rows if row["_source_row"] in mine and _way(row)]
@@ -3164,8 +3178,6 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
     if found & mine:
         plan[BALANCED_HERE] = True
     found = dict.fromkeys(found, BALANCED_REASON)
-    answered = {row["_source_row"] for row, told in _of_plan(plan, rows, sign.ANSWER) if sign.answered(told)}
-    said = {row["_source_row"] for row, told in _of_plan(plan, rows, "sign_convention") if told == sign.TURNED_ANSWER_CONVENTION}
     for leads, reason in ((said, ANSWERED_REASON), (mine, BALANCED_REASON)):
         for row in rows if leads else ():
             if row["_source_row"] not in leads or row["_source_row"] in found or not _way(row):
@@ -3197,8 +3209,13 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
     the user gave, one balance (``_same_print``) or number has to name both, printed in two tables or files; or this row
     waited for that answer."""
     from app import table_amount_sign as sign
-    followed = [row for row, told in _of_plan(plan, rows, "sign_convention") if told == sign.FOLLOWED_CONVENTION]
-    answered = _by_posting([*(row for row, told in _of_plan(plan, rows, sign.ANSWER) if sign.answered(told)), *followed])
+    direct, followed = [], []
+    for row, notes in _posting_notes(plan, rows):
+        if (answer := notes.get(sign.ANSWER)) and sign.answered(answer):
+            direct.append(row)
+        if notes.get("sign_convention") == sign.FOLLOWED_CONVENTION:
+            followed.append(row)
+    answered = _by_posting([*direct, *followed])
     if not answered:
         return None
     for row in _booked(case, excluded, detail="sign_convention"):
