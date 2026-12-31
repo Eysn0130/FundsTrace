@@ -108,6 +108,7 @@ product would not pick (the Mac's), and the answers then count for no start that
 memory small on a computer the product would give all three models at once.
 """
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -822,6 +823,19 @@ def looked_outcome(error, plans, differs, start_ok, looks, reviews, gates):
 
 
 def main():
+    # The runner is callable repeatedly in one interpreter. Do not carry
+    # the first run's CPU selection, temporary directory or held-out mode
+    # into a later run, including when setup is interrupted.
+    with ExitStack() as cleanup:
+        for key in ("FUND_DATA_DIR", "MPLCONFIGDIR", "FUNDS_TRACE_LICENSE_SECRET", "FUNDS_TRACE_HELD_OUT_RUN"):
+            if key in os.environ:
+                cleanup.callback(os.environ.__setitem__, key, os.environ[key])
+            else:
+                cleanup.callback(os.environ.pop, key, None)
+        return _run(cleanup)
+
+
+def _run(cleanup):
     args = _arguments()
     _normal_priority()
     if args.part:
@@ -910,10 +924,12 @@ def main():
         for name in ("common", "recheck"):
             parameters[name].append("--no-repack")
     if args.device or args.no_repack:
+        cleanup.callback(setattr, model_runtime, "PARAMETERS", model_runtime.PARAMETERS)
         model_runtime.PARAMETERS = MappingProxyType({name: tuple(values) for name, values in parameters.items()})
     if args.start == "cpu":
         # The program is told that no display adapter is usable: the review then runs on the processor, as on
         # a computer without one, and the runtime names that start in its facts.
+        cleanup.callback(setattr, qwen_device, "probe", qwen_device.probe)
         qwen_device.probe = lambda *_, **__: None
     config = json.loads(Path(args.runtime).read_text("utf-8"))
     if args.first_only:
@@ -974,13 +990,17 @@ def main():
         done |= log.answered()
         print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
               f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
+    # The process owns its application. Never replace or close a runtime
+    # or queue already serving a different owner.
+    if any(getattr(app.state, name, None) is not None for name in ("model_runtime", "decision_queue")):
+        raise SystemExit("a model runtime or queue is already attached to this application")
     elsewhere = 0
     log.run(run)
     with TestClient(app, raise_server_exceptions=False) as client:
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(config)
-        if args.split:
-            runtime._split = True
         try:
+            if args.split:
+                runtime._split = True
             status = runtime.status()
             print("runtime", status, flush=True)
             if not _ready(status, args.first_only):
@@ -1108,11 +1128,18 @@ def main():
         finally:
             from app.services.decisions import import_queue
 
-            import_queue.settle(app, 60)
-            queue = getattr(app.state, "decision_queue", None)
-            if queue is not None:
-                queue.close()
-            runtime.close()
+            try:
+                import_queue.settle(app, 60)
+            finally:
+                try:
+                    if getattr(app.state, "model_runtime", None) is runtime:
+                        del app.state.model_runtime
+                        queue = getattr(app.state, "decision_queue", None)
+                        if queue is not None:
+                            del app.state.decision_queue
+                            queue.close()
+                finally:
+                    runtime.close()
     end = "END of this part" if args.part else "END"
     if args.looked:
         left = len(beyond - {entry["id"] for entry in _lines(looked)})

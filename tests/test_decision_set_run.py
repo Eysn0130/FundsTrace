@@ -433,6 +433,52 @@ def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu", kind="number
 GIVEN = {"asked": True, "path": "review", "joined": [], "routes": []}
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_a_set_run_releases_its_runtime_queue_and_start_settings(runner, client, tmp_path, monkeypatch, interrupted):
+    from app.services import model_runtime, qwen_device
+    from app.services.decisions import queue
+
+    state = client.app.state
+    assert getattr(state, "model_runtime", None) is None and getattr(state, "decision_queue", None) is None
+    probe, parameters = qwen_device.probe, model_runtime.PARAMETERS
+    keys = ("FUND_DATA_DIR", "MPLCONFIGDIR", "FUNDS_TRACE_HELD_OUT_RUN")
+    made = []
+
+    def case():
+        made.append(queue.for_app(client.app))
+        if interrupted:
+            raise KeyboardInterrupt()
+        return GIVEN, {}, None
+
+    start, _ = _started(runner, tmp_path, monkeypatch, case)
+    # The fixture installed its own synthetic environment before the run.
+    monkeypatch.delenv("MPLCONFIGDIR")
+    initial = {key: os.environ.get(key) for key in keys}
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            start()
+    else:
+        start()
+    assert made and all(worker._closed for worker in made)
+    assert getattr(state, "model_runtime", None) is None
+    assert getattr(state, "decision_queue", None) is None
+    assert qwen_device.probe is probe and model_runtime.PARAMETERS is parameters
+    assert {key: os.environ.get(key) for key in keys} == initial
+
+
+@pytest.mark.parametrize("name", ["decision_queue", "model_runtime"])
+def test_a_set_run_cannot_take_another_owner_s_services(runner, client, tmp_path, monkeypatch, name):
+    from app.services import qwen_device
+
+    other, probe = object(), qwen_device.probe
+    monkeypatch.setattr(client.app.state, name, other, raising=False)
+    start, _ = _started(runner, tmp_path, monkeypatch, lambda: pytest.fail("attempted to use another owner"))
+    with pytest.raises(SystemExit, match="already attached"):
+        start()
+    assert getattr(client.app.state, name) is other
+    assert qwen_device.probe is probe
+
+
 def _left(runner, joined=()):
     """What a kind raises for a case whose review a tool could not serve."""
     ended = {"accepts": False, "reasons": ["investigation_tool_failed"], "said_no": False}
