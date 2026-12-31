@@ -176,3 +176,43 @@ def test_malformed_batches_and_row_count_limit_cannot_yield_a_partial_hit():
                          (b"\xff" * (sheet._MAX_ROWS + 1), b"missing")]:
         with pytest.raises(native.module.Declined):
             native.module.original_hits(batch, query)
+
+
+def test_decoded_year_first_clocks_exact_values_and_offsets():
+    accepted = [" 2024/2/29 1:00 ", "2024/02/29 01:02:03", "2024-2-29T3:04:05.000006",
+                "2024/01/01", "\t2024-02-29 03:04\t", "2024/02/29 0:00", "2024-2-29",
+                "2024-02-29 12:13:14.000001Z", "2024-02-29T09:07:22-03:00", "   "]
+    rejected = ["2023/2/29", "2024/02/30 03:02", "2024-02-29 1:02", "2024-02-29T1:02:03",
+                "2024-1-112:05", "2024/2/29 1:2", "2024/01/01 03:03:03+08:00", "01/02/2024",
+                "2024-01-01T01:02:03-00:00", "2024/02/29 01:02:03.1234567", "2024/2/29 25:04"]
+    if native.module is None:
+        assert sheet._kernel("original_decoded_rows") is None
+        return
+    pack = native.module.original_decoded_rows
+    raw = [[x, str(i)] for i, x in enumerate(accepted)]
+    packed, ends, stamps, width, keys = pack(raw, 0, 313)
+    assert packed == b"".join((x.encode() + b"\xfe" + str(i).encode() + b"\xfe\xff")
+                              for i, x in enumerate(accepted))
+    assert list(array("Q", stamps)) == [sheet._clock(row, (0,)) for row in raw]
+    assert array("Q", ends)[-1] == 313 + len(packed)
+    assert (width, keys) == (2, 7)
+    for spelling in rejected:
+        with pytest.raises(native.module.Declined):
+            pack([*raw, [spelling]], 0, 313)
+
+
+def test_year_first_exported_clocks_use_the_registered_order_and_original_text(monkeypatch):
+    rows = data(1893)
+    for i, row in enumerate(rows):
+        row[1] = (" " if i % 2 else "") + f"{2030 + i % 4}/{1 + i % 12}/{1 + i % 27} {i % 24}:{i % 60:02d}"
+    blob, labels = source(rows)
+    pages = instrument(monkeypatch)
+    monkeypatch.setenv("FUNDS_TRACE_SOURCE_SHEET", "0")
+    with opened(blob, labels) as view:
+        expected = snapshot(view)
+    monkeypatch.delenv("FUNDS_TRACE_SOURCE_SHEET")
+    with opened(blob, labels) as view:
+        assert snapshot(view) == expected
+        assert view._row(1001) == rows[1001]
+    if native.module is not None:
+        assert sum(length for length, _, _ in pages) == len(rows) - 192

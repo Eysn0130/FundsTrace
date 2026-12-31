@@ -426,6 +426,69 @@ fn view_clock(raw: &[u8]) -> Option<u64> {
     Some(base + seconds * 1_000_000 + micros)
 }
 
+// The registered decoder has already interpreted quoting. Use the exact
+// year-first subset of the presentation reader and keep every source byte.
+// Reject ambiguous day/month order, adjacent clocks and non-ISO offsets.
+fn decoded_clock(input: &[u8]) -> Option<u64> {
+    let raw = input.trim_ascii();
+    if let Some(value) = view_clock(raw) {
+        return Some(value);
+    }
+    if !(8..=26).contains(&raw.len()) || !matches!(raw[4], b'/' | b'-') {
+        return None;
+    }
+    let sep = raw[4];
+    let mut rest = &raw[5..];
+    fn field(raw: &mut &[u8], fixed: bool) -> Option<[u8; 2]> {
+        let first = *raw.first()?;
+        if !first.is_ascii_digit() {
+            return None;
+        }
+        *raw = &raw[1..];
+        if raw.first().is_some_and(u8::is_ascii_digit) {
+            let second = raw[0];
+            *raw = &raw[1..];
+            Some([first, second])
+        } else if fixed {
+            None
+        } else {
+            Some([b'0', first])
+        }
+    }
+    let mut iso = *b"0000-00-00 00:00:00.000000";
+    iso[..4].copy_from_slice(&raw[..4]);
+    iso[5..7].copy_from_slice(&field(&mut rest, false)?);
+    rest = rest.strip_prefix(&[sep])?;
+    iso[8..10].copy_from_slice(&field(&mut rest, false)?);
+    if rest.is_empty() {
+        return view_clock(&iso[..10]);
+    }
+    if !matches!(rest[0], b' ' | b'T') {
+        return None;
+    }
+    // The reference uses datetime.fromisoformat on a padded, dashed
+    // date. In that branch an hour without its leading zero is invalid.
+    let fixed_hour = sep == b'-' && raw.len() - rest.len() == 10;
+    rest = &rest[1..];
+    iso[11..13].copy_from_slice(&field(&mut rest, fixed_hour)?);
+    rest = rest.strip_prefix(b":")?;
+    iso[14..16].copy_from_slice(&field(&mut rest, true)?);
+    if rest.is_empty() {
+        return view_clock(&iso[..19]);
+    }
+    rest = rest.strip_prefix(b":")?;
+    iso[17..19].copy_from_slice(&field(&mut rest, true)?);
+    if rest.is_empty() {
+        return view_clock(&iso[..19]);
+    }
+    let fraction = rest.strip_prefix(b".")?;
+    if !(1..=6).contains(&fraction.len()) || !fraction.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    iso[20..20 + fraction.len()].copy_from_slice(fraction);
+    view_clock(&iso)
+}
+
 fn plain_rows(
     raw: &[u8],
     sep: u8,
@@ -553,7 +616,7 @@ fn original_decoded_rows<'py>(
                 let cell = cell.cast_exact::<PyString>().or_else(|_| declined())?;
                 let raw = cell.to_str().or_else(|_| declined())?.as_bytes();
                 if col == time_col {
-                    let Some(when) = view_clock(raw) else {
+                    let Some(when) = decoded_clock(raw) else {
                         return declined();
                     };
                     clock = when;
