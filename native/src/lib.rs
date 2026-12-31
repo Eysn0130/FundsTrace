@@ -10,6 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple};
 
+mod ledger_reuse;
 mod sheet;
 mod source_rows;
 mod staged;
@@ -101,6 +102,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // The digest of native/ this binary was built from (scripts/build_native.py).
     m.add("SOURCES", env!("FUNDS_TRACE_NATIVE_SOURCES"))?;
     m.add_function(wrap_pyfunction!(edge_overlay, m)?)?;
+    ledger_reuse::register(m)?;
     source_rows::register(m)?;
     staged::register(m)?;
     sheet::register(m)

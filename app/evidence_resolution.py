@@ -486,10 +486,24 @@ class _ResolutionStaging:
         self._namespace += 1
         namespace = self._namespace
         staging = self
+        from . import native
+        module = native.module
+        encode = getattr(module, "ledger_occurrence_key", None)
+
         class Seen:
             def admit(self, identity):
+                nonlocal encode
                 scope, position, flow_id, digest = identity
-                key = _json([scope, position, flow_id, digest.hex()]).encode()
+                digest_hex = digest.hex()
+                key = None
+                if encode is not None:
+                    try:
+                        key = encode(scope, position, flow_id, digest_hex)
+                    except module.Declined:
+                        # Keep this namespace on the original path. Try again for the next one.
+                        encode = None
+                if key is None:
+                    key = _json([scope, position, flow_id, digest_hex]).encode()
                 staging.seen_inserts += 1
                 return bool(staging.connection.execute(
                     "insert or ignore into resolution_seen values (?,?)", [namespace, key]).rowcount)
