@@ -42,6 +42,7 @@ def read(case, facts, run, sides):
     whole, short, loose = numbers(facts.question)
     known = library.documents(case)
     if known is not None and not known and not (whole or short) and canvas_claims.asks_papers(facts.question) and not canvas_claims._ELSEWHERE.search(facts.worded or facts.question):
+        library.remember(facts, case, known.grant)
         facts.used = True  # Said once, so that the model does not go looking.
         facts.blocks.append(library.EMPTY)
         facts.documents.append(library.EMPTY)

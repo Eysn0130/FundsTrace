@@ -56,7 +56,8 @@ class _Task:
         self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)
-        if earlier is not None and not case_database.support_current(earlier.carrier_stamps):
+        if earlier is not None and (not case_database.support_current(earlier.carrier_stamps)
+                                    or not canvas_ahead.library.current(earlier, cid)):
             earlier = None
         self.facts = canvas_flows.Facts(earlier=earlier, carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
         self.tools = {tool.name: tool for tool in case_database_review.for_canvas(
@@ -70,6 +71,10 @@ class _Task:
     def active(self):
         return not self.closed.is_set() and monotonic() < self.expiry
 
+    def _sources_current(self):
+        return (case_database.support_current(self.facts.carrier_stamps)
+                and canvas_ahead.library.current(self.facts, self.case_id))
+
     def verify(self):
         # Only the shared original-cell reader produces this receipt. Recheck
         # each such retained file before allowing the next model request.
@@ -78,7 +83,7 @@ class _Task:
 
     def _current(self):
         from . import imports
-        if not self.active() or not case_database.support_current(self.facts.carrier_stamps):
+        if not self.active() or not self._sources_current():
             raise HTTPException(409)
         for source in self.sources:
             with case_database.committed(self.case_id):
@@ -93,7 +98,7 @@ class _Task:
 
     def call(self, params):
         with self.serial:
-            if not self.active() or not case_database.support_current(self.facts.carrier_stamps):
+            if not self.active() or not self._sources_current():
                 self.closed.set()
                 raise HTTPException(409)
             if (not isinstance(params, dict) or set(params) - {"question"} != {"name", "arguments"}
@@ -364,7 +369,7 @@ class CanvasQueries:
                 task.closed.set()
                 raise HTTPException(409) from None
         result = task.call(body["params"])
-        if not case_database.support_current(task.facts.carrier_stamps):
+        if not task._sources_current():
             task.closed.set()
             raise HTTPException(409)
         if task.facts.question and canvas_limits.speaks(task.facts.question, {*task.facts.own, *task.facts.parties}):

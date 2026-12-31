@@ -182,11 +182,37 @@ def _quoted(doc, clauses):
                       *("> " + "\n>\n> ".join(shown(one)) + "\n>" for one in clauses[:CLAUSES])]).removesuffix("\n>")
 
 
+def remember(facts, case, grant):
+    """Keep one edition per question. A later read cannot renew earlier quotations."""
+    saved = str(case), grant
+    if (previous := getattr(facts, "library_read", None)) is not None and saved != previous:
+        raise lookup.Unavailable("Knowledge binding changed during lookup")
+    facts.library_read = saved
+
+
+def current(facts, case=None):
+    """Check the source again when returning the tool result or reusing a prior answer."""
+    for item in (facts, getattr(facts, "earlier", None)):
+        saved = getattr(item, "library_read", None)
+        if saved is None:
+            continue
+        registered, grant = saved
+        if case is not None and str(case) != registered:
+            return False
+        try:
+            if lookup.bind(registered) != grant:
+                return False
+        except lookup.Unavailable:
+            return False
+    return True
+
+
 def look(case, query, facts):
     """The quoted passages, as one block of the answer."""
     from .canvas_claims import asks_books
     facts.used = True
     grant = lookup.bind(case)
+    remember(facts, case, grant)
     facts.absent = {*contracts(facts.question)}
     if grant is None or not grant.head:
         return EMPTY
@@ -413,6 +439,7 @@ def ahead(case, known, facts, whole, short, loose, others):
             return [], whole  # Which one is meant is not clear.
         if len(title) == 2 and re.search(rf"[一-鿿](?<![的份个这那本该和与跟在从看付签按照据问下查案]){title}|(?:[询讯]问|调查|备案){title}", rest):
             return [], whole  # 采购合同 is not the only contract there is.
+    remember(facts, case, known.grant)
     if lookup.bind(case) != known.grant:
         raise lookup.Unavailable("Knowledge binding changed during lookup")
     facts.read |= {doc["id"] for doc, _ in found}

@@ -110,7 +110,17 @@ def uncited(text):
     return _CITED.sub("", text)
 
 
+LIBRARY_CHANGED = "本案知识库的授权、版本或原件已变化，原引文与金额对照已撤下。请重新查证。"
+
+
 def answer(facts, text, other=False):
+    if not canvas_library.current(facts):
+        return LIBRARY_CHANGED
+    result = _answer(facts, text, other)
+    return result if canvas_library.current(facts) else LIBRARY_CHANGED
+
+
+def _answer(facts, text, other):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
     if other and text and canvas_claims.file_work(facts):
@@ -132,6 +142,13 @@ def answer(facts, text, other=False):
 
 
 def beside(facts, holds, text):
+    if not canvas_library.current(facts):
+        return LIBRARY_CHANGED
+    result = _beside(facts, holds, text)
+    return result if canvas_library.current(facts) else LIBRARY_CHANGED
+
+
+def _beside(facts, holds, text):
     """The contents of the files that were made, then what else was read, without what was read for a file, then the model's words."""
     cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
     results = _results(facts, cited, True) if facts.used or facts.unfinished or facts.unread else NOTHING

@@ -202,6 +202,9 @@ class Facts:
     words: str = ""  # All that the person said, with the names of files.
     carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
     carrier_stamps: dict = field(default_factory=dict, repr=False)
+    # A quote, price, or statement about a missing document belongs to
+    # the library edition and case that supplied it. Never send its grant.
+    library_read: tuple | None = field(default=None, repr=False)
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""

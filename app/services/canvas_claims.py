@@ -335,6 +335,7 @@ def settle(case, facts, run, sides, stands):
     spoken = any(re.search(rf"{re.escape(name)}[^{_STOP}，]{{0,6}}?(?:{_CLAIM.pattern})", text) for name in named)
     if not (papers or spoken) or not named and not facts.read:
         return
+    library.remember(facts, case, known.grant)
     if not known:
         facts.against = library.EMPTY
         return

@@ -13,14 +13,14 @@ but cannot be read (a damaged or unexpected database, a broken pointer) raises U
 records the lookup as not done rather than as finding nothing.
 """
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from weakref import WeakValueDictionary
 import sqlite3
 import unicodedata
 from urllib.parse import unquote
 
-from . import evidence, library, materials, paths, review
+from . import engine, evidence, library, materials, paths, review
 
 LIMIT = 20
 # The engine release the query below is ported from; tests fail once scripts/knowledge/upstream.json moves.
@@ -108,6 +108,7 @@ class Binding:
     head: str | None
     sequence: int
     publication_lock: AbstractContextManager = field(repr=False)
+    sources: tuple = field(default=(), repr=False)
 
 
 def _current(root):
@@ -124,29 +125,58 @@ def _current(root):
                        version["head"], version["sequence"], owner.lock)
 
 
-def bind(case):
-    """Pin one review to the live case, session and edition, including undo/restore cycles."""
+def _snapshot(case, binding=None, *, read=False):
     root = paths.case_root(case)
     try:
         paths.check_workspace(root)
-        if not root.exists():
-            return None
-        return _current(root)
+        current = _current(root) if root.exists() else None
+        if binding is not None and (not isinstance(binding, Binding) or replace(binding, sources=()) != current):
+            raise Unavailable("查证授权已失效。")
+        if current is None or not current.head:
+            return current, None
+        folder = root / current.head
+        path = folder / "view.json"
+        if path.is_symlink():
+            raise Unavailable("资料目录无法核验。")
+        # 只复用同一登记文件中列出的摘要。每次都按内容核对登记文件和原件。
+        active = owners[paths.knowledge_root()].active
+        fingerprint = engine.digest(path)
+        cached, hashes = active.get("registered", (None, ()))
+        view = None
+        if read or binding is not None or cached != fingerprint:
+            view = library.snapshot(root, current.head)
+            if not isinstance(view["documents"], list):
+                raise Unavailable("资料目录无法核验。")
+            hashes = tuple(d["sha256"] for d in view["documents"])
+        missing = materials.lost(folder, ({"id": sha, "sha256": sha} for sha in hashes))
+        sources = fingerprint, frozenset(missing)
+        # 同一会话的空库仍可返回空结果，交付任何资料都必须核对原登记。
+        if binding is not None and (hashes or view["pages"]) and binding.sources != sources:
+            raise Unavailable("查证来源已变更。")
+        if view is not None and (path.is_symlink() or engine.digest(path) != fingerprint):
+            raise Unavailable("资料目录已变更。")
+        with current.publication_lock:
+            if current != _current(root):
+                raise Unavailable("查阅期间知识库已变更。")
+            active["registered"] = fingerprint, hashes
+        return replace(current, sources=sources), view
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise Unavailable("Knowledge base could not be read") from error
 
 
+def bind(case):
+    """冻结本案、会话、发布序号、登记原件和可读状态。"""
+    return _snapshot(case)[0]
+
+
 @contextmanager
 def _published(case, binding):
-    current = bind(case)
-    if binding is not None and binding != current:
-        raise Unavailable("Stale knowledge binding")
+    current, view = _snapshot(case, binding, read=True)
     try:
         if current is None or current.head is None:
             yield None, None
         else:
             folder = current.root / current.head
-            view = library.snapshot(current.root, current.head)
             if (not isinstance(view["documents"], list) or not isinstance(view["pages"], list)
                     or not all(isinstance(p, dict) for p in view["pages"])):
                 raise ValueError("Unexpected view")
