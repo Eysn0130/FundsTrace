@@ -218,7 +218,11 @@ def test_what_is_not_there_and_what_was_not_left_out_is_said(case, client, deskt
     question = "把林合成的付款做成 Excel，不含付给周测试的"
     split = export(desktop, grant, question, conditions={"payer": "林合成"})["split"]
     found = export(desktop, grant, question, conditions=split[0]["conditions"], each=True)
-    assert any("“不含付给周测试的”没有作为条件" in one for one in found["notes"]), found
+    # Physical source rows 2 and 3 paid Zhou. The other three debits remain.
+    assert "不含：周测试" in found["title"] and not any("没有去掉" in line for line in found["notes"])
+    assert sorted((row[3], Decimal(row[6])) for row in found["rows"]) == [
+        (BING[1], Decimal("20000.00")), (BING[1], Decimal("30000.00")), (WU[1], Decimal("6000.00"))]
+    assert total(found) == PAID - Decimal("128000.00")
 
 
 @pytest.mark.parametrize("question", ["把林合成的付款和周测试的收款做成 Excel", "把林合成的付款做成 Excel，除了付给周测试的", "林合成付给周测试、周测试付给丙测试商行的钱做成表，另加本方的付款"])
@@ -234,8 +238,14 @@ def test_what_is_not_surely_read_shows_everyone_named_both_ways(question, case, 
                                       "林合成除了周测试以外的付款做成表", "把所有付款做成 Excel，除了付给周测试的，还要最后一行合计", "把全部流水做成 Excel，剔除周测试的，也要按月汇总",
                                       "把所有付款做成 Excel，除了付给周测试的，还要去掉付给丙测试商行的"])
 def test_whom_the_request_leaves_out_is_never_all_that_is_shown(question, case, client, desktop):  # noqa: F811
+    # Keep the original broad control and compute the requested subset from the independent input.
+    assert sum(Decimal(v) for _, _, payer, _, v, _ in ROWS if payer == LIN) == PAID == Decimal("184000")
+    omitted = {ZHOU, BING} if "去掉付给丙测试商行" in question else {ZHOU}
+    kept = [Decimal(v) for _, _, payer, payee, v, _ in ROWS if payer == LIN and payee not in omitted]
+    assert sum(kept) == (Decimal("6000") if BING in omitted else Decimal("56000"))
     for conditions in ({}, {"payer": "林合成"}, {"payer": "林合成", "payee": "周测试"}, {"payer": "林合成", "party": "周测试"}):
-        assert parts(desktop, register(desktop, binding(client, case)), question, conditions) == {"本方付出": (5, PAID), "本方收进": (1, GOT)}, conditions
+        assert parts(desktop, register(desktop, binding(client, case)), question, conditions) == {
+            "本方付出": (len(kept), sum(kept)), "本方收进": (1, GOT)}, conditions
 
 
 def test_what_went_between_two_is_shown_both_ways(case, client, desktop):  # noqa: F811

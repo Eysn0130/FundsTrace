@@ -808,12 +808,16 @@ def without(facts, given):
     if not facts.question or facts.pieces or {"trade_no", "file", "original"} & given.keys():
         return given
     asks = [ask for ask in read(facts) if ask.held]
-    if len(asks) != 1 or len(asks[0].held.get("without", ())) != 1:
+    if len(asks) != 1 or not (leaves := asks[0].held.get("without")):
         return given
-    one = asks[0].held["without"][0]
-    if any(str(given.get(key, "\n")) in name or name in str(given.get(key, "\n")) for key in ("payer", "payee", "party") for name in one.names):
+    if len(leaves) > 1 and (asks[0].unread or not re.search(r"(?:还要|再|同时|并且?)(?:去掉|扣除|排除|不(?:含|算|包括))", facts.question)
+                            or re.search("或者?|还是|分别|另(?:一|做|列)", facts.question)):
+        return given  # Two different lists may be intended. They must not be combined.
+    names = tuple(dict.fromkeys(name for one in leaves for name in one.names))
+    remarks = tuple(dict.fromkeys(word for one in leaves for word in one.remarks))
+    if any(str(given.get(key, "\n")) in name or name in str(given.get(key, "\n")) for key in ("payer", "payee", "party") for name in names):
         return given  # What the one left out was paid may be looked at by itself.
-    return {**given, **({"without": one.names} if one.names else {}), **({"without_summary": one.remarks} if one.remarks else {})}
+    return {**given, **({"without": names} if names else {}), **({"without_summary": remarks} if remarks else {})}
 
 
 def _strangers(facts, one):
