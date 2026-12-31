@@ -801,3 +801,29 @@ for (const phase of ['retention', 'publication', 'acknowledgment']) {
     }
   });
 }
+
+test('a read-only answer does not report a late save in a new case', async t => {
+  const {answer, base, root} = await setup(t);
+  const store = path.join(base, 'file-copies');
+  assert.equal(await answer(), '');
+  await assert.rejects(fs.stat(store), {code:'ENOENT'});
+  assert.deepEqual(await fs.readdir(root), []);
+  assert.equal(await answer(), '');
+});
+
+test('a missing store can appear later and must still report an unreadable recovery', async t => {
+  const {base, root} = await setup(t), {fileCopies} = await load('file-copies');
+  const store = path.join(base, 'later');
+  const copies = fileCopies(root, store);
+  assert.equal(await copies.reportLate(), null);
+  const dir = path.join(store, 'restore-00000000-0000-0000-0000-000000000001');
+  await fs.mkdir(dir, {recursive:true});
+  await fs.writeFile(path.join(dir, 'plan.json'), 'corrupt');
+  await fs.writeFile(path.join(dir, 'result.json'), '{}');
+  const noticed = await copies.reportLate();
+  assert.equal(noticed.unresolved, true);
+  assert.deepEqual(noticed.files, []);
+  await noticed.settle(true);
+  await fs.rename(store, path.join(base, 'displaced'));
+  await assert.rejects(copies.reportLate(), {code:'ENOENT'});
+});

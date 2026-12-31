@@ -277,7 +277,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   // Only completed displacements need watching. A new host also replays any
   // unacknowledged notices retained by its predecessor, including older saves.
   const journals = new Map(), notices = new Map(), delivering = new Set();
-  let inventoryNeeded = true;
+  let inventoryNeeded = true, sawStore = false;
 
   async function publishNotice(receipt, value) {
     const fresh = path.join(path.dirname(receipt), randomUUID() + '.partial');
@@ -311,7 +311,14 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   async function inventory() {
     let dirs;
     try { dirs = await readdir(store, {withFileTypes:true}); }
-    catch (error) { if (error?.code === 'ENOENT') return; throw error; }
+    catch (error) {
+      // A read-only question need not have created the recovery folder.
+      // Check again next turn without inventing an editor save. A folder
+      // we have seen disappear while recovery is pending remains an error.
+      if (error?.code === 'ENOENT' && !sawStore && !journals.size && !notices.size) return false;
+      throw error;
+    }
+    sawStore = true;
     let retry = false;
     for (const entry of dirs) {
       if (!entry.isDirectory() || !/^restore-[a-f0-9-]{36}$/i.test(entry.name)) continue;
@@ -345,6 +352,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
       } catch { retry = true; }
     }
     inventoryNeeded = retry;
+    return retry;
   }
 
   async function collectSave(dir, job) {
@@ -363,9 +371,8 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   }
 
   async function lateSaves() {
-    if (inventoryNeeded) await inventory();
     const ready = [];
-    let unresolved = inventoryNeeded;
+    let unresolved = inventoryNeeded && await inventory();
     for (const [dir, job] of journals) {
       try { await collectSave(dir, job); } catch { unresolved = true; }
     }
