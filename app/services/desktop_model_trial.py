@@ -229,6 +229,20 @@ def keeping_first_answers(store, key):
 
 def first_answers(provider, material, question, options, active):
     """Ask both first models for one live question, or return None on revocation."""
+    result = None
+    try:
+        result = _first_exchange(provider, material, question, options, active)
+        return result
+    finally:
+        if result is None and isinstance(provider, _LoopbackProvider):
+            # An interrupted pair has no public receipt and no grant to the reviewer.
+            provider._first_review = None
+            transport = getattr(provider, "first_transport", None)
+            if transport is not None:
+                transport.clear()
+
+
+def _first_exchange(provider, material, question, options, active):
     kept = _kept_first.get()
     body = _first_packet(material, question, options)
     digest = sha256(body).hexdigest()
@@ -241,6 +255,11 @@ def first_answers(provider, material, question, options, active):
 
     def bind(pair):
         if native:
+            # The last liveness callback can revoke the lease or replace the
+            # options. A saved pair needs the same check as a fresh exchange.
+            if _first_packet(material, question, options) != body:
+                raise ProviderError("first question changed")
+            provider._remaining()
             if pair.request != body or pair.responses.keys() != set(_FIRST):
                 raise ProviderError("incomplete first exchange")
             provider._first_review = _FirstReview(pair, active)

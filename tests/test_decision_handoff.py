@@ -267,3 +267,34 @@ def test_a_review_of_formed_first_answers_names_no_first_request_and_checks_no_f
     # Every other investigation opens as it did.
     assert plain.startswith("首判请求 state 原文\n" + TEXT + "\n首判请求 questions JSON\n")
     assert "逐项核对首判是否误读列" in plain and "首判候选：[]" not in plain
+
+
+@pytest.mark.parametrize("mode", ["expired", "changed-first", "changed-second", "changed-final", "withdrawn"])
+def test_no_reusable_partial_receipt_or_past_lease_can_supply_an_answer(mode):
+    options = dict(OPTIONS)
+    store, calls = {}, []
+    one, two = _raw("d1-2b", "direction", .95), _raw("d3-nano", "status", .8)
+
+    def live():
+        calls.append(True)
+        if len(calls) == {"changed-first": 2, "changed-second": 4, "changed-final": 5}.get(mode):
+            options["direction"] = "另一项"
+        return mode != "withdrawn" or len(calls) < 3
+
+    with (gate._model([_response(one)]) as (p, a), gate._model([_response(two)]) as (q, b),
+          _model([], {"d1-2b": ("127.0.0.1", p), "d3-nano": ("127.0.0.1", q)}) as (provider, seen),
+          trial.keeping_first_answers(store, "current")):
+        if mode == "expired":
+            assert trial.first_answers(provider, TEXT, QUESTION, options, live)
+            provider.preempt()
+        if mode == "withdrawn":
+            assert trial.first_answers(provider, TEXT, QUESTION, options, live) is None
+        else:
+            with pytest.raises(trial.ProviderError):
+                trial.first_answers(provider, TEXT, QUESTION, options, live)
+        assert not provider.first_transport and provider._first_review is None
+        assert not seen and not provider._flights
+        if mode == "expired":
+            assert len(a) == len(b) == 1 and store
+        else:
+            assert not store
