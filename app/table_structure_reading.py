@@ -1450,6 +1450,8 @@ def kind_total_cell(text):
 
 def plain_total_cell(text):
     """Whether a cell says only 合计, 小计 or 本页合计, as before F82."""
+    if type(text) is str and "计" not in text and "計" not in text:
+        return False
     return bool(_TOTAL_CELL.fullmatch(_total_text(text)))
 
 
@@ -1461,6 +1463,8 @@ def running_total_cell(text):
 
     With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
     """
+    if type(text) is str and "计" not in text and "計" not in text:
+        return False
     return bool(_RUNNING_TOTAL_CELL.fullmatch(_total_text(text)))
 
 

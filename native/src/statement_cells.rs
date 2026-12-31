@@ -2,7 +2,7 @@
 //! Only lexical recognition belongs here. The caller owns every version,
 //! scale, financial interpretation and fallback.
 use pyo3::prelude::*;
-use pyo3::types::PyString;
+use pyo3::types::{PyDict, PyList, PyString};
 
 use crate::{declined, guarded};
 
@@ -39,9 +39,9 @@ fn amount(value: &str) -> Option<String> {
 
 /// Only fixed-width year-first forms. Python constructs the datetime and
 /// validates Gregorian dates. Never infer a time from a compact date.
-fn clock(value: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
+fn clock(value: &str) -> Option<Clock> {
     let s = value.as_bytes();
-    if !matches!(s.len(), 10 | 16 | 19)
+    if !matches!(s.len(), 10 | 16 | 19 | 21..=26)
         || !matches!(s[4], b'-' | b'.' | b'/')
         || !matches!(s[7], b'-' | b'.' | b'/')
     {
@@ -59,14 +59,26 @@ fn clock(value: &str) -> Option<(u16, u8, u8, u8, u8, u8)> {
         _ => return None,
     };
     let second = match s.len() {
-        19 if s[16] == b':' => pair(17)?,
-        19 => return None,
+        19..=26 if s[16] == b':' => pair(17)?,
+        19..=26 => return None,
         _ => 0,
     };
-    Some((year, month, day, hour, minute, second))
+    let mut micros = 0u32;
+    if s.len() > 19 {
+        if s[19] != b'.' || !s[20..].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        for digit in &s[20..] {
+            micros = micros * 10 + u32::from(*digit - b'0');
+        }
+        for _ in s.len()..26 {
+            micros *= 10;
+        }
+    }
+    Some((year, month, day, hour, minute, second, micros))
 }
 
-type Clock = (u16, u8, u8, u8, u8, u8);
+type Clock = (u16, u8, u8, u8, u8, u8, u32);
 
 #[pyfunction]
 fn statement_amount(value: &Bound<'_, PyString>) -> PyResult<Option<String>> {
@@ -78,7 +90,56 @@ fn statement_clock(value: &Bound<'_, PyString>) -> PyResult<Option<Clock>> {
     guarded(|| Ok(clock(value.to_str().or_else(|_| declined())?)))
 }
 
+/// Decode a bounded window of *lexical* values. The key is the complete
+/// original string, never a row number, hash or inferred heading. Equal
+/// strings at two positions can reuse a spelling, never a row decision.
+#[pyfunction]
+fn statement_tokens<'py>(
+    py: Python<'py>,
+    rows: &Bound<'py, PyList>,
+    fields: Vec<(usize, bool)>,
+) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    guarded(|| {
+        if !rows.is_exact_instance_of::<PyList>()
+            || rows.len() > 256
+            || fields.len() > 12
+            || fields.iter().any(|(k, _)| *k >= 256)
+        {
+            return declined();
+        }
+        let stamps = PyDict::new(py);
+        let money = PyDict::new(py);
+        for row in rows.iter() {
+            let Ok(line) = row.cast_exact::<PyList>() else {
+                continue;
+            };
+            for &(k, time) in &fields {
+                if k >= line.len() {
+                    continue;
+                }
+                let entry = line.get_item(k)?;
+                let Ok(cell) = entry.cast_exact::<PyString>() else {
+                    continue;
+                };
+                if cell.len()? > 26 {
+                    continue;
+                }
+                let Ok(token) = cell.to_str() else { continue };
+                if time {
+                    if let Some(parts) = clock(token) {
+                        stamps.set_item(cell, parts)?;
+                    }
+                } else if let Some(number) = amount(token) {
+                    money.set_item(cell, number)?;
+                }
+            }
+        }
+        Ok((stamps, money))
+    })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(statement_tokens, m)?)?;
     m.add_function(wrap_pyfunction!(statement_amount, m)?)?;
     m.add_function(wrap_pyfunction!(statement_clock, m)?)
 }

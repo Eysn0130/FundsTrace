@@ -9301,6 +9301,54 @@ def _money(value, candidate):
     return amount, error
 
 
+# Only lexical tokens of the current sheet window are cached. Nothing
+# about a row's role, factor, direction, clock precision or disposition is.
+_WINDOW = contextvars.ContextVar("statement_tokens", default=None)
+_TOKEN_LIMIT = 256
+
+
+@contextlib.contextmanager
+def _token_window():
+    slot = [{}, {}]
+    token = _WINDOW.set(slot)
+    try:
+        yield
+    finally:
+        slot.clear()
+        _WINDOW.reset(token)
+
+
+def _prime_window(rows, start, candidates):
+    module = _statement_native.module
+    slot = _WINDOW.get()
+    if not slot:
+        return
+    slot[:] = {}, {}
+    if (module is None or not (batch := getattr(module, "statement_tokens", None))
+            or type(rows) is not list or len(rows) < 64 or type(candidates) is not dict):
+        return
+    fields = [(item["index"], key == "trade_time") for key in ("trade_time", *_FOOTER_MONEY_FIELDS, "balance")
+              for item in candidates.get(key, ()) if type(item) is dict and type(item.get("index")) is int and 0 <= item["index"] < 256]
+    if not 1 <= len(fields) <= 12:
+        return
+    try:
+        clocks, money = batch(rows[start:start + _TOKEN_LIMIT], fields)
+    except (module.Declined, MemoryError):
+        return
+    # Only bind the immutable spelling to its value. Validate Gregorian
+    # dates here, just as for a single cell, and keep Python's fallback.
+    try:
+        times = {}
+        for raw, parts in clocks.items():
+            try:
+                times[raw] = dt.datetime(*parts)
+            except ValueError:
+                pass
+        slot[:] = times, {raw: Decimal(value) for raw, value in money.items()}
+    except MemoryError:
+        slot[:] = {}, {}
+
+
 def _historical_money(value, candidate):
     raw = _text(value)
     # A lexical fast path only. Keep every scale, unusual decimal
@@ -9311,6 +9359,8 @@ def _historical_money(value, candidate):
             and (context := getcontext()).Emax >= 15 and context.Emin <= -2 and not context.clamp
             and (raw.isascii() or raw[0] in "￥¥" and raw[1:].isascii())
             and (read := getattr(module, "statement_amount", None)) is not None):
+        if (slot := _WINDOW.get()) and (amount := slot[1].get(raw)) is not None:
+            return amount, None
         try:
             if (fixed := read(raw)) is not None:
                 return Decimal(fixed), None
@@ -9393,8 +9443,10 @@ def _historical_time(value, *, compact_dated_clock=False):
         return dt.datetime.combine(value, dt.time())
     raw = _text(value)
     module = _statement_native.module
-    if (module is not None and len(raw) in (10, 16, 19) and raw.isascii()
+    if (module is not None and (len(raw) in (10, 16, 19) or 21 <= len(raw) <= 26) and raw.isascii()
             and (read := getattr(module, "statement_clock", None)) is not None):
+        if (slot := _WINDOW.get()) and (ready := slot[0].get(raw)) is not None:
+            return ready
         try:
             parts = read(raw)
         except module.Declined:
@@ -17686,7 +17738,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement),
           return_interval.reading(_return_interval), return_interval.recording() as repeated,
           statement_evidence.reading(_explicit_statement), statement_evidence.recording() as declared,
-          pdf_tables.headings(pdf_raw is not None)):
+          pdf_tables.headings(pdf_raw is not None), _token_window()):
         plan = _parse_entry(source, **options)
         unit_read = unit_statement_reading.version()
     if isinstance(plan, dict):
@@ -19009,7 +19061,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         balance_checks, record_start = defaultdict(list), len(plan["records"])
         unit_boundaries = defaultdict(dict)
         scales = statement_evidence.Scales() if statement_evidence.active() and header_no is not None else None
+        # Never read ahead in a selection restricted to granted rows.
         for index, row in enumerate(raw_rows, start=1):
+            if not (index - 1) % _TOKEN_LIMIT:
+                _prime_window(raw_rows if included is None else (), index - 1, candidates)
             balance_question = None
             one_code = None
             interpreted = summable = False

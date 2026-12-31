@@ -79,3 +79,88 @@ def test_delivery_uses_the_cells_and_a_decline_replays_the_original(monkeypatch)
     monkeypatch.setattr(native.module, "statement_amount", decline)
     monkeypatch.setattr(native.module, "statement_clock", decline)
     assert facts() == expected
+
+
+def test_the_window_reuses_only_a_literal_and_releases_it_after_an_error(monkeypatch):
+    values = [["2032-02-29 10:00:00.123456", "12.03"] for _ in range(256)]
+    columns = {"trade_time": [{"index": 0}], "amount": [{"index": 1}]}
+    if native.module is None:
+        with ledger._token_window():
+            ledger._prime_window(values, 0, columns)
+            assert ledger._WINDOW.get() == [{}, {}]
+        return
+    with pytest.raises(LookupError):
+        with ledger._token_window():
+            ledger._prime_window(values, 0, columns)
+            stored = ledger._WINDOW.get()
+            stamp = dt.datetime(2032, 2, 29, 10, 0, 0, 123456)
+            assert stored == [{values[0][0]: stamp}, {"12.03": Decimal("12.03")}]
+            with ledger._token_window():
+                assert ledger._WINDOW.get() == [{}, {}]
+            assert ledger._WINDOW.get() is stored
+            assert ledger._time(values[0][0]) == stamp
+            # A changed cell, a changed scale, and a conflicting unit are
+            # independent of any result prepared for the earlier spelling.
+            values[0][:] = ["2032-02-29 10:00:00.123457", "12.04"]
+            assert ledger._time(values[0][0]) == stamp.replace(microsecond=123457)
+            assert outcome(values[0][1], Decimal(1)) == (Decimal("12.04").as_tuple(), None)
+            assert outcome("12.03", Decimal(10000)) == (Decimal("120300.00").as_tuple(), None)
+            assert outcome("12.03", None)[1] == "unknown_unit"
+            with monkeypatch.context() as staged:
+                def decline(*unused):
+                    raise native.module.Declined()
+
+                staged.setattr(native.module, "statement_tokens", decline)
+                ledger._prime_window(values, 0, columns)
+                assert ledger._WINDOW.get() == [{}, {}]
+                assert outcome("12.03", Decimal(1)) == (Decimal("12.03").as_tuple(), None)
+            raise LookupError
+    assert ledger._WINDOW.get() is None and not stored
+
+
+def test_microsecond_spelling_has_no_rounded_or_extended_digit(monkeypatch):
+    cells = ["2032-02-29 08:07:06." + suffix for suffix in (
+        "", "0", "00", "1", "29", "058", "000001", "999999", "1000000", "00Z", "2-0400", "１２３", "12x", "\ud800")]
+    with monkeypatch.context() as reference:
+        reference.setattr(native, "module", None)
+        clocks = [ledger._time(v) for v in cells]
+    assert clocks == [ledger._time(v) for v in cells]
+    assert [v.microsecond for v in clocks[1:8]] == [0, 0, 100000, 290000, 58000, 1, 999999]
+    if native.module is not None:
+        for rows, fields in (([["x"]] * 257, [(0, False)]), ([["1"]], [(0, True)] * 13)):
+            with pytest.raises(native.module.Declined):
+                native.module.statement_tokens(rows, fields)
+        assert native.module.statement_tokens([[None], [], ["\ud800"], [1]], [(0, False)]) == ({}, {})
+
+
+def test_real_reader_keeps_every_row_when_its_native_window_declines(monkeypatch):
+    records = [f"2032-02-29 07:08:09.{n:06d},000SYN-0001,000SYN-{n + 5000:04},1.{n%99:02d},出,CNY" for n in range(525)]
+    data = ("交易时间,本方账号,对方账号,交易金额,收付标志,交易币种\n" + "\n".join(records) + "\n").encode("utf-8-sig")
+
+    def read():
+        plan = ledger.parse(data, suffix=".csv", _structure_reading=True, _amount_sign=True)
+        return [(row["trade_time"], row["amount"].as_tuple(), row["payee_account"]) for row in plan["rows"]]
+
+    expected = [(dt.datetime(2032, 2, 29, 7, 8, 9, n), Decimal(f"1.{n%99:02d}").as_tuple(), f"000SYN-{n+5000:04}")
+                for n in range(len(records))]
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "module", None)
+        assert read() == expected
+    if native.module is None:
+        return
+    actual = native.module.statement_tokens
+    totals = []
+
+    def inspect(rows, fields):
+        result = actual(rows, fields)
+        totals.append((len(rows), len(result[0]), len(result[1])))
+        if len(totals) == 2:
+            raise native.module.Declined()
+        return result
+
+    monkeypatch.setattr(native.module, "statement_tokens", inspect)
+    assert read() == expected
+    assert totals and len(totals) >= 3 and all(size <= 256 for size, _, _ in totals)
+    assert sum(count for _, count, _ in totals) >= len(records)
+    assert sum(count for _, _, count in totals) >= 99
+    assert ledger._WINDOW.get() is None
