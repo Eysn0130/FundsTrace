@@ -2,7 +2,7 @@
 //! clocks. No originals, dates, money, business decisions or paths are parsed here.
 use crate::{declined, guarded};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList};
+use pyo3::types::{PyBytes, PyList, PyString};
 
 const MAX_ROWS: usize = 1_048_576;
 
@@ -245,6 +245,7 @@ fn original_hit_order<'py>(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(original_order, m)?)?;
     m.add_function(wrap_pyfunction!(original_plain_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(original_decoded_rows, m)?)?;
     m.add_function(wrap_pyfunction!(original_ranks, m)?)?;
     m.add_function(wrap_pyfunction!(original_hit_order, m)?)?;
     m.add_function(wrap_pyfunction!(original_hits, m)?)
@@ -436,6 +437,83 @@ fn original_plain_rows<'py>(
         };
         Ok((
             PyBytes::new(py, &data),
+            PyBytes::new(py, &ends),
+            PyBytes::new(py, &times),
+            width,
+            bases,
+        ))
+    })
+    .or_else(|_| declined())
+}
+
+/// Pack cells that the registered CSV decoder has already separated. This
+/// code does not choose a dialect, interpret money or discard any record.
+#[pyfunction]
+fn original_decoded_rows<'py>(
+    py: Python<'py>,
+    rows: &Bound<'py, PyList>,
+    time_col: usize,
+    offset: u64,
+) -> PyResult<(
+    Bound<'py, PyBytes>,
+    Bound<'py, PyBytes>,
+    Bound<'py, PyBytes>,
+    usize,
+    u8,
+)> {
+    guarded(|| {
+        let count = rows.len();
+        if !(1..=512).contains(&count) || time_col >= 256 {
+            return declined();
+        }
+        let mut packed = Vec::new();
+        let mut ends = Vec::new();
+        let mut times = Vec::new();
+        let mut width: usize = 0;
+        let mut bases: u8 = 0;
+        packed.try_reserve(count * 64).or_else(|_| declined())?;
+        ends.try_reserve_exact(count * 8).or_else(|_| declined())?;
+        times.try_reserve_exact(count * 8).or_else(|_| declined())?;
+        for cells in rows.iter() {
+            let cells = cells.cast_exact::<PyList>().or_else(|_| declined())?;
+            if cells.len() > 256 {
+                return declined();
+            }
+            width = width.max(cells.len());
+            let start = packed.len();
+            let mut clock = 2u64 << 60;
+            for (col, cell) in cells.iter().enumerate() {
+                let cell = cell.cast_exact::<PyString>().or_else(|_| declined())?;
+                let raw = cell.to_str().or_else(|_| declined())?.as_bytes();
+                if col == time_col {
+                    let Some(when) = view_clock(raw) else {
+                        return declined();
+                    };
+                    clock = when;
+                }
+                // Leave unfamiliar, oversized or partial rows to the original
+                // caller. Even a late refusal publishes no bytes or clocks.
+                if raw.len() > 1 << 20 || packed.len() - start + raw.len() + 2 > 2 << 20 {
+                    return declined();
+                }
+                packed.try_reserve(raw.len() + 2).or_else(|_| declined())?;
+                packed.extend_from_slice(raw);
+                packed.push(254);
+            }
+            if packed.len() >= 4 << 20 {
+                return declined();
+            }
+            packed.try_reserve(1).or_else(|_| declined())?;
+            packed.push(255);
+            let Some(end) = offset.checked_add(packed.len() as u64) else {
+                return declined();
+            };
+            ends.extend_from_slice(&end.to_ne_bytes());
+            times.extend_from_slice(&clock.to_ne_bytes());
+            bases |= 1 << (clock >> 60);
+        }
+        Ok((
+            PyBytes::new(py, &packed),
             PyBytes::new(py, &ends),
             PyBytes::new(py, &times),
             width,

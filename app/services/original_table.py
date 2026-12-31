@@ -7,6 +7,7 @@ Only a bounded viewport travels to the renderer. No index is saved in the case.
 from array import array
 from bisect import bisect_left, bisect_right
 from contextlib import nullcontext
+from itertools import islice
 import csv
 import io
 import json
@@ -38,7 +39,7 @@ def _kernel(name):
     # cells. The alternate CSV reader still requires its own explicit opt-in.
     mode = os.environ.get("FUNDS_TRACE_SOURCE_SHEET")
     if mode == "1" or (mode is None and name in {
-            "original_order", "original_ranks", "original_hits", "original_hit_order"}):
+            "original_order", "original_ranks", "original_hits", "original_hit_order", "original_decoded_rows"}):
         return getattr(native.module, name, None)
     return None
 
@@ -188,7 +189,7 @@ def _records(stream, place, document, legacy):
 
 class Sheet:
     """Store one byte image and narrow locators. A large sheet spills to an anonymous file."""
-    def __init__(self, rows, headers, entries, *, typed=None, plain=None, defer=None):
+    def __init__(self, rows, headers, entries, *, typed=None, plain=None, defer=None, decoded_csv=False):
         self.data = SpooledTemporaryFile(max_size=4 * _BATCH, mode="w+b", dir=db.DATA_DIR)
         self.offsets, self.physical = array("Q", [0]), array("I")
         self.order = array("I")
@@ -206,7 +207,7 @@ class Sheet:
             if plain is not None:
                 self._plain(rows, *plain)
             else:
-                self._load(rows, headers, entries, typed or {}, defer)
+                self._load(rows, headers, entries, typed or {}, defer, decoded_csv)
             self._finish()
         except BaseException:
             self.data.close()
@@ -243,7 +244,46 @@ class Sheet:
         if self.clocks:
             self.ordered.add(1)
 
-    def _load(self, rows, header_numbers, entries, typed, defer):
+    def _decoded_tail(self, rows, clocks, pack, column):
+        """Consume complete pages, or return the first unaccepted page and the rest.
+
+        The caller is enumerating the registered CSV decoder. Its first
+        192 data rows have already established header widths and order.
+        A fallback must never decode a second time or lose a quoted row.
+        """
+        while True:
+            first = len(self.physical) + 2
+            batch = []
+            chars = 0
+            for number, values in rows:
+                if (number != first + len(batch) or number > _MAX_ROWS
+                        or len(values) > table_import.MAX_COLUMNS):
+                    raise ValueError
+                batch.append(values)
+                chars += sum(map(len, values))
+                if len(batch) == 512 or chars >= _BATCH // 4:
+                    break
+            if not batch:
+                return
+            try:
+                data, ends, keys, width, domains = pack(batch, column, self.offsets[-1])
+            except native.module.Declined:
+                yield from enumerate(batch, first)
+                yield from rows
+                return
+            self.offsets.frombytes(ends)
+            if self.offsets[-1] > 4 * table_import.MAX_BYTES:
+                raise ValueError
+            self.data.write(data)
+            self.physical.extend(range(first, first + len(batch)))
+            clocks.frombytes(keys)
+            if width > len(self.widths):
+                self.widths.extend([0] * (width - len(self.widths)))
+            if domains & 3:
+                self.ordered.add(1)
+                self.clocks.update(n for n in (0, 1) if domains & (1 << n))
+
+    def _load(self, rows, header_numbers, entries, typed, defer, decoded_csv):
         clocks = array("Q")
         columns = ()
         previous = 0
@@ -254,6 +294,19 @@ class Sheet:
                 self.order.extend(start + i for i in _order(clocks))
                 del clocks[:]
 
+        def decoded(source, pack):
+            # Never override a recorded time mapping, including one that
+            # was loaded lazily while reading the initial sample.
+            yield from islice(source, 193)
+            if typed or len(columns) != 1 or len(self.physical) != 192:
+                yield from source
+            else:
+                yield from self._decoded_tail(source, clocks, pack, columns[0])
+
+        if (decoded_csv and not typed and header_numbers == {1}
+                and array("Q").itemsize == 8 and array("I").itemsize == 4
+                and (pack := _kernel("original_decoded_rows")) is not None):
+            rows = decoded(iter(rows), pack)
         for number, values in rows:
             if not previous < number <= _MAX_ROWS or len(values) > table_import.MAX_COLUMNS:
                 raise ValueError
@@ -571,7 +624,8 @@ def _from_stream(stream, place, document, entries, headers, legacy, typed, defer
         except native.module.Declined:
             pass
     stream.seek(0)
-    return Sheet(_records(stream, place, document, legacy), headers, entries, typed=typed, defer=defer)
+    return Sheet(_records(stream, place, document, legacy), headers, entries, typed=typed, defer=defer,
+                 decoded_csv=not legacy and place["encoding"] not in ("xls", "xlsx"))
 
 
 def _build(case_id, place):
