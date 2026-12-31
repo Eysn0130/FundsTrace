@@ -5400,6 +5400,44 @@ def _judged_cards(case_id):
     return before != set(found)
 
 
+def _one_side_only(case_id, classes):
+    """Can no payer's entry have a receiver's entry in this case?
+
+    Only a small, complete case in the current write transaction is eligible.
+    Inspect the written, keyed and effective directions. A key, movement or
+    identity that could stand on either side leaves the ordinary search in
+    charge. A later import or withdrawal always starts the proof over.
+    """
+    if not getattr(db._transaction_state, "depth", 0):
+        return False
+    limit = 256
+    columns = "id, self_account, payer_account, payee_account"
+    raw = db.q_raw(f"select {columns} from flows where case_id=? limit {limit + 1}", [case_id])
+    if not raw or len(raw) > limit:
+        return False
+    direction = None
+    seen = set()
+    for one in raw:
+        own, payer, payee = one["self_account"], one["payer_account"], one["payee_account"]
+        if not own or not payer or not payee or payer == payee or own not in (payer, payee):
+            return False
+        pays = own == payer
+        if direction is not None and pays != direction:
+            return False
+        direction = pays
+        seen.add((one["id"], own, payer, payee))
+    # An active claim can substitute representatives when two books are
+    # compared. A card or an unresolved answer can do so as well.
+    if classes.books or classes.kept:
+        return False
+    for table in ("ledger_key_flows", db.case_flows(case_id)):
+        checked = db.q_raw(f"select {columns} from {table} where case_id=? limit {limit + 1}", [case_id])
+        if len(checked) > limit or any(
+                (one["id"], one["self_account"], one["payer_account"], one["payee_account"]) not in seen for one in checked):
+            return False
+    return True
+
+
 def rebuild(case_id):
     """Replace this case's pairs and pending groups inside the caller's transaction.
 
@@ -5440,6 +5478,12 @@ def rebuild(case_id):
     # Pairs without a fact follow the rules, or are registered for judgment.
     classes = _Classes(case_id)
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
+    # All ordinary cross-ledger rules need both a paying and a receiving
+    # observation. Do not skip same-side copies, reversal handling, card
+    # decisions or the replacement of stale projections.
+    if (not decisions and not facts and not answers and not judged and not aliased
+            and _one_side_only(case_id, classes) and not mirror_cards._held(case_id)):
+        return _store_pairs(case_id, [], [], [], set(), set(), aliased)
     locked, judged, held, apart, same, parts = [], [], set(), set(), [], {}
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         relation = fact[0]
@@ -5549,6 +5593,11 @@ def rebuild(case_id):
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
     del classes, serials
+    return _store_pairs(case_id, groups, found, together, covered, behind, aliased)
+
+
+def _store_pairs(case_id, groups, found, together, covered, behind, aliased):
+    """Install the full projection, including an empty result after withdrawal."""
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
