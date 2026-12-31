@@ -13,11 +13,11 @@ from ... import account_keys, counterparty, db, source_ledger, table_import, tra
 from .. import imports, trace_review
 from ..cases import ServiceError
 from . import claims, counterparty_numbers as numbers, evidence, evidence_pair, evidence_trace
-from . import investigate, registry, trace_route
+from . import investigate, registry, shown_text, trace_route
 
 
 CLAIM = "TRACE-COUNTERPARTY"
-POLICY = "trace-counterparty-role-v11"
+POLICY = "trace-counterparty-role-v12"
 QUESTION = ("规则已按余额及完整账簿核定各笔份额。本行缺少可用对手账号，其他原列有候选号码，不能只凭同额或号码形态确定归属。"
             "标出的号码是不是本行这笔钱的实际对方？只核原行的收付角色。"
             "只有一个外部号码也可能是代办人、编号或本方卡号。证据不足选 DEFER。")
@@ -55,7 +55,12 @@ class Prepared(NamedTuple):
         if (rival != "own:self" or why != "account_differs" or code not in verdict.basis or code not in refs
                 or not set(refs).intersection(self.own_codes) or not set(refs) <= {*self.own_codes, code}):
             return False
-        needed = {self.dossier.refs[c] for c in refs}
+        # All citations, including optional reasons, must be in the same
+        # delivered original. An obsolete or unknown code grants no proof.
+        codes = set(verdict.basis).union(refs)
+        if not codes <= self.dossier.refs.keys():
+            return False
+        needed = {self.dossier.refs[c] for c in codes}
         return any(name == "original_role_cells" and needed <= set(places) for name, _, places in reads)
 
 
@@ -321,16 +326,16 @@ def _role_cells(prepared, active):
         text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": listed})
         if len(text) > evidence_trace.LIST:
             raise evidence.Unavailable("input_over_budget")
-        places = tuple((*row.place, c[0]) for c in cells)
         # The candidate and the independently bound own identifier must
         # both be in the same actual delivery, not just read internally: a cell whose own text was not
         # shown was not delivered.
         values = {f"C{column}" for (column, _, value), (_c, _h, seen) in zip(cells, listed)
-                  if value is not None and str(value).strip() and seen == value}
+                  if value is not None and str(value).strip() and seen == value and seen != shown_text.MARK}
         if (f"C{row.candidate}" not in values or not values.intersection(fresh.own_codes)
                 or len(cells) != len(granted) or {c[0] for c in cells} != granted):
             raise evidence.Unavailable("binding_invalid")
-        return evidence.OriginalCells(text, {"cells": len(cells)}, places, False)
+        places = tuple((*row.place, column) for column, _, _ in cells if f"C{column}" in values)
+        return evidence.OriginalCells(text, {"cells": len(places)}, places, False)
 
     return evidence.Tool(evidence_trace.LIST, read, "从同一份原件重读本行标出号码、本方账号或卡号和收付标志的原格。",
                          {"type": "object", "properties": {}, "required": [], "additionalProperties": False})
