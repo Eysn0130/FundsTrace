@@ -40,7 +40,7 @@ function interactions() {
   };
   env.scheduleGraphLabels = () => {};
   state.caseId = 1; state.graphLoading = false;
-  state.lastGraph = { nodes: [{ account: 'SYN-A' }, { account: 'SYN-B' }], edges: [] };
+  state.lastGraph = { analysis_revision: 'revision-one', membership_digest: 'membership-one', nodes: [{ account: 'SYN-A' }, { account: 'SYN-B' }], edges: [] };
   state.graph = { setItemState(item, name, on) {
     if (name === 'selected') on ? selected.add(item.getModel().id) : selected.delete(item.getModel().id);
   } };
@@ -66,7 +66,22 @@ function interactions() {
     openNode: name => h.run(`showNodeDrawer('SYN-${name}', node${name})`),
     openEdge: name => h.run(`showEdgeDrawer(edge${name}.getModel(), edge${name})`),
     resolveNode(name) { pending.get(`/api/accounts/SYN-${name}/profile?case_id=1`).resolve(response({ name: `PROFILE-${name}`, top_counterparties: [] })); },
-    resolveEdge(name) { pending.get(`/api/flows?case_id=1&ids=${name === 'A' ? 1 : 2}&size=500&granularity=events`).resolve(response({ rows: [{ id: 1, amount: '12.34', currency: 'CNY', summary: `FLOW-${name}` }] })); },
+    resolveEdge(name) {
+      const id = name === 'A' ? 1 : 2;
+      const requests = [...pending].filter(([path]) => path.startsWith('/api/flows?')
+        && new URLSearchParams(path.split('?')[1]).get('ids') === String(id));
+      assert.equal(requests.length, 1, 'each edge must have its own page request');
+      const [[path, request]] = requests;
+      const query = new URLSearchParams(path.split('?')[1]);
+      assert.equal(query.size, 8);
+      assert.deepEqual(Object.fromEntries(query), {case_id: '1', canvas_id: '0', size: '500',
+        page: '1', tracked: '1', ids: String(id), granularity: 'events', edge_order: 'true'});
+      pending.delete(path);
+      // Retain the identity at request time, even after another item is selected.
+      request.resolve(response({ case_id: 1, canvas_id: 0, page: 1, total: 1,
+        analysis_revision: 'revision-one', membership_digest: 'membership-one',
+        rows: [{ case_id: 1, id, amount: '12.34', currency: 'CNY', summary: 'FLOW-' + name }] }));
+    },
   };
 }
 
