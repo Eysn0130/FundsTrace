@@ -14,7 +14,7 @@ import csv
 import dataclasses
 import datetime as dt
 from dataclasses import dataclass
-from decimal import Decimal, DecimalException, localcontext
+from decimal import Decimal, DecimalException, getcontext, localcontext
 import functools
 from functools import lru_cache
 import hashlib
@@ -40,7 +40,7 @@ from . import balance_chain, table_financial, table_contracts, table_time_format
 from . import table_amount_sign, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, table_quotes, table_row_doubts, table_structure_reading
-from . import feedback_limits, long_number_reading
+from . import feedback_limits, long_number_reading, native as _statement_native
 from . import return_interval, statement_evidence, unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement
@@ -9303,6 +9303,19 @@ def _money(value, candidate):
 
 def _historical_money(value, candidate):
     raw = _text(value)
+    # A lexical fast path only. Keep every scale, unusual decimal
+    # context, invalid input and earlier reading on the reference path.
+    module = _statement_native.module
+    if (module is not None and 0 < len(raw) <= 24 and type(candidate) is dict
+            and type(factor := candidate.get("factor")) is Decimal and factor.as_tuple() == (0, (1,), 0)
+            and (context := getcontext()).Emax >= 15 and context.Emin <= -2 and not context.clamp
+            and (raw.isascii() or raw[0] in "￥¥" and raw[1:].isascii())
+            and (read := getattr(module, "statement_amount", None)) is not None):
+        try:
+            if (fixed := read(raw)) is not None:
+                return Decimal(fixed), None
+        except module.Declined:
+            pass
     if not raw or raw.lower() in {"null", "none", "nan", "--", "-"} or _no_entry(raw):
         return None, None
     if candidate["factor"] is None:
@@ -9379,6 +9392,18 @@ def _historical_time(value, *, compact_dated_clock=False):
     if isinstance(value, dt.date):
         return dt.datetime.combine(value, dt.time())
     raw = _text(value)
+    module = _statement_native.module
+    if (module is not None and len(raw) in (10, 16, 19) and raw.isascii()
+            and (read := getattr(module, "statement_clock", None)) is not None):
+        try:
+            parts = read(raw)
+        except module.Declined:
+            parts = None
+        if parts is not None:
+            try:
+                return dt.datetime(*parts)
+            except ValueError:
+                return None
     if compact_dated_clock and _COMPACT_DATED_CLOCK.fullmatch(raw):
         try:
             return dt.datetime.strptime(raw, "%Y%m%d %H:%M:%S")

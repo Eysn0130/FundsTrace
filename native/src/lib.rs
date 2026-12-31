@@ -14,6 +14,7 @@ mod ledger_reuse;
 mod sheet;
 mod source_rows;
 mod staged;
+mod statement_cells;
 
 pyo3::create_exception!(_native, Declined, pyo3::exceptions::PyException, "The Python counterpart decides this input.");
 
@@ -105,5 +106,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ledger_reuse::register(m)?;
     source_rows::register(m)?;
     staged::register(m)?;
+    statement_cells::register(m)?;
     sheet::register(m)
 }
