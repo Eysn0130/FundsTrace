@@ -5,6 +5,7 @@ the case; a case decided by another rule version is marked too. The canvas
 reports it, and the next start or opening of the case decides it again and
 clears the mark. A restored case is current: a restore is no re-decision.
 """
+import contextlib
 import time
 
 import pytest
@@ -845,6 +846,187 @@ def test_a_refresh_leaves_the_memory_to_an_import(client, database, make_case, m
         writer.join()
     assert tracing.refresh(cid, wait=60) is True
     assert decided and graph(client, cid)["trace_stale"] is False
+
+
+def eleven_steps(client, make_case, name, *, proven=True):
+    """A case whose import owes more steps than it draws itself: the background draws them. The canvas is not settled."""
+    cid = make_case(name)
+    seed_c(client, cid)
+    rows = [row for index in range(11) for row in (
+        (f"2026-06-23 {8 + index:02d}:00:00", A, "进", f"{100 + index}.00"), (f"2026-06-23 {8 + index:02d}:10:00", C, "出", f"{100 + index}.00"))]
+    # Equal amounts by themselves do not show what paid for a debit.
+    book = closed(B, *rows) if proven else statement(B, *rows)
+    job = imported(client, cid, book, "b.csv", mark_own=True)
+    assert job["result"]["trace_skipped"]["steps"] == 11
+    return cid
+
+
+@contextlib.contextmanager
+def importing_request():
+    """The user's file is being read: the request that sent it, a thread of its own, is not answered yet."""
+    import threading
+    sent, answered = threading.Event(), threading.Event()
+
+    def read():
+        with foreground.request("POST", "/api/v1/cases/1/imports/preview"):
+            sent.set()
+            answered.wait(300)
+    thread = threading.Thread(target=read)
+    thread.start()
+    assert sent.wait(60)
+    try:
+        yield
+    finally:
+        answered.set()
+        thread.join()
+
+
+def paused(client, make_case, monkeypatch, name):
+    """The case of ``eleven_steps`` with one chunk drawn, and a file being read since: (case, the drawing's log, end the reading)."""
+    drawn, sent, reading = [], [], importing_request()
+    chunk = tracing._owed_drawing
+
+    def first(case_id):
+        drawn.append(case_id)
+        value = chunk(case_id)
+        if len(drawn) == 1:
+            reading.__enter__()  # the next file is sent while the first steps are drawn
+            sent.append(True)
+        return value
+    monkeypatch.setattr(tracing, "_owed_drawing", first)
+    cid = eleven_steps(client, make_case, name)
+    for _ in range(1200):
+        if sent:
+            break
+        time.sleep(.05)
+    time.sleep(3 * tracing.GIVE_WAY_EVERY)
+    assert drawn == [cid], "no further chunk begins while a file is read"
+    return cid, drawn, lambda: reading.__exit__(None, None, None)
+
+
+def test_a_drawing_that_lets_a_file_be_read_first_ends_as_one_that_did_not(client, database, make_case, monkeypatch):
+    """Also after a file is withdrawn. Meanwhile the case says that it waits."""
+    whole = eleven_steps(client, make_case, "SYN not interrupted")
+    settled(client, whole)
+    expected = canvas(client, database, whole)
+    assert len(expected[0]) == 22
+    cid, drawn, read = paused(client, make_case, monkeypatch, "SYN let a file go first")
+    try:
+        assert graph(client, cid)["trace_stale"] is True
+        assert 0 < len(canvas(client, database, cid)[0]) < 22
+    finally:
+        read()
+    settled(client, cid)
+    assert len(drawn) > 1 and canvas(client, database, cid) == expected
+    for case_id in (whole, cid):
+        [batch] = database.q_raw("select id from batches where case_id=? and filename='b.csv'", [case_id])
+        assert client.delete(f"/api/batches/{batch['id']}", params={"case_id": case_id}).status_code == 200
+        settled(client, case_id)
+    assert canvas(client, database, cid) == canvas(client, database, whole) != expected
+
+
+def test_the_canvas_asking_for_the_drawing_does_not_hold_it_back(client, database, make_case, monkeypatch):
+    """The page asks again and again while a case waits, each time with a request that waits for the drawing. Only
+    imports hold it back, and only until a moment after the last."""
+    import threading
+    monkeypatch.setattr(foreground, "AFTER_WRITE", 1.0)
+    cid, drawn, read = paused(client, make_case, monkeypatch, "SYN asked for meanwhile")
+    try:
+        began = time.monotonic()
+        assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is True
+        assert time.monotonic() - began < tracing.REFRESH_WAIT / 2, "the page is told at once that the case waits"
+        assert drawn == [cid]
+    finally:
+        read()
+    over = threading.Event()
+
+    def page():
+        while not over.is_set():
+            with foreground.request("POST", "/api/track/refresh"):
+                over.wait(.3)
+    asking = threading.Thread(target=page)
+    asking.start()
+    try:
+        assert foreground.imports() is True, "the next file may follow at once"
+        settled(client, cid)
+    finally:
+        over.set()
+        asking.join()
+    assert len(canvas(client, database, cid)[0]) == 22
+
+
+def test_the_drawing_is_completed_when_nobody_asks_and_the_import_ended_without_owing(client, database, make_case, monkeypatch):
+    """A request that finds an import under way leaves the case to the background, which does it after the import."""
+    cid = traced_case(client, make_case, "SYN left to the background")
+    database.x("update trace_status set policy='trace-window-v1' where case_id=?", [cid])
+    with importing_request():
+        assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is True
+        time.sleep(3 * tracing.GIVE_WAY_EVERY)
+        assert tracing.needs_refresh(cid) is True
+    settled(client, cid)
+
+
+@pytest.mark.parametrize("how", ["closed", "crashed"])
+def test_a_drawing_that_waited_for_an_import_goes_on_after_a_restart(client, database, make_case, monkeypatch, how):
+    """What is owed is written down before the drawing waits: neither a proper end nor a crash in the pause loses a step."""
+    whole = eleven_steps(client, make_case, "SYN without a restart")
+    settled(client, whole)
+    expected = canvas(client, database, whole)
+    cid, _, read = paused(client, make_case, monkeypatch, "SYN restarted in the pause")
+    try:
+        if how == "closed":
+            assert tracing.stop(10) is True
+        else:  # nothing of the process is left to end it: only what the database holds counts
+            tracing._ending.set()
+            refreshes_over()
+        assert database.q_raw("select 1 from trace_unfinished where case_id=?", [cid]) and graph(client, cid)["trace_stale"] is True
+    finally:
+        read()
+    for memory in (tracing._reach, tracing._found, tracing._asked):
+        memory.clear()
+    tracing.refresh_all(tracing.begin())  # the next start
+    assert graph(client, cid)["trace_stale"] is False and canvas(client, database, cid) == expected
+
+
+def test_unreported_balances_cannot_become_proven_steps_after_refresh(client, make_case):
+    cid = eleven_steps(client, make_case, "SYN equal only", proven=False)
+    settled(client, cid)
+    observed = graph(client, cid)
+    assert not observed["tracked_ids"] and not observed["trace_pending"]
+    # A dot appears only on an anchor actually on the canvas.
+    anchor = rows_by(client, cid)[(A, B, "100.00")]
+    detail = trace(client, cid, anchor)
+    assert detail["decision"]["status"] == "pending" and detail["decision"]["rule"] == "equal_sum_alone"
+    visible = graph(client, cid)
+    assert set(map(int, visible["tracked_ids"])) == {int(anchor)}
+    assert [(int(item["anchor_id"]), item["reason"]) for item in visible["trace_pending"]] == [(int(anchor), "equal_sum_alone")]
+
+
+def test_nothing_handed_out_passes_an_unfinished_drawing_for_a_finished_one(client, database, make_case, monkeypatch):
+    """While steps are owed no picture, PDF, page or workbook leaves, and the paths, which the page saves as a file, say
+    in the canvas's words that the tracing waits. Once it is done they leave, and say nothing."""
+    from test_trace_follows_ledger import refusals
+
+    def paths(canvas_id):
+        answer = client.post("/api/canvas/investigation/paths", json={
+            "case_id": cid, "canvas_id": canvas_id, "start_account": B, "end_account": C})
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["paths"], "the first steps are drawn"
+        return answer.json().get("trace_status")
+    cid, _, read = paused(client, make_case, monkeypatch, "SYN handed out unfinished")
+    try:
+        drawn = [int(flow) for flow in graph(client, cid)["tracked_ids"]]
+        assert drawn
+        result = client.post("/api/canvases/from-flows", json={"case_id": cid, "name": "SYN plain", "snapshot": {}, "flow_ids": drawn})
+        assert result.status_code == 200, result.text
+        plain = result.json()["canvas_id"]
+        assert refusals(client, cid) == [(409, "revision")] * 4
+        assert paths(0) == "追踪结果待更新"
+        assert paths(plain) is None, "a canvas without a traced step rests on nothing that waits"
+    finally:
+        read()
+    settled(client, cid)
+    assert refusals(client, cid) == [(200, None)] * 4 and paths(0) is None
 
 
 def test_an_answer_of_the_background_never_waits_for_an_import_with_the_lock_in_hand(client, database, make_case, monkeypatch):

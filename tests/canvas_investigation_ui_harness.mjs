@@ -87,6 +87,7 @@ function fixture() {
   for (const id of ['investigationDialog', 'investigationTitle', 'investigationContext', 'investigationBody', 'investigationStatus', 'investigationClose',
     'investigationTransport', 'investigationFrame', 'investigationSeek', 'investigationPlay', 'investigationPrevious', 'investigationNext', 'investigationKeep', 'investigationStop', 'graphContainer']) element(id);
   const region = new Element('graphRegion'); region.appendChild(element('graphContainer'));
+  const statusStack = new Element('graphStatusStack'); region.appendChild(statusStack); statusStack.appendChild(element('graphLedgerSummary'));
   for (const id of ['investigationFrame', 'investigationSeek', 'investigationPlay', 'investigationPrevious', 'investigationNext', 'investigationKeep', 'investigationStop']) element('investigationTransport').appendChild(element(id));
   const graph = sourceGraph();
   const state = { caseId: 1, canvasId: 0, caseGeneration: 1, canvasGeneration: 1, canvasName: '', cases: [{ id: 1, name: 'Synthetic case' }],
@@ -631,6 +632,7 @@ test('the downloaded path file states an unknown time of day by its day alone', 
   paths: [{ accounts: ['A', 'B'], currency: 'CNY', steps: [{ source: 'A', target: 'B', amount: '1.00', first_time: day, last_time: '2026-03-06 09:00:00', flow_ids: ['1', '2'] }] }] });
   await pending; await flush();
   await h.element('pathDownload').click();
+  assert.doesNotMatch(h.element('investigationStatus').textContent, /待更新/); assert.equal('trace_status' in JSON.parse(files[0]).result, false);
   const { result } = JSON.parse(files[0]);
   assert.deepEqual(result.flows[0], { id: '1', trade_time: '2026-03-05', trade_time_wall: '2026-03-05', trade_time_utc: null,
     trade_time_precision: 'date', provenance: [{ flow_id: '1', trade_time: '2026-03-05' }] });
@@ -765,4 +767,28 @@ test('a path searched in a frame names its point and the records it leaves unkno
     assert.ok(header.includes(`窗口内累计至 ${label}`), header);
     if (text) assert.ok(header.includes(text), header); else assert.doesNotMatch(header, /23:59:59\.999999|时刻未知/);
   }
+});
+
+test('paths searched while the tracing is unfinished say so, on the page and in the saved file', async () => {
+  const h = fixture(), files = [];
+  Object.assign(h.env, { Blob: class { constructor(parts) { files.push(parts.join('')); } },
+    URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} } });
+  h.env.document.body = { appendChild() {} };
+  const create = h.env.document.createElement;
+  h.env.document.createElement = tag => Object.assign(create(tag), { remove() {} });
+  await h.api.execute('findGraphPaths');
+  h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'B';
+  const pending = h.element('pathSearch').click(); await flush();
+  h.respond(0, { complete: true, trace_status: '追踪结果待更新', paths: [] });
+  await pending; await flush();
+  assert.match(h.element('investigationStatus').textContent, /^追踪结果待更新 · 找到 0 条候选路径/);
+  await h.element('pathDownload').click();
+  assert.equal(JSON.parse(files[0]).result.trace_status, '追踪结果待更新');
+});
+
+test('the line of a time window stands in the status stack, where it cannot cover that the tracing is unfinished', () => {
+  const h = fixture();
+  assert.equal(h.element('investigationScope').parentElement, h.element('graphLedgerSummary').parentElement);
+  const css = readFileSync(new URL('../static/style.css', import.meta.url), 'utf8');
+  for (const [, rule] of css.matchAll(/\.investigation-scope \{([^}]*)\}/g)) assert.doesNotMatch(rule, /position:/);
 });

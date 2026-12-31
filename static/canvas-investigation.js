@@ -578,7 +578,7 @@
     // time and accounts already passed: an upper bound.
     const leftOut = [unproved ? `${unproved} 处先后未能确定（只有日期、同一时刻没有记账顺序或时间依据不同）` : '',
       reversed ? `${reversed} 处按中转账户的入账、出账时刻比对为出账在前` : ''].filter(Boolean);
-    dialogStatus(`找到 ${paths.length} 条候选路径${complete === false || result.search?.result_limited ? ' · 搜索或展示已达上限，结果并不完整' : ' · 仅限本次范围、跳数和搜索条件'}。零结果不代表全案不存在路径。${leftOut.length ? `按有向关系可在剩余跳数内通向终点的相邻交易中（不考虑时序和已经过的账户，计数为上界），另有 ${leftOut.join('，')}，未列入严格时间路径，可改用“有向关系可达”查看${result.summary?.excluded_order_counts_complete === false ? '；搜索未完成，以上计数只含已检查部分' : ''}。` : ''}`);
+    dialogStatus(`${result.trace_status ? `${result.trace_status} · ` : ''}找到 ${paths.length} 条候选路径${complete === false || result.search?.result_limited ? ' · 搜索或展示已达上限，结果并不完整' : ' · 仅限本次范围、跳数和搜索条件'}。零结果不代表全案不存在路径。${leftOut.length ? `按有向关系可在剩余跳数内通向终点的相邻交易中（不考虑时序和已经过的账户，计数为上界），另有 ${leftOut.join('，')}，未列入严格时间路径，可改用“有向关系可达”查看${result.summary?.excluded_order_counts_complete === false ? '；搜索未完成，以上计数只含已检查部分' : ''}。` : ''}`);
     const timeSources = { counterparty_ledger: '时间取自对方账簿', unattributed: '时间所属账簿未标明' }, hopOrders = { credit_first: '先入后出', debit_first: '先出后入', unknown: '先后未定' };
     const hopChecks = path => (path.hop_checks || []).map(check => {
       // A compared record the canvas or window left out still names its source file and row.
@@ -672,7 +672,8 @@
     });
     const scope = document.createElement('button'); scope.id = 'investigationScope'; scope.type = 'button'; scope.className = 'investigation-scope'; scope.hidden = true;
     scope.addEventListener('click', () => { const key = errors.has(activeScopeKey) ? activeScopeKey : windowKey(effectiveWindow()); if (errors.has(key)) { errors.delete(key); renderGraph(); } else void execute('timeWindow'); });
-    el('graphContainer').parentElement.appendChild(scope);
+    // In the canvas's status stack: beside it, this would cover what it says, such as that the tracing is unfinished.
+    (el('graphLedgerSummary')?.parentElement || el('graphContainer').parentElement).appendChild(scope);
     // Keep the transport inside the graph region so window resize/collapsed panes compose.
     el('graphContainer').parentElement.appendChild(el('investigationTransport'));
     const suspendFrame = () => { pause(); frameToken += 1; if (playback) playback.loading = false; updateTransport(); };
