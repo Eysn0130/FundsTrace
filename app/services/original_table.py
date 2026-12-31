@@ -34,7 +34,11 @@ _CELL, _END = b"\xfe", b"\xff"
 
 
 def _kernel(name):
-    if os.environ.get("FUNDS_TRACE_SOURCE_SHEET") == "1":
+    # The ordinary path can accelerate a display index over already-read
+    # cells. The alternate CSV reader still requires its own explicit opt-in.
+    mode = os.environ.get("FUNDS_TRACE_SOURCE_SHEET")
+    if mode == "1" or (mode is None and name in {
+            "original_order", "original_ranks", "original_hits", "original_hit_order"}):
         return getattr(native.module, name, None)
     return None
 
@@ -46,6 +50,19 @@ def _order(clocks):
         except native.module.Declined:
             pass
     return array("I", sorted(range(len(clocks)), key=clocks.__getitem__))
+
+
+def _ranks(order):
+    invert = _kernel("original_ranks")
+    if invert is not None and order.itemsize == 4:
+        try:
+            return array("I", invert(order.tobytes()))
+        except native.module.Declined:
+            pass
+    ranks = array("I", [0]) * len(order)
+    for rank, index in enumerate(order):
+        ranks[index] = rank
+    return ranks
 
 
 def _hits(chunk, phrase):
@@ -292,9 +309,7 @@ class Sheet:
             raise ValueError
 
     def _finish(self):
-        self.rank = array("I", [0]) * len(self.order)
-        for rank, index in enumerate(self.order):
-            self.rank[index] = rank
+        self.rank = _ranks(self.order)
         self.header_lines = {row for _, row, _, _ in self.headers}
         self.widths += [0] * (max(len(h[2]) for h in self.headers) - len(self.widths))
         for _, _, labels, _ in self.headers:
@@ -316,19 +331,49 @@ class Sheet:
         phrase = text.encode("utf-8")
         headings = [(pos, col) for pos, _, names, _ in self.headers
                     for col, value in enumerate(names) if phrase.lower() in value.encode("utf-8").lower()]
-        # Pack sorted row and column as a single integer, even for a million matches.
-        hits = array("I")
-        start = 0
-        while start < len(self.physical):
-            end = max(start + 1, bisect_right(self.offsets, self.offsets[start] + _BATCH, lo=start + 1) - 1)
-            for delta, col in _hits(self._read(start, end), phrase):
-                if self.physical[start + delta] not in self.header_lines:
-                    hits.append((self.rank[start + delta] << 8) | col)
-            start = end
-        hits = array("I", sorted(hits))
+        hits = self._hit_order(phrase)
         self.last_search = text
         self.last_hits = headings, hits
         return headings, hits
+
+    def _chunks(self):
+        start = 0
+        while start < len(self.physical):
+            end = max(start + 1, bisect_right(self.offsets, self.offsets[start] + _BATCH, lo=start + 1) - 1)
+            yield start, end, self._read(start, end)
+            start = end
+
+    def _hit_order(self, phrase):
+        find = _kernel("original_hits")
+        project = _kernel("original_hit_order")
+        if find is not None and project is not None and self.order.itemsize == 4:
+            try:
+                parts = [(a, b, find(batch, phrase)) for a, b, batch in self._chunks()]
+                count = sum(len(matches) // 8 for _, _, matches in parts)
+                # A sparse search needs only a few rank lookups. Avoid copying the
+                # whole order when there are no matches or only a few of them.
+                if count <= len(self.order) // 128:
+                    hits = array("I")
+                    for start, _, matches in parts:
+                        indexes = iter(array("I", matches))
+                        for delta, col in zip(indexes, indexes, strict=True):
+                            index = start + delta
+                            if self.physical[index] not in self.header_lines:
+                                hits.append((self.rank[index] << 8) | col)
+                    return array("I", sorted(hits))
+                # The sticky first header is absent from the physical records.
+                # Later headers are stored at their section boundaries.
+                excluded = array("I", self.sections[1:]).tobytes()
+                return array("I", project(self.order.tobytes(), excluded, parts))
+            except native.module.Declined:
+                # Reread from slot zero. No partial result enters the search cache.
+                pass
+        hits = array("I")
+        for start, _, batch in self._chunks():
+            for delta, col in _hits(batch, phrase):
+                if self.physical[start + delta] not in self.header_lines:
+                    hits.append((self.rank[start + delta] << 8) | col)
+        return array("I", sorted(hits))
 
     def _row(self, i):
         return [s.decode("utf-8") for s in self._read(i, i+1)[:-1].split(_CELL)[:-1]]

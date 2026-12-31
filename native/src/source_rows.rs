@@ -2,7 +2,7 @@
 //! clocks. No originals, dates, money, business decisions or paths are parsed here.
 use crate::{declined, guarded};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyList};
 
 const MAX_ROWS: usize = 1_048_576;
 
@@ -98,9 +98,155 @@ fn original_hits<'py>(
     .or_else(|_| declined())
 }
 
+/// The sort order and search results are host-endian arrays used only in this process.
+fn word(raw: &[u8]) -> Option<usize> {
+    Some(u32::from_ne_bytes(raw.try_into().ok()?) as usize)
+}
+
+fn rows_in(order: &[u8]) -> Option<usize> {
+    (order.len() % 4 == 0 && order.len() / 4 <= MAX_ROWS).then_some(order.len() / 4)
+}
+
+/// Invert display rank -> physical slot without materializing Python integers.
+#[pyfunction]
+fn original_ranks<'py>(py: Python<'py>, order: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    guarded(|| {
+        let result = py.detach(move || {
+            let n = rows_in(order)?;
+            let mut ranks = Vec::new();
+            ranks.try_reserve_exact(n * 4).ok()?;
+            ranks.resize(n * 4, 255u8);
+            for (index, row) in order.chunks_exact(4).enumerate() {
+                let slot = word(row)?;
+                if slot >= n {
+                    return None;
+                }
+                let entry = &mut ranks[slot * 4..slot * 4 + 4];
+                if entry != [255u8; 4] {
+                    return None;
+                }
+                entry.copy_from_slice(&(index as u32).to_ne_bytes());
+            }
+            Some(ranks)
+        });
+        match result {
+            Some(bytes) => Ok(PyBytes::new(py, &bytes)),
+            None => declined(),
+        }
+    })
+    .or_else(|_| declined())
+}
+
+/// One first-matching column per physical record. Walk the existing display permutation
+/// once, without allocating a Python object per match or sorting the matches again.
+fn display_hits(
+    order: &[u8],
+    headings: &[u8],
+    batches: &[(usize, usize, &[u8])],
+) -> Option<Vec<u8>> {
+    // Column 255 is legal. Use wider markers for missing and already consumed positions.
+    const MISS: u16 = 256;
+    const CONSUMED: u16 = 257;
+    let n = rows_in(order)?;
+    if headings.len() % 4 != 0 || headings.len() / 4 > n {
+        return None;
+    }
+    let mut columns = Vec::new();
+    columns.try_reserve_exact(n).ok()?;
+    columns.resize(n, MISS);
+    let mut next = 0;
+    let mut count = 0;
+    for &(start, end, matches) in batches {
+        if start != next
+            || start >= end
+            || end > n
+            || matches.len() % 8 != 0
+            || matches.len() / 8 > end - start
+        {
+            return None;
+        }
+        let mut previous = None;
+        for entry in matches.chunks_exact(8) {
+            let slot = word(&entry[..4])?;
+            let column = word(&entry[4..])?;
+            if previous.is_some_and(|before| before >= slot) || slot >= end - start || column > 255
+            {
+                return None;
+            }
+            columns[start + slot] = column as u16;
+            previous = Some(slot);
+            count += 1;
+        }
+        next = end;
+    }
+    if next != n {
+        return None;
+    }
+    let mut previous = None;
+    for row in headings.chunks_exact(4) {
+        let slot = word(row)?;
+        if previous.is_some_and(|before| before >= slot) {
+            return None;
+        }
+        *columns.get_mut(slot)? = MISS;
+        previous = Some(slot);
+    }
+    let mut result = Vec::new();
+    result.try_reserve_exact(count * 4).ok()?;
+    for (rank, row) in order.chunks_exact(4).enumerate() {
+        let col = std::mem::replace(columns.get_mut(word(row)?)?, CONSUMED);
+        match col {
+            CONSUMED => return None,
+            MISS => continue,
+            _ => result.extend_from_slice(&(((rank as u32) << 8) | u32::from(col)).to_ne_bytes()),
+        }
+    }
+    Some(result)
+}
+
+#[pyfunction]
+fn original_hit_order<'py>(
+    py: Python<'py>,
+    order: &[u8],
+    headings: &[u8],
+    batches: &Bound<'py, PyList>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    guarded(|| {
+        let Some(n) = rows_in(order) else {
+            return declined();
+        };
+        if batches.len() > n {
+            return declined();
+        }
+        // Keep the immutable bytes alive independently of changes to the Python list
+        // while the GIL is released. No reference to the workbook or case is retained.
+        let mut owned = Vec::new();
+        owned
+            .try_reserve_exact(batches.len())
+            .map_err(|_| crate::Declined::new_err("batch list"))?;
+        for item in batches.iter() {
+            owned.push(item.extract::<(usize, usize, Py<PyBytes>)>()?);
+        }
+        let mut slices = Vec::new();
+        slices
+            .try_reserve_exact(owned.len())
+            .map_err(|_| crate::Declined::new_err("batch views"))?;
+        for (start, end, bytes) in &owned {
+            slices.push((*start, *end, bytes.as_bytes(py)));
+        }
+        match py.detach(|| display_hits(order, headings, &slices)) {
+            Some(bytes) => Ok(PyBytes::new(py, &bytes)),
+            None => declined(),
+        }
+    })
+    .or_else(|_| declined())
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(original_order, m)?)?;
     m.add_function(wrap_pyfunction!(original_plain_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(original_ranks, m)?)?;
+    m.add_function(wrap_pyfunction!(original_hit_order, m)?)?;
     m.add_function(wrap_pyfunction!(original_hits, m)?)
 }
 
