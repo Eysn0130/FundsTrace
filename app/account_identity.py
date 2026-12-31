@@ -1709,7 +1709,9 @@ def _query(sql, params=None):
     reading runs them (one thread, joins in the written order): the writers' lock is held for that
     statement alone, and writers and readers go between two (``_read``)."""
     from . import db
-    if getattr(db._transaction_state, "depth", 0):
+    # A totals reader already owns a committed snapshot. Its q_raw enforces
+    # a single SELECT and cannot enter a writer or read a newer revision.
+    if db.in_read_snapshot() or getattr(db._transaction_state, "depth", 0):
         return db.q_raw(sql, params)
     with db.import_transaction(single_thread=True):
         return db.q_raw(sql, params)

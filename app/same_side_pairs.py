@@ -4337,6 +4337,57 @@ def undecided_groups(case_id, flow_ids=None):
     return _pending(case_id, rows)
 
 
+def _indirect_candidates(open_pairs):
+    """Missing edges within a connected set of visible, still-open same-side choices.
+
+    A listed group has at most GROUP_LIMIT records. Oversized groups already
+    contribute one compact block and never pass through this enumeration.
+    """
+    if len(open_pairs) < 2:
+        return
+    adjacent = defaultdict(set)
+    for first, second in open_pairs:
+        first, second = int(first), int(second)
+        adjacent[first].add(second)
+        adjacent[second].add(first)
+    unseen = set(adjacent)
+    while unseen:
+        todo, component = [unseen.pop()], set()
+        while todo:
+            current = todo.pop()
+            component.add(current)
+            new = adjacent[current] & unseen
+            unseen.difference_update(new)
+            todo.extend(new)
+        if len(component) > 2 and any(len(adjacent[x]) < len(component) - 1 for x in component):
+            for first, second in combinations(sorted(component), 2):
+                if second not in adjacent[first]:
+                    yield first, second
+
+
+def indirect_amount_overlaps(case_id, pending):
+    """Possible overlap for the confirmed floor only. Never a new question or a fold.
+
+    A--B and B--C can become one payment even if no question directly
+    connects A to C. Reuse the actual decision barriers to keep proven
+    differences and prior answers. Only an incomplete component needs
+    the original classes, recovered once for the entire reading.
+    """
+    classes = None
+    for group in pending:
+        for left, right in _indirect_candidates(group["open_pairs"] or ()):
+            if classes is None:
+                groups, rows = _groups(case_id)
+                classes, apart, _, _ = _resolve(case_id, groups, rows)
+                check_mirror = _mirror_checker(case_id, groups, rows, classes, apart)
+            if left not in rows or right not in rows:
+                # A missing observation cannot certify a second payment.
+                yield left, right
+            elif (not _conflicts(rows, classes, left, right, apart)
+                  and not check_mirror(left, right)):
+                yield left, right
+
+
 def outside_count(case_id, canvas_id=None, flow_ids=None):
     """Groups whose open pairs all have one record shown and the other not (final review of d95b76e, mid 1).
 
@@ -4588,6 +4639,11 @@ def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
     2), so the answers on both ledgers can be given in any order. Records
     the user told apart, or that no pending group joins, are two payments.
     """
+    return _mirror_checker(case_id, groups, rows, classes, apart)(left, right)
+
+
+def _mirror_checker(case_id, groups, rows, classes, apart):
+    """Read standing decisions once when checking more than one possible overlap."""
     from . import mirror_pairs
     facts, _, _ = mirror_pairs._standing(case_id)
     same, told_apart = defaultdict(set), defaultdict(set)
@@ -4605,12 +4661,15 @@ def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
         return first == second or (in_group.get(first) is not None and in_group.get(first) == in_group.get(second)
                                    and _judged(rows, classes, first, second, apart) is None)
 
-    left_same, right_same = partners(same, left), partners(same, right)
-    if any(not may_be_one(first, second) for first in left_same for second in right_same):
-        return "这两条已分别与对侧账本的两笔不同付款认定为同一笔转账（同笔认定），不能再是同一笔；请先撤回那项同笔认定"
-    if left_same & partners(told_apart, right) or right_same & partners(told_apart, left):
-        return "其中一条与对侧账本某条记录已认定为同一笔转账，另一条已认定与它不是同一笔（同笔认定）；请先撤回那项认定"
-    return None
+    def check(left, right):
+        left_same, right_same = partners(same, left), partners(same, right)
+        if any(not may_be_one(first, second) for first in left_same for second in right_same):
+            return "这两条已分别与对侧账本的两笔不同付款认定为同一笔转账（同笔认定），不能再是同一笔；请先撤回那项同笔认定"
+        if left_same & partners(told_apart, right) or right_same & partners(told_apart, left):
+            return "其中一条与对侧账本某条记录已认定为同一笔转账，另一条已认定与它不是同一笔（同笔认定）；请先撤回那项认定"
+        return None
+
+    return check
 
 
 def _named(case_id, decision_ids):

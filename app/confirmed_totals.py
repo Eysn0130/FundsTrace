@@ -77,12 +77,16 @@ class Questions:
         pairs.extend(waiting)
         two_books, listed = [*pairs, *blocks], set(pairs)
         mirror_pairs, mirror_blocks = len(pairs), len(blocks)
-        for group in same_side_pairs.undecided_groups(case_id):
+        pending = same_side_pairs.undecided_groups(case_id)
+        for group in pending:
             members = [int(value) for value in group["member_ids"]]
             if group["open_pairs"] is None:  # Too many to list: any two of its members.
                 blocks.append((members, members))
             else:
                 pairs += [((int(one),), (int(other),)) for one, other in group["open_pairs"]]
+        # The displayed pairs are choices, not proof that two unconnected
+        # endpoints must stay separate after the intervening answers.
+        pairs.extend(((left,), (right,)) for left, right in same_side_pairs.indirect_amount_overlaps(case_id, pending))
         questions = source_ledger.open_questions(case_id)
         asked = dict.fromkeys(source_ledger.directions_asked_elsewhere(case_id, questions), "direction")
         asked |= {int(item["flow_id"]): item["field"] for item in questions if item["state"] == "counted"}
