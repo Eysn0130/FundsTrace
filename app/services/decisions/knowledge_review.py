@@ -27,6 +27,7 @@ class ReviewLibrary:
 
     def __init__(self):
         self.grant = None
+        self._retired = False
         self.case = None
         self.active = None
         # The case has a library and it could not be read when this review began: the review goes on without
@@ -75,10 +76,17 @@ class ReviewLibrary:
             return True
         from ..knowledge import lookup
 
-        try:
-            return knowledge.ENTRY_OPEN and lookup.bind(self.case) == self.grant
-        except lookup.Unavailable:
+        if self._retired:
             return False
+        # A lost original or publication retires this attempt. Restoring
+        # identical bytes must not revive a tool that saw the interruption.
+        # A new attempt receives its own binding in offer().
+        try:
+            if not knowledge.ENTRY_OPEN or lookup.bind(self.case) != self.grant:
+                self._retired = True
+        except lookup.Unavailable:
+            self._retired = True
+        return not self._retired
 
     def valid_for(self, case):
         return self.grant is None or (case == self.case and self.current())

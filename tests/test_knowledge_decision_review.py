@@ -60,6 +60,13 @@ def published(tmp_path, monkeypatch, database, request):
             publish.backlink, = peer["in_links"]
         grants = []
 
+        def next_attempt():
+            nonlocal expected
+            expected = lookup.bind(case)
+            grants.clear()
+
+        publish.next_attempt = next_attempt
+
         def observed(read):
             def call(key, *args, binding, **kwargs):
                 assert key == case and binding == expected
@@ -401,10 +408,42 @@ def test_bound_tools_cannot_change_scope_launch_processes_or_cite_an_orphan(make
     assert lent["knowledge_search"].run({"query": "无此内容"})[1]["numbers"] == {"hits": 0}
     folder = service.root / wiki.grant.head
     doc = library.snapshot(service.root, wiki.grant.head)["documents"][0]
-    (folder / "originals" / doc["sha256"]).unlink()
-    for name, target in [("knowledge_search", {"query": "预付款"}), ("wiki_page", {"ref": "投资收益"})]:
-        with pytest.raises(investigate.ReviewToolFailure, match="knowledge_unavailable"):
+    original = folder / "originals" / doc["sha256"]
+    saved = original.read_bytes()
+    original.unlink()
+    requests = [("knowledge_search", {"query": "预付款"}), ("wiki_page", {"ref": "投资收益"})]
+    # This review saw a different set of available originals. A lost grant
+    # cannot retry a locating tool as if the binding were still current.
+    for name, target in requests:
+        with pytest.raises(investigate.ReviewToolFailure, match="^stale$"):
             lent[name].run(target)
+    assert not wiki.valid_for(case)
+
+    # A separate review starts with the file already missing. It must still
+    # distinguish an unread reference from a successful empty search.
+    published.next_attempt()
+    new = ReviewLibrary()
+    fresh, schema = new.offer(scope, lambda: True, {}, {})
+    rebound = {tool.name: tool for tool in investigate.as_review_tools(fresh, schema, scope)}
+    assert new.grant != wiki.grant and new.valid_for(case)
+    for name, target in requests:
+        with pytest.raises(investigate.ReviewToolFailure, match="^knowledge_unavailable$"):
+            rebound[name].run(target)
+    original.write_bytes(saved)
+    # Restoring the same bytes cannot revive either displaced permission.
+    for prior in (lent, rebound):
+        for name, target in requests:
+            with pytest.raises(investigate.ReviewToolFailure, match="^stale$"):
+                prior[name].run(target)
+    assert not wiki.valid_for(case) and not new.valid_for(case)
+    published.next_attempt()
+    again = ReviewLibrary()
+    offered, schema = again.offer(scope, lambda: True, {}, {})
+    latest = {tool.name: tool for tool in investigate.as_review_tools(offered, schema, scope)}
+    assert again.valid_for(case)
+    for name, target in requests:
+        text, summary = latest[name].run(target)
+        assert "投资收益" in text and summary["cited"] == []
 
 
 @pytest.mark.parametrize("source", ["none", "missing", "page", "other", "wrong_digest", "column", "both"])
