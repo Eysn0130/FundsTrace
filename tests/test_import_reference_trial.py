@@ -289,6 +289,21 @@ def test_regular_explicit_reference_option_keeps_its_frozen_fallback(client, mak
     assert explicit["preview"][-1]["trade_no"] == "SYN-VOUCHER-3"
 
 
+def test_older_unbooked_reference_needs_a_new_preview_under_the_current_headings(client, make_case, frozen_model_upload):
+    cid = make_case("Earlier pending reference")
+    base, route, old, _ = original(client, cid, earlier=True)
+    assert old["stats"]["accepted"] == 1
+    imports.import_preview_cache.discard(old["import_id"])
+    client.post(route + "/commit", json={
+        "mode": old["mode"], "mapping": old["mapping"], "mark_accounts": [],
+        "ready_revision": old["layout_review"]["revision"],
+    }).raise_for_status()
+    job = poll(client, cid, old["import_id"])
+    assert (job["stage"], job["error_code"], job["result"]) == ("error", table_structure_reading.REPREVIEW, None)
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+    assert not imports.db.q_raw("select 1 from import_sources where case_id=?", [cid])
+
+
 def test_same_original_same_verified_policy_deduplicates_and_mixed_historical_policies_reject(
         client, make_case, monkeypatch, frozen_model_upload):
     engine(monkeypatch, client, [_RIGHT] * 4)
@@ -302,9 +317,14 @@ def test_same_original_same_verified_policy_deduplicates_and_mixed_historical_po
             return commit
         return poll(client, case, preview_value["import_id"])
 
-    prior = make_case("Old reference interpretation")
-    base, route, first, _ = original(client, prior, earlier=True)
-    assert submit(prior, route, first)["result"]["ok"] == 1
+    # Book the historical source while its original reader is still active.
+    # Once it is committed, enforce the mixed-policy guard under today's rules.
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, "fixes_headings", lambda version: False)
+        old.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
+        prior = make_case("Old reference interpretation")
+        base, route, first, _ = original(client, prior, earlier=True)
+        assert submit(prior, route, first)["result"]["ok"] == 1
     _, repeated, _, body = original(client, prior, earlier=True)
     conflict = trial(client, repeated, body)
     assert (conflict.status_code, conflict.json()["error"]["code"]) == (409, "reference_original_active")
