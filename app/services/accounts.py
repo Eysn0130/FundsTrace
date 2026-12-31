@@ -68,20 +68,27 @@ def _ranking(cid, sort, currency):
     from .cases import UNMARKED_CURRENCY
     key = str(db.DB_PATH), cid, analysis_snapshot.revision(cid)
     held = _RANKING
-    if held is None or held[0] != key:
+    if held is None or held[0] != key or not _rank_current(cid, *held[1][2:]):
         held = _RANKING = key, _read_rankings(cid)
-    counts, amounts = held[1]
+    counts, amounts, state, stamps = held[1]
     if sort == "count":
-        return counts
+        return counts, state, stamps
     if not currency:
         if len(amounts) > 1:
             raise ServiceError(422, "currency_required", "本案有多个币种，按金额排序须指定币种")
         if not amounts:
-            return {}
+            return {}, state, stamps
         currency = next(iter(amounts))
     elif currency == UNMARKED_CURRENCY:
         currency = ""
-    return amounts.get(currency, ({}, {}))[0 if sort == "in_amount" else 1]
+    return amounts.get(currency, ({}, {}))[0 if sort == "in_amount" else 1], state, stamps
+
+
+def _rank_current(cid, state, stamps):
+    # Evidence can be damaged or restored without a database revision.
+    from app import confirmed_totals
+    from . import upgrade_reread
+    return state == confirmed_totals.state(cid) and upgrade_reread.support_is_current(stamps)
 
 
 def _read_rankings(cid):
@@ -107,13 +114,15 @@ def _read_rankings(cid):
         if row["out_rows"] and row["out_known"] == row["out_rows"]:
             outgoing[row["account"]] = row["paid_out"]
     # What the list shows first is what is certain, so it is ordered by it.
-    for account, (whole, received, made) in confirmed_totals.open_by_account(cid).items():
+    reading = confirmed_totals.Reading(cid)
+    for account, (whole, received, made) in confirmed_totals.open_by_account(reading).items():
         counts[account] -= confirmed_totals.open_count(whole)
         for side, part in enumerate((received, made)):
             for currency, (_, amount) in part.items():
                 if account in amounts.get(currency, _NO_SUMS)[side]:
                     amounts[currency][side][account] -= amount
-    return counts, amounts
+    stamps = reading.questions.carrier_stamps if reading.state == "settled" else {}
+    return counts, amounts, reading.state, stamps
 
 
 _NO_SUMS = {}, {}
@@ -207,14 +216,21 @@ def list_registry(case_id, source="flows", q="", page=1, page_size=30, account_e
 
 
 def _ranked_page(cid, source, accounts, sort, descending, currency, page, page_size, with_activity):
-    ordered = _ranked(accounts, _ranking(cid, sort, currency), descending)
-    shown = ordered[(page - 1) * page_size:page * page_size]
-    query = _FLOW_ACCOUNTS + ", page_accounts as (select unnest(?::varchar[]) account) " + _metadata("page_accounts")
-    found = {row["account"]: row for row in db.q(query, [cid, cid, shown, cid, cid, cid])} if shown else {}
-    rows = [found[account] for account in shown]
-    evidence_resolution.decorate_accounts(cid, rows)
-    return {"case_id": str(cid), "source": source, "total": len(ordered), "page": page,
-            "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
+    # Decide page membership and render activity against the same evidence.
+    # Retry once if an original changes during the read.
+    for _ in range(2):
+        ranking, state, stamps = _ranking(cid, sort, currency)
+        ordered = _ranked(accounts, ranking, descending)
+        shown = ordered[(page - 1) * page_size:page * page_size]
+        query = _FLOW_ACCOUNTS + ", page_accounts as (select unnest(?::varchar[]) account) " + _metadata("page_accounts")
+        found = {row["account"]: row for row in db.q(query, [cid, cid, shown, cid, cid, cid])} if shown else {}
+        rows = [found[account] for account in shown]
+        evidence_resolution.decorate_accounts(cid, rows)
+        result = {"case_id": str(cid), "source": source, "total": len(ordered), "page": page,
+                "page_size": page_size, "items": _with_activity(cid, rows) if with_activity else [_item(row) for row in rows]}
+        if _rank_current(cid, state, stamps):
+            return result
+    raise ServiceError(409, "account_evidence_changed", "排序期间原件发生变化，请重新查询。")
 
 
 @analysis_snapshot.beside_writes("account_profile", book=True)
