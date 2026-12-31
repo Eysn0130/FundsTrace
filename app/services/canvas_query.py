@@ -1,5 +1,8 @@
 """Desktop Main lends one for_canvas registration to one foreground prompt."""
 import asyncio
+from contextlib import contextmanager
+from dataclasses import dataclass
+from itertools import count
 import json
 import re
 import secrets
@@ -39,8 +42,15 @@ def _names(given):
     return isinstance(given, dict) and not given.keys() - {"file", "heading"} and all(isinstance(one, str) and len(one) <= 2000 for one in given.values())
 
 
+@dataclass(frozen=True, repr=False)
+class _Read:
+    facts: canvas_flows.Facts
+    originals: frozenset[str]
+    turn: int
+
+
 class _Task:
-    def __init__(self, owner, earlier=None):
+    def __init__(self, owner, previous=None):
         case_key = owner["caseKey"]
         cid = int(case_key.split("-", 1)[0])
         canvas = int(owner["canvasId"])
@@ -72,9 +82,11 @@ class _Task:
         self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)
-        if earlier is not None and (not case_database.support_current(earlier.carrier_stamps)
-                                    or not canvas_ahead.library.current(earlier, cid)):
-            earlier = None
+        earlier = None
+        self.inherited = frozenset()
+        if (previous is not None and case_database.support_current(previous.facts.carrier_stamps)
+                and canvas_ahead.library.current(previous.facts, cid) and self._originals_current(previous.originals)):
+            earlier, self.inherited = previous.facts, previous.originals
         self.facts = canvas_flows.Facts(earlier=earlier, carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
         self.tools = {tool.name: tool for tool in case_database_review.for_canvas(
             scope, lambda: self.active() and self.same_case(), self.facts, self.sources.add)}
@@ -91,6 +103,31 @@ class _Task:
         return (case_database.support_current(self.facts.carrier_stamps)
                 and canvas_ahead.library.current(self.facts, self.case_id))
 
+    def _originals_current(self, sources):
+        if not sources:
+            return True
+        from . import imports, upgrade_reread
+        stamps = {}
+        try:
+            for source in sources:
+                with case_database.committed(self.case_id):
+                    session = imports._source_session(self.case_id, source)
+                key = source, session["suffix"]
+                stamps[key] = upgrade_reread._support_stamp(*key)
+                imports._source(session)
+        except imports.ServiceError:
+            return False
+        # A verified open file can have been replaced at its registered path
+        # while it or another original was being checked.
+        return None not in stamps.values() and case_database.support_current(stamps)
+
+    def remembered(self):
+        # A subsequent call can still change this task, even if it never gets to publish.
+        # Keep neither its tool callback nor a chain of previous answers.
+        saved = self.facts.kept()
+        saved.update(carry=None, earlier=None)
+        return _Read(canvas_flows.Facts(**saved), frozenset(self.sources), self.turn)
+
     def verify(self):
         # Only the shared original-cell reader produces this receipt. Recheck
         # each such retained file before allowing the next model request.
@@ -98,13 +135,9 @@ class _Task:
             return self._current()
 
     def _current(self):
-        from . import imports
-        if not self.active() or not self._sources_current():
+        sources = self.sources | self.inherited if self.facts.earlier else self.sources
+        if not self.active() or not self._originals_current(sources) or not self._sources_current():
             raise HTTPException(409)
-        for source in self.sources:
-            with case_database.committed(self.case_id):
-                session = imports._source_session(self.case_id, source)
-            imports._source(session)
         with case_database.committed(self.case_id):
             analysis_snapshot.revision(self.case_id, self.revision)
             if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
@@ -112,8 +145,8 @@ class _Task:
                 raise HTTPException(409)
         return {"current": True}
 
-    def call(self, params):
-        with self.serial:
+    def call(self, params, publication):
+        with self.serial, publication:
             if not self.active() or not self._sources_current():
                 self.closed.set()
                 raise HTTPException(409)
@@ -126,7 +159,6 @@ class _Task:
                 self.facts.ask(params["question"][:2000])
             if (issue := _missing_scope(self.facts)) and params["name"] in (
                     case_database_review.EXPORT_TOOL, case_database_review.SUMMARY_TOOL, canvas_answer.ANSWER_TOOL):
-                self._still_current()
                 if params["name"] == case_database_review.EXPORT_TOOL:
                     self.carried = []
                     issue = json.dumps({"refused": issue}, ensure_ascii=False)
@@ -154,17 +186,12 @@ class _Task:
                         said = canvas_answer.uncited(said)
                 if holds:
                     # More than the file was asked: its contents, and after them whatever else there is to say.
-                    self._still_current()
                     return {"content": [{"type": "text", "text": canvas_answer.beside(self.facts, holds, said)}]}
                 if file:
                     # What the program filled into a file and read back from it answers a request for nothing but the file.
-                    self._still_current()
                     return {"content": [{"type": "text", "text": said}]}
                 if late and not (self.facts.blocks or self.facts.unfinished or self.facts.unread):
                     return {"content": [{"type": "text", "text": ""}]}
-                if self.facts.used or self.facts.earlier:
-                    # The model may write for minutes. What it read is shown only while the books are still the same.
-                    self._still_current()
                 if not late and not other:
                     self._pair()
                 if not late:
@@ -224,7 +251,6 @@ class _Task:
         the conditions: one of the two directions told apart in `split`. "named" with them: the words the file and the
         section are called by, whose people and direction must be those of the conditions. {"against": [amounts]}: those of the wrong way."""
         if arguments == {"next": True} and self.carried:
-            self._still_current()
             return self.carried.pop(0)
         against = arguments.get("against")
         if set(arguments) == {"against"}:
@@ -263,7 +289,6 @@ class _Task:
                 size = 0
             parts[-1].append(row)
             size += length
-        self._still_current()
         self.carried = [{"rows": part, "more": at < len(parts) - 1} for at, part in enumerate(parts)]
         return {**{key: found[key] for key in ("title", "head", "sums", "notes")}, "count": len(rows), **self.facts.called, **self.carried.pop(0)}
 
@@ -368,6 +393,7 @@ class CanvasQueries:
         self.prefix = None, None  # One case's questions begin alike: (case, its scope in the model's one sequence).
         self.spoken = {}  # The sessions in which an amount was named: a follow-up may mean it, after an import too.
         self.read = {}  # The last question's facts by session, for a follow-up that reads nothing more.
+        self.turns = count()  # Registration order, including queued prompts from different windows.
         self.lock = Lock()
 
     def consume(self, ticket):
@@ -402,13 +428,9 @@ class CanvasQueries:
             key = tuple(body[name] for name in ("caseKey", "canvasId", "sessionId", "revision"))
             with self.lock:
                 earlier = self.read.get(key)
+                turn = next(self.turns)
             task = _Task(body, earlier)
-            task.key = key
-            task.facts.spoken = key[:3] in self.spoken
-            with self.lock:
-                if self.prefix[0] != task.case_key:
-                    self.prefix = task.case_key, Scope()
-                task.prefix = self.prefix[1]
+            task.key, task.turn = key, turn
             grant = body["grant"]
             with self.lock:
                 # A stalled worker must not publish after Main has stopped waiting.
@@ -417,6 +439,10 @@ class CanvasQueries:
                 self.tasks = {key: t for key, t in self.tasks.items() if t.active()}
                 if len(self.tasks) >= 128:
                     raise HTTPException(503)
+                task.facts.spoken = key[:3] in self.spoken
+                if self.prefix[0] != task.case_key:
+                    self.prefix = task.case_key, Scope()
+                task.prefix = self.prefix[1]
                 self.tasks[grant] = task
             return {"grant": grant, "tools": [{"name": t.name, "description": t.description,
                                                "inputSchema": t.input_schema} for t in task.tools.values()]}
@@ -434,34 +460,44 @@ class CanvasQueries:
         if method in ("verify", "inference"):
             try:
                 current = task.verify()
-                if method == "verify":
-                    return current
                 with self.lock:
                     if not task.active() or self.tasks.get(body["grant"]) is not task:
                         raise HTTPException(409)
+                    if method == "verify":
+                        return current
                     task.ticket = secrets.token_hex(32)
                     task.ticket_until = min(task.expiry, monotonic() + 60)
                     return {"ticket": task.ticket}
             except Exception:
                 task.closed.set()
                 raise HTTPException(409) from None
-        result = task.call(body["params"])
-        if not task._sources_current():
-            task.closed.set()
-            raise HTTPException(409)
-        if task.facts.question and canvas_limits.speaks(task.facts.question, {*task.facts.own, *task.facts.parties}):
-            with self.lock:
+        return task.call(body["params"], self._publish(task, body["grant"]))
+
+    @contextmanager
+    def _publish(self, task, grant):
+        """On successful return, still under the task lock. Revocation never waits for a file or database read."""
+        yield
+        spoken = task.facts.question and canvas_limits.speaks(task.facts.question, {*task.facts.own, *task.facts.parties})
+        read = task.remembered() if task.facts.used else None
+        task._still_current()
+        with self.lock:
+            if not task.active() or self.tasks.get(grant) is not task:
+                raise HTTPException(409)
+            # Another window may still own a live prompt. Let it finish without
+            # rolling the session back past an answer to a later prompt.
+            previous = self.read.get(task.key)
+            if previous is not None and previous.turn > task.turn:
+                return
+            if spoken:
                 self.spoken[task.key[:3]] = True
                 while len(self.spoken) > 1024:
                     self.spoken.pop(next(iter(self.spoken)))
-        if task.facts.used:
-            with self.lock:
+            if read is not None:
                 self.read.pop(task.key, None)
                 task.facts.earlier = None
-                self.read[task.key] = task.facts
+                self.read[task.key] = read
                 while len(self.read) > 64:
                     self.read.pop(next(iter(self.read)))
-        return result
 
     async def serve(self, receive, reply):
         data = bytearray()

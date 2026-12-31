@@ -3,6 +3,7 @@ import datetime
 import json
 import re
 from decimal import Decimal
+from functools import wraps
 
 import duckdb
 
@@ -74,8 +75,50 @@ def undecided_groups(case_id):
     return [{"currency": currency, "count": count} for currency, count in sorted(counts.items())]
 
 
-@analysis_snapshot.beside_writes("case_counts")
+def _with_support(reading, certainty, *, rows=False):
+    # The same Reading supplied the split and, on a transaction page, the row markers.
+    # Keep even negative stamps: a missing workbook can return without a database write.
+    fields = {"certainty": certainty}
+    if (certainty["state"] == "settled" or rows) and reading.questions.carrier_stamps:
+        fields["_carrier_stamps"] = dict(reading.questions.carrier_stamps)
+    return fields
+
+
+def _checked_page(read):
+    """Check outside beside_writes: it can return a whole page saved before a writer borrowed memory."""
+    @wraps(read)
+    def checked(*args, **kwargs):
+        from app import confirmed_totals
+        from . import upgrade_reread
+        page = read(*args, **kwargs)
+        if page and (stamps := page.pop("_carrier_stamps", None)) and not upgrade_reread.support_is_current(stamps):
+            if "items" in page:  # Its per-row dispute markers cannot be repaired by hiding the split.
+                raise ServiceError(409, "source_changed", "原件的支持证据已变化，请重试。")
+            page["certainty"] = confirmed_totals.split("pending", {}, {})
+        return page
+    return checked
+
+
 def _case_counts(cid):
+    """A damaged witness can require a grant retirement on snapshot exit. Take
+    the writer lock without waiting, outside read admission, only for that check."""
+    from app import confirmed_totals
+    page = _read_counts(cid)
+    if page is None or "certainty" in page:
+        return page
+    if db._lock.acquire(blocking=False):
+        try:
+            page = _read_counts(cid)  # Recheck the case and revision with the reservation.
+        finally:
+            db._lock.release()
+    if page is not None and "certainty" not in page:
+        return {**page, "certainty": confirmed_totals.split("pending", {}, {})}
+    return page
+
+
+@_checked_page
+@analysis_snapshot.beside_writes("case_counts")
+def _read_counts(cid):
     from app import case_book, funds_projection
     with db.read_lock():
         if not raw_query("select 1 from cases where id=?", [cid]):
@@ -95,18 +138,23 @@ def _case_counts(cid):
 
 
 def _with_certainty(cid, held):
-    # Whether the comparison of the books stands is not part of a revision. Once it does, the questions are.
     from app import confirmed_totals
-    found = confirmed_totals.whole_case(cid, held[2])
+    from . import upgrade_reread
+    reading = confirmed_totals.Reading(cid)
+    if reading.state == "settled" and not db._lock._is_owned() and upgrade_reread.has_pending_payment_review(cid):
+        return held[1]  # Raw counts alone until _case_counts can check the originals.
+    found = confirmed_totals.whole_case(reading, held[2])
+    fields = _with_support(reading, found)
     if found["state"] == "settled":
-        held[3]["certainty"] = found
-    return {**held[1], "certainty": found}
+        held[3]["settled"] = fields  # Publish the answer and its dependencies together.
+    return {**held[1], **fields}
 
 
 def _kept_counts(cid, held):
     """Counts kept for this revision, without waiting for a writer or for the pages' reads: a few rows tell whether the
     comparison stands. What only the case's questions tell is read as any page's, and not called confirmed until then."""
     from app import confirmed_totals
+    from . import upgrade_reread
     with db.brief_snapshot():
         live = raw_query("select revision from analysis_state where case_id=?", [cid])
         current = bool(live) and analysis_snapshot.shown(live[0]["revision"]) == held[0]
@@ -117,8 +165,9 @@ def _kept_counts(cid, held):
         return _case_counts(cid)
     if state != "settled":
         return {**held[1], "certainty": confirmed_totals.split(state, held[2], {})}
-    if "certainty" in held[3]:
-        return {**held[1], **held[3]}
+    cached = held[3].get("settled")
+    if cached is not None and upgrade_reread.support_is_current(cached.get("_carrier_stamps", {})):
+        return {**held[1], "certainty": cached["certainty"]}
     try:
         return _case_counts(cid)
     except foreground.KeptWaiting:
@@ -186,6 +235,7 @@ def account_count(case_id):
         return len(accounts)
 
 
+@_checked_page
 @analysis_snapshot.beside_writes("case_stats", book=True)
 def stats(case_id):
     from app import account_identity, case_derivation, confirmed_totals, evidence_resolution, event_resolution, funds_projection
@@ -207,6 +257,8 @@ def stats(case_id):
         coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
         resolution = evidence_resolution.summary(cid)
         waiting = upgrade_reread.unjudged_count(cid)
+        reading = confirmed_totals.Reading(cid)
+        counts = {item["currency"]: item["count"] for item in currency_counts}
         return {"case_id": case_id, "funds": funds, "event_summary": event_resolution.summary(cid),
                 "analysis_revision": analysis_snapshot.revision(cid), "statistics_policy": funds_projection.SELECTION_POLICY,
                 "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
@@ -222,7 +274,7 @@ def stats(case_id):
                 **row, "amount_total": fields["total"],
                 "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
                 "amount_totals": fields["amount_totals"], "import_coverage": coverage,
-                "certainty": confirmed_totals.whole_case(cid, fields, {item["currency"]: item["count"] for item in currency_counts})}
+                **_with_support(reading, confirmed_totals.whole_case(reading, fields, counts))}
 
 
 TEXT_FIELDS = ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
@@ -284,6 +336,7 @@ def _flow_filters(time_from, time_to, min_amount, max_amount, currency):
     return conditions, params, bool(clause) and basis == "utc"
 
 
+@_checked_page
 @analysis_snapshot.beside_writes("case_flows", book=True)
 def flows(case_id, account, kw, page, page_size, granularity="events", *, time_from="", time_to="",
           min_amount=None, max_amount=None, currency=None, sort="time_desc"):
@@ -329,7 +382,7 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         waiting = {row["id"] for row in rows if confirmed_totals.is_open(certain, row["id"])}
         time_precision.show_midnights(cid, rows)
     return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
-            "cnt": selected["cnt"], "amount_totals": selected["amount_totals"], "certainty": certainty,
+            "cnt": selected["cnt"], "amount_totals": selected["amount_totals"], **_with_support(certain, certainty, rows=bool(rows)),
             "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "id": str(row["id"]), "case_id": str(row["case_id"]),
                        "analysis_revision": revision, "observation_count": row.get("observation_count", 1),
                        "observation_ids": row.get("observation_ids", [str(row["id"])]),
