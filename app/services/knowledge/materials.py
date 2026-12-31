@@ -8,7 +8,7 @@ import datetime
 import os
 from decimal import Decimal, InvalidOperation
 import re
-from secrets import token_hex
+import tempfile
 import subprocess
 from types import MappingProxyType
 import unicodedata
@@ -417,9 +417,13 @@ def save_original(folder, sha, data):
     target = root / sha
     if target.is_symlink() or not target.is_file() or digest(target) != sha:
         # Missing or damaged: the verified bytes take its place whole.
-        part = root / (sha + ".tmp-" + token_hex(4))
+        # A hash plus a suffix could exceed the Windows path limit even
+        # when the final name fits. Allocate an exclusive short sibling
+        # before cleanup so a collision cannot remove another writer's file.
+        staged = tempfile.NamedTemporaryFile(dir=root, prefix=".ft-", delete=False)
+        part = Path(staged.name)
         try:
-            with part.open("xb") as f:
+            with staged as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())

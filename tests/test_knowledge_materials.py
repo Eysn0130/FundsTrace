@@ -192,3 +192,47 @@ def test_pdf_without_text_reports_ocr_unavailable_off_windows():
     result = intake.parse_batch([{"name": "scan.pdf", "data": base64.b64encode(data).decode()}])
     assert result == [{"error": intake.reason(ValueError("Windows OCR unavailable"), ".pdf")}]
     assert "识别" in result[0]["error"]
+
+
+def test_source_staging_never_extends_the_verified_target_name(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    _, content = FIRST
+    identity = sha256(content).hexdigest()
+    target = tmp_path / "originals" / identity
+    replace = materials.os.replace
+    seen = []
+
+    def checked(source, destination):
+        source, destination = Path(source), Path(destination)
+        assert source.parent == destination.parent == target.parent
+        assert len(source.name) <= len(identity) and destination == target
+        assert source.read_bytes() == content
+        seen.append(source.name)
+        replace(source, destination)
+
+    monkeypatch.setattr(materials.os, "replace", checked)
+    materials.save_original(tmp_path, identity, content)
+    assert seen and list(target.parent.iterdir()) == [target]
+    assert materials.read_original(tmp_path, {"sha256": identity}) == content
+
+
+def test_interrupted_wiki_save_preserves_other_artifacts_and_the_original(tmp_path, monkeypatch):
+    _, content = FIRST
+    identity = sha256(content).hexdigest()
+    root = tmp_path / "originals"
+    root.mkdir()
+    existing = root / identity
+    existing.write_bytes(b"synthetic prior edition")
+    other = root / ".partial"
+    other.write_bytes(b"unrelated synthetic file")
+
+    def interrupted(*args):
+        raise OSError("simulated failure before replacement")
+
+    monkeypatch.setattr(materials.os, "replace", interrupted)
+    with pytest.raises(OSError, match="simulated failure"):
+        materials.save_original(tmp_path, identity, content)
+    assert sorted(root.iterdir()) == sorted([existing, other])
+    assert existing.read_bytes() == b"synthetic prior edition"
+    assert other.read_bytes() == b"unrelated synthetic file"
