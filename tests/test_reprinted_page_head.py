@@ -97,7 +97,10 @@ def test_the_head_of_a_page_that_repeats_the_end_of_the_page_before(client, make
     # What a page may print again is open, not confirmed.
     for name, (*_, count, asked, _) in forms().items():
         every = confirmed_totals.questions(case).ends.get(owns[name], (set(),))[0]
-        assert confirmed_totals.questions(case).open_part(every, account=True).get("CNY", (0,))[0] == (3 if name == "paid, returned, paid again" else asked), name
+        # Count possible reductions, not just the rows on page two.
+        # The linked decisions below can also join two same-day debits.
+        open_count = 4 if name == "paid, returned, paid again" else asked
+        assert confirmed_totals.questions(case).open_part(every, account=True).get("CNY", (0,))[0] == open_count, name
     for name, (*_, count, asked, covered) in forms().items():
         if name not in ("days without a balance", "no balance", "money back in one second", "one row without a balance", "three pages without a balance"):
             continue
@@ -205,3 +208,54 @@ def test_no_closing_balance(client, make_case, reverse):
         pages = [page[::-1] for page in pages[::-1]]
     brought(client, case, {own: printed(own, pages)})
     assert state(case, {0: own})[0] == (4, 1)
+
+
+def test_confirmed_amount_survives_every_permitted_reprint_answer(client, make_case):
+    """The date does not identify the debit. Only the user may settle these linked questions."""
+    from decimal import Decimal
+    from test_cross_source_support import cold_reopen
+
+    name = "paid, returned, paid again"
+    case, owner = make_case("Synthetic pending book"), account(0)
+    pages, balance, _, _, _ = forms()[name]
+    brought(client, case, {owner: printed(owner, pages, balance)})
+
+    def sources(cid):
+        rows = db.q_raw("""select i.source_row, s.flow_id, f.amount, f.balance, f.payer_account=f.self_account as paying
+            from import_records i join flow_sources s on i.case_id=s.case_id and i.source_id=s.source_id and i.record_no=s.source_row
+            join flows f on s.case_id=f.case_id and s.flow_id=f.id where i.case_id=? order by i.source_row""", [cid])
+        assert len(rows) == 13
+        repeated = [r for r in rows if r["source_row"] in {6, 7, 8, 10, 11, 12}]
+        assert [(r["amount"], r["paying"]) for r in repeated] == [
+            (Decimal("752.00"), direction) for direction in [True, False, True] * 2]
+        return {r["source_row"]: r["flow_id"] for r in rows}
+
+    def check(n, gross, opened):
+        result = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+        certainty = result["certainty"]
+        assert certainty["state"] == "settled"
+        assert result["flows"] == n and result["amount_totals"] == [
+            {"currency": "CNY", "amount": gross}]
+        # Seven unaffected postings total 5,212. One receipt and at least
+        # one debit remain in every permitted grouping of the six prints.
+        assert certainty["confirmed"]["cnt"] == 9
+        assert certainty["confirmed"]["amount_totals"] == [{"currency": "CNY", "count": 9, "amount": "6716.00"}]
+        assert certainty["open"]["cnt"] == n - 9
+        assert certainty["open"]["amount_totals"] == (
+            [{"currency": "CNY", "count": n - 9, "amount": opened}] if n != 9 else [])
+
+    ids = sources(case)
+    check(13, "9724.00", "3008.00")
+    for first, second, expected in ((6, 8, (12, "8972.00", "2256.00")), (6, 10, (9, "6716.00", "0.00"))):
+        [group] = db.q_raw("""select group_key from same_side_group_pairs where case_id=? and judged is null
+            and left_id in (?,?) and right_id in (?,?)""", [case, ids[first], ids[second], ids[first], ids[second]])
+        revision = client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()["analysis_revision"]
+        client.post(f"/api/v1/cases/{case}/same-side-decisions", json={
+            "analysis_revision": revision, "group_key": group["group_key"], "verdict": "same",
+            "member_ids": [str(ids[first]), str(ids[second])]}).raise_for_status()
+        assert account_identity.wait_idle(120)
+        check(*expected)
+        assert sources(case) == ids
+    cold_reopen(db)
+    check(9, "6716.00", "0.00")
+    assert sources(case) == ids
