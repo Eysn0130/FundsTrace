@@ -423,8 +423,13 @@ def test_a_night_belongs_to_the_day_it_begins_on(client, make_case):
     accepted(client, cid, [("a.csv", csv_rows([
         {"交易流水号": f"SYN-{n}", "交易时间": when, "本方账号": "SYN-A", "付款账号": "SYN-A", "收款账号": "SYN-1",
          "交易金额": f"{n}.00", "交易币种": "CNY"} for n, when in enumerate(times, 1)]))], scope_bank=None)
-    tool = canvas_flows.Flows(canvas_flows.Facts(), lambda source: None)
-    found = lambda when: [n for n in range(1, 6) if f"SYN-{n} | a.csv" in canvas_flows.Flows(canvas_flows.Facts(), print).read(case_database.snapshot(cid), {"when": when, "order": "时间从早到晚"})]  # noqa: E731
+    def found(when):
+        tool = canvas_flows.Flows(canvas_flows.Facts(), lambda source: None)
+        text = tool.read(case_database.snapshot(cid), {"when": when, "order": "时间从早到晚"})
+        matches = re.findall(r"\| SYN-(\d+) \| 目录原件\.zip · a\.csv 第 (\d+) 行 \|", text)
+        assert all(int(line) == int(number) + 1 for number, line in matches)
+        return [int(number) for number, _ in matches]
+
     assert found("3月5日晚上10点到凌晨2点") == [2, 3] and found("3月5日到3月6日晚上10点到次日2点") == [2, 3, 4, 5]
     assert found("晚上10点到2点") == [1, 2, 3, 4, 5]
     case_database.release(cid)
