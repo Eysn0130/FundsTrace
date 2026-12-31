@@ -5400,10 +5400,40 @@ def _judged_cards(case_id):
     return before != set(found)
 
 
+def _one_side_batch(case_id):
+    """Prove the whole registered batch has no opposite leg, without fetching it.
+
+    The small Python check cannot safely infer anything from a prefix. Reject
+    oversized cases and incomplete journals. A change of even one endpoint in
+    either projection takes the full route, including on a repeat or withdrawal.
+    """
+    limit = 65_536
+    columns = "id, self_account, payer_account, payee_account"
+    [bounds] = db.q_raw(f"""select count(*) n, min(side) low, max(side) high from (
+          select case when coalesce(self_account, '') = '' or coalesce(payer_account, '') = ''
+               or coalesce(payee_account, '') = '' or payer_account=payee_account then 0
+               when self_account=payer_account then 1 when self_account=payee_account then 2 else 0 end side
+          from flows where case_id=? limit {limit + 1})""", [case_id])
+    if not 0 < bounds["n"] <= limit or not bounds["low"] or bounds["low"] != bounds["high"]:
+        return False
+    if db.q_raw("""select 1 from flows f where f.case_id=? and not exists (
+          select 1 from flow_sources s where s.case_id=f.case_id and s.flow_id=f.id) limit 1""", [case_id]):
+        return False
+    # Run each view in its own query. No wide materializations or Python
+    # copies of the case. The caller holds the write transaction throughout.
+    for table in ("ledger_key_flows", db.case_flows(case_id)):
+        mismatch = db.q_raw(f"""select 1 from (
+               select {columns} from {table} where case_id=?
+               except select {columns} from flows where case_id=?) limit 1""", [case_id, case_id])
+        if mismatch:
+            return False
+    return True
+
+
 def _one_side_only(case_id, classes):
     """Can no payer's entry have a receiver's entry in this case?
 
-    Only a small, complete case in the current write transaction is eligible.
+    Only a bounded, complete case in the current write transaction is eligible.
     Inspect the written, keyed and effective directions. A key, movement or
     identity that could stand on either side leaves the ordinary search in
     charge. A later import or withdrawal always starts the proof over.
@@ -5413,7 +5443,7 @@ def _one_side_only(case_id, classes):
     limit = 256
     columns = "id, self_account, payer_account, payee_account"
     raw = db.q_raw(f"select {columns} from flows where case_id=? limit {limit + 1}", [case_id])
-    if not raw or len(raw) > limit:
+    if not raw:
         return False
     direction = None
     seen = set()
@@ -5430,6 +5460,8 @@ def _one_side_only(case_id, classes):
     # compared. A card or an unresolved answer can do so as well.
     if classes.books or classes.kept:
         return False
+    if len(raw) > limit:
+        return _one_side_batch(case_id)
     for table in ("ledger_key_flows", db.case_flows(case_id)):
         checked = db.q_raw(f"select {columns} from {table} where case_id=? limit {limit + 1}", [case_id])
         if len(checked) > limit or any(
