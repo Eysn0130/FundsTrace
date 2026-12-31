@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from canvas_harness_env import harness_env
 from desktop_backend import DesktopBoundary
 from test_canvas_management import create_canvas
 from test_case_database_drill import books, RIVALS
@@ -122,13 +123,11 @@ def test_dsh_local_canvas(books, client, database):
     """Opt-in official DSH modules, synthetic completions and a disposable desktop on loopback."""
     import socket
     import subprocess
-    from pathlib import Path
     from threading import Thread
     from time import sleep
 
     import uvicorn
 
-    runtime = os.environ["FT_HARNESS_STAGE"]
     scope, _ = books
     cid = scope["case_id"]
     canvas = create_canvas(client, cid, "Synthetic query")
@@ -149,8 +148,7 @@ def test_dsh_local_canvas(books, client, database):
             payload = dict(port=port, caseId=str(cid), owner=owner, rivals=RIVALS)
             subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), "desktop/harness/tests/canvas-query.mjs"],
                            input=json.dumps(payload), text=True, check=True, timeout=60,
-                           env={"PATH": os.environ["PATH"], "HOME": str(database.DATA_DIR),
-                                "FT_HARNESS_STAGE": str(Path(runtime).resolve())})
+                           env=harness_env(database.DATA_DIR))
         finally:
             server.should_exit = True
             thread.join(5)
@@ -273,11 +271,9 @@ def test_registration_late_after_deadline_is_not_published(books, desktop, clien
 @pytest.mark.parametrize("name", ["lifecycle", "inference"])
 def test_dsh_canvas_lifecycle(tmp_path, name):
     import subprocess
-    from pathlib import Path
 
     subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), f"desktop/harness/tests/canvas-{name}.mjs"],
-                   check=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
-                   "FT_HARNESS_STAGE": str(Path(os.environ["FT_HARNESS_STAGE"]).resolve())})
+                   check=True, timeout=60, env=harness_env(tmp_path))
 
 
 def test_a_question_is_registered_and_answered_beside_a_long_write(books, desktop, client, database):

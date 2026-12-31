@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 from threading import Thread
@@ -15,6 +16,7 @@ from time import sleep
 
 import pytest
 
+from canvas_harness_env import harness_env
 from canvas_judge import faults
 from desktop_backend import DesktopBoundary
 from test_canvas_management import create_canvas
@@ -411,7 +413,12 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
         if role != model_runtime.RECHECK:
             source.write_bytes(b"unused")
         target = models / source.name
-        target.symlink_to(source)
+        if os.name == "nt":
+            # An ordinary Windows desktop does not grant symlink privileges.
+            # Use an isolated copy so no test action can affect the original.
+            shutil.copyfile(source, target)
+        else:
+            target.symlink_to(source)
         info = target.stat()
         entry = {"bytes": info.st_size, "sha256": pins[role]["sha256"]}
         record[source.name] = {**entry, "mtimeMs": info.st_mtime_ns / 1e6}
@@ -446,8 +453,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
             with report.open("w", encoding="utf-8") as written:
                 done = subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/canvas-questions.mjs"],
                                   input=json.dumps(payload), text=True, stdout=written, timeout=14400,
-                                  env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": os.environ["TMPDIR"],
-                                       "FT_HARNESS_STAGE": os.environ["FT_HARNESS_STAGE"]})
+                                  env=harness_env(tmp_path))
         finally:
             server.should_exit = True
             thread.join(5)
