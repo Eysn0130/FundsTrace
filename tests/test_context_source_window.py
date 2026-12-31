@@ -4,7 +4,7 @@ import pytest
 from test_principal_book_model import book_row, import_books
 
 
-@pytest.mark.parametrize("permutation", [(0, 1, 2), (0, 2, 1), (1, 2, 0)])
+@pytest.mark.parametrize("permutation", [(0, 1, 2), (0, 2, 1), (1, 2, 0), (1, 0, 2), (2, 0, 1), (2, 1, 0)])
 @pytest.mark.parametrize("side", ["payee", "payer"])
 def test_context_window_members_follow_posting_order(client, make_case, permutation, side):
     cid = make_case("Synthetic context posting window")
@@ -37,9 +37,37 @@ def test_context_window_members_follow_posting_order(client, make_case, permutat
     # N=1 lists the ledger's nearest candidate; the proof reads its own window
     # (F31 review, Mid 1), where 50.00 + 50.00 in posting order make the 100.00.
     assert tracked["detail"][0]["candidate_ids"] == [nearest["id"]]
-    # The book has no row before the three, so no balance shows that nothing else was there: the run stays open.
-    assert tracked["detail"][0]["decision"] == {"status": "pending", "rule": "equal_sum_alone"}
-    assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"]}
+    # The first printed post-book balance less the credit is zero, even
+    # if the export presents its physical rows in a different order.
+    assert tracked["detail"][0]["decision"] == {"status": "proven", "rule": "exact_sum"}
+    assert {str(i) for i in tracked["tracked_ids"]} == {v["id"] for v in imported.values()}
+
+
+@pytest.mark.parametrize("side", ["payer", "payee"])
+@pytest.mark.parametrize("extra", ["0.01", "100.00"])
+def test_the_same_sum_with_a_prior_balance_is_not_a_whole_payment(client, make_case, side, extra):
+    from decimal import Decimal
+    def balance(n):
+        return format(Decimal(extra) + n, ".2f")
+
+    cid = make_case("Synthetic earlier money")
+    if side == "payee":
+        rows = [book_row("B", "EXT", "B", "100.00", balance(100), 0, 1, "ANCHOR"),
+                book_row("B", "B", "C", "50.00", balance(50), 0, 2, "NEAREST"),
+                book_row("B", "B", "D", "50.00", balance(0), 0, 3, "FARTHER")]
+    else:
+        rows = [book_row("B", "B", "EXT", "100.00", balance(0), 0, 3, "ANCHOR"),
+                book_row("B", "C", "B", "50.00", balance(100), 0, 2, "NEAREST"),
+                book_row("B", "D", "B", "50.00", balance(50), 0, 1, "FARTHER")]
+    imported = import_books(client, cid, [rows[0], rows[2], rows[1]])
+    anchor = imported["SYN-B1-ANCHOR"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).raise_for_status()
+    result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
+                         "direction": "target" if side == "payee" else "source", "x": 1}).raise_for_status().json()
+    [entry] = result["detail"]
+    assert entry["decision"]["status"] != "proven"
+    assert entry["decision"]["rule"] == "balance_share"
+    assert {str(i) for i in result["tracked_ids"]} == {anchor["id"]}
 
 
 @pytest.mark.parametrize("closed", [False, True])

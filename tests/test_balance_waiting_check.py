@@ -39,3 +39,24 @@ def test_an_untimed_round_trip_may_name_the_account_by_its_last_digits(client, m
         client.delete("/api/graph", params={"case_id": case}).raise_for_status()
         picked.append(trace(client, case, anchor, direction=direction)["picked_ids"])
     assert picked == ([[], []] if blocked else [[debit], [credit]])
+
+
+def test_retained_attachment_stays_visible_without_cancelling_a_real_posting(client, database, make_case):
+    from app import ledger_navigation
+    from test_intake_resilience import directory, csv_bytes, complete
+    cid = make_case("Synthetic inventory and unread statement")
+    observed = [("folder/a.csv", csv_bytes()), ("folder/说明.jpg", b"\xff\xd8synthetic"),
+                ("folder/damaged.xlsx", b"not an Excel workbook")]
+    view = directory(client, cid, observed).raise_for_status().json()
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
+    assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["import_coverage"]["unresolved_records"] == 2
+    gaps = database.q_raw("""select r.reason_code from import_records r
+        join import_members m using(case_id,source_id,member_path)
+        where r.case_id=? and r.disposition='unresolved' and m.role='attachment' order by 1""", [cid])
+    assert gaps == [{"reason_code": "intake_member_unreadable"}, {"reason_code": "unsupported_attachment"}]
+    assert len(ledger_navigation.waiting_rows(cid)) == 1
+    batch = job["result"]["batch_id"]
+    assert len(ledger_navigation.waiting_rows(cid, batch_id=batch)) == 1
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    assert not ledger_navigation.waiting_rows(cid)

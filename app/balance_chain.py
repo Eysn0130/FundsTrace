@@ -762,7 +762,7 @@ def closed_rows(case_id, account, currency, start, end, *, after=True, opening=N
         if max(earlier, later) > NEIGHBOUR_TIES or after and not later:
             return None
         if not earlier:
-            rows = (_closed(found, ledger_evidence(case_id, found)) or _numbered(case_id, account, currency, found)) if found else None
+            rows = _opening_order(case_id, account, currency, found) if found else None
             return rows if rows and _opens(case_id, rows[0], opening) else None
     return _closed(found, ledger_evidence(case_id, found))
 
@@ -801,6 +801,37 @@ def _withheld_balance(case_id, ids):
         return True
     _, _, _, chains = _ledger_segments(case_id, ids)
     return bool(_withheld_segments(case_id, chains, statements))
+
+
+def _opening_order(case_id, account, currency, found):
+    """A physical export may happen to close in another order at a tied time.
+
+    Never reverse a declared order to make the opening balance fit. Use the
+    numbered proof when it disagrees with a comparable counter. A later
+    unrelated break cannot veto an already independent balance proof.
+    A partial counter can rule an order out, never supply a missing step.
+    """
+    rows = _closed(found, ledger_evidence(case_id, found))
+    if not rows:
+        return _numbered(case_id, account, currency, found)
+    if len({row["trade_time"] for row in rows}) == len(rows):
+        return rows
+    from . import event_resolution
+    notes = event_resolution.ledger_metadata(case_id, list(found))
+    last = {}
+    for row in rows:
+        note = notes.get(str(row["id"])) or {}
+        if note.get("conflict"):
+            return None
+        if not note.get("posting_order") or note.get("order_basis") == BASIS:
+            continue
+        number = int(note["posting_order"])
+        for scope in note.get("order_scopes", ()):
+            key = scope, row["trade_time"].date()
+            if key in last and number <= last[key]:
+                return _numbered(case_id, account, currency, found)
+            last[key] = number
+    return rows
 
 
 def _numbered(case_id, account, currency, found):

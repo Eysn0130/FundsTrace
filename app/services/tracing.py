@@ -70,7 +70,9 @@ BATCH_STEP_LIMIT = 10
 # v42: a receipt that is the first record of its ledger states by its own balance what was there before it.
 # v44: a posting two joined exports print is read once there, and a ledger not read to its next balance proves nothing.
 # v46: finish the counter check on a cut day and honor declared order at the next balance (v45 was a trial).
-TRACE_POLICY = "trace-window-v46"
+# v47: respect a declared opening counter at tied times. The inventory
+# record of a retained unsupported attachment is not a possible posting.
+TRACE_POLICY = "trace-window-v47"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

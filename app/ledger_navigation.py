@@ -1071,9 +1071,18 @@ def waiting_rows(case_id, *, batch_id=None):
     """The rows of the case (or of one batch, withdrawn or not) the ledger does not post."""
     from . import balance_chain, table_import
     found, tables = [], {}
+    # A directory attachment has one inventory entry, not an unbooked
+    # posting. Preserve it in coverage and never apply this exception to
+    # a damaged statement, an unknown table or an unresolved source row.
     for row in db.q_raw(f"""with waiting as materialized (select r.* from import_records r
                 left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
                 where r.case_id=? and r.disposition in ('unresolved','review')
+                  and not coalesce(r.disposition='unresolved' and r.reason_code='unsupported_attachment'
+                      and r.source_row=1 and json_extract_string(r.details_json,'$.source_role')='attachment'
+                      and json_extract_string(r.details_json,'$.financial_effect')='undetermined'
+                      and exists (select 1 from import_members m where m.case_id=r.case_id
+                          and m.source_id=r.source_id and m.member_path=r.member_path
+                          and m.role='attachment' and m.row_count=1),false)
                   and {'o.active is distinct from false' if batch_id is None else 'o.batch_id=?'}),
             cells as (select i.source_id,i.record_no,count(distinct i.side)=2 told,
                     max(coalesce(nullif(i.account_value,''),nullif(i.card_value,''))) filter (where i.side='self') own,
