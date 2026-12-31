@@ -525,8 +525,15 @@ def _facts(rows, headers=HEADERS):
     """The facts of a table as decide reads them."""
     taken = []
     decide = table_amount_sign.decide
+
+    def capture(facts, *_, endpoint_rows=()):
+        # These single-account fixtures consult the ordinary balance ledger
+        # directly below. Never silently discard a second endpoint ledger.
+        assert not endpoint_rows
+        taken.extend(facts)
+
     try:
-        table_amount_sign.decide = lambda facts, *_: taken.extend(facts)
+        table_amount_sign.decide = capture
         table_import.parse(_csv(headers, rows), suffix=".csv", _amount_sign=True, _structure_reading=True)
     finally:
         table_amount_sign.decide = decide
