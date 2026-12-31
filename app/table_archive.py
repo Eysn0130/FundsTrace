@@ -2808,7 +2808,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                         part = reparse({"direction": {**fallback["base"]["direction"], **fallback["extra"]},
                                                         "status": fallback["base"]["status"]})
                                         if explicit:
-                                            part[table_import.statement_evidence.PLAN_FLAG] = True
+                                            part[table_import.statement_evidence.PLAN_FLAG] = explicit
                                         if interval_read:
                                             part[table_import.return_interval.PLAN_FLAG] = True
                                 finally:
@@ -2830,8 +2830,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:
                                 raise
-                        if part.pop(table_import.statement_evidence.PLAN_FLAG, None):
-                            plan[table_import.statement_evidence.PLAN_FLAG] = True
+                        if observed := part.pop(table_import.statement_evidence.PLAN_FLAG, None):
+                            plan[table_import.statement_evidence.PLAN_FLAG] = observed
                         if part.pop(table_import.return_interval.PLAN_FLAG, None):
                             plan[table_import.return_interval.PLAN_FLAG] = True
                         if part.pop(table_import.BALANCE_AFFECTED, None):

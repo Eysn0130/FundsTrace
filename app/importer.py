@@ -966,7 +966,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                 "unit-statement-reading-v3", "unit-statement-reading-v4",
                                                 "unit-statement-reading-v5", "unit-statement-reading-v6"}),
                    "return_interval": frozenset({"return-interval-v1"}),
-                   "statement_evidence": frozenset({"statement-evidence-v1"}),
+                   "statement_evidence": frozenset({"statement-evidence-v1", "statement-evidence-v2"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
                    "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2",

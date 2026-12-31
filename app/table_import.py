@@ -9198,7 +9198,7 @@ def source_readings(plan):
         # read by its own rules and records none).
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING
     if plan.get(statement_evidence.PLAN_FLAG):
-        readings[statement_evidence.RECEIPT_KEY] = statement_evidence.POLICY
+        readings[statement_evidence.RECEIPT_KEY] = statement_evidence.policy(plan[statement_evidence.PLAN_FLAG])
     if plan.get(return_interval.PLAN_FLAG):
         readings[return_interval.RECEIPT_KEY] = return_interval.POLICY
     if plan.get(same_ledger_repeat.PLAN_KEY):
@@ -17753,7 +17753,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
         plan[unit_statement_reading.PLAN_FLAG] = unit_read
         if declared[0]:
-            plan[statement_evidence.PLAN_FLAG] = True
+            plan[statement_evidence.PLAN_FLAG] = declared[0]
         if repeated[0]:
             plan[return_interval.PLAN_FLAG] = True
         if long_numbers[0]:

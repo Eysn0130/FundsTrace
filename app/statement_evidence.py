@@ -4,8 +4,9 @@ from contextvars import ContextVar
 import re
 import unicodedata
 
-VERSION = 1
-POLICY = "statement-evidence-v1"
+VERSION = 2
+POLICY = "statement-evidence-v2"
+PREVIOUS = "statement-evidence-v1"
 RECEIPT_KEY = "statement_evidence"
 PLAN_FLAG = "_read_statement_evidence"
 REPREVIEW = "statement_evidence_repreview"
@@ -17,7 +18,19 @@ _USED = ContextVar("statement_evidence_receipt", default=None)
 
 
 def saved(version):
-    return type(version) is int and version == VERSION
+    # True selects the current reader internally. Only strict numeric
+    # versions from a stored request may enable any reader.
+    if type(version) is not int:
+        return False
+    return 1 if version == 1 else version == VERSION
+
+
+def policy(mark):
+    if mark is True:
+        return POLICY
+    if type(mark) is int and mark == 1:
+        return PREVIOUS
+    raise ValueError("unknown statement evidence version")
 
 
 def active():
@@ -29,7 +42,7 @@ def reading(enabled):
     if enabled is None:
         yield
         return
-    token = _ACTIVE.set(enabled is True)
+    token = _ACTIVE.set(True if enabled is True else saved(enabled))
     try:
         yield
     finally:
@@ -49,7 +62,7 @@ def recording():
 def observed():
     used = _USED.get()
     if used is not None:
-        used[0] = True
+        used[0] = active()
 
 
 def denies(text):
@@ -206,6 +219,13 @@ class Scales:
                         continue
                 if stated and item.get("factor") != factor:
                     return candidates, "conflicting_unit", location + "，与原金额列的单位不同"
+                # A factor of one cancels an earlier scale. A caption alone
+                # cannot fill a missing row unit or assert that the amount
+                # column names CNY against an account with a different currency.
+                # Keep the actual cell/header checks and the earlier reader.
+                if active() is True and factor == 1:
+                    items.append(item)
+                    continue
                 items.append({**item, "unit": unit, "factor": factor, "unit_currency": "CNY"})
             updated[field] = items
         return updated, None, location

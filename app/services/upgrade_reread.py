@@ -385,13 +385,15 @@ from .cases import ServiceError
 # 104  return-interval-v1: retain a further payment when the two boundary balances prove it
 #      despite an extra printing of the reversal. Do not reinterpret frozen or restored evidence.
 # 105  statement-evidence-v1 checks the signed balance, reversal denial and the latest scoped unit.
-REREAD_GENERATION = 105
+# 106  statement-evidence-v2 keeps a yuan caption from filling blank per-row units
+#      or closing a disputed currency. Retain v1 for replay and one-click return.
+REREAD_GENERATION = 106
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {105: "646d10cb3e439d989a2873f8213742b9"}
+READINGS_PINNED = {106: "a6032cd97885ad8e85b212b9e76f67c8"}
 
 
 def readings_digest():

@@ -149,6 +149,72 @@ def test_current_units_survive_restart_and_remain_reversible(client, database, m
     assert total(database, case) == [] and total(database, copy) == expected
 
 
+@pytest.mark.parametrize("archive", [False, True])
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_registered_v1_scale_can_be_reread_and_returned_without_relabelling(
+        client, database, make_case, monkeypatch, archive, changed):
+    case = make_case("合成历史声明")
+    if changed:
+        from test_currency_told_by_account import HEAD as ACCOUNT
+        lines = [["单位：人民币元"], [*ACCOUNT.split(","), "币种", "账户名称"]]
+        for own, name, currency in [("001123450002", "合成甲", "CNY"), ("001123450001", "张三美金账户", "")]:
+            for day in (1, 2):
+                lines.append([f"2041-01-0{day} 09:01:30", own, "合成甲", f"00912345000{day}", "合成乙",
+                              "收", "10.00", f"{100 + day * 10}.00", currency, name])
+        raw = encoded(lines)
+    else:
+        raw = encoded(scale())
+    src = ("packet.zip", _zip("example.csv", raw)) if archive else ("example.csv", raw)
+    key = statement_evidence.RECEIPT_KEY
+    with monkeypatch.context() as old:
+        old.setattr(statement_evidence, "_ACTIVE", ContextVar("evidence_v1", default=1))
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 105)
+        old.setitem(imports._READING_GATES, key, (1, statement_evidence.REPREVIEW))
+        register(client, case, src)
+    stored = {imports.READINGS_KEY: {**imports._current_readings(), key: 1}}
+    assert imports._pending_readings(stored) == [key]
+    assert type(imports._explicit_statement(stored)) is int and imports._explicit_statement(stored) == 1
+    original = facts(database, case)
+    first = receipt(database, case)
+    expected = [("CNY", Decimal(a), incoming) for a, incoming in (("10.25", False), ("11", True),
+                                                                  ("12300", True), ("123400", False))]
+    if changed:
+        expected = [("CNY", Decimal("10.00"), False)] * 2
+    assert first[key] == "statement-evidence-v1" and total(database, case) == expected
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert receipt(database, case)[key] == "statement-evidence-v2"
+    revised = expected + ([("币种待定", Decimal("10.00"), False)] * 2 if changed else [])
+    assert total(database, case) == revised
+    assert upgrade_reread.run_pending()["reread"] == 0
+    if not changed:
+        # Rereading an unchanged case deliberately creates no undoable revision.
+        assert not status(client, case)["revert_available"]
+        assert facts(database, case)["flows"] == original["flows"]
+        return
+    assert status(client, case)["revert_available"]
+    cold_reopen(database)
+    assert total(database, case) == revised
+    revert_current(client, case).raise_for_status()
+    assert receipt(database, case) == first and facts(database, case) == original
+
+
+def test_only_the_previous_reading_can_lose_rows_under_a_disputed_yuan_caption():
+    from test_currency_told_by_account import _asked, _currencies, _plan
+
+    def read(rows):
+        with statement_evidence.reading(rows):
+            return _plan(",币种,账户名称", ["", "张三美金账户"], "单位：人民币元")
+
+    old = read(1)
+    assert not old["rows"]
+    assert table_import.source_readings(old)["statement_evidence"] == "statement-evidence-v1"
+    current = read(2)
+    assert _asked(current) and _currencies(current) == ["币种待定", "币种待定"]
+    assert [Decimal(row["amount"]) for row in current["rows"]] == [Decimal("10.00")] * 2
+    assert table_import.source_readings(current)["statement_evidence"] == "statement-evidence-v2"
+
+
 def test_reread_uses_current_scale_and_one_click_return(client, database, make_case, monkeypatch):
     case = make_case("合成历史单位")
     with previous(monkeypatch):
@@ -168,11 +234,12 @@ def test_reread_uses_current_scale_and_one_click_return(client, database, make_c
     assert facts(database, case) == before and receipt(database, case) == old
 
 
-@pytest.mark.parametrize("version", [None, 0, True, 1.0, "1", -1, 2])
+@pytest.mark.parametrize("version", [None, 0, True, False, 1.0, 2.0, "1", "2", -1, 3])
 def test_current_only_with_an_exact_reading(version):
     stored = {imports.READINGS_KEY: {**imports._current_readings(), statement_evidence.RECEIPT_KEY: version}}
     assert imports._pending_readings(stored) == [statement_evidence.RECEIPT_KEY]
-    assert not statement_evidence.saved(version) and statement_evidence.saved(1)
+    assert statement_evidence.saved(version) is False
+    assert statement_evidence.saved(2) is True
 
 
 @pytest.mark.parametrize("broken", ["foreign", "other", "masked", "conflict"])
