@@ -400,3 +400,20 @@ def test_csv_projection_has_an_independent_off_switch_and_preserves_exact_cells(
     with patch.object(native.module, "statement_fields", side_effect=MemoryError()):
         assert exact(run()) == exact(plain)
     assert table._WINDOW.get() is None
+
+
+@needs_native
+def test_current_book_flags_require_consistent_plain_posted_balance_evidence():
+    book = dict(names=str(HEADERS), type="", kinds=[], table=2, separate_books=True, posted_balance=True)
+    flags = dict(book=book, separate_books=True, posted_balance=True)
+    with window([line(0)]) as (rows, columns, reader):
+        assert reader is not None
+        expected = python_result(rows[0], columns, 1, overrides=flags)
+        actual = call(reader, rows[0], columns, 1, overrides=flags)
+        assert reader.accepted is not None
+        assert exact(actual[:2]) == exact(expected[:2])
+        for change in (dict(separate_books=1), dict(posted_balance=1), dict(posted_balance=False),
+                       dict(book={**book, "titled": "card"}), dict(book={**book, "posted_balance": False}),
+                       dict(book={**book, "credit": True}), dict(book={**book, "owed": True})):
+            call(reader, rows[0], columns, 1, overrides={**flags, **change})
+            assert reader.accepted is None

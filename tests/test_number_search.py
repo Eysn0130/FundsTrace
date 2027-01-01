@@ -286,7 +286,7 @@ def test_a_question_with_the_counts_is_a_form_of_its_own():
     # No model is shown the counts: they would speak for the party's account whatever the heading says.
     assert plain.text == counted.text
     assert counted.sha256 != plain.sha256 and counted.options == plain.options
-    assert import_columns.SECOND_BOOK_QUESTION == import_columns.COLUMN_VERSION + "+second-book-v2"
+    assert import_columns.SECOND_BOOK_QUESTION == import_columns.COLUMN_VERSION + "+second-book-v4"
     # Without the counts the present question is what it was.
     assert plain == import_columns.column_material(2, columns, ["counter_account"], second_book=None, **options)
     # Only the present question may carry them.

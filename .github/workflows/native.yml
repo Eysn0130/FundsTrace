@@ -10,9 +10,27 @@ on:
       - app/native.py
       - app/code_identity.py
       - app/import_staging.py
+      - app/importer.py
+      - app/statement_field_plan.py
+      - app/statement_currency.py
       - app/table_import.py
+      - app/table_archive.py
+      - app/table_structure_reading.py
+      - app/table_movement_units.py
+      - app/unit_captions.py
+      - app/unit_statement_reading.py
+      - app/table_status.py
+      - app/table_amount_sign.py
+      - app/reversal_spelling.py
+      - app/table_cancellations.py
+      - app/feedback_cancellations.py
+      - app/case_reversals.py
+      - app/two_ended_reversals.py
       - app/xlsx_cells.py
       - scripts/build_native.py
+      - scripts/test.py
+      - pyproject.toml
+      - tests/conftest.py
       - scripts/build_desktop_backend.py
       - desktop/host-policy.cjs
       - desktop/tests/backend-smoke.cjs
@@ -23,6 +41,13 @@ on:
       - tests/test_import_plan_staging.py
       - tests/test_details_pool_memory_policy.py
       - tests/test_staged_*.py
+      - tests/test_stage_batches_106.py
+      - tests/test_statement_field_plan_112.py
+      - tests/test_unit_scan_131.py
+      - tests/test_statement_report_status_238.py
+      - tests/test_reported_success_roles.py
+      - tests/test_reversal_spelling*.py
+      - tests/test_reversal_consumer_scope.py
       - tests/test_formula_results.py
       - tests/test_workflow_ui.py
       - tests/test_diagnostics.py
@@ -68,6 +93,25 @@ jobs:
         run: python -m pytest tests/test_native_staging.py tests/test_native_xlsx.py -q -rs
         env:
           FUNDS_TRACE_NATIVE: '1'
+      # Reuse this build. One shard per mode gives a digest of every collected ID, including parameters.
+      - name: Compare statement imports with and without the module
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          STATEMENT_TESTS: >-
+            tests/test_statement_field_plan_112.py tests/test_unit_scan_131.py
+            tests/test_stage_batches_106.py tests/test_staged_scan_165.py
+            tests/test_statement_report_status_238.py tests/test_reported_success_roles.py
+            tests/test_reversal_spellings.py tests/test_reversal_spelling_profiles.py
+            tests/test_reversal_spelling_delivery.py tests/test_reversal_consumer_scope.py
+        run: |
+          result=0
+          for mode in 1 0; do
+            FUNDS_TRACE_NATIVE="$mode" python scripts/test.py -p tests.test_native_workflow $STATEMENT_TESTS \
+              -q -rs --ci-shards 1 --ci-shard 1 --ci-shard-report "$RUNNER_TEMP/statements-$mode" || result=1
+          done
+          cat "$RUNNER_TEMP/statements-1" "$RUNNER_TEMP/statements-0"
+          cmp "$RUNNER_TEMP/statements-1" "$RUNNER_TEMP/statements-0"
+          exit "$result"
 
   # The import staging and workbook tests on the module, in parts of about 10 minutes.
   imports:

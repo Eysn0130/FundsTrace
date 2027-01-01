@@ -21,7 +21,8 @@ POLICY = "scoped-event-reference-v1"
 # v7: a word or zeros in the number cell join no two postings.
 # v8: a single posting whose other end is any number nothing explains is judged again beside its receipt.
 # v9 rechecks printed hours in a mixed bank and explicit-reference case.
-BANK_SUMMARY_POLICY = "scoped-source-postings-v9"
+# v10: recheck memberships after the currency-copy rule stopped suppressing disjoint originals.
+BANK_SUMMARY_POLICY = "scoped-source-postings-v10"
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"
@@ -35,7 +36,8 @@ HEADERS = {"issuer": "参考号机构", "channel": "参考号渠道", "business_
            "reference": "跨账簿事件参考号"}
 POST_BALANCE_HEADERS = frozenset(("交易后账面余额", "本笔交易后账面余额"))
 _MAX_FIELD = 128
-CACHE_VERSION = "event-observation-cache-v5"
+# v6: an earlier currency copy can be a separate observation on reopening.
+CACHE_VERSION = "event-observation-cache-v6"
 _CACHE_COLUMNS = ("case_id", "source_id", "record_no", "reference_key", "flow_id", "effective",
                   "payer_account", "payee_account", "self_account", "currency", "amount", "trade_time",
                   "source_typed", "typed_accounts", "evidence", "trade_time_utc")

@@ -195,8 +195,11 @@
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || selection.detail || selection.submission) return;
       const ids = $$('#ctxTbody .ctx-ck').filter(node => node.checked && !node.disabled).map(node => node.dataset.id);
       if (!ids.length) { syncContextSelection(); return; }
+      const range = selection.range;
+      const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
+      if (range?.notice || !contextEdgeIsCurrent(selection) || !ids.every(id => visible.delete(id))) return;
       const submission = selection.submission = {};
-      const current = () => contextIsCurrent(selection, context) && selection.submission === submission;
+      const current = () => contextIsCurrent(selection, context) && selection.submission === submission && selection.range === range;
       selection.phase = 'tracking'; status.textContent = '正在上图…'; syncContextSelection();
       try {
         const applied = await trackFlows(ids, { token: selection.data.review.token, current: () => current() && contextEdgeIsCurrent(selection) });

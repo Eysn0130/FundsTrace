@@ -135,6 +135,36 @@ def revoke(token, case_id, canvas_id):
             del _reviews[token]
 
 
+def clock_window(token, case_id, canvas_id, flow_ids, start, end):
+    """Filter the reviewed observations, before restricting money to the anchor directions.
+
+    Use the listing's complete active-source check. The single locator chosen for
+    display need not be the only print supporting an unqualified midnight.
+    """
+    review = _require(token, case_id, canvas_id)
+    if not set(flow_ids) <= review.flow_ids:
+        raise HTTPException(409, "核对窗口外的流水不能加入时段筛选")
+    try:
+        clause, limits, basis = transaction_time.window(start, end)
+    except (ValueError, TypeError, OverflowError):
+        raise HTTPException(422, "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
+    if not clause or len(limits) == 2 and limits[0] > limits[1]:
+        raise HTTPException(422, "请选择有效的交易时间区间")
+    where = "case_id=? and id in (select unnest(?::bigint[]))"
+    params = [case_id, flow_ids]
+    if basis == "utc" and not source_ledger.any_zoned(case_id, where, params):
+        raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
+    try:
+        selection, args, _ = source_ledger.visible_selection(case_id, where + " and " + clause, [*params, *limits])
+    except HTTPException as error:
+        if error.status_code != 422:
+            raise
+        # Insufficient precision is a normal third outcome, never an empty selection.
+        return {"state": "indeterminate", "message": error.detail}
+    found = {row["id"] for row in db.q_raw(f"select id from ({selection}) reviewed", args)}
+    return {"state": "resolved", "flow_ids": [str(key) for key in dict.fromkeys(flow_ids) if key in found]}
+
+
 def summary(token, case_id, canvas_id, flow_ids):
     review = _require(token, case_id, canvas_id)
     selected = set(flow_ids)
@@ -179,7 +209,23 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
             and session.sha256=s.sha256 and session.size_bytes=s.size_bytes
             and json_extract_string(session.result_json,'$.source_id')=s.source_id
             and json_extract_string(session.result_json,'$.batch_id')=cast(b.id as varchar)
-            and r.disposition in ('imported','duplicate')""" if cited else ""
+            """ if cited else ""
+    held = []
+    if cited and every_source:
+        # Qualified clicks keep every existing upload and receipt gate. Only the
+        # exact live D6 position can be an exception to its frozen disposition.
+        from . import case_database
+        flow_ids = list(flow_ids)
+        try:
+            checked = case_database.reopened_links(case_id, flow_ids)
+        except case_database.SnapshotError:
+            return []  # A damaged support cannot stand for an earlier qualified click.
+        if checked:
+            held = list(zip(*checked))
+    if cited:
+        extra = """or (r.flow_id,r.source_id,r.record_no,r.member_path,r.source_row) in (
+            select unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::bigint[]))""" if held else ""
+        registration += f"and (r.disposition in ('imported','duplicate') {extra})"
     unique_filter = "count(*) over (partition by r.flow_id)=1 and " if unique else ""
     preference = "(session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no"
     # During a multi-batch withdrawal the planner may hash the entire
@@ -212,7 +258,7 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
         left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
         {registration}
         {"" if every_source else f"qualify {unique_filter}row_number() over (partition by r.flow_id order by {preference})=1"}
-        order by r.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids), case_id])
+        order by r.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids), case_id, *held])
 
 
 def _review_table_summary(receipt):

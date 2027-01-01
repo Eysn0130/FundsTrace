@@ -175,3 +175,88 @@ it('explains incomparable time evidence without declaring a source contradiction
   expect(screen.getByText(/有区与未标时区的来源时间不可比较/)).not.toBeNull();
   expect(screen.queryByText(/同笔关联资料存在矛盾/)).toBeNull();
 });
+
+describe('day-bound source clocks', () => {
+  const cell = (column_index: number, column: string, raw: string, role = 'unspecified') => ({
+    column_index, column, raw, role, wall_clock: raw, basis: 'source_wall_clock', offset: null, utc: null,
+  });
+  const date = cell(1, '日期', '2026-05-01 00:00:00');
+  const clock = cell(2, '时间', '14:32:15');
+  const proof = { policy: 'source-time-roles-v3', ordinary_time_role: 'unspecified', values: [date, clock] };
+  const evidence = (value: unknown) => <SourceFieldEvidence details={{ source_time_evidence: JSON.stringify(value) }} />;
+
+  it.each([
+    [cell(1, '日期', '20260508'), cell(2, '时间', '上午10时')],
+    [date, clock], [date, cell(2, '时间', '090000')], [date, cell(2, '时间', '93005.0')],
+    [date, cell(2, '时间', '12：15：20')], [date, cell(2, '时间', '160000')], [date, cell(2, '时间', '上午10时')],
+  ])('keeps both unspecified cells literal, without combining the clocks (%o, %o)', (day, time) => {
+    const { container } = render(evidence({ ...proof, values: [day, time] }));
+    expect(screen.getByText('来源字段与校验依据')).toBeTruthy();
+    const entries = screen.getAllByRole('listitem', { hidden: true });
+    expect(entries.map(item => item.querySelector('code')?.textContent)).toEqual([day, time].map(item => JSON.stringify(item.raw)));
+    for (const [i, item] of [day, time].entries()) {
+      expect(entries[i].textContent).toContain('来源时间（角色未明确）');
+      expect(entries[i].textContent).toContain(`第 ${item.column_index} 列「${item.column}」`);
+    }
+    expect(container.textContent).toContain('交易时刻未证');
+    expect(container.textContent).not.toMatch(/交易时间|UTC瞬间|2026-05-01 14:32/);
+  });
+
+  it('keeps a posting proxy separate from the transaction and removes it on replacement', () => {
+    const posted = cell(1, '记账日期', '2026-05-01 10:00:00', 'posting');
+    const { container, rerender } = render(evidence({ ...proof, values: [posted] }));
+    expect(container.textContent).toContain('记账时间 · 第 1 列「记账日期」');
+    expect(screen.getByText(JSON.stringify(posted.raw))).toBeTruthy();
+    expect(container.textContent).not.toContain('交易时间');
+    rerender(evidence({ ...proof, policy: 'source-time-roles-v4' }));
+    expect(container.textContent).toBe('');
+  });
+
+  it.each([
+    { ordinary_time_role: 'posting' }, { ordinary_time_role: 'transaction' }, { ordinary_time_role: undefined },
+    { policy: 'source-time-roles-v30' }, { unexpected: true }, { values: 'not an array' },
+    ...[null, { ...clock, column_index: 0 }, { ...clock, column_index: 1 }, { ...clock, column_index: -1 },
+      { ...clock, column_index: 1.1 }, { ...clock, column_index: '2' }, { ...clock, column_index: 2 ** 54 },
+      { ...clock, column: null }, { ...clock, role: 'unknown' }, { ...clock, basis: undefined },
+      { ...clock, basis: 'other' }, { ...clock, utc: '2026-05-01T14:32:15.000000Z' },
+      { ...clock, offset: '+08:00' }, { ...clock, wall_clock: '00:00:00' }, { ...clock, raw: 143215 },
+      { ...clock, extra: true }].map(item => ({ values: [date, item] })),
+  ])('rejects a damaged record as a whole, including a broken competing cell (%o)', change => {
+    const { container } = render(evidence({ ...proof, ...change }));
+    expect(container.textContent).toBe('');
+  });
+
+  it.each([
+    ['+08:00', '+08:00', 'explicit_offset', '2026-05-01T02:00:00.000000Z'],
+    ['+0800', '+08:00', 'explicit_offset', '2026-05-01T02:00:00.000000Z'],
+    ['-00:00', '-00:00', 'unknown_offset', null],
+    ['+24:00', '+24:00', 'invalid_offset', null],
+  ])('retains a posting cell with offset %s only as a literal and refuses a changed instant', (suffix, offset, basis, utc) => {
+    const posted = cell(1, '记账日期', '2026-05-01 10:00:00', 'posting');
+    const entry = { ...posted, raw: posted.raw + suffix, offset, basis, utc };
+    const { container, rerender } = render(evidence({ ...proof, values: [entry] }));
+    expect(screen.getByText(JSON.stringify(entry.raw))).toBeTruthy();
+    expect(container.textContent).not.toContain('UTC瞬间');
+    rerender(evidence({ ...proof, values: [{ ...entry, utc: '2026-05-01T02:00:00.000001Z' }] }));
+    expect(container.textContent).toBe('');
+  });
+
+  it('keeps a limited, unbooked excerpt literal without turning the header into a role', () => {
+    const details = { source_time_evidence_limited: 'true', source_time_evidence: JSON.stringify({
+      ...proof, ordinary_time_role: null, values: [cell(2, '时间', '上午10时')],
+    }) };
+    const { container } = render(<SourceFieldEvidence details={details} expanded />);
+    expect(container.querySelector('details')?.open).toBe(true);
+    expect(container.textContent).toContain('来源时间（角色未明确） · 第 2 列「时间」');
+    expect(container.textContent).toContain('时间字段仅显示部分原值');
+    expect(container.textContent).not.toMatch(/10:00|11:00|交易时间/);
+  });
+
+  it('keeps the partial excerpt warning and independent fields when a clock record is unreadable', () => {
+    const { container } = render(<SourceFieldEvidence details={{ source_time_evidence: JSON.stringify({ ...proof, values: [date, null] }),
+      source_time_evidence_limited: 'true', source_field_evidence: JSON.stringify([{ role: 'amount', column: '交易金额', column_index: 6, raw: '12.34' }]) }} />);
+    expect(container.textContent).toContain('时间字段仅显示部分原值');
+    expect(container.textContent).toContain('第 6 列「交易金额」');
+    expect(container.textContent).not.toContain(date.raw);
+  });
+});

@@ -943,7 +943,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v26", "table-structure-reading-v27",
                                             "table-structure-reading-v28", "table-structure-reading-v29",
                                             "table-structure-reading-v30", "table-structure-reading-v31", "table-structure-reading-v32", "table-structure-reading-v33", "table-structure-reading-v34",
-                                            "table-structure-reading-v35"}),
+                                            "table-structure-reading-v35", "table-structure-reading-v36", "table-structure-reading-v37"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -967,7 +967,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v24+unmapped-source-reference-v5",
                                                   "posting-identity-v25+unmapped-source-reference-v5",
                                                   "posting-identity-v26+unmapped-source-reference-v5",
-                                                  "posting-identity-v27+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v27+unmapped-source-reference-v5",
+                                                  "posting-identity-v28+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -982,7 +983,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                                              "amount-sign-reading-v24", "amount-sign-reading-v25",
                                              "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28",
-                                             "amount-sign-reading-v29", "amount-sign-reading-v30", "amount-sign-reading-v31"}),
+                                             "amount-sign-reading-v29", "amount-sign-reading-v30", "amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
@@ -994,7 +995,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2",
                                                 "unit-statement-reading-v3", "unit-statement-reading-v4",
                                                 "unit-statement-reading-v5", "unit-statement-reading-v6", "unit-statement-reading-v7",
-                                                "unit-statement-reading-v8", "unit-statement-reading-v9"}),
+                                                "unit-statement-reading-v8", "unit-statement-reading-v9", "unit-statement-reading-v10"}),
                    "return_interval": frozenset({"return-interval-v1", "return-interval-v2", "return-interval-v3",
                                                  "return-interval-v4", "return-interval-v5", "return-interval-v6"}),
                    "statement_evidence": frozenset({"statement-evidence-v1", "statement-evidence-v2"}),

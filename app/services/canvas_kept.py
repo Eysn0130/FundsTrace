@@ -778,6 +778,9 @@ def read(facts):
         rest = "本方付款" if requested.side == "payer" else "本方收款"
     for clause in _clauses(facts, rest if requested.side or requested.drawing or requested.currency or requested.days else words):
         ask = _clause(facts, clause, True)
+        if facts.within and "way" not in ask.held:
+            side = facts.within
+            ask.add(Condition("way", "上一次的收付方向", lambda one, side=side: one.given.get(side) == "本方", {side: "本方"}))
         if days := requested.days:
             try:
                 spans = tuple(canvas_dates.ranges(days, *facts.books))
@@ -921,6 +924,55 @@ def selection(facts):
     if facts.repeat:
         return facts.repeat.selection
     return scoped_words(facts)[0]
+
+
+def answered_side(facts):
+    """Only a whole, single direction can be narrowed without repeating earlier filters."""
+    if (len(facts.searches) != 1 or facts.documents or facts.flows or facts.drawing or facts.repeat
+            or facts.within or facts.literal_memo or facts.exclusions or facts.pieces or facts.cut
+            or facts.unlisted or facts.most or facts.nothing or facts.lost or facts.undated or facts.late):
+        return ""
+    search, = facts.searches
+    side = next((key for key in ("payer", "payee") if search.given.get(key) == "本方"), None)
+    if (not side or search.days is not None or search.timed or search.block not in facts.found()
+            or dict(search.holds()) != {side: "本方"} or search.given.get("by") not in (None, "对方", "不分组")):
+        return ""
+    asks = read(facts)
+    if len(asks) != 1 or asks[0].held.keys() - {"way", "by"} or len(asks[0].held.get("way", ())) != 1:
+        return ""
+    return side if asks[0].held["way"][0].fill == {side: "本方"} else ""
+
+
+def ranked_followup(words):
+    from .canvas_flows import _asked_order
+    text = re.sub(r"\s+", "", words)
+    return bool(re.match(r"(?:请|帮我|查一下|找出|只看)*(?:其中|这些(?:流水|交易|款项)中|从中)", text)
+                and _asked_order(text))
+
+
+def refinement(facts):
+    """Read a ranking within the previous direction. Never drop a qualification to get a result."""
+    asks = read(facts)
+    if len(asks) != 1:
+        return None
+    ask, side = asks[0], facts.within
+    if (ask.unread or ask.numbers or ask.either or ask.combined or "order" not in ask.held
+            or ask.held.keys() - {"order", "way", "people", "currency"}
+            or any(len(group) != 1 for group in ask.held.values())):
+        return None
+    if ("way" not in ask.held or ask.held["way"][0].fill != {side: "本方"}
+            or "currency" in ask.held and not selection(facts).currency):
+        return None
+    given = {side: "本方", **ask.held["order"][0].fill}
+    if "people" in ask.held:
+        person = ask.held["people"][0]
+        name = person.fill.get("party")
+        if not name or facts.known.get(person.words) != [name] or name in facts.holders:
+            return None
+        given["payee" if side == "payer" else "payer"] = name
+    if re.search("原件|原格|原始记录", facts.question):
+        given["original"] = True
+    return given
 
 
 def requested_range(facts):

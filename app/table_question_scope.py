@@ -7,6 +7,7 @@ A choice at a heading never applies to another declaration below that heading.
 from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
+import hashlib
 import json
 import re
 
@@ -19,6 +20,8 @@ SCALE = "table_question_scale"
 ALSO_OWNER = "table_question_also_account"
 ALSO_SCALE = "table_question_also_unit"
 DETAILS = frozenset((OWNER, SCALE, ALSO_OWNER, ALSO_SCALE))
+_OWNER_SCOPE = re.compile(
+    r"[1-9][0-9]{0,8}/(?:(?:file|sheet)/[0-9]{12,25}|(?:above|label|runs_on|pair|unsaid)/[0-9]{1,9})")
 
 
 def account_question(details):
@@ -31,32 +34,181 @@ def account_question(details):
     return None
 
 
+# The order of the roles in table_import._question_cells, not the order of
+# columns on a sheet. A sheet can put its direction before its amount.
+_ROLES = ("amount", "income", "expense", "flag", "balance_before", "balance", "summary", "channel")
+_SECONDARY = {ALSO_OWNER: (OWNER, "account"), ALSO_SCALE: (SCALE, "unit")}
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("原格或问题的字段重复")
+    return result
+
+
+def _question(text, table):
+    """Read only a bounded v1 question next to a v36 secondary anchor."""
+    from . import table_import as source
+    if not isinstance(text, str) or len(text) > 8192 or len(text.encode()) > 8192:
+        raise ValueError
+    item = json.loads(text, object_pairs_hook=_unique)
+    if (not sign.valid_question(text)
+            or set(item) - {"table"} != {"field", "policy", "candidates", "cells", "reason", "rules"}
+            or "table" in item and (type(item["table"]) is not int or item["table"] != table)
+            or item["rules"] != ["column", "flag_and_sign", "balance_chain"]
+            or not isinstance(item["reason"], str) or not item["reason"].strip()
+            or len(set(item["candidates"])) != len(item["candidates"])):
+        raise ValueError
+    for cell in item["cells"]:
+        if (not isinstance(cell, dict) or set(cell) != {"role", "column", "heading", "raw"}
+                or type(cell["column"]) is not int or not 1 <= cell["column"] <= source.MAX_COLUMNS
+                or not all(isinstance(cell[key], str) for key in ("role", "heading", "raw"))):
+            raise ValueError
+    return item
+
+
+def _owner_reason(kind):
+    from . import table_import as source
+    return {"file": source.NAMED_OWN_REASON, "sheet": source.NAMED_OWN_REASON,
+            "label": source.UNSAID_LABEL_REASON, "runs_on": source.RUNS_ON_REASON,
+            "pair": source.OWN_PAIR_REASON, "unsaid": source.UNSAID_OWN_REASON,
+            "above": source.OTHER_ACCOUNT_REASON}[kind]
+
+
+def _valid_choices(item, details):
+    if item["field"] == "account":
+        return (set(item["candidates"]) == {"statement", "dealings"}
+                and item["reason"] == _owner_reason(details[OWNER].split("/")[1]))
+    # A qualifier beside a plain yuan declaration can itself need review.
+    # The other alternative can be the literal caption, not a known multiplier.
+    other = set(item["candidates"]) - {"元"}
+    if len(other) > 1:
+        return False
+    unit = next(iter(other), "元")
+    return bool(unit.strip()) and (f"写明单位是{unit}，" in item["reason"]
+                                    or f"金额可能都以{unit}为单位" in item["reason"])
+
+
+def _secondary_valid(details, table):
+    """Check what the row actually retains. A status-only primary has no amount excerpt to compare."""
+    primary = _question(details[sign.QUESTION], table)
+    samples = []
+    if primary["field"] in ("account", "unit"):
+        if ("table" not in primary or not _valid_choices(primary, details)
+                or (OWNER if primary["field"] == "account" else SCALE) not in details):
+            return False
+        samples.append(primary)
+    for key, (marker, field) in _SECONDARY.items():
+        if key not in details:
+            continue
+        item = _question(details[key], table)
+        if (marker not in details or "table" not in item or item["field"] != field
+                or primary["field"] == field or not _valid_choices(item, details)):
+            return False
+        samples.append(item)
+
+    # Both scoped controls sample the same candidates. The byte budget in
+    # _Question.put can trim different numbers of whole cells from the end.
+    shared = [cell for cell in primary["cells"] if cell["role"] in _ROLES]
+    longest = max((item["cells"] for item in samples), key=len)
+    for item in samples:
+        cells = item["cells"]
+        if cells != longest[:len(cells)]:
+            return False
+        # A cell that fits beside both questions cannot disappear from one.
+        witness = longest or shared
+        if len(cells) < len(witness):
+            extended = sign.question(item["candidates"], witness[:len(cells) + 1], item["reason"],
+                                     field=item["field"], table=table)
+            if len(extended.encode()) <= 8192:
+                return False
+    # Repeated headings can be legitimate. Compare positions, never a map
+    # keyed by the heading, and require the same order for shared excerpts.
+    original = {c["column"]: (i, c) for i, c in enumerate(shared)}
+    if any(original[c["column"]][1] != c for c in shared):
+        return False
+    # A stored clock cites its physical heading independently. Its formatted
+    # time may legitimately differ from the text of the underlying value.
+    times = json.loads(details["source_time_evidence"])["values"] if "source_time_evidence" in details else ()
+    headings = {c["column_index"]: c["column"] for c in times}
+    roles = {c["role"] for c in shared}
+    seen, previous, last = set(), -1, -1
+    for cell in longest:
+        role, column = cell["role"], cell["column"]
+        if role not in _ROLES or _ROLES.index(role) < previous or column in seen:
+            return False
+        previous = _ROLES.index(role)
+        seen.add(column)
+        if headings.get(column) and cell["heading"] and headings[column] != cell["heading"]:
+            return False
+        if column in original:
+            position, witness = original[column]
+            if witness != cell or position <= last:
+                return False
+            last = position
+        elif role in roles:
+            return False
+    return True
+
+
 def valid(details, row):
     """Package boundary. Scope markers can withhold certainty, never supply evidence or change a booking."""
-    if any(not isinstance(details[key], str) for key in DETAILS.intersection(details)):
+    if (type(row) is not int or row <= 0 or not isinstance(details, dict)
+            or any(not isinstance(details[key], str) for key in DETAILS.intersection(details))):
         return False
-    if OWNER in details and not re.fullmatch(
-            r"[1-9][0-9]{0,8}/(?:(?:file|sheet)/[0-9]{12,25}|(?:above|label|runs_on|pair|unsaid)/[0-9]{1,9})", details[OWNER]):
+    if OWNER in details and not _OWNER_SCOPE.fullmatch(details[OWNER]):
         return False
     if SCALE in details and not re.fullmatch(r"[1-9][0-9]{0,8}", details[SCALE]):
         return False
     try:
         header = json.loads(details.get("source_ledger_evidence") or "{}").get("header_scope")
+        if header is not None and type(header) is not int:
+            return False
         if OWNER in details:
             _, kind, origin = details[OWNER].split("/")
             if kind in ("file", "sheet"):
                 cell = json.loads(details[structure.DETAIL_FIELD])["own_account"]
                 if cell["source"] != ("文件名" if kind == "file" else "工作表名") or cell["value"] != origin:
                     return False
+            elif kind in ("above", "label", "runs_on"):
+                from . import table_import as source
+                cell = json.loads(details[structure.DETAIL_FIELD])["own_account"]
+                if (type(cell["row"]) is not int or str(cell["row"]) != origin or not 0 < cell["row"] < row
+                        or type(cell["column"]) is not int or not 1 <= cell["column"] <= source.MAX_COLUMNS):
+                    return False
+        for key in (OWNER, SCALE):
+            if key in details:
+                table = int(details[key].split("/")[0])
+                if table >= row or header is not None and header != table:
+                    return False
+                header = table
+        if ALSO_OWNER in details or ALSO_SCALE in details:
+            return details.get("source_row") == str(row) and _secondary_valid(details, header)
+        return True
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return False
-    for key, extra, name in ((OWNER, ALSO_OWNER, "account"), (SCALE, ALSO_SCALE, "unit")):
-        if key in details:
-            table = int(details[key].split("/")[0])
-            if table >= row or header is not None and header != table:
-                return False
-        if extra in details and (key not in details or sign.QUESTION not in details or not sign.valid_question(details[extra])
-                                 or json.loads(details[extra])["field"] != name or json.loads(details[extra]).get("table") != table):
+
+
+def valid_position(details, header, path, member_digest, source_digest):
+    """Verify the member and header observed by the package reader, after valid()."""
+    from . import table_import as source
+    if type(header) is not int or any(details[marker].split("/")[0] != str(header)
+                                      for marker in (OWNER, SCALE) if marker in details):
+        return False
+    # A standalone workbook binds each sheet title and ordinal to the
+    # workbook digest. In an archive the outer digest is not that workbook.
+    if match := re.fullmatch(r"worksheets/([0-9]{4})", path):
+        title, number = details.get("sheet"), int(match[1])
+        if (not isinstance(title, str) or not 1 <= number <= source.MAX_SHEETS
+                or source.xlsx_member_digest(source_digest, number, title) != member_digest):
+            return False
+    # bind_families records the position relative to the innermost archive.
+    # A directory can also have a .zip suffix, so retain the full-path option.
+    fingerprint = details.get("family_member_sha256")
+    if fingerprint is not None and hashlib.sha256(path.encode()).hexdigest() != fingerprint:
+        within = re.split(r"(?i)\.(?:zip|rar|7z)/", path)[-1]
+        if within == path or hashlib.sha256(within.encode()).hexdigest() != fingerprint:
             return False
     return True
 
@@ -187,7 +339,9 @@ class Questions:
         self.totals = {}
         self.targets = targets
         self.given, self.unbound = {}, {}
+        self.readings, self.expected = readings, {}
         if readings and readings.table_accounts:
+            from .table_import import ModelColumnError
             local = {member_path(sheet["path"]): sheet["path"] for sheet in sheets}
             for (path, header, *scope), answer in readings.table_accounts.items():
                 if path not in local:
@@ -198,8 +352,19 @@ class Questions:
                     # question before replay, never infer a scope from a name.
                     self.unbound[place] = answer
                     continue
-                if value := (scope[0].split("/", 1)[1] if scope else resolved.get(place)):
-                    self.given[self._key(*place, value)] = answer
+                if scope:
+                    if (len(scope) != 2 or not isinstance(scope[0], str) or not _OWNER_SCOPE.fullmatch(scope[0])
+                            or not scope[0].startswith(f"{header}/") or type(scope[1]) is not int or scope[1] <= header):
+                        raise ModelColumnError("本方账号问题的原表区已变化，请刷新后核对")
+                    value = scope[0].split("/", 1)[1]
+                    self.expected[(*place, value, scope[1])] = (path, header, *scope)
+                else:
+                    value = resolved.get(place)
+                if value:
+                    key = self._key(*place, value)
+                    if key in self.given or answer not in ("statement", "dealings"):
+                        raise ModelColumnError("原表同一账号有多项答复，请重新核对")
+                    self.given[key] = answer
 
     @staticmethod
     def _key(path, header, scope):
@@ -207,7 +372,7 @@ class Questions:
             return None, None, scope
         return path, None if scope.startswith("sheet/") else header, scope
 
-    def owner(self, path, headers, above, columns, book, result):
+    def owner(self, path, headers, above, columns, book, result, row):
         """Identify where this payment took its own number, independently of its direction."""
         from . import owed_tables, table_import as source
         if not headers or not book or not result or not result.get("self_account"):
@@ -229,10 +394,14 @@ class Questions:
         else:
             return None
         origin = cell["value"] if kind in ("file", "sheet") else cell.get("row", 0)
-        return self._key(path, headers[-1], f"{kind}/{origin}")
+        scope = f"{kind}/{origin}"
+        if self.expected and (answer := self.expected.pop((path, headers[-1], scope, row), None)):
+            # A file-wide answer can remove earlier rows, but its own
+            # physical member, header and declaration must still be seen.
+            self.readings.met.add(("owner", answer))
+        return self._key(path, headers[-1], scope)
 
     def account(self, record, key, header, row, candidates, result):
-        from . import table_import as source
         if key is None:
             if (self.names and result and result.get("self_account")
                     and (number := structure.number_key(result["self_account"])) in self.names):
@@ -242,11 +411,7 @@ class Questions:
             return
         kind, _ = key[2].split("/")
         if key not in self.owners:
-            reason = {"file": source.NAMED_OWN_REASON, "sheet": source.NAMED_OWN_REASON,
-                      "label": source.UNSAID_LABEL_REASON, "runs_on": source.RUNS_ON_REASON,
-                      "pair": source.OWN_PAIR_REASON, "unsaid": source.UNSAID_OWN_REASON,
-                      "above": source.OTHER_ACCOUNT_REASON}[kind]
-            self.owners[key] = _Question("account", {"statement", "dealings"}, reason)
+            self.owners[key] = _Question("account", {"statement", "dealings"}, _owner_reason(kind))
         ask = self.owners[key]
         record[OWNER] = key, header
         if kind == "above" and result.get("payer_account") and result.get("payee_account"):
@@ -316,7 +481,10 @@ class Questions:
     def finish(self, records):
         """Choose each question from surviving rows only. Return any missing sample positions for one bounded replay."""
         from . import statement_evidence
-        if not (self.owners or self.scales or self.names):
+        from .table_import import ModelColumnError
+        if self.expected:
+            raise ModelColumnError("本方账号问题的原行已变化，请刷新后核对")
+        if not (self.owners or self.scales or self.names or self.unbound):
             return None, set()
         if any(not ask.reason for ask in self.scales.values()):
             self._check_totals(records)
@@ -361,11 +529,13 @@ class Questions:
             header = record[OWNER][1]
             place = record["member_path"], header
             if place in self.unbound and resolved.setdefault(place, key[2]) != key[2]:
-                raise ValueError("本表有多项账号疑问，须指定原行")
+                raise ModelColumnError("本表有多项账号疑问，须指定原行")
             if (number := record["record_no"]) in ask.samples:
                 ask.put(header)
             else:
                 missing.add((ask.kind, number))
+        if self.unbound.keys() != resolved.keys():
+            raise ModelColumnError("本方账号问题的原表区已变化，请重新核对")
         for record in records:
             record.pop(SCALE, None)
             record.pop("_other_named", None)

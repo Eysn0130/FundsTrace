@@ -50,6 +50,7 @@ class _Read:
     facts: canvas_flows.Facts
     originals: frozenset[str]
     turn: int
+    side: str = ""
 
 
 @dataclass(frozen=True, repr=False)
@@ -76,6 +77,7 @@ class _Task:
         self.lookup_question = None
         self.redirected = None
         self.prior = None
+        self.prior_side = self.answered_side = ""
         self.rounds = {}  # How often each tool was asked for what it had given.
         self.canvas = canvas
         self.expiry = monotonic() + 1800
@@ -155,7 +157,7 @@ class _Task:
         # Keep neither its tool callback nor a chain of previous answers.
         saved = self.facts.kept()
         saved.update(carry=None, earlier=None)
-        return _Read(canvas_flows.Facts(**saved), frozenset(self.sources), self.turn)
+        return _Read(canvas_flows.Facts(**saved), frozenset(self.sources), self.turn, self.answered_side)
 
     def verify(self):
         # Only the shared original-cell reader produces this receipt. Recheck
@@ -190,7 +192,17 @@ class _Task:
     def _reference(self):
         """History is for display. Only an immediately preceding, complete answer can be read again."""
         facts = self.facts
-        issue = canvas_scope.previous(canvas_asked.book_words(facts), self.prior)
+        words = canvas_asked.book_words(facts)
+        if canvas_kept.ranked_followup(words):
+            if (not self.prior_side or facts.repeat or facts.pieces or facts.literal_memo or facts.exclusions
+                    or not facts.within and (facts.used or not facts.earlier)):
+                return canvas_scope.PREVIOUS
+            facts.within = self.prior_side
+            self.sources.update(self.inherited)
+            return ""
+        if facts.within:
+            return canvas_scope.PREVIOUS
+        issue = canvas_scope.previous(words, self.prior)
         if issue is None:
             return canvas_scope.PREVIOUS if facts.repeat else ""
         if issue or facts.literal_memo or facts.exclusions or any(canvas_asked.input_files(facts)):
@@ -213,6 +225,7 @@ class _Task:
                     or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL, case_database_review.EXPORT_TOOL)
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
+            self.answered_side = ""
             if "question" in params:
                 self.facts.ask(params["question"][:2000])
             issue = _missing_scope(self.facts) or self._reference()
@@ -227,7 +240,7 @@ class _Task:
                     issue = issue or "重试时提问的范围已变化，请重新提问后导出。"
             if params["name"] == case_database_review.QUERY_TOOL and (
                     selection.drawing or selection.currency or selection.days or canvas_asked.excludes(self.facts) or selection.separate or issue
-                    or self.facts.literal_memo or self.facts.repeat):
+                    or self.facts.literal_memo or self.facts.repeat or self.facts.within):
                 # An arbitrary SQL query sees the whole case. If the model
                 # stops here, a fully understood selection can still be read.
                 if not issue:
@@ -246,7 +259,7 @@ class _Task:
                 # Before the model is asked at all: what the program can tell without it.
                 text = canvas_claims.nothing_there(self.case_id, self.facts.worded)
                 return {"content": [{"type": "text", "text": text}], "library": not text and canvas_claims.in_library(self.case_id, self.facts, params.get("question", ""))}
-            first = "" if params["arguments"].get("late") is True else self._ahead()
+            first = "" if self.facts.within or params["arguments"].get("late") is True else self._ahead()
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
@@ -269,7 +282,7 @@ class _Task:
                     return {"content": [{"type": "text", "text": said}]}
                 if late and not (self.facts.blocks or self.facts.unfinished or self.facts.unread):
                     return {"content": [{"type": "text", "text": ""}]}
-                if self.facts.repeat and not self.facts.settled:
+                if (self.facts.repeat or self.facts.within) and not self.facts.settled:
                     self._run("case_db_summary", {})
                     if not self.facts.settled:
                         return {"content": [{"type": "text", "text": canvas_scope.PREVIOUS}]}
@@ -326,11 +339,16 @@ class _Task:
                     self._complete()
                 answer = canvas_answer.answer(self.facts, said, other)
                 facts = self.facts
-                if (facts.complete_rows and not (other or late or facts.unfinished or facts.refused or facts.unread)
+                if (not (other or late or facts.unfinished or facts.refused or facts.unread)
                         and len(facts.searches) == 1 and facts.searches[0].block in answer):
-                    words, exact, _, whole = canvas_kept.told(facts)
-                    if whole and not words and facts.searches[0].block in exact:
-                        facts.delivered = facts.complete_rows
+                    # A grouped answer can prove a direction without listing individual rows.
+                    # It never grants the separate right to repeat or export those rows.
+                    side = canvas_kept.answered_side(facts)
+                    if side or facts.complete_rows:
+                        words, exact, _, whole = canvas_kept.told(facts)
+                        if whole and not words and facts.searches[0].block in exact:
+                            facts.delivered = facts.complete_rows
+                            self.answered_side = side
                 return {"content": [{"type": "text", "text": answer}]}
             if self.facts.nowhere and not first:
                 self.more -= 1
@@ -569,6 +587,8 @@ class CanvasQueries:
                 if (earlier and task.facts.earlier and self.latest.get(session) == earlier.turn
                         and task.facts.generation in (earlier.facts.generation, earlier.facts.generation + 1)):
                     task.prior = earlier.facts.delivered
+                    if task.facts.generation == earlier.facts.generation + 1:
+                        task.prior_side = earlier.side
                 if self.latest.get(session, -1) < task.turn:
                     self.latest.pop(session, None)
                     self.latest[session] = task.turn
@@ -650,7 +670,7 @@ class CanvasQueries:
         with self.lock:
             if not task.active() or self.tasks.get(grant) is not task:
                 raise HTTPException(409)
-            if task.facts.repeat and self.latest.get(task.key[2]) != task.turn:
+            if (task.facts.repeat or task.facts.within) and self.latest.get(task.key[2]) != task.turn:
                 task.closed.set()
                 raise HTTPException(409)
             # Another window may still own a live prompt. Let it finish without

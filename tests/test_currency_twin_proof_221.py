@@ -330,3 +330,150 @@ def test_every_standing_print_and_competitor_counts(database, make_case):
         put(33, "1.15", unknown, nine, source="descending")
         assert _twins(case) == _twins(None) == {
             (30, 30, "CNY"), (31, 31, "CNY"), (32, 31, "CNY"), (33, 30, "CNY")}
+
+
+# Temporary replay of the assigned query.
+def _old_twins(case=None):
+    """(case_id, flow_id, kept_id, currency): the prints of one posting of which some write a currency nobody can
+    read (01) and another original names it. The one read first is kept, so that what the user drew or judged of it
+    stands, and reads the currency named; the others are not counted.
+
+    The same own account, moment, amount, balance and way, out of no common original, and a transaction number or a
+    clock to tell it by: two accounts of one number may open with the same sum on one day. A file of an archive and a
+    table of a workbook are originals of their own, as they are uploaded one by one. One without a number is
+    one with a number where nothing else is alike, and one without a balance is one with a balance where the other
+    party and the summary are as well, as between prints of one currency (import_posting_overlap). Several alike in
+    one original are matched one to one with another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
+    withdrawing one gives the others back."""
+    from app.principal_ledger import KNOWN_CURRENCIES
+    known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
+    chosen = f"and f.case_id={case}" if case is not None else ""
+    facts = ("coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,amount,balance,"
+             "f.self_account=f.payer_account paid,coalesce(trade_no,'') number,"
+             "trade_time<>date_trunc('day',trade_time) clocked,f.payer_account,f.payee_account,"
+             "coalesce(f.payer_name,'') payer,coalesce(f.payee_name,'') payee,coalesce(f.summary,'') said")
+    keys = "case_id,own,moment,zoned,amount,paid"
+    spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
+    records = f"(select * from import_records where case_id={case})" if case is not None else "import_records"
+    # A posting printed in several files is judged beside the rows of each of them: alone where it is so in all.
+    placed = f"""select * exclude(source_id,member_path,nth,alone,single),max(nth) nth,bool_and(alone) alone,bool_and(single) single
+          from (select *,row_number() over (partition by {keys},balance,number,named,source_id,member_path order by id) nth,
+            count(*) over (partition by {keys},balance,named,source_id,member_path)=1 alone,
+            count(*) over (partition by {keys},named,source_id,member_path)=1 single
+          from (select p.*,o.source_id,o.member_path from"""
+    printed = """(select distinct * from print_files) o
+            on o.case_id=p.case_id and o.flow_id=p.id)) group by all"""
+    # Each file of an upload, each table of a workbook is an original of its own. The files come by the flows' own
+    # links, never by source: every record of one would meet every record of it. The records stream past the links.
+    return f"""
+        with open_rows as materialized (
+          select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
+            where upper(trim(coalesce(f.currency,''))) not in {known} and trim(coalesce(f.currency,''))<>'' and amount>0
+              and coalesce(f.self_account,'')<>'' and trade_time is not null
+              and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}
+        ), named_rows as materialized (
+          select p.* from (select f.case_id,f.id,coalesce(s.account,f.self_account) own,f.currency named,{facts} from flows f {spelled}
+            where f.currency in {known} and exists (select 1 from open_rows) {chosen}) p
+            semi join open_rows w using({keys})
+        ), print_links as materialized (
+          select l.case_id,l.flow_id,l.source_id,l.source_row from flow_sources l
+          semi join (select case_id,id from open_rows union all select case_id,id from named_rows) p
+            on p.case_id=l.case_id and p.id=l.flow_id
+        ), print_files as materialized (
+          select l.case_id,l.flow_id,l.source_id,coalesce(r.member_path,'') member_path from {records} r
+          right join print_links l on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+        ), open_prints as materialized (
+          {placed} open_rows p left join {printed}
+        ), named_prints as materialized (
+          {placed} named_rows p left join {printed}
+        ), print_pairs as materialized (
+          select o.case_id,o.id flow_id,n.id named_id,n.named currency from open_prints o join named_prints n using({keys})
+          where o.balance=n.balance and (o.number=n.number and o.nth=n.nth
+              or (o.number='')<>(n.number='') and o.clocked and o.alone and n.alone)
+            or (o.balance is null)<>(n.balance is null) and o.clocked and o.single and n.single
+              and (o.number=n.number or o.number='' or n.number='') and (o.payer_account,o.payee_account,o.payer,o.payee,o.said)
+                is not distinct from (n.payer_account,n.payee_account,n.payer,n.payee,n.said)
+        ), print_origins as materialized (
+          select p.case_id,p.flow_id,p.named_id,a.source_id,a.member_path from print_pairs p
+          join print_files a on a.case_id=p.case_id and a.flow_id=p.flow_id
+        ), one_original as materialized (
+          select distinct p.case_id,p.flow_id,p.named_id from print_origins p
+          join print_files b on b.case_id=p.case_id and b.flow_id=p.named_id and b.source_id=p.source_id and b.member_path=p.member_path
+        ), one_posting as materialized (
+          select case_id,flow_id,min(named_id) named_id,min(currency) currency from print_pairs p
+          anti join one_original s using(case_id,flow_id,named_id)
+          group by case_id,flow_id having count(distinct currency)=1
+        ), its_prints as materialized (
+          select case_id,named_id,flow_id,currency from one_posting
+          union select case_id,named_id,named_id,currency from one_posting
+        )
+        select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
+
+
+@pytest.mark.parametrize("bank", [False, True], ids=["explicit", "mixed-bank"])
+def test_old_priced_case(client, database, make_case, monkeypatch, bank):
+    from test_bank_posting_pairs import add_source, encoded, entries
+    from app import analysis_snapshot, event_resolution
+    from test_disjoint_hours_138 import questions
+    from test_event_import import csv_rows
+    from test_incremental_ledger_113 import book, payment
+
+    with monkeypatch.context() as old:
+        old.setattr(source_ledger, "open_currency_twins_sql", _old_twins)
+        old.setattr(source_ledger, "_program", lambda: "prior-synthetic-program")
+        old.setattr(event_resolution, "CACHE_VERSION", "event-observation-cache-v5")
+        old.setattr(event_resolution, "BANK_SUMMARY_POLICY", "scoped-source-postings-v9")
+        _reopen(database)
+        case = make_case("SYN old dispute")
+        for number, (clock, direction, balance, token) in enumerate([
+                ("上午9时", "出", "87.66", "CNY"), ("上午10时", "出", "87.66", "SYN-UNREAD"), ("上午10时", "进", "", "CNY")]):
+            register(client, case, (f"p{number}.csv", lines(HEADER, [*row(clock, direction), balance, token])))
+        assert account_identity.wait_idle(45)
+        assert len(_twins(case)) == 2
+        assert len(questions(case)) == 1
+        price = make_case("SYN old event")
+        payer, recipient = payment(1, payer="6200000000000001", payee="6200000000000002")
+        for item in (payer, recipient):
+            item["交易时间"] = "2026-02-01 09时"
+        rival = dict(payer, 交易时间="2026-02-01 15时", 交易币种="SYN-UNREAD")
+        book(client, price, ("a.csv", csv_rows([payer, recipient])))
+        book(client, price, ("b.csv", csv_rows([rival])))
+        if bank:
+            add_source(client, price, encoded(entries()))
+            assert account_identity.wait_idle(45)
+        assert event_resolution.summary(price)["policy"] == (event_resolution.BANK_SUMMARY_POLICY if bank else event_resolution.POLICY)
+        assert len(_twins(price)) == 2
+        before = [analysis_snapshot.revision(cid) for cid in (case, price)]
+        old_records = db.q_raw("select * from import_records where case_id in (?,?) order by case_id,source_id,record_no",
+                              [case, price])
+        print("before re-opening",questions(case), event_resolution.summary(price),flush=True)
+
+    _reopen(database)
+    def still():
+        print("after re-opening", questions(case), event_resolution.summary(price),
+              "changed revision", [analysis_snapshot.revision(cid) != rev for cid,rev in zip((case, price), before)],
+              "twins", _twins(case), _twins(price), flush=True)
+        for cid in (case,price):
+            stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+            page = client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()
+            print("visible",stats["flows"],stats["amount_totals"],
+                  [(item["currency"],item["amount"],item["event_state"],item.get("undecided")) for item in page["items"]],flush=True)
+    still()
+    print("after first reads", event_resolution.summary(price), flush=True)
+    assert analysis_snapshot.revision(price) != before[1]
+    assert questions(case) == []
+    assert event_resolution.summary(price)["conflict_entries"] == 3
+    assert _twins(case) == _twins(price) == set()
+    _check(client, case, 3, [("CNY", "24.68"), ("SYN-UNREAD", "12.34")])
+    expected = [("CNY", "59.43" if bank else "20.02"), ("SYN-UNREAD", "10.01")]
+    for _ in range(2):
+        assert event_resolution.summary(price)["excluded_reference_entries"] == 0
+        assert event_resolution.summary(price)["conflict_entries"] == 3
+        assert event_resolution.summary(price)["confirmed_events"] == int(bank)
+        items = _check(client, price, 6 if bank else 3, expected)
+        assert len([r for r in items if r["event_state"] == "conflict" and r["amount"] == "10.01"]) == 3
+        assert db.q_raw("select * from import_records where case_id in (?,?) order by case_id,source_id,record_no",
+                        [case, price]) == old_records
+        now = analysis_snapshot.revision(price)
+        _reopen(database)
+        assert analysis_snapshot.revision(price) == now

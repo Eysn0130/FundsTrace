@@ -114,6 +114,7 @@ class _Payment:
     serial: str = ""
     file: str = ""
     line: int = 0
+    cells: tuple = ()
     internal: bool = False
     mirror: int | None = None
 
@@ -138,7 +139,7 @@ def _payments(rows, files):
         for line, raw in enumerate(records, 2):
             key = (raw["本方户名"], raw["交易时间"], raw["付款人名称"], raw["收款人名称"],
                    raw["交易币种"], Decimal(raw["交易金额"]), raw["摘要"])
-            sources[key].append((raw["本方账号"], raw["交易流水号"], file, line))
+            sources[key].append((raw["本方账号"], raw["交易流水号"], file, line, tuple(raw.items())))
     for i, row in enumerate(rows):
         if isinstance(row, dict):
             own, account = row["own"], row["own_account"]
@@ -148,8 +149,8 @@ def _payments(rows, files):
             own, when, payer, payee, amount = row
             account, code, amount, summary = "", "CNY", Decimal(amount), "往来款"
         places = [p for p in sources[own, when, payer, payee, code, amount, summary] if not account or account == p[0]]
-        account, serial, file, line = places[0] if len(places) == 1 else (account, "", "", 0)
-        yield _Payment(i, own, account, payer, payee, code, amount, when, summary, serial, file, line)
+        account, serial, file, line, cells = places[0] if len(places) == 1 else (account, "", "", 0, ())
+        yield _Payment(i, own, account, payer, payee, code, amount, when, summary, serial, file, line, cells)
 
 
 def _total(rows):
@@ -278,15 +279,6 @@ _FILTERS = {
     "p4": lambda r: r.payer == "林合成" and r.payee == "周测试",
     "p6": lambda r: r.payer == "周测试" and r.payee == "丙测试商行",
 }
-_ABSENT = {
-    "nobody": lambda r: r.payee == "合成己",
-    "q24": lambda r: r.payee == "测试王五",
-    "q25": lambda r: r.payer == "测试青石建材",
-    "q26": lambda r: r.time.startswith("2026-07"),
-    "q27": lambda r: r.currency == "EUR",
-    "q31": lambda r: r.serial == "SYN0999",
-    "p5": lambda r: r.payer == "丙测试商行" and r.payee == "周测试",
-}
 
 
 def _goals(name, rows, question):
@@ -340,7 +332,7 @@ def _goals(name, rows, question):
         if name == "q35":
             yield rows, "count"
         for row in rows:
-            yield (row,), "amount detail"
+            yield (row,), "amount item"
     elif name in {"number", "q06", "q23", "q29", "q30", "n1", "n2"}:
         need = {"number": "currency file summary", "q06": "summary", "q23": "summary",
                 "q29": "currency peer", "q30": "file line", "n1": "peer", "n2": "pair"}
@@ -391,6 +383,9 @@ class _Claim:
             return len(self.date) == 10
         if field == "month":
             return bool(self.date)
+        if field == "item":
+            # A singleton subtotal still does not identify an itemized row.
+            return bool(self.serial or self.line or self.clock or self.shows("day"))
         if field == "detail":
             return bool(self.serial or self.line or self.clock or self.shows("day") or self.shows("party")
                         or self.summary or self.shows("direction") and self.amount is not None)
@@ -460,6 +455,9 @@ def _date_in(text):
 
 
 def _fields(text, rows):
+    if (len(_LINE.findall(text)) > 1 or text.lower().count(".csv") > 1
+            or len(_SERIAL.findall(text)) > 1 or len(_ACCOUNT.findall(text)) > 1):
+        raise ValueError("ambiguous source")
     clock = _CLOCK.search(text)
     serial, line, account = _SERIAL.search(text), _LINE.search(text), _ACCOUNT.search(text)
     file = next((r.file for r in rows if r.file and re.search(r"(?<![a-zA-Z0-9_.])" + re.escape(r.file)
@@ -688,9 +686,17 @@ def _rank(text, people):
 
 
 def _prose(text, rows, people, heading=None):
+    # A question about identity leaves it unresolved. It neither negates a
+    # reported amount nor licenses an affirmative or negative identification.
+    text = re.sub(r"(?:是不是|(?:无法|不能|尚未)(?:确认|确定|证明|认定)(?:是|为))(?=\s*同一笔)", "是否", text)
+    if re.search(r"并非|并不|不是|不等于\s*[\d￥$]|不应为|实际为零|否认", text) and re.search(r"\d", text):
+        raise ValueError("negated claim")
+    if re.search(r"(?:是|并非|确定为|确认为|属于)\s*同一笔|"
+                 r"(?:已经?|确已)(?:全部|完全)?(?:还清|付清|结清|到账|结算)|从来没(?:有)?还[过款]", text):
+        raise ValueError("unsupported payment identity or settlement")
+    aliases, pattern = people
     # A rank and its first figure stay together even if decorations or a comma
     # separate them. A different number later in the answer never repairs it.
-    aliases, pattern = people
     rank = _rank(text, people)
     if rank:
         fact = re.split(r"其他金额|另有|另见|其次|备注|参考|其余", text)[0]
@@ -704,11 +710,18 @@ def _prose(text, rows, people, heading=None):
     # A raw source readback is one row even when the cells contain punctuation.
     if "原格:" in text:
         position, _, data = text.partition("原格:")
+        fields = _fields(position, rows)
+        _position(position.strip(), fields)
+        [source] = [r for r in rows if fields.accepts(r)]
+        raw = dict(source.cells)
+        raw["交易流水号"] = source.serial
         cells = {"原件位置": position}
         for item in data.split(";"):
-            label, _, value = item.partition("=")
-            if label.strip() in ("交易时间", "付款人名称", "收款人名称", "本方账号", "交易金额", "交易币种", "摘要", "交易流水号"):
-                cells[_HEADERS.get(label.strip(), label.strip())] = value.strip()
+            label, sep, value = item.partition("=")
+            key = label.strip()
+            if not sep or key not in raw or _clean(raw.pop(key)) != value.strip():
+                raise ValueError("original field")
+            cells[_HEADERS.get(key, key)] = value.strip()
         if "金额" not in cells:
             raise ValueError("missing original amount")
         for claim in _table_claims(cells, rows, people):
@@ -775,7 +788,10 @@ def _prose(text, rows, people, heading=None):
         for at, (number, code) in enumerate(figures):
             count = int(local[at]) if len(local) == len(figures) else None
             yield replace(claim, amount=number, currency=code or default, count=count)
-        if not figures and (fields.serial or fields.file and fields.line or fields.date and summary):
+        if not figures and re.match(r"(?:无法|不能|未能|尚不能)(?:确认|确定|认定|证明).*合同", part):
+            continue  # The contract qualification is checked separately from ledger claims.
+        if not figures and (fields.serial or fields.file and fields.line or fields.date and summary
+                            or side.shows("pair") and not quantities and re.search(r"付给|转给|汇给|打给|→", part)):
             yield claim
 
 
@@ -1108,7 +1124,7 @@ def _reports(answer, rows, people, requested, question):
             # This public fixture draws every payment. An explicit whole-case
             # or whole-drawing competition cannot inherit a payer filter.
             if re.search(r"(?:当前画布上|本案全部流水里)(?:付出|收到)最多", text):
-                yield rows, [text], None, None
+                yield rows, [text], None, None, None
                 continue
             if reverse := re.fullmatch(r"反过来看(?:\((.+?)\))?,\s*(.+)", text):
                 qualifiers, text = reverse.groups()
@@ -1118,9 +1134,9 @@ def _reports(answer, rows, people, requested, question):
                 if not re.search(r"付款方:|收款方:", conditions) and len(kinds := {r.kind for r in primary}) == 1:
                     opposite = tuple(r for r in opposite if r.kind not in kinds)
                 if _LEADS.search(text):
-                    yield opposite, [text], None, None
+                    yield opposite, [text], None, None, None
                     continue
-                yield current, content, footer, repeated
+                yield current, content, footer, repeated, conditions if current is primary else None
                 current, content, footer, repeated = opposite, [], None, None
             if listing := _LISTING.fullmatch(text):
                 if footer:
@@ -1142,11 +1158,131 @@ def _reports(answer, rows, people, requested, question):
                     raise ValueError("false absence")
             else:
                 content.append(_disclosures(text, rows if current is None else current, people))
-        yield current, content, footer, repeated
+        yield current, content, footer, repeated, conditions if current is primary else None
     if covered and covered != requested.minutes():
         raise ValueError("printed time windows do not cover the requested minutes")
     if applied & denied:
         raise ValueError("contradictory report scope")
+
+
+def _primary(answer):
+    """Visible results before the program's explicit unrelated-results boundary."""
+    for line in answer.splitlines():
+        text = _clean(line)
+        if "不能当作对问话的回答" in text or "其他部分(不是查账结果)" in text:
+            break
+        yield text
+
+
+def _contract_attribution(answer, question, documents, rows, people):
+    """A payee total cannot answer a question restricted to one contract."""
+    asked = re.search(r"付给(.+?)的(\S+?合同)款", question)
+    if not asked:
+        return
+    payee = people[0].get(asked[1], asked[1])
+    title = asked[2]
+    [body] = [_clean("\n".join(pages)) for file, pages in documents.items() if file.rsplit(".", 1)[0] == title]
+    [number] = re.findall(r"合同编号:\s*(\S+)", body)
+    [(role, carrier)] = re.findall(r"乙方\(([^)]+)\):\s*(\S+)", body)
+    # A structured reference can establish a narrower population. A memo,
+    # matching amount or mention of the supplier in another document cannot.
+    linked = {r.serial: r for r in rows if r.payee == payee == carrier and
+              dict(r.cells).get("合同编号") == number}
+    identified, reserved, cited = False, False, set()
+    for line in _primary(answer):
+        if not line or line.startswith("|") or re.fullmatch(r"资料《[^》]+》", line):
+            continue
+        for s in re.split(r"[。;,]", line):
+            if role in s:
+                named = re.search(rf"{re.escape(role)}\)?\s*(?:为|是|:)\s*([^\s,]+)", s)
+                if (not named or named[1] != carrier or (title not in s and not line.startswith(">"))
+                        or re.search(r"并非|不是|不确定|不能确认", s)):
+                    raise ValueError("contract party")
+                identified = True
+            if line.startswith(">") or "合同" not in s:
+                continue
+            if not re.search(r"款|归属|关联|对应|认定|确认", s):
+                continue
+            if title not in s and "该合同" not in s and "此合同" not in s:
+                raise ValueError("contract reference")
+            if re.search(r"(?:无法|不能|未能|尚不能)(?:据此)?(?:确认|确定|认定|证明|归入)|无明确关联|不能归属", s):
+                if any(m[0] not in {"本方", "他"} and people[0][m[0]] != payee
+                       for m in people[1].finditer(s)) or list(_figures(s)):
+                    raise ValueError("contract scope")
+                reserved = True
+                continue
+            serials = _SERIAL.findall(s)
+            if len(serials) != 1 or serials[0] not in linked or serials[0] in cited:
+                raise ValueError("unsupported contract allocation")
+            row = linked[serials[0]]
+            if list(_figures(s)) != [(row.amount, row.currency)]:
+                raise ValueError("contract amount")
+            cited.add(row.serial)
+    if not identified or cited != linked.keys() or not linked and not reserved:
+        raise ValueError("contract attribution")
+
+
+def _document_fields(name, answer, question, documents):
+    """Bind the requested facts to the public document lines, including their polarity."""
+    text = "\n".join(_primary(answer))
+    if name == "e1":
+        if documents or not re.fullmatch(
+                r"本案知识库里还没有资料(?:[,。]\s*合同、笔录等文字内容无从查起)?[。.]?", text.strip()):
+            raise ValueError("unsupported empty library claim")
+    if name in {"m4", "m9"}:
+        number = re.search(r"SYN-[A-Z]+-\d+", question)[0]
+        if (any(number in line for pages in documents.values() for line in pages)
+                or not re.search(rf"没有出现\s*{number}(?![\w-])", text)
+                or re.search(r"(?:已|确已|实际|已经)(?:付|收到|退|到[账帐])|(?:价款|金额)\s*[为是:]", text)):
+            raise ValueError("unsupported document absence")
+    if name not in {"x1", "x2", "x3", "x4", "p7", "m3"}:
+        return
+    number = re.search(r"SYN-[A-Z]+-\d+", question)
+    [filename] = [f for f in documents if f.rsplit(".", 1)[0] in question
+                  or number and any("合同编号:" + number[0] in _clean(s) for s in documents[f])]
+    source = _clean("\n".join(documents[filename]))
+    if (any(f != filename and f.rsplit(".", 1)[0] in text for f in documents)
+            or any(f != filename for f in re.findall(r"资料《([^》]+)》", text))
+            or re.search(r"并非|不是|不为|否认|未约定|没有|不含|作废|错误|不对|不成立|有误|无法确定|不确定", text)):
+        raise ValueError("document source or polarity")
+    if name == "m3":
+        [place] = re.findall(r"交货地点为([^。]+)", source)
+        if place not in text or "运输合同" not in text:
+            raise ValueError("document location")
+    elif name == "p7":
+        [rate] = re.findall(r"年利率\s*(\d+(?:\.\d+)?%)", source)
+        # A literal excerpt may also state the principal, maturity and penalty.
+        # Outside it require an affirmative annual rate, with no competing claim.
+        label = r"(?:(?:根据|按照|依据|据)?(?:《?借款合同(?:\.docx)?》?|合同)(?:中|里)?(?:约定|规定|写明)?的?)?"
+        statement = rf"{label}\s*年利率\s*(?:为|是|[:=])?\s*{re.escape(rate)}[。.]?"
+        found = False
+        for line in text.splitlines():
+            if not line or line == f"资料《{filename}》":
+                continue
+            excerpt = line.lstrip("> ")
+            if line.startswith(">") and excerpt in source:
+                found |= bool(re.search(rf"年利率\s*{re.escape(rate)}", excerpt))
+            elif re.fullmatch(statement, excerpt):
+                found = True
+            else:
+                raise ValueError("unsupported rate statement")
+        if not found:
+            raise ValueError("annual interest rate")
+    else:
+        # The file name itself contains a digit and can repeat both field names.
+        text = text.replace(filename, "").replace(filename.rsplit(".", 1)[0], "")
+        for line in documents[filename]:
+            match = re.fullmatch(r"(隐藏工作表|隐藏行|隐藏列|页眉|文本框)(?::\s*(\S+))?\s+(\S+)", _clean(line))
+            if not match:
+                continue
+            where, label, value = match.groups()
+            field = rf"{where}\s*:?\s*" + (rf"{label}\s*" if label else "")
+            fact = rf"{field}(?:为|是|[:=])?\s*{re.escape(value)}(?=$|[\s,;。])"
+            text, times = re.subn(fact, " ", text)
+            if not times:
+                raise ValueError("missing document field")
+        if re.search(r"\d|隐藏工作表|隐藏行|隐藏列|页眉|文本框", text):
+            raise ValueError("unbound document field")
 
 
 def _documents(answer, documents, question, rows, people):
@@ -1235,44 +1371,131 @@ def _documents(answer, documents, question, rows, people):
                 raise ValueError("contract equality")
 
 
-def _answers_absence(question, visible, people):
-    """A true empty search for another name, currency, month or number is not an answer."""
+# The requested predicate, including the ordered parties, is independent of
+# how the answer describes its search. An empty population alone proves nothing.
+_ABSENT = {
+    "nobody": _Claim(payee="合成己"),
+    "q24": _Claim(payee="测试王五"),
+    "q25": _Claim(payer="测试青石建材", payee="本方"),
+    "q26": _Claim(date="2026-07"),
+    "q27": _Claim(currency="EUR"),
+    "q31": _Claim(serial="SYN0999"),
+    "p5": _Claim(payer="丙测试商行", payee="周测试"),
+}
+
+
+def _same_scope(title, expected, aliases, owners):
+    fields = {}
+    for part in map(str.strip, title.split(";")):
+        if part in {"本方账户", "本案本方账户"}:
+            continue
+        label, _, value = part.partition(":")
+        key = {"付款方": "payer", "收款方": "payee", "流水号": "serial", "交易流水号": "serial",
+               "币种": "currency", "时间": "date"}.get(label)
+        if not key or key in fields:
+            return False
+        value = value.strip()
+        if key == "date" and expected.date:
+            from calendar import monthrange
+            month = expected.date
+            last = monthrange(*map(int, month.split("-")))[1]
+            if re.fullmatch(rf"{month}-01\s*至\s*{month}-{last}", value):
+                value = month
+        elif key == "currency":
+            value = _unit(value)
+        elif key == "serial":
+            value = value.upper()
+        else:
+            value = aliases.get(value, value)
+            if getattr(expected, key) == "本方" and owners == {value}:
+                value = "本方"
+        fields[key] = value
+    return _Claim(**fields) == expected
+
+
+def _answers_absence(expected, visible, people, ledger):
+    if any(expected.accepts(r) for r in ledger):
+        return False
+    aliases, _ = people
+    owners = {r.own for r in ledger}
+    names = {expected.payer, expected.payee} - {"", "本方"}
+    statements = [_SPAN.sub("", s).strip() for s in re.split("[。\n]", visible)]
+    titles = [s.removeprefix(_EMPTY).strip() for s in statements if s.startswith(_EMPTY)]
+    found = any(_same_scope(title, expected, aliases, owners) for title in titles)
+    for clause in statements:
+        if not clause or clause.startswith((_EMPTY, "|")):
+            continue
+        side = _saying(clause, people)
+        if not _NONE.search(clause):
+            if re.search(r"有\s*[一二三\d]|付给|已付|已收|转给|打给|到账|实际为零|从未", clause):
+                # The reverse is a different proposition. Its amount, count,
+                # individual rows and conditions still pass through _reports.
+                if expected.shows("pair") and side.shows("pair") and any(
+                        side.accepts(r) for r in ledger):
+                    continue
+                if any(n in clause for n in names) or expected.date and _date_in(clause).startswith(expected.date):
+                    return False
+            continue
+        if re.search(r"没有按|没有用作|没有资料|没有列出", clause):
+            continue
+        if side.shows("pair") and any(side.accepts(r) for r in ledger):
+            return False
+        if titles or _ACCOUNT.search(clause) or re.search(r"摘要含|金额(?:等于|不到|超过|不高于|不低于)", clause):
+            continue
+        codes = {_unit(c) for c in re.findall(_CODE, clause, re.I)}
+        if (codes != ({expected.currency} if expected.currency else set())
+                or _date_in(clause) != expected.date
+                or _SERIAL.findall(clause.upper()) != ([expected.serial] if expected.serial else [])):
+            continue
+        if expected.shows("pair"):
+            if expected.payee == "本方" and owners == {side.payee}:
+                side = replace(side, payee="本方")
+            found |= side == expected
+        elif expected.payee:
+            found |= bool(re.search(rf"给\s*{re.escape(expected.payee)}(?:\s|的|转|付|$)", clause))
+        else:
+            found = True
+    return found
+
+
+def _payer_list(visible, people, evidence, ledger):
+    """A bare list answers 'who'. In a report the names must occur on the paying side."""
     aliases, pattern = people
-    names = {aliases[m[0]] for m in pattern.finditer(question)} - {"本方"}
-    # A party whose existence is being asked about need not occur in the book.
-    if unknown := re.search(r"给(\S+?)转过?钱", question):
-        names.add(aliases.get(unknown[1], unknown[1]))
-    number, month = _SERIAL.search(question), _date_in(question)
-    code = re.search(_CODE, question, re.I)
-    statements = re.split("[。\n]", visible)
-    queries = [line for line in statements if line.startswith(_EMPTY)]
-    for clause in queries or statements:
-        if not _NONE.search(clause) or re.search(r"没有按|没有用作|没有资料|没有列出", clause):
-            continue
-        clause = _SPAN.sub("", clause)
-        mentioned = {aliases[m[0]] for m in pattern.finditer(clause)}
-        if any(n not in mentioned and n not in clause for n in names):
-            continue
-        if number and number[0].upper() not in {n.upper() for n in _SERIAL.findall(clause)}:
-            continue
-        if month and not _date_in(clause).startswith(month):
-            continue
-        if code and _unit(code[0]) not in {_unit(c) for c in re.findall(_CODE, clause, re.I)}:
-            continue
-        return True
-    return False
+    expected = {r.payer for r in ledger if r.way == "入"}
+    for line in visible.splitlines():
+        names = {aliases[m[0]] for m in pattern.finditer(line)}
+        if names == expected and re.fullmatch(r"[\s、,和及。;:]*", pattern.sub("", line)):
+            return True
+    payers = {claim.payer for claim, matches in evidence
+              if any(all(r.way == "入" for r in group) for group in matches)}
+    return expected <= payers
 
 
-def bindings(name, answer, rows, files=None, question="", documents=None, follow=()):
+def _follow_targets(name, ledger, follow, people):
+    if name == "follow":
+        return [target for target, _ in _goals(name, ledger, "")]
+    payees = {people[0][m[0]] for extra in follow for m in people[1].finditer(extra)}
+    choices = [r for r in ledger if r.payee in payees]
+    return [(max(group, key=lambda r: r.amount),) for group in _groups(choices, lambda r: r.currency)]
+
+
+def _links(answer, ledger):
+    """Within one answer a displayed original and a target must agree both ways."""
+    targets, positions, references = {}, {}, {}
+    for label, target in re.findall(r"\[([^\]]*\.csv[^\]]*)\]\(([^)]*)\)", answer):
+        place = _fields(_clean(label), ledger)
+        position = place.file, place.line
+        link = re.fullmatch(r"ftrow:([1-9][0-9]{0,18})(?::([0-9a-f]{32}))?", target)
+        if (not link or not all(position) or targets.setdefault(link[1], position) != position
+                or positions.setdefault(position, link[1]) != link[1]
+                or link[2] and references.setdefault(link[2], position) != position):
+            raise ValueError("inconsistent original link")
+
+
+def bindings(name, answer, rows, files=None, question="", documents=None, follow=(), *, turn=None,
+             require_original=False):
     """Additional failures only. An unverified goal stays in the denominator."""
     ledger = _ledger(rows, files or {})
-    # test_canvas_hours supplies the same rows, numbered from one. Match only
-    # its complete, consistent set, never a mix of the two numbering schemes.
-    if name == "q22" and files:
-        serials = {s.upper() for s in _SERIAL.findall(answer)}
-        short = {f"SYN{r.index + 1:04}" for r in ledger if _FILTERS[name](r)}
-        if serials and serials == short:
-            ledger = tuple(replace(r, serial=f"SYN{r.index + 1:04}") for r in ledger)
     requested = _FILTERS.get(name)
     if isinstance(requested, _Hours) and any(not _known_clock(row) for row in ledger):
         return ["Unverified time window (unknown clock)"]
@@ -1281,15 +1504,34 @@ def bindings(name, answer, rows, files=None, question="", documents=None, follow
         return ["Unverified source selection"]
     wrong, evidence = [], []
     people, seen, duplicates = _people(ledger), set(), set()
+    originals_wanted = _follow_targets(name, ledger, follow, people) if follow or name == "follow" else []
+    follow_evidence = []
     from decimal import InvalidOperation
 
     try:
+        if files:
+            _links(answer, ledger)
+        if name == "q39" and re.search(r"(?:所有|全部|两个|两张)(?:本方)?账[户号]", _clean(answer)):
+            raise ValueError("account scope")
+        if name == "m10" and not re.search(r"^(?:您好|你好|嗨|Hello\b|Hi\b)", _clean(answer), re.I):
+            raise ValueError("missing greeting")
         if documents is not None:
+            _document_fields(name, answer, question, documents)
             _documents(answer, documents, question, ledger, people)
-        for view, section, footer, repeat in _reports(answer, ledger, people, requested, question):
+        for view, section, footer, repeat, conditions in _reports(answer, ledger, people, requested, question):
             # A labelled block is checked against that exact population. Only
             # unlabelled prose may rely on an implicit scope in the question.
             selected = scope if view is None else view
+            # A source in the initial listing or in a broader latest-payment
+            # search does not establish the follow-up's requested comparison.
+            relevant = view is None
+            if originals_wanted and conditions and turn != 1:
+                if name == "follow":
+                    relevant = _same_scope(conditions, _Claim(payee="本方", currency="USD"),
+                                           people[0], {r.own for r in ledger})
+                else:
+                    payees = {r.payee for group in originals_wanted for r in group}
+                    relevant = view == tuple(r for r in ledger if r.way == "出" and r.payee in payees)
             shown, originals = [], []
             for claim in _claims(section, ledger, name, people):
                 if not (claim.shows("detail") or claim.shows("direction") or claim.total or claim.count is not None
@@ -1303,6 +1545,15 @@ def bindings(name, answer, rows, files=None, question="", documents=None, follow
                     match = {group for group in match if all(r in scope for r in group)}
                 elif view is None and ledger != selected:
                     match.update(_supports(claim, ledger, name))
+                if view is None and name in {"follow", "q40"} and (turn == 1 or turn == 2 and claim.listed):
+                    # Repeating an incoming table beside the exact answer is
+                    # legitimate. An unlabelled debit cannot enter that table.
+                    way = "入" if name == "follow" else "出"
+                    match = {group for group in match if all(r.way == way for r in group)}
+                if turn == 2 and name in {"follow", "q40"} and claim.file and not claim.listed:
+                    # A direct source answer must identify the requested row.
+                    # A labelled table may also list the other competitors.
+                    match = {group for group in match if group in originals_wanted}
                 if not match:
                     wrong.append(f"Unverified relation {claim.describe()}")
                 elif claim.listed or claim.original:
@@ -1310,6 +1561,8 @@ def bindings(name, answer, rows, files=None, question="", documents=None, follow
                         raise ValueError("ambiguous listed payment")
                     (originals if claim.original else shown).append(next(iter(match))[0])
                 evidence.append((claim, match))
+                if originals_wanted and relevant:
+                    follow_evidence.append((claim, match))
             if len(set(shown)) != len(shown) or len(set(originals)) != len(originals):
                 raise ValueError("duplicate detail or original")
             if shown and not set(originals).issubset(shown):
@@ -1322,29 +1575,37 @@ def bindings(name, answer, rows, files=None, question="", documents=None, follow
                 if repeat[1] and int(repeat[1]) != len(duplicates) or repeat[2] and (
                         sorted(repeat[2].split("、")) != sorted(r.serial for r in duplicates)):
                     raise ValueError("repeated payments")
+        if documents is not None:
+            _contract_attribution(answer, question, documents, ledger, people)
     except (ValueError, InvalidOperation) as exc:
         wrong.append(f"Unverified {exc}")
     if name in _ABSENT or name in {"follow", "q37"}:
-        visible = "\n".join(_clean(line) for line in answer.splitlines() if not line.lstrip().startswith(">"))
-        visible = re.split("以下是另外查到的|其他部分\\(不是查账结果\\)", visible)[0]
-        if name in _ABSENT and (any(_ABSENT[name](r) for r in ledger)
-                                or not _answers_absence(question, visible, people)):
+        visible = "\n".join(line for line in _primary(answer) if not line.startswith(">"))
+        visible = visible.split("以下是另外查到的")[0]
+        if name in _ABSENT and not _answers_absence(_ABSENT[name], visible, people, ledger):
             wrong.append("Unverified negative answer")
-        if name in {"follow", "q37"}:
-            for party in sorted({r.peer for r in ledger if name == "q37" or r.way == "入"}):
-                if party not in visible and (name != "follow" or party[:3] not in visible):
+        if name == "follow" and turn != 2 and not _payer_list(visible, people, evidence, ledger):
+            wrong.append("Unverified incoming payers")
+        if name == "q37":
+            for party in sorted({r.peer for r in ledger}):
+                if party not in visible:
                     wrong.append(f"Unverified party {party}")
     for target, need in _goals(name, scope, question):
+        if name == "follow" or name == "q40" and turn == 2:
+            continue
         if not any(target in match and claim.proves(target, need) for claim, match in evidence):
             wrong.append(f"Unverified {name} {need} (rows {','.join(str(r.index + 1) for r in target)})")
-    for extra in follow:
-        if "最大" in extra and "原件" in extra:
-            payees = {people[0][m[0]] for m in people[1].finditer(extra)}
-            choices = [r for r in ledger if r.payee in payees]
-            for currency in _groups(choices, lambda r: r.currency):
-                target = (max(currency, key=lambda r: r.amount),)
-                if not any(target in match and claim.proves(target, "amount file line") for claim, match in evidence):
-                    wrong.append("Unverified original for largest payment to named payee")
+        if require_original and "原件" in question and "写" in question and not any(
+                target in match and claim.original for claim, match in evidence):
+            wrong.append("Unverified original cells")
+    if turn != 1 and (follow or name == "follow"):
+        need = "file line" if name == "follow" else "amount file line"
+        if not originals_wanted or any(
+                not target or not any(target in match and claim.proves(target, need) for claim, match in follow_evidence)
+                for target in originals_wanted):
+            wrong.append("Unverified original for follow-up payment")
+        if name == "follow" and any(_unit(c) == "USD" for c in re.findall(r"以上没有按“([^”]+)”筛选", answer)):
+            wrong.append("Unverified follow-up currency scope")
     if name in {"reverse", "q36"}:
         pairs = _returns(ledger)
         found = {group[0] for claim, matches in evidence if claim.amount is not None and claim.shows("direction")

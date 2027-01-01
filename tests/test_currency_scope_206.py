@@ -176,7 +176,7 @@ def test_frozen_readings_stay_exact_when_interleaved():
         plan = _parse(HEAD, FIRST, title=TITLE, version=version)
         assert _currencies(plan) == expected
         assert _questions(plan) == ([] if version else [3])
-        assert table_import.source_readings(plan)["unit_statement"] == f"unit-statement-reading-v{version or 9}"
+        assert table_import.source_readings(plan)["unit_statement"] == f"unit-statement-reading-v{version or 10}"
         numeric = _parse([*HEAD, "币种"], [*FIRST, "036"], version=version)
         assert _currencies(numeric) == (["036"] if version else ["AUD"])
         assert _questions(numeric) == ([2] if version else [])
@@ -195,7 +195,7 @@ def test_registered_title_counts_once_and_the_exact_original_survives_reopen(cli
     source = register(client, cid, (f"syn.{suffix}", raw))
     source_id = source["source_id"]
     before = receipt(client, cid, source_id)
-    assert before["readings"]["unit_statement"] == "unit-statement-reading-v9"
+    assert before["readings"]["unit_statement"] == "unit-statement-reading-v10"
     _reopen(database)
     assert funds(client, cid) == (2, [{"currency": "", "amount": "12.35"}])
     assert receipt(client, cid, source_id) == before
@@ -280,9 +280,9 @@ def test_upgrade_and_return_keep_the_original_journal_and_receipt(client, databa
     _reopen(database)
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
-    assert (current["state"], current["generation"]) == ("current", 124), current
+    assert (current["state"], current["generation"]) == ("current", 126), current
     [active] = database.q_raw("select source_id from import_source_operations where case_id=? and active", [cid])
-    assert receipt(client, cid, active["source_id"])["readings"]["unit_statement"] == "unit-statement-reading-v9"
+    assert receipt(client, cid, active["source_id"])["readings"]["unit_statement"] == "unit-statement-reading-v10"
     _reopen(database)
     assert funds(client, cid) == (2, [{"currency": "AUD" if numeric else "", "amount": "12.35"}])
     assert len(source_ledger.open_questions(int(cid))) == (0 if numeric else 1)

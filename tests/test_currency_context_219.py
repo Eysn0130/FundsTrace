@@ -237,11 +237,11 @@ def test_stale_preview_requires_a_fresh_decision_and_current_rows_can_be_withdra
     assert not database.q_raw("select source_id from import_sources where case_id=?", [cid])
     fresh = preview(client, cid, content)
     [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [fresh["import_id"]])
-    assert json.loads(saved["request_json"])["_readings"]["unit_statement"] == 9
+    assert json.loads(saved["request_json"])["_readings"]["unit_statement"] == 10
     job = complete(client, cid, fresh)
     assert job["stage"] == "done"
     result = job["result"]
-    assert result["ok"] == 1 and result["readings"]["unit_statement"] == "unit-statement-reading-v9"
+    assert result["ok"] == 1 and result["readings"]["unit_statement"] == "unit-statement-reading-v10"
     cold_reopen(database)
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
     base = f"/api/v1/cases/{cid}/sources/{result['source_id']}"
@@ -318,3 +318,82 @@ def test_title_proof_survives_eviction_without_changing_old_archive_receipts():
             for key in ("_plan_store", "_details_pool"):
                 if plan.get(key) is not None:
                     plan[key].close()
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("notes", [
+    [["币种", "福林贸易公司"]],
+    [["账户币别", "韩元商贸有限公司"]],
+    [["币别"], ["卢布贸易公司"]],
+])
+def test_a_company_beside_a_currency_label_remains_a_name_in_the_current_reading(notes, suffix):
+    for version, expected in [(9, ""), (10, "CNY"), (8, ""), (10, "CNY"), (9, "")]:
+        plan = parse([*notes, HEAD, PAY[0]], version=version, suffix=suffix)
+        assert money(plan) == [(Decimal("1.03"), expected)]
+        assert table_import.source_readings(plan)["unit_statement"] == f"unit-statement-reading-v{version}"
+        if expected:
+            assert plan["records"][-1]["details"]["currency_basis"] == DEFAULT
+            assert questions(plan) == []
+
+
+@pytest.mark.parametrize("notes", [
+    [["币种", "福林"]], [["币种", "韩元现钞"]], [["币种", "贸易公司"]],
+    [["币种：福林贸易公司"]], [["币种", "福林贸易公司"], ["缅元"]],
+    [["币种", "福林贸易公司"], ["USD"]], [["币种", "韩元商贸公司", "原币：美元"]],
+])
+def test_a_company_beside_a_currency_label_cannot_hide_an_unread_or_foreign_value(notes):
+    assert money(parse([*notes, HEAD, PAY[0]])) == [(Decimal("1.03"), "")]
+
+
+def test_company_currency_reread_keeps_the_prior_receipt_and_can_be_reversed(client, database, make_case, monkeypatch):
+    from app.services import imports, upgrade_reread
+    from test_automatic_table_import import preview
+    from test_cross_source_support import cold_reopen, funds
+    from test_feedback_import_api import complete
+    from test_table_currency_region_lifecycle import receipt
+
+    cid = make_case("Synthetic adjacent company name")
+    content = _encode([["币种", "福林贸易公司"], HEAD, PAY[0]], ".csv")
+    with monkeypatch.context() as old:
+        old.setattr(units, "version", lambda: 9)
+        old.setitem(imports._READING_GATES, units.RECEIPT_KEY, (9, units.REPREVIEW))
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 124)
+        view = preview(client, cid, content)
+        job = complete(client, cid, view)
+    first = job["result"]
+    assert first["ok"] == 1 and first["readings"]["unit_statement"] == "unit-statement-reading-v9"
+    source = view["import_id"]
+    assert funds(client, cid) == (1, [{"currency": "", "amount": "1.03"}])
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    base = f"/api/v1/cases/{cid}/reread"
+    state = client.get(base).raise_for_status().json()
+    assert state["state"] == "current" and state["revert_available"]
+    cold_reopen(database)
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
+    assert receipt(client, cid, source) == first
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    undo = client.post(base + "/revert", json={"expected_revision": state["revert_revision"]})
+    assert undo.status_code == 200 and undo.json()["state"] == "reverted"
+    cold_reopen(database)
+    assert funds(client, cid) == (1, [{"currency": "", "amount": "1.03"}])
+    assert receipt(client, cid, source) == first
+    assert client.get(f"/api/v1/cases/{cid}/sources/{source}/file").raise_for_status().content == content
+
+
+@pytest.mark.parametrize("value", ["CNH", "cnh", "ＣＮＨ", "CNH/CNY", "人民币及CNH"])
+def test_the_second_offshore_yuan_spelling_does_not_add_an_unknown_currency(value):
+    notes = [["币种", value]]
+    for version in (9, 10, 8, 10):
+        with units.reading(version):
+            assert table_import._preamble_foreign_currency(notes) == (None, None if version == 10 else 1)
+        if version == 10:
+            plan = parse([*notes, [*HEAD, "币种"], [*PAY[0], ""], [*PAY[1], "人民币"]], version=version)
+            assert money(plan) == [(Decimal("1.03"), "CNY"), (Decimal("2.05"), "CNY")]
+            assert questions(plan) == []
+
+
+@pytest.mark.parametrize("value", ["CNH/XYZ", "CNH/USD", "CNH/€", "CNH/$", "人民币及CNH及USD"])
+def test_the_yuan_alias_does_not_silence_a_second_currency(value):
+    notes = [["币种", value]]
+    assert table_import._preamble_foreign_currency(notes)[1] == 1
+    assert money(parse([*notes, HEAD, PAY[0]])) == [(Decimal("1.03"), "")]

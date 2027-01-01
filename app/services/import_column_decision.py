@@ -90,7 +90,12 @@ def region_readings(request):
         found["party_uses"] = {_flag_place(item): item["use"] for item in stated}
     if answers := request.get(ROWS):
         found["row_directions"] = {(item["member_path"], item["source_row"]): item["direction"] for item in answers if "direction" in item}
-        found["table_accounts"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ACCOUNT}
+        # Older receipts identify a heading alone. New answers distinguish
+        # separate declarations under it and keep the physical answering row.
+        found["table_accounts"] = {
+            (item["member_path"], item["table"], item["scope"], item["source_row"]) if "scope" in item else
+            (item["member_path"], item["table"]): item["value"]
+            for item in answers if item.get("field") == ACCOUNT}
     return found or None
 
 

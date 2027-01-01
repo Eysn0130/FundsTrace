@@ -109,9 +109,10 @@ class Interval(NamedTuple):
 
 
 def span(stamp, dated):
-    """The day or the minute that a row stamped ``stamp`` writes."""
+    """Half-open day or minute. None is the exclusive end beyond the calendar."""
     first = datetime.combine(stamp.date(), time()) if dated else stamp.replace(second=0, microsecond=0)
-    return first, first + (DAY if dated else MINUTE)
+    width = DAY if dated else MINUTE
+    return first, first + width if first <= datetime.max - width else None
 
 
 def _listing(row):
@@ -126,7 +127,7 @@ def read(case_id, asked, books=None, *, withheld=frozenset(), query=None):
     a book has several; ``withheld``: flows whose balance is none of the book's."""
     from . import account_keys, balance_chain, table_amount_sign, table_import
     query = query or db.q_raw
-    keys = sorted(asked)
+    keys = sorted(asked, key=lambda key: (*key[:4], key[4] or datetime.max))
     if not keys:
         return {}
     wanted = [(at, own, *key[1:]) for at, key in enumerate(keys) for own in (books or {}).get(key[0], (key[0],))]
@@ -192,7 +193,7 @@ def read(case_id, asked, books=None, *, withheld=frozenset(), query=None):
                     or "balance" in json.loads(row["support"] or "{}").get("not_adopted", ()))
         row["move"] = (balance + amount if paid else balance - amount, balance) if told else None
         row["change"] = 0 if paid == got else -amount if paid else amount
-        place = -1 if row["stamp"] < row["lo"] else int(row["stamp"] >= row["hi"])
+        place = -1 if row["stamp"] < row["lo"] else int(row["hi"] is not None and row["stamp"] >= row["hi"])
         (beside[row["slot"], place] if place else inside[row["slot"]]).append(row)
 
     def stated(found):

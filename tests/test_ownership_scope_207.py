@@ -58,6 +58,19 @@ def respond(client, database, case, src, path, row, value, *, status=200, field=
     return answer.json()["error"]["code"]
 
 
+def grouped(case, field, count, amount):
+    """The grouping and its individual markers must use exactly the same open payments."""
+    from app.services import canvas_sums, case_database
+
+    snap = case_database.snapshot(int(case))
+    try:
+        state, parts, marked = canvas_sums.open_parts(snap, lambda known: {"selected": known}, lambda known: ())
+        assert state == "settled" and parts["selected"] == {"CNY": (count, Decimal(amount))}
+        assert len(marked) == count and {kind for _, kind in marked.values()} == {field}
+    finally:
+        case_database.release(int(case))
+
+
 def all_surfaces(client, case, own, expected, incoming, outgoing, *, draw=True):
     """One currency, no folds. The ordinary total must remain the sum of both parts."""
     base = f"/api/v1/cases/{case}"
@@ -115,6 +128,9 @@ def test_direction_is_not_a_statement(client, database, make_case):
     src = source(database, case)
     raw = client.get(f"/api/v1/cases/{case}/sources/{src}/file").raise_for_status().content
     batch = receipt(client, case, src, raw)["batch_id"]
+    cold(database, case)
+    initial = read(client, "/api/account-registry/profile", case_id=case, account=HOLDER)
+    assert shown(initial["certainty"]) == (0, "0.00", 10, "2033.70")
     assert respond(client, database, case, src, "table.csv", way, "statement", status=409) == "answer_settled"
     src = settle(client, database, case, "in" if Decimal(PLAIN[way - 4][1]) > 0 else "out", row=way)
     cold(database, case)
@@ -132,6 +148,7 @@ def test_direction_is_not_a_statement(client, database, make_case):
     assert shown(summary["in_certainty"]) == incoming and shown(summary["out_certainty"]) == outgoing
     assert summary["net_amount"] is None
     assert "待认定 10 笔 CNY 2,033.70" in ask(case, party=HOLDER)
+    grouped(case, "account", 10, "2033.70")
     _, restored = export_import(client, case)
     cold(database, restored)
     all_surfaces(client, int(restored), HOLDER, gross, incoming, outgoing, draw=False)
@@ -231,6 +248,8 @@ def test_no_available_row_keeps_one_owner_control_beside_the_other_question(clie
     _, restored = export_import(client, case)
     cold(database, restored)
     assert sorted(q["field"] for q in source_ledger.open_questions(int(restored))) == ["account", "currency", "currency", "currency"]
+    packaged = source(database, int(restored))
+    assert respond(client, database, int(restored), packaged, path, anchor, "dealings", status=404) == "row_direction_source_missing"
 
 
 def test_zip_filename_answer_is_local_to_the_physical_workbook(client, database, make_case):
@@ -274,7 +293,14 @@ def test_zip_filename_answer_is_local_to_the_physical_workbook(client, database,
     cold(database, restored)
     assert read(client, f"/api/v1/cases/{restored}/stats")["certainty"] == read(client, base + "/stats")["certainty"]
     assert [(item["member_path"], item["value"]) for item in import_answers.told(int(restored), "account")] == [(first, "dealings")]
+    # The second member can hold the opposite answer on its own first sheet.
+    src = respond(client, database, case, src, second, 2, "statement")
+    assert shown(read(client, base + "/stats")["certainty"]) == (12, "1230.00", 0, "0.00")
+    assert {(item["member_path"], item["value"]) for item in import_answers.told(case, "account")} == {
+        (first, "dealings"), (second, "statement")}
     src = respond(client, database, case, src, first, 2, None)
+    check(src, 19, 12, True, [(second, "statement")])
+    src = respond(client, database, case, src, second, 2, None)
     current = check(src, 19, 6, True, [])
     assert withdraw(client, case, current) == 200
     assert read(client, base + "/stats")["flows"] == 0
@@ -301,6 +327,7 @@ def test_one_independent_observation_supports_only_that_payment(client, database
     [proved] = [r for r in items if r["amount"] == "101.00"]
     assert read(client, base + f"/flows/{proved['id']}/sources")["total"] == 2
     assert state() == (1, "101.00", 5, "514.00")
+    grouped(case, "account", 5, "514.00")
     assert withdraw(client, case, other["result"]) == 200
     cold(database, case)
     assert state() == (0, "0.00", 6, "615.00")
@@ -310,8 +337,8 @@ def test_one_independent_observation_supports_only_that_payment(client, database
 
 def test_old_workbook_answer_reread_and_return(client, database, make_case, monkeypatch):
     """A synthetic prior generation uses the frozen branch, including the earlier sheet that it wrongly left behind."""
-    from app import table_question_scope as scope
-    from app.services import imports, upgrade_reread
+    from app.services import upgrade_reread
+    from test_printed_clock_118 import _before_hour_reading
     from test_upgrade_reread import review, status
     from test_api_v1 import poll
 
@@ -319,14 +346,12 @@ def test_old_workbook_answer_reread_and_return(client, database, make_case, monk
     raw = sheet_bytes([("先列", [[*HEAD, "交易币种"], [*next(rows()), "未知"]]), ("后列", [HEAD, *rows(11)]),
                        ("另户", [["账号：" + NEXT], HEAD, *rows(21)])])
     with monkeypatch.context() as prior:
-        prior.setattr(scope, "Questions", lambda *args: None)
+        _before_hour_reading(prior, version=35, generation=124)
         _, job = _import(client, case, OWN + ".xlsx", raw)
         src = respond(client, database, case, job["result"]["source_id"], "worksheets/0002", 2, "dealings")
     old = receipt(client, case, src, raw)
     assert old["table_summary"]["currency_totals"] == {"CNY": "615.00", "未知": "100.00"}
-    # Mark only this synthetic registration as due. No change to the generation or reading registry.
-    database.x("update import_sessions set request_json=json_merge_patch(request_json,?) where case_id=? and import_id=?",
-               [json.dumps({imports.GENERATION_KEY: upgrade_reread.REREAD_GENERATION - 1}), case, src])
+    assert old["readings"]["table_structure"] == "table-structure-reading-v35"
     assert upgrade_reread.run_pending()["reread"] == 1
     cold(database, case)
     # P5 must keep an old booking that would be lost. Confirm that disputed
@@ -350,20 +375,19 @@ def test_old_workbook_answer_reread_and_return(client, database, make_case, monk
 
 
 def test_old_table_with_no_free_anchor_rereads_and_returns(client, database, make_case, monkeypatch):
-    from app import table_question_scope as scope
-    from app.services import imports, upgrade_reread
+    from app.services import upgrade_reread
+    from test_printed_clock_118 import _before_hour_reading
     from test_upgrade_reread import revert_current, status
 
     case = int(make_case("one-click return to original questions"))
     raw = sheet_bytes([("明细", busy(5, 0))])
     with monkeypatch.context() as prior:
-        prior.setattr(scope, "Questions", lambda *args: None)
+        _before_hour_reading(prior, version=35, generation=124)
         _, job = _import(client, case, OWN + ".xlsx", raw)
     src = job["result"]["source_id"]
     old = receipt(client, case, src, raw)
     assert [q["field"] for q in source_ledger.open_questions(case)] == ["currency"] * 5
-    database.x("update import_sessions set request_json=json_merge_patch(request_json,?) where case_id=? and import_id=?",
-               [json.dumps({imports.GENERATION_KEY: upgrade_reread.REREAD_GENERATION - 1}), case, src])
+    assert old["readings"]["table_structure"] == "table-structure-reading-v35"
     assert upgrade_reread.run_pending()["reread"] == 1
     cold(database, case)
     current = source(database, case)
@@ -427,23 +451,20 @@ def test_two_declarations_at_one_header_are_not_one_answer(client, database, mak
     assert choices() == {2: None, 9: None} and not import_answers.told(case, "account")
 
 
-@pytest.mark.parametrize("version", [32, 33])
-def test_frozen_structure_does_not_gain_new_questions(version, monkeypatch):
+@pytest.mark.parametrize("version", [32, 33, 34, 35])
+def test_frozen_structure_does_not_gain_new_questions(version):
     from app import table_question_scope as scope, table_structure_reading as structure
 
     raw = sheet_bytes([("未说明", busy(50, 2))])
     partial = dict(suffix=".xlsx", _amount_sign=True, _source_name=OWN + ".xlsx")
-    with monkeypatch.context() as prior:
-        # Before the coordinated version bump, 33 is the current reader.
-        # After integration it is exercised as a normal numbered replay.
-        if version == structure.VERSION:
-            prior.setattr(scope, "Questions", lambda *args: None)
-        old = table_import.parse(io.BytesIO(raw), _structure_reading=structure.session_reading(version), **partial)
+    old = table_import.parse(io.BytesIO(raw), _structure_reading=structure.session_reading(version), **partial)
+    assert table_import.source_readings(old)["table_structure"] == f"table-structure-reading-v{version}"
     assert len(old["rows"]) == 52
     assert [json.loads(r["details"][sign.QUESTION])["field"] for r in old["records"]
             if sign.QUESTION in r["details"]] == ["currency"] * 50
     assert all(not scope.DETAILS.intersection(r["details"]) for r in old["records"])
     current = table_import.parse(io.BytesIO(raw), _structure_reading=True, **partial)
+    assert table_import.source_readings(current)["table_structure"] == structure.POLICY
     assert [r["source_row"] for r in current["records"] if scope.account_question(r["details"])] == [52]
     assert [r["amount"] for r in current["rows"]] == [r["amount"] for r in old["rows"]]
 
@@ -531,3 +552,161 @@ def test_owner_replacement_rolls_back_and_restarts_once(client, database, make_c
     assert shown(read(client, base + "/stats")["certainty"]) == (6, "615.00", 0, "0.00")
     assert [r["value"] for r in import_answers.told(case, "account")] == ["statement"]
     assert database.q_raw("select source_id from import_source_operations where case_id=? and active", [case]) == [{"source_id": new}]
+
+
+def test_only_the_frozen_declaration_and_row_can_authorize_the_same_scope():
+    from app.services import import_column_decision as decisions
+
+    page = "worksheets/0001"
+    pages = [("明细", [HEAD, *rows()])]
+    answered = {"field": "account", "member_path": page, "table": 1, "source_row": 2,
+                "scope": "1/file/" + OWN, "value": "dealings"}
+
+    def replay(**change):
+        options = decisions.region_readings({decisions.ROWS: [{**answered, **change}]})
+        return parse(OWN + ".xlsx", pages, options["table_accounts"])
+
+    assert replay()[1:] == ([], [])
+    for changed in ({"member_path": "worksheets/0002"}, {"source_row": 8}, {"table": 2},
+                    {"scope": "1/sheet/" + OWN}, {"scope": "1/file/" + NEXT}):
+        with pytest.raises(table_import.ModelColumnError):
+            replay(**changed)
+    with pytest.raises(table_import.ModelColumnError):
+        parse(OWN + ".xlsx", pages, {(page, 9): "dealings"})
+    assert parse(OWN + ".xlsx", pages)[1] == [OWN] * 6
+
+
+def test_a_ready_v35_preview_cannot_hide_a_second_question(client, database, make_case, monkeypatch):
+    from app import table_structure_reading as structure
+    from test_automatic_table_import import preview
+    from test_folder_evidence import complete
+    from test_printed_clock_118 import _before_hour_reading
+
+    # The same currency questions occupy every row in both readings.
+    # Only the newly discovered ownership dependency and its control differ.
+    case = int(make_case("earlier preview with every row occupied"))
+    with monkeypatch.context() as prior:
+        _before_hour_reading(prior, version=35, generation=124)
+        old = preview(client, case, sheet_bytes([("明细", busy(3, 0))]), OWN + ".xlsx")
+        unaffected = preview(client, case, sheet_bytes([("明细", [["本方账号", *HEAD], *rows(1, NEXT)])]), "explicit.xlsx")
+    job = complete(client, case, old, ready=True)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", structure.REPREVIEW, True)
+    assert read(client, f"/api/v1/cases/{case}/stats")["flows"] == 0
+    result = complete(client, case, unaffected, ready=True)
+    assert result["stage"] == "done"
+    cold(database, case)
+    assert shown(read(client, f"/api/v1/cases/{case}/stats")["certainty"]) == (6, "615.00", 0, "0.00")
+
+
+def test_return_to_open_does_not_revalidate_an_old_answer_or_lose_other_fields(client, database, make_case, monkeypatch):
+    raw = sheet_bytes([("明细", [HEAD, *rows()])])
+    path = "worksheets/0001"
+    case, other = (int(make_case(label)) for label in ("same batch through answers", "separate case"))
+    _, initial = _import(client, case, OWN + ".xlsx", raw)
+    _, unrelated = _import(client, other, OWN + ".xlsx", raw)
+    original, separate = (job["result"]["source_id"] for job in (initial, unrelated))
+    cold(database, case)
+    first = receipt(client, case, original, raw)
+    batch = int(first["batch_id"])
+    monkeypatch.setitem(import_answers.FIELDS, "colour", import_answers.Field(lambda v: v == "red", lambda *a: True))
+    ordinary = client.post(f"/api/v1/cases/{case}/imports/{original}/answers", json={"answers": [
+        {"member_path": path, "source_row": 2, "field": "colour", "value": "red"}]})
+    assert ordinary.raise_for_status().json()["started"] is False
+    second = respond(client, database, case, original, path, 2, "statement")
+    assert shown(read(client, f"/api/v1/cases/{case}/stats")["certainty"]) == (6, "615.00", 0, "0.00")
+    again = respond(client, database, case, second, path, 2, None)
+    assert len({original, second, again}) == 3
+    assert receipt(client, case, again, raw)["batch_id"] == first["batch_id"]
+    assert receipt(client, case, original, raw) == first
+    for cid, stale in ((case, original), (case, second), (other, again), (case, separate)):
+        assert respond(client, database, cid, stale, path, 2, "dealings", status=404) == "row_direction_source_missing"
+    for journal in ("import_source_operations", "evidence_sources"):
+        assert database.q_raw(f"select source_id,batch_id,active from {journal} where case_id=? order by active", [case]) == [
+            {"source_id": original, "batch_id": None, "active": False}, {"source_id": again, "batch_id": batch, "active": True}]
+    assert [(v["source_id"], v["value"]) for v in import_answers.told(case, "colour")] == [(again, "red")]
+    assert not import_answers.told(other, "colour")
+    assert source(database, other) == separate
+    for cid in (case, other):
+        assert shown(read(client, f"/api/v1/cases/{cid}/stats")["certainty"]) == (0, "0.00", 6, "615.00")
+    assert withdraw(client, case, receipt(client, case, again, raw)) == 200
+    cold(database, other)
+    assert not import_answers.told(case, "colour")
+    assert read(client, f"/api/v1/cases/{case}/stats")["flows"] == 0
+    assert receipt(client, other, separate, raw)["table_summary"]["currency_totals"] == {"CNY": "615.00"}
+    assert shown(read(client, f"/api/v1/cases/{other}/stats")["certainty"]) == (0, "0.00", 6, "615.00")
+
+
+@pytest.mark.parametrize("currency_busy", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_file_answer_reaches_sheets_before_and_after_its_question(currency_busy, reverse):
+    # The independent account has its own declaration inside the workbook.
+    first = [[*HEAD, "币种"], [*next(rows()), "未知"]] if currency_busy else [HEAD, *rows()]
+    sheets = [("先列", first), ("后列", [HEAD, *rows(11)]), ("另户", [["账号：" + NEXT], HEAD, *rows(21)])]
+    if reverse:
+        sheets.reverse()
+    name = OWN + ".xlsx"
+    plan, owners, _ = parse(name, sheets)
+    assert owners.count(OWN) == (7 if currency_busy else 12) and owners.count(NEXT) == 6
+    [anchor] = [item for item in plan["records"] if json.loads(item["details"].get(sign.QUESTION, "{}")).get("field") == "account"]
+    assert anchor["source_row"] == 2
+    assert anchor["member_path"] == ("worksheets/0002" if reverse or currency_busy else "worksheets/0001")
+    key = anchor["member_path"], 1
+    for place in (key, (*key, "1/file/" + OWN, 2)):
+        after, kept, _ = parse(name, sheets, {place: "dealings"})
+        assert kept == [NEXT] * 6
+        assert sum(item["amount"] for item in after["rows"]) == Decimal("615.00")
+
+
+def test_a_changed_secondary_question_is_refused_on_restore(client, database, make_case):
+    from app import table_question_scope as scope
+
+    case = int(make_case("secondary control belongs to its own table"))
+    raw = sheet_bytes([("明细", busy(3, 0))])
+    _, job = _import(client, case, OWN + ".xlsx", raw)
+    cold(database, case)
+    src = job["result"]["source_id"]
+    [row] = database.q_raw("select details_json from import_records where case_id=? and source_id=? and source_row=2", [case, src])
+    details = json.loads(row["details_json"])
+    assert scope.valid(details, 2)
+    details[scope.ALSO_OWNER] = json.dumps({**json.loads(details[scope.ALSO_OWNER]), "table": 3})
+    database.x("update import_records set details_json=? where case_id=? and source_id=? and source_row=2",
+               [json.dumps(details, ensure_ascii=False), case, src])
+    package = client.get(f"/api/cases/{case}/export").raise_for_status()
+    before = database.q_raw("select id,name from cases order by id")
+    assert {item["name"] for item in before} == {"默认案件", "secondary control belongs to its own table"}
+    refused = client.post("/api/cases/import", files={"file": ("moved.fundcase", package.content)})
+    assert refused.status_code == 400 and "待核问题的范围无效" in refused.text
+    assert database.q_raw("select id,name from cases order by id") == before
+
+
+def test_stale_frozen_batch_cannot_take_ownership_on_restart(client, database, make_case, monkeypatch):
+    from app.services import imports
+    from test_row_direction_answer import _Unstarted, waited
+
+    case = int(make_case("stale answer before publication"))
+    raw = sheet_bytes([("明细", [HEAD, *rows()])])
+    _, job = _import(client, case, OWN + ".xlsx", raw)
+    old = job["result"]["source_id"]
+    cold(database, case)
+    before = receipt(client, case, old, raw)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(imports.threading, "Thread", _Unstarted)
+        submitted = client.post(f"/api/v1/cases/{case}/imports/{old}/answers", json={"answers": [
+            {"member_path": "worksheets/0001", "source_row": 2, "field": "account", "value": "dealings"}]})
+    new = submitted.raise_for_status().json()["import_id"]
+    assert respond(client, database, case, old, "worksheets/0001", 2, "statement", status=409) == "row_direction_in_progress"
+    [saved] = database.q_raw("select request_json from import_sessions where case_id=? and import_id=?", [case, new])
+    request = json.loads(saved["request_json"])
+    binding = request[imports._REPLACEMENT_BINDING]
+    assert binding["batch_id"] == int(before["batch_id"])
+    binding["batch_id"] += 1  # Frozen answer no longer matches the original's active receipt.
+    database.x("update import_sessions set owner_token='prior process',request_json=? where case_id=? and import_id=?",
+               [json.dumps(request), case, new])
+    imports.recover_interrupted()
+    assert waited(database, new) == {"stage": "error", "error_code": "reread_source_changed"}
+    cold(database, case)
+    assert receipt(client, case, old, raw) == before
+    assert not import_answers.told(case, "account")
+    assert database.q_raw("select source_id,batch_id from import_source_operations where case_id=? and active", [case]) == [
+        {"source_id": old, "batch_id": int(before["batch_id"])}]
+    assert shown(read(client, f"/api/v1/cases/{case}/stats")["certainty"]) == (0, "0.00", 6, "615.00")

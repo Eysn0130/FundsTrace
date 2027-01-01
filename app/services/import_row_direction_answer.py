@@ -11,10 +11,14 @@ A row whose original settles its direction takes no answer, but for a minus read
 An answer is about the payment, not about one print of it: every row of the import that is one posting with the
 answered one takes it too, and gives it back with it, so that the copies always read alike and stay one posting.
 """
+from bisect import bisect_left
+from collections import Counter
+import hashlib
 import json
 import threading
+from typing import NamedTuple
 
-from app import counterparty, db, owed_tables, source_ledger, table_amount_sign
+from app import counterparty, db, owed_tables, source_ledger, table_amount_sign, table_import, table_question_scope
 
 from . import import_column_decision, import_posting_overlap, imports, upgrade_reread
 from .cases import ServiceError
@@ -102,28 +106,245 @@ def _copies(case_id, source_id, places):
     return found
 
 
+class _Anchor(NamedTuple):
+    place: tuple[str, int]
+    header: int
+    account: str
+    currency: str
+    way: str
+    region: tuple
+    evidence: tuple
+    original: tuple
+    together: int | None
+
+    def identity(self):
+        # Stable when the user reverses the direction or takes the answer back.
+        return self.place, self.header, self.account, self.currency, self.region, self.original
+
+
+def _anchor(row, details, header, told):
+    """Only a booked own side can speak for its account. A balance question is not a row vote."""
+    own, unit = row["self_account"], row["currency"]
+    place = row["member_path"], row["source_row"]
+    if (not counterparty.given(own) or unit not in table_import._ISO_CURRENCIES
+            or details.get("source_row") != str(place[1]) or not details.get("contract_sha256")
+            or not details.get("source_account_column") or not details.get("balance_basis")
+            or (own == row["payer_account"]) == (own == row["payee_account"])
+            or details.get(table_amount_sign.DIRECTION_ASKED_BY)):
+        return None
+    way = "out" if own == row["payer_account"] else "in"
+    asked, answer = details.get(table_amount_sign.QUESTION), details.get(table_amount_sign.ANSWER)
+    if told:
+        if (asked or table_amount_sign.answered(answer) != way or told.get("direction") != way
+                or details.get("sign_convention") != table_amount_sign.told_against(_HELD, way)):
+            return None
+        evidence = ("answered", told[TOGETHER])
+    else:
+        if answer or not table_amount_sign.doubted_flag("imported", details):
+            return None
+        question = json.loads(asked)
+        if (type(question.get("table")) is not int or question["table"] != header
+                or question["candidates"] != ["in", "out"] or question.get("reason") != _HELD
+                or question.get("rules") != ["column", "flag_and_sign", "balance_chain"]
+                or not details.get("direction_basis") or not details.get("sign_convention")):
+            return None
+        evidence = (question["reason"], details["direction_basis"], details["sign_convention"])
+    cells = json.loads(answer or asked)["cells"]
+    if not cells or not all(isinstance(c, dict) and type(c.get("column")) is int and c["column"] > 0
+                            and all(isinstance(c.get(k), str) for k in ("role", "heading", "raw")) for c in cells):
+        return None
+    columns = tuple((c["role"], c["column"], c["heading"]) for c in cells)
+    region = (details["contract_sha256"], details["source_account_column"], details["balance_basis"], columns,
+              details.get(table_question_scope.OWNER), details.get(table_question_scope.SCALE))
+    original = (row["record_no"], row["record_key"], tuple(c["raw"] for c in cells))
+    return _Anchor(place, header, own, unit, way, region, evidence, original, told[TOGETHER] if told else None)
+
+
+_HELD = owed_tables.COUNTED[owed_tables.WAITS["held"]]
+_BULK = "_row_direction_group_v1"
+
+
+def _digest(value):
+    return hashlib.sha256(imports._json(value).encode()).hexdigest()
+
+
+def _scope(group):
+    return _digest([a.identity() for a in group])
+
+
+def _groups(rows, documents, answers):
+    """A single anchor per physical account and currency. Never split a previously accepted set."""
+    headers = {}
+    for doc in documents:
+        if scope := doc.get("header_rows"):
+            if (doc["member_path"] in headers or not all(type(n) is int and n > 0 for n in scope)
+                    or scope != sorted(set(scope))):
+                return {}
+            headers[doc["member_path"]] = scope
+    told, expected = {}, {}
+    for item in answers:
+        if item.get(TOGETHER):
+            place = item["member_path"], item["source_row"]
+            if place in told or type(item[TOGETHER]) is not int or item[TOGETHER] <= 0:
+                return {}
+            told[place] = item
+            expected.setdefault((place[0], item[TOGETHER]), []).append(place)
+    groups, books, seen = {}, Counter(), Counter()
+    for row in rows:
+        path, number = row["member_path"], row["source_row"]
+        place = path, number
+        seen[place] += 1
+        scope = headers.get(path, ())
+        index = bisect_left(scope, number)
+        if not index or (index < len(scope) and scope[index] == number):
+            continue
+        entry = _anchor(row, row["details"], scope[index - 1], told.get(place))
+        if entry is None:
+            continue
+        books[path, entry.header, entry.currency, entry.account] += 1
+        groups.setdefault((path, entry.header, entry.currency, entry.region, entry.evidence), []).append(entry)
+    result = {}
+    for (path, header, unit, _, _), group in groups.items():
+        if len(group) < 2:
+            continue
+        group = tuple(sorted(group, key=lambda a: a.place))
+        lead = group[0].together
+        if any(seen[a.place] != 1 or books[path, header, unit, a.account] != 1 for a in group):
+            continue
+        if lead is not None:
+            places = [a.place for a in group]
+            if (path, lead) not in places or sorted(expected[path, lead]) != places:
+                continue
+            binding = _scope(group)
+            if any(told[p].get("with_scope", binding) != binding for p in places):
+                continue
+        result.update((a.place, group) for a in group)
+    return result
+
+
+def _registered(case_id, source_id, members, request, documents=None):
+    if documents is None:
+        sessions = db.q_raw("""select s.request_json, s.result_json from import_sessions s join import_source_operations o
+            on o.case_id=s.case_id and o.source_id=s.import_id and o.active
+            where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""", [case_id, source_id])
+        if not sessions:
+            return {}
+        if request is None:
+            request = json.loads(sessions[0]["request_json"] or "{}")
+        documents = json.loads(sessions[0]["result_json"] or "{}").get("table_summary", {}).get("documents", ())
+    # A source row is a physical line. Only the registration number joins it to the booked posting.
+    rows = db.q_raw("""select r.member_path,r.source_row,r.record_no,r.record_key,r.details_json,m.sha256,f.*,
+                case i.key_from when 'account' then i.account_value when 'card' then i.card_value
+                     when 'joined' then i.joined_value else f.self_account end as printed
+            from import_records r join import_members m using(case_id,source_id,member_path)
+            left join import_identity_cells i on i.case_id=r.case_id and i.source_id=r.source_id
+              and i.record_no=r.record_no and i.side='self'
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id
+            where r.case_id=? and r.source_id=? and r.disposition='imported'
+              and r.member_path in (select unnest(?::varchar[]))
+              and (contains(r.details_json,?) or contains(r.details_json,?))""",
+                    [case_id, source_id, sorted(members), table_amount_sign.QUESTION, table_amount_sign.ANSWER])
+    ambiguous = set()
+    for row in rows:
+        row["details"] = json.loads(row.pop("details_json"))
+        if (row["printed"] != row["self_account"]
+                or row["record_key"] != table_import.record_key(row["member_path"], row["sha256"], row["source_row"])
+                or row["details"].get("flow_sha256") != table_import.flow_digest(row)):
+            ambiguous.add((row["member_path"], row["source_row"]))
+    groups = _groups(rows, documents, request.get(import_column_decision.ROWS, ()))
+    if groups:
+        # A vote follows copies. Reject ambiguous coordinates too, even if only one occurrence is linked.
+        ambiguous.update(_copies(case_id, source_id, groups))
+        ambiguous.update((r["member_path"], r["source_row"]) for r in db.q_raw("""
+            select member_path,source_row from import_records where case_id=? and source_id=?
+                and member_path in (select unnest(?::varchar[])) and source_row in (select unnest(?::bigint[]))
+            group by member_path,source_row having count(*) > 1""",
+            [case_id, source_id, sorted(members), sorted({row for _, row in groups})]))
+        for place in ambiguous:
+            for anchor in groups.get(place, ()):
+                groups.pop(anchor.place, None)
+    return groups
+
+
 def accounts_alike(case_id, source_id, members, request=None):
-    """{place: [(place, the direction it counts in or its answer)]} of the rows of these members that one answer may
-    settle together: the open rows of a table that ask the same for one own account each, and those answered together."""
-    if request is None:
-        [found] = db.q_raw("select request_json from import_sessions where case_id=? and import_id=?", [case_id, source_id]) or [None]
-        request = json.loads(found["request_json"] or "{}") if found else {}
-    groups = {}
-    for item in request.get(import_column_decision.ROWS, ()):
-        if item.get(TOGETHER) and item["member_path"] in members:
-            groups.setdefault(("told", item["member_path"], item[TOGETHER]), []).append(((item["member_path"], item["source_row"]), item["direction"]))
-    asking = {}
-    for row in db.q_raw("""select member_path,source_row,disposition,details_json from import_records where case_id=? and source_id=?
-            and member_path in (select unnest(?::varchar[])) and contains(details_json,?) order by source_row""",
-                        [case_id, source_id, sorted(members), table_amount_sign.QUESTION]):
-        details = json.loads(row["details_json"])
-        asked = details.get(table_amount_sign.QUESTION)
-        if table_amount_sign.doubted_flag(row["disposition"], details) and owed_tables.asks_of_an_account(asked):
-            asking[row["member_path"], int(row["source_row"])] = json.loads(asked).get("table")
-    for place, way in _marked(case_id, source_id, asking).items() if len(asking) > 1 else ():
-        if asking[place] is not None:
-            groups.setdefault(("open", place[0], asking[place]), []).append((place, way))
-    return {place: sorted(rows) for rows in groups.values() if len(rows) > 1 for place, _ in rows}
+    """The review and the write use exactly the same eligible accounts, including on change and undo."""
+    result = {}
+    for group in _registered(case_id, source_id, members, request).values():
+        if group[0].place not in result:
+            choices = [(a.place, a.way) for a in group]
+            result.update((place, choices) for place, _ in choices)
+    return result
+
+
+def _changed():
+    raise ServiceError(409, "row_direction_settled", "这张表里提同一问题的账号已有变化，请刷新后核对")
+
+
+def _verify_original(old, request, lead, group):
+    """The count-only client cannot name a substitute. Check the original with just this group's votes lifted."""
+    places = {a.place for a in group}
+    kept = [item for item in request.get(import_column_decision.ROWS, ())
+            if "direction" not in item or (item["member_path"], item["source_row"]) not in places]
+    # Read outside the writer lock. The registration is compared again after staging and in the write.
+    parsed = imports._parse_committed(old, {**request, import_column_decision.ROWS: kept})
+    try:
+        plan = parsed[0].attrs.get("table_plan") or {}
+        anchors = {r["record_no"]: r for r in plan.get("records", ()) if r["member_path"] == lead[0]
+                   and r["disposition"] == "accepted" and table_amount_sign.QUESTION in r["details"]}
+        rows = ({**flow, **anchors[flow["_source_row"]]} for flow in parsed[4] if flow["_source_row"] in anchors)
+        original = _groups(rows, plan.get("documents", ()), kept).get(lead, ())
+        if group[0].together is None:
+            if original != group:
+                _changed()
+        else:
+            # Other accounts may have reopened since that vote. Its own members must still
+            # agree on one convention, including when their provisional directions differ.
+            prior = [a for a in original if a.place in places]
+            if (_scope(prior) != _scope(group)
+                    or len({a.way == b.way for a, b in zip(prior, group, strict=True)}) != 1):
+                _changed()
+    finally:
+        imports._close_staging(parsed)
+
+
+def require_current(case_id, source_id, request):
+    """In the import transaction, before withdrawing any rows, the very same anchors must still stand."""
+    if binding := request.get(_BULK):
+        lead = tuple(binding["lead"])
+        group = _registered(case_id, source_id, {lead[0]}, None).get(lead, ())
+        if binding["before"] != _digest(group):
+            _changed()
+
+
+def _require_written(case_id, source_id, request):
+    """A new journal has no receipt yet. Check the booked rows against the frozen physical scope."""
+    if binding := request.get(_BULK):
+        lead = tuple(binding["lead"])
+        documents = [{"member_path": lead[0], "header_rows": binding["headers"]}]
+        group = _registered(case_id, source_id, {lead[0]}, request, documents).get(lead, ())
+        voted = {(path, row): way for path, row, way in request[import_column_decision.ANSWERING]}
+        written = [a for a in group if a.place in voted]
+        if (len(written) != len(voted) or binding["scope"] != _scope(written)
+                or any(voted[a.place] != (a.way if a.together else None) for a in written)):
+            raise ServiceError(409, "row_direction_unread", imports._errors["row_direction_unread"])
+
+
+def _detach(case_id, source_id, request, said, changed):
+    """An individual override leaves only the other accounts covered by the earlier consent."""
+    joined = _registered(case_id, source_id, {path for path, _ in changed}, request)
+    for place in changed:
+        group = joined.get(place, ())
+        for a in group:
+            joined.pop(a.place, None)
+        left = [a for a in group if a.place not in changed]
+        if len(left) > 1:
+            scope = _scope(left)
+            for a in left:
+                said[a.place].update({TOGETHER: left[0].place[1], "with_scope": scope})
+        elif left:
+            said[left[0].place].pop(TOGETHER, None)
+            said[left[0].place].pop("with_scope", None)
 
 
 def now():
@@ -155,16 +376,29 @@ def answer(case_id, source_id, answers, accounts=None):
     if len(given) != len(answers):
         raise ServiceError(422, "row_direction_invalid", "同一原行只能指定一个收付方向")
     with db.transaction():
-        old, _ = original(case_id, source_id)
-    with imports.original_again(old) as new_id, db.transaction():
         old, request = original(case_id, source_id)
-        together = None
         if accounts is not None:
             [(lead, way)] = given.items()
-            alike = dict(accounts_alike(case_id, source_id, {lead[0]}, request).get(lead, ()))
-            if len(alike) != accounts:
-                raise ServiceError(409, "row_direction_settled", "这张表里提同一问题的账号已有变化，请刷新后核对")
-            confirms, together = way == alike[lead], lead[1] if way else None
+            offered = _registered(case_id, source_id, {lead[0]}, request).get(lead, ())
+            if len(offered) != accounts:
+                _changed()
+    if accounts is not None:
+        _verify_original(old, request, lead, offered)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = original(case_id, source_id)
+        together, binding = {}, None
+        if accounts is not None:
+            group = _registered(case_id, source_id, {lead[0]}, request).get(lead, ())
+            if group != offered:
+                _changed()
+            alike = {a.place: a.way for a in group}
+            confirms = way == alike[lead]
+            scope = _scope(group)
+            documents = json.loads(old["result_json"])["table_summary"]["documents"]
+            headers = next(doc["header_rows"] for doc in documents if doc["member_path"] == lead[0])
+            binding = {"lead": lead, "before": _digest(group), "scope": scope, "headers": headers}
+            if way:
+                together = {TOGETHER: lead[1], "with_scope": scope}
             given = {place: way and (stands if confirms else {"in": "out", "out": "in"}[stands]) for place, stands in alike.items()}
             answers = [{"member_path": path, "source_row": row} for path, row in given]
         copied = _copies(case_id, source_id, given)
@@ -198,20 +432,24 @@ def answer(case_id, source_id, answers, accounts=None):
         said = {(item["member_path"], item["source_row"]): item
                 for item in request.get(import_column_decision.ROWS, ()) if "direction" in item}
         others = [item for item in request.get(import_column_decision.ROWS, ()) if "direction" not in item]
-        said.update({(path, row): {"member_path": path, "source_row": row, "direction": way, **({TOGETHER: together} if together else {})}
+        if not binding and any(said.get(place, {}).get(TOGETHER) for place in changed):
+            _detach(case_id, source_id, request, said, changed)
+        said.update({(path, row): {"member_path": path, "source_row": row, "direction": way, **together}
                      for (path, row), way in changed.items()})
         replace(old, new_id, request, others + [item for _, item in sorted(said.items()) if item["direction"]],
-                [(path, row, changed[path, row]) for path, row in sorted(changed)])
+                [(path, row, changed[path, row]) for path, row in sorted(changed)], binding=binding)
     return started(case_id, new_id)
 
 
-def replace(old, new_id, request, rows, given):
+def replace(old, new_id, request, rows, given, *, binding=None):
     """Inside a write: the import that reads the original of ``old`` again with the answers ``rows``. ``given``: what was
     just said, as (member, source row, direction), None where one was taken back and "" where it is no direction."""
-    for key in (imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
+    for key in (_BULK, imports.UPGRADE_REREAD_KEY, imports._REPLACEMENT_BINDING, imports._RESUMED_AFTER_RESTART,
                 imports._RESUMED_UPDATED, import_column_decision.ROWS, import_posting_overlap.HOLD,
                 import_posting_overlap.HOLD_REASONS, import_posting_overlap.BALANCED_HERE):  # what waits is worked out again
         request.pop(key, None)
+    if binding:
+        request[_BULK] = binding
     if rows:
         request[import_column_decision.ROWS] = rows
     written_at = imports._now()
@@ -238,6 +476,7 @@ def started(case_id, new_id):
 
 def require_counted(case_id, source_id, request):
     """Inside the write: a row just given a direction counts, or nothing is written."""
+    _require_written(case_id, source_id, request)
     given = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way}
     for row in db.q_raw("""select member_path,source_row,disposition from import_records
             where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",

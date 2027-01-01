@@ -38,6 +38,10 @@ LIMITED = "limited"
 RETAINED = "retained_until"
 # An equal amount or sum whose share of the anchor the balances bound short of the whole, and one they cannot check.
 SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
+PAYMENT_RETURNED = "payment_returned"
+# A cheap superset of the return memos below, also used when a credit arrives or goes.
+RETURN_CREDIT = """f.self_account=f.payee_account and f.payer_account is distinct from f.payee_account
+    and (contains(f.summary,'退') or contains(f.summary,'原'))"""
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -367,7 +371,8 @@ def proven(case_id, account, anchor, direction):
     shows only credits up to the next debit, an empty destination window is
     answered instead (``retained_until``): the whole amount was still in the
     account then, whatever later debits it may have funded. ``candidates``
-    are the records the rule considered.
+    are the records the rule considered. An incoming return can veto a
+    destination even beyond the window, but cannot extend it.
     """
     with one_reading():
         return _by_balances(case_id, account, anchor, _proven(case_id, account, anchor, direction), direction)
@@ -382,11 +387,76 @@ def _by_balances(case_id, account, anchor, decision, direction):
         return decision
     proof = _proof(case_id, account, anchor, decision, direction)
     if proof["grade"] == BALANCE_PROVEN:
-        return decision
+        return check_returns(case_id, account, decision) if direction == "target" else decision
     if proof["balance"] == "unverified":
         return {"status": "pending", "rule": SUM_ALONE, "rows": [], "candidates": decision["candidates"]}
     return {"status": "none" if direction == "source" else "pending", "rule": SHARED, "rows": [],
             "candidates": decision["candidates"], "shared": [str(row["id"]) for row in decision["rows"]], "proof": proof}
+
+
+# A tax rebate, a fee for a return or an unsuccessful return request does
+# not dispute a payment. A separate positive clause must still be considered.
+_NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)")
+
+
+def _return_index(case_id, account):
+    """Index only booked credits of this ledger, once per locked reading.
+
+    The posting reader owns the wording and reference grammar. Keep complete
+    references distinct (including longer numbers with a common prefix).
+    A reference-free credit needs both the same peer and the exact amount.
+    """
+    from . import table_amount_sign
+
+    index = {}
+    for credit in db.q_raw(f"""select f.id,f.currency,f.payer_account,f.amount,f.summary,f.trade_time,f.trade_time_utc
+            from {_flows(case_id, account)} f where f.case_id=? and f.self_account=? and {RETURN_CREDIT}""",
+                           [case_id, account]):
+        memo = _NOT_PAYMENT_RETURN.sub(" ", credit["summary"])
+        if not (table_amount_sign.came_back(memo) or table_amount_sign.reversal(memo)):
+            continue
+        numbers = {number for part in re.split("(?=原)", memo) if (number := table_amount_sign.original_number(part))}
+        if numbers:
+            for number in numbers:
+                index.setdefault((credit["currency"], number), []).append(credit)
+        elif credit["payer_account"]:
+            index.setdefault((credit["currency"], credit["payer_account"], credit["amount"]), []).append(credit)
+    return index
+
+
+def return_disputes(case_id, account, payments):
+    """A later return can dispute a destination, never prove the next one.
+
+    A named partial or conflicting credit also leaves the destination open.
+    Neither the funding of the debit nor either booked movement changes.
+    """
+    index = _once(("returns", case_id, account), lambda: _return_index(case_id, account))
+    if not index:
+        return False
+    for paid in payments:
+        if paid["payer_account"] != account:
+            continue
+        keys = ((paid["currency"], paid["trade_no"]), (paid["currency"], paid["payee_account"], Decimal(paid["amount"])))
+        credits = [credit for key in keys for credit in index.get(key, ())]
+        if not credits:
+            continue
+        # Exclude only a credit strictly earlier at the precision printed.
+        # Ties, missing clocks and different time bases give no such order.
+        if transaction_time.clock(paid) is None or any(transaction_time.clock(credit) is None
+                or transaction_time.basis(credit) != transaction_time.basis(paid) for credit in credits):
+            return True
+        rows = [paid, *credits]
+        dated, minutes = _dated(case_id, rows), _minutes(case_id, rows)
+        earliest = _clock_span(paid, dated, minutes)[0]
+        if any(_clock_span(credit, dated, minutes)[1] >= earliest for credit in credits):
+            return True
+    return False
+
+
+def check_returns(case_id, account, decision):
+    if decision["status"] == "proven" and return_disputes(case_id, account, decision["rows"]):
+        return {"status": "pending", "rule": PAYMENT_RETURNED, "rows": [], "candidates": decision["candidates"]}
+    return decision
 
 
 _reading = threading.local()

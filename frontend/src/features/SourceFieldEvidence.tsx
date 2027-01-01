@@ -15,7 +15,74 @@ type SinglePostingProof = {
   balance_change: { before: string; after: string; difference: string; previous_source_row: number; basis: string };
 };
 
-export function SourceFieldEvidence({ details, expanded = false }: { details?: Record<string, string>; expanded?: boolean }) {
+const timeRoles = {
+  transaction: '交易时间', posting: '记账时间', receipt: '受理时间', settlement: '结算时间', unspecified: '来源时间（角色未明确）',
+};
+type TimeCell = {
+  role: keyof typeof timeRoles; column: string; column_index: number; raw: string;
+  wall_clock: string; offset: string | null; utc: string | null; basis?: string;
+};
+
+function isTimeCell(item: Partial<TimeCell> | null): item is TimeCell {
+  return !!item && typeof item.role === 'string' && Object.hasOwn(timeRoles, item.role)
+    && typeof item.column === 'string' && typeof item.column_index === 'number' && Number.isSafeInteger(item.column_index) && item.column_index > 0
+    && typeof item.raw === 'string' && typeof item.wall_clock === 'string'
+    && (item.offset === null || typeof item.offset === 'string') && (item.utc === null || typeof item.utc === 'string');
+}
+
+// Check the retained cell against the reading in table_time_formats.source_time_value.
+// Never combine columns or convert a wall clock in the browser's time zone.
+function validTimeBasis(cell: TimeCell) {
+  const { raw, basis, wall_clock: wall, offset, utc } = cell;
+  const stamp = /^(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d{1,6})?)(Z|[+-]\d\d:?\d\d)$/.exec(raw);
+  if (basis === 'source_wall_clock') {
+    // Historical readers left compact offsets (+0800) in the literal.
+    return wall === raw && offset === null && utc === null && (!stamp || stamp[2].length === 5);
+  }
+  if (!stamp || wall !== stamp[1] || offset !== stamp[2].replace(/^([+-]\d\d)(\d\d)$/, '$1:$2')) return false;
+  if (offset === '-00:00') return basis === 'unknown_offset' && utc === null;
+  const [second, fraction = ''] = wall.replace(' ', 'T').split('.');
+  const instant = new Date(second + offset);
+  const valid = !second.startsWith('0000') && Number.isFinite(instant.valueOf())
+    && new Date(second + 'Z').toISOString() === second + '.000Z'
+    && instant.getUTCFullYear() >= 1 && instant.getUTCFullYear() <= 9999;
+  if (!valid) return basis === 'invalid_offset' && utc === null;
+  return basis === 'explicit_offset' && utc === instant.toISOString().replace('.000Z', '.' + fraction.padEnd(6, '0') + 'Z');
+}
+
+function readTimeEvidence(raw?: string): { dayBound: boolean; cells: TimeCell[] } | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const record = JSON.parse(raw);
+    const dayBound = record?.policy === 'source-time-roles-v3';
+    if (!dayBound && record?.policy !== 'source-time-roles-v1' && record?.policy !== 'source-time-roles-v2') return null;
+    const cells = record.values;
+    // One damaged competing clock invalidates the set. Never present the surviving cell alone.
+    if (!Array.isArray(cells) || !cells.length || !cells.every(isTimeCell)
+      || new Set(cells.map(cell => cell.column_index)).size !== cells.length) return null;
+    if (dayBound) {
+      const ordinary = cells.some(cell => cell.role === 'transaction') ? 'transaction' : 'unspecified';
+      if (Object.keys(record).length !== 3 || (record.ordinary_time_role !== null && record.ordinary_time_role !== ordinary)
+        || !cells.every(cell => Object.keys(cell).length === 8 && cell.raw.trim() && validTimeBasis(cell))) return null;
+    }
+    return { dayBound, cells };
+  } catch { return null; }
+}
+
+function SourceTimes({ dayBound, cells }: { dayBound: boolean; cells: TimeCell[] }) {
+  return <div className="source-times">
+    <p>{dayBound ? '来源时间与角色按原表列示。交易时刻未证，不补分秒或时区。' : '来源时间与角色；无偏移的时间不推定设备时区，同一瞬间不证明同笔交易。'}</p>
+    <ul>{cells.map(item => <li key={item.column_index}>
+      {timeRoles[item.role]} · 第 {item.column_index} 列「{item.column}」 · 原值 <code>{JSON.stringify(item.raw)}</code>
+      {!dayBound && <>{' · 壁钟 '}<code>{JSON.stringify(item.wall_clock)}</code>{' · 偏移 '}{item.offset === null ? '未提供' : <code>{item.offset}</code>}
+        {' · UTC瞬间 '}{item.utc === null ? '未确定' : <code>{item.utc}</code>}</>}
+    </li>)}</ul>
+  </div>;
+}
+
+export function SourceFieldEvidence({ details, expanded = false, expandDayBound = false }: {
+  details?: Record<string, string>; expanded?: boolean; expandDayBound?: boolean;
+}) {
   if (details?.source_role === 'pdf_observation') {
     let original: string[] = [], boxes: number[][] = [];
     try {
@@ -35,15 +102,7 @@ export function SourceFieldEvidence({ details, expanded = false }: { details?: R
       <p>{details.reason || '账簿归属和余额口径待核。'}</p>
     </details>;
   }
-  let times: { role: string; column: string; column_index: number; raw: string; wall_clock: string; offset: string | null; utc: string | null }[] = [];
-  try {
-    const value = JSON.parse(details?.source_time_evidence || 'null');
-    // v2 writes a workbook date cell as the sheet shows it; both versions keep the same entries.
-    if (['source-time-roles-v1', 'source-time-roles-v2'].includes(value?.policy) && Array.isArray(value.values)) times = value.values.filter((item: typeof times[number]) =>
-      item && ['transaction', 'posting', 'receipt', 'settlement', 'unspecified'].includes(item.role) && typeof item.column === 'string' && Number.isInteger(item.column_index)
-      && typeof item.raw === 'string' && typeof item.wall_clock === 'string' && (item.offset === null || typeof item.offset === 'string')
-      && (item.utc === null || typeof item.utc === 'string'));
-  } catch { /* Historical records may have no time-role evidence. */ }
+  const times = readTimeEvidence(details?.source_time_evidence);
   let items: { role: string; column: string; column_index: number; raw: string }[] = [];
   try {
     const parsed: unknown = JSON.parse(details?.source_field_evidence || '[]');
@@ -85,14 +144,13 @@ export function SourceFieldEvidence({ details, expanded = false }: { details?: R
   const conflict = details?.current_event_state === 'conflict';
   if (pendingPair || pendingSingle || conflict || incomparable) single = null;
   if (single || pendingPair || pendingSingle || conflict || incomparable) pair = null;
-  if (!items.length && !declaration && !pair && !single && !pendingPair && !pendingSingle && !times.length && !details?.source_time_evidence_limited && !details?.source_field_evidence_limited && !conflict && !incomparable) return null;
-  return <details open={expanded}><summary>来源字段与校验依据</summary>{pendingPair && !singleContext && <p>双侧来源存在对应线索，关联依据不足；资金笔数和金额待核对。原流水、各自余额与资金范围保留。</p>}{pendingSingle && <p>独立过账证据尚不足；原始记录和余额保留，不据此确认资金交易笔数。</p>}{incomparable && <p>有区与未标时区的来源时间不可比较，尚不能确定是否同一笔；两份来源原值保留，累计金额待核对。</p>}{conflict && <p>{singleContext ? '当前过账证据存在矛盾，暂不计入有效资金统计；原始记录与原值保留。' : '同笔关联资料存在矛盾，暂不计入有效资金统计；原始记录与原值保留。'}</p>}<ul>{items.map((item, index) => <li key={index}>
+  if (!items.length && !declaration && !pair && !single && !pendingPair && !pendingSingle && !times && !details?.source_time_evidence_limited && !details?.source_field_evidence_limited && !conflict && !incomparable) return null;
+  const open = expanded || (expandDayBound && !!times?.dayBound);
+  return <details open={open}><summary>来源字段与校验依据</summary>{pendingPair && !singleContext && <p>双侧来源存在对应线索，关联依据不足；资金笔数和金额待核对。原流水、各自余额与资金范围保留。</p>}{pendingSingle && <p>独立过账证据尚不足；原始记录和余额保留，不据此确认资金交易笔数。</p>}{incomparable && <p>有区与未标时区的来源时间不可比较，尚不能确定是否同一笔；两份来源原值保留，累计金额待核对。</p>}{conflict && <p>{singleContext ? '当前过账证据存在矛盾，暂不计入有效资金统计；原始记录与原值保留。' : '同笔关联资料存在矛盾，暂不计入有效资金统计；原始记录与原值保留。'}</p>}{items.length > 0 && <ul>{items.map((item, index) => <li key={index}>
     {roles[item.role] || item.role} · 第 {item.column_index} 列「{item.column}」 · 原值 <code>{JSON.stringify(item.raw)}</code>
-  </li>)}</ul>{times.length > 0 && <><p>来源时间与角色；无偏移的时间不推定设备时区，同一瞬间不证明同笔交易。</p><ul>{times.map((item, index) => <li key={index}>
-    {item.role === 'posting' ? '记账时间' : item.role === 'receipt' ? '受理时间' : item.role === 'settlement' ? '结算时间' : item.role === 'transaction' ? '交易时间' : '来源时间（角色未明确）'} · 第 {item.column_index} 列「{item.column}」 · 原值 <code>{JSON.stringify(item.raw)}</code>
-    {' · 壁钟 '}<code>{JSON.stringify(item.wall_clock)}</code>{' · 偏移 '}{item.offset === null ? '未提供' : <code>{item.offset}</code>}
-    {' · UTC瞬间 '}{item.utc === null ? '未确定' : <code>{item.utc}</code>}
-  </li>)}</ul></>}{details?.source_time_evidence_limited && <p>时间字段仅显示部分原值，完整记录见原始文件。</p>}{declaration && <><p>来源声明的同笔关联依据</p><dl>{Object.entries(eventFields).map(([key, label]) => <div key={key}><dt>{label}</dt><dd><code>{JSON.stringify(declaration[key])}</code></dd></div>)}</dl></>}{pair && <>
+  </li>)}</ul>}
+    {times && <SourceTimes {...times} />}
+    {details?.source_time_evidence_limited && <p>时间字段仅显示部分原值，完整记录见原始文件。</p>}{declaration && <><p>来源声明的同笔关联依据</p><dl>{Object.entries(eventFields).map(([key, label]) => <div key={key}><dt>{label}</dt><dd><code>{JSON.stringify(declaration[key])}</code></dd></div>)}</dl></>}{pair && <>
     <p>双侧来源过账关联依据；不证明最终结算或最终权属。</p>
     <dl><div><dt>主流水号</dt><dd><code>{JSON.stringify(pair.source_primary_reference)}</code></dd></div>
       <div><dt>来源对手开户银行</dt><dd><code>{JSON.stringify(pair.source_counterparty_bank)}</code></dd></div>

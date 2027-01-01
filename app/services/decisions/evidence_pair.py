@@ -414,7 +414,8 @@ _SOURCE_SQL = """select fs.flow_id,fs.source_id,fs.source_row,r.member_path
     left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
     left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
     where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
-      and r.disposition in ('imported','duplicate') and op.active is distinct from false
+      and fs.disposition in ('imported','duplicate') and op.active is distinct from false
+      and (r.disposition in ('imported','duplicate') {checked})
     qualify row_number() over (partition by fs.flow_id order by
         (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1"""
 
@@ -459,8 +460,18 @@ def _money(value):
 
 def _sources(case_id, ids):
     from ... import db
-    return {int(row["flow_id"]): (str(row["source_id"]), int(row["source_row"]), row["member_path"])
-            for row in db.q_raw(_SOURCE_SQL, [case_id, ids])} if ids else {}
+    from .. import case_database
+    if not ids:
+        return {}
+    with db.read_lock():
+        try:
+            links = case_database.reopened_links(case_id, ids)
+        except case_database.SnapshotError as error:
+            raise Unavailable("stale") from error
+        checked = """or (fs.flow_id,r.source_id,r.record_no,r.member_path,r.source_row) in (
+            select unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::bigint[]))""" if links else ""
+        return {int(row["flow_id"]): (str(row["source_id"]), int(row["source_row"]), row["member_path"])
+                for row in db.q_raw(_SOURCE_SQL.format(checked=checked), [case_id, ids, *zip(*links)])}
 
 
 def _records(case_id, rows, ends_of):

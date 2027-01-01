@@ -162,13 +162,14 @@ def table_manifest(plan, rows, *, verify_archive_csv=False, standalone_csv_keys=
                if verify_archive_csv or standalone_csv_keys is not None else None)
     if plan.get("_plan_store") is not None:
         return _staged_manifest(plan, rows, members, standalone_csv_keys)
+    from . import reversal_support
     accepted, paired = {}, {}
     for number, record in enumerate(plan["records"], 1):
         if record["record_no"] != number:
             raise IntegrityError("non-consecutive source records")
         if record["disposition"] == "accepted":
             accepted[number] = record
-        if proof := record["details"].get(table_import.table_amount_sign.ENDS_FIELD):
+        if proof := record["details"].get(table_import.table_amount_sign.ENDS_FIELD) or record["details"].get(reversal_support.FIELD):
             paired[-number] = _hash([record["member_path"], proof])
     manifest = {}
     for row in rows:
@@ -197,6 +198,7 @@ def table_manifest(plan, rows, *, verify_archive_csv=False, standalone_csv_keys=
 
 
 def _staged_manifest(plan, rows, members, standalone_csv_keys):
+    from . import reversal_support
     from .import_staging import StagedSequence, record_map
     from itertools import groupby
     records = plan["records"]
@@ -224,7 +226,7 @@ def _staged_manifest(plan, rows, members, standalone_csv_keys):
                 raise IntegrityError("non-consecutive source records")
             is_accepted = record["disposition"] == "accepted"
             accepted += is_accepted
-            if proof := record["details"].get(table_import.table_amount_sign.ENDS_FIELD):
+            if proof := record["details"].get(table_import.table_amount_sign.ENDS_FIELD) or record["details"].get(reversal_support.FIELD):
                 manifest[-number] = _hash([record["member_path"], proof])
                 paired += 1
             if joined:
@@ -332,5 +334,14 @@ def _verify_table_write(case_id, source_id, profile, manifest, reading_links=Non
                         raise IntegrityError("two-ended reversal evidence changed")
         except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError) as error:
             raise IntegrityError("invalid two-ended reversal evidence") from error
+    if manifest:
+        from . import reversal_support
+        try:
+            for pair in reversal_support.saved_pairs(case_id, source_id):
+                for row in pair:
+                    if manifest.pop(-row["record_no"], None) != _hash([row["member_path"], row["proof"]]):
+                        raise IntegrityError("held ledger reversal evidence changed")
+        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError) as error:
+            raise IntegrityError("invalid held ledger reversal evidence") from error
     if manifest:
         raise IntegrityError("missing source link")

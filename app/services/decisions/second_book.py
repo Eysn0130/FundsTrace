@@ -14,19 +14,24 @@ no number, no name. The previewed table itself is not in the case yet, so every 
 Not decided here: the least numbers, the name check, the rival columns and what a count allows. Those are the
 import check's (`import_assessed`).
 """
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
+from decimal import Decimal
 from hashlib import sha256
+import json
 import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import db, import_balance_proof, mirror_pairs, table_import, time_precision, transaction_time
+from ... import (db, import_balance_proof, import_validation, mirror_pairs, source_ledger, table_import,
+                 table_question_scope, table_time_formats, time_precision, transaction_time)
 from ...table_cancellation_links import active_support_sql
 
-VERSION = "second-book-v4"
+VERSION = "second-book-v6"
 # Posting numbers looked up in one statement, and the columns the previewed table must have decided.
 _BATCH = 2000
 _OWN = ("self_account", "self_card")
+_PROOF_FIELDS = frozenset({"self_account", "self_name", "trade_no", "amount", "currency",
+                           "trade_time", *transaction_time.FIELDS})
 
 
 class Counted(NamedTuple):
@@ -50,6 +55,40 @@ class Partner(NamedTuple):
     record: int
 
 
+class _Window(NamedTuple):
+    """Inclusive limits on one time basis, at the database's microsecond precision."""
+    first: datetime
+    last: datetime
+
+    def possible(self, other):
+        return max(self.first - other.last, other.first - self.last) <= mirror_pairs.TOLERANCE
+
+    def certain(self, other):
+        return max(self.last - other.first, other.last - self.first) <= mirror_pairs.TOLERANCE
+
+
+def _clock_window(stamp, seconds):
+    # Only a minute marker can stand for a minute. In particular a nonzero
+    # fraction is an instant even if the seconds field happens to be zero.
+    if not seconds and not stamp.second and not stamp.microsecond:
+        return _Window(stamp, stamp.replace(second=59, microsecond=999999))
+    return _Window(stamp, stamp)
+
+
+def _booked_window(flow, row=None):
+    """Before readback consider the widest possible print of this marker."""
+    stamp = transaction_time.clock(flow)
+    if flow["trade_time_utc"] is None and stamp.time() == time.min:
+        if row is None:
+            return _Window(stamp, transaction_time.day_end(stamp))
+        return _Window(*transaction_time.printed_range(stamp, row))
+    if row is None:
+        return _clock_window(stamp, False)
+    if time_precision.of(flow["trade_time"], row)[0] != "time":
+        return None
+    return _clock_window(stamp, time_precision.writes_seconds(row, stamp=flow["trade_time"]))
+
+
 def _roles(region):
     roles = {}
     for column in sorted(region.decided):
@@ -64,13 +103,16 @@ def _text(cells, column, index):
     return None if value is None or not str(value).strip() else str(value).strip()
 
 
-def _stamp(roles, cells, index):
+def _standalone_window(roles, cells, index):
     day = _text(cells, roles.get("trade_time"), index)
     if day is None:
         return None
     clock = _text(cells, roles.get("time_part"), index)
-    read = table_import._time(f"{day} {clock}" if clock else day)
-    return read if isinstance(read, datetime) else None
+    text = f"{day} {clock}" if clock else day
+    stamp = table_import._time(text)
+    if not isinstance(stamp, datetime) or stamp.time() == time.min or stamp.tzinfo is not None:
+        return None
+    return _clock_window(stamp, table_import._TRADE_DATED_SECONDS.search(text))
 
 
 def _fits(text, account):
@@ -137,42 +179,233 @@ def _serial(text):
     return mirror_pairs._evident_serial(text if isinstance(text, str) else None)
 
 
-def _support(case_id, chosen):
-    """A proof needs one actual linked row, not two unrelated column minima.
+def _settled(row, flow, book):
+    """A link may repeat a payment without independently stating its owner or direction.
 
-    Revalidate retained bytes on every pass. A vanished print can be a
-    counterexample, so losing it cannot make the other matches stronger.
+    Check the same question keys as evidence_import._written, including
+    dependencies on a question asked at a different physical row. A reprint
+    cannot borrow a field it did not state from the posting it was linked to.
+    """
+    keys = row["details"]
+    if (not keys or not table_question_scope.DETAILS.isdisjoint(keys)
+            or any(key.endswith(("_question", "_asked_by")) for key in keys)):
+        return False
+    if row["structure"]:
+        basis = json.loads(row["structure"])
+        if not isinstance(basis, dict):
+            return False
+        if "duplicate_support" in basis:
+            support = basis["duplicate_support"]
+            replaced = support.get("not_adopted") if isinstance(support, dict) else None
+            if not isinstance(replaced, list) or not _PROOF_FIELDS.isdisjoint(replaced):
+                return False
+    # The import verifies the owner on insertion. A duplicate's flow digest
+    # excludes it, so only that print's own ledger can attest to the role.
+    if source_ledger.FIELD not in keys:
+        return row["disposition"] == "imported" and bool(row["own_column"])
+    if row["disposition"] == "duplicate" and row["own_column"] in (None, "", "文件名", "工作表名"):
+        return False
+    saved = book["row"]
+    return (book["kind"] == "financial" and table_import._ledger_sign(saved) == table_import._ledger_sign(flow)
+            and saved["self_account"] == flow["self_account"] and saved["self_name"] == flow["self_name"]
+            and saved["trade_no"] == flow["trade_no"] and saved["currency"] == flow["currency"]
+            and Decimal(saved["amount"]) == flow["amount"]
+            and all(transaction_time.parsed(saved[k]) == flow[k] for k in ("trade_time", "trade_time_utc")))
+
+
+class _ClockPrint(NamedTuple):
+    record: int
+    sheet: str
+    header: int | None
+    cells: dict
+
+
+def _clock_columns(header, evidence, profile):
+    """Match the physical header to this region's frozen roles, including split dates and clocks."""
+    headings = [table_import._text(header.get(i, (None, ""))[1]) for i in range(1, max(header, default=0) + 1)]
+    labels = table_import._columns(headings, profile)
+    columns, other_fields = {}, set()
+    for entry in evidence:
+        column = int(entry["column_index"])
+        if entry["field"] not in {"trade_time", "time_part"}:
+            other_fields.add(column)
+            continue
+        if (column not in header or column in columns or header[column][0] != "text"
+                or entry["column"] != labels[column - 1]):
+            return {}
+        heading = headings[column - 1]
+        declared = table_import._declared_time_header(heading, profile)
+        base = declared[0] if declared else table_import._header_parts(heading, profile)[0]
+        role = table_import._source_time_role(base)
+        if entry.get("basis") == "verified_region_header":
+            role = {"transaction_time": "transaction", "posting_time": "posting"}[entry["source_role"]]
+        elif entry.get("basis") == table_import.table_structure_reading.SYNONYM_BASIS:
+            role = table_import._LATE_TIME_ROLES.get(base, role)
+        columns[column] = heading, role
+    return columns if other_fields.isdisjoint(columns) else {}
+
+
+def _member_clocks(snapshot, suffix, member, document, evidence, profile, offset, wanted):
+    from ... import import_originals
+
+    # The first header is the only physical line absent from a complete
+    # member's journal. Preambles and subsequent headers occupy records.
+    first, last = document["header_row"], max(wanted)
+    if (not first or min(wanted) <= first or last > document["source_rows"]
+            or document["source_rows"] != member["row_count"] + 1):
+        return False
+    headers = {n: [] for n in (first, *document.get("header_rows", ())) if first <= n <= last}
+    for entry in evidence:
+        if entry["member_path"] == member["member_path"] and int(entry["header_row"]) in headers:
+            headers[int(entry["header_row"])].append(entry)
+    pending = set(wanted)
+    previous, header, columns = 0, None, {}
+    snapshot.seek(0)
+    for number, cells in import_originals.iter_region_rows(
+            snapshot, suffix, member, document, profile, first, last, review_dates=True):
+        if number <= previous:
+            return False
+        previous = number
+        if number in headers:
+            header = number
+            columns = _clock_columns(cells, headers.pop(number), profile)
+            continue
+        if number not in wanted:
+            continue
+        observation = wanted[number]
+        if (number not in pending or observation.record != offset + number - 1
+                or observation.sheet != document["sheet"] or observation.header not in (None, header)):
+            return False
+        # Check all non-empty mapped clocks. Dropping the transaction cell
+        # must not promote an independent business or posting time.
+        actual = {i: (name, role, raw) for i, (name, role) in columns.items()
+                  if i in cells and (raw := table_import._text(cells[i][1]))}
+        if actual != observation.cells:
+            return False
+        pending.remove(number)
+    return not pending and not headers
+
+
+def _original_clocks(case_id, originals):
+    """A journal can say :00 for a cell that ends at the minute, with the same flow digest.
+
+    Bind each journal ordinal to its member in the committed receipt and
+    check that member's physical clock cells in one pass over the original.
+    """
+    from .. import imports, trace_review
+    from . import evidence_import
+
+    try:
+        for source, (original, members) in originals.items():
+            [receipt] = db.q_raw("select result_json,request_json from import_sessions where case_id=? and import_id=?",
+                                 [case_id, source])
+            summary = trace_review._review_table_summary(receipt)
+            profile = imports._table_profile(original)
+            offset, locations = 0, {}
+            for member in summary["members"]:
+                path = member["member_path"]
+                if path in locations:
+                    return False
+                locations[path] = member, offset
+                offset += member["row_count"]
+            with imports._source(original, snapshot=True) as snapshot:
+                for (path, digest, encoding), wanted in members.items():
+                    member, offset = locations[path]
+                    [document] = [item for item in summary["documents"] if item["member_path"] == path]
+                    if (member["role"] != "table" or member["sha256"] != digest or member["encoding"] != encoding
+                            or not _member_clocks(snapshot, original["suffix"], member, document,
+                                                  summary["mapping_evidence"], profile, offset, wanted)):
+                        return False
+    except (imports.ServiceError, *evidence_import._READ_ERRORS, TypeError, KeyError, IndexError,
+            AttributeError, RecursionError, StopIteration):
+        return False
+    return True
+
+
+def _support(case_id, flows):
+    """Read the clocks of all active prints and the sources that can independently attest to each payment.
+
+    Never filter out an unproved payment before checking uniqueness. A different
+    original can support that same payment, but a copy of the questioned member
+    or a different payment in the file cannot settle it.
     """
     from .. import imports
 
-    flows = {flow["id"]: flow for flow in chosen.values()}
-    keys, sources, verified = sorted(flows), {}, set()
+    keys, windows, sources, originals = sorted(flows), {}, {}, {}
     for start in range(0, len(keys), _BATCH):
+        open_members, prints = set(), []
         for row in db.q_raw(f"""
-                select s.flow_id,s.source_id,s.source_row,
+                select s.flow_id,s.source_id,s.source_row,s.disposition,b.batch_id,
+                       r.member_path,r.source_row physical_row,r.record_key,m.sha256 member_digest,m.encoding,
+                       json_keys(r.details_json) details,
+                       json_extract_string(r.details_json,'$.source_row') printed_row,
+                       json_extract_string(r.details_json,'$.sheet') sheet,
+                       json_extract_string(r.details_json,'$.flow_sha256') facts,
+                       json_extract_string(r.details_json,'$.source_ledger_evidence') ledger,
+                       json_extract_string(r.details_json,'$.source_account_column') own_column,
+                       json_extract_string(r.details_json,'$.table_structure_basis') structure,
                        json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-                       json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+                       json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
+                       f as booked
                   from flow_sources s
-                  join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                  join flows f on f.case_id=s.case_id and f.id=s.flow_id
+                  left join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                       and r.disposition in ('imported','duplicate')
+                  left join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+                       and m.role='table'
                   join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
                  where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))
-                   and s.disposition in ('imported','duplicate') and r.disposition in ('imported','duplicate')
+                   and s.disposition in ('imported','duplicate')
                    and {active_support_sql('s')}
                  order by s.flow_id,s.source_id,s.source_row""", [case_id, keys[start:start + _BATCH]]):
             flow = flows[row["flow_id"]]
-            if time_precision.of(flow["trade_time"], row)[0] != "time":
-                return None
-            source = row["source_id"]
-            if source not in verified:
-                try:
-                    imports._source(imports._source_session(case_id, source))
-                except imports.ServiceError:
+            source, member = row["source_id"], row["member_digest"]
+            try:
+                if source not in originals:
+                    original = imports._registered_original(case_id, source)
+                    if original["active_batch_id"] is None:
+                        return None
+                    originals[source] = original, {}
+                original, members = originals[source]
+                if (original["active_batch_id"] != row["batch_id"] or not member
+                        or row["source_row"] < 1 or not row["physical_row"] or row["physical_row"] < 1
+                        or row["printed_row"] != str(row["physical_row"])
+                        or row["record_key"] != table_import.record_key(row["member_path"], member, row["physical_row"])
+                        or not import_validation.duplicate_digest_matches(row["facts"], row["booked"],
+                                                                         respelled=row["disposition"] == "duplicate")
+                        or not table_time_formats.validate_source_time_evidence(row["time_evidence"])):
                     return None
-                verified.add(source)
-            if not time_precision.writes_seconds(row, stamp=flow["trade_time"]):
-                flow["minute"] = True
-            sources.setdefault(flow["id"], (source, int(row["source_row"])))
-    return sources if sources.keys() == flows.keys() else None
+                window = _booked_window(flow, row)
+                if window is None:
+                    return None
+                proof = json.loads(row["time_evidence"])
+                cells = proof["values"]
+                ordinary = "transaction" if any(cell["role"] == "transaction" for cell in cells) else "unspecified"
+                if proof["ordinary_time_role"] != ordinary or not time_precision.transaction_cells(proof):
+                    return None
+                book = source_ledger.validate(row["ledger"]) if source_ledger.FIELD in row["details"] else None
+                expected = {cell["column_index"]: (cell["column"], cell["role"], cell["raw"]) for cell in cells}
+                observation = _ClockPrint(row["source_row"], row["sheet"], book and book["header_scope"], expected)
+                wanted = members.setdefault((row["member_path"], member, row["encoding"]), {})
+                if len(expected) != len(cells) or wanted.setdefault(row["physical_row"], observation) != observation:
+                    return None
+                # A reprint that cannot prove the account must not make a
+                # clock more precise. Disagreeing hours leave the day open.
+                settled = _settled(row, flow, book)
+                if not settled or windows.setdefault(flow["id"], window) != window:
+                    windows[flow["id"]] = _booked_window(flow)
+                if not settled:
+                    open_members.add((flow["id"], member))
+                    continue
+                prints.append((flow["id"], member, source, int(row["source_row"])))
+            except (imports.ServiceError, ValueError, TypeError, ArithmeticError, KeyError, RecursionError):
+                return None
+        for key, member, source, record in prints:
+            if (key, member) not in open_members:
+                sources.setdefault(key, (source, record))
+    if windows.keys() != flows.keys() or not _original_clocks(case_id, originals):
+        return None
+    return windows, sources
 
 
 def partners(case_id, region):
@@ -201,7 +434,7 @@ def partners(case_id, region):
         amount, *((income, expense) if amount is None else (None, None)), 0,
         roles.get("direction") if amount is not None else None)
     own_columns = [at for field in _OWN if (at := roles.get(field)) is not None]
-    asked, seen = [], {}  # (index, posting number, signed movement, currency, time, the row's own numbers)
+    asked, seen = [], {}  # (index, posting number, signed movement, currency, window, own numbers, UTC)
     for index in range(len(region.rows)):
         serial = _serial(_text(region.cells, number, index))
         if serial is None:
@@ -214,8 +447,9 @@ def partners(case_id, region):
             # second time at factor one. A rejected row gives no proof.
             entry = region.postings.get(region.rows[index])
             if entry is not None and _serial(entry.number) == serial:
-                asked.append((index, serial, entry.amount, entry.currency, entry.utc or entry.wall,
-                              own + (entry.account,), entry.utc is not None, entry.seconds))
+                window = _clock_window(entry.utc or entry.wall, entry.seconds)
+                asked.append((index, serial, entry.amount, entry.currency, window,
+                              own + (entry.account,), entry.utc is not None))
             continue
         # A standalone column investigation without a preview can use
         # literal base amounts only. It cannot certify an annotated scale.
@@ -229,23 +463,27 @@ def partners(case_id, region):
                 (read := import_queue._chain_money(row.get(at))) is not None and read < 0 for at in (income, expense)):
             continue  # A negative figure in an income or expense column turns the way round: the row does not read.
         movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
-        stamp = _stamp(roles, region.cells, index)
-        if movement is None or not movement or stamp is None or stamp.time() == time.min or stamp.tzinfo is not None:
+        window = _standalone_window(roles, region.cells, index)
+        if not movement or window is None:
             continue  # A row that does not read is neither proved nor against.
         # A blank currency is renminbi, as everywhere; a cell that names none or several does not read.
         currency = _text(region.cells, roles.get("currency"), index)
         codes = sorted(set(table_import._currency_codes(currency))) if currency else ["CNY"]
         if len(codes) != 1:
             continue
-        asked.append((index, serial, movement, codes[0], stamp, own, False, True))
+        asked.append((index, serial, movement, codes[0], window, own, False))
     # A number written on several rows of the table is a batch's, not one payment's.
     asked = [item for item in asked if seen[item[1]] == 1]
     if not asked:
         return {}
     tolerance = mirror_pairs.TOLERANCE
     amounts = sorted({abs(item[2]) for item in asked})
-    first, last = min(item[4] for item in asked), max(item[4] for item in asked)
+    # Include a booked minute containing the lower cut, and the unzoned
+    # midnight marker used for a date or a printed hour on that first day.
+    # Every subsequent day's marker is already inside the scan.
+    first, last = min(item[4].first for item in asked), max(item[4].last for item in asked)
     first -= min(tolerance, first - datetime.min)
+    first = first.replace(second=0, microsecond=0)
     last += min(tolerance, datetime.max - last)
     with db.read_lock():
         booked = {}
@@ -253,9 +491,10 @@ def partners(case_id, region):
             for flow in db.q_raw("""select id, trade_no, trade_time, trade_time_utc, amount, currency,
                     payer_account, payee_account, self_account, coalesce(self_name,'') self_name from source_effective_flows
                     where case_id=? and amount in (select unnest(?::decimal(18,2)[]))
-                      and coalesce(trade_time_utc,trade_time) between ? and ?
+                      and (coalesce(trade_time_utc,trade_time) between ? and ?
+                           or (trade_time_utc is null and trade_time=?))
                       and coalesce(self_account,'')<>'' and coalesce(trade_no,'')<>''""",
-                                 [case_id, amounts[start:start + _BATCH], first, last]):
+                                 [case_id, amounts[start:start + _BATCH], first, last, first.replace(hour=0, minute=0)]):
                 if (serial := _serial(flow["trade_no"])) is not None:
                     booked.setdefault(serial, []).append(flow)
         register = _register(case_id, {flow["self_account"] for flows in booked.values() for flow in flows}
@@ -264,42 +503,41 @@ def partners(case_id, region):
         def subject(text):
             return register.get(text) or table_import._party_key(text)
 
-        chosen = {}
-        for index, serial, movement, currency, stamp, own, zoned, seconds in asked:
+        candidates, competing = {}, {}
+        for index, serial, movement, currency, window, own, zoned in asked:
             ours = {subject(text) for text in own} | {table_import._party_key(text) for text in own}
             found = []
             for flow in booked.get(serial, ()):
-                way = (1 if flow["self_account"] == flow["payee_account"] else
-                       -1 if flow["self_account"] == flow["payer_account"] else 0)
+                way = table_import._ledger_sign(flow)
                 # The opposite way: money into this table's book left the other, and the reverse.
                 if (way == 0 or (movement > 0) == (way > 0) or flow["amount"] != abs(movement)
                         or flow["currency"] != currency or flow["trade_time"] is None
                         or (flow["trade_time_utc"] is not None) != zoned
-                        or abs(transaction_time.clock(flow) - stamp) > tolerance
+                        or not window.possible(_booked_window(flow))
                         or subject(flow["self_account"]) in ours
                         or table_import._party_key(flow["self_account"]) in ours):
                     continue
                 found.append(flow)
-            if len(found) == 1:
+                competing[flow["id"]] = flow
+            candidates[index] = found
+        evidence = _support(case_id, competing)
+        if evidence is None:
+            return None
+        windows, sources = evidence
+        chosen = {}
+        for index, _, _, _, window, _, _ in asked:
+            # An objection only needs one admissible instant. Proof needs
+            # every instant of the only possible match on both sides.
+            found = [flow for flow in candidates[index] if window.possible(windows[flow["id"]])]
+            if any(flow["id"] not in sources for flow in found):
+                return None
+            if len(found) == 1 and window.certain(windows[found[0]["id"]]):
                 chosen[index] = found[0]
         # One booked row is the same payment as one row of the table, never as two.
         used = {}
         for index, flow in chosen.items():
             used.setdefault(flow["id"], []).append(index)
         chosen = {index: flow for index, flow in chosen.items() if len(used[flow["id"]]) == 1}
-        sources = _support(case_id, chosen)
-        if sources is None:
-            return None
-        # Every possible second in either printed minute must fit, not
-        # just the :00 used by the database for its lower bound.
-        minute = timedelta(minutes=1) - timedelta(microseconds=1)
-        for index, _, _, _, stamp, _, _, seconds in asked:
-            if (flow := chosen.get(index)) is None:
-                continue
-            delta = transaction_time.clock(flow) - stamp
-            if (delta > tolerance - (minute if flow.get("minute") else timedelta())
-                    or -delta > tolerance - (timedelta() if seconds else minute)):
-                del chosen[index]
     return {index: Partner(flow["self_account"], subject(flow["self_account"]), flow["self_name"], int(flow["id"]),
                            *sources[flow["id"]])
             for index, flow in chosen.items()}

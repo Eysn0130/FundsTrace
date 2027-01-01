@@ -408,7 +408,7 @@ def open_parts(snap, chosen, beside, reached=False, *, ending=None):
     of what somebody was paid. Otherwise ``ending`` picks just the records selected by destination.
     ``asked``: ``{record: (payment, field)}`` of the counted records with a question of their own,
     whose answer may take them to another of the sums."""
-    from .. import confirmed_totals, source_ledger
+    from .. import confirmed_totals
     with _questions(snap) as read:
         if read.state != "settled" or not read.questions.fact_of:
             return read.state, {}, {}
@@ -419,11 +419,9 @@ def open_parts(snap, chosen, beside, reached=False, *, ending=None):
                     if ending and not reached else frozenset())
         every = confirmed_totals.among(read, beside(known)).union(*sums.values())
         parts = {name: read.questions.open_part(facts, every, True, facts if reached else facts & received) for name, facts in sums.items()}
-        if "asked" not in snap.kept:
-            questions = source_ledger.open_questions(snap.case_id)
-            fields = dict.fromkeys(source_ledger.directions_asked_elsewhere(snap.case_id, questions), "direction")
-            snap.kept["asked"] = {**fields, **{int(one["flow_id"]): one["field"] for one in questions if one["state"] == "counted"}}
-        return read.state, parts, {flow: (read.questions.fact_of[flow], name) for flow, name in snap.kept["asked"].items() if flow in read.questions.fact_of}
+        # Use the same dependencies and independent support as the split above.
+        return read.state, parts, {flow: (read.questions.fact_of[flow], name)
+                                   for flow, name in read.questions.fields.items() if flow in read.questions.fact_of}
 
 
 def waiting(snap):

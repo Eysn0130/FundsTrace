@@ -33,7 +33,7 @@ import anyio
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import case_derivation, diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import owed_tables, table_amount_sign
-from app import table_structure_reading
+from app import table_question_scope, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import return_interval, statement_evidence, unit_statement_reading
@@ -142,6 +142,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
            "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
+           "row_direction_settled": "这张表里提同一问题的账号已有变化，请刷新后核对",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -3806,7 +3807,7 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 # code (total_line_pending), compared with every record's reason.
 _READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
     table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
-    table_structure_reading.TAIL_QUESTION_FIELD}
+    table_structure_reading.TAIL_QUESTION_FIELD} | table_question_scope.DETAILS
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
 _READING_DETAILS[return_interval.RECEIPT_KEY] = _READING_DETAILS[table_amount_sign.RECEIPT_KEY] | {table_amount_sign.ROLE_NOTE_FIELD}
@@ -4078,12 +4079,29 @@ def _read_committed(session, request):
             except (OSError, ValueError):
                 raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
 
-            def former(**off):
+            # An automatic v71 preview selected its event profile *after*
+            # decoding as v69. Repeat the selection on the retained original
+            # when the cached plan is gone. Merely labelling a v71 parse as
+            # decoded by v69 would certify evidence we never checked.
+            select_events = (profile == table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE
+                             and not overrides and layout is None and not request.get("reference_policy")
+                             and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx"}
+                             and type(saved := _session_reading(request, table_amount_sign.RECEIPT_KEY)) is int
+                             and saved in (31, 32, 33))
+            if select_events:
+                run_options.update(table_profile=table_import.VOUCHER_REFERENCE_PROFILE, _auto_event_profile=True,
+                                   retain_physical_csv=session["surface"] == "v1" and not request.get(_INTAKE_KEY))
+
+            def read_original(**off):
                 source.seek(0)
-                return _parse(source, run_mode, run_mapping, **{**run_options, **off})
+                result = _parse(source, run_mode, run_mapping, **{**run_options, **off})
+                if select_events and (result[0].attrs.get("table_plan") or {}).get("profile") != profile:
+                    _close_staging(result)
+                    raise import_validation.IntegrityError("saved event selection no longer matches the original")
+                return result
             if parsed is None:
                 try:
-                    parsed = _parse(source, run_mode, run_mapping, **run_options)
+                    parsed = read_original()
                 except ServiceError:
                     # The current readings no longer read what the
                     # session's own previewed (B4): a new preview, unless
@@ -4108,13 +4126,13 @@ def _read_committed(session, request):
                                                 *table_import.REPORTED_ENDPOINT_PROFILES))]
                     if not concerned:
                         raise
-                    _close_staging(former(**_readings_off(concerned, request)))
+                    _close_staging(read_original(**_readings_off(concerned, request)))
                     _refuse_readings(concerned, request, import_id)
             if pending:
                 # A ready saved before a reading commits only what its own
                 # readings previewed (B4; review of dcd789e).
                 try:
-                    _refuse_changed_readings(parsed, request, pending, former, import_id)
+                    _refuse_changed_readings(parsed, request, pending, read_original, import_id)
                 except BaseException:
                     _close_staging(parsed)
                     raise
@@ -4246,6 +4264,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).
                 batch_id = require_replacement(current, request)
+                if request.get(import_column_decision.ANSWERING):
+                    from . import import_row_direction_answer
+                    import_row_direction_answer.require_current(session["case_id"], replaced, request)
                 carrying = True
                 upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
                 # Confirming this reading does not verify a posting retained by a different registration.
@@ -4365,8 +4386,27 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if any(overlap_links.get(n, fid) != fid for n, fid in reading_links.items()):
                     raise ServiceError(409, "posting_link_stale", "同一原行的来源关联已变化，请重新预览")
                 overlap_links.update(reading_links)
+            answering = replaced and request.get(import_column_decision.ANSWERING)
             if request.get(JUDGED_AGAIN_KEY):
-                provenance["batch_id"] = request[JUDGED_AGAIN_KEY]  # The user's list and an answer under way name it.
+                # A withdrawal replays the same registration. Its old operation was
+                # removed in this transaction, so there is no retired batch to transfer.
+                if replaced or request.get(UPGRADE_REREAD_KEY) != import_id:
+                    raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
+                provenance["batch_id"] = request[JUDGED_AGAIN_KEY]
+            elif previous := (replaced if answering else request.get(UPGRADE_REREAD_KEY)):
+                if not answering:
+                    retired = db.q_raw("""select batch_id from import_source_operations
+                        where case_id=? and source_id=? and not active and batch_id is not null""",
+                        [session["case_id"], previous])
+                    if len(retired) != 1:
+                        raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
+                    batch_id = retired[0]["batch_id"]
+                # The new registration alone owns this batch. Keep the old
+                # operation and receipt, as on a package restore.
+                for journal in ("import_source_operations", "evidence_sources"):
+                    db.x(f"update {journal} set batch_id=null where case_id=? and source_id=? and batch_id=? and not active",
+                         [session["case_id"], previous, batch_id])
+                provenance["batch_id"] = batch_id
             phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
@@ -4691,7 +4731,8 @@ def _standalone_table(source, **options):
         return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
     from app import table_cancellations
     # The pairing reads the times its rows are booked at (amount-sign reading 29), and nothing else otherwise than it did.
-    with table_structure_reading.reading(False, days=True):
+    spelling = table_structure_reading.current_reversal_words(options.get("_structure_reading"), options["_amount_sign"])
+    with table_structure_reading.reading(False, days=True, reversal_spelling=spelling):
         return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 
@@ -5663,6 +5704,10 @@ def _withdraw_facts(case_id, batch_id, *, defer_projection):
     from app import source_ledger
     db.x("""update import_records set disposition='removed',reason_code='flow_deleted'
              where case_id=? and not (
+                disposition='non_transaction' and reason_code='reversal_pair'
+                and (contains(details_json,'"reversal_support"') or (case_id,source_id,record_no) in (
+                    select case_id,source_id,record_no from reversal_readbacks)))
+             and not (
                 disposition in ('unresolved','non_monetary','cancelled')
                 and json_extract_string(details_json,'$.source_ledger_evidence') is not null
                 and source_id in (select source_id from import_sources where parser_version in (""" + source_ledger._profiles() + """)))

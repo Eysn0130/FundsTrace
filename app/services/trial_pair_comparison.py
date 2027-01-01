@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
 from .. import bank_posting_pairs, db, event_resolution, feedback_import, import_originals
-from .. import rar_archive, source_ledger, source_transaction_status, table_import, table_source_roles, transaction_time
+from .. import rar_archive, reversal_spelling, source_ledger, source_transaction_status, table_import, table_source_roles, transaction_time
 from . import imports, trace_review
 from .cases import ServiceError
 
@@ -563,7 +563,7 @@ def _compatible_feedback_voucher(first, second):
         # An untyped value can be reused by the whole retrieval job.
         return True
     cancellation = {"摘要说明": "", "备注": "", "交易类型": kind.removesuffix("凭证")}
-    return (_matching_reference(first[23], second[23]) and not feedback_import.cancellation_text(cancellation))
+    return (_matching_reference(first[23], second[23]) and not feedback_import.cancellation_text(cancellation, reversal_spelling.plain))
 
 
 def _registered_feedback_member(case_id, source_id, *, bank32=False):
@@ -855,11 +855,11 @@ def _bank32_posting_text(row, *, literal_failure_only=False, notes=True):
     if not notes:
         source.update({"摘要说明": "", "备注": ""})
     voucher_kind = {"摘要说明": "", "备注": "", "交易类型": source["凭证种类"].removesuffix("凭证")}
-    if feedback_import.cancellation_text(source) or feedback_import.cancellation_text(voucher_kind):
+    if feedback_import.cancellation_text(source, reversal_spelling.plain) or feedback_import.cancellation_text(voucher_kind, reversal_spelling.plain):
         return False
     # An explicit reversal type rules out an ordinary posting match even
     # when its accompanying reference is not sufficient to prove cancellation.
-    return not feedback_import.cancellation_text({**voucher_kind, "交易类型": source["交易类型"]})
+    return not feedback_import.cancellation_text({**voucher_kind, "交易类型": source["交易类型"]}, reversal_spelling.plain)
 
 
 def _bank32_balance_step(row, *, literal_failure_only=False):
@@ -1759,7 +1759,7 @@ def _canvas_feedback_pairs(case_id, source_id, registered):
             if (left or right) and (not _matching_reference(left, right) or references[offset, left] != positions):
                 break
         else:
-            if any(feedback_import.cancellation_text(dict(zip(headings, row, strict=True))) for row in (first, second)):
+            if any(feedback_import.cancellation_text(dict(zip(headings, row, strict=True)), reversal_spelling.plain) for row in (first, second)):
                 continue
             local = tuple(_balance_witness(raw, neighbors, position) for position in pair)
             if all(local):

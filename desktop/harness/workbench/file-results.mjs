@@ -4,7 +4,7 @@
 // are looked at before and after each call. Only what is certain is said, and nothing where it is not. Part of
 // file-guard.mjs; the refusal itself is Windows' (data-guard.mjs).
 import {lstat, readFile, readdir, realpath} from 'node:fs/promises';
-import {homedir} from 'node:os';
+import {devNull, homedir} from 'node:os';
 import path from 'node:path';
 import {MOVES, REMOVES, SCRIPT, WRITES, continues, leaves, locate, ownWords, standing, unquote, wants} from './ask-guard.mjs';
 import {below, listOutputs} from './outputs.mjs';
@@ -19,7 +19,15 @@ const within = (folder, file) => same(folder, file) || below(folder, file);
 
 /** What stands at a path itself: null for nothing, `closed` where not even that may be asked. */
 export async function stateOf(file) {
-  try { const info = await lstat(file); return {folder: info.isDirectory(), mark: [info.ino, info.size, info.mtimeMs].join(':')}; }
+  try {
+    const info = await lstat(file);
+    // The system discard device can change its timestamp even on an
+    // unrelated write. Only its identity can change, never its contents.
+    if (same(file, devNull) && info.isCharacterDevice()) {
+      return {folder: false, mark: ['null', info.dev, info.ino, info.rdev].join(':')};
+    }
+    return {folder: info.isDirectory(), mark: [info.ino, info.size, info.mtimeMs].join(':')};
+  }
   catch (error) { return ['ENOENT', 'ENOTDIR', 'EINVAL', 'ENAMETOOLONG'].includes(error?.code) ? null : {closed: true, mark: ''}; }
 }
 /** The same with what is in a folder, and for a file with what is beside it: a result may get a fuller or another name.

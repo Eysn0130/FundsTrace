@@ -14,7 +14,7 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import account_identity, counterparty, db, party_sides, table_import
+from ... import account_identity, counterparty, db, party_sides, reversal_spelling, table_import
 from . import claims, heading_meaning, registry, second_book
 
 FIELD = "counter_account"
@@ -38,8 +38,8 @@ claims.register_kinds({_AGREES, _APART, _NO_NUMBER, "party_names_agree"})
 # Another holder or purpose than the party the money went to or came from.
 _OTHER_HOLDER = re.compile(
     r"担保|保证|保人|增信|抵押|质押|代理|代收|代付|代扣|代办|经办|经手|经由|中介|居间|通道|第三方|他行|过桥"
-    r"|子[账帐]|分户|副卡|附属|附卡|主卡|手续费|费用|收费|结息|利息|计息|还款|垫款|垫付|退款|退回|冲正|撤销"
-    r"|原[账帐卡]|旧|前[账帐卡]|换卡|换号|曾用|历史|注销|挂失|补卡|新[账帐卡]|变更"
+    r"|子[账帐]|分户|副卡|附属|附卡|主卡|手续费|费用|收费|结息|利息|计息|还款|垫款|垫付|退款|退回|" + reversal_spelling.pattern("冲正|冲销|抹账|红冲|撤销")
+    + r"|原[账帐卡]|旧|前[账帐卡]|换卡|换号|曾用|历史|注销|挂失|补卡|新[账帐卡]|变更"
     r"|清算|结算|归集|备付|过渡|中间|中转|监管|共管|托管|资管|上手|下手|上家|下家|上级|下级|上游|下游"
     r"|联系|推荐|介绍|受益|控制|实控|配偶|亲属|法人|法定|委托|授权|关联|绑定|签约|被查|查控|协查|主[账帐卡]|母[账帐]|虚拟|限额"
     r"|本方|本端|本人|我方|己方|自己|自有|持卡|开户|登记|查询|冻结|扣划"

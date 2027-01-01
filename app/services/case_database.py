@@ -61,7 +61,7 @@ _MEMBERS_SQL = "select flow_id id,event_id,status,reason from event_members wher
 _LINKS_SQL = """select fs.flow_id id,r.source_id,r.record_no,r.member_path sheet,r.source_row src_row,r.disposition,
     exists(select 1 from import_members m where m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path) registered
     from flow_sources fs join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-    where fs.case_id={case} and r.disposition<>'removed'"""
+    where fs.case_id={case} and r.disposition<>'removed' and fs.disposition in ('imported','duplicate')"""
 _RECORDS_SQL = """select source_id,record_no,member_path sheet,source_row src_row,disposition,reason_code,
     json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),'$.row.trade_time') registered_time,
     json_extract_string(details_json,'$.source_time_evidence') time_evidence,
@@ -92,12 +92,18 @@ _FILES_SQL = """create table file_members as
     left join labels b on b.source_id=m.source_id and b.path=m.path
     where s.standing"""
 
-# One record per standing flow, also within a named file: the one the review evidence tools cite
-# (decisions/evidence_pair._SOURCE_SQL, applied to the whole case): an active source operation, imported or duplicate,
-# a session with a suffix first, imported before duplicate, then the lowest source and record number.
+# Keep the journal's disposition even after a later statement has reopened the observation.
+# Only the exact checked link may stand beside ordinary imports. The journal's record number
+# and its member-local physical row are independent, including after a package remap.
+def _reopened(flow):
+    return f"""exists (select 1 from reopened h where h.flow_no=l.{flow} and h.source_id=l.source_id
+        and h.record_no=l.record_no and h.sheet=l.sheet and h.src_row=l.src_row)"""
+
+
+# A retained session first, then an ordinary import and the lowest source and record number.
 SOURCE_ORDER = "has_suffix desc,(disposition='imported') desc,source_id,record_no"
 _CHOSEN_SQL = f"""create temp table chosen as select l.id,l.source_id,l.record_no,l.sheet,l.src_row,s.file from {{links}} l join {{sources}} s using(source_id)
-    where l.registered and s.standing and l.disposition in ('imported','duplicate')
+    where l.registered and s.standing and (l.disposition in ('imported','duplicate') or {_reopened('id')})
     qualify row_number() over (partition by l.id order by {SOURCE_ORDER})=1"""
 # Every table is written in a stated order, its own key: a statement that names no order reads the rows as they were
 # written, and each snapshot of a revision must answer it alike. A conflicted observation stays searchable but is
@@ -125,13 +131,14 @@ _LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,
     where k.id between ? and ? and w.id between ? and ? and b.id between ? and ? order by k.id"""
 # A repeated delivery of a ledger is another support, not another observation.
 _SUPPORTS_SQL = """insert into source_records by name select r.source_id,r.record_no,l.id flow_no,s.file,r.sheet,r.src_row,r.disposition,r.reason_code
-    from {records} r join {sources} s using(source_id) left join {links} l on l.source_id=r.source_id and l.record_no=r.record_no
+    from {records} r join {sources} s using(source_id) left join {links} l on l.source_id=r.source_id and l.record_no=r.record_no and l.registered
     where s.standing and r.source_id in (select unnest(?::varchar[])) and r.record_no between ? and ? order by r.source_id,r.record_no"""
 # What the clock columns of `source_records` are read from, until they are (`_clocks`).
-_CLOCKS_SQL = """create table record_clocks as select r.source_id,r.record_no,l.id flow_no,r.sheet,r.src_row,s.parser_version,
-    coalesce(r.registered_time,w.trade_time::varchar) registered_time,r.time_evidence,r.time_evidence_limited,r.header_scope
-    from {records} r join {sources} s using(source_id) left join {links} l on l.source_id=r.source_id and l.record_no=r.record_no
-    left join {written} w on w.id=l.id where s.standing"""
+_CLOCKS_SQL = f"""create table record_clocks as select r.source_id,r.record_no,l.id flow_no,r.sheet,r.src_row,s.parser_version,
+    coalesce(r.registered_time,w.trade_time::varchar) registered_time,r.time_evidence,r.time_evidence_limited,r.header_scope,
+    {_reopened('id')} reopened
+    from {{records}} r join {{sources}} s using(source_id) left join {{links}} l on l.source_id=r.source_id and l.record_no=r.record_no and l.registered
+    left join {{written}} w on w.id=l.id where s.standing"""
 
 _PENDING_SQL = """select * from (
 select m.flow_id::varchar flow_no,'mirror' kind,m.group_key,m.side,
@@ -428,6 +435,11 @@ def _registered_clock(locator, document, header, stamp, profile):
     proof = json.loads(raw)
     role = proof["ordinary_time_role"]
     selected = _clock_columns(proof["values"], document, header, profile)
+    if role is None and locator.get("reopened") and time_precision.writes_seconds(locator, stamp=stamp):
+        # An excluded row has no ordinary clock role (table_import). Its verified
+        # pair still binds the original transaction cells. Apply the reader's
+        # priority only here, without changing the journal or borrowing a clock.
+        role = "transaction" if any(e["role"] == "transaction" for e in proof["values"]) else "unspecified"
     if not role or not any(entry["role"] == role for entry, _ in selected):
         return
     values, candidates, parts, issues = [], {"trade_time": [], "time_part": []}, {}, []
@@ -474,6 +486,7 @@ def _source_record(row, documents):
         row["header_scope"] = trace_review._physical_header(
             {"header_scope": row["header_scope"], "source_row": int(row["src_row"])}, document)
     locator = {key: row.pop(key) for key in ("time_evidence", "time_evidence_limited")}
+    locator["reopened"] = row.get("reopened", False)
     scope = row.pop("header_scope")
     header = scope if scope and scope.isdecimal() and 0 < int(scope) < int(row["src_row"]) else None
     row.update(header_row=header, source_time=None, time_precision=None)
@@ -496,6 +509,84 @@ def _source_record(row, documents):
             row.update(source_time=str(stamp), time_precision=precision)
     except (ValueError, KeyError, TypeError):
         return  # An old or incomplete clock declaration proves no precision.
+
+
+def reopened_links(case_id, flow_ids=None):
+    """Verified exceptions to the original disposition, within the caller's one committed read.
+
+    Only a linked D6 position can be an exception. Reuse the original pair validators
+    (including frozen readback digests), never replay an original or infer a direction.
+    The effective ledger still decides which observations count.
+    """
+    from .. import reversal_support, table_amount_sign as sign, two_ended_reversals as ends
+
+    scope = "and s.flow_id in (select unnest(?::bigint[]))" if flow_ids is not None else ""
+    rows = db.q_raw(f"""select s.flow_id,s.source_id,r.record_no,r.member_path,r.source_row,
+            x.role,x.partner_source,x.partner_record,contains(r.details_json,'"{sign.ENDS_FIELD}"') two_ended,
+            {','.join('f.' + k for k in source_ledger.FLOW_FIELDS)}
+        from import_records r join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+        join batches b on b.case_id=o.case_id and b.id=o.batch_id
+        join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        left join case_reversals x on x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no
+        where r.case_id=? {scope} and r.disposition='non_transaction' and r.reason_code='{sign.PAIRED}'
+          and m.role='table' and r.record_no>0 and r.source_row between 2 and m.row_count+1
+          and (s.disposition='duplicate' or s.disposition='imported' and f.batch_id=o.batch_id)
+          and (x.role is null or (x.flow_id=s.flow_id and not x.paired and x.role in ('cited_rival','cited_receipt','reopened_status')))""",
+        [case_id, list(flow_ids)] if flow_ids is not None else [case_id])
+    if not rows:
+        return set()
+    wanted = {(r["source_id"], r["record_no"]): r for r in rows}
+    # A debit need not carry a question of its own. Its exact mate must
+    # either have been reassigned by number or still name it as the
+    # original of a return disputed by the other book's receipt.
+    returns = {}
+    if any(r["role"] in (None, "reopened_status") for r in rows):
+        returns = {(r["source_id"], r["record_no"], r["flow_id"]): r for r in db.q_raw(
+            """select x.* from case_reversals x join flow_sources s
+                on s.case_id=x.case_id and s.source_id=x.source_id and s.source_row=x.record_no and s.flow_id=x.flow_id
+            where x.case_id=? and s.disposition in ('imported','duplicate') and (
+                (x.paired and x.role='reversal' and x.partner_source<>x.source_id)
+                or (not x.paired and x.role='cited_receipt'))""", [case_id])}
+    checked = set()
+    try:
+        for two_ended in {r["two_ended"] for r in rows}:
+            reader = ends if two_ended else reversal_support
+            sources = {r["source_id"] for r in rows if r["two_ended"] == two_ended}
+            for first, last in reader.saved_pairs(case_id, next(iter(sources)) if len(sources) == 1 else None):
+                for leg, mate in ((first, last), (last, first)):
+                    key = leg["source_id"], leg["record_no"]
+                    row = wanted.get(key)
+                    if not row or row["two_ended"] != two_ended or leg["id"] != row["flow_id"]:
+                        continue
+                    if two_ended and ends.print_identity(row) != ends.print_identity(leg):
+                        continue
+                    partner = row["partner_source"], row["partner_record"]
+                    if row["role"] in (None, "reopened_status"):
+                        back = returns.get((mate["source_id"], mate["record_no"], mate["id"]))
+                        if leg is not first or not back:
+                            continue
+                        if two_ended:
+                            if (row["role"] or back["role"] != "cited_receipt"
+                                    or (back["partner_source"], back["partner_record"]) != key):
+                                continue
+                        elif back["role"] != "reversal" or leg["pending"] != (row["role"] == "reopened_status"):
+                            continue
+                    if row["role"] and partner != (mate["source_id"], mate["record_no"]) and not (two_ended and partner == key):
+                        continue
+                    if row["role"] == "cited_receipt" and (not two_ended or leg is not last):
+                        continue
+                    checked.add((leg["id"], *key, leg["member_path"], leg["position"]))
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RecursionError) as error:
+        raise SnapshotError("ledger_incomplete", "冲正原行和登记依据不一致，案件数据快照未建。") from error
+    if checked and flow_ids is not None:
+        # A live drill or click cannot rely on a link left behind after the observation
+        # stopped counting. During the build this join is already made by _LEDGER_SQL.
+        live = {r["id"] for r in db.q_raw(f"select id from {db.case_flows(case_id)} where id in (select unnest(?::bigint[]))",
+                                          [[link[0] for link in checked]])}
+        checked = {link for link in checked if link[0] in live}
+    return checked
 
 
 def _take(folder, case_id):
@@ -557,7 +648,7 @@ def _clocks(connection, documents, flows=None, stop=lambda: False, *, day_bound=
     chosen, params = ("where flow_no in (select unnest(?::bigint[]))", [flows]) if flows is not None else ("", [])
     if day_bound:
         chosen, params = "where " + time_range_projection.DAY_BOUND, [table_time_formats.DAY_BOUND_POLICY] * 2
-    names = ["source_id", "record_no", "sheet", "src_row", "parser_version", "registered_time", "time_evidence", "time_evidence_limited", "header_scope"]
+    names = ["source_id", "record_no", "sheet", "src_row", "parser_version", "registered_time", "time_evidence", "time_evidence_limited", "header_scope", "reopened"]
     while True:
         rows = [dict(zip(names, row)) for row in connection.execute(
             f"select {','.join(names)} from record_clocks {chosen} order by source_id,record_no limit {_BATCH}", params).fetchall()]
@@ -599,6 +690,7 @@ def _load(connection, case_id):
             give_way(case_id)
             revision, registry = _now(case_id)
             parts = _take(folder, case_id)
+            reopened = reopened_links(case_id)
             _copy(connection, "pending_members", _PENDING_SQL, [case_id])
             from . import upgrade_reread
             stamps = {}
@@ -612,6 +704,10 @@ def _load(connection, case_id):
             return connection.execute(sql, params)
 
         run(_FILES_SQL, [sorted(rar_archive.ARCHIVE_SUFFIXES)])
+        run("create temp table reopened(flow_no bigint, source_id varchar, record_no bigint, sheet varchar, src_row bigint)")
+        if reopened:
+            run("""insert into reopened select unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::bigint[]),
+                       unnest(?::varchar[]),unnest(?::bigint[])""", list(zip(*reopened)))
         run(_CHOSEN_SQL)
         run("create temp table event_labels as select event_id,min(id) member_no from {members} where status='confirmed' group by event_id")
         for bounds in _stretches(connection, f"select id n from {parts['sides']}"):
@@ -622,6 +718,8 @@ def _load(connection, case_id):
             for bounds in (_stretches(connection, f"select record_no n from {parts['records']} where source_id=?", sources)
                            if len(sources) == 1 else [(0, (1 << 62))]):
                 run(_SUPPORTS_SQL, [sources, *bounds])
+        run(f"""create temp view ledger_supports as select l.* from source_records l
+            where l.flow_no is not null and (l.disposition in ('imported','duplicate') or {_reopened('flow_no')})""")
         run(_CLOCKS_SQL)
         run("""create temp table main_marks as select distinct w.own_account account,m.source main_mark
             from {sides} k join {written} w on w.id=k.id join {marks} m on m.account=k.self_account where coalesce(w.own_account,'')<>''""")

@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v35).
+"""Ordinary statement structures read by rule (table-structure-reading-v37).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -122,8 +122,12 @@ import re
 import unicodedata
 
 
-VERSION = 35
-POLICY = "table-structure-reading-v35"
+# v36 checks reported status, the stated direction key and the physical
+# rows that belong to each open ownership and scale question.
+# v37 recognizes equivalent printed reversals without reclassifying
+# charges for a reversal. Fixed bank layouts record the sign reader.
+VERSION = 37
+POLICY = "table-structure-reading-v37"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -185,7 +189,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v20", "table-structure-reading-v21",
             "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26", "table-structure-reading-v27",
             "table-structure-reading-v28", "table-structure-reading-v29", "table-structure-reading-v30", "table-structure-reading-v31", "table-structure-reading-v32", "table-structure-reading-v33",
-            "table-structure-reading-v34", POLICY)
+            "table-structure-reading-v34", "table-structure-reading-v35", "table-structure-reading-v36", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -363,6 +367,22 @@ def transaction_clock_authority():
 def scoped_posting_evidence():
     """v35 ties each net to its own book and outcome codes to their printed columns."""
     return _since(35)
+
+
+def scoped_questions():
+    """v36 binds ownership and amount-scale questions to their exact contributing rows."""
+    return _since(36)
+
+
+def reported_outcomes():
+    """v37 keeps the question a named success flag actually asks."""
+    return VERSION >= 37 and _since(37)
+
+
+def explicit_letter_legends():
+    """v36 reads only the direction keys printed on this physical column."""
+    from . import direction_legend
+    return direction_legend.enabled(active())
 
 
 def units_beside():
@@ -576,15 +596,29 @@ _FIXED = ContextVar("table_fixed_headings", default=False)
 _DAYS = ContextVar("table_day_before_clock", default=False)
 # Whether a parse runs at all: _ACTIVE is off both inside one that keeps its own reading and where none runs.
 _PARSING = ContextVar("table_structure_parsing", default=False)
+_REVERSAL_WORDS = ContextVar("table_reversal_words", default=False)
+
+
+def current_reversal_words(structure, sign):
+    """A saved selector for either older reading keeps the original vocabulary."""
+    from . import table_amount_sign
+    return structure is True and sign is True and VERSION >= 37 and table_amount_sign.VERSION >= 33
+
+
+def reversal_words():
+    """The frozen word reading survives a closed bank layout's structural pause."""
+    return _REVERSAL_WORDS.get()
 
 
 @contextmanager
-def reading(enabled, source_name="", fixed=None, days=False):
+def reading(enabled, source_name="", fixed=None, days=False, *, reversal_spelling=None):
     """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name.
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading; ``days`` does so for
     a day and the clock right behind it (``day_before_clock``)."""
+    spelling = enabled is True and VERSION >= 37 if reversal_spelling is None else reversal_spelling is True
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
+              (_REVERSAL_WORDS, _REVERSAL_WORDS.set(spelling)),
               (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)),
               (_DAYS, _DAYS.set(bool(days))), (_PARSING, _PARSING.set(True)))
     try:

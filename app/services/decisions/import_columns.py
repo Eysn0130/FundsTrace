@@ -217,7 +217,7 @@ def flag_rows(first, places):
 # The question of a column that the case's second books prove. The program counts the matching rows and proves the
 # column by them; the first models are shown nothing of it. Seeing the bare counts,
 # a review took a backer's account for the party's; it now gets fixed lines for and against (`column_evidence`).
-SECOND_BOOK_QUESTION = COLUMN_VERSION + "+second-book-v3"
+SECOND_BOOK_QUESTION = COLUMN_VERSION + "+second-book-v4"
 
 
 def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None,

@@ -11,6 +11,7 @@ from functools import lru_cache, partial
 import re
 import unicodedata
 
+from . import reversal_spelling, table_structure_reading
 from .importer import UNSEEN_SYNONYMS
 
 
@@ -710,7 +711,7 @@ def _explained(text):
     """[the match of each code and its meaning] of one line, without those that a space alone joins and that prove no legend."""
     found = [*_LEGEND.finditer(text)]
     spaced = [match for match in found if not text[match.end(1):match.start(2)].strip(" \t\"'“”‘’")]
-    said = [match[2].strip(" ,，、/()\t。") for match in spaced]
+    said = [reversal_spelling.read(match[2].strip(" ,，、/()\t。")) for match in spaced]
     if spaced and (_COUNTS_PAYMENTS.search(text) or not all(map(_BARE_OUTCOME.fullmatch, said))
                    or len({bool(_WENT_WRONG.search(meaning)) for meaning in said}) < 2):
         return [match for match in found if match not in spaced], False
@@ -749,7 +750,7 @@ def beside_legend(cell):
 def legend_cells(parser, sheets):
     """The texts of all sheets that may explain a code of an outcome: notes of a line of their own, no heading and no payment."""
     return [cell for sheet in sheets for row in sheet["rows"] if row and sum(cell not in (None, "") for cell in row) <= 2
-            for cell in row if isinstance(cell, str) and 4 <= len(cell) <= 600 and _OUTCOME.search(cell) and _explained(
+            for cell in row if isinstance(cell, str) and 4 <= len(cell) <= 600 and _OUTCOME.search(reversal_spelling.read(cell)) and _explained(
                 unicodedata.normalize("NFKC", cell))[0] and not any(parser._time(other) is not None for other in row if other not in (None, ""))]
 
 
@@ -927,7 +928,7 @@ def _dictionary_rows(parser, sheet, separate, explanations):
                             yield at, subject, meanings
                 continue
             matrix = None
-        notes = {i: cell for i, cell in cells.items() if 4 <= len(cell) <= 600 and _CODE_OUTCOME.search(cell)
+        notes = {i: cell for i, cell in cells.items() if 4 <= len(cell) <= 600 and _CODE_OUTCOME.search(reversal_spelling.read(cell))
                  and _explained(unicodedata.normalize("NFKC", cell))[0]}
         if notes:
             beside = [word for i, word in cells.items() if i not in notes]
@@ -976,12 +977,35 @@ def _code_key(text):
     return unicodedata.normalize("NFKC", text).strip().upper()
 
 
+class PostingLegends(dict):
+    """Text remaining beside each legend, and verified codes for the posting check."""
+
+    def __init__(self):
+        super().__init__()
+        self.flags = {}
+        self.outcomes = {}
+
+    def outcome_meaning(self, parser, key, column, text):
+        # Use the row reader's column and code test. A definition for
+        # another field, or a literal that looks like a code, cannot vote.
+        known = self.outcomes.get(key, {}).get(column)
+        if known:
+            heading, codes = known
+            value = _code_key(text)
+            if _is_code(parser, heading, value):
+                return codes.get(value)
+        return None
+
+    def flag_meaning(self, key, column, text):
+        return self.flags.get(key, {}).get(column, {}).get(_code_key(text))
+
+
 class ScopedLegends:
     """Definitions of one workbook. A footer stays on its own sheet and under its own header."""
 
     def __init__(self, parser, sheets, profile):
         self.parser, self.profile = parser, profile
-        self.local, self.shared, self.regions, self.explanations = {}, [], {}, {}
+        self.local, self.shared, self.regions, self.explanations = {}, [], {}, PostingLegends()
         for sheet in sheets:
             header = parser._locate_header(sheet["rows"][:parser._OPEN_HEADER_ROWS], profile)[0]
             definitions = list(_dictionary_rows(parser, sheet, header is None, self.explanations))
@@ -1002,8 +1026,24 @@ class ScopedLegends:
             bare = unsaid.region(key[0], first or None, headers, candidates, rows)["codes"]
             bare = {i: name for i, name in bare.items() if not _other_state(self.parser, name)}
             found, possible, codes, moved, explained = self._columns(key[0], first, headers, candidates, rows)
-            self.regions[key] = found, possible, codes, bare, moved, explained
-        found, possible, codes, bare, moved, explained = self.regions[key]
+            flags = {i: name for i, name in {**bare, **found}.items()
+                     if self.parser.table_status.reported_success_question(name)}
+            if found and self.parser.table_structure_reading.reported_outcomes():
+                # Only confirmed transaction outcomes. The other control
+                # columns in possible, bare or another section stay separate.
+                self.explanations.outcomes[key] = {i: (heading, codes[i]) for i, heading in found.items()}
+                self.explanations.flags[key] = {i: codes[i] for i in flags if i in found}
+            self.regions[key] = found, possible, codes, bare, moved, explained, flags
+        found, possible, codes, bare, moved, explained, flags = self.regions[key]
+        # A dense column may mix answers and codes. Defer only the answers
+        # to the named question, keeping the region's dictionaries immutable.
+        if flags:
+            row = sheet["rows"][index - 1] or ()
+            answers = {i for i, name in flags.items() if i < len(row) and (text := self.parser._text(row[i]))
+                       and _code_key(text) not in codes.get(i, {}) and self.parser.table_status.reported_heading(name, text)}
+            if answers:
+                bare = {i: name for i, name in bare.items() if i not in answers}
+                found = {i: name for i, name in found.items() if i not in answers}
         return {"legend": ({}, found, possible, codes, bare, index - 1 in moved), "status_unexplained": not explained}
 
     def _columns(self, path, first, headers, candidates, rows):
@@ -1041,7 +1081,9 @@ class ScopedLegends:
                 continue
             said = _merge_codes(parser, direct)
             written = {at: _code_key(text) for at in lines if i < len(rows[at]) and (text := parser._text(rows[at][i]).strip())}
-            cells = Counter(text for text in written.values() if _is_code(parser, name, text))
+            flag = parser.table_status.reported_success_question(name)
+            cells = Counter(text for text in written.values() if _is_code(parser, name, text)
+                            and (not flag or text in said or not parser.table_status.reported_heading(name, text)))
             if i in states and said.keys() & {"I", "A"}:
                 explained = True
             known = sum(count for code, count in cells.items() if code in said)
@@ -1318,10 +1360,13 @@ class Unsaid:
 
 def _of_else(sign, text):
     """A sentence that calls off something else; but an order cancelled and paid back is a payment of its own."""
-    return sign.speaks_of_else(text) and not (re.search("退款|退货|退貨|退订", text) and not re.search("[冲沖]|撤[销銷]", text))
+    return sign.speaks_of_else(text) and not (re.search("退款|退货|退貨|退订", text) and not re.search("[冲沖]|撤[销銷]", reversal_spelling.read(text)))
 
 
 def _told_of(sign, says, text):
+    if table_structure_reading.reversal_words() and sign.charge_of_reversal(text):
+        # A mapped fee has its own single warning. Unmapped cells still go through _told.
+        return False
     return says(text) or _of_else(sign, text)
 
 
@@ -1330,6 +1375,7 @@ def _said(sign, heading, text):
 
 
 def _taken_back(text):
+    text = reversal_spelling.read(text)
     return bool(_TAKEN_BACK.search(text) and not _NOT_TAKEN_BACK.search(text))
 
 
@@ -1339,6 +1385,10 @@ _CALLED_OFF = re.compile(r"撤[消回单單]|取消|错账|錯賬|返销|作废|
 
 
 def _called_off(text):
+    if table_structure_reading.reversal_words():
+        # Unconverted 撤单 followed by 位, 退 or 返 is no cancellation of the payment.
+        text = re.sub(r"撤[单單](?=\s*[位退返])", " ", text)
+    text = reversal_spelling.read(text)
     return bool(_CALLED_OFF.search(text)) and _taken_back(text) and not re.search("退款|退货|退貨|退订|refund", text, re.I)
 
 

@@ -91,7 +91,7 @@ def test_the_reviews_own_answer_is_written_only_for_a_yes_of_the_path_or_a_no_of
     assert line({"review_path_accepts": 0}, 5) == (None, {"accepts": False, "reasons": [], "said_no": False})
 
 
-RUN = {"held_out": True, "program": "p", "range": [1, 2]}
+RUN = {"held_out": True, "program": "p", "timeout": 7200, "range": [1, 2]}
 
 
 def _run(runner, folder, *, path=None, lines=1, run=RUN, second=RUN):
@@ -105,7 +105,9 @@ def _run(runner, folder, *, path=None, lines=1, run=RUN, second=RUN):
         runner._write(folder / "answers.jsonl", {"id": name, "asked": True})
     for _ in range(lines):
         runner._write(folder / "reviewed.jsonl", {"id": "b"})
-    return runner.uncountable(folder)
+    # These isolated review controls predate the attempt log. They alone cannot qualify a run.
+    assert runner.uncountable(folder)
+    return runner._review_problems(folder)
 
 
 YES, NO = {"accepts": True, "reasons": []}, {"accepts": False, "reasons": ["review_disagree"], "said_no": True}
@@ -298,7 +300,7 @@ def test_a_failed_case_asks_nothing_more_before_the_next_one(runner, client, mak
             runner._drain(client.app, error)
 
 
-BAD = '{"review_path_accepts": 0, "review_path_review_invalid": 1}'
+BAD = '{"party_question": 1, "review_path_accepts": 0, "review_path_review_invalid": 1}'
 
 
 @pytest.mark.parametrize("outcome,reason,counts,ends", [
@@ -322,7 +324,7 @@ def test_an_import_question_that_did_not_end_is_no_answer(runner, client, make_c
             {"position": "f" * 12 + ":0:1:c1", "outcome": outcome, "reason": reason, "gate_passed": None, "runtime_revision": "r", "counts_json": counts}]
     monkeypatch.setattr(db, "q_raw", lambda *_: rows)
     replies = SimpleNamespace(post=lambda *_, **__: SimpleNamespace(json=lambda: {"id": made}),
-                              get=lambda *_, **__: SimpleNamespace(status_code=200, json=lambda: {"decisions": []}))
+                              get=lambda *_, **__: SimpleNamespace(status_code=200, json=lambda: {"revision": "f" * 64, "decisions": []}))
     recorder = SimpleNamespace(clear=lambda: None, first_requests=[{}], readings=[], plans=[],
                                looks=[{}] if reason == "review_invalid" else [], reviews=[])
     ask = lambda: runner.import_party(replies, None, {"first": [], "table": "t"}, Path("."), recorder, 1)
@@ -337,6 +339,31 @@ def test_an_import_question_that_did_not_end_is_no_answer(runner, client, make_c
         assert ended.value.unread is ("locating_tool_unread" in counts) and ended.value.found[0]["column"] is None
 
 
+HELD = ("--held-out", "--start", "cpu", "--timeout", "7200")
+
+
+def _incomplete(call, *more):
+    with pytest.raises(SystemExit) as stopped:
+        call(*more)
+    assert stopped.value.code == 3
+
+
+def _set(tmp_path, names, kind="number"):
+    root = tmp_path / "set"
+    root.mkdir(exist_ok=True)
+    rows, files = [], {}
+    for name in names:
+        case = root / "cases" / name
+        case.mkdir(parents=True, exist_ok=True)
+        (case / "one.csv").write_text(name)
+        files[f"cases/{name}/one.csv"] = sha256(name.encode()).hexdigest()
+        rows.append({"id": name, "files": ["one.csv"], "books": ["SYN"], "credits": []} if kind == "number" else
+                    {"id": name, "first": [], "table": "one.csv"})
+    (root / "questions.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    files["questions.jsonl"] = sha256((root / "questions.jsonl").read_bytes()).hexdigest()
+    (root / "seal.json").write_text(json.dumps(files))
+
+
 def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_setting(runner, client, tmp_path, monkeypatch, capsys):
     """The run loop itself, with stand-ins for the models and for a case's own steps."""
     from types import SimpleNamespace
@@ -345,16 +372,12 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
     from app.services.decisions import heading_meaning, import_queue
     for name in ("FUND_DATA_DIR", "MPLCONFIGDIR", "FUNDS_TRACE_LICENSE_SECRET", "FUNDS_TRACE_HELD_OUT_RUN"):
         monkeypatch.setenv(name, "synthetic")
-    files = tmp_path / "set/cases"
-    for name in ("a", "b"):
-        (files / name).mkdir(parents=True)
-        (files / name / "one.csv").write_text(name)
-    (tmp_path / "set/questions.jsonl").write_text("".join(json.dumps({"id": name, "files": ["one.csv"]}) + "\n" for name in ("a", "b")))
-    (tmp_path / "set/seal.json").write_text(json.dumps({f"cases/{name}/one.csv": sha256(name.encode()).hexdigest() for name in ("a", "b")}))
+    _set(tmp_path, ("a", "b"))
+    backend = ["vulkan"]
     (tmp_path / "runtime.json").write_text(json.dumps({"weights": {"d3": {"sha256": "1"}}}))
     ready = {"state": "ready", "review": {"state": "ready"}}
     monkeypatch.setattr(model_runtime, "from_bootstrap", lambda config: SimpleNamespace(
-        status=lambda: ready, facts=lambda: {"backend": "cpu"}, close=lambda: None))
+        status=lambda: ready, facts=lambda: {"backend": backend[0]}, close=lambda: None))
     monkeypatch.setattr(import_queue, "settle", lambda *_: True)
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     broken = [True]
@@ -368,23 +391,29 @@ def test_a_run_from_its_first_case_to_its_end_and_a_restart_under_another_settin
     out = tmp_path / "out"
     call = ["run", "number", "--set", str(tmp_path / "set"), "--out", str(out), "--runtime", str(tmp_path / "runtime.json")]
     start = lambda *more: (monkeypatch.setattr("sys.argv", [*call, *more]), runner.main())
-    held = ("--held-out", "--start", "cpu")
+    held = HELD
     with pytest.raises(SystemExit, match="--start"):
         start("--held-out")
     # A start that gave no answer, under another setting: its details stay and do not count against the answers after them.
-    out.mkdir()
-    runner._write(out / "details.jsonl", {"id": "a", "start_as_expected": False, "run": {"start": "vulkan"}})
-    runner.Log(out, "counted").run({"start": "vulkan", "range": [1, 2]})
-    start(*held)
-    assert "END; 1 of this range not answered" in capsys.readouterr().out and [one["id"] for one in runner._lines(out / "failed-details.jsonl")] == ["b"]
+    _incomplete(start, *held, "--last", "1")
+    backend[0] = "cpu"
+    _incomplete(start, *held)
+    assert "END; 1 of this range not answered" in capsys.readouterr().out
+    assert [one["id"] for one in runner._lines(out / "failed-details.jsonl")] == ["a", "b"]
     with pytest.raises(SystemExit, match="another program"):
-        start()
+        start("--timeout", "7200")
     broken[0] = False
-    kept = (tmp_path / "set/questions.jsonl").read_text()
-    (tmp_path / "set/questions.jsonl").write_text(kept + "\n")  # another set, with the same ids
+    root = tmp_path / "set"
+    kept = (root / "questions.jsonl").read_text()
+    (root / "questions.jsonl").write_text(kept + "\n")  # another set, with the same ids
+    with pytest.raises(SystemExit, match="seal.json"):
+        start(*held)
+    files = json.loads((root / "seal.json").read_text())
+    files["questions.jsonl"] = sha256((root / "questions.jsonl").read_bytes()).hexdigest()
+    (root / "seal.json").write_text(json.dumps(files))
     with pytest.raises(SystemExit, match="another program"):
         start(*held)
-    (tmp_path / "set/questions.jsonl").write_text(kept)
+    _set(tmp_path, ("a", "b"))
     start(*held)
     assert "END; 0 of" in capsys.readouterr().out and runner.uncountable(out) == {}
     assert [one["id"] for one in runner._lines(out / "reviewed.jsonl")] == ["a", "b"]
@@ -407,17 +436,14 @@ def _started(runner, tmp_path, monkeypatch, case, *, backend="cpu", kind="number
     from app.services.decisions import heading_meaning, import_queue
     for name in ("FUND_DATA_DIR", "MPLCONFIGDIR", "FUNDS_TRACE_LICENSE_SECRET", "FUNDS_TRACE_HELD_OUT_RUN"):
         monkeypatch.setenv(name, "synthetic")
-    (tmp_path / "set/cases/a").mkdir(parents=True)
-    (tmp_path / "set/cases/a/one.csv").write_text("a")
-    (tmp_path / "set/questions.jsonl").write_text(json.dumps({"id": "a", "files": ["one.csv"]}) + "\n")
-    (tmp_path / "set/seal.json").write_text(json.dumps({"cases/a/one.csv": sha256(b"a").hexdigest()}))
+    _set(tmp_path, ("a",), kind)
     (tmp_path / "runtime.json").write_text(json.dumps({"weights": {"d3": {"sha256": "1"}}}))
     monkeypatch.setattr(model_runtime, "from_bootstrap", lambda config: SimpleNamespace(
         status=lambda: {"state": "ready", "review": {"state": "ready"}}, facts=lambda: {"backend": backend if type(backend) is str else backend[0]}, close=lambda: None))
     monkeypatch.setattr(import_queue, "settle", lambda *_: True)
     monkeypatch.setattr(heading_meaning, "HELD_OUT", True)
     monkeypatch.setitem(runner.KINDS, kind, lambda *_: case())
-    out, held = tmp_path / "out", ("--held-out", "--start", "cpu")
+    out, held = tmp_path / "out", HELD
 
     def start(*more):
         monkeypatch.setattr("sys.argv", ["run", kind, "--set", str(tmp_path / "set"), "--out", str(out),
@@ -448,7 +474,7 @@ def test_a_set_run_releases_its_runtime_queue_and_start_settings(runner, client,
         made.append(queue.for_app(client.app))
         if interrupted:
             raise KeyboardInterrupt()
-        return GIVEN, {}, None
+        return GIVEN, {"review_path": BROKEN}, None
 
     start, _ = _started(runner, tmp_path, monkeypatch, case)
     # The fixture installed its own synthetic environment before the run.
@@ -493,7 +519,7 @@ def test_a_case_left_unread_is_asked_again_twice_and_not_a_third_time_over_resta
         calls.append(True)
         raise RuntimeError("synthetic") if len(calls) == 2 else _left(runner, joined=[[len(calls)]])
     start, read = _started(runner, tmp_path, monkeypatch, case)
-    start(), start(), start()
+    _incomplete(start), _incomplete(start), _incomplete(start)
     # A fault in between uses up none of the two repeats, and nothing is answered yet.
     assert read("answers.jsonl") == [] and [one.get("code") for one in read("failed.jsonl")] == ["review_unread", None, "review_unread"]
     start()
@@ -546,7 +572,7 @@ def test_a_case_cut_off_is_asked_again_and_a_stop_after_its_answer_is_not(runner
 def test_a_case_on_another_start_gives_its_answer_to_the_log_only(runner, client, tmp_path, monkeypatch):
     start, read = _started(runner, tmp_path, monkeypatch, lambda: (GIVEN, {"looks": [{}], "reviews": [{}], "review_path": NO}, None),
                            backend="vulkan")
-    start()
+    _incomplete(start)
     [ended] = [one for one in read("starts.jsonl") if one["event"] == "end"]
     assert (ended["outcome"], ended["code"], ended["answer"]) == ("no_answer", "another_start", GIVEN)
     assert read("answers.jsonl") == [] and [one["code"] for one in read("failed.jsonl")] == ["another_start"]
@@ -556,9 +582,9 @@ def test_answers_without_the_log_or_asked_under_another_setting_are_refused(runn
     def case():
         raise _left(runner)
     start, read = _started(runner, tmp_path, monkeypatch, case)
-    start()
+    _incomplete(start)
     with pytest.raises(SystemExit, match="another program"):
-        start("--held-out", "--start", "vulkan")
+        start("--held-out", "--start", "vulkan", "--timeout", "7200")
     assert len(read("failed.jsonl")) == 1
     # A lost log would begin the count of repeats anew, whichever other file still speaks of a case.
     (tmp_path / "out/starts.jsonl").unlink()
@@ -595,13 +621,16 @@ def test_every_pass_writes_its_time_limit_and_no_start_goes_on_with_another(runn
                 with pytest.raises(SystemExit, match="another time limit"):
                     start(*held, *more, *other)
         assert kept() == before
-    start(*held, *limit)
+    _incomplete(start, *held, *limit)
     assert read("answers.jsonl") == [] and len(read("failed.jsonl")) == 1
     (tmp_path / "out/reviewed.jsonl").touch()
     refused()  # Even where nothing was answered under it.
-    given.append(({**GIVEN, "path": "first"}, {"looks": [], "reviews": [], "readings": []}, None))
+    base = GIVEN if kind == "number" else {"asked": True, "column": None}
+    more = {} if kind == "number" else {"decisions": [], "attempts": [], "import_evidence": {
+        "readback": True, "rule_column": None, "keeper_only": False, "verified_column": None}}
+    given.append(({**base, "path": "first"}, {"looks": [], "reviews": [], "readings": [], **more}, None))
     start(*held, *limit)
-    start(*held, "--looked", *limit)
+    _incomplete(start, *held, "--looked", *limit)
     refused()
     assert [(one["run"]["timeout"], one["run"].get("looked", False)) for one in read("starts.jsonl") if one["event"] == "run"] == [
         (7200, False), (7200, False), (7200, True)]
@@ -640,9 +669,9 @@ def test_a_look_beyond_the_lines_that_did_not_end_is_made_up_with_the_same_limit
     start, read = _started(runner, tmp_path, monkeypatch, case)
     start()
     monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
-    look = lambda: start("--held-out", "--start", "cpu", "--looked")
+    look = lambda: start(*HELD, "--looked")
     for left in (1, 1, 1, 0, 0):
-        look()
+        _incomplete(look) if left else look()
         assert f"END; {left} of the 1 cases the lines stopped not looked at" in capsys.readouterr().out
         assert len(read("looked.jsonl")) == 1 - left
     # Two repeats for a tool, none counted for the fault in between, and the counted files are as they were.
@@ -666,8 +695,8 @@ def test_a_look_that_ended_with_an_error_keeps_what_the_program_gave(runner, cli
     start, read = _started(runner, tmp_path, monkeypatch, case)
     start()
     monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
-    look = lambda: start("--held-out", "--start", "cpu", "--looked")
-    look(), look(), look()
+    look = lambda: start(*HELD, "--looked")
+    _incomplete(look), _incomplete(look), _incomplete(look)
     end = runner.Log.end
     monkeypatch.setattr(runner.Log, "end", lambda *_, **__: (_ for _ in ()).throw(KeyboardInterrupt))
     with pytest.raises(KeyboardInterrupt):
@@ -693,16 +722,16 @@ def test_a_look_left_unread_on_another_start_uses_up_no_repeat(runner, client, t
     start, read = _started(runner, tmp_path, monkeypatch, case, backend=backend)
     start()
     monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
-    look = lambda: start("--held-out", "--start", "cpu", "--looked")
+    look = lambda: start(*HELD, "--looked")
     outcomes = lambda: [one["outcome"] for one in read("starts.jsonl") if one["event"] == "end" and one["pass"] == "looked"]
     backend[0] = "vulkan"
-    look(), look(), look()
+    _incomplete(look), _incomplete(look), _incomplete(look)
     assert outcomes() == ["no_answer"] * 3 and read("looked.jsonl") == []
     backend[0] = "cpu"
-    look(), look()
+    _incomplete(look), _incomplete(look)
     assert read("looked.jsonl") == []
     backend[0] = "vulkan"
-    look()  # the limit is reached, and still this start says nothing for the other
+    _incomplete(look)  # the limit is reached, and still this start says nothing for the other
     assert read("looked.jsonl") == []
     backend[0] = "cpu"
     look(), look()
@@ -719,8 +748,9 @@ def test_a_case_the_lines_let_through_in_the_look_is_asked_until_the_review_answ
     start()
     monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
     monkeypatch.setattr(runner, "looked_outcome", lambda *_: said.pop(0))
-    for _ in range(3):
-        start("--held-out", "--start", "cpu", "--looked")
+    _incomplete(start, *HELD, "--looked")
+    for _ in range(2):
+        start(*HELD, "--looked")
     assert len(calls) == 3 and said == [] and read("looked.jsonl") == [{"id": "a", "yes": True, "reason": "lines_stood"}]
 
 
@@ -763,8 +793,9 @@ runner.main()
 def _parts(tmp_path, *more, codes=None, wait=0, cases=7, failed=()):
     import subprocess
     (tmp_path / "out").mkdir(exist_ok=True)
-    (tmp_path / "set").mkdir(exist_ok=True)
-    (tmp_path / "set/questions.jsonl").write_text("".join(json.dumps({"id": str(at)}) + "\n" for at in range(cases)))
+    _set(tmp_path, [str(at) for at in range(cases)])
+    if "--held-out" in more:
+        more = (*more, "--timeout", "7200", "--start", "cpu")
     script = tmp_path / "part.py"
     script.write_text(PART.format(scripts=str(ROOT / "scripts"), log=str(tmp_path / "log"), wait=wait, codes=codes or {}, failed=list(failed)))
     return subprocess.Popen([sys.executable, str(script), "number", "--set", str(tmp_path / "set"), "--out", str(tmp_path / "out"),
@@ -826,3 +857,203 @@ def test_a_part_does_not_outlive_the_run_that_started_it(tmp_path):
         time.sleep(0.05)
     else:
         pytest.fail("the part still runs")
+
+
+def test_audit_reconciles_every_original_case_and_attempt(runner, client, tmp_path, monkeypatch):
+    """Each edit is applied to the same successful output. Nothing is re-asked to repair inconsistent proof."""
+    calls = []
+
+    def case():
+        calls.append(1)
+        if len(calls) == 1:
+            raise _left(runner)
+        return GIVEN, {"looks": [{}], "reviews": [{}], "review_path": NO}, GIVEN
+
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    _incomplete(start)
+    start()
+    out = tmp_path / "out"
+    assert runner.uncountable(out) == {}
+    assert [item["ids"] for item in read("starts.jsonl") if item["event"] == "run"] == [["a"], ["a"]]
+    assert read("failed-details.jsonl")[0]["answer"] == GIVEN
+    variants = [
+        ("answers", lambda rows: []), ("answers", lambda rows: rows * 2),
+        ("answers", lambda rows: [{"id": "a", "column": None}]),
+        ("answers", lambda rows: [{**rows[0], "id": "other"}]),
+        ("answers", lambda rows: [{**rows[0], "routes": [[["one.csv", 2], []]]}]),
+        ("details", lambda rows: []), ("details", lambda rows: rows * 2),
+        ("details", lambda rows: [{**rows[0], "start": {"backend": "vulkan"}}]),
+        ("details", lambda rows: [{**rows[0], "start_as_expected": False}]),
+        ("details", lambda rows: [{**rows[0], "review_path": {**NO, "accepts": True}}]),
+        ("reviewed", lambda rows: []), ("reviewed", lambda rows: rows * 2),
+        ("reviewed", lambda rows: [{**rows[0], "id": "other"}]),
+        ("reviewed", lambda rows: [{**rows[0], "routes": [[["one.csv", 2], []]]}]),
+        ("starts", lambda rows: []), ("starts", lambda rows: rows[:-1]), ("starts", lambda rows: rows + rows[-1:]),
+        ("starts", lambda rows: rows[0:1] + rows[2:]),
+        ("starts", lambda rows: [{**row, "answer": None} if row.get("outcome") == "unread" else row for row in rows]),
+        ("starts", lambda rows: [{**row, "ids": ["a", "unanswered"]} if row["event"] == "run" else row for row in rows]),
+        ("failed", lambda rows: []), ("failed-details", lambda rows: []),
+        ("failed-details", lambda rows: [{**rows[0], "answer": None}]),
+    ]
+    for stem, change in variants:
+        path = out / (stem + ".jsonl")
+        baseline = path.read_bytes()
+        path.write_text("".join(json.dumps(row) + "\n" for row in change(read(path.name))))
+        assert runner.uncountable(out), stem
+        path.write_bytes(baseline)
+    assert runner.uncountable(out) == {}
+    runner._write(out / "dropped.jsonl", {"id": "a", **GIVEN})
+    assert runner.uncountable(out)
+    _incomplete(start)
+    assert len(calls) == 2
+
+
+def test_a_partial_range_never_shrinks_the_whole_roster(runner, client, tmp_path, monkeypatch):
+    start, read = _started(runner, tmp_path, monkeypatch, lambda: (GIVEN, {"review_path": BROKEN}, None))
+    _set(tmp_path, ("a", "b", "c"))
+    start(*HELD, "--first", "2", "--last", "2")
+    out = tmp_path / "out"
+    assert [row["id"] for row in read("answers.jsonl")] == ["b"]
+    assert read("starts.jsonl")[0]["ids"] == ["a", "b", "c"]
+    assert "missing_answer" in runner.uncountable(out)
+    start()
+    assert [row["id"] for row in read("answers.jsonl")] == ["b", "a", "c"]
+    assert runner.uncountable(out) == {}
+
+
+def test_a_single_earlier_yes_survives_a_later_no_and_the_look_summary_is_checked(runner, client, tmp_path, monkeypatch):
+    calls = []
+
+    def case():
+        calls.append(1)
+        if len(calls) == 1:
+            return {**GIVEN, "path": "first"}, {"looks": [], "reviews": []}, None
+        if len(calls) == 2:
+            raise _left(runner)
+        return GIVEN, {"review_path": NO}, GIVEN
+
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start()
+    monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    monkeypatch.setattr(runner.Recorder, "gates", property(lambda _self:
+                        [[True, None], [False, "review_disagree"]] if len(calls) == 2 else [[False, "review_disagree"]]))
+    monkeypatch.setattr(runner, "looked_outcome", lambda error, *_:
+                        (None, "unread", False) if error else (False, "review_disagree", False))
+    _incomplete(start, *HELD, "--looked")
+    out = tmp_path / "out"
+    assert "missing_look" in runner.uncountable(out)
+    start(*HELD, "--looked")
+    assert read("looked.jsonl") == [{"id": "a", "yes": False, "reason": "review_disagree", "any_yes": True}]
+    assert runner.uncountable(out) == {}
+    assert read("looked-details.jsonl")[0]["gates"][0] == [True, None]
+    # Dropping either the first detail or the keeper's warning must block a superficially clean last answer.
+    for name, rows in (("looked-details.jsonl", read("looked-details.jsonl")[1:]),
+                       ("looked.jsonl", [{"id": "a", "yes": False, "reason": "review_disagree"}])):
+        before = (out / name).read_bytes()
+        (out / name).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        assert runner.uncountable(out)
+        (out / name).write_bytes(before)
+    assert len(calls) == 3
+
+
+def test_a_cut_answer_preserves_the_interrupted_review_and_does_not_hide_later_corruption(runner, client, tmp_path, monkeypatch):
+    start, read = _started(runner, tmp_path, monkeypatch, lambda: (GIVEN, {"review_path": NO}, GIVEN))
+    write = runner._write
+    fragment = b'{"id": "a", "asked": tr'
+
+    def cut(path, entry):
+        if path.name == "answers.jsonl":
+            with path.open("ab") as output:
+                output.write(fragment)
+            raise KeyboardInterrupt
+        write(path, entry)
+
+    monkeypatch.setattr(runner, "_write", cut)
+    with pytest.raises(KeyboardInterrupt):
+        start()
+    monkeypatch.setattr(runner, "_write", write)
+    start()
+    out = tmp_path / "out"
+    assert read("dropped.jsonl") == read("reviewed.jsonl") == [{"id": "a", **GIVEN}]
+    assert [entry["attempt"] for entry in read("details.jsonl")] == [1, 2]
+    assert (out / "answers.jsonl").read_bytes().startswith(fragment + b"\n")
+    assert (out / "answers.jsonl.cut-1").read_bytes() == fragment
+    assert runner.uncountable(out) == {}
+    (out / "answers.jsonl.cut-1").write_bytes(fragment[:-1])
+    assert runner.uncountable(out)
+    (out / "answers.jsonl.cut-1").write_bytes(fragment)
+    with (out / "answers.jsonl").open("ab") as output:
+        output.write(fragment + b"\n")
+    _incomplete(start)
+    assert runner.uncountable(out)
+    assert len(read("details.jsonl")) == 2
+
+
+def test_development_options_remain_available_in_practice(runner, client, tmp_path, monkeypatch):
+    start, read = _started(runner, tmp_path, monkeypatch, lambda: (GIVEN, {"review_path": BROKEN}, None))
+    _incomplete(start, "--device", "synthetic", "--split", "--timeout", "23")
+    [detail] = read("details.jsonl")
+    assert detail["run"]["development_device"] == "synthetic" and detail["run"]["development_split"]
+    assert detail["run"]["timeout"] == 23 and not detail["run"]["held_out"]
+    assert read("answers.jsonl") == [{"id": "a", **GIVEN}]
+    problems = runner.uncountable(tmp_path / "out")
+    assert problems["not_held_out"] == problems["wrong_timeout"] == problems["development_start"] == ["a"]
+
+
+@pytest.mark.parametrize("looked", [False, True])
+def test_a_cut_after_failure_details_cannot_grant_a_third_unread_retry(runner, client, tmp_path, monkeypatch, looked):
+    calls = []
+
+    def case():
+        if looked and not calls:
+            calls.append("counted")
+            return {**GIVEN, "path": "first"}, {"looks": [], "reviews": []}, None
+        calls.append("unread")
+        raise _left(runner)
+
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    if looked:
+        start()
+        monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    flags = (*HELD, "--looked") if looked else HELD
+    end = runner.Log.end
+    monkeypatch.setattr(runner.Log, "end", lambda *_args, **_kw: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        start(*flags)
+    monkeypatch.setattr(runner.Log, "end", end)
+    _incomplete(start, *flags)
+    start(*flags)
+    start(*flags)
+    assert calls.count("unread") == 3
+    assert [row["outcome"] for row in read("starts.jsonl") if row["event"] == "end" and row["unread"]] == [
+        "unread", "unread", "answered"]
+    assert runner.uncountable(tmp_path / "out") == {}
+
+
+def test_a_cut_after_the_final_look_details_needs_only_the_summary(runner, client, tmp_path, monkeypatch):
+    calls = []
+
+    def case():
+        calls.append(1)
+        return {**GIVEN, "path": "first"}, {"looks": [], "reviews": []}, None
+
+    start, read = _started(runner, tmp_path, monkeypatch, case)
+    start()
+    monkeypatch.setattr(runner, "stopped_by_the_lines", lambda *_: ["a"])
+    monkeypatch.setattr(runner.Recorder, "gates", property(lambda _self: [[True, None]]))
+    monkeypatch.setattr(runner, "looked_outcome", lambda *_: (True, "lines_stood", False))
+    write = runner._write
+
+    def cut(path, entry):
+        if path.name == "looked.jsonl":
+            raise KeyboardInterrupt
+        write(path, entry)
+
+    monkeypatch.setattr(runner, "_write", cut)
+    with pytest.raises(KeyboardInterrupt):
+        start(*HELD, "--looked")
+    assert read("looked.jsonl") == []
+    monkeypatch.setattr(runner, "_write", write)
+    start(*HELD, "--looked")
+    assert read("looked.jsonl") == [{"id": "a", "yes": True, "reason": "lines_stood", "any_yes": True}]
+    assert len(calls) == 2 and runner.uncountable(tmp_path / "out") == {}

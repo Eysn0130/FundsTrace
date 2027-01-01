@@ -75,7 +75,7 @@ def test_frozen_preview_with_a_separate_unit_requires_fresh_consent(client, data
     view = preview(client, cid, data)
     key = view["import_id"]
     request = json.loads(database.q("select request_json from import_sessions where import_id=?", [key])[0]["request_json"])
-    assert request["_readings"][units.RECEIPT_KEY] == 9
+    assert request["_readings"][units.RECEIPT_KEY] == units.VERSION == 10
     request["_readings"][units.RECEIPT_KEY] = 5
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), key])
     old = complete(client, cid, view)

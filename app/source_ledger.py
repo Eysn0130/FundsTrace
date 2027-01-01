@@ -248,6 +248,12 @@ def _profiles(*, unoriented=False, extended=False):
 
 def install_source_views(connection):
     from .table_cancellation_links import active_support_sql
+    # Program readbacks of pre-v33 originals are case revision evidence.
+    # They are never injected into the historical registration or receipt.
+    connection.execute("""create table if not exists reversal_readbacks (
+        case_id integer not null, source_id varchar not null, record_no bigint not null,
+        record_key varchar not null, journal_sha256 varchar not null, proof varchar not null,
+        primary key(case_id,source_id,record_no))""")
     connection.execute(f"""create or replace view source_ledger_records as
         with _ledger_active_sources as materialized (
             select p.case_id,p.source_id,p.parser_version from import_sources p
@@ -743,7 +749,7 @@ def with_counter_sql(projection_sql, endpoints="resolved_endpoints"):
             projection_sql + f") f left join {endpoints} e on e.case_id=f.case_id and e.flow_id=f.id and e.role='counter'")
 
 
-def _commit_records(case_id, source_id, batch_id, records):
+def _commit_records(case_id, source_id, batch_id, records, *, verified_links=None):
     """Match and write one bounded set of distinct physical source positions."""
     import pandas as pd
     from . import table_import
@@ -754,8 +760,9 @@ def _commit_records(case_id, source_id, batch_id, records):
     if not records:
         return 0, 0
     expected = {record["record_no"]: table_import.flow_digest(row) for record, row in records}
-    remaining = {record["record_no"]: record for record, _ in records}
-    matched, after = {}, None
+    # A disputed pair may reuse only the live prints just verified in this rebuild.
+    remaining = {record["record_no"]: record for record, _ in records} if verified_links is None else {}
+    matched, after = dict(verified_links or {}), None
     # Exact source position is support identity. Bound candidate results too:
     # one position may have arbitrarily many historical links or changed facts.
     while remaining:
@@ -852,8 +859,8 @@ def _commit_snapshot(case_id, source_id):
         yield records()
 
 
-def reopen_numbered_return(case_id, originals):
-    """Publish only previously unlinked originals of a disputed two-ended pair.
+def reopen_numbered_return(case_id, originals, *, verified_links=None):
+    """Publish only previously unlinked originals of a disputed pair.
 
     These are the original positive observations, under the batch that
     supplied the proof. The import decision and receipt stay unchanged.
@@ -869,7 +876,7 @@ def reopen_numbered_return(case_id, originals):
         raise import_validation.IntegrityError("missing original operation for a disputed reversal")
     records = [({"record_no": row["record_no"], "member_path": row["member_path"],
                  "member_sha256": row["member_sha256"], "source_row": row["position"]}, row) for row in originals]
-    _commit_records(case_id, source, operations[0]["batch_id"], records)
+    _commit_records(case_id, source, operations[0]["batch_id"], records, verified_links=verified_links)
     actual = {r["source_row"]: r for r in db.q_raw(f"""select s.source_row,s.flow_id,
             {','.join('f.' + k for k in FLOW_FIELDS)} from flow_sources s join flows f
               on f.case_id=s.case_id and f.id=s.flow_id
@@ -878,11 +885,41 @@ def reopen_numbered_return(case_id, originals):
     for original in originals:
         stored = actual.get(original["record_no"])
         if not stored or two_ended_reversals.print_identity(stored) != two_ended_reversals.print_identity(original):
-            raise import_validation.IntegrityError("disputed two-ended observation changed")
+            raise import_validation.IntegrityError("disputed reversal observation changed")
         original["id"] = stored["flow_id"]
-    if any(row["identity"] for row in originals):
+    if any(row.get("identity") for row in originals):
         from . import evidence_resolution
         evidence_resolution.rebuild(case_id)
+
+
+def reopen_held(case_id, legs, copies):
+    """Attach a held row to its unique, exact active print or publish its own retained observation."""
+    from . import reversal_support, two_ended_reversals as endpoints
+    from .table_cancellation_links import active_support_sql
+    missing = [leg for leg in legs if leg["id"] is None]
+    if not missing:
+        return
+    ids = sorted(set().union(*(copies[leg["record_no"]] for leg in missing)))
+    live = db.q_raw(f"""select f.id,{','.join('f.' + k for k in FLOW_FIELDS)}
+            from flows f join batches b on b.case_id=f.case_id and b.id=f.batch_id
+            where f.case_id=? and f.id in (select unnest(?::bigint[])) and exists (
+                select 1 from flow_sources s join import_sources p using(case_id,source_id)
+                join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                where s.case_id=f.case_id and s.flow_id=f.id and r.disposition<>'removed' and {active_support_sql('p')})""",
+            [case_id, ids]) if ids else []
+    matched = {}
+    for leg in missing:
+        number = leg["record_no"]
+        if not copies[number]:
+            continue
+        candidates = [row for row in live if row["id"] in copies[number]]
+        exact = [row["id"] for row in candidates if endpoints.print_identity(row) == endpoints.print_identity(leg)]
+        if len(exact) == 1:
+            matched[number] = exact[0]
+        elif (len(copies[number]) != 1 or len(candidates) != 1
+              or not reversal_support.separate_print(case_id, leg, candidates[0])):
+            return  # No unique, verified print. Never invent an observation or fill in a missing balance.
+    reopen_numbered_return(case_id, missing, verified_links=matched)
 
 
 def commit(case_id, source_id, batch_id):
@@ -1230,15 +1267,15 @@ def information(case_id, ids):
 
 
 def _paired_across(case_id, ids):
-    """What a counted record says once a reversal of another file takes it back, or it is one: read from the
-    record itself, which no source evidence describes."""
+    """A re-excluded D6 observation retains its own signed amount, printed flag and source status."""
     ids = sorted(map(int, _reversed_ids(case_id, ids)))
     if not ids:
         return {}
     return {str(row["id"]): {
-        "policy": POLICY, "signed_amount": format(row["amount"] if row["way"] != "out" else -row["amount"], ".2f"),
-        "source_direction": {"in": "进", "out": "出"}.get(row["way"], ""), "direction": row["way"], "economic_effect": "paired_cancellation", "economic_amount": "0.00",
-        "reported_status": "", "balance_change": {
+        "policy": POLICY, "signed_amount": row["signed"] or format(row["amount"] if row["way"] != "out" else -row["amount"], ".2f"),
+        "source_direction": row["flag"] or {"in": "进", "out": "出"}.get(row["way"], ""), "direction": row["way"],
+        "economic_effect": "paired_cancellation", "economic_amount": "0.00",
+        "reported_status": row["reported"] or "", "balance_change": {
             "status": "unknown", "difference": None, "before": None, "basis": None, "reason": "posting_order_unknown",
             "after": None if row["balance"] is None else format(row["balance"], ".2f"),
             "source_id": row["source_id"], "previous_source_row": None},
@@ -1254,10 +1291,17 @@ def _paired_across(case_id, ids):
                 case e.way when 'in' then e.payer_account when 'out' then e.payee_account end counter_account,
                 case e.way when 'in' then e.payer_name when 'out' then e.payee_name end counter_name,
                 case e.way when 'in' then e.payer_bank when 'out' then e.payee_bank end counter_bank,
-                r.source_id,r.member_path,r.source_row
+                r.source_id,r.member_path,r.source_row,
+                json_extract_string(held,'$.signed_amount') as signed,
+                json_extract_string(held,'$.source_direction') as flag,
+                json_extract_string(held,'$.reported_status') as reported
             from ends e join case_reversals x on x.case_id=? and x.flow_id=e.id and x.paired
             join import_records r on r.case_id=x.case_id and r.source_id=x.source_id and r.record_no=x.record_no
-            qualify row_number() over (partition by e.id order by x.source_id,x.record_no)=1""", [case_id, ids, case_id])}
+            left join reversal_readbacks v on v.case_id=r.case_id and v.source_id=r.source_id and v.record_no=r.record_no
+            cross join lateral (select json_extract(coalesce(v.proof,json_extract_string(r.details_json,'$.reversal_support')),
+                                                   '$.data.ledger') held)
+            qualify row_number() over (partition by e.id order by held is null,x.source_id,x.record_no)=1""",
+            [case_id, ids, case_id])}
 
 
 def _pair_original(record, records):
@@ -1685,7 +1729,7 @@ def _currency_twins(case_id):
 
 def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
-    from .table_amount_sign import CURRENCY_FIELD, OPEN_ROW, QUESTION
+    from .table_amount_sign import CURRENCY_FIELD, DIRECTION_ASKED_BY, OPEN_ROW, QUESTION
     from .table_cancellation_links import active_support_sql
     from .table_question_scope import ALSO_OWNER, ALSO_SCALE, OWNER, SCALE
     # What one print of a posting asks is asked of the print that is kept, whichever was read first.
@@ -1709,10 +1753,12 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
                 json_exists(details_json,'$.{ALSO_SCALE}') or ({dependencies} and json_exists(details_json,'$.{SCALE}')) scale_open,
                 json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
                 case when disposition='unresolved' then
-                    try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again
+                    try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again,
+                case when disposition='unresolved' then
+                    try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at
             from import_records r left join (
-                select case_id,source_id,record_no,true uncertain,role='cited_rival' reopened from case_reversals
-                where not paired and role in ('clock_order','cited_rival')) using(case_id,source_id,record_no)
+                select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened from case_reversals
+                where not paired and role in ('clock_order','cited_rival','unproved_return','reopened_status')) using(case_id,source_id,record_no)
             where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}'))
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
@@ -1729,7 +1775,7 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
             select id from case_source_effective_flows(?)
             where id in (select flow_id from standing where disposition in ('imported','duplicate') or reopened)
         )
-        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,s.owner_open,s.scale_open,
+        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,s.asks_at,s.owner_open,s.scale_open,
             coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,
             case when s.reopened then 'counted' when s.disposition='unresolved' then 'pending'
                  when s.disposition='non_transaction' then 'left_out' else 'counted' end state
@@ -1836,6 +1882,10 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
     for row in rows:
         first = row["again"] if (row["source_id"], row["member_path"], row["again"]) in waiting else row["source_row"]
         fact = row["sha256"], row["member_path"], first
+        # An orientation decision may cover multiple distinct pending payments.
+        # Count the question once without hiding any payment from open_rows.
+        shared = (row["field"] == "direction" and row["state"] == "pending"
+                  and (row["source_id"], row["member_path"], row["asks_at"]) in waiting)
         if row["state"] == "counted":
             fact, others = payments[row["flow_id"]]
             if others - asking:
@@ -1850,6 +1900,8 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
         for field in fields:
             found.append({**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": field,
                           **({"scoped": True} if dependencies and field == "account" and row["owner_open"] else {}),
+                          **({"question_at": (row["sha256"], row["member_path"], row["asks_at"])}
+                             if shared and field == "direction" else {}),
                           "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact})
     return found
 
@@ -2025,7 +2077,8 @@ def open_row_totals(rows):
 def question_counts(questions, key="currency"):
     """How many questions, each payment's once, by ``key`` (a currency is "" where none is stated)."""
     counts = {}
-    for item in {(item["fact"], item[key] if key == "field" else None): item for item in reversed(questions)}.values():
+    for item in {(item.get("question_at", item["fact"]), item[key] if key == "field" else None): item
+                 for item in reversed(questions)}.values():
         counts[item[key]] = counts.get(item[key], 0) + 1
     return counts
 

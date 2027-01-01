@@ -157,6 +157,18 @@ test('ordinary reading and working gets no line at all', async t => {
   }
 });
 
+test('discarded output is not a saved file, even when the null device timestamp moves', async t => {
+  const { ask, desk } = await setup(t);
+  const regular = path.join(desk, 'null');
+  await fs.writeFile(regular, 'first');
+  const command = `head "${path.join(desk, '旧表.csv')}" > ${os.devNull}`;
+  const result = await ask('看看文件', [['bash', { command }, () => fs.writeFile(os.devNull, 'discard'), 'ok']], '看过了。');
+  assert.deepEqual([result.told[0], result.note], ['ok', '']);
+  const saved = await ask('写入文件', [['bash', { command: `echo abc > "${regular}"` },
+    () => fs.writeFile(regular, 'abc'), 'ok']], '写入了。');
+  assert.ok(saved.told[0].includes(regular + ' 已改动。'));
+});
+
 test('paths are found in prose, in quotes and in scripts', async t => {
   const { pathsIn } = await load('file-results'), { desk, base } = await setup(t), file = path.join(desk, '旧表.csv');
   const js = JSON.stringify(file), found = async text => (await pathsIn(text)).map(one => one.file);

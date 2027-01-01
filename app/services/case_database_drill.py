@@ -92,7 +92,7 @@ def _read(snap, page, limit):
                 select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
                 from chosen
             ), supports as (
-                select flow_no,count(*) n from source_records where disposition in ('imported','duplicate')
+                select flow_no,count(*) n from ledger_supports
                 group by flow_no
             )
             select {page.by},count(*) observations,
@@ -115,8 +115,8 @@ def _read(snap, page, limit):
                 l.payer_account,l.payee_account,l.trade_no,l.pending,s.disposition,s.source_time,s.time_precision,
                 s.file,s.header_row,
                 s.source_id,s.record_no,s.sheet,s.src_row
-                from chosen l join source_records s using(flow_no)
-                where s.disposition in ('imported','duplicate') and {predicate}
+                from chosen l join ledger_supports s using(flow_no)
+                where {predicate}
                 order by l.flow_no,s.source_id,s.record_no"""
             params.extend(page.group)
             if snap.unread:
@@ -133,9 +133,12 @@ def _original(snap, place, limit, seen=None):
             raise evidence.Unavailable("stale")
         locators = trace_review._locators(snap.case_id, [place.flow], include_ledger=True, every_source=True)
         entry = next((e for e in locators if (e["source_id"], e["record_no"]) == (place.source, place.record)), None)
-        if (not entry or entry["disposition"] not in ("imported", "duplicate")
-                or (entry["member_path"], entry["source_row"]) != (place.member, place.row)):
+        if not entry or (entry["member_path"], entry["source_row"]) != (place.member, place.row):
             raise evidence.Unavailable("stale")
+        if entry["disposition"] not in ("imported", "duplicate"):
+            key = place.flow, place.source, place.record, place.member, place.row
+            if key not in database.reopened_links(snap.case_id, [place.flow]):
+                raise evidence.Unavailable("stale")
         document, roles = trace_review._original_layout(snap.case_id, entry)
         header = trace_review._physical_header(entry, document)
         if not header or not entry["suffix"]:

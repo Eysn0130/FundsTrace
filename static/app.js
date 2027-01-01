@@ -8325,7 +8325,7 @@ async function refreshMirrorRows(context) {
 // Graph and row counts belong to the binding even after another modal
 // opens. Selection, feedback and the submit lock belong only to this modal.
 function beginMirrorSubmission(selection, context) {
-  if (state.ctx !== selection || selection.closed || !isCurrentCase(context)
+  if (state.ctx !== selection || selection.closed || !isCurrentCase(context) || selection.range?.notice
       || selection.mirrorSubmitting || selection.mirrorPaging) return;
   const token = {};
   selection.mirrorSubmitting = token;
@@ -8400,7 +8400,7 @@ function closeContext() {
   previous?.modelTrialRequest?.abort();
   stopContextExplanations(previous);
   if (previous) state.ctx = { ...previous, closed: true, phase: 'closed', data: null, detail: null,
-    fieldReceipt: null, submission: null };
+    fieldReceipt: null, submission: null, range: null, lineFunds: null };
   $('#ctxModal').style.display = 'none';
   $('#ctxAnchor').textContent = ''; $('#ctxPos').textContent = '';
   $('#ctxTbody').innerHTML = ''; $('#ctxSuggest').innerHTML = '';
@@ -8413,8 +8413,8 @@ function closeContext() {
 }
 
 function contextTimeBound(value, end) {
-  if (value.length === 10) return value + (end ? 'T23:59:59.999999999' : 'T00:00:00');
-  if (value.length === 16) return value + (end ? ':59.999999999' : ':00');
+  if (value.length === 10) return value + (end ? 'T23:59:59.999999' : 'T00:00:00');
+  if (value.length === 16) return value + (end ? ':59.999999' : ':00');
   return value;
 }
 
@@ -8427,40 +8427,36 @@ function contextRecordedDebit({ anchor, review }) {
   return proof?.anchor.id === String(anchor.id) ? proof.debit.id : null;
 }
 
+function contextCardRows({ data, cards }) {
+  return data.rows.filter(row => !cards || ['payer', 'payee'].every(side =>
+    !cards[side].size || cards[side].has(row.review_cards?.[side])));
+}
+
 function visibleContextRows(selection) {
-  const { data, mode, start, end, cards } = selection || {};
-  if (!data || contextRangeInvalid(start, end)) return [];
+  const { data, mode, range, start, end } = selection || {};
+  if (!data || range?.notice || ((start || end) && !range?.ids)) return [];
   const recordedDebit = mode === 'target' ? contextRecordedDebit(data) : null;
-  return data.rows.filter(row => {
-    if (mode !== 'all' && !row.review_roles?.includes(mode) && String(row.id) !== recordedDebit) return false;
-    if (cards && ['payer', 'payee'].some(side => cards[side].size && !cards[side].has(row.review_cards?.[side]))) return false;
-    const stamp = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?))?/.exec(row.trade_time || '');
-    const wallClock = stamp?.[2] ? stamp[1] + 'T' + stamp[2] : null;
-    const inside = (bound, upper) => {
-      if (!bound) return true;
-      if (bound.length === 10) return !!stamp && (upper ? stamp[1] <= bound : stamp[1] >= bound);
-      const limit = contextTimeBound(bound, upper);
-      return !!wallClock && (upper ? wallClock <= limit : wallClock >= limit);
-    };
-    return inside(start, false) && inside(end, true);
-  });
+  return contextCardRows(selection).filter(row =>
+    (!range?.ids || range.ids.has(String(row.id)))
+    && (mode === 'all' || row.review_roles?.includes(mode) || String(row.id) === recordedDebit));
 }
 
 function syncContextSelection() {
-  const selection = state.ctx, ready = selection?.phase === 'ready' && !selection.closed
-    && (!selection.context || isCurrentCase(selection.context));
+  const selection = state.ctx, editable = selection?.phase === 'ready' && !selection.closed
+    && (!selection.context || isCurrentCase(selection.context)) && contextEdgeIsCurrent(selection);
+  const blocked = !!selection?.range?.notice, ready = editable && !blocked;
   const tracking = selection?.phase === 'tracking', detail = !!selection?.detail;
   const boxes = $$('#ctxTbody .ctx-ck'), picked = boxes.filter(box => box.checked);
   const visible = visibleContextRows(selection);
-  $('#ctxSelected').textContent = `已选 ${fmtCount(picked.length)} 条`;
-  if ($('#ctxTotal')) $('#ctxTotal').textContent = `共 ${fmtCount(visible.length)} 条记录，`;
+  $('#ctxSelected').textContent = blocked ? '' : `已选 ${fmtCount(picked.length)} 条`;
+  if ($('#ctxTotal')) $('#ctxTotal').textContent = blocked ? '' : `共 ${fmtCount(visible.length)} 条记录，`;
   const trackedIds = new Set([...state.tracked].map(String));
-  $('#ctxTrackedCount').textContent = `已上图 ${fmtCount(visible.filter(row => trackedIds.has(String(row.id))).length)} 条记录`;
+  $('#ctxTrackedCount').textContent = blocked ? '' : `已上图 ${fmtCount(visible.filter(row => trackedIds.has(String(row.id))).length)} 条记录`;
   $('#ctxTrack').disabled = !ready || detail || !picked.length;
   $('#ctxTrackLabel').textContent = tracking ? '正在上图…' : picked.length ? `加入图谱（${fmtCount(picked.length)}）` : '加入图谱';
-  $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking));
+  $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking || !!selection?.range?.pending));
   $$('#ctxTabs .stab').forEach(button => { button.disabled = !ready || !!selection?.edge && button.dataset.mode !== 'all'; });
-  $('#ctxStart').disabled = !ready; $('#ctxEnd').disabled = !ready; $('#ctxX').disabled = tracking || selection?.phase === 'stale';
+  $('#ctxStart').disabled = !editable; $('#ctxEnd').disabled = !editable; $('#ctxX').disabled = tracking || selection?.phase === 'stale';
   $('#ctxTraceThis').disabled = !ready;
   $('#ctxDetailBack').disabled = !ready;
   boxes.forEach(box => {
@@ -8501,7 +8497,7 @@ function beginContextRead(request, context, graph) {
   request.checkWatch?.abort();
   $('#ctxPairCheck')?.remove?.();
   stopContextExplanations(request);
-  Object.assign(request, { context, load, phase: 'loading', data: null, clue: null, detail: null, fieldReceipt: null, reloadingDecision: false });
+  Object.assign(request, { context, load, phase: 'loading', data: null, range: null, lineFunds: null, clue: null, detail: null, fieldReceipt: null, reloadingDecision: false });
   $('#ctxAnchor').textContent = '';
   $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true; $('#ctxDetailContent').innerHTML = '';
   $('#ctxTrackStatus').textContent = '';
@@ -8532,7 +8528,7 @@ async function openContext(flowId, edge = null, parentEdge = null, ledgerBinding
   $('#ctxCaseName').textContent = state.cases.find(item => item.id === state.caseId)?.name || `案件 ${state.caseId}`;
   $('#ctxAnchor').textContent = '';
   const range = $('#ctxX').closest?.('.context-range-size');
-  if (range) range.hidden = !!edge;
+  if (range) { range.hidden = !!edge; range.open = false; }
   for (const input of [$('#ctxStart'), $('#ctxEnd')]) {
     const group = input.closest?.('.context-date');
     if (group) group.dataset.empty = 'true';
@@ -8612,7 +8608,10 @@ async function loadContext() {
   const mirror = value.rows.find(row => String(row.id) === anchor)?.mirror_peer_id;
   const defaultPicks = anchorOnCanvas ? [debit] : provedPair ? [anchor, peer] : mirror ? [anchor, mirror] : undefined;
   const kept = request.keepPicks; request.keepPicks = null;
-  renderContext(kept ?? (request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks));
+  const picked = kept ?? (request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks);
+  if (contextFiltered(request)) await refreshContextFunds(request, picked);
+  else renderContext(picked);
+  if (!ownsRead()) return;
   if (!request.edge && ['pair', 'trace'].includes(value.review.model_check?.domain)) watchContextCheck(request, value.review.model_check);
 }
 
@@ -8646,11 +8645,34 @@ function contextAccount(row, role) {
   return row[role + '_source_account'] || row['raw_' + role + '_account'] || '—';
 }
 
+// Card IDs are local ordinal numbers. A fresh review may number the
+// same accounts differently when the surrounding row count changes.
+function contextCardKey(card) {
+  return JSON.stringify([card.account, card.card]);
+}
+
+function syncContextAccountChecks(group, cards) {
+  for (const input of group.querySelectorAll('[data-context-account]')) {
+    const ids = input.dataset.contextAccount.split(',');
+    const selectedCount = ids.filter(id => cards.has(id)).length;
+    input.checked = selectedCount === ids.length;
+    input.indeterminate = selectedCount > 0 && selectedCount < ids.length;
+  }
+}
+
 function renderContextRelation(value) {
   const a = value.anchor, selection = state.ctx;
-  selection.lineFunds = value.review.directional_funds;
+  selection.lineFunds = contextFiltered(selection) ? null : value.review.directional_funds;
   const side = role => {
     const cards = value.review.cards?.[role] || [];
+    const keys = selection.cardKeys?.[role];
+    const chosen = keys?.size ? cards.filter(card => keys.has(contextCardKey(card))) : [];
+    if (keys?.size) {
+      selection.cards[role] = new Set(chosen.map(card => card.id));
+      if (chosen.length !== keys.size) selection.cards[role].add(null);
+    }
+    const label = chosen.length === 1 ? chosen[0].card || chosen[0].account
+      : chosen.length ? `已选 ${chosen.length} 项` : '卡号（合集）';
     const accounts = new Map();
     for (const card of cards) {
       if (!accounts.has(card.account)) accounts.set(card.account, []);
@@ -8658,11 +8680,11 @@ function renderContextRelation(value) {
     }
     const options = [...accounts].map(([account, members]) => `<div class="context-account-group">
       ${account && members.length > 1 ? `<label class="context-account-filter"><input type="checkbox" data-context-account="${esc(members.map(item => item.id).join(','))}"><b>${esc(account)}</b></label>` : ''}
-      ${members.map(card => `<label><input type="checkbox" data-context-card value="${esc(card.id)}" data-label="${esc(card.card || card.account)}">
+      ${members.map(card => `<label><input type="checkbox" data-context-card${chosen.includes(card) ? ' checked' : ''} value="${esc(card.id)}" data-label="${esc(card.card || card.account)}">
         <span>${esc(card.card || card.account)}${card.card && card.account ? `<small>${esc(card.account)}</small>` : ''}</span></label>`).join('')}</div>`).join('');
     return `<div class="context-party ${role}"><span class="context-avatar" aria-hidden="true"></span>
       <b>${esc(a[role + '_name'] || '未提供户名')}</b>
-      ${cards.length ? `<details class="context-cardset" data-side="${role}"><summary>卡号（合集）</summary>
+      ${cards.length ? `<details class="context-cardset" data-side="${role}"><summary>${esc(label)}</summary>
         <div class="context-cardset-panel"><div class="context-card-tools">
           <button type="button" class="context-card-action" data-action="all">全选</button>
           <button type="button" class="context-card-action" data-action="clear">清除</button></div>
@@ -8685,6 +8707,19 @@ function renderContextRelation(value) {
       </div></details>
     ${!selection.edge && ['pair', 'trace'].includes(value.review.model_check?.domain) ? '<p class="context-check" id="ctxPairCheck" role="status"></p>' : ''}
     ${selection.parentEdge ? '<button type="button" class="context-card-action" id="ctxReturnEdge">返回汇总边</button>' : ''}</div>` + side('payee');
+  for (const group of $$('#ctxAnchor .context-cardset')) {
+    syncContextAccountChecks(group, selection.cards[group.dataset.side]);
+  }
+  const options = selection.lineOptions;
+  for (const input of $$('#ctxAnchor [data-line-option]')) {
+    const field = input.dataset.lineOption;
+    if (field === 'format') {
+      input.value = options.format;
+      input.disabled = !options.time;
+    } else {
+      input.checked = field === 'dual' ? (input.value === 'yes') === options.dual : options[field];
+    }
+  }
   renderContextLines(selection);
 }
 
@@ -8709,8 +8744,17 @@ async function contextTicketRead(selection, url, options) {
   try {
     return await api(url, { ...options, headers: { ...options.headers, 'X-FundsTrace-Review': token } });
   } catch (error) {
-    if ([404, 409].includes(error.status) && contextIsCurrent(selection, context)
-        && selection.load === load && selection.data?.review?.token === token) {
+    if (!contextIsCurrent(selection, context) || selection.load !== load || selection.data?.review?.token !== token) throw error;
+    if (options.stopOnDenial && ([401, 403].includes(error.status)
+        || error.status === 409 && error.message === '核对窗口已失效，请重新打开核对')) {
+      // A refused ticket invalidates this review, not an independent canvas export.
+      beginContextRead(selection, context, state.lastGraph);
+      selection.phase = 'stale';
+      $('#ctxTbody').textContent = '';
+      $('#ctxPos').dataset.visible = 'true';
+      $('#ctxPos').textContent = '核对窗口已失效，请重新打开核对。';
+      syncContextSelection();
+    } else if ([404, 409].includes(error.status)) {
       // This refusal disproves the ticket but supplies no new member set.
       // An outstanding local command must still verify its own receipt.
       const editor = window.FundsCanvasEditor?.membership;
@@ -8723,33 +8767,60 @@ async function contextTicketRead(selection, url, options) {
   }
 }
 
-async function refreshContextFunds(selection) {
-  const links = $('#ctxAnchor .context-links');
-  if (!links) return;
-  const sequence = selection.fundsRequest = (selection.fundsRequest || 0) + 1;
-  const { load, context } = selection, token = selection.data.review.token;
+function contextFiltered(selection) {
+  return !!(selection.start || selection.end || selection.badClock || Object.values(selection.cards || {}).some(items => items.size));
+}
+
+async function refreshContextFunds(selection, picked = contextPickedIds()) {
+  const { load, context, start, end } = selection, token = selection.data.review.token;
+  const range = selection.range = {};
   const current = () => contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection)
-    && selection.load === load && selection.data?.review?.token === token && selection.fundsRequest === sequence && links.isConnected;
-  if (!selection.start && !selection.end && !Object.values(selection.cards || {}).some(items => items.size)) {
-    selection.lineFunds = selection.data.review.directional_funds;
+    && selection.load === load && selection.data?.review?.token === token
+    && selection.range === range && selection.phase === 'ready';
+  const publish = (notice, pending = false) => {
+    range.notice = notice;
+    range.pending = pending;
     renderContextLines(selection);
-    return;
+    renderContext(picked);
+  };
+  if (!contextFiltered(selection)) {
+    selection.lineFunds = selection.data.review.directional_funds;
+    return publish('');
   }
   selection.lineFunds = null;
-  renderContextLines(selection);
-  if (contextRangeInvalid(selection.start, selection.end)) {
-    return;
+  if (Object.values(selection.cards || {}).some(items => items.has(null))) {
+    return publish('原选卡号已不在核对范围，请重新选卡或重新打开核对。');
   }
+  if (selection.badClock) return publish('请填写完整的交易时间，或清空时间条件。');
+  if (contextRangeInvalid(start, end)) return publish('起始时间不能晚于结束时间');
+  // Direction tabs only choose which rows to show. The line always uses the
+  // reviewed card scope in both directions, then counts its anchor members.
+  const binding = { case_id: context.caseId, canvas_id: context.canvasId || 0 };
+  let ids = contextCardRows(selection).map(row => String(row.id));
+  publish('正在核对筛选范围…', true);
   try {
-    const { caseId, canvasId } = context;
+    if (start || end) {
+      const answer = await contextTicketRead(selection, '/api/context/window', { method: 'POST', stopOnDenial: true, ...jsonOpts({
+        ...binding, flow_ids: ids, start: contextTimeBound(start, false), end: contextTimeBound(end, true),
+      }) });
+      if (!current()) return;
+      if (answer?.state === 'indeterminate') {
+        return publish(answer.message || '原表的时刻精度不足，请按完整小时或整日查询。');
+      }
+      const scope = new Set(ids);
+      if (answer?.state !== 'resolved' || !Array.isArray(answer.flow_ids)
+          || !answer.flow_ids.every(id => scope.delete(id))) throw new Error('时段核对结果无效');
+      ids = answer.flow_ids;
+    }
     const result = await contextTicketRead(selection, '/api/context/summary', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ case_id: caseId, canvas_id: canvasId || 0,
-        flow_ids: visibleContextRows({ ...selection, mode: 'all' }).map(row => String(row.id)) }),
+      method: 'POST', stopOnDenial: true, ...jsonOpts({ ...binding, flow_ids: ids }),
     });
-    if (current()) { selection.lineFunds = result; renderContextLines(selection); }
+    if (!current()) return;
+    range.ids = new Set(ids);
+    selection.lineFunds = result;
+    publish('');
   } catch (_) {
-    if (current()) $('#ctxTrackStatus').textContent = '连线范围暂无法核证，请重新打开核对。';
+    if (current()) publish('筛选范围暂无法核证，请调整条件或重新打开核对。');
   }
 }
 
@@ -8776,13 +8847,19 @@ function renderContext(initiallyPicked) {
     edge_context_limit: '关联原行较多，当前仅显示部分账簿流水',
   };
   const pair = value.review.pair || {};
-  const ledger = pair.ledger_correspondence;
-  const invalid = contextRangeInvalid(selection.start, selection.end);
-  $('#ctxPos').dataset.visible = String(invalid || value.ordering?.reasons?.includes('edge_context_limit'));
-  $('#ctxPos').textContent = invalid ? '起始时间不能晚于结束时间' :
+  const notice = selection.range?.notice;
+  const check = $('#ctxPairCheck');
+  if (check) check.hidden = !!notice || visibleContextRows({ ...selection, mode: 'all' }).length !== value.rows.length;
+  $('#ctxPos').dataset.visible = String(!!notice || !!value.ordering?.reasons?.includes('edge_context_limit'));
+  $('#ctxPos').textContent = notice ||
     [`当前 ${fmtCount(rows.length)} 条来源记录`, pair.more ? '配对候选超出显示上限' : '',
       ...(value.ordering?.reasons || []).map(key => notes[key])].filter(Boolean).join(' · ');
-  renderCtxRows(rows, picked);
+  for (const input of [$('#ctxStart'), $('#ctxEnd')]) {
+    if (notice) input.setAttribute('aria-describedby', 'ctxPos');
+    else input.removeAttribute('aria-describedby');
+  }
+  if (notice) $('#ctxTbody').textContent = '';
+  else renderCtxRows(rows, picked);
   renderSuggestions(rows);
   syncContextSelection();
 }
@@ -8874,10 +8951,19 @@ function traceAnswerMarkup(answer, role, ids = null) {
     : `<span role="status">${answer.party ? '对方按原句判断' : chosen.length ? `已认定 ${fmtCount(chosen.length)} 笔${word}` : `已认定${word}不明`}</span>${button('open', '撤回认定')}`}</span>`;
 }
 
-async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verdict, traceMark: mark, ids }) {
+async function submitTraceAnswer(selection, button) {
+  const { traceRole: role, traceAnswer: verdict, traceMark: mark, ids } = button.dataset;
+  const focused = document.activeElement === button, modal = $('#ctxModal');
   const context = selection.context, operation = beginMirrorSubmission(selection, context);
   if (!operation) return;
+  let destination;
   try {
+    // The lock disables the button and the reload removes it. Keep focus inside the dialog
+    // only while the user has not moved on to another control.
+    if (focused && (document.activeElement === button || document.activeElement === document.body)) {
+      modal.focus({ preventScroll: true });
+      if (!operation.current() || selection.phase !== 'ready' || !button.isConnected) return;
+    }
     await api('/api/track/answer', { method: 'POST', ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0,
       anchor_id: String(selection.flowId), direction: role, verdict, mark, flow_ids: verdict === 'chosen' ? ids.split(',') : [],
       review_token: selection.data.review.token }) });
@@ -8887,21 +8973,29 @@ async function submitTraceAnswer(selection, { traceRole: role, traceAnswer: verd
     await loadGraph();
     if (!operation.current()) return;
     selection.keepPicks = picks;
-    await loadContext();
-    if (operation.reloaded()) {
-      $('#ctxTableScroll').scrollTop = scroll;
-      $(`#ctxSuggest [data-trace-role="${role}"]`)?.focus({ preventScroll: true });
-    }
+    // A second load can inherit the same lock. Only this load owns the return focus.
+    const pending = loadContext(), reload = state.ctx;
+    await pending;
+    if (state.ctx !== reload || !operation.reloaded() || reload.phase !== 'ready') return;
+    $('#ctxTableScroll').scrollTop = scroll;
+    const list = $(`#ctxSuggest [data-trace-list="${role}"]`);
+    destination = list?.querySelector(`[data-trace-answer="${verdict === 'open' ? 'unknown' : 'open'}"]`) || list;
   } catch (error) {
-    if (operation.current()) toast(error.message || '认定未完成', 'err');
+    if (operation.current()) {
+      toast(error.message || '认定未完成', 'err');
+      destination = button;
+    }
   } finally {
     operation.release();
+    if (focused && document.activeElement === modal && contextIsCurrent(state.ctx, context)
+        && destination?.isConnected && !destination.disabled) destination.focus();
   }
 }
 
 function renderSuggestions(rows) {
   const wrap = $('#ctxSuggest'), selection = state.ctx, context = selection.context;
   stopContextExplanations(selection);
+  if (selection.range?.notice) { wrap.textContent = ''; return; }
   const visible = new Set(rows.map(row => String(row.id))), suggestions = selection.data.suggestions || {};
   const anchorScope = selection.mode === 'all' ? visible : new Set(
     visibleContextRows({ ...selection, mode: 'all' }).map(row => String(row.id)));
@@ -8922,6 +9016,7 @@ function renderSuggestions(rows) {
     const step = completeWindow && !selection.edge && (review.trace_steps || []).find(entry => entry.direction === role);
     const list = (suggestions[role + 's'] || []).map((item, index) => {
       const ids = (item.ids || []).map(String).filter(id => visible.has(id));
+      if (!ids.length && contextFiltered(selection)) return '';
       const complete = completeWindow && ids.length === item.ids.length
         && (item.anchor_ids || []).every(id => anchorScope.has(String(id)));
       const scopeNotice = complete ? '' : ids.length ? '筛选后只显示部分相关流水。' : '当前范围没有对应流水。';
@@ -8954,6 +9049,8 @@ function renderSuggestions(rows) {
       && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
     const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
       ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>'
+      : step?.status === 'pending' && step.rule === 'payment_returned'
+        ? '<p class="sg-step-proof">有支出可能已退回，去向待核。请核对付款和退回记录，退回款的去向从该笔入账另查。</p>'
       : settled && step.until ? `<p class="sg-step-proof">本笔全额留存在账上，直到 ${esc(step.until)} 的下一笔转出。之后的去向待核。</p>` : '';
     const withdrawn = step?.rule === 'destination_withdrawn'
       ? `<p class="sg-step-proof">此前选定的${role === 'source' ? '入账' : '出账'}所属批次已撤回。</p>` : '';
@@ -8977,15 +9074,22 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表" data-trace-list="${role}">${step?.answer?.open ? '' : traceAnswerMarkup(step?.answer, role)}${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}${
         step?.answer?.open ? traceAnswerMarkup(step.answer, role) : ''}</div></section>`;
   };
-  wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
-    + group('source', '来源') + group('target', '去向');
+  // Paged decisions and whole-group writes may cover rows outside this cut.
+  const within = groups => groups?.filter(group => group.member_ids.every(id => anchorScope.has(String(id))));
+  const scoped = contextFiltered(selection) ? { ...selection, data: {
+    mirror_groups: within(selection.data.mirror_groups), same_side_groups: within(selection.data.same_side_groups),
+  } } : selection;
+  const pairs = mirrorGroupMarkup(scoped, visible) + sameSideGroupMarkup(scoped, visible);
+  wrap.innerHTML = pairs + group('source', '来源') + group('target', '去向');
   wrap.querySelectorAll('[data-trace-answer]').forEach(button => {
+    // Holding Enter must not activate the replacement action.
+    button.onkeydown = event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); };
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
-      void submitTraceAnswer(selection, button.dataset);
+      void submitTraceAnswer(selection, button);
     };
   });
   wrap.querySelectorAll('[data-same-side]').forEach(button => {
@@ -9976,7 +10080,12 @@ function renderCtxRows(rows, picked) {
 }
 
 async function openContextRecord(id, button) {
-  const selection = state.ctx, context = selection.context, token = selection.data.review.token;
+  const selection = state.ctx;
+  if (!selection?.data || selection.phase !== 'ready' || !contextIsCurrent(selection, selection.context)
+      || !contextEdgeIsCurrent(selection)) return;
+  const scope = visibleContextRows({ ...selection, mode: 'all' });
+  if (!scope.some(row => String(row.id) === String(id))) return;
+  const context = selection.context, token = selection.data.review.token;
   selection.checkWatch?.abort();
   const pairCheck = $('#ctxPairCheck');
   if (pairCheck) pairCheck.hidden = true;
@@ -9998,7 +10107,7 @@ async function openContextRecord(id, button) {
     const candidateIds = new Set(pair.candidate_ids || []);
     const ledger = pair.status === 'confirmed' ? null : pair.ledger_correspondence;
     const contextRow = selection.data.rows.find(row => String(row.id) === detail.id);
-    const comparison = selection.data.rows.filter(row => String(row.id) !== detail.id && candidateIds.has(String(row.id)));
+    const comparison = scope.filter(row => String(row.id) !== detail.id && candidateIds.has(String(row.id)));
     if (ledger) {
       const index = comparison.findIndex(row => String(row.id) === ledger.peer_id);
       if (index > 0) comparison.unshift(...comparison.splice(index, 1));
@@ -10095,7 +10204,8 @@ function bindContextFieldReview(selection, detail, current, scope) {
 
 function bindContextUI() {
   $('#ctxClose').onclick = closeContext; $('#ctxCancel').onclick = closeContext;
-  const editable = () => !!state.ctx && contextIsCurrent(state.ctx, state.ctx.context) && state.ctx.phase === 'ready';
+  const editable = () => !!state.ctx && contextIsCurrent(state.ctx, state.ctx.context)
+    && contextEdgeIsCurrent(state.ctx) && state.ctx.phase === 'ready';
   function filter(patch, updateFunds = false) {
     if (!editable()) return;
     const selection = state.ctx, { mode, picksByMode } = selection;
@@ -10106,29 +10216,37 @@ function bindContextUI() {
     }
     Object.assign(selection, patch, { clue: null });
     $('#ctxTrackStatus').textContent = '';
+    if (selection.detail) {
+      selection.modelTrialRequest?.abort();
+      selection.checkWatch?.abort();
+      selection.detail = null;
+      $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true; $('#ctxDetailContent').textContent = '';
+    }
+    if (updateFunds) return refreshContextFunds(selection, picked);
     renderContext(picked);
-    if (updateFunds) void refreshContextFunds(selection);
   }
   $$('#ctxTabs .stab').forEach(button => { button.onclick = () => {
     if (!state.ctx?.edge || button.dataset.mode === 'all') filter({ mode: button.dataset.mode });
   }; });
   for (const [key, input] of [['start', $('#ctxStart')], ['end', $('#ctxEnd')]]) {
-    input.onchange = () => {
+    input.oninput = input.onchange = () => {
+      if (!editable()) return;
       const group = input.closest?.('.context-date');
-      if (group) group.dataset.empty = String(!input.value);
-      filter({ [key]: input.value }, true);
+      if (group) group.dataset.empty = String(!input.value && !input.validity?.badInput);
+      const badClock = [$('#ctxStart'), $('#ctxEnd')].some(field => field.validity?.badInput);
+      if (state.ctx[key] === input.value && !!state.ctx.badClock === badClock) return;
+      return filter({ [key]: input.value, badClock }, true);
     };
   }
   function applyCards(group) {
     if (!editable() || !group) return;
     const selected = [...group.querySelectorAll('[data-context-card]:checked')];
-    state.ctx.cards[group.dataset.side] = new Set(selected.map(input => input.value));
-    for (const input of group.querySelectorAll('[data-context-account]')) {
-      const ids = input.dataset.contextAccount.split(',');
-      const selectedCount = ids.filter(id => state.ctx.cards[group.dataset.side].has(id)).length;
-      input.checked = selectedCount === ids.length;
-      input.indeterminate = selectedCount > 0 && selectedCount < ids.length;
-    }
+    const side = group.dataset.side;
+    state.ctx.cards[side] = new Set(selected.map(input => input.value));
+    const keys = state.ctx.cardKeys ??= {};
+    keys[side] = new Set(state.ctx.data.review.cards[side]
+      .filter(card => state.ctx.cards[side].has(card.id)).map(contextCardKey));
+    syncContextAccountChecks(group, state.ctx.cards[side]);
     group.querySelector('summary').textContent = selected.length === 1 ? selected[0].dataset.label
       : selected.length ? `已选 ${selected.length} 项` : '卡号（合集）';
     filter({}, true);
@@ -10168,10 +10286,36 @@ function bindContextUI() {
     group.querySelectorAll('[data-context-card]').forEach(input => { input.checked = action.dataset.action === 'all'; });
     applyCards(group);
   });
-  $('#ctxModal').addEventListener('pointerdown', event => {
+  function closeOtherDisclosures(event) {
     relation.querySelectorAll('details[open]').forEach(details => {
       if (!details.contains(event.target)) details.open = false;
     });
+  }
+  $('#ctxModal').addEventListener('pointerdown', closeOtherDisclosures);
+  $('#ctxModal').addEventListener('focusin', closeOtherDisclosures);
+  const controls = $('#ctxModal .context-controls');
+  if (controls && typeof ResizeObserver !== 'undefined') {
+    function placePanel() {
+      const panel = $('#ctxAnchor details[open] .context-cardset-panel, #ctxAnchor details[open] .context-line-options, .context-range-size[open] .context-range-panel');
+      if (!panel?.offsetParent || !controls.offsetHeight) return;
+      const top = controls.getBoundingClientRect().bottom - panel.offsetParent.getBoundingClientRect().top;
+      panel.style.insetBlockStart = (top + 5) + 'px';
+    }
+    const panelResize = new ResizeObserver(placePanel);
+    $('#ctxModal').addEventListener('toggle', event => {
+      if (!event.target.matches('.context-cardset, .context-line-settings, .context-range-size')) return;
+      panelResize.disconnect();
+      const open = $('#ctxAnchor details[open], .context-range-size[open]');
+      if (!open) return;
+      panelResize.observe(controls);
+      panelResize.observe(relation);
+      panelResize.observe(open);
+      placePanel();
+    }, true);
+  }
+  const sizePanel = $('#ctxX').closest?.('.context-range-size');
+  sizePanel?.addEventListener('focusout', event => {
+    if (!sizePanel.contains(event.relatedTarget)) sizePanel.open = false;
   });
   $('#ctxX').onchange = () => {
     if (!state.ctx || state.ctx.closed || state.ctx.phase === 'tracking') return;
@@ -10188,7 +10332,7 @@ function bindContextUI() {
   });
   $('#ctxTbody').addEventListener('click', event => {
     const button = event.target.closest('.ctx-record');
-    if (button && editable()) return openContextRecord(button.dataset.id, button);
+    if (button && button.isConnected !== false && !button.disabled && editable()) return openContextRecord(button.dataset.id, button);
   });
   $('#ctxDetailBack').onclick = () => {
     const detail = state.ctx?.detail;
@@ -10197,7 +10341,7 @@ function bindContextUI() {
     state.ctx.checkWatch?.abort();
     state.ctx.detail = null;
     if ($('#ctxPairCheck')) {
-      $('#ctxPairCheck').hidden = false;
+      $('#ctxPairCheck').hidden = visibleContextRows({ ...state.ctx, mode: 'all' }).length !== state.ctx.data.rows.length;
       const review = state.ctx.data.review;
       if (review.model_check?.state === 'pending' || review.model_checks?.[1]?.state === 'pending') {
         watchContextCheck(state.ctx, review.model_check);

@@ -9,7 +9,7 @@ decision queue asks, the product's model runtime starts the shipped model server
 picks the review model's start by its own rule, and the review runs in the product's review host.
 
     python scripts/decision_set_run.py import-party|number --set QUESTIONS --out ANSWERS --runtime runtime.json \\
-        [--held-out] [--start cpu|vulkan] [--first 1 --last 600] [--data DIR] [--timeout 900]
+        [--held-out --start cpu|vulkan --timeout 7200] [--first 1 --last 600] [--data DIR]
         [--first-only] [--no-repack] [--device NAME] [--split] [--fresh 100]
     python scripts/decision_set_run.py import-party|number --looked --held-out --set QUESTIONS --out ANSWERS ...
 
@@ -17,19 +17,23 @@ QUESTIONS is a questions folder as the question-set side writes it:
     questions.jsonl     one line per case, run in this order. Import: {"id", "first": [files], "table": file}.
                         Number question: {"id", "files", "books", "credits"}
     cases/<id>/...      the case's files
-    seal.json           every file's SHA-256; checked before the first case, where the file is there
+    seal.json           every file's SHA-256, including questions.jsonl for a held-out run
 
 ANSWERS is a folder this run writes into, one folder per run:
     answers.jsonl       what the program gives: one line per finished case, appended when the case is finished
                         and never changed. Import: {"id", "asked", "path", "column"}: whether any model was asked,
-                        by which path the case went ("first", "review" or null), and the column (from 1) the
-                        program itself took as the other party's account, or null. Number question:
+                        by which path the case went ("first", "review" or null), and the rule's column (from
+                        1) or null. A held-out run also gives the keeper the verified proposal here.
+                        The target is only previewed. See import_evidence and decisions in details.jsonl
+                        for readback, proposals and admission. No target booking or withdrawal is tested.
+                        Number question:
                         {"id", "asked", "path", "joined", "routes"}
     reviewed.jsonl      the review's own answer, in the same format, for every case in which the review was
                         asked, also where the first models had settled it. There from the start of a run. Filled
                         only in a run with --held-out (`uncountable`)
     starts.jsonl        the log of the run, only ever appended: when a process began and with which setting ("run"),
-                        each attempt before any model is asked ("ask") and its end with what the program and the
+                        the full ordered ids and any looked targets, each attempt before a model is asked
+                        ("ask") and its end with what the program and the
                         review gave in it ("end"). An "ask" without an "end" is an attempt the computer cut off
     failed.jsonl        an attempt that failed (error, timeout, a review that did not finish): {"id", "error",
                         "attempt"}. The case is not in answers.jsonl and is run again by the next start of this command
@@ -42,8 +46,8 @@ ANSWERS is a folder this run writes into, one folder per run:
                         answer line; the case is run again
     first.jsonl         only with --first-only: per case, the first models' answers and nothing else
     looked.jsonl        only with --looked: per case, what the review itself said about a case the first models'
-                        lines stopped: {"id", "yes": true, false or null, "reason"}. Not scored for or against
-                        a question type
+                        lines stopped: {"id", "yes": true, false or null, "reason"}. "any_yes": true also
+                        flags a yes at any place or earlier attempt on this start for the keeper's check
     looked-details.jsonl  only with --looked: per case, by code only, as details.jsonl
 
 runtime.json is what the desktop hands the backend at start: {"server", "lowMemory", "weights": {role: {"path",
@@ -59,13 +63,16 @@ A case already in answers.jsonl is skipped, so a run that was stopped (a restart
 where it stopped; the case it was in is run again from its beginning. It goes on only with the same program,
 question, models and settings (`run` in the details), and with the time limit of a case (`--timeout`) that every start
 in the folder had, whichever pass it was. A run that is not to be counted says so at its end and exits
-with 3 (`uncountable`). `--first` and `--last` (counted from 1 over
+with 3 (`uncountable`), including an incomplete requested held-out range. A completed range
+does not qualify the full set. The keeper checks the external freeze, draw, all attempts, truth and thresholds. `--first` and `--last` (counted from 1 over
 the lines of questions.jsonl) let several computers share a set.
 
 `--held-out` is how an acceptance set is run (docs/decision-acceptance.md): the first gate at the unraised
 routing gate, the support lines one allowance lower, and the review asked wherever another computer would send
 the question to it, also where the two first models already agree. It sets FUNDS_TRACE_HELD_OUT_RUN for the
 program it loads and marks the run's own data folder, the only place where the program honours the setting.
+Specify --timeout 7200 on every held-out start. Each file import has its own 600 s wait. For the
+held-out rerun of the first models use --first-only --no-repack.
 
 `--start` names the start of the review model the run is made for. `cpu`: the program is told that no display
 adapter is usable, so the review runs on the processor on every computer. `vulkan`: the product's own rule must
@@ -108,6 +115,7 @@ product would not pick (the Mac's), and the answers then count for no start that
 memory small on a computer the product would give all three models at once.
 """
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -121,6 +129,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+from scripts import decision_set_evidence as evidence  # noqa: E402
+
 # The file that marks a data folder as a held-out run's own: `heading_meaning.HELD_OUT_MARK`, named here because
 # the folder is marked before the program is loaded. The run stops if the program knows another name.
 HELD_OUT_MARK = "held-out-run"
@@ -142,7 +152,8 @@ def _arguments():
     parser.add_argument("--first-only", action="store_true", help="the two first models only; writes first.jsonl")
     parser.add_argument("--no-repack", action="store_true", help="start every model server with --no-repack")
     parser.add_argument("--data", help="where this run keeps its cases (a new folder inside it); default: a temporary one")
-    parser.add_argument("--timeout", type=float, default=900, help="seconds a case's questions may take")
+    parser.add_argument("--timeout", type=float, default=900,
+                        help="question wait in seconds (practice default 900, held-out requires 7200); file imports have a separate 600 s limit")
     parser.add_argument("--looked", action="store_true",
                         help="after the counted part: ask the review about every asked case the lines stopped; "
                              "writes looked.jsonl only")
@@ -239,7 +250,7 @@ def _in_parts(args, names, out):
     else:
         left = len(set(names) - {entry["id"] for entry in _lines(answers)})
         print(f"END of all parts; {left} of the whole range not answered" + (" (start again to run them)" if left else ""), flush=True)
-    return code
+    return 3 if left and args.held_out else code
 
 
 def _ready(status, first_only=False):
@@ -291,8 +302,9 @@ class Log:
     def _add(self, **entry):
         _write(self.path, {"at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **entry})
 
-    def run(self, run):
-        self._add(event="run", range=run["range"], run=run)
+    def run(self, run, *, ids=None, targets=None):
+        self._add(event="run", range=run["range"], run=run, **({"ids": ids} if ids is not None else {}),
+                  **({"targets": [name for name in ids if name in targets]} if targets is not None else {}))
 
     def ask(self, name):
         """The number of this attempt, on the disk before anything of the case is asked."""
@@ -323,17 +335,17 @@ def _setting(run):
     return {name: value for name, value in (run or {}).items() if name not in ("range", "looked")}
 
 
-def uncountable(out):
+def _review_problems(out):
     """{reason: the answered cases it holds for} of a run's folder. A run with any is not to be counted.
     "answered_twice", "no_details", "not_held_out", "another_setting" than the first case, "review_not_recorded" (the review was asked and
     its own answer is missing), and "review_line_wrong" (more than one line, or one the details speak against)."""
     out, found = Path(out), {}
     answered = [entry["id"] for entry in _lines(out / "answers.jsonl")]
-    written = [entry["id"] for entry in _lines(out / "reviewed.jsonl")]
+    written = Counter(entry["id"] for entry in _lines(out / "reviewed.jsonl"))
     # The last details written for a case are those of its answer.
     details = {entry["id"]: entry for entry in _lines(out / "details.jsonl")}
     first = next((_setting(details[name].get("run")) for name in answered if name in details), None)
-    if twice := sorted({name for name in answered if answered.count(name) > 1}):
+    if twice := [name for name, count in Counter(answered).items() if count > 1]:
         found["answered_twice"] = twice
     for name in dict.fromkeys(answered):
         entry = details.get(name)
@@ -342,14 +354,42 @@ def uncountable(out):
             continue
         ended = entry.get("review_path") or {}
         line = bool(ended.get("accepts") or ended.get("said_no"))
-        for reason, holds in (("not_held_out", not (entry.get("run") or {}).get("held_out")),
+        run = entry.get("run") or {}
+        for reason, holds in (("not_held_out", run.get("held_out") is not True),
+                              ("wrong_timeout", run.get("timeout") != evidence.DECISION_SECONDS),
+                              ("development_start", run.get("development_device") is not None or run.get("development_split")),
                               ("another_setting", _setting(entry.get("run")) != first),
                               ("review_not_recorded", bool(entry.get("looks") or entry.get("reviews")) and not ended
                                or line and name not in written),
-                              ("review_line_wrong", written.count(name) > int(line))):
+                              ("review_line_wrong", written[name] > int(line))):
             if holds:
                 found.setdefault(reason, []).append(name)
     return found
+
+
+def uncountable(out, *, run=None, ids=None, beyond=None, before=False):
+    """Runner integrity failures only. A clean run still needs the keeper's independent score."""
+    out = Path(out)
+    found = {}
+    try:
+        if not (run or {}).get("first_only"):
+            found = _review_problems(out)
+        evidence.audit(out, run=run, ids=ids, beyond=beyond, before=before)
+    except evidence.Ineligible as error:
+        found.setdefault(str(error), error.ids)
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        found["invalid_evidence"] = []
+    return found
+
+
+def _check_run(out, run, ids, beyond=None, *, before=False):
+    wrong = uncountable(out, run=run, ids=ids, beyond=beyond, before=before)
+    if wrong:
+        reasons = [f"{reason} in {len(names)} cases" if names else reason for reason, names in sorted(wrong.items())]
+        print("NOT TO BE COUNTED: " + ", ".join(reasons), flush=True)
+        raise SystemExit(3)
+    if not before:
+        print("Requested range recorded. The keeper must verify the full set and every attempt.", flush=True)
 
 
 def _mend(out, *, counted=True, own=()):
@@ -359,6 +399,20 @@ def _mend(out, *, counted=True, own=()):
     for path in out.glob("*.jsonl"):
         content = path.read_bytes() if counted or path.name.startswith(("looked", "first", "starts", *own)) else b""
         if content and not content.endswith(b"\n"):
+            tail = content.rsplit(b"\n", 1)[-1]
+            try:
+                json.loads(tail)
+            except (json.JSONDecodeError, UnicodeError):
+                # Keep the original bytes in the append-only log and an exact copy to distinguish this
+                # cut from a malformed complete line. A cut answer has not been handed in.
+                fragment = evidence.cut_path(path, content.count(b"\n") + 1)
+                if not fragment.exists():
+                    with fragment.open("xb") as kept:
+                        kept.write(tail)
+                        kept.flush()
+                        os.fsync(kept.fileno())
+                if fragment.read_bytes() != tail:
+                    raise SystemExit("conflicting cut record; nothing was run")
             with open(path, "ab") as file:
                 file.write(b"\n")
     if not counted:
@@ -366,6 +420,10 @@ def _mend(out, *, counted=True, own=()):
     answered, lines = {entry["id"] for entry in _lines(out / "answers.jsonl")}, _lines(out / "reviewed.jsonl")
     early = [entry for entry in lines if entry["id"] not in answered]
     if early:
+        try:
+            evidence.records(out / "reviewed.jsonl", recovered=True)
+        except ValueError:
+            raise SystemExit("invalid review log; nothing was moved") from None
         for entry in early:
             _write(out / "dropped.jsonl", entry)
         kept = out / "reviewed.jsonl.new"
@@ -409,19 +467,16 @@ def _write(path, entry):
         os.fsync(out.fileno())
 
 
-def _sealed(folder):
+def _sealed(folder, files=None):
     """Check the set's files against seal.json where it is there: how many were checked. A file that is missing
     or differs stops the run before any case. The seal may be {path: sha256}, {"files": that}, or a list of
     {"path", "sha256"}; paths are relative to the questions folder."""
     seal = folder / "seal.json"
     if not seal.is_file():
         return None
-    listed = json.loads(seal.read_text("utf-8"))
-    listed = listed.get("files", listed) if isinstance(listed, dict) else listed
-    pairs = (listed.items() if isinstance(listed, dict)
-             else [(item["path"], item["sha256"]) for item in listed])
+    files = evidence.seal_files(folder) if files is None else files
     checked = 0
-    for name, digest in pairs:
+    for name, digest in files.items():
         path = folder / name
         if not path.is_file() or sha256(path.read_bytes()).hexdigest() != str(digest).lower():
             raise SystemExit(f"seal.json: file {checked + 1} of the list is missing or differs; nothing was run")
@@ -431,10 +486,13 @@ def _sealed(folder):
 
 def _unlisted(folder, questions):
     """The files of the cases that seal.json does not name."""
-    listed = json.loads((folder / "seal.json").read_text("utf-8"))
-    listed = listed.get("files", listed) if isinstance(listed, dict) else listed
-    listed = set(listed if isinstance(listed, dict) else (item["path"] for item in listed))
-    return [name for question in questions
+    listed = evidence.seal_files(folder)
+    try:
+        evidence.unique(questions)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    missing = ["questions.jsonl"] if (folder / "questions.jsonl").is_file() and "questions.jsonl" not in listed else []
+    return missing + [name for question in questions
             for name in (*question.get("files", ()), *question.get("first", ()), *filter(None, [question.get("table")]))
             if f"cases/{question['id']}/{name}" not in listed]
 
@@ -555,7 +613,7 @@ class Recorder:
             setattr(self.meaning, name, function)
 
 
-def _job(client, case, view, timeout=600):
+def _job(client, case, view, timeout=evidence.FILE_SECONDS):
     """Import a previewed file in full, as the import dialog does."""
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],
@@ -563,12 +621,18 @@ def _job(client, case, view, timeout=600):
     response = client.post(base + "/commit", json=body)
     if response.status_code != 200:
         return {"stage": "refused", "code": response.status_code}
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + min(timeout, evidence.FILE_SECONDS)
     while time.monotonic() < deadline:
-        job = client.get(base).json()
+        response = client.get(base)
+        if response.status_code != 200:
+            return {"stage": "refused", "code": response.status_code}
+        job = response.json()
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         if job["stage"] in ("done", "error"):
             return job
-        time.sleep(.05)
+        time.sleep(min(.05, left))
     return {"stage": "timeout"}
 
 
@@ -609,62 +673,92 @@ def import_party(client, app, question, folder, recorder, timeout):
         if job["stage"] != "done":
             raise RuntimeError(FIRST_FILE + job["stage"])
         books.append((job.get("result") or {}).get("ok"))
-    if not import_queue.settle(app, timeout):
+
+    def settled():
+        deadline = time.monotonic() + timeout
+        return import_queue.settle(app, timeout) and time.monotonic() < deadline
+
+    if not settled():
         raise TimeoutError("the questions of the first files did not finish")
     recorder.clear()
     view = _preview(client, case, folder / question["table"])
     if "import_id" not in view:
         raise RuntimeError(f"the table could not be opened: {view.get('code')}")
-    broken = [] if import_queue.settle(app, timeout) else [("questions_timeout", False)]
+    broken = [] if settled() else [("questions_timeout", False)]
     revision = (view.get("ready_evidence") or {}).get("revision")
     # The table's own questions, each by its last attempt: the first files' stand in the same case.
-    last = {row["position"]: row for row in db.q_raw(
-        "select position, outcome, reason, gate_passed, runtime_revision, counts_json from model_attempts "
-        "where case_id=? order by recorded_at, rowid", [case]) if revision and row["position"].startswith(revision[:12] + ":")}
+    every = [row for row in db.q_raw(
+        "select position, outcome, reason, gate_passed, runtime_revision, material_sha256, counts_json from model_attempts "
+        "where case_id=? and domain=? order by recorded_at, rowid", [case, import_queue.DOMAIN])
+        if revision and row["position"].startswith(revision[:12] + ":")]
+    last = {row["position"]: row for row in every}
     for row in last.values():
         # `review_invalid`: the model's own bad answer, the same if asked again. Of the party question it leaves its counts, and
         # where they are missing the check below says so; another column's question does not touch this answer.
         if row["outcome"] in ("failed", "stale", "not_enabled") and row["reason"] != "review_invalid":
             broken.append(("question_" + (row["reason"] or row["outcome"]),
                            left_unread(row["reason"], json.loads(row["counts_json"] or "{}"))))
-    attempts = [{"position": row["position"].split(":")[-1], "outcome": row["outcome"], "reason": row["reason"],
-                 "gate_passed": row["gate_passed"], "runtime_revision": row["runtime_revision"],
-                 "counts": json.loads(row["counts_json"] or "{}")}
-                for _, row in sorted(last.items())]
+
+    def receipt(row):
+        return {"position": row["position"].split(":")[-1], "outcome": row["outcome"], "reason": row["reason"],
+                "gate_passed": row["gate_passed"], "runtime_revision": row["runtime_revision"],
+                "counts": json.loads(row["counts_json"] or "{}")}
+
+    attempts = [receipt(row) for _, row in sorted(last.items())]
+    earlier = [receipt(row) for row in every if row is not last[row["position"]]]
     staged = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions", params={"revision": revision})
     if staged.status_code != 200:
-        raise RuntimeError(f"the table's decisions could not be read: {staged.status_code}")
-    decisions = [{"field": item.get("field"), "column": item.get("column"), "admission": item.get("admission"),
-                  "basis": item.get("basis"), "proof": (item.get("proof") or {}).get("kind"),
-                  "agreement": (item.get("agreement") or {}).get("reason"),
-                  "review": (item.get("review") or {}).get("choice") if isinstance(item.get("review"), dict) else item.get("review"),
-                  "first": [[first.get("model"), first.get("choice"), first.get("confidence_bucket")]
-                            for first in item.get("first") or ()]}
-                 for item in (staged.json().get("decisions") or [])]
-    # The column the program itself took as the other party's account: by a model question (the staged decision,
-    # whether written at once or held for the unit's measurement), else by rule (the preview's own mapping).
-    taken = sorted({item["column"] for item in decisions if item["field"] == "counter_account"})
-    if len(taken) > 1:
-        raise RuntimeError("two columns were taken as the other party's account")
+        raise Unfinished(f"decisions_{staged.status_code}")
+    current = staged.json()
+    if (not revision or current.get("revision") != revision or current.get("read_only") or current.get("source_issue")
+            or current.get("pending") or not isinstance(current.get("decisions"), list)):
+        raise Unfinished("decisions_unavailable")
+    decisions = []
+    for item in current["decisions"]:
+        # A column number alone is not an identity. Compare the actual receipt of this case, table and revision.
+        row = last.get(item.get("position"))
+        bound = bool(row and row["position"].endswith(f":c{item['column']}")
+                     and (item.get("scope") or {}).get("preview_revision") == revision
+                     and row.get("material_sha256") and row["material_sha256"] == item.get("material_sha256")
+                     and row["runtime_revision"] and row["runtime_revision"] == item.get("runtime_revision"))
+        decisions.append({"field": item.get("field"), "column": item.get("column"), "admission": item.get("admission"),
+                          "status": item.get("status"), "receipt_matches": bound,
+                          "basis": item.get("basis"), "proof": (item.get("proof") or {}).get("kind"),
+                          "agreement": (item.get("agreement") or {}).get("reason"),
+                          "review": (item.get("review") or {}).get("choice") if isinstance(item.get("review"), dict) else item.get("review"),
+                          "first": [[first.get("model"), first.get("choice"), first.get("confidence_bucket")]
+                                    for first in item.get("first") or ()]})
+    offers = [item for item in decisions if item["field"] == "counter_account" and item["status"] == "suggested"]
     by_rule = (view.get("mapping") or {}).get("counter_account")
     columns = list(view.get("columns") or ())
-    if not taken and by_rule is not None and columns.count(by_rule) == 1:
-        taken = [columns.index(by_rule) + 1]
+    if len(offers) > 1 or by_rule is not None and (offers or columns.count(by_rule) != 1):
+        raise Unfinished("conflicting_columns")
+    rule = columns.index(by_rule) + 1 if by_rule is not None else None
+    # The target preview is never submitted. Even an auto-admissible offer is only staged here.
+    # A verified answer can be measured by the keeper before a calibration entry exists.
+    from app.services.decisions import heading_meaning
+
+    verified = evidence.verified_column(offers, attempts)
+    keeper = heading_meaning.HELD_OUT and verified is not None and any(
+        row["position"] == f"c{verified}" and row["counts"].get("review_path_accepts") == 1 for row in attempts)
+    taken = verified if keeper else rule
+    if heading_meaning.HELD_OUT and offers and not keeper:
+        broken.append(("unverified_offer", False))
     asked = bool(recorder.first_requests or recorder.looks or recorder.reviews)
     looked = bool(recorder.looks or recorder.reviews)
     details = {"first_rows": books, "first_requests": recorder.first_requests, "readings": recorder.readings,
                "plans": recorder.plans, "looks": recorder.looks, "reviews": recorder.reviews, "attempts": attempts,
-               "decisions": decisions, "by_rule": bool(by_rule is not None and not decisions)}
+               "earlier_attempts": earlier, "decisions": decisions, "by_rule": rule is not None,
+               "import_evidence": {"readback": True, "rule_column": rule, "verified_column": verified, "keeper_only": keeper,
+                                   "automatic_adoption": None, "confirmation": None, "booking": None, "withdrawal": None}}
     answer = {"asked": asked, "path": "review" if looked else "first" if asked else None,
-              "column": taken[0] if taken else None}
+              "column": taken}
     # The review path's own answer, where the review was asked: the wiring counts it for every review that
     # finished (`review_path_accepts`, 1 or 0), also where the first models had settled the case.
-    from app.services.decisions import heading_meaning
-
     reviewed = None
     counted = [(attempt["position"], attempt["counts"]) for attempt in attempts
-               if "review_path_accepts" in attempt["counts"]]
-    if looked and len(counted) == 1 and counted[0][0][1:].isdigit():
+               if "review_path_accepts" in attempt["counts"] and attempt["counts"].get("party_question")]
+    if looked and len(counted) == 1 and counted[0][0].startswith("c") and counted[0][0][1:].isdigit():
         position, counts = counted[0]
         reviewed, why = review_line(counts, int(position[1:]))
         details["review_path"] = why
@@ -774,6 +868,11 @@ def stopped_by_the_lines(answered, detailed, stopped):
             and not last[entry["id"]].get("reviews") and stopped(last[entry["id"]])]
 
 
+def _look_summary(detail, any_yes):
+    return {"id": detail["id"], "yes": detail["yes"], "reason": detail["reason"],
+            **({"any_yes": True} if detail["id"] in any_yes else {})}
+
+
 def looked_line(looks, reviews, gates):
     """(yes, reason) from what the recorder saw of a case's review: True where the review itself said yes for
     every place it was asked about, by the wiring's own call of the form's gate; False where it said no (it
@@ -840,8 +939,29 @@ def _run(cleanup):
     _normal_priority()
     if args.part:
         _end_with(args.part)
+    if args.held_out:
+        if not args.start:
+            raise SystemExit("a held-out run is made for one start of the review model: name it with --start")
+        if args.timeout != evidence.DECISION_SECONDS:
+            raise SystemExit("a held-out run cannot use another time limit: specify --timeout 7200")
+        if args.device is not None or args.split:
+            raise SystemExit("development options --device and --split are not eligible for a held-out run")
+        if args.first_only and not args.no_repack:
+            raise SystemExit("a held-out rerun of the first models requires --first-only --no-repack")
+    if args.no_repack and not args.first_only:
+        raise SystemExit("--no-repack is for the first models' own run: use it with --first-only")
+    if args.looked and (not args.held_out or args.first_only or args.device):
+        raise SystemExit("--looked follows a held-out run of all three models on a start that ships: use it "
+                         "with --held-out, without --first-only and --device")
     folder = Path(args.questions)
-    questions = [json.loads(line) for line in (folder / "questions.jsonl").read_text("utf-8").splitlines() if line.strip()]
+    files = evidence.seal_files(folder) if (folder / "seal.json").is_file() else None
+    try:
+        questions = evidence.records(folder / "questions.jsonl")
+        if args.held_out:
+            evidence.check_questions(questions, args.kind, files)
+    except ValueError as error:
+        raise SystemExit(f"questions.jsonl: {error}; nothing was run") from None
+    checked = _sealed(folder, files)
     last = args.last or len(questions)
     if not 1 <= args.first <= last <= len(questions):
         raise SystemExit(f"the set has {len(questions)} cases; --first and --last must lie within them")
@@ -849,16 +969,7 @@ def _run(cleanup):
         raise SystemExit("--fresh is a number of cases, or 0")
     if args.fresh and last - args.first + 1 > args.fresh:
         raise SystemExit(_in_parts(args, [question["id"] for question in questions[args.first - 1:last]], Path(args.out)))
-    if args.no_repack and not args.first_only:
-        raise SystemExit("--no-repack is for the first models' own run: use it with --first-only")
-    if args.looked and (not args.held_out or args.first_only or args.device):
-        raise SystemExit("--looked follows a held-out run of all three models on a start that ships: use it "
-                         "with --held-out, without --first-only and --device")
-    checked = _sealed(folder)
-    if args.held_out and not args.start:
-        raise SystemExit("a held-out run is made for one start of the review model: name it with --start")
-    if args.held_out and (checked is None or _unlisted(folder, questions)):
-        raise SystemExit("a held-out run needs seal.json with every case's files in it: nothing was run")
+    ids = [question["id"] for question in questions]
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     answers, reviewed, failed, details, firsts = (out / name for name in (
@@ -959,12 +1070,22 @@ def _run(cleanup):
                                           lambda detail: lines_stopped(heading_meaning, args.kind, detail)))
         looked.touch()
         ended = {entry["id"]: entry for entry in _lines(looked)}
-        seen = {entry["id"]: entry for entry in _lines(looked_details)}
-        for name, entry in ended.items():
-            if log.open(name):  # stopped between the case's line and its end in the log
-                kept = seen.get(name, {})
-                log.end(name, "answered", unread=bool(kept.get("unread")), code=entry["reason"],
-                        answer=kept.get("answer"), review=kept.get("review"))
+        history = _lines(looked_details)
+        seen = {entry["id"]: entry for entry in history}
+        # A single yes at any position can disqualify a keeper's near-miss, even in a cut-off attempt.
+        # Keep the last whole-case answer separate: the runner does not know that truth or the Mac rerun.
+        any_yes = {entry["id"] for entry in history if evidence.look_yes(entry, args.start)}
+        for name, kept in seen.items():
+            if not log.open(name) or kept.get("attempt") != log.asks[name] or _setting(kept.get("run")) != _setting(run):
+                continue
+            # The details are durable before the summary and the end. Do not spend an extra unread retry
+            # or replace an already recorded review if the machine stopped between these writes.
+            outcome = kept["outcome"]
+            if outcome == "answered" and name not in ended:
+                ended[name] = _look_summary(kept, any_yes)
+                _write(looked, ended[name])
+            log.end(name, outcome, unread=kept["unread"], code=kept["reason"],
+                    answer=kept["answer"], review=kept["review"])
         done = set(ended)
         print(f"set of {len(questions)} cases, {args.first} to {last}; the lines stopped {len(beyond)} asked cases, "
               f"{len(beyond & done)} already looked at; "
@@ -987,15 +1108,26 @@ def _run(cleanup):
                 log.end(name, "answered", unread=bool(last_details.get(name, {}).get("unread")),
                         answer=None if args.first_only else plain(given[name]),
                         review=None if args.first_only else plain(own.get(name)))
+        if any(log.open(name) for name in log.asks):
+            failures = {(row["id"], row["attempt"]): row for row in _lines(failed)}
+            for kept in _lines(out / "failed-details.jsonl"):
+                name = kept["id"]
+                if (log.open(name) and kept["attempt"] == log.asks[name] and _setting(kept.get("run")) == _setting(run)
+                        and (failure := failures.get((name, kept["attempt"])))):
+                    code = failure.get("code") or failure["error"]
+                    log.end(name, "unread" if code == "review_unread" else "no_answer", code=code,
+                            unread=kept["unread"], answer=kept["answer"], review=kept["review"])
         done |= log.answered()
         print(f"set of {len(questions)} cases, {args.first} to {last}; {len(done)} already answered; "
               f"seal: {'not there' if checked is None else f'{checked} files checked'}", flush=True)
+    if args.held_out and log.path.exists():
+        _check_run(out, run, ids, beyond if args.looked else None, before=True)
     # The process owns its application. Never replace or close a runtime
     # or queue already serving a different owner.
     if any(getattr(app.state, name, None) is not None for name in ("model_runtime", "decision_queue")):
         raise SystemExit("a model runtime or queue is already attached to this application")
     elsewhere = 0
-    log.run(run)
+    log.run(run, ids=ids, targets=beyond if args.looked else None)
     with TestClient(app, raise_server_exceptions=False) as client:
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(config)
         try:
@@ -1015,6 +1147,7 @@ def _run(cleanup):
                     if args.looked and question["id"] not in beyond:
                         continue
                     attempt = log.ask(question["id"])
+                    recorder.clear()
                     began, error = time.monotonic(), None
                     try:
                         answer, more, review_answer = KINDS[args.kind](
@@ -1045,13 +1178,16 @@ def _run(cleanup):
                             outcome = "unread" if log.unread(question["id"]) < registry.UNREAD_ASKS else "answered"
                         else:
                             outcome = "no_answer" if error is not None or reason in NOT_LOOKED else "answered"
-                        _write(looked_details, {"id": question["id"], "attempt": attempt, "number": position, **(given[1] if given else {}),
-                                                "answer": gave, "review": own, "unread": unread,
-                                                "plans": recorder.plans, "gates": recorder.gates, "looks": recorder.looks,
-                                                "reviews": recorder.reviews, "readings": recorder.readings,
-                                                "start": start, "run": run, "seconds": seconds})
+                        if expected and any(passed for passed, _ in recorder.gates):
+                            any_yes.add(question["id"])
+                        detail = {"id": question["id"], "attempt": attempt, "number": position, **(given[1] if given else {}),
+                                  "answer": gave, "review": own, "unread": unread, "yes": yes, "reason": reason,
+                                  "plans": recorder.plans, "gates": recorder.gates, "looks": recorder.looks,
+                                  "reviews": recorder.reviews, "readings": recorder.readings, "outcome": outcome,
+                                  "start": start, "run": run, "seconds": seconds}
+                        _write(looked_details, detail)
                         if outcome == "answered":
-                            _write(looked, {"id": question["id"], "yes": yes, "reason": reason})
+                            _write(looked, _look_summary(detail, any_yes))
                         log.end(question["id"], outcome, unread=unread, code=reason, answer=gave, review=own)
                         print(f"{position}/{len(questions)} looked {seconds}s", flush=True)
                         if error is not None:
@@ -1070,8 +1206,9 @@ def _run(cleanup):
                         _write(failed, {"id": question["id"], "attempt": attempt, "error": kind,
                                         **({"code": code} if code else {}), "seconds": seconds})
                         _write(out / "failed-details.jsonl", {
-                            "id": question["id"], "attempt": attempt, "number": position,
-                            "first_requests": recorder.first_requests, "readings": recorder.readings, "plans": recorder.plans,
+                            "id": question["id"], "attempt": attempt, "number": position, **(given[1] if given else {}),
+                            "answer": None if args.first_only else gave, "review": None if args.first_only else own,
+                            "unread": unread, "first_requests": recorder.first_requests, "readings": recorder.readings, "plans": recorder.plans,
                             "looks": recorder.looks, "reviews": recorder.reviews, "gates": recorder.gates,
                             "reasons": list(getattr(error, "reasons", ())), "start": start, "run": run})
                         log.end(question["id"], outcome, unread=unread, code=code or kind,
@@ -1085,7 +1222,7 @@ def _run(cleanup):
                         # What the two first models answered, whatever the program did with it afterwards: no review
                         # follows here. A case in which one of them gave no answer has none.
                         if error is None or _review_only(error):
-                            _write(firsts, {"id": question["id"], "attempt": attempt, "first_requests": recorder.first_requests,
+                            _write(firsts, {"id": question["id"], "attempt": attempt, "number": position, "first_requests": recorder.first_requests,
                                             "readings": recorder.readings, "start": start, "run": run, "seconds": seconds})
                             log.end(question["id"], "answered", code=code)
                             print(f"{position}/{len(questions)} {seconds}s", flush=True)
@@ -1106,6 +1243,7 @@ def _run(cleanup):
                         continue
                     answer, more, review_answer = given
                     detail = {"id": question["id"], "attempt": attempt, "number": position, **more, "unread": unread,
+                              "answer": answer, "review": review_answer, "gates": recorder.gates,
                               "start": start, "run": run, "seconds": seconds}
                     if args.start:
                         detail["start_as_expected"] = expected
@@ -1145,15 +1283,16 @@ def _run(cleanup):
         left = len(beyond - {entry["id"] for entry in _lines(looked)})
         print(f"{end}; {left} of the {len(beyond)} cases the lines stopped not looked at"
               + (" (start again to run them)" if left else ""), flush=True)
+        print(f"{len(any_yes & beyond)} cases with a yes in at least one review gate; keeper check required", flush=True)
+        _check_run(out, run, ids, beyond)
         return
     wanted = {question["id"] for position, question in enumerate(questions, 1) if args.first <= position <= last}
     left = len(wanted - {entry["id"] for entry in _lines(firsts if args.first_only else answers)})
     print(f"{end}; {left} of this range not answered"
           + (f", {elsewhere} of them on another start than expected" if elsewhere else "")
           + (" (start again to run them)" if left else ""), flush=True)
-    if not args.first_only and (wrong := uncountable(out)):
-        print("NOT TO BE COUNTED: " + ", ".join(f"{reason} in {len(ids)} cases" for reason, ids in sorted(wrong.items())), flush=True)
-        raise SystemExit(3)
+    if args.held_out or not args.first_only:
+        _check_run(out, run, ids)
 
 
 if __name__ == "__main__":

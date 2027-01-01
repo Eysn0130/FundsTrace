@@ -1589,7 +1589,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 #ctxClose:hover { background: var(--surface-control-hover); }
 #ctxClose .ui-icon { width: 15px; height: 15px; }
 .context-anchor {
-  position: relative; z-index: 4; display: grid;
+  position: relative; z-index: 5; display: grid;
   grid-template-columns: minmax(100px, 1fr) minmax(200px, 440px) minmax(100px, 1fr);
   align-items: center; gap: 16px; flex: none; width: min(852px, calc(100% - 36px));
   margin: 0 auto 13px; min-height: 86px; padding: 4px 6px 6px;
@@ -1682,7 +1682,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
   container: context-ledger / inline-size;
 }
 .context-controls {
-  position: relative; z-index: 3; display: flex; flex: none; flex-wrap: wrap; align-items: center;
+  position: relative; z-index: 4; display: flex; flex: none; flex-wrap: wrap; align-items: center;
   gap: 6px 12px; min-height: 34px; margin-bottom: 5px;
 }
 .context-controls .side-tabs { display: inline-flex; flex: none; border: 1px solid var(--border); border-radius: var(--control-radius); }
@@ -2010,7 +2010,7 @@ dialog.flow-original.sheet-unavailable { width: min(520px, 90vw); height: min(24
   .context-controls { column-gap: 8px; }
   .context-controls .stab { padding-inline: 6px; }
   .context-dates, .context-display-tools { gap: 4px; }
-  .context-date :is(#ctxStart, #ctxEnd) { width: 133px; font-size: 11px; }
+  .context-date :is(#ctxStart, #ctxEnd) { width: 133px; padding-inline: 4px; font-size: 11px; }
   .context-display-tools #ctxDensity { width: 50px; }
   .context-display-tools #ctxTextMode { width: 73px; }
   .context-display-tools .icon-button { width: 28px; }

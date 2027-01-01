@@ -19,6 +19,9 @@ import threading
 from datetime import datetime, time, timedelta
 
 from app import counterparty, db, ledger_navigation, principal_ledger, scoped_flows, time_precision, transaction_time
+from .decisions import registry
+
+registry.register_reasons({ledger_navigation.PAYMENT_RETURNED}, kind="improvable")
 
 # An import decides at most this many new automatic steps under its write lock; a batch
 # with more owes them all, and the background refresh draws them in chunks (ruling on 88545dc).
@@ -72,7 +75,9 @@ BATCH_STEP_LIMIT = 10
 # v46: finish the counter check on a cut day and honor declared order at the next balance (v45 was a trial).
 # v47: respect a declared opening counter at tied times. The inventory
 # record of a retained unsupported attachment is not a possible posting.
-TRACE_POLICY = "trace-window-v47"
+# v48: a booked return may contradict an otherwise fully funded destination.
+# Preserve the open question when only an earlier copy of its anchor survives withdrawal.
+TRACE_POLICY = "trace-window-v48"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -500,6 +505,8 @@ def carry(case_id):
     asked = {(row["canvas_id"], row["anchor_id"], row["direction"]) for row in held["trace_requests"]
              if row["drawn_ids"] != "[]" and not unchanged(row["anchor_id"])}
     for row in held["trace_pending"]:
+        if row["reason"] == "destination_withdrawn" and not unchanged(row["anchor_id"]):
+            continue  # The lost destination was a question about the old facts alone.
         if (row["canvas_id"] in canvases and follow[row["anchor_id"]]
                 and (row["canvas_id"], row["anchor_id"], row["direction"]) not in asked):
             db.x("""insert or ignore into trace_pending(case_id,canvas_id,anchor_id,direction,reason,candidate_ids)
@@ -574,17 +581,28 @@ def decide(case_id, account, anchor, direction, *, canvas_id=None):
         return _decide(case_id, account, anchor, direction, canvas_id)
 
 
+def _withdrawn_destination():
+    return {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
+
+
 def _decide(case_id, account, anchor, direction, canvas_id):
     judgment = _judgments(case_id, [anchor["id"]]).get((int(anchor["id"]), direction))
     if judgment is None:
         decision = ledger_navigation.proven(case_id, account, anchor, direction)
+        # The first withdrawal pass emptied drawn_ids. A second pass (e.g. a change
+        # to the surviving credit's source links) must not turn that loss into
+        # "no record". A new answer or competitor always takes precedence.
+        if (canvas_id is not None and decision["status"] == "none" and not decision.get("rule")
+                and db.q_raw("""select 1 from trace_pending where case_id=? and canvas_id=? and anchor_id=?
+                    and direction=? and reason='destination_withdrawn'""", [case_id, canvas_id, anchor["id"], direction])):
+            return _withdrawn_destination()
         if canvas_id is not None and direction == "target" and decision["status"] == "pending":
             from .decisions import trace_route
             receipt = route_receipt(case_id, canvas_id, anchor["id"], reread=True)
             if receipt is None:
                 receipt = trace_route.direct_result(case_id, canvas_id, anchor, decision)
             if receipt:
-                return _with_route(decision, receipt)
+                return ledger_navigation.check_returns(case_id, account, _with_route(decision, receipt))
         return decision
     if judgment["state"] == "dormant":
         db.x("update trace_judgments set state='dormant' where case_id=? and anchor_id=? and direction=?",
@@ -606,8 +624,23 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
         if receipt["policy"] == trace_route.POLICY and not (receipt.get("judged") and party_refused(case_id, receipt["judged"])):
             revision = analysis_snapshot.revision(case_id)
             if reread or receipt["analysis_revision"] != revision:
-                return trace_route.revalidate(case_id, anchor_id, revision, receipt)
+                receipt = trace_route.revalidate(case_id, anchor_id, revision, receipt)
+            # A review can read a saved route before the scheduled refresh.
+            # The writer checks its candidate rows directly in _decide.
+            if (not reread and receipt and receipt["result"] == "destination"
+                    and _route_disputed(case_id, list(map(int, receipt["row_ids"])))):
+                return None
             return receipt
+
+
+def _route_disputed(case_id, ids):
+    rows = db.q_raw("""select id,self_account,payer_account,payee_account,trade_no,trade_time,trade_time_utc,currency,amount
+        from effective_visible_flows_among(?,?)""", [case_id, ids])
+    if not rows or len(rows) != len(ids):
+        return True
+    account = rows[0]["payer_account"]
+    return (not account or any(row["payer_account"] != account or row["self_account"] != account for row in rows)
+            or ledger_navigation.return_disputes(case_id, account, rows))
 
 
 def _with_route(decision, receipt):
@@ -627,6 +660,8 @@ def publish_route(case_id, canvas_id, anchor_id, receipt, verdicts):
     if receipt["result"] == "destination":
         decision = {"status": "proven", "rule": "verified_balance_route", "rows": [{"id": key} for key in ids],
                     "_route": receipt}
+        if _route_disputed(case_id, ids):
+            return False
         requested(case_id, canvas_id, anchor_id, "target", decision)
         drawn = _draw_auto(case_id, canvas_id, {"id": anchor_id}, decision, set())
         if not set(ids) <= drawn:
@@ -1024,7 +1059,7 @@ def _rejudge(case_id, anchors):
     for canvas_id, anchor_id, direction in anchors:
         if (canvas_id, anchor_id, direction) in away:
             continue
-        before = db.q("select candidate_ids from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
+        before = db.q("select reason,candidate_ids from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
                       [case_id, canvas_id, anchor_id, direction])
         db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
              [case_id, canvas_id, anchor_id, direction])
@@ -1038,6 +1073,9 @@ def _rejudge(case_id, anchors):
         if not account or not db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
             continue
         decision = decide(case_id, account, anchor, direction)
+        if (before and before[0]["reason"] == "destination_withdrawn"
+                and decision["status"] == "none" and not decision.get("rule")):
+            decision = _withdrawn_destination()
         if decision["status"] == "pending":
             record(case_id, canvas_id, anchor_id, direction, decision, shown)
 
@@ -1089,7 +1127,8 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
           json.dumps(route, ensure_ascii=False) if route else None])
     _current(case_id)
     # What the rule drew for a step of the user's own is said too where an equal amount is no longer proof.
-    return withdrew or gone and decision.get("rule") in (ledger_navigation.SHARED, ledger_navigation.SUM_ALONE)
+    return withdrew or gone and decision.get("rule") in (
+        ledger_navigation.SHARED, ledger_navigation.SUM_ALONE, ledger_navigation.PAYMENT_RETURNED)
 
 
 def _generation(case_id):
@@ -1268,7 +1307,7 @@ def _differ(case_id, watched, *, but=None):
                 or f.id in (select id from trace_standing)),
             differ as (select * from (select * from trace_standing except select * from now) where true {others}
                 union all select * from (select * from now except select * from trace_standing) where true {others})
-        select id,{ends},trade_time_utc,trade_time,
+        select id,{ends},trade_time_utc,trade_time,return_credit,
             count(*) over (partition by id)=2 and count(distinct struct_pack(a:=self_account,b:=payer_account,c:=payee_account)) over (partition by id)=2 ends,
             -- What its sources say of its time and order bears on the steps that read it, as if it came or went.
             count(distinct links) over (partition by id)=2 or count(*) over (partition by id)=1 sources from differ
@@ -1276,7 +1315,7 @@ def _differ(case_id, watched, *, but=None):
          [case_id, case_id, case_id, accounts, accounts, accounts, *([case_id, but] * 2 if but is not None else [])])
     try:
         whole = db.q_raw("select count(*) n from trace_moved where not ends")[0]["n"] > DIFFER_LIMIT
-        rows = [] if whole else db.q_raw(f"select {ends},trade_time_utc,trade_time from trace_moved where not ends")
+        rows = [] if whole else db.q_raw(f"select {ends},trade_time_utc,trade_time,return_credit from trace_moved where not ends")
         every = {row["account"] for row in db.q_raw(f"""select distinct unnest([{ends}]) account from trace_moved
             where ends or ?""", [whole])} | {account for _, account in watched["cards"] ^ _cards(case_id, accounts)} | (
                 watched["kept"] ^ _kept_ledgers(case_id, accounts)) | (
@@ -1289,7 +1328,7 @@ def _differ(case_id, watched, *, but=None):
     from app import transaction_time
     # A whole ledger is another one now (it joined another number's, or is read from other records): every step (no time).
     changed = [{"accounts": {row["payer_account"], row["payee_account"], row["self_account"]} - {None, ""},
-                "clock": transaction_time.clock(row), "own": row["self_account"],
+                "clock": transaction_time.clock(row), "own": row["self_account"], "return_credit": row["return_credit"],
                 "zoned": row["trade_time_utc"] is not None,
                 # A move inside the account that states no way: see changed_records.
                 **({} if row["payer_account"] or row["payee_account"] else {"slack": timedelta(days=1)})} for row in rows]
@@ -1387,6 +1426,7 @@ def _catch_up(case_id, *, report=True, end=None):
 # What a step reads of a record beside its written facts: its ends, its clock, what it is counted with, and the
 # original rows that state it (their precision and order).
 _STANDING = """select f.id,f.self_account,f.payer_account,f.payee_account,f.trade_time_utc,cast(f.trade_time as varchar) trade_time,
+        (""" + ledger_navigation.RETURN_CREDIT + """) return_credit,
         m.kept_id,s.kept_id own_kept,p.rule='mutual_group' grouped,e.event_id,coalesce(l.links,0) links
     from {flows} f left join fact_fold_members m on m.case_id=? and m.flow_id=f.id
     left join mirror_pairs p on p.case_id=m.case_id and p.flow_id=f.id
@@ -2088,12 +2128,14 @@ def changed_records(case_id, where, params):
 
     ``where`` is asked of the stored records (``flows``), which know no account by another name."""
     from app import transaction_time
-    rows = db.q(f"""select id,self_account,payer_account,payee_account,own_transfer,amount,trade_time_utc,cast(trade_time as varchar) trade_time
-        from effective_flows_among(?,(select list(id) from flows where case_id=? and {where}))""", [case_id, case_id, *params])
+    rows = db.q(f"""select id,self_account,payer_account,payee_account,own_transfer,amount,trade_time_utc,cast(trade_time as varchar) trade_time,
+               ({ledger_navigation.RETURN_CREDIT}) return_credit
+        from effective_flows_among(?,(select list(id) from flows where case_id=? and {where})) f""", [case_id, case_id, *params])
     return [{"id": row["id"], "accounts": ({row["self_account"]} if row["own_transfer"] == "unknown" else
                                            {row["payer_account"], row["payee_account"]}) - {None, ""},
              "clock": transaction_time.clock(row), "own": row["self_account"], "zoned": row["trade_time_utc"] is not None,
-             "amount": row["amount"], **({"slack": timedelta(days=1)} if row["own_transfer"] == "unknown" else {})} for row in rows]
+             "amount": row["amount"], "return_credit": row["return_credit"],
+             **({"slack": timedelta(days=1)} if row["own_transfer"] == "unknown" else {})} for row in rows]
 
 
 def number_ties(case_id, batch_id):
@@ -2122,6 +2164,7 @@ def _reachable(case_id, requests, changed, gone):
     in whole days. Only a changed record of the account inside that, a drawn
     or judged record that is gone, or a record with no time, can change it,
     unless a file of the case states a time zone nobody read: then any changed record of the account can.
+    A potential return also reaches earlier destination steps beyond their windows.
     A destination whose window has records at one time at either end reads the
     whole ledger: its balances place them.
     A step that the account's whole ledger answers, or may (``_routed``), any record of the account can change."""
@@ -2263,6 +2306,9 @@ def _reachable(case_id, requests, changed, gone):
         zoned = own.get("trade_time_utc") is not None
 
         def reaches(item):
+            # A return can name an earlier payment even beyond the next credit.
+            if request["direction"] == "target" and item.get("return_credit") and item["own"] == account:
+                return True
             # Another ledger's clock, or one of another basis, may be up to a day away from this ledger's.
             slack = item.get("slack") or timedelta(days=not (item["own"] == account and item["zoned"] == zoned))
             return ((low is None or item["clock"] >= ledger_navigation._shift(low, -slack))
@@ -2367,8 +2413,8 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None, limit=None):
                 and all(paid.get(flow) == account for flow in drawn)):
             record(case_id, canvas_id, anchor_id, direction, decision, [{"id": flow} for flow in drawn])
             continue
-        if decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])) and not automatic:
-            decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
+        if decision["status"] == "none" and not decision.get("rule") and gone & set(drawn) and not automatic:
+            decision = _withdrawn_destination()
         elif automatic and decision["status"] == "none" and not decision.get("rule"):
             # Why an automatic step went is named, never the bare status (Mid 1 of the review of 88545dc).
             decision = {**decision, "rule": "destination_withdrawn" if gone & set(json.loads(request["drawn_ids"]))

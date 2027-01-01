@@ -23,7 +23,7 @@ import threading
 import zipfile
 import zlib
 
-from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
+from ... import analysis_snapshot, db, direction_legend, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice
 from . import calibration, claims, column_evidence, evidence_lines, gates, heading_meaning, import_agreement, import_assessed, import_columns, import_identity, import_options, import_party_proof, import_proofs, investigate, registry, review
@@ -1433,8 +1433,13 @@ def _direction_refusal(region, column, *, require_pair):
     # heading, establish the first movement or assign a polarity to J/D.
     # The same source row may also have a direction already resolved
     # by the parser, e.g. the second row of a two-posting book.
+    book = direction_legend.for_reading(region.headings.get(column), region.structure_reading)
     unreadable = False
     for row, value in zip(region.rows, cells):
+        marker = table_import._enum(value)
+        claim = direction_legend.printed_letter(book, marker) if book is not None else None
+        if claim is not None and not claim.direction:
+            return SHAPE_VETO
         # The reader can now withhold an entire book when the unexplained
         # words oppose its balances. Losing the formerly booked direction
         # must not make the same conflicting marker a confirmable answer.
@@ -1448,8 +1453,7 @@ def _direction_refusal(region, column, *, require_pair):
         # Shape can establish that codes carry printed directions. It does
         # not mean the ordinary mapping can parse the combined text. A
         # proposed column must not turn an accepted posting into a reject.
-        marker = table_import._enum(value)
-        sign = table_amount_sign.flag_word(marker)
+        sign = claim.direction if claim is not None else table_amount_sign.flag_word(marker)
         if sign is None:
             unreadable |= protected
             sign = table_amount_sign.flag_word(re.split("[-:]", marker)[-1])
@@ -1492,6 +1496,10 @@ def _field_shape(field, column, region, profile):
     opposite = {"income_amt": "expense_amt", "expense_amt": "income_amt"}.get(field)
     other = [n for n, role in region.decided.items() if role == opposite]
     flags = [n for n, role in region.decided.items() if role == "direction"]
+    if opposite and flags:
+        region = _declared_flags(region)
+        if region is None:
+            return "misfits"
     if (field == "time_part" and len(dates) != 1) or (opposite and len(other) != 1):
         return "misfits"
     for i, cell in enumerate(cells):
@@ -1739,6 +1747,44 @@ def _one_total_a_day(region, by_field):
     return sum(rows for rows in days.values() if rows > 1) * import_assessed._SHARED_ROWS < sum(days.values())
 
 
+def _proof_flags(headings, decided, reading, values):
+    """Direction cells for a proof, {} for unchanged, None if the declaration is unsafe."""
+    if not direction_legend.enabled(reading):
+        return {}
+    books = {column: book for column, heading in headings.items()
+             if (book := direction_legend.read(heading)) is not None}
+    if not books:
+        return {}
+    # No second candidate or declaration outside the bound column can
+    # supply the premise of a balance, unit, day or heading proof.
+    columns = [column for column, role in decided.items() if role == "direction"]
+    if len(columns) != 1 or books.keys() != set(columns):
+        return None
+    column = columns[0]
+    resolved = []
+    for text in values(column):
+        claim = direction_legend.printed_letter(books[column], table_import._enum(text))
+        if claim is not None and not claim.direction:
+            return None
+        resolved.append(claim.direction if claim is not None else text)
+    return {column: tuple(resolved)}
+
+
+def _declared_flags(region):
+    """A private view for whole-column proofs. Keep the original region and its vetoes intact."""
+    flags = _proof_flags(region.headings, region.decided, region.structure_reading, region.cells.__getitem__)
+    if flags is None:
+        return None
+    if not flags:
+        return region
+    if region.balance_objections:
+        return None
+    for row, value in zip(region.rows, next(iter(flags.values())), strict=True):
+        if (way := _chain_flag(value)) and region.written.get(row) not in (None, "up" if way == "in" else "down"):
+            return None
+    return region._replace(cells={**region.cells, **flags})
+
+
 def balance_rule(region, fields, profile):
     """{field: column} the import's balance-chain rule proves in one region, the proof, or ({}, None).
 
@@ -1751,6 +1797,9 @@ def balance_rule(region, fields, profile):
 
     open_fields = set(fields) & set(RULE_FIELDS)
     if not region or not open_fields:
+        return {}, None
+    region = _declared_flags(region)
+    if region is None:
         return {}, None
     decided = dict(region.decided)
     by_field = {field: column for column, field in decided.items()}

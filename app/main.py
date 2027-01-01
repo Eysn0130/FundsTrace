@@ -2271,6 +2271,18 @@ class ContextSummaryIn(BaseModel):
     flow_ids: list[Annotated[int, Field(gt=0, lt=2**63)]] = Field(max_length=2548)
 
 
+class ContextWindowIn(ContextSummaryIn):
+    start: str = Field(default="", max_length=40)
+    end: str = Field(default="", max_length=40)
+
+
+@app.post("/api/context/window")
+def context_window(body: ContextWindowIn,
+                   review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
+    with db._lock:
+        return trace_review.clock_window(review_token, body.case_id, body.canvas_id, body.flow_ids, body.start, body.end)
+
+
 @app.post("/api/context/summary")
 def context_summary(body: ContextSummaryIn,
                     review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):

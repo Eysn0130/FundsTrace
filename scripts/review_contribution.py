@@ -2,7 +2,8 @@
 
 Every case of the truth stands in every row of the report, unanswered ones too, so that nothing looks better for being
 left out. Layers: each judge alone, both together (the same meaning in both option orders), the review by its own
-answers, the whole as the program answered it. Beside them, what the review changed against the judges:
+answers, the whole as the program answered it. A proposal is shown separately.
+No layer establishes user confirmation, automatic adoption, booking or withdrawal. Beside them, what the review changed against the judges:
 
     corrected   the judges together were wrong or undecided, the review was right
     worsened    the judges together were right, the review was wrong or undecided
@@ -25,6 +26,10 @@ import json
 from pathlib import Path
 import sys
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import decision_set_evidence as evidence  # noqa: E402
+
 RIGHT, WRONG, OPEN = "right", "wrong", "open"
 # The answer that allows the write: the question whose numbers a heading names. The only kind this report can grade.
 YES = "PARTY"
@@ -33,7 +38,7 @@ LAYERS = ("d1-2b", "d3-nano", "judges", "review", "whole")
 
 
 def lines(path):
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line.strip()] if path.exists() else []
+    return evidence.records(path, recovered=True)
 
 
 def graded(said, truth):
@@ -44,16 +49,20 @@ def graded(said, truth):
 def judge(detail, tag, yes):
     """One judge's yes or no over the places of a case; None where an answer moved with the order or is missing."""
     meanings = [place["readings"].get(tag, [None])[0] for places in detail.get("readings") or () for place in places or ()]
-    return None if not meanings or None in meanings else all(meaning == yes for meaning in meanings)
+    return (None if not meanings or any(value in (None, "OPEN") for value in meanings)
+            else all(meaning == yes for meaning in meanings))
 
 
 def party(detail):
     """(the column the party question asked about, or None; why the program refused its review's answer, or None). The
     table's other columns have attempts of their own: what stopped one of them is not this question's."""
     found = [attempt for attempt in detail.get("attempts") or () if (attempt.get("counts") or {}).get("party_question")]
-    if len(found) != 1 or not str(found[0].get("position", ""))[1:].isdigit():
+    if len(found) != 1:
         return None, None
-    return int(found[0]["position"][1:]), found[0]["reason"] if found[0].get("reason") in REFUSALS else None
+    position = str(found[0].get("position", ""))
+    if not position.startswith("c") or not position[1:].isdigit() or int(position[1:]) < 1:
+        return None, None
+    return int(position[1:]), found[0]["reason"] if found[0].get("reason") in REFUSALS else None
 
 
 def review(detail, yes):
@@ -74,11 +83,31 @@ def review(detail, yes):
     return answers[0] == yes, None
 
 
+def _practice(entry):
+    run = entry.get("run") or {}
+    if run.get("held_out") or entry.get("held_out") or (entry.get("import_evidence") or {}).get("keeper_only"):
+        raise ValueError("a held-out run belongs to its keeper")
+    if (run.get("kind", "import-party") != "import-party" or entry.get("kind", "import-party") != "import-party"
+            or {"joined", "routes"} & entry.keys()):
+        raise ValueError("expected import-party practice data")
+
+
+def _proposal(detail):
+    decisions = [item for item in detail.get("decisions") or () if item.get("field", "counter_account") == "counter_account"
+                 and item.get("status", "suggested") not in ("rejected", "superseded")]
+    if len(decisions) > 1:
+        raise ValueError("multiple counter-account decisions")
+    return evidence.party_column(decisions[0]) if decisions else None
+
+
 def case(truth, answer, detail, looked, yes=YES):
     """One case: {layer: grade}, what the review changed, and what the program's refusal hit. Where the question was
     put about another column than the right one, a yes is wrong, and a no leaves the case open: the right column was
     not decided."""
     detail = detail or {}
+    evidence.party_column({"column": truth})
+    for entry in (detail, answer, looked):
+        _practice(entry or {})
     column_asked = party(detail)[0]
     elsewhere = truth is not None and column_asked is not None and column_asked != truth
     asked = truth is not None and not elsewhere
@@ -87,12 +116,29 @@ def case(truth, answer, detail, looked, yes=YES):
     own, refused = review(detail, yes)
     if own is None and refused is None and looked is not None:
         own = looked.get("yes")
-    column = (answer or {}).get("column")
+    column = reported = None if answer is None else evidence.party_column(answer)
+    proposal = _proposal(detail)
+    if column is not None and column_asked is not None and column_asked != column and not detail.get("by_rule"):
+        raise ValueError("conflicting question and answer columns")
+    if proposal is not None and column is not None and proposal != column:
+        raise ValueError("conflicting proposal and answer columns")
+    # This is a practice comparison. A staged offer is neither an applied mapping nor a refusal.
+    observed = detail.get("import_evidence") or {}
+    if observed and (observed.get("readback") is not True or answer is not None and observed.get("rule_column") != column
+                     or observed.get("verified_column") != evidence.verified_column(
+                         [item for item in detail.get("decisions", []) if item.get("field") == "counter_account"
+                          and item.get("status") == "suggested"], detail.get("attempts", []))):
+        raise ValueError("inconsistent import readback")
+    if proposal is not None or not (detail.get("by_rule") or column_asked is not None and own is True and not refused):
+        column = None
     grades = {"d1-2b": grade(first), "d3-nano": grade(second),
               "judges": grade(first if first is second else None), "review": grade(own),
               "whole": OPEN if column is None else RIGHT if column == truth else WRONG}
-    if answer is not None and column is None and truth is None:
-        grades["whole"] = RIGHT  # Nothing was to be taken, and nothing was.
+    if (answer is not None and reported is None and truth is None and proposal is None
+            and column_asked is not None and not detail.get("unread")
+            and (refused or own is False and detail.get("looks")
+                 or first is second is False and not detail.get("looks"))):
+        grades["whole"] = RIGHT  # An evidenced refusal in practice. Null alone establishes nothing.
     looked_at = bool(detail.get("looks")) or looked is not None
     was, now = grades["judges"], grades["review"]
     change = ("not_asked" if not looked_at else "corrected" if was != RIGHT and now == RIGHT else
@@ -108,11 +154,21 @@ def case(truth, answer, detail, looked, yes=YES):
 
 def report(truths, answers, details, looked, yes=YES):
     """The counts over every case of the truth, and the ids behind each."""
+    if not truths or (answers.keys() | details.keys() | looked.keys()) - truths.keys():
+        raise ValueError("empty truth or unknown cases")
     layers = {layer: Counter() for layer in LAYERS}
+    proposals, observations = Counter(), Counter()
     changes, stops, ids = Counter(), Counter(), {}
     for name, truth in truths.items():
         grades, change, stopped = case(truth, answers.get(name), details.get(name), looked.get(name), yes)
         side = "true" if truth is not None else "false"
+        detail = details.get(name, {})
+        proposal = _proposal(detail)
+        proposals[OPEN if proposal is None else RIGHT if proposal == truth else WRONG] += 1
+        recorded = detail.get("import_evidence") or {}
+        for key in ("readback", "verified_column", "rule_column"):
+            if recorded.get(key):
+                observations[key] += 1
         for layer, grade in grades.items():
             layers[layer][f"{side}_{grade}"] += 1
             if grade == WRONG:
@@ -123,7 +179,10 @@ def report(truths, answers, details, looked, yes=YES):
             key = "program_stopped_" + "_".join(stopped)
             stops[key] += 1
             ids.setdefault(key, []).append(name)
-    return {"cases": len(truths), "true": sum(truth is not None for truth in truths.values()),
+    return {"scope": "import-party practice", "proposals": dict(proposals),
+            "evidence": {**{key: observations[key] for key in ("readback", "verified_column", "rule_column")},
+                         "confirmation": None, "automatic_adoption": None, "booking": None, "withdrawal": None},
+            "cases": len(truths), "true": sum(truth is not None for truth in truths.values()),
             "layers": {layer: dict(sorted(counts.items())) for layer, counts in layers.items()},
             "review_changes": dict(sorted(changes.items())), "program_stops": dict(sorted(stops.items())),
             # Runs of a program that did not mark the question yet: its refusals cannot be told and are not counted.
@@ -143,15 +202,30 @@ def main():
     parser.add_argument("--truth", type=Path, required=True)
     parser.add_argument("--cases", action="store_true", help="also the ids behind the counts")
     args = parser.parse_args()
-    truths = {entry["id"]: entry["column"] for entry in lines(args.truth)}
-    read = lambda name: {entry["id"]: entry for entry in lines(args.out / name)}
-    details = read("details.jsonl")
-    if strange := details.keys() - truths.keys():
-        raise SystemExit(f"{len(strange)} cases of the run are not in the truth; nothing was counted")
-    if any((detail.get("run") or {}).get("held_out") for detail in details.values()):
-        print("a held-out run: these figures are for practice material only", file=sys.stderr)
-    found, ids = report(truths, read("answers.jsonl"), details, read("looked.jsonl"))
-    print(json.dumps({**found, "review_seconds": seconds(details), **({"ids": ids} if args.cases else {})}, ensure_ascii=False, indent=1))
+    try:
+        # Refuse a held-out folder even if the last answer is absent, or a later detail was written in practice.
+        registered = set()
+        for path in ("starts.jsonl", "failed.jsonl", "failed-details.jsonl", "looked-details.jsonl", "dropped.jsonl", "first.jsonl",
+                     "reviewed.jsonl"):
+            for row in lines(args.out / path):
+                _practice(row)
+                if row.get("event") == "run":
+                    registered.update(evidence.unique([{"id": name} for name in row.get("ids", [])]))
+                else:
+                    registered.add(row["id"])
+        truths = {}
+        for name, entry in evidence.unique(evidence.records(args.truth)).items():
+            _practice(entry)
+            truths[name] = evidence.party_column(entry)
+        if registered - truths.keys():
+            raise ValueError("truth omits registered cases")
+        answers, details, looked = (evidence.unique(lines(args.out / path))
+                                    for path in ("answers.jsonl", "details.jsonl", "looked.jsonl"))
+        found, ids = report(truths, answers, details, looked)
+        duration = seconds(details)
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+        raise SystemExit("invalid, duplicate, foreign or held-out evidence; nothing was counted") from None
+    print(json.dumps({**found, "review_seconds": duration, **({"ids": ids} if args.cases else {})}, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

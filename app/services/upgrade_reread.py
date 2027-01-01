@@ -425,13 +425,28 @@ from .cases import ServiceError
 #      same ledger and keeps unrelated status codes out of the decision.
 # 124  posting-identity-v27 separates contradictory instruction evidence
 #      from differences in supplementary customer notes.
-REREAD_GENERATION = 124
+# 125  posting-identity-v28 retains the roles of two-ended instructions even
+#      beside a stated own account, a printed hour or a duplicate receipt.
+#      Opposing directions use the same instant and time basis as the posting.
+#      unit-statement-reading-v10 preserves names beside currency labels
+#      and compares CNH as CNY. Table structure v36 preserves reported
+#      cancellations, scopes questions and binds D/C keys to their column.
+#      Amount sign v32 separates loan and card books, their evidence and
+#      the postings covered by an answer.
+# 126  Table structure v37 keeps reported success flags and opposing
+#      outcomes. Together with amount sign v33 it recognizes alternate
+#      reversal spellings and distinguishes fees on fixed bank layouts.
+#      Preserve the ordinary reading of a supported reversal pair so an
+#      independent posting can reopen it without changing either receipt.
+#      Compare offset clocks by instant. Different clock bases may block a
+#      pairing. A separate adjustment hint never removes a movement.
+REREAD_GENERATION = 126
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {124: "caa4c9cc51f5002c484b47ab471e7604"}
+READINGS_PINNED = {126: "ec1ed395abb3c0c3c5ea6799a9f8e1bf"}
 
 
 def readings_digest():

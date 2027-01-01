@@ -63,12 +63,21 @@ def test_a_card_that_names_itself_is_read_by_its_debt(client, make_case, title, 
     assert booked and all(details["source_book_kind"] == "liability" for details in booked)
 
 
-def _one_question(waits, questions, records, reason):
+def _one_question(waits, questions, records, reason, *, independent=None):
     """Every row waits, and all of them ask one thing at the first."""
     assert {questions[row] for row in waits} == {owed_tables.REASONS[reason]}
     first = min(waits)
     named = {row: json.loads(records[row]["details"][table_amount_sign.OPEN_ROW]).get("again") for row in waits}
-    assert named.pop(first) is None and set(named.values()) == {first}
+    if reason == owed_tables.WAITS[owed_tables.PARTY]:
+        assert named.pop(first) is None and set(named.values()) == {first}
+        return
+    # Distinct held payments are never duplicate prints. Only rows sharing
+    # an evidenced movement or sign convention may have a common question.
+    assert set(named.values()) == {None}
+    linked = set(waits) - {independent}
+    anchor = min(linked)
+    assert {row: records[row]["details"].get(table_amount_sign.DIRECTION_ASKED_BY) for row in waits} == {
+        row: str(anchor) if row in linked and row != anchor else None for row in waits}
 
 
 @pytest.mark.parametrize("newest", [False, True])
@@ -77,7 +86,8 @@ def test_a_card_that_does_not_name_itself_waits_with_one_question(client, make_c
     ways, waits, questions, records, _ = _read(client, make_case, [["交易明细"], [f"账号：{OWN}"]], ["交易日", "摘要", "金额", "余额"],
                                                _rows(CARD, DEBT, "1200.00", signed, newest))
     assert ways == {} and len(waits) == len(CARD)
-    _one_question(waits, questions, records, owed_tables.WAITS[owed_tables.CARD])
+    _one_question(waits, questions, records, owed_tables.WAITS[owed_tables.CARD],
+                  independent=None if signed else (max(waits) if newest else min(waits)))
 
 
 def test_a_card_month_without_a_repayment_waits(client, make_case):
@@ -124,7 +134,7 @@ def test_an_account_overdrawn_all_the_time_waits_with_one_question(client, make_
     ways, waits, questions, records, _ = _read(client, make_case, [["中国银行账户明细"], [f"账号：{OWN}"]],
                                                ["日期", "摘要", "金额", heading, "余额"], _rows(PLAIN, DEBT, "90000.00", side=lambda left: word))
     assert ways == {} and len(waits) == len(PLAIN)
-    _one_question(waits, questions, records, owed_tables.WAITS["side"])
+    _one_question(waits, questions, records, owed_tables.WAITS["side"], independent=min(waits))
 
 
 @pytest.mark.parametrize("heading,word", [("余额方向", "借"), ("标记", "OD")])
@@ -146,7 +156,7 @@ def test_a_credit_cards_title_alone_leaves_the_rows_open(client, make_case):
     ways, waits, questions, records, _ = _read(client, make_case, [["白金卡交易明细"], [f"账号：{OWN}"]], ["日期", "摘要", "金额", "余额"],
                                                _rows(moves, DEBT, "50000.00"))
     assert ways == {} and len(waits) == len(moves)
-    _one_question(waits, questions, records, owed_tables.WAITS[owed_tables.CARD])
+    _one_question(waits, questions, records, owed_tables.WAITS[owed_tables.CARD], independent=min(waits))
 
 
 @pytest.mark.parametrize("row", [3, 6])

@@ -14,7 +14,7 @@ from test_posting_prints import counted
 
 def test_prior_previews_compare_hold_positions_and_registered_readings_round_trip():
     current = overlap.POSTING_IDENTITY_VERSION
-    for version in [None, *range(1, current)]:
+    for version in [None, *range(1, current), float(current), str(current), True, False]:
         request = {} if version is None else {overlap.POSTING_IDENTITY_KEY: version}
         assert not overlap.needs_new_preview(request, {overlap.FRESH_HOLD: []})
         assert overlap.needs_new_preview(request, {overlap.FRESH_HOLD: [2]})

@@ -2378,7 +2378,10 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     """
     enabled = (profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members") and structure_reading)
-    with (table_import.table_structure_reading.reading(enabled, days=options.get("amount_sign")), table_import.long_number_reading.reading(long_numbers),
+    signs = options.get("amount_sign")
+    spelling = table_import.table_structure_reading.current_reversal_words(enabled, signs)
+    with (table_import.table_structure_reading.reading(enabled, days=signs, reversal_spelling=spelling),
+          table_import.long_number_reading.reading(long_numbers),
           table_import.unit_statement_reading.reading(unit_statement), table_import.table_structure_reading.packed_in(source_name)):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
         unit_read = table_import.unit_statement_reading.version()

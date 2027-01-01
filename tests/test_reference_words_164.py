@@ -75,7 +75,7 @@ def test_registered_reading_keeps_the_original_until_a_checked_reassessment(clie
     state = status(client, cid)
     # The prior all-held mapping cannot gain a payment without an explicit
     # confirmation. Check the old receipt both before and after review.
-    assert (state["generation"], state["state"]) == (124, "none")
+    assert (state["generation"], state["state"]) == (126, "none")
     [request] = state["needs_review"]
     assert (request["source_id"], request["reason"]) == (source, "reread_needs_review")
     assert state["revert_available"] is False and receipt(client, cid, source) == saved
@@ -89,7 +89,7 @@ def test_registered_reading_keeps_the_original_until_a_checked_reassessment(clie
     client.post(f"{base}/imports/{review['import_id']}/commit", json=body).raise_for_status()
     current = poll(client, cid, review["import_id"])
     assert current["stage"] == "done"
-    assert current["result"]["readings"]["table_structure"] == "table-structure-reading-v35"
+    assert current["result"]["readings"]["table_structure"] == "table-structure-reading-v37"
     cold_reopen(database)
     assert not upgrade_reread.run_pending()["reread"] and not status(client, cid)["needs_review"]
     summary = event_resolution.summary(cid)

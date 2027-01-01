@@ -90,6 +90,9 @@ def _answer_account(case_id, source_id, given):
             asked = table_question_scope.account_question(details)
             if not details or not before and (not asked or found[0]["disposition"] not in ("imported", "duplicate")):
                 raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            if (before and account_choice(details) != {"value": before["value"]}
+                    or not before and not table_question_scope.valid(details, row)):
+                raise ServiceError(409, "answer_settled", "本方账号问题的原行已变化，请刷新后核对")
             if value == (before or {}).get("value"):
                 raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
             if value is not None:

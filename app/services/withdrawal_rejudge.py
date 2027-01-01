@@ -141,11 +141,22 @@ def _read_rows(case_id, sources):
         where case_id=? and source_id in (select unnest(?::varchar[])) and disposition='duplicate'
           and contains(details_json,'duplicate_support')""", [case_id, sources])
     db.x(f"""create or replace temp table {_ROWS} as
-        with booked as (
+        with derived as (
+            -- A retained D6 row was withheld by its own file. The case
+            -- projection lent it a link, never a new import decision.
+            select r.source_id,r.record_no from import_records r
+            where r.case_id=? and r.source_id in (select unnest(?::varchar[]))
+              and r.disposition='non_transaction' and r.reason_code='reversal_pair'
+              and (contains(r.details_json,'"reversal_support"') or exists (
+                  select 1 from reversal_readbacks v where v.case_id=r.case_id
+                    and v.source_id=r.source_id and v.record_no=r.record_no))
+        ), booked as (
             select s.source_id,f.id,f.self_account,f.amount,f.trade_time,
-                case when s.disposition='imported' then 1 when j.record_no is not null then 2 else 0 end mark
+                case when d.record_no is not null then 0 when s.disposition='imported' then 1
+                     when j.record_no is not null then 2 else 0 end mark
             from flows f join (select * from flow_sources where case_id=? and source_id in (select unnest(?::varchar[]))) s on f.id=s.flow_id
             left join {_ROWS}_joined j on j.source_id=s.source_id and j.record_no=s.source_row
+            left join derived d on d.source_id=s.source_id and d.record_no=s.source_row
             where f.case_id=?),
         held as (
             select source_id,json(json_extract_string(details_json,'$.source_ledger_evidence')) said,
@@ -164,7 +175,7 @@ def _read_rows(case_id, sources):
             select source_id,said->>'$.own_card',try_cast(said->>'$.row.amount' as decimal(20,2)),
                 try_cast(said->>'$.row.trade_time' as timestamp),mark from held where coalesce(said->>'$.own_card','')<>'')
         select distinct source_id,{key.format('own')} own,abs(amount) amount,cast(trade_time as date) as day,mark from read""",
-         [case_id, sources, case_id, list(_HELD), list(_HELD_BESIDE), case_id, sources, case_id])
+         [case_id, sources, case_id, sources, case_id, list(_HELD), list(_HELD_BESIDE), case_id, sources, case_id])
     db.x(f"drop table {_ROWS}_joined")
 
 

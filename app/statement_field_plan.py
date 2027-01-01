@@ -30,7 +30,7 @@ _ROW_OPTIONS = {"source_row", "check_direction", "combined_column", "transaction
 _SIGN_OPTIONS = {"off", "card", "book", "pairing", "receipt", "status_unexplained", "balances",
                  "status_columns", "report_columns", "used", "plus_written", "report_codes", "letters",
                  "pinyin", "word_pair", "stated_flags", "status_override", "asked", "override", "role", "mark",
-                 "legend", "opened", "numbered"}
+                 "legend", "opened", "numbered", "separate_books", "posted_balance"}
 _ACCOUNTS = {"self_account": {"本方账号", "交易账号"},
              "counter_account": {"对方账号", "对手账号", "交易对方账号", "交易对手账号"}}
 
@@ -259,6 +259,15 @@ class _Window:
                 or any(reading.get(key) is not None for key in ("status_override", "asked", "override", "role", "mark"))
                 or type(book := reading.get("book")) is not dict or book.get("type") or book.get("card")):
             return None
+        # v32 carries the book flags on both the row and its region.
+        # Only a literal direction in a plain book can take this fast path.
+        if "separate_books" in reading or "posted_balance" in reading:
+            if (reading.get("separate_books") is not True or book.get("separate_books") is not True
+                    or type(reading.get("posted_balance")) is not bool
+                    or reading["posted_balance"] is not book.get("posted_balance")
+                    or ("balance" in self.columns) != reading["posted_balance"]
+                    or book.get("titled") or book.get("credit") or book.get("owed")):
+                return None
         _, fields, direction, identity = projection
         stamp, amount = fields["trade_time"], fields["amount"]
         balance, currency = fields["balance"], fields["currency"]
@@ -271,8 +280,11 @@ class _Window:
         if not source_ledger.states_direction(flag, direction):
             return None
         for index, heading in reading.get("report_columns", ()):
+            # Respect _interpret's status precedence. A cancellation under
+            # 记录状态 can fail without matching told_failure.
             if index < len(row) and (text := row[index].strip()) and (
-                    table_status.told_failure(heading, text)
+                    structure.remark_columns() and table_status.plain_word(heading, text)
+                    or table_status.told_failure(heading, text)
                     or structure.clocks_and_parties() and table_status.record_letter(heading, text)):
                 return None
         action = "；".join(filter(None, (fields["summary"], fields["channel"])))
@@ -286,7 +298,10 @@ class _Window:
                     or status not in table._FORMER_STATUS_VALUES):
                 return None
             notes["reported_status"] = "source_reported_success"
-        text = table._sign_words(row, self.candidates)
+        text, uncertain = table._sign_reading(row, self.candidates)
+        # Only the full reader records a fee or contradictory reversal statements.
+        if uncertain or structure.reversal_words() and table._reversal_warning(row, self.candidates):
+            return None
         sign = table_amount_sign.classify(negative=False, flag=direction, signed=False,
                                           sign_direction="in", off=False, text=text, kind="", coded=False)
         resolved, issues, basis = table_contracts.resolve_direction(

@@ -22,7 +22,7 @@ steps of the whole book say which it is. A bank's statement whose steps all oppo
 its columns; without a balance only the title of the book tells.
 """
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import json
 import re
 import unicodedata
@@ -41,11 +41,16 @@ WAITS = {
     "held": "balance_holder_open",
 }
 _ONCE = "；全表只问这一次，回答对同表余额能核对的各行一并生效"
-REASONS = {
+REASONS_V31 = {
     WAITS[PARTY]: "标题写明是往来账，记的是双方欠款的增减，不是银行账户自己的流水，不能按金额正负或余额认定收付" + _ONCE,
     WAITS[CARD]: "表里的写法像信用卡账（消费、提款使余额增加、还款使余额减少，或标题写明是卡而没有凭据说明余额），余额可能是欠款，不能按存款余额认定收付" + _ONCE,
     WAITS["side"]: "余额旁一列整列都写借或 OD，余额可能是透支欠款，不能按存款余额认定收付" + _ONCE,
 }
+BOOK_QUESTIONS = frozenset((WAITS[CARD], WAITS["side"]))
+_BOOK_SCOPE = "；回答只适用于本表区同一账卡、同一币种中凭同一余额或符号规则判定的行。没有变动依据的行只指定本行"
+REASONS = {name: reason.removesuffix(_ONCE) + _BOOK_SCOPE if name in BOOK_QUESTIONS else reason
+           for name, reason in REASONS_V31.items()}
+
 # Where the original writes a direction itself, its rows count as written, and the first asks for all
 # (Atlas, 2026-12-24: what is not certain is not held back).
 _COUNTED = "；各行已按原表写明的借贷计入，全表只问这一次，回答对同表各行一并生效"
@@ -53,8 +58,10 @@ COUNTED = {
     WAITS[PARTY]: "标题写明是往来账，记的是双方欠款的增减，不是银行账户自己的流水" + _COUNTED,
     WAITS[BOOK]: "借方、贷方两种读法都有：银行的账借方是付出，企业自己的银行存款账借方是收入；标题没有写明是哪一种，余额也不能证明" + _COUNTED,
 }
-COUNTED[WAITS["held"]] = ("原表没有写明余额是本账户自己的存款；欠款账、往来账整张反着读，余额同样接得上。各行已按存款账的余额或正负号计入"
-                          "，全表只问这一次，回答对同表各行一并生效")
+_HELD = "原表没有写明余额是本账户自己的存款；欠款账、往来账整张反着读，余额同样接得上。各行已按存款账的余额或正负号计入"
+HELD_V31 = _HELD + "，全表只问这一次，回答对同表各行一并生效"
+COUNTED[WAITS["held"]] = _HELD + "，回答只适用于本账同一币种中依此判断收付方向的行"
+COUNTED_REASONS = (*COUNTED.values(), HELD_V31)
 
 _ACCOUNT = "[账帐]"
 # 往来户 and 往来账户 are a bank's current account, and 资金往来明细 or 银行往来 lists what a bank account did.
@@ -328,7 +335,7 @@ def agreed(rows, moved):
 
 def asks_of_an_account(asked):
     """Whether a question is the one each own account of a table asks for itself: whether its balance is money held."""
-    return bool(asked) and str(json.loads(asked).get("reason")).startswith(COUNTED[WAITS["held"]])
+    return bool(asked) and str(json.loads(asked).get("reason")).startswith((COUNTED[WAITS["held"]], HELD_V31))
 
 
 def exported(rows):
@@ -339,31 +346,62 @@ def exported(rows):
         rows[0].get("parties") or sum(bool(fact["counter"]) for fact in rows) * 2 >= len(rows)))
 
 
-def unshown(facts, outcomes, bases, apart, movements):
-    """[(rows, those of each own account without proof, {row: how its balance moved})] of the tables whose directions
-    rest on the balance or a sign alone, and that show nowhere that an account's balance is money held: what one account
-    shows proves nothing of another. ``apart``: the tables something else is asked or known of."""
-    found, regions = [], defaultdict(list)
+def unshown(facts, outcomes, bases, apart, movements, *, separate=True, asked=(), edges=()):
+    """Return (rows to check for other questions, dependent books, steps by row).
+
+    Keep the whole book for the evidence, but let an answer reach only directions resting on
+    that evidence. Earlier readings checked flags, signs and competing questions across a header
+    and let an answer reach every row of an account, even across currencies.
+    """
+    found, groups = [], defaultdict(list)
+    without_steps = defaultdict(lambda: ([], [], {}))
+    scope = book_key if separate else _region
     for fact in facts:
-        if fact["status"] != "other" and _region(fact) not in apart:
-            regions[_region(fact)].append(fact)
-    for rows in regions.values():
+        if fact["status"] != "other" and _region(fact) not in apart and (key := scope(fact)) not in apart:
+            groups[key].append(fact)
+    for rows in groups.values():
         if any(_written(fact) for fact in rows) or rows[0].get("titled") in {OWN, DIARY} or rows[0].get("balance_kind"):
             continue
-        read = [fact for fact in rows if (told := outcomes(fact)) and told[0] == "direction" and told[2] in bases]
+        read = [(fact, told) for fact in rows if (told := outcomes(fact)) and told[0] == "direction" and told[2] in bases]
         if not read:
             continue
         moved = _moved(rows, movements(rows))
-        resting, both = {fact["row"] for fact in read}, any(fact["sign"] == "-" for fact in rows)
+        both = any(fact["sign"] == "-" for fact in rows)
         signs = {fact["row"]: 1 if fact["sign"] == "+" else -1 for fact in rows if fact["sign"] in {"+", "-"}} if both else {}
+        evidence = signs | moved if signs else moved
         # An own number beside the other party in each row is a bank's or a lender's print. Where it signs its amounts and its words say nothing
         # against it, it passes for a bank's statement (a named limit: a loan printed so, whose words say nothing).
-        books = [book for book in _accounts(rows) if any(fact["row"] in resting for fact in book)
-                 and not held(book, moved) and not agreed(book, {**signs, **moved})
-                 and not (signs and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed") and not contradicted(book, {**signs, **moved})
-                         and not traded(book, {**signs, **moved}))]
-        if books:
-            found.append((rows, books, moved))
+        def proved(book):
+            return held(book, moved) or agreed(book, evidence) or (
+                signs and exported(book) and rows[0].get("titled") != PARTY and not rows[0].get("owed")
+                and not contradicted(book, evidence) and not traded(book, evidence))
+
+        if not separate:
+            resting = {fact["row"] for fact, _ in read}
+            books = [book for book in _accounts(rows) if any(fact["row"] in resting for fact in book) and not proved(book)]
+            if books:
+                found.append((rows, books, moved))
+            continue
+        # A sign may agree with an independent before/after pair, or have its own
+        # question. Neither takes the book's answer. An edge follows and still asks.
+        dependants = []
+        if not proved(rows):
+            for fact, told in read:
+                key = fact["path"], fact["row"]
+                if fact.get("witness") == told[1] or key not in edges and (key in asked or any(told[4:5])):
+                    continue
+                dependants.append(fact)
+        # With no steps, a question about the column's signs can stand for several
+        # accounts. Check for that question together, but never pool their evidence.
+        if not moved:
+            table, waiting, _ = without_steps[_region(rows[0])]
+            table.extend(rows)
+            if dependants:
+                waiting.append(dependants)
+            continue
+        if dependants:
+            found.append((rows, [dependants], moved))
+    found.extend(group for group in without_steps.values() if group[1])
     return found
 
 
@@ -487,15 +525,83 @@ def _region(fact):
     return fact["path"], fact["header"]
 
 
-def _book(fact):
-    return fact["path"], fact["header"], fact["own"], fact["card"], fact["currency"]
+def book_key(fact, region=None):
+    """The chain's stream. The importer still holds the region separately when it writes a question."""
+    return (region or _region(fact)) + (fact["own"], fact["card"], fact["currency"])
 
 
 def _books(facts):
     found = defaultdict(list)
     for fact in facts:
-        found[_book(fact)].append(fact)
+        found[book_key(fact)].append(fact)
     return found
+
+
+def book_reprints(facts, copies):
+    """Keep card evidence local even when consecutive rows match another table.
+
+    A repeated run may have several prints in each region. Within each
+    book keep the first physical print, including when the first print in
+    the file belongs to a different book. Leave unrelated ledgers alone.
+    """
+    def card(fact):
+        return fact.get("card_ledger") or fact.get("titled") in {CARD, SHOPS}
+
+    if not copies or not any(map(card, facts)):
+        return copies
+    originals = {(path, first) for (path, _), first in copies.items()}
+    groups = defaultdict(list)
+    for fact in facts:
+        key = fact["path"], fact["row"]
+        if key in originals or key in copies:
+            groups[key[0], copies.get(key, key[1])].append(fact)
+    for group in groups.values():
+        if not any(map(card, group)):
+            continue
+        first = {}
+        for fact in sorted(group, key=lambda f: f["row"]):
+            key = fact["path"], fact["row"]
+            original = first.setdefault(book_key(fact), fact["row"])
+            if original == fact["row"]:
+                copies.pop(key, None)
+            else:
+                copies[key] = original
+    return copies
+
+
+def sign_groups(regions, proven):
+    """Which rows can testify to the same sign convention, never to ownership of a balance.
+
+    A book must itself show both signs moving the same way before it can share
+    the column's evidence for a minus. Rows without steps still ask once.
+    """
+    for rows in regions:
+        if any(fact.get("card_ledger") for fact in rows):
+            # Neither the sign of a card charge nor the meaning of a repayment
+            # can be borrowed from another account on the same page.
+            yield from _books(rows).values()
+            continue
+        if not any(fact["sign"] == "-" and not _written(fact) for fact in rows):
+            yield rows
+            continue
+        moving = defaultdict(set)
+        for fact in rows:
+            if change := proven.get((fact["path"], fact["row"])):
+                shown = moving[book_key(fact)]
+                if not _written(fact) and not fact.get("reversal"):
+                    shown.add((fact["sign"], change > 0))
+        if not moving:
+            yield rows
+            continue
+        same_signs = {key for key, seen in moving.items() if seen == {("+", True), ("-", False)}}
+        groups = defaultdict(list)
+        for fact in rows:
+            book = book_key(fact)
+            if book in same_signs:
+                groups[fact["currency"]].append(fact)
+            else:
+                groups[book if book in moving else None].append(fact)
+        yield from groups.values()
 
 
 def _accounts(rows):
@@ -535,6 +641,35 @@ def _written(fact):
     return bool(fact["column"] or fact.get("declared") or fact["flag"] and not (fact.get("side") or (None,))[0])
 
 
+def _card_pairs(rows):
+    """The signed change of each card action with an exact pair of book balances on the row itself.
+
+    The reader has validated the pair and its amount. A witness alone can also come from a
+    separate opening statement, so require the printed before-balance as well.
+    """
+    pairs = {}
+    for fact in rows:
+        if (fact.get("card_word") and fact.get("witness") in {"in", "out"} and not fact.get("opening")
+                and fact.get("before_balance") is not None
+                and fact.get("chain_balance") and fact.get("balance") is not None and fact.get("countable")
+                and fact["own"] and fact["currency"] and not fact.get("reversal")):
+            amount = Decimal(fact["amount"])
+            pairs[fact["row"]] = amount if fact["witness"] == "in" else -amount
+    return pairs
+
+
+def _opposed_pair(fact):
+    """Even a bare before/after pair may contradict, never prove, a card reading."""
+    if (not fact.get("card_word") or fact.get("witness") or not fact.get("chain_balance")
+            or None in (fact.get("before_balance"), fact.get("balance"), fact.get("amount"))):
+        return False
+    with localcontext() as context:
+        context.prec = max(context.prec, 50)
+        change = Decimal(fact["balance"]) - Decimal(fact["before_balance"])
+    return (change.copy_abs() == Decimal(fact["amount"]) != 0
+            and (change > 0) != (fact["card_word"] == "spent"))
+
+
 def _steps(rows):
     """Whether either order of the page shows as many 消费 raised or 还款 lowered as the other way: a cheap look
     before the balances are chained."""
@@ -551,8 +686,29 @@ def _steps(rows):
     return False
 
 
-def verdicts(facts, movements):
-    """({region read as a card's debt}, [(reason, rows that wait, {row: how its balance moved})]).
+def _eligible_step(fact):
+    return (fact.get("countable") and not fact.get("pair_conflict") and not fact.get("reversal")
+            and not fact.get("reversed") and not fact.get("standing") and not fact.get("open_currency"))
+
+
+def _independent_card_steps(rows, moved, reprints):
+    """Count each supported action once within this book, even on a repeated page.
+
+    The caller has already vetoed any opposing steps. Copies keep their
+    observations and cannot supply a missing second purchase or repayment.
+    """
+    seen = {"spent": set(), "repaid": set()}
+    for fact in rows:
+        word = fact.get("card_word")
+        if word in seen and len(seen[word]) < 2 and fact["row"] in moved and _eligible_step(fact):
+            seen[word].add(reprints.get((fact["path"], fact["row"]), fact["row"]))
+            if len(seen["spent"]) >= 2 and len(seen["repaid"]) >= 2:
+                return True
+    return False
+
+
+def verdicts(facts, movements, *, separate=False, reprints=None):
+    """({book read as a card's debt, or region on earlier readings}, [(reason, rows that wait, {row: how its balance moved})]).
 
     ``movements``: gives {(path, row): signed movement} the balances prove for the rows handed to it."""
     cards, waits, regions = set(), [], defaultdict(list)
@@ -573,18 +729,24 @@ def verdicts(facts, movements):
             named = titled == CARD and rows[0].get("credit")
             shops = not titled and len({fact["shop"] for fact in rows if fact.get("shop")}) >= 3 and all(
                 fact.get("shop") or fact.get("card_word") == "repaid" for fact in rows)
-            if constant or named or shops or any(fact.get("card_word") for fact in rows) and _steps(rows):
-                read[key] = rows, constant, named, shops
+            pairs = _card_pairs(rows) if separate else {}
+            if constant or named or shops or pairs or any(fact.get("card_word") for fact in rows) and _steps(rows):
+                read[key] = rows, constant, named, shops, pairs
         if not read:
             continue
         proven = movements([fact for rows, *_ in read.values() for fact in rows])
-        for rows, constant, named, shops in read.values():
+        for key, (rows, constant, named, shops, pairs) in read.items():
             moved = _moved(rows, proven)
+            # D4: the row's own pair precedes a neighboring balance. Each row votes once.
+            moved.update(pairs)
             told = Counter((fact["card_word"], moved[fact["row"]] > 0) for fact in rows if fact.get("card_word") and fact["row"] in moved)
             spent, saved, repaid, lent = (told["spent", True], told["spent", False], told["repaid", False], told["repaid", True])
             against = saved + lent
-            if titled in {CARD, SHOPS} and len(books) == 1 and spent >= 2 and repaid >= 2 and not against:
-                cards.add(region)
+            opposed = separate and titled == CARD and any(_opposed_pair(fact) for fact in rows)
+            if (titled in {CARD, SHOPS} and (separate or len(books) == 1)
+                    and spent >= 2 and repaid >= 2 and not against and not opposed
+                    and (not separate or _independent_card_steps(rows, moved, reprints or {}))):
+                cards.add(key if separate else region)
                 continue
             owed = spent > saved and repaid > lent and spent + repaid > 3 * against
             # A card's month without a repayment, or whose rows say nothing, shows no more than its title.
@@ -597,10 +759,10 @@ def verdicts(facts, movements):
             if (overdrawn and rows[0].get("bank") and len(books) == 1 and all(fact["side"][1] for fact in rows if (fact.get("side") or (None,))[0])
                     and min(ups, len(moved) - ups) >= 2 and not against and not any(
                         (fact.get("earned") or fact.get("wages")) and moved.get(fact["row"], 0) > 0 for fact in rows)):
-                cards.add(region)
+                cards.add(key if separate else region)
                 continue
             # Nothing but shops, and more bought than received: as well a card's debt as money held.
-            if owed or unsaid or overdrawn or (shops and not against and ups > len(moved) - ups and not any(
+            if owed or unsaid or overdrawn or opposed or (shops and not against and ups > len(moved) - ups and not any(
                     fact.get("earned") or fact.get("wages") for fact in rows)):
                 waiting = [fact for fact in rows if not _written(fact)]
                 if waiting:
@@ -687,25 +849,53 @@ def counted(reason, rows):
     return COUNTED.get(reason) if all(_written(fact) or fact["flag"] and fact.get("ledger_side") for fact in rows) else None
 
 
-def changes(rows, moved):
-    """{row: whether it raised what the table counts} of the rows that show it: an answer about one of them tells the others."""
-    both = {fact["sign"] for fact in rows} >= {"+", "-"}
+def sign_eligible(fact):
+    """A usable amount in one book. Written sides and pairs are excluded by the caller before voting."""
+    return _eligible_step(fact) and not fact.get("coded") and fact["sign"] in {"+", "-"}
+
+
+def positive_rises(marks):
+    """Whether a positive amount raises this book's balance, or None without proof.
+
+    The parser labels unsigned magnitudes "+" too. As for an unreached sign in
+    D4, require two independently checked minuses. Both signs must occur on
+    actual steps, with no counterexample, before filling in a missing step.
+    """
+    evidence = Counter(marks)
+    for rises in (True, False):
+        if (evidence["-", not rises] >= 2 and evidence["+", rises]
+                and not evidence["-", rises] and not evidence["+", not rises]):
+            return rises
+    return None
+
+
+def changes(rows, moved, *, balance_marks=False, reprints=()):
+    """{row: whether it raised what the table counts} for the rows an answer can settle together."""
+    if balance_marks:
+        # One book from verdicts, after excluding written directions and pairs.
+        rows = [fact for fact in rows if sign_eligible(fact)]
+        plus_rises = positive_rises((fact["sign"], moved[fact["row"]] > 0) for fact in rows
+                                    if fact["row"] in moved and (fact["path"], fact["row"]) not in reprints)
+    else:
+        plus_rises = True if {fact["sign"] for fact in rows} >= {"+", "-"} else None
 
     def change(fact):
         if fact["row"] in moved:
             return moved[fact["row"]] > 0
-        if fact.get("ledger_side") and _way(fact):
+        # A 借 marking the balance itself tells no movement of this row.
+        if fact.get("ledger_side") and _way(fact) and not (balance_marks and (fact.get("side") or (None,))[0]):
             return _way(fact) == "in"
-        return fact["sign"] == "+" if both and fact["sign"] in {"+", "-"} else None
+        if plus_rises is not None and fact["sign"] in {"+", "-"}:
+            return (fact["sign"] == "+") == plus_rises
+        return None
     return {fact["row"]: rose for fact in rows if (rose := change(fact)) is not None}
 
 
-def follow(rows, moved, answers):
+def follow(rows, rises, answers):
     """({row: its way}, whether the balance is owed, or None where the answers settle nothing for the others).
 
-    One answered row says what a rise of the balance means, or a plus where the table writes both signs; answers that
+    One answered row says what a rise of the balance means, or a sign under the same rule; answers that
     disagree speak for their own rows alone."""
-    rises = changes(rows, moved)
     said = {(way == "in") == rose for fact in rows if (way := answers.get((fact["path"], fact["row"])))
             and (rose := rises.get(fact["row"])) is not None}
     if len(said) != 1:

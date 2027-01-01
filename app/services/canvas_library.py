@@ -201,6 +201,47 @@ def _parties(text, payer, payee):
                          + r"(?=$|[^\w]|签订|订立|约定|双方)", text) for a, b in ((payer, payee), (payee, payer)))
 
 
+def contract_parties(known, title):
+    """A title can identify a document to quote even when the proposed payee is not a party.
+
+    Inspect the entire edition, never just the hits for the model's search.
+    Quote only the actual declarations, without treating a role as proof of payment.
+    """
+    if known is None:
+        return "本案知识库现在读不了。", ()
+    if gone := _gone(doc for doc, _ in known.all):
+        return _unread(gone), ()
+    found = [(doc, clauses) for doc, clauses in known.all if title in stem(doc["name"])
+             or clauses and title in clauses[0]]
+    if len(found) != 1:
+        return "没有查到唯一对应的资料，请核对文书名称和编号。", ()
+    doc, clauses = found[0]
+    uncertain = "文书编号或签约方没有核实，请查看原件。", ()
+    if (title not in (stem(doc["name"]), clauses[0] if clauses else "") or doc.get("scans")
+            or any(row.get("aside") in ("hidden", "remark") or row.get("veiled") for row in doc.get("locations") or ())
+            or _qualified_elsewhere(known, doc, contract=True)):
+        return uncertain
+    identifiers = [one for one in clauses if re.fullmatch(rf"(?:合同|协议)编号[：:]\s*{NUMBER.pattern}[。；;]?", one)]
+    text = "\n".join([doc["name"], *clauses])
+    if len(identifiers) != 1 or numbers(text) != numbers(identifiers[0]):
+        return uncertain
+    number, = numbers(identifiers[0])
+    if any(number in numbers("\n".join([other["name"], *lines])) for other, lines in known.all if other is not doc):
+        return uncertain
+    parties = [one for one in clauses if _PARTY.fullmatch(one.rstrip("。；;"))]
+    names = [name.strip() for _, name in _PARTY.findall(text)]
+    roles = re.findall(r"[（(]([^()（）\n]{1,20})[）)]\s*[：:]", "\n".join(parties))
+    other_lines = "\n".join(one for one in clauses if one not in parties)
+    if (len(parties) != 2 or len(names) != 2 or not _parties(text, *names)
+            or any(len(one) > WIDTH for one in parties) or len(set(roles)) != len(roles)
+            or any(re.search(re.escape(role) + r"\s*(?:[：:]|为|是|由)", other_lines) for role in roles)
+            or any(re.search(r"未定|待定|不详|未知|待填|待核|[?？*＊]", name) for name in names)
+            or re.search("变更|作废|取消|无效|失效|草稿|解除|终止|修订|补充协议|改为|更改", text)
+            or _ITEM_CHANGED.search(text)):
+        return uncertain
+    return _quoted(doc, identifiers + parties), names
+
+
 def _asked_pair(facts, payer, payee):
     """Reading a contract can bring back both directions, even for a one-way question."""
     roles = facts.ways or {role: [name] for role, name in zip(("payer", "payee"), facts.pair)}

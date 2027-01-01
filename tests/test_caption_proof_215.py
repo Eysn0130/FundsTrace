@@ -55,6 +55,14 @@ def test_every_frozen_version_requires_a_json_integer():
 
 
 def test_a_float_reader_number_cannot_book_a_stale_scale(client, database, make_case):
+    _reject_float_scale(client, database, make_case, 9.0)
+
+
+def test_a_float_equal_to_the_current_integer_is_still_not_a_reader_version(client, database, make_case):
+    _reject_float_scale(client, database, make_case, 10.0)
+
+
+def _reject_float_scale(client, database, make_case, wrong_version):
     from test_automatic_table_import import preview
     from test_feedback_import_api import complete
 
@@ -65,8 +73,9 @@ def test_a_float_reader_number_cannot_book_a_stale_scale(client, database, make_
     [row] = database.q_raw("select request_json from import_sessions where case_id=? and import_id=?", [cid, key])
     request = json.loads(row["request_json"])
     saved = request[imports.READINGS_KEY]
-    assert saved[units.RECEIPT_KEY] == 9
-    saved[units.RECEIPT_KEY] = 9.0
+    assert type(saved[units.RECEIPT_KEY]) is int
+    assert saved[units.RECEIPT_KEY] == units.VERSION == 10
+    saved[units.RECEIPT_KEY] = wrong_version
     database.x("update import_sessions set request_json=? where case_id=? and import_id=?", [json.dumps(request), cid, key])
     job = complete(client, cid, view)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", units.REPREVIEW, True)

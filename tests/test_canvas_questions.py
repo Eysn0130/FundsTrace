@@ -2,7 +2,9 @@
 
 Opt-in: FT_HARNESS_STAGE, FT_HARNESS_NODE, FT_LLAMA_SERVER and FT_QWEN_GGUF name local files. The expected
 values are computed here from the rows with Decimal, not read back from the product. FT_QUESTIONS_REPORT
-names a file for the full record (synthetic data only)."""
+names a new JSONL file. Its .startup and .scope siblings keep Host timing and the expected scope separately.
+All files are synthetic only. The visible text and receipts of each turn
+are scored separately by canvas_replay. An old aggregate reply can still be checked for content."""
 from decimal import Decimal
 import json
 import os
@@ -342,7 +344,7 @@ def _file(monkeypatch, documents):
         if any(word in chunk["content"] for word in query.split())][:limit])
 
 
-def judge(name, answer, wanted, rows):
+def judge(name, answer, wanted, rows, *, source_files=None):
     """Keep the original checks first, including their exact reasons and order."""
     from canvas_judge import bindings, fee_labels
 
@@ -363,7 +365,19 @@ def judge(name, answer, wanted, rows):
                 rows = original
             if name == "p3":
                 wrong += fee_labels(answer, PAPERS["费用清单.xlsx"])
-            return wrong + bindings(name, answer, rows, files, question, documents, *follow)
+            if source_files is not None:
+                return wrong + bindings(name, answer, rows, source_files, question, documents, *follow,
+                                        require_original=True)
+            issues = bindings(name, answer, rows, files, question, documents, *follow)
+            if issues and name == "q22":
+                # The row-only test_canvas_hours caller uses a distinct book
+                # numbered from 1. A declared source above is never renumbered.
+                numbers = iter(range(1, len(original) + 1))
+                hours = {f: [dict(r, 交易流水号=f"SYN{next(numbers):04}") for r in records]
+                         for f, records in files.items()}
+                if not bindings(name, answer, rows, hours, question, documents, *follow):
+                    return wrong
+            return wrong + issues
     return wrong + bindings(name, answer, rows)
 
 
@@ -415,34 +429,35 @@ def _selected(questions, requested):
 
 
 def _finished(reply, expected=None):
-    """All requests must have their own completed turn and their own visible answer."""
+    """Terminal and text accounting only. Qualification also requires the delivery trace."""
     if not isinstance(reply, dict) or reply.get("wait") != "idle":
         return False
-    end = reply.get("end")
-    if not isinstance(end, dict) or end.get("kind") != "completed":
+    groups = (QUESTIONS, SECOND_QUESTIONS, MIXED_QUESTIONS, NOTE_QUESTIONS, TWO_QUESTIONS,
+              HOLDER_QUESTIONS, _WHOSE, PAPER_QUESTIONS, NONE_QUESTIONS, NAMED_QUESTIONS)
+    question = next((q for group in groups for q in group if q[0] == reply.get("id")), None)
+    if not question:
         return False
-    if expected is None:
-        # A saved single-turn response can still be audited for content.
-        # Earlier multi-turn logs kept only the last terminal event.
-        expected = 1 + next((len(q[3]) for group in (QUESTIONS, SECOND_QUESTIONS, MIXED_QUESTIONS, NOTE_QUESTIONS,
-                                                    TWO_QUESTIONS, HOLDER_QUESTIONS, _WHOSE, PAPER_QUESTIONS,
-                                                    NONE_QUESTIONS, NAMED_QUESTIONS)
-                             for q in group if q[0] == reply.get("id") and len(q) > 3), 0)
-        if not any(k in reply for k in ("turns", "waits", "answerTurns")):
-            return expected == 1
-    turns = reply.get("turns")
-    if not isinstance(turns, list) or len(turns) != expected or reply.get("waits") != ["idle"] * expected:
+    count = 1 + (len(question[3]) if len(question) > 3 else 0)
+    if expected is not None and (type(expected) is not int or expected != count):
         return False
-    if not all(isinstance(t, dict) and type(t.get("turn")) is int and isinstance(t.get("end"), dict)
-               and t["end"].get("kind") == "completed" for t in turns):
+    turns, answers = reply.get("turns"), reply.get("answerTurns")
+    if (not isinstance(turns, list) or len(turns) != count or reply.get("waits") != ["idle"] * count
+            or answers != list(range(1, count + 1)) or any(type(n) is not int for n in answers)):
         return False
-    order = [t["turn"] for t in turns]
-    return (bool(order) and order == sorted(set(order)) == reply.get("answerTurns")
-            and turns[-1]["end"] == end)
+    for n, turn in enumerate(turns, 1):
+        if (not isinstance(turn, dict) or type(turn.get("turn")) is not int or turn["turn"] != n
+                or not isinstance(turn.get("end"), dict) or turn["end"] != {"kind": "completed"}
+                or not isinstance(turn.get("answer"), str) or not turn["answer"].strip()):
+            return False
+    return (reply.get("end") == turns[-1]["end"]
+            and reply.get("answer") == "\n\n".join(t["answer"] for t in turns))
 
 
 def test_an_interrupted_question_is_never_complete():
-    assert _finished({"wait": "idle", "end": {"kind": "completed"}})
+    end = {"kind": "completed"}
+    assert not _finished({"wait": "idle", "end": end})
+    assert _finished(dict(id="m10", wait="idle", end=end, answer="您好！", waits=["idle"],
+                          turns=[dict(turn=1, end=end, answer="您好！")], answerTurns=[1]))
     for reply in (None, {}, {"wait": "idle"}, {"wait": "input-required"},
                   {"wait": "idle", "end": {"kind": "aborted"}},
                   {"wait": "timeout", "end": {"kind": "completed"}}):
@@ -464,6 +479,7 @@ def _question_canvas(client, cid, questions, row_count):
 
 @pytest.mark.skipif(not all(os.environ.get(key) for key in NEEDED), reason="Requires the local model and DSH runtime")
 def test_plain_questions(client, make_case, tmp_path, monkeypatch):
+    from hashlib import sha256
     import uvicorn
     from app.services import agent_model, model_runtime
 
@@ -520,7 +536,12 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
                        "timeoutMs": 900000, "questions": [
                            {"id": q[0], "text": q[1], "follow": q[3] if len(q) > 3 else []} for q in asked]}
             report = Path(os.environ.get("FT_QUESTIONS_REPORT") or tmp_path / "answers.jsonl")
-            with report.open("w", encoding="utf-8") as written:
+            payload["report"] = str(report.absolute())
+            scope = json.dumps([str(cid), str(canvas), revision], separators=(",", ":")).encode()
+            expected = sha256(scope).hexdigest()
+            with report.with_suffix(".scope").open("x", encoding="ascii") as stamp:
+                stamp.write(expected + "\n")
+            with report.with_suffix(".startup").open("x", encoding="utf-8") as written:
                 done = subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/canvas-questions.mjs"],
                                   input=json.dumps(payload), text=True, stdout=written, timeout=14400,
                                   env=harness_env(tmp_path))
@@ -530,14 +551,8 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
             agent_model.close(client.app)
             runtime.close()
             del client.app.state.model_runtime
-    attempts = [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines() if line.startswith("{")]
-    replies = {item["id"]: item for item in attempts}
-    assert len(replies) == len(attempts) == len(asked) and set(replies) == {item[0] for item in asked}
-    wrong = {}
-    for name, _, wanted, *follow in asked:
-        reply = replies.get(name)
-        if not _finished(reply, 1 + len(follow[0] if follow else ())):
-            wrong[name] = "unfinished"
-        elif lacking := judge(name, reply["answer"], wanted, rows):
-            wrong[name] = lacking
+    from canvas_replay import score_book
+
+    scores = score_book(report, asked, rows, files, expected_scope=expected)["scores"]
+    wrong = [s for s in scores if not s["qualified"]]
     assert done.returncode == 0 and not wrong, wrong

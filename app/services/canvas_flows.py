@@ -14,7 +14,7 @@ from uuid import uuid4
 import json
 import re
 
-from .. import counterparty, db as books
+from .. import analysis_snapshot, counterparty, db as books, table_time_formats, time_precision
 from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_kept, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_scope, canvas_sums, case_database as database, case_database_drill as drill
 from .canvas_membership import Drawing
 
@@ -272,6 +272,8 @@ class Facts:
     complete_rows: canvas_scope.Receipt | None = None  # Only an uncut, single selection may be repeated.
     delivered: canvas_scope.Receipt | None = None  # Confirmed by the program's final answer.
     repeat: canvas_scope.Receipt | None = None  # A fresh request to read that selection again.
+    within: str = ""  # The previous answer's verified direction, only for a new ranking.
+    unlisted: bool = False  # A partial list cannot define a population for the next turn.
     words: str = ""  # With the names of files, outside literal titles and memo values.
     literal_memo: str = ""
     literal_issue: str = ""
@@ -417,7 +419,7 @@ def _location_part(value, office):
     return value if office else value.translate(_LOCATION_ESCAPES)
 
 
-def located(case_id, records, *, for_office=False):
+def located(case_id, records, *, for_office=False, clocks=None):
     """{(source, record): where it stands}, as whoever imported it knows it: the file's own name, the member of an
     archive, the sheet, and the row. Folder imports are stored in a registered archive. Its name alone does
     not prove that the person imported a directory."""
@@ -426,7 +428,11 @@ def located(case_id, records, *, for_office=False):
     from .. import rar_archive
     with database.committed(case_id):
         database.give_way(case_id)
-        rows = books.q_raw("""with scope as (
+        # Only the requested, cited locations. These cells supply spelling, never rank.
+        printed = """,json_extract_string(r.details_json,'$.source_time_evidence') clock_cells,
+                json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),
+                                    '$.row.trade_time_original') original_clock""" if clocks is not None else ""
+        rows = books.q_raw(f"""with scope as (
                 select source_id,filename,case_id,
                        row_number() over (partition by filename order by imported_at,source_id) same_number,
                        count(*) over (partition by filename) namesakes
@@ -435,13 +441,15 @@ def located(case_id, records, *, for_office=False):
             select r.source_id,r.record_no,s.filename,s.same_number,s.namesakes,r.member_path,r.source_row,
                 json_extract_string(r.details_json,'$.sheet') sheet,json_extract_string(r.details_json,'$.document_page') page,
                 json_extract_string(r.details_json,'$.document_line') line,
-                json_extract_string(session.result_json,'$.table_summary.member_names') names
+                json_extract_string(session.result_json,'$.table_summary.member_names') names{printed}
             from import_records r join scope s on s.case_id=r.case_id and s.source_id=r.source_id
             join wanted w on w.source_id=r.source_id and w.record_no=r.record_no
             left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id""",
             [case_id, [source for source, _ in records], [record for _, record in records]])
     found = {}
     for row in rows:
+        if clocks is not None:
+            clocks[row["source_id"], row["record_no"]] = row["original_clock"], row["clock_cells"]
         path = re.sub(r"(?:^|/)worksheets/\d{4}$", "", row["member_path"] or "")
         shown = json.loads(row["names"] or "{}")
         shown = re.sub(r"(?:^|/)worksheets/\d{4}$", "", shown.get(row["member_path"], shown.get(path, path)))
@@ -638,8 +646,7 @@ def _explicit(file):
 
 
 def _supports(file):
-    return f"""select r.*,m.has_suffix from source_records r join ({_FILES if _explicit(file) else _FRAGMENTS}) m using(source_id,sheet)
-        where r.flow_no is not null and r.disposition in ('imported','duplicate')"""
+    return f"""select r.*,m.has_suffix from ledger_supports r join ({_FILES if _explicit(file) else _FRAGMENTS}) m using(source_id,sheet)"""
 
 
 def _details(file, params):
@@ -655,6 +662,34 @@ def _details(file, params):
 
 def _moment(when, day_alone):
     return "未写" if when is None else str(when.date() if day_alone else when)
+
+
+def _printed_clock(when, utc, precision, cells, day_alone):
+    """Echo the cited transaction clock, never an interval endpoint or an unrelated posting time."""
+    original, raw = cells
+    if when is None or (day_alone and precision != "hour"):
+        return _moment(when, day_alone)
+    parts = []
+    if precision in ("hour", "minute", "second", "fraction") and table_time_formats.validate_source_time_evidence(raw):
+        parts = time_precision.transaction_cells(json.loads(raw))
+    if utc is not None:
+        # Some two-ended rows carry the offset only in the transaction cell.
+        # Preserve its spelling only when it denotes the registered instant.
+        key = utc.isoformat(timespec="microseconds") + "Z"
+        if original and table_time_formats.source_time_value(original, compact_offset=True)["utc"] == key:
+            return _text(original)
+        return next((_text(e["raw"]) for e in parts if e["utc"] == key), str(utc) + "Z")
+    if parts:
+        if len(parts) == 1:
+            return _text(parts[0]["raw"])
+        if len(parts) == 2:
+            from .. import table_import
+            for day, clock in (parts, parts[::-1]):
+                if table_import._date_only(day["raw"]) and not table_import._date_only(clock["raw"]):
+                    return _text(day["raw"] + " " + clock["raw"])
+    if precision == "minute" or (not precision and not when.second and not when.microsecond):
+        return when.isoformat(sep=" ", timespec="minutes")
+    return _moment(when, day_alone)
 
 
 _MOVED = {"payer": r"(?:付|支出|转出|转账|汇出|汇款|花|打(?:的|出的?)?钱|出(?:的)?钱)", "payee": r"(?:收|转入|汇入|进账|入账|拿到|得到)"}
@@ -964,7 +999,7 @@ class Flows:
             self.facts.first, self.facts.held = block, self.held
         if self.export is None:
             self.facts.searches.append(replace(self.searched, block=block))
-            if self.facts.repeat:
+            if self.facts.repeat or self.facts.within:
                 self.facts.settled.add(block)
         if again := repeated(self.facts, block):
             return again
@@ -1306,6 +1341,13 @@ class Flows:
             given = {repeat.side: OWN, "order": "时间从早到晚", "limit": LIST_ROWS}
             self.facts.ways = {repeat.side: [None]}
             self.facts.objected.add("pair")
+        elif self.facts.within:
+            ranked = canvas_kept.refinement(self.facts)
+            if not ranked or self.export is not None:
+                raise Refused(canvas_scope.PREVIOUS)
+            if given.get("original"):
+                ranked["original"] = True
+            given = ranked
         elif side := self.selection.side:
             # With the complete request accounted for, neither a guessed
             # filter nor an Office retry in the other direction is a part.
@@ -1406,6 +1448,8 @@ class Flows:
             raise Refused("没有核对完整币种范围，请重新查账。")
         if chosen.days and given.get("when") != canvas_dates.ranges(chosen.days, *facts.books):
             raise Refused("没有按指定的所有日期查账，请重新查询。")
+        if facts.within and given.get(facts.within) != OWN:
+            raise Refused(canvas_scope.PREVIOUS)
         if chosen.side and given.get(chosen.side) != OWN:
             raise Refused("收付方向没有核对，请重新查询。")
         if chosen.exclusions != given.get("excluded", ()):
@@ -2335,6 +2379,7 @@ class Flows:
         head = [*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"]
         table = _table(head, lines)
         if len(rows) > GROUP_ROWS:
+            self.facts.unlisted = True
             table += f"\n\n另有 {len(rows) - GROUP_ROWS} 组未列。"
         return "\n\n".join([self._lead(db, given, where, params, whole) + "。" + clash + self._undecided(db, where, params, given)[0] + self._waits(db, given)
                             + self._drawn(db, given, where, params)
@@ -2432,7 +2477,7 @@ class Flows:
             return bare - database.written_midnights(self.snap, {flow: when for flow, when in stamps if flow in bare})
         return set()
 
-    def _positions(self, records, file):
+    def _positions(self, records, file, *, clocks=None):
         """Keep the same journal key for the label, cells and click. Never put it in the URL."""
         if not records:
             return {}
@@ -2440,7 +2485,9 @@ class Flows:
         if qualified:
             selection = Drawing(self.snap.case_id, self.canvas or 0)
         with database.committed(self.snap.case_id):
-            stands = located(self.snap.case_id, [(place.source, place.record) for place in records])
+            if clocks is not None and analysis_snapshot.revision(self.snap.case_id) != self.snap.revision:
+                raise database.QueryError("snapshot_closed", "案件已有新的变化，请重试。")
+            stands = located(self.snap.case_id, [(place.source, place.record) for place in records], clocks=clocks)
             if qualified:
                 from . import original_table, trace_review
                 selection.selected(trace_review.canvas_membership(self.snap.case_id, self.canvas or 0))
@@ -2453,38 +2500,83 @@ class Flows:
             links[place] = _linked(words, place.flow, self.facts.places.get(place) if qualified else None)
         return links
 
+    def _chronology(self, db, base, values, where, file, latest):
+        """One interval per payment, using every selected observation before taking a display representative."""
+        selected = base + f""", selected as (select flow_no,pending,utc_time,"time",_time_lo,_time_hi,
+            coalesce(fact_key,'flow:'||flow_no) payment from base where {where})"""
+        # A non-zero second already proves a clock finer than a minute. On a lazy
+        # snapshot read the ambiguous minutes in scope, including those beyond LIMIT.
+        minute = """utc_time is null and _time_hi is null and "time"=date_trunc('minute',"time")"""
+        if self.snap.unread:
+            needed = db.execute(selected + f"""select flow_no from selected where {minute}
+                and flow_no in (select flow_no from record_clocks)""", values).fetchall()
+            if needed:
+                self.snap.clocks([flow for flow, in needed])
+        supports = f"({_supports(file)})" if file else "ledger_supports"
+        # Earliest is possible when the lower edge reaches the smallest upper
+        # edge. Latest is symmetric. Only coincident points prove a tie.
+        edge, possible, ordering = (("max(lo)", "hi>=edge", "hi desc") if latest
+                                    else ("min(hi)", "lo<=edge", "lo"))
+        sql = selected + f""",
+            minutes as (select flow_no from {supports} where flow_no in (select flow_no from selected where {minute})
+                group by flow_no having not bool_and(coalesce(time_precision in ('second','fraction'),false))),
+            spans as (select payment,min(flow_no) flow_no,bool_or(pending) any_pending,
+                bool_or(utc_time is not null) zoned,bool_or(utc_time is null and "time" is not null) wall,
+                coalesce(min(utc_time),min(coalesce(_time_lo,"time"))) lo,
+                coalesce(max(utc_time),max(coalesce(_time_hi,if(m.flow_no is null,"time","time"+interval '59.999999 seconds')))) hi,
+                bool_or(_time_hi is not null and hour(coalesce(_time_lo,"time"))<>hour(_time_hi)) bare
+                from selected left join minutes m using(flow_no) group by payment),
+            bounds as (select *,{edge} over (partition by zoned) edge,
+                bool_or(zoned) over () and bool_or(wall) over () mixed from spans),
+            ranked as (select *,row_number() over (order by zoned desc,{ordering} nulls last,flow_no) place,
+                count(*) over () many,count(*) filter(where {possible}) over (partition by zoned) alike,
+                bool_or(lo<>hi) filter(where {possible}) over (partition by zoned) overlap_found,
+                bool_and(lo::date=hi::date and lo::date=edge::date) filter(where {possible}) over () same_day,
+                count(*) over (partition by lo::date) on_day,count(*) filter(where bare) over (partition by lo::date) undetermined
+                from bounds),
+            placed as (select s.*,r.any_pending,r.place,r.many,r.alike,r.mixed,r.overlap_found,r.on_day,
+                    if(r.same_day,r.undetermined,0) undetermined,r.bare
+                from ranked r join base s using(flow_no))"""
+        return sql, [*values, file] if file else values
+
     def _listed(self, db, order, limit, where, params, original, file=None):
         by_amount = order.startswith("amount")
-        window = "partition by currency " if by_amount else ""
-        # Those that stand level with it, or the first of several would pass for the only one.
-        level = "partition by currency,amount" if by_amount else 'partition by "time"'
-        base, values = _details(file, params)
-        rows = db.execute(base + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
-                order by flow_no) rn, bool_or(pending) over (partition by coalesce(fact_key,'flow:'||flow_no)) any_pending
-                from base where {where}),
-            placed as (select *, row_number() over ({window}order by {order}, flow_no) place, count(*) over ({window}) many,
-                count(*) over ({level}) alike
-                from chosen where rn=1)
-            select flow_no,"time",payer_label,payee_label,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
-                fact_key is null conflicted,any_pending,place,many,alike from placed where place<=?
-            order by {"currency nulls last," if by_amount else ""} place""", [*values, limit]).fetchall()
         named = next(name for name, sql in ORDERS.items() if sql == order)
         asked = _asked_order(self.facts.question) == named
+        base, values = _details(file, params)
+        if by_amount:
+            sql = base + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
+                    order by flow_no) rn, bool_or(pending) over (partition by coalesce(fact_key,'flow:'||flow_no)) any_pending
+                    from base where {where}),
+                placed as (select *, row_number() over (partition by currency order by {order}, flow_no) place,
+                    count(*) over (partition by currency) many,count(*) over (partition by currency,amount) alike
+                    from chosen where rn=1)"""
+        else:
+            sql, values = self._chronology(db, base, values, where, file, named == "时间从晚到早")
+        clock_info = "" if by_amount else ",utc_time,mixed,overlap_found,on_day,undetermined,bare"
+        rows = db.execute(sql + f"""
+            select flow_no,"time",payer_label,payee_label,currency,amount,summary,trade_no,source_id,record_no,sheet,src_row,
+                fact_key is null conflicted,any_pending,place,many,alike{clock_info} from placed where place<=?
+            order by {"currency nulls last," if by_amount else ""} place""", [*values, limit]).fetchall()
         unclear, dated = "", False
-        if asked and not by_amount and rows and rows[0][1]:
-            # A day without an hour is kept as its midnight, which says nothing of what came before it that day.
-            alike_day = f"""{_BASE}, chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
-                order by flow_no) rn from base where {where}) select flow_no,"time"::time=time '00:00:00' from chosen where rn=1 and "time"::date=?::date"""
-            day = str(rows[0][1])[:10]
-            flows = db.execute(alike_day, [*params, day]).fetchall()
-            if bare := [flow for flow, midnight in flows if midnight]:
-                self.snap.clocks(bare)
-                bare = len(bare) - db.execute("""select count(distinct flow_no) from source_records where flow_no in (select unnest(?::bigint[]))
-                    and time_precision in ('minute','second','fraction')""", [bare]).fetchone()[0]
-            dated = bool(bare) and len(flows) == 1
-            if bare and not dated:
-                unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔时刻不明，分不出先后。"
-        positions = self._positions([drill.Place(row[0], *row[8:12]) for row in rows], file)
+        clocks = None
+        if not by_amount and rows:
+            alike, _, mixed, overlap, on_day, bare, dated = rows[0][16:]
+            if mixed:
+                unclear = "有的流水写了时区，有的没写，分不出先后。"
+            elif overlap and alike > 1:
+                if bare and asked:
+                    day = rows[0][1].date()
+                    unclear = f"**{_MOST[named]}的在 {day}**，当天有 {on_day} 笔，其中 {bare} 笔时刻不明，分不出先后。"
+                else:
+                    unclear = "原件记载的时间范围重叠，分不出先后。"
+            clocks = {}
+            self.snap.clocks([row[0] for row in rows])
+            precision = {(source, record): value for source, record, value in db.execute("""
+                select source_id,record_no,time_precision from source_records
+                where (source_id,record_no) in (select unnest(?::varchar[]),unnest(?::bigint[]))""",
+                [[row[8] for row in rows], [row[9] for row in rows]]).fetchall()}
+        positions = self._positions([drill.Place(row[0], *row[8:12]) for row in rows], file, clocks=clocks)
         lines, places, many, first = [], [], {}, [unclear] if unclear else []
         days = self._days_alone(db, [row[:2] for row in rows])
         if asked:
@@ -2492,22 +2584,28 @@ class Flows:
             if blank := db.execute(_BASE + f"select count(*) from base where {column} is null and ({where})", params).fetchone()[0]:
                 first.append(f"另有 {blank} 条流水没有登记{words}，没有参加比较。")
         questioned = canvas_sums.open_parts(self.snap, lambda known: {}, lambda known: ())[2]
-        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count, alike in rows:
+        for flow, when, payer, payee, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count, alike, *clock in rows:
             self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending), ("待认定", flow in questioned)) if on)
             location = drill.Place(flow, source, record, sheet, line)
             position = positions[location]
-            lines.append(_cells(when, flow in days, payer, payee, currency, amount, summary, state, trade, position))
+            shown = _printed_clock(when, clock[0], precision.get((source, record)),
+                                   clocks.get((source, record), (None, None)), flow in days) if clock else None
+            lines.append(_cells(when, flow in days, payer, payee, currency, amount, summary, state, trade, position, printed=shown))
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
-                one = f"{str(when)[:10] + '（时刻不明）' if dated and flow in days else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
+                stamp = lines[-1][0] + ("（时刻不明）" if dated else "")
+                one = f"{stamp}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
                 first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
                 places.append(location)
         table = _table(LINE, lines)
         left = sum(many.values()) - len(rows)
-        return first, table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
+        if left:
+            self.facts.unlisted = True
+        sequence = "仅列举" if unclear else f"按{'各币种' if by_amount else ''}{named}列出"
+        return first, table + (f"\n\n以上{sequence} {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
     def _returned(self, db, where, params, word=None, timed=False, person=None, file=None):
         other = "另一笔不限摘要" + ("，但也在同一时间内" if timed else "")
@@ -2730,8 +2828,8 @@ def who(snap, facts):
                           [row[0] for row in db.execute("select distinct summary from ledger_rows where nullif(trim(summary),'') is not null order by 1 limit 5000").fetchall()], db)
 
 
-def _cells(when, day_alone, payer, payee, currency, amount, summary, state, trade, position):
-    return (_moment(when, day_alone), _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定", _text(currency),
+def _cells(when, day_alone, payer, payee, currency, amount, summary, state, trade, position, *, printed=None):
+    return (printed or _moment(when, day_alone), _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定", _text(currency),
             "未写" if amount is None else format(amount, ",f"), _text(summary) + (f"（{state}）" if state else ""), _text(trade), position)
 
 

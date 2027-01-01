@@ -13,6 +13,8 @@ import time
 from app import analysis_snapshot, db
 from app.services.decisions import calibration, heading_meaning, investigate, number_question, queue, review
 
+from scripts.decision_set_evidence import FILE_SECONDS
+
 # How often a case is read again after an answer changed it. Each read asks what became open.
 ROUNDS = 12
 # The reasons with which the review itself said no, as `decision_set_run.REVIEW_SAID_NO`.
@@ -68,13 +70,18 @@ def _import(client, case_id, name, content, timeout):
     base += "/" + view["import_id"]
     _ok(client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],
                                               "ready_revision": (view.get("ready_evidence") or view["layout_review"])["revision"]}), "commit")
-    deadline = time.monotonic() + timeout
-    while (job := _ok(client.get(base), "import"))["stage"] not in ("done", "error"):
-        if time.monotonic() > deadline:
-            raise Unfinished("import_timeout")
-        time.sleep(.05)
-    if job["stage"] != "done":
-        raise Unfinished("import_error")
+    deadline = time.monotonic() + min(timeout, FILE_SECONDS)
+    while time.monotonic() < deadline:
+        job = _ok(client.get(base), "import")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        if job["stage"] == "done":
+            return
+        if job["stage"] == "error":
+            raise Unfinished("import_error")
+        time.sleep(min(.05, left))
+    raise Unfinished("import_timeout")
 
 
 def _settle(client, case_id, timeout):
@@ -86,7 +93,7 @@ def _settle(client, case_id, timeout):
         revision = analysis_snapshot.revision(case_id)
         payments |= {int(writer): item.position for item in number_question.candidates(case_id, revision) for writer in item.writers}
         _ok(client.get("/api/graph", params={"case_id": case_id}), "graph")
-        if not service.wait_idle(max(0, deadline - time.monotonic())):
+        if not service.wait_idle(max(0, deadline - time.monotonic())) or time.monotonic() >= deadline:
             broken.append(("questions_timeout", False))
             break
         if analysis_snapshot.revision(case_id) == revision:
@@ -145,7 +152,7 @@ def answer(client, case_id, case, contents, *, timeout=1800):
     review itself said no; any other end is no answer of the review, and its reason stands in ``review_path``. A question whose
     review said no joins nothing, and a step it opened is as it was before the questions."""
     for name in case["files"]:
-        _import(client, case_id, name, contents[name], timeout)
+        _import(client, case_id, name, contents[name], min(timeout, FILE_SECONDS))
     for account in case["books"]:
         _ok(client.post("/api/main-accounts", json={"case_id": case_id, "account": account}), "main_account")
     names = {row["source_id"]: row["filename"] for row in db.q_raw(

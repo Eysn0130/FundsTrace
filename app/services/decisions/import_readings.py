@@ -92,6 +92,11 @@ def _prove(region, roles, combination, factors):
     """The balance proof of the region with each money column scaled by `factors`."""
     from . import import_queue
 
+    # Reuse the balance rule's physical keys both at preview and at re-verification.
+    if combination.direction is not None:
+        region = import_queue._declared_flags(region)
+        if region is None:
+            return None
     rows = []
     for index in range(len(region.rows)):
         row = {column: texts[index] for column, texts in region.cells.items()}
@@ -479,6 +484,8 @@ def header_row(rows, profile):
 
     Two rows or two columns that could both be meant leave it open. This gives no
     column a use: that stays with the rules and the questions."""
+    from . import import_queue
+
     written = {number: {column: str(text).strip() for column, text in cells.items()
                         if text is not None and str(text).strip()} for number, cells in sorted(rows.items())}
     written = {number: cells for number, cells in written.items() if cells}
@@ -501,6 +508,13 @@ def header_row(rows, profile):
                 for above, cells in written.items() if above < number):
             continue
         body = [cells for below, cells in written.items() if below > number]
+        # _named uses the current ordinary reading. Use the same key for
+        # both the row checks and the complete balance equation.
+        flags = import_queue._proof_flags(names, uses, True, lambda column: (row.get(column) for row in body))
+        if flags is None:
+            continue
+        for column, values in flags.items():
+            body = [{**row, column: value} for row, value in zip(body, values, strict=True)]
         scales = {n: table_import._header_parts(name, profile)[1] for n, name in names.items()}
         wanted = ("trade_time",) if money else ("amount",)
         readings = [(n, field) for n, name in names.items() if n not in uses for field in wanted

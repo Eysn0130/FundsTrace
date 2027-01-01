@@ -313,6 +313,43 @@ def meant(facts, others):
     return [name for name in _named_in(facts.question, {*others, *facts.own})[0] if name not in facts.own]
 
 
+# A single payee and one specifically titled agreement. Neither a partial
+# title nor a generic reference to 合同款 identifies a contract.
+_CONTRACT_PAYMENT = re.compile(
+    r"(?:请问|请|查一下|帮我查|本方|他|她|一共|总共|实际)*(?:支付|付|转|汇|打)给了?"
+    r"(?P<person>[^，,。；;？?《》]{2,60}?)的(?P<quote>《)?(?P<title>[一-鿿]{2,30}(?:合同|协议))(?(quote)》)款项?"
+    r"(?:共计|总共|合计|一共|有|是|为)*多少(?:钱|元)?[？?。]*")
+
+
+def _contract_payment(facts, request, known, others, run):
+    """Keep a supplier's receipts separate from the amount attributable to a named agreement."""
+    from .canvas_flows import plain
+    title, person = request["title"], request["person"]
+    payee = canvas_pairs._surfaces({name for name in (*others, *facts.own) if person in name}).get(person)
+    proof, names = library.contract_parties(known, title)
+    if not payee or payee in facts.own:
+        note = f"无法唯一核实所问收款方，不能确认{title}款的金额。请提供完整的收款方户名。"
+    else:
+        different = "所问收款方与资料列明的双方名称均不相同。" if names and payee not in names else ""
+        note = (f"{different}无法确认付给{plain(payee)}的款项中有多少属于{title}款。"
+                "以下按收款方列出流水，仅供核对。")
+    block = proof + "\n\n" + note
+    facts.used = True
+    facts.documents.append(block)
+    facts.blocks.append(block)
+    facts.settled.add(block)
+    if not payee or payee in facts.own:
+        return
+    before = len(facts.searches)
+    run("case_db_summary", {"payee": payee})
+    for one in facts.searches[before:]:
+        if dict(one.holds()) == {"payee": payee} and one.days is None and not one.timed:
+            facts.settled.add(one.block)
+            return
+    facts.blocks.append("这次未能完整核对收款方的流水，请重新查账。")
+    facts.settled.add(facts.blocks[-1])
+
+
 def settle(case, facts, run, sides, stands):
     """Reads what the papers say of the payments asked for, and the books for the same, and sets `facts.against`.
     `stands(payer, payee, amount, currency)` counts the payments that way and gives the times of those of that amount."""
@@ -326,6 +363,11 @@ def settle(case, facts, run, sides, stands):
     if not papers and not _CLAIM.search(question):
         return
     known = library.documents(case)
+    if not facts.pieces and (request := _CONTRACT_PAYMENT.fullmatch(re.sub(r"\s+", "", question))):
+        if known is not None:
+            library.remember(facts, case, known.grant)
+        _contract_payment(facts, request, known, sides(), run)
+        return
     if known is None or not known and not papers and not _CLAIM.search(question):
         return
     others = sides()

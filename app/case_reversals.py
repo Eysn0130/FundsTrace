@@ -9,7 +9,7 @@ observations still name one original unambiguously, ``_ended_pairs`` uses the re
 The finding is derived, never part of what an import read: ``event_resolution.rebuild`` clears it and finds it
 again after every import, withdrawal and restore, so it does not depend on the order of the imports, and a pair
 ends when one of its files leaves. ``case_reversals`` holds the flows concerned: ``paired`` ones leave
-``source_effective_flows`` (db.py), as the rows of a pair within one file never enter it; the others count and
+``source_effective_flows`` (db.py). A disputed same-table pair can enter it under the original links. The others count and
 bear the yellow dot.
 
 A file is one table: each member of an archive or a folder, and each sheet of a workbook, is one, as where the same
@@ -30,11 +30,11 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
-from . import balance_chain, counterparty, db, table_amount_sign as sign, two_ended_reversals as endpoints
+from . import balance_chain, counterparty, db, table_amount_sign as sign, transaction_time, two_ended_reversals as endpoints
 from .principal_ledger import KNOWN_CURRENCIES
 from .source_ledger import open_currency_twins_sql, settled_flows_sql
 from .table_archive import DIRECTORY_ORIGINAL
@@ -65,6 +65,12 @@ def _marked(case_id):
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
             contains(r.details_json,'{sign.RETURNED_PARTY}') proposed,
+            contains(r.details_json,'"reversal_support"') retained,
+            r.reason_code='{sign.PAIRED}' ledger_pair,
+            json_extract_string(r.details_json,'$.source_time_evidence') clocks,
+            json_extract_string(r.details_json,'$.source_time_evidence_limited') limited,
+            try(json_extract_string(p.readings_json,'$.amount_sign')='amount-sign-reading-v32') former,
+            r.reason_code='{sign.PAIRED}' and json_extract_string(r.details_json,'$.reported_status')='unknown' opaque,
             coalesce(try(json_extract_string(p.readings_json,'$.return_interval'))
                      in ('{endpoints.READING}','{endpoints.RANGE_READING}','{endpoints.POSITION_READING}'),false) current_return
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
@@ -116,13 +122,46 @@ def _ledger_pairs(case_id, marked):
     for row in alone:
         row["cites"] = row["role"] == "reversal" and not row["offset"] and bool(sign._serial(row["original_number"]))
     accounts = _accounts(case_id, keys, alone, kept, idle)
+    supports = {}
+    if any(row["retained"] or row["former"] for row in kept):
+        from . import reversal_support
+        # An old table alone keeps its interpretation, with no original read.
+        reversal_support.read_originals(case_id, {r["source_id"] for r in kept if r["former"]
+                                                 and keys.get(r["own"], r["own"]) in accounts})
+        supports = {(leg["source_id"], leg["record_no"]): leg
+                    for pair in reversal_support.saved_pairs(case_id) for leg in pair}
+    seen = {}
+    for row in kept:
+        row["support"] = supports.get((row["source_id"], row["record_no"]))
+        # No flow yet exists when both files withheld both rows. A common
+        # print warrants comparing the recorded claims, not reading an
+        # additional original. Leave the original-access gate above intact.
+        if row["ledger_pair"] and row["time"] and row["amount"]:
+            own = keys.get(row["own"], row["own"])
+            key = own, row["currency"], row["amount"], row["role"], _posting_clock(row)
+            if seen.setdefault(key, _file(row)) != _file(row):
+                accounts.add(own)
+    # A disputed pair may now be the only table left. Reconsider its existing links too.
+    accounts.update(keys.get(row["own"], row["own"]) for row in kept
+                    if row["support"] and row["support"]["id"] is not None)
     if not accounts:
         return {}
     found, facts = {}, _facts(case_id, keys, accounts, kept, alone, idle)
     _tell_strange(case_id, facts, keys)
     _tell_elsewhere(case_id, facts, keys)
+    _mixed_clock_precision(case_id, facts)
     taken = {}
-    books = [_pairs(facts[book]) for book in sorted(facts)]
+    books = []
+    for book in sorted(facts):
+        # A file's wall clock is never an instant in a different file.
+        # Partition before ordering, balance checks and number selection.
+        domains, unplaced = defaultdict(list), []
+        for fact in facts[book]:
+            if fact["idle"] and fact.get("limited"):
+                unplaced.append(fact)
+            else:
+                domains[fact["basis"]].append(fact)
+        books.extend(_clock_books(case_id, domains, unplaced))
     for certain in (True, False):
         for book in books:
             # A posting listed under two own numbers stands in both books: what one book paired pairs with nothing else.
@@ -578,7 +617,7 @@ def _ended_between(case_id, pairs):
 # Direct-party rows retain the same endpoint and denial evidence under
 # the printed hour, direction and scoped currency readers. Keep unknown
 # future versions out of this ruling until their evidence is qualified.
-_ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33, 34, 35))
+_ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33, 34, 35, 36, 37))
 
 
 def _ended_links(case_id, observations, *, questions=None, intermediate=(), compare_prints=False):
@@ -617,7 +656,7 @@ def _ended_links(case_id, observations, *, questions=None, intermediate=(), comp
                 links[flow["id"]].append(link)
                 continue
             if (link["disposition"] not in ("imported", "duplicate")
-                    or readings.get(sign.RECEIPT_KEY) != "amount-sign-reading-v31"
+                    or readings.get(sign.RECEIPT_KEY) not in {"amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33"}
                     or readings.get("table_structure") not in _ENDED_READINGS and not (registered or earlier_print)
                     or role not in (None, "reversal") or not endpoints.admitted(
                         flow, details, role == "reversal", intermediate=flow["id"] in intermediate)
@@ -996,7 +1035,7 @@ def _may_be(fact, amount, at, any_day=False):
         return True
     back = datetime.fromisoformat(fact["time"]).replace(tzinfo=None)
     timed = not fact["midnight"] and at.time() != time.min
-    return (at.date() <= back.date() and (any_day or back.date() <= at.date() + timedelta(days=sign.ADJACENT_DAYS))
+    return (at.date() <= back.date() and (any_day or (back.date() - at.date()).days <= sign.ADJACENT_DAYS)
             and (not timed or at <= back))
 
 
@@ -1166,21 +1205,156 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
     for row in (*kept, *idle, *(row for row in alone if (row["source_id"], row["record_no"]) not in met)):
         own, record = keys.get(row["own"], row["own"]), (row["source_id"], row["record_no"])
         if own in accounts and row["time"] and row["amount"]:
-            books[own, row["currency"] or "CNY"].append(_fact(
-                **{key: row[key] for key in ("currency", "amount", "sign", "flag", "time", "midnight", "balance", "number", "held",
+            basis, stamp = _posting_clock(row)
+            books[own, row["currency"] or ""].append(_fact(
+                **{key: row[key] for key in ("currency", "amount", "sign", "flag", "balance", "number", "held",
                                              "owed", "chain_balance", "sub", "counter_name", "original_number", "reason")},
+                basis=basis, time=stamp, printed_time=row["time"], midnight=row["midnight"] and basis != "utc",
+                ledger_pair=row["ledger_pair"],
+                limited=row["limited"],
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
                 sources={_file(row)}, told={_file(row)}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
+                support=row.get("support"), opaque=row["opaque"] and not row.get("support"),
+                doubt="asked" if row.get("support") and row["support"]["pending"] else None,
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
     _part_copied_flags(books, copied)
+    # Only another print can establish a missing unit. A mere opposite
+    # posting in a known currency cannot supply it. Two unresolved
+    # headings do not prove the same unit across separate statements.
     _name_currencies(books)
+    for key in [book for book in books if not book[1]]:
+        del books[key]
     # One ledger is money held or money owed whole: what the table of one file shows is so in the others.
-    owing = {(keys.get(row["own"], row["own"]), row["currency"] or "CNY") for row in (*kept, *alone) if row["owed"]}
+    owing = {(keys.get(row["own"], row["own"]), row["currency"] or "") for row in (*kept, *alone) if row["owed"]}
     for book, facts in books.items():
         if book in owing or any(fact["owed"] for fact in facts):
             for fact in facts:
                 fact["owed"] = True
     return books
+
+
+def _clock_books(case_id, domains, unplaced):
+    """A rival from another domain may veto an exclusion but never form a pair.
+
+    An independently returned payment cannot also compete for a different
+    return. Resolve ordinary claims before opening any held source positions.
+    Reuse each result unless a proven claim actually removed a competitor.
+    """
+    if len(domains) <= 1:
+        return [_pairs(group, case_id=case_id, unplaced=unplaced) for group in domains.values()]
+    rivals = {basis: [f for key, rows in domains.items() if key != basis for f in rows
+                      if not f["idle"] and not f["kept"] and not sign._says(f)] for basis in domains}
+
+    def propose(group, other):
+        # Maintain a separate page order, copy set and decision for this
+        # offer. Original links are changed only once, after reconciliation.
+        actions = []
+        selection = _pairs([dict(f) for f in group], case_id=case_id, unplaced=unplaced,
+                           other_clocks=other, deferred=actions)
+        return selection, actions
+
+    initial = {basis: propose(group, rivals[basis]) for basis, group in domains.items()}
+    claims = {}
+    for basis, group in domains.items():
+        originals = {f["record"]: f for f in group}
+        supports = {link: f for f in group for link in f["rows"]}
+        for link, value in initial[basis][0].items():
+            if value[0] != "reversed" or not value[1] or not value[4]:
+                continue
+            paid, back = supports.get(link), originals.get(value[2:4])
+            if not paid or not back or paid["kept"] or (back["kept"] and not back.get("support")):
+                continue
+            # A number alone proves nothing. The complete pairing and
+            # surviving registration must also identify this physical copy.
+            if (sign._one_number(paid, back)
+                    or back["original_number"] == paid["number"] and sign._serial(paid["number"])):
+                claims[link] = basis, value
+    selected = initial.copy()
+    if claims:
+        waiting = _undecided(case_id, set().union(*(value[4] for _, value in claims.values())))
+        claims = {link: pair for link, pair in claims.items() if not pair[1][4] & waiting}
+        for basis, group in domains.items():
+            other = [f for f in rivals[basis] if not f["rows"] or not all(link in claims for link in f["rows"])]
+            if len(other) != len(rivals[basis]):
+                selected[basis] = propose(group, other)
+        # A dependency on another tentative decision cannot remove a
+        # competitor. Fall back to the unfiltered offers on any drift.
+        if any(selected[basis][0].get(link) != value for link, (basis, value) in claims.items()):
+            selected, claims = initial, {}
+    for _, actions in selected.values():
+        for publish in actions:
+            publish()
+    if any(selected[basis][0].get(link) != value for link, (basis, value) in claims.items()):
+        # Abort the enclosing import transaction if its source positions
+        # changed during reinstatement. Never publish a half-rebuilt case.
+        raise ValueError("冲正所依据的原行已改变，未能核实其余候选。")
+    return [result for result, _ in selected.values()]
+
+
+def _mixed_clock_precision(case_id, books):
+    """Narrow only from matching transaction cells on every active print.
+
+    The stored day can be a bounded hour. A stored zero second need not
+    mean the whole minute. Keep the original fact and its printed clock.
+    """
+    from . import table_time_formats, time_precision
+
+    wanted = []
+    keys = set()
+    for group in books.values():
+        if len({f["basis"] for f in group}) < 2:
+            continue
+        for fact in group:
+            if not fact["time"] or not fact["time"].endswith(":00"):
+                continue
+            positions = {key for key, _ in fact["rows"]} or {fact["record"]}
+            keys.update(positions)
+            wanted.append((fact, positions))
+    if not wanted:
+        return
+    records = {(r["source_id"], r["record_no"]): r for r in db.q_raw("""
+        select r.source_id,r.record_no,json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+            json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+        from import_records r join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) k
+        using(source_id,record_no) where r.case_id=?""", [*zip(*keys), case_id])}
+
+    def width(row, fact):
+        raw = row.get("time_evidence")
+        if row.get("time_evidence_limited") or not table_time_formats.validate_source_time_evidence(raw):
+            return None
+        if fact["midnight"] and fact["basis"] != "utc":
+            return time_precision.bounded_hour(fact["time"], row)
+        cells = time_precision.transaction_cells(json.loads(raw))
+        if fact["basis"] == "utc":
+            expected = datetime.fromisoformat(fact["time"]).isoformat(timespec="microseconds") + "Z"
+            if {c["utc"] for c in cells} != {expected}:
+                return None
+        elif {c["wall_clock"] for c in cells if c["wall_clock"]} != {fact["time"]}:
+            return None
+        if time_precision.writes_seconds(row, stamp=fact["time"]):
+            return "second"
+        return None
+
+    for fact, positions in wanted:
+        widths = {width(records.get(key, {}), fact) for key in positions}
+        if widths == {"second"}:
+            fact["interval_seconds"] = True
+        elif len(widths) == 1 and None not in widths:
+            fact["interval_hour"] = widths.pop()
+
+
+def _posting_clock(row):
+    """Use only the retained instant or the matching transaction cell. Never zone a bare wall time."""
+    if leg := row.get("support"):
+        return transaction_time.basis(leg), transaction_time.text(transaction_time.clock(leg))
+    from . import table_time_formats, time_precision
+    raw = row["clocks"]
+    if raw and not row["limited"] and table_time_formats.validate_source_time_evidence(raw):
+        cells = time_precision.transaction_cells(json.loads(raw))
+        matches = {cell.get("utc") for cell in cells if cell.get("wall_clock") == row["time"]}
+        if len(matches) == 1 and (instant := matches.pop()):
+            return "utc", transaction_time.text(transaction_time.parsed(instant).replace(tzinfo=None))
+    return "unqualified", row["time"]
 
 
 def _of_class(rows, flows, own, keys, said, eligible):
@@ -1199,6 +1373,10 @@ def _of_class(rows, flows, own, keys, said, eligible):
     if words:
         # As the row writes it: a minus counted by its flag is a plus among the flows.
         fact.update({key: words[0][key] for key in ("flag", "sign", "held")})
+        if any(word["role"] == "reversal" for word in words):
+            fact["precise"] = all(endpoints.precise(flows[first["flow_id"]], {
+                "source_time_evidence": word["clocks"], "source_time_evidence_limited": word["limited"]})
+                for word in words if word["role"] == "reversal")
     fact.update(rows=[((link["source_id"], link["record_no"]), link["flow_id"]) for link in rows],
                 sources={_file(link) for link in rows}, own=own,
                 told={_file(row) for row in words if row["role"] == "reversal" or row["offset"] or row["reversed"]},
@@ -1251,7 +1429,20 @@ def _name_currencies(books):
     currency alone stands among those who name it. Where nothing proves the likeness, the pair moves all the same,
     so that it is asked about as it is between two files of one currency: a row goes only if nothing beside it is of
     its amount."""
-    unread = [key for key in books if key[1] not in KNOWN_CURRENCIES]
+    from .currency_twin_proof import open_spelling_sql
+
+    # Use the same veto as open_currency_twins_sql. A denial, a metal or
+    # another named unit cannot borrow a currency from a matching print.
+    spellings = {unit for _, unit in books if unit and unit not in KNOWN_CURRENCIES}
+    if not spellings:
+        return
+    eligible = {row["unit"] for row in db.q_raw(f"""
+        select unit from (select unit,upper(trim(unit)) written from unnest(?::varchar[]) t(unit))
+        where written<>'' and {open_spelling_sql('written')}""", [sorted(spellings)])}
+    # The legacy "??" control is an already booked copy. It requires
+    # an exact numbered print with both balances of a known pair,
+    # and never supplies the unit of a held pair itself.
+    unread = [key for key in books if key[1] in eligible or key[1] == "??"]
     if not unread:
         return
     told = defaultdict(list)
@@ -1270,7 +1461,13 @@ def _name_currencies(books):
 
     def named(own, fact, sole):
         met = [(currency, other) for currency, other in told.get((own, fact["time"][:10], fact["amount"]), ())
-               if (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]]
+               if fact["basis"] == other["basis"] and (fact["kept"] or other["kept"]) and not fact["sources"] & other["sources"]]
+        if fact["currency"] == "??":
+            return {currency for currency, other in met if not fact["kept"] and fact["rows"] and other["kept"]
+                    and not fact["midnight"] and not other["midnight"] and _printed_whole(fact, other)
+                    and sign._serial(fact["number"]) and endpoints.whole(fact["number"])
+                    and fact["counter"] == other["counter"] and endpoints.whole(fact["counter"])
+                    and fact["sub"] == other["sub"] and fact["flag"] == other["flag"] and _alike(fact, other)}
         return ({currency for currency, other in met if one(fact, other)}
                 or {currency for currency, other in met if (fact["kept"] or sole) and _alike(fact, other)
                     and (fact["time"] == other["time"] or fact["midnight"] or other["midnight"])})
@@ -1305,7 +1502,7 @@ def _fact(**known):
 def _of_flow(flow, link, keys):
     """The fact of a flow, or None where it is no posting the pairing may read."""
     ends = {"in": ("payer_account", "payer_name"), "out": ("payee_account", "payee_name")}
-    amount, stamp = flow["amount"], flow["trade_time"]
+    amount, stamp = flow["amount"], transaction_time.clock(flow)
     if flow["counted"]:
         payer, payee = flow["payer_account"] or "", flow["payee_account"] or ""
         if payer == payee or flow["own"] not in (payer, payee):
@@ -1323,15 +1520,228 @@ def _of_flow(flow, link, keys):
         return None
     # A placeholder (-, 0, 无) names nobody, as in one file.
     account, name = account if counterparty.given(account) else "", name if counterparty.given(name, name=True) else ""
-    return _fact(currency=flow["currency"] or "CNY", amount=format(abs(amount), ".2f"), sign=mark, flag=flag, status=status,
-                 reason=reason, held=mark == "-" and flag is not None, time=stamp.isoformat(sep=" "),
+    return _fact(currency=flow["currency"] or "", amount=format(abs(amount), ".2f"), sign=mark, flag=flag, status=status,
+                 reason=reason, held=mark == "-" and flag is not None, time=stamp.isoformat(sep=" "), basis=transaction_time.basis(flow),
                  midnight=stamp.time().isoformat() == "00:00:00" and not flow["trade_time_utc"],
                  balance=None if flow["balance"] is None else format(flow["balance"], ".2f"), number=flow["trade_no"] or "",
                  counter=keys.get(account, account), counter_name=(name or "").strip(), sub=sign.subaccount(flow["card"]),
                  refund=sign.refund(flow["summary"] or ""), position=_position(link), record=(link["source_id"], link["record_no"]))
 
 
-def _pairs(facts):
+def _held_disputes(printed, copies, settled, other_clocks):
+    """Test provisional local pairs against unspent external originals, before excluding any short print."""
+    if not any(f.get("mate") and f["reversal"] for f in printed):
+        return set(), {}
+    ordered = [dict(f) for f in printed if id(f) not in copies]
+    for row, fact in enumerate(ordered):
+        fact["row"] = row
+        if fact["kept"] == "reversed" and fact.get("opaque"):
+            # A legacy "unknown" can be blank or pending. It can only
+            # trigger an evidence question, never publish a posting.
+            fact["doubt"] = "asked"
+    positions = {f["record"]: f["row"] for f in ordered}
+    held = [f for f in ordered if f["kept"]]
+    free = [f for f in ordered if not f["kept"] and not f["idle"] and not sign._says(f)
+            and not any(settled.get(link, (None, False))[1] for link in f["rows"])]
+    if not free and not other_clocks:
+        return set(), {}
+    sign._by_subaccount(ordered)
+    owing = {("", f["row"]) for f in ordered if f["owed"]}
+    facts = [f for f in ordered if not f["idle"]]
+    ledgers = sign._Ledgers(facts, {}, owing)
+    taken = {("", f["row"]) for f in held}
+    candidates = defaultdict(dict)
+    for back in held:
+        mate = back.get("mate")
+        if (back["reversal"] and mate and not mate["reversal"] and mate["record"] in positions
+                and mate["partner"] == back["record"]):
+            candidates[frozenset(back["sources"])][("", back["row"])] = positions[mate["record"]]
+    disputed, named = set(), {}
+    for sources, pairs in candidates.items():
+        # The original selector has already considered its own rows. An unrelated
+        # file cannot reopen its historical answer by changing the case policy.
+        external = [f for f in free if f["sources"] - sources]
+        elsewhere = [f for f in other_clocks if f["sources"] - sources]
+        if not external and not elsewhere:
+            continue
+        refused = sign._of_waiting([*held, *external], (), ledgers, pairs, taken,
+                                   case_projection=True, other_clocks=elsewhere)
+        for key in refused:
+            back, paid = ordered[key[1]], ordered[pairs[key]]
+            disputed.update((back["record"], paid["record"]))
+            if not (back.get("support") and paid.get("support")):
+                continue
+            # Invalidating the old choice is not proof of a new one. Only
+            # an unambiguous issued number can propose a replacement here.
+            number = back["original_number"] or back["number"]
+            if sign.placeholder_number(number):
+                continue
+            specific = [f for f in external if f["number"] == number and f["amount"] == back["amount"]
+                        and (back["original_number"] or sign._one_number(f, back))]
+            if len(specific) != 1 or len(_flows(specific[0])) != 1:
+                continue
+            available = [paid, back, *free]
+            selected = sign._told_pairs(available, ledgers)
+            if (selected.get(key) == specific[0]["row"] and not sign._of_waiting(
+                    available, (), ledgers, selected, case_projection=True, other_clocks=elsewhere)):
+                named[back["record"]] = specific[0]
+    claims = Counter(item["record"] for item in named.values())
+    return disputed, {key: item for key, item in named.items() if claims[item["record"]] == 1}
+
+
+def _shared_claims(originals):
+    """Each complete print contributes an edge, including prints that already share a live link."""
+    partners = defaultdict(set)
+    for leg in originals.values():
+        other = originals.get(leg["partner"])
+        if (leg["kept"] != "reversed" or not leg.get("ledger_pair") or not other
+                or other["kept"] != "reversal" or not other["ledger_pair"] or other["partner"] != leg["record"]):
+            continue
+        paid, back = (row.get("same", row)["record"] for row in (leg, other))
+        partners[paid].add(back)
+        partners[back].add(paid)
+    # Two prints of the same pair do not constitute another claim. A
+    # fork in either direction reopens all original positions at the fork.
+    return {key: choices for key, choices in partners.items() if len(choices) > 1}
+
+
+def _discharge_shared(shared, printed, copies, prints, found, other_clocks):
+    """A second, independently numbered return can free the original pair.
+
+    Never choose by file order. Require two separate identified payments,
+    a unique number for at least one return, and a complete one-to-one
+    answer from the ordinary case rules, including the waiting test.
+    """
+    if not shared:
+        return
+    ordered = [dict(f) for f in printed if id(f) not in copies]
+    by_amount, links = defaultdict(list), defaultdict(list)
+    for row, fact in enumerate(ordered):
+        fact["row"] = row
+        by_amount[fact["amount"]].append(fact)
+    for link, result in found.items():
+        if result[0] == "cited_rival":
+            links[link[1]].append(link)
+    sign._by_subaccount(ordered)
+    ledgers = sign._Ledgers([f for f in ordered if not f["idle"]], {},
+                            {("", f["row"]) for f in ordered if f["owed"]})
+    for back in ordered:
+        key = back["record"]
+        if not back["reversal"] or len(shared.get(key, ())) != 2:
+            continue
+        group = by_amount[back["amount"]]
+        if any(f["idle"] or f["midnight"] or f["offset"] for f in group):
+            continue
+        paid = [f for f in group if f["record"] in shared[key]]
+        returns = [f for f in group if f["reversal"]]
+        if (len(paid) != 2 or len(returns) != len(paid) or len(group) != len(paid) + len(returns)
+                or not all(sign._serial(f["number"]) and endpoints.whole(f["number"]) for f in group)
+                or any(not r["kept"] and (not r.get("precise") or r["status"] != sign.DECIDED) for r in returns)
+                or len({f["number"] for f in paid}) != 2 or len({f["number"] for f in returns}) != 2
+                or any(f["kept"] and not f.get("support") for f in group)):
+            continue
+        ids = {f["row"]: prints[f["record"]] if f["kept"] else _flows(f) for f in group}
+        if (any(len(values) != 1 for values in ids.values()) or len(set().union(*ids.values())) != len(group)
+                or any(found.get(link, (None, False))[1] for f in group for link in f["rows"])):
+            continue
+        selected = sign._told_pairs(group, ledgers)
+        if len(selected) != len(group) or sign._of_waiting(
+                group, (), ledgers, selected, case_projection=True, other_clocks=other_clocks):
+            continue
+        matched = [(f, ordered[selected["", f["row"]]]) for f in returns]
+        if (any(p["record"] not in shared[key] or p["time"] >= r["time"] or not sign._same_party(p, r)
+                or ledgers.way(p) == ledgers.way(r) for r, p in matched)
+                or not any(sign._one_number(p, r) and not r["original_number"] for r, p in matched)):
+            continue
+        for reversal, payment in matched:
+            together = ids[reversal["row"]] | ids[payment["row"]]
+            for fact, partner, role in ((reversal, payment, "reversal"), (payment, reversal, "reversed")):
+                flow_id, = ids[fact["row"]]
+                for link in links[flow_id] if fact["kept"] else fact["rows"]:
+                    found[link] = (role, True, *partner["record"], together)
+
+
+def _project_held(case_id, originals, disputed, prints, found):
+    """A question belongs to a case revision. Only verified positions acquire permanent source links."""
+    from . import source_ledger
+    # Build the complete live index *before* allocating anything. An
+    # unlinked receipt can sort before the source that already owns the ID.
+    # Different written clocks or balances can prove one claim without
+    # being interchangeable observations. Only offer exact held prints
+    # for reuse. Ordinary links still need the writer's own proof check.
+    ordinary = {key: set(ids) for key, ids in prints.items()}
+    stored = defaultdict(set)
+    for leg in originals.values():
+        if (support := leg.get("support")) and support["id"] is not None:
+            key = leg.get("same", leg)["record"]
+            prints[key].add(support["id"])
+            stored[key, endpoints.print_identity(support)].add(support["id"])
+    for first in originals.values():
+        other = originals.get(first["partner"])
+        if (first["kept"] != "reversed" or not other or other["partner"] != first["record"]
+                or other["kept"] != "reversal"):
+            continue
+        pair = first, other
+        active = [leg.get("same", leg) for leg in pair]
+        contested = any(leg["record"] in disputed for leg in active)
+        anchored = all(leg.get("support") for leg in pair)
+        if contested and anchored:
+            copies = {leg["record"][1]: ordinary.get(main["record"], set())
+                      | stored[main["record"], endpoints.print_identity(leg["support"])]
+                      for leg, main in zip(pair, active)}
+            source_ledger.reopen_held(case_id, [leg["support"] for leg in pair], copies)
+        for leg, main in zip(pair, active):
+            flow_id = leg["support"]["id"] if anchored else None
+            if contested:
+                role = "cited_rival" if flow_id is not None else "unproved_return"
+                found[leg["record"], flow_id] = (role, False, *leg["partner"], set())
+                if flow_id is not None:
+                    prints[main["record"]].add(flow_id)
+                    stored[main["record"], endpoints.print_identity(leg["support"])].add(flow_id)
+            elif flow_id is not None:
+                found[leg["record"], flow_id] = (leg["kept"], True, *leg["partner"], set())
+
+
+def _named_originals(originals, named, prints, found):
+    """Reassign a return only after both original positions have verified links. Preserve the old status question."""
+    for key, candidate in named.items():
+        back = originals[key]
+        released = originals[back["partner"]]
+        if (not all(f.get("support") and f["support"]["id"] is not None for f in (released, back))
+                or len(prints[key]) != 1 or len(prints[released["record"]]) != 1):
+            continue
+        returned = back["support"]["id"]
+        previous = released["support"]["id"]
+        paired_ids = _flows(candidate) | {returned}
+        if len(paired_ids) != 2 or previous in paired_ids:
+            continue
+        for link, value in list(found.items()):
+            if value[0] != "cited_rival":
+                continue
+            if link[1] == returned:
+                found[link] = ("reversal", True, *candidate["record"], paired_ids)
+            elif link[1] == previous:
+                if link[0] == released["record"] and released["support"]["pending"]:
+                    found[link] = ("reopened_status", False, *key, set())
+                else:
+                    del found[link]
+        for link in candidate["rows"]:
+            found[link] = ("reversed", True, *key, paired_ids)
+
+
+def _unplaced_rival(back, paid, rivals, ledgers):
+    """An unreadable rival clock cannot give a date, an order or an exclusion."""
+    if (not rivals or not back["reversal"] or paid["idle"] or sign._says(paid)
+            or sign._one_number(paid, back) or ledgers.returned(paid, back)
+            or back["original_number"] and back["original_number"] == paid["number"]):
+        return False
+    return any(r["amount"] == back["amount"] and sign._may_be_one(r, back)
+               and (not r["sub"] or not back["sub"] or r["sub"] == back["sub"])
+               and (sign._read(r, {}) != ledgers.way(back) or r["sign"] != back["sign"])
+               for r in rivals)
+
+
+def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
     """{(record, its flow): (role, paired, partner's source, partner's record, flows of the pair)} of one book."""
     printed = _in_order(facts)
     facts, idle = [fact for fact in printed if not fact["idle"]], [fact for fact in printed if fact["idle"]]
@@ -1351,6 +1761,10 @@ def _pairs(facts):
     # What a balance or a number proves goes first, so that no lesser likeness takes its place. A pair that nothing
     # proves is asked about once, of its reversal where that is printed again.
     known, asked = sorted(zip(known, covered), key=lambda item: not item[0]["reversal"]), set()
+    # Establish copy identities first. An open competitor defeats the
+    # local exclusion for the original and every print that borrowed it.
+    originals_in_order = printed
+    prints, matches = defaultdict(set), []
     for certain in (True, False):
         for posting, files in known:
             for fact in by_day.get((posting["time"][:10], posting["amount"]), ()):
@@ -1369,8 +1783,11 @@ def _pairs(facts):
                     asked |= {posting["record"], posting["partner"]}
                 gone.add(id(fact))
                 files |= fact["sources"]
-                for row in fact["rows"]:
-                    found[row] = (posting["kept"], certain, *(posting["partner"] if certain else posting["record"]), _flows(fact))
+                matches.append((posting, fact, certain))
+                if certain:
+                    prints[posting["record"]].update(_flows(fact))
+        if certain:
+            copies = gone.copy()
     facts = [fact for fact in facts if id(fact) not in gone]
     if any((sign._says(fact) or fact["reversed"]) and not fact["kept"] for fact in facts):
         printed = [fact for fact in printed if id(fact) not in gone]
@@ -1383,7 +1800,14 @@ def _pairs(facts):
         doubts, rivals, apart = {}, {}, {*answered, *never, *unclear}
         paired = sign._told_pairs(facts, ledgers, apart, doubts, idle, rivals)
         # One that may as well take back another row takes back none, as in one file, and another may then take its payment.
-        while paired and (fresh := sign._of_waiting(facts, idle, ledgers, paired, {*answered, *never})):
+        while paired:
+            fresh = sign._of_waiting(facts, idle, ledgers, paired, {*answered, *never},
+                                      case_projection=True, other_clocks=other_clocks)
+            if unplaced:
+                fresh.update(key for key, partner in paired.items()
+                             if _unplaced_rival(printed[key[1]], printed[partner], unplaced, ledgers))
+            if not fresh:
+                break
             apart |= fresh
             unclear |= fresh
             doubts.clear()
@@ -1428,6 +1852,36 @@ def _pairs(facts):
             if mark not in paired and not fact["kept"] and not _answered(fact, other):
                 for row in fact["rows"]:
                     found[row] = ("reversal", False, *other["record"], _flows(fact) | _flows(other))
+    # Only an unspent payment can dispute the held pair. No local proof
+    # propagates to another document before this check has finished.
+    if originals:
+        disputed, named = _held_disputes(originals_in_order, copies, found, other_clocks)
+        shared = _shared_claims(originals)
+        for key, choices in shared.items():
+            disputed.add(key)
+            disputed.update(choices)
+        # Only a one-to-one answer may move a return to a different
+        # payment. The first copy's partner cannot speak for all prints.
+        named = {key: value for key, value in named.items() if key not in shared and originals[key]["partner"] not in shared}
+        for posting, fact, certain in matches:
+            for row in fact["rows"]:
+                if posting["record"] in disputed:
+                    found[row] = ("cited_rival", False, *posting["record"], set())
+                else:
+                    partner = posting["partner"] if certain else posting["record"]
+                    found[row] = (posting["kept"], certain, *partner, _flows(fact))
+        # An active copy can already be covered by a numbered pair. Its
+        # counterpart is evidence in the preliminary check, but only the
+        # final decision may create links or assign a different return.
+        def publish():
+            _project_held(case_id, originals, disputed, prints, found)
+            _named_originals(originals, named, prints, found)
+            _discharge_shared(shared, originals_in_order, copies, prints, found, other_clocks)
+
+        if deferred is None:
+            publish()
+        else:
+            deferred.append(publish)
     return found
 
 
@@ -1488,7 +1942,15 @@ def _printed_whole(reversal, fact):
                 and None not in (reversal["balance"], fact["balance"]) and reversal["balance"] == fact["balance"])
 
 
+def _same_member_row(left, right):
+    return all(left[key] == right[key] for key in ("member_path", "member_sha256", "position", "proof"))
+
+
 def _same_posting(first, second):
+    # A second registration of exactly this physical row and proof adds
+    # support even when neither print gives a number or balance.
+    if first.get("support") and second.get("support") and _same_member_row(first["support"], second["support"]):
+        return True
     # A balance written 0 is no evidence of one.
     return bool(first["balance"] and Decimal(first["balance"]) and first["balance"] == second["balance"]
                 or first["number"] and first["number"] == second["number"] and not sign.placeholder_number(first["number"]))
@@ -1496,19 +1958,43 @@ def _same_posting(first, second):
 
 def _once(postings):
     """The kept-out postings, one of each that several files print, and the others."""
+    # A blank must not connect two contradictory balances through the
+    # first print encountered. Inspect the whole numbered set up front.
+    balances = defaultdict(set)
+    for posting in postings:
+        support = posting.get("support")
+        if support and support["print_key"] and support["balance"] is not None:
+            balances[support["print_key"]].add(support["balance"])
+    conflicts = {key for key, values in balances.items() if len(values) > 1}
     kept, doubles, by_clock = [], [], defaultdict(list)
     for posting in postings:
         met = by_clock[posting["time"], posting["amount"], posting["kept"]]
         same = next((other for other in met if not other["sources"] & posting["sources"]
-                     and _alike(other, posting) and _same_posting(other, posting)), None)
+                     and _alike(other, posting) and _same_posting(other, posting)
+                     and _compatible_held(other, posting, conflicts)), None)
         if same is None:
             kept.append(posting)
             met.append(posting)
         else:
-            same["sources"] |= posting["sources"]
+            # A preview of the claims must not widen the original set
+            # of sources consulted by the final matching pass.
+            same["sources"] = same["sources"] | posting["sources"]
             posting["same"] = same
             doubles.append(posting)
     return kept, doubles
+
+
+def _compatible_held(first, second, conflicts):
+    """Compare complete live readings before allowing one claim to have two source positions."""
+    left, right = first.get("support"), second.get("support")
+    if not left or not right:
+        # Preserve historical questions without lending a different
+        # clock spelling to an unverified journal.
+        return first["printed_time"] == second["printed_time"]
+    if _same_member_row(left, right):
+        return True
+    key = left["print_key"]
+    return key is not None and key == right["print_key"] and key not in conflicts
 
 
 def _undecided(case_id, flows, prints=None, retries=None):
@@ -1589,6 +2075,10 @@ def note(case_id, flow_id):
     if row is None:
         return None
     file = _name(case_id, row)
+    if row["role"] == "reopened_status":
+        return "冲正对应另一笔有相同编号的交易。本行的交易状态仍待核对，照常计入。"
+    if row["role"] == "unproved_return":
+        return "本案另有可能对应同一冲正的记录，原行依据不足，请回查原件。"
     if row["role"] == "cited_receipt":
         return "另一账簿在相同时刻写明了同一作用域的事件参考号，冲正关系待核对，本行照常计入。"
     if row["role"] == "cited_rival":
@@ -1602,6 +2092,8 @@ def note(case_id, flow_id):
     if row["paired"] and row["beside"] and row["endpoints"]:
         return (f"本行与{file}第 {row['source_row']} 行是同一对冲正，完整编号、收付双方及原行相符。"
                 "两条都保留原行，不计入统计和画布。")
+    if row["paired"] and row["beside"] and row["reason_code"] == sign.PAIRED:
+        return f"本行与同一份文件第 {row['source_row']} 行的冲正配对仍成立，两条都保留原行，不计入统计和画布。"
     if row["paired"] and row["beside"]:
         return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：摘要写明的编号在本案流水里都对不上，"
                 "按余额只有那一行对得上；两条都保留原行，不计入统计和画布。")

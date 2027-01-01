@@ -136,6 +136,7 @@ class Region(NamedTuple):
     postings: Mapping[int, Posting] | None = None
     # Veto only. An objection is not a settled direction or a proved step.
     balance_objections: frozenset[int] = frozenset()
+    structure_reading: bool | int = False
 
     @property
     def timed(self):
@@ -611,6 +612,7 @@ def _written(plan, member_path, header_row, last):
             details = record.get("details") or {}
             if (not result.get("currency") or not result.get("trade_no") or not result.get("self_account")
                     or not isinstance(result.get("amount"), Decimal) or result["amount"] <= 0
+                    or not table_import.table_question_scope.DETAILS.isdisjoint(details)
                     or any(key.endswith(("_question", "_asked_by")) for key in details)):
                 continue
             clock = {"time_evidence": details.get("source_time_evidence"),
@@ -715,6 +717,7 @@ def _load(session, member_path, header_row, last):
         plan = parsed[0].attrs.get("table_plan")
         if plan is None:
             raise Unavailable("region_not_in_preview")
+        reading = plan.get(structure.PLAN_FLAG, False)
         document = next((item for item in plan["documents"] if item["member_path"] == member_path
                          and header_row in (item.get("header_rows") or ())), None)
         member = next((item for item in plan["members"] if item["member_path"] == member_path), None)
@@ -785,7 +788,7 @@ def _load(session, member_path, header_row, last):
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
                   numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed_rows=timed,
                   written=written, accepted_rows=accepted, doubted=doubted, postings=postings,
-                  balance_objections=objections)
+                  balance_objections=objections, structure_reading=reading)
 
 
 def _read(binding, *, allow_committed=False, explain_source=False):

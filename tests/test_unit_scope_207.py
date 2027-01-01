@@ -10,7 +10,7 @@ from test_confirmed_totals import read, shown
 from test_cross_source_support import withdraw
 from test_folder_evidence import archive
 from test_mirror_pending_groups import export_import
-from test_ownership_scope_207 import all_surfaces, cold, receipt, respond, sheet_bytes
+from test_ownership_scope_207 import all_surfaces, cold, grouped, receipt, respond, sheet_bytes
 from test_signed_amount_direction import _csv, _import
 from test_unit_written_beside_the_table import HEAD, OWN, _rows
 
@@ -38,6 +38,7 @@ def test_one_sheet_has_no_unit(client, database, make_case):
     expected = 3, "375000.00", 3, "37.50"
     all_surfaces(client, case, OWN, expected, expected, None)
     assert "待认定 3 笔 CNY 37.50" in ask(case, party=OWN)
+    grouped(case, "unit", 3, "37.50")
     assert source_ledger.question_export_note(case).count("1 条记录金额单位待判定") == 1
     _, restored = export_import(client, case)
     cold(database, restored)
@@ -48,6 +49,7 @@ def test_one_sheet_has_no_unit(client, database, make_case):
     _, known = _import(client, case, "supplement.csv", _csv(explicit, [_rows(3)[1]]))
     cold(database, case)
     assert shown(read(client, f"/api/v1/cases/{case}/stats")["certainty"]) == (4, "375012.50", 2, "25.00")
+    grouped(case, "unit", 2, "25.00")
     assert shown(read(client, f"/api/v1/cases/{restored}/stats")["certainty"]) == expected
     assert withdraw(client, case, known["result"]) == 200
     cold(database, case)
@@ -209,6 +211,9 @@ def test_no_free_row_keeps_both_questions_beside_the_currency():
     assert scope.valid(details, first["source_row"])
     assert not scope.valid({**details, scope.OWNER: "1/file/6222000000000000041"}, first["source_row"])
     assert not scope.valid({**details, scope.SCALE: "2"}, first["source_row"])
+    for key, change in ((scope.ALSO_SCALE, {"table": True}), (scope.ALSO_SCALE, {"reason": None}),
+                        (scope.ALSO_OWNER, {"candidates": ["above", "stated"]}), (scope.ALSO_OWNER, {"candidates": [[]]})):
+        assert not scope.valid({**details, key: json.dumps({**json.loads(details[key]), **change})}, first["source_row"])
 
 
 def test_a_sheet_title_cannot_register_an_ownership_or_unit_question(client, database, make_case):
@@ -226,3 +231,43 @@ def test_a_sheet_title_cannot_register_an_ownership_or_unit_question(client, dat
     assert not source_ledger.open_questions(case)
     assert shown(read(client, base + "/stats")["certainty"]) == (4, "50.00", 0, "0.00")
     assert shown(read(client, "/api/account-registry/profile", case_id=case, account=OWN)["certainty"]) == (4, "50.00", 0, "0.00")
+
+
+def test_scale_reread_changes_only_certainty_and_can_return_to_the_earlier_receipt(client, database, make_case, monkeypatch):
+    from app.services import upgrade_reread
+    from test_printed_clock_118 import _before_hour_reading
+    from test_row_direction_answer import source
+    from test_upgrade_reread import revert_current, status
+
+    raw = sheet_bytes([("甲", [["单位：万元"], HEAD, *_rows()]), ("乙", [HEAD, *_rows(3)])])
+    case = int(make_case("previous scale receipt"))
+    with monkeypatch.context() as prior:
+        _before_hour_reading(prior, version=35, generation=124)
+        _, job = _import(client, case, "amounts.xlsx", raw)
+    old = job["result"]["source_id"]
+    cold(database, case)
+    earlier = receipt(client, case, old, raw)
+    assert earlier["readings"]["table_structure"] == "table-structure-reading-v35"
+
+    def split(cid):
+        stats = read(client, f"/api/v1/cases/{cid}/stats")
+        assert stats["flows"] == 6 and stats["amount_totals"] == [{"currency": "CNY", "amount": "375037.50"}]
+        return shown(stats["certainty"])
+
+    # Historical v35 has only the single anchor and no membership evidence.
+    historical = 5, "375025.00", 1, "12.50"
+    assert split(case) == historical
+    _, packaged = export_import(client, case)
+    assert upgrade_reread.run_pending()["reread"] == 1
+    cold(database, case)
+    new = source(database, case)
+    assert new != old
+    current = receipt(client, case, new, raw)
+    assert current["table_summary"]["currency_totals"] == earlier["table_summary"]["currency_totals"]
+    assert split(case) == (3, "375000.00", 3, "37.50")
+    assert [item["field"] for item in source_ledger.open_questions(case)] == ["unit"]
+    assert status(client, packaged)["state"] == "none" and split(packaged) == historical
+    assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"
+    cold(database, case)
+    assert source(database, case) == old and receipt(client, case, old, raw) == earlier
+    assert split(case) == historical and upgrade_reread.run_pending()["reread"] == 0

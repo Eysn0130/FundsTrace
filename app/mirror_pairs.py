@@ -160,7 +160,9 @@ from .table_import import _ISO_CURRENCIES
 # v92: recompute the time window from the transaction cells, without adjacent business clocks.
 # v93: reevaluate intervening charges on each distinct balance run, including
 # previously revived rows and seconds or offset conflicts on other receipts.
-POLICY = "ledger-mirror-pairs-v93"
+# v94: reopen cross-file reversal pairs when a pending posting could be
+# the original. This affects derived flows only, never a registered reading.
+POLICY = "ledger-mirror-pairs-v94"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)

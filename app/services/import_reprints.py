@@ -880,7 +880,7 @@ def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, 
     still = still_accounts(by_position, {by_position[pos]["self_account"] for positions in groups for pos in positions}, case, excluded)
     clock = lambda pos: second(by_position[pos], plan["records"][pos - 1]["details"])
     # A bank may print a reversal under the number, moment and side of what it takes back: no second print of it.
-    takes_back = lambda pos: any(sign.reversal(text) or sign.offset(text) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
+    takes_back = lambda pos: any(sign.reversal(text, later=True) or sign.offset(text, later=True) for text in (by_position[pos].get("summary"), by_position[pos].get("channel")) if text)
     # A balance that never follows its account brings no rows together.
     groups = [positions for positions in groups if by_position[positions[0]]["self_account"] not in still
               or all(overlap.stated_trade_no(by_position[pos]) for pos in positions)]
@@ -946,6 +946,12 @@ def adopt(plan, by_position, pos, facts, note):
             basis["duplicate_support"][OWN_NAME] = row.get("self_name") or ""
         # Where the detail has no room for these the row is that posting all the same.
         plain = table.table_structure_reading.detail(basis)
+        # A wide two-ended instruction can coexist with a duplicate receipt.
+        # Move its entire evidence out before considering optional descriptions.
+        separate = None
+        if "instruction_fields" in basis and len(plain.encode("utf-8")) > 1024:
+            separate = json.dumps(basis.pop("instruction_fields"), separators=(",", ":"), sort_keys=True)
+            plain = table.table_structure_reading.detail(basis)
         # The other party this row writes is read from ALSO_STATES, a cell of it that is not there as blank (counterparty_copies).
         counter = {"payer": "payee", "payee": "payer"}.get(_own_side(facts))
         if counter and taken.keys() & {counter + "_account", counter + "_name"}:
@@ -971,6 +977,8 @@ def adopt(plan, by_position, pos, facts, note):
                 del details[source_ledger.FIELD]
             else:
                 details[source_ledger.FIELD] = json.dumps(ledger, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if separate is not None:
+            details["instruction_fields"] = separate
         row.update(taken)
         details.update({"flow_sha256": table.flow_digest(row), table.table_structure_reading.DETAIL_FIELD: text})
     elif taken:
@@ -1127,7 +1135,7 @@ def _written(row, still=frozenset()):
     """What a row writes beside its own account, moment, amount and side (``posting_prints.agree``)."""
     other = "payee" if _own_side(row) == "payer" else "payer"
     balance, number = row.get("balance"), overlap._number_reading(overlap.stated_trade_no(row))
-    return {"own": {own_of(row)},
+    return {"own": {own_of(row)}, "instruction": row.get("_instruction_fields", ()),
             "number": number, "digits": overlap._merged(number), "account": row.get(other + "_account") or "", "name": row.get(other + "_name") or "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
@@ -1233,7 +1241,7 @@ def candidates(case, incoming, history, replays):
         return found
     columns = [[row["_source_row"] for row in wanted], [row.get("trade_time_utc") is not None for row in wanted],
                [row.get("trade_time_utc") or row["trade_time"] for row in wanted], [row["amount"] for row in wanted],
-               [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
+               [importer._currency_or(row.get("currency"), "CNY") for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
                [row.get("payee_account" if payer else "payer_account") or "" for row, payer in zip(wanted, paid)],
                paid, [overlap.stated_trade_no(row) for row in wanted]]
@@ -1424,7 +1432,8 @@ def _stating(case, priors, rows, excluded):
     found = {flow: [] for flow in priors}
     # The journal stands on the left: an import holds the right side of a join in memory (mirror_pairs._pair_sources).
     for entry in db.q_raw(f"""
-            select f.flow_id,f.source_id,f.source_row,json_extract_string(json_extract_string(r.details_json,
+            select f.flow_id,f.source_id,f.source_row,{overlap.INSTRUCTION_SQL} instruction_fields,
+                   json_extract_string(json_extract_string(r.details_json,
                        '$.{table.table_structure_reading.DETAIL_FIELD}'),'$.duplicate_support') support
             from import_records r
             join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
@@ -1433,6 +1442,8 @@ def _stating(case, priors, rows, excluded):
               and f.source_id not in (select unnest(?::varchar[]))
             order by f.flow_id,r.disposition<>'imported',f.source_id,r.member_path,r.source_row,r.record_no""", [case, sorted(priors), sorted(excluded)]):
         row, support = dict(priors[entry["flow_id"]]), json.loads(entry["support"] or "{}")
+        if entry["instruction_fields"]:
+            row["_instruction_fields"] = overlap.instruction_fields(entry["instruction_fields"])
         states = support.get(ALSO_STATES) or {}
         other = "payee" if _own_side(row) == "payer" else "payer"
         for field in {"trade_no", "balance", "summary", "channel", other + "_account", other + "_name", other + "_bank"} & set(
@@ -1602,6 +1613,9 @@ def _reason(mine, rows, told, others, timed, turned, sheets=False):
     """Why a row is the posting that ``rows`` state, or None (``posting_prints.agree_all``). ``told``, ``others``: the
     issued numbers no field reads. ``timed``: both write the second. ``turned()``: whether the account may have come
     back to the balance within the day or the minute. ``sheets``: see ``between_sheets``."""
+    if any(overlap.instruction_unknown(mine["instruction"], row["instruction"])
+           or overlap.instruction_conflict(mine["instruction"], row["instruction"]) for row in rows):
+        return None
     if any(meet_two_holders(mine["own"], row["own"]) for row in rows) or two_customers(mine, rows, told, others):
         return None
     account, accounts = mine["account"], posting_prints.joined(rows)["account"]
@@ -1660,9 +1674,8 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
     for pos in positions:
         row = by_position[pos]
         (basis, stamp), dated = same_ledger_repeat.moment(row)
-        first = stamp.replace(second=0, microsecond=0)
-        wanted[pos] = (row["self_account"], row.get("currency") or "CNY", _own_side(row) != "payer", basis == "utc", first,
-                       first + (dt.timedelta(days=1) if dated else dt.timedelta(minutes=1)))
+        wanted[pos] = (row["self_account"], importer._currency_or(row.get("currency"), "CNY"), _own_side(row) != "payer", basis == "utc",
+                       *interval_walk.span(stamp, dated))
     if not wanted:
         return set()
     spans = defaultdict(set)
@@ -1671,11 +1684,10 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
     totals = defaultdict(Counter)    # {span: {(instant, amount): times}}, the most of any one file
     files = defaultdict(lambda: defaultdict(Counter))
     for pos, row in by_position.items():
-        key = row.get("self_account"), row.get("currency") or "CNY", _own_side(row) == "payer", row.get("trade_time_utc") is not None
+        key = row.get("self_account"), importer._currency_or(row.get("currency"), "CNY"), _own_side(row) == "payer", row.get("trade_time_utc") is not None
         if key in spans and _own_side(row) and row.get("trade_time"):
             stamp = same_ledger_repeat.moment(row)[0][1]
-            day, minute = stamp.replace(hour=0, minute=0, second=0, microsecond=0), stamp.replace(second=0, microsecond=0)
-            for span in ((day, day + dt.timedelta(days=1)), (minute, minute + dt.timedelta(minutes=1))):
+            for span in (interval_walk.span(stamp, True), interval_walk.span(stamp, False)):
                 if span in spans[key]:
                     files[plan["records"][pos - 1]["member_path"]][(*key, *span)][stamp, Decimal(str(row["amount"]))] += 1
     for found in files.values():
@@ -1688,7 +1700,8 @@ def _turned_back(case, plan, by_position, positions, excluded=()):
                 unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi)
             select w.*,coalesce(v.trade_time_utc,v.trade_time) stamp,v.amount,count(*) times from w join flows v
               on v.self_account=w.own and v.currency=w.currency and (v.trade_time_utc is not null)=w.utc
-                and coalesce(v.trade_time_utc,v.trade_time)>=w.lo and coalesce(v.trade_time_utc,v.trade_time)<w.hi
+                and coalesce(v.trade_time_utc,v.trade_time)>=w.lo
+                and (w.hi is null or coalesce(v.trade_time_utc,v.trade_time)<w.hi)
             where v.case_id=? and v.payer_account is distinct from v.payee_account and (v.payer_account=v.self_account)=w.paid
               and exists (select 1 from flow_sources f where f.case_id=v.case_id and f.flow_id=v.id
                           and f.source_id not in (select unnest(?::varchar[]))) group by all""",
@@ -1767,7 +1780,7 @@ def balance_tells_nothing(case, by_position, positions, excluded=()):
 
     def slot(row, side):
         return (row.get("trade_time_utc") is not None, row.get("trade_time_utc") or row["trade_time"], Decimal(str(row["amount"] or 0)),
-                row.get("currency") or "CNY", row.get("self_account") or "", side)
+                importer._currency_or(row.get("currency"), "CNY"), row.get("self_account") or "", side)
     back = {slot(row, _own_side(row)) for row in by_position.values()}
     wanted = {pos: slot(by_position[pos], "payee" if _own_side(by_position[pos]) == "payer" else "payer") for pos in positions}
     utc, moment, amount, currency, own, side = map(list, zip(*wanted.values()))

@@ -309,6 +309,13 @@ def export_package(case_id):
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
                 metadata['materials']=material_metadata
+            # A legacy receipt is immutable. Keep verified ordinary readings separate,
+            # inside the same sealed metadata budget, with no original attachment.
+            if has_table_records:
+                from . import reversal_support
+                verified = reversal_support.packaged(case_id, MAX_PACKAGE_META_BYTES)
+                if verified:
+                    metadata[reversal_support.META] = verified
             if has_table_records and (kept := _own_sides_kept(con, case_id)):
                 metadata[OWN_SIDES_KEPT] = kept
             digests = {}
@@ -1264,7 +1271,7 @@ def _turned(flow, parties):
     return kept[0] != kept[1] and kept == (parties[1] or "", parties[0] or "")
 
 
-def _table_journals(check, paths, unlike, sealed, kept_sides):
+def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
     """Validate automatic-table journals independently of bank-feedback rules.
 
     A record's flow is the one its flow_sha256 names. Its parties are not derived from the declared cells
@@ -1307,27 +1314,50 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 _invalid("末行缺格 TAB 的编号原格超出已核表区")
     # The cell reading version each table source records (readings layer):
     # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
+    from .services import import_posting_overlap
     cell_readings = {}
+    instruction_readers = set()
     # A standalone table read by amount-sign reading v2 or later ran the
     # strict cancellation pairing on a copy (table_cancellations.resolve_strict):
     # its unresolved rows may keep that pairing's finding (review of 2668a06).
     strict_readers = set()
     from . import two_ended_reversals
+    from . import reversal_support
     endpoint_readers, endpoint_pairs = set(), two_ended_reversals.Pairs()
+    ledger_readers, former_readers, ledger_pairs = set(), set(), reversal_support.Pairs()
+    scoped_readers = set()
     from .table_amount_sign import RECEIPT_KEY as AMOUNT_SIGN_KEY, STRICT_READINGS
     if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
         for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
                 where row_kind='table_record' and {SOURCE_READINGS_COL} is not null""").fetchall():
             readings = json.loads(value)
+            if import_posting_overlap.posting_identity_version(value) >= 28:
+                instruction_readers.add(source_id)
             if reading := readings.get(table_import.CELL_READING_RECEIPT_KEY):
                 cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
             if readings.get(AMOUNT_SIGN_KEY) in STRICT_READINGS:
                 strict_readers.add(source_id)
+            if readings.get("table_structure") in ("table-structure-reading-v36", "table-structure-reading-v37"):
+                scoped_readers.add(source_id)
+            if reversal_support.former(readings, source_profiles[source_id]):
+                former_readers.add(source_id)
+            if reversal_support.registered(readings, source_profiles[source_id]):
+                ledger_readers.add(source_id)
             if two_ended_reversals.registered(readings, source_profiles[source_id]):
                 endpoint_readers.add(source_id)
+    operations = (dict(check.execute("select source_id,active from import_source_operations").fetchall())
+                  if (ledger_readers or former_readers) and "import_source_operations" in paths else {})
+    if operations and check.execute("""
+            select 1 from import_records r join flow_sources s on s.source_id=r.source_id and s.source_row=r.record_no
+            join flows f on f.id=s.flow_id join import_source_operations o on o.source_id=r.source_id
+            where r.reason_code='reversal_pair' and contains(r.details_json,'"reversal_posting"')
+              and s.disposition='imported' and f.batch_id is distinct from o.batch_id limit 1""").fetchone():
+        _invalid("冲正原行的登记批次与流水不符")
+    scoped_digests = {sid: digest for sid, _, _, digest in tables if sid in scoped_readers}
+    has_secondary = False
     retired_endpoints = ({sid for sid, in check.execute("""select source_id from import_source_operations
-        group by source_id having bool_and(not active)""").fetchall()} & endpoint_readers
-        if endpoint_readers and "import_source_operations" in paths else set())
+        group by source_id having bool_and(not active)""").fetchall()} & (endpoint_readers | ledger_readers | former_readers)
+        if (endpoint_readers or ledger_readers or former_readers) and "import_source_operations" in paths else set())
     if table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE in source_profiles.values():
         _invalid("旧来源用途尚未核定物理表区，请从同一原件重新预览")
     source_times = {source_id: time for source_id, _profile, time, _digest in tables}
@@ -1580,12 +1610,13 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
             if not isinstance(details_json, str) or len(details_json.encode("utf-8")) > (source_ledger.MAX_BYTES + 8192 if ledger_rule else 8192):
                 _invalid("自动表格语义元数据过大或无效")
             details = json.loads(details_json)
+            replay = None
             # Withdrawing a reopened observation retires its link just
             # like any other. Check the unchanged historical pair below.
             # Neither the stored disposition nor the operation is revived.
             if (source_id in retired_endpoints and disposition == "removed" and reason == "flow_deleted"
                     and linked_disposition is None and flow_id is None and isinstance(details, dict)
-                    and table_import.table_amount_sign.ENDS_FIELD in details):
+                    and (table_import.table_amount_sign.ENDS_FIELD in details or reversal_support.FIELD in details)):
                 disposition, reason = "non_transaction", table_import.table_amount_sign.PAIRED
             if source_profiles[source_id] == table_import.SHORT_TAB_PREFIX_PROFILE:
                 # One header, then every physical record. No other member,
@@ -1617,6 +1648,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 rows_seen.append((reason, {field: value for field, value in details.items() if field not in family_fields}))
                 continue
             detail_fields = table_import.DETAILS_FIELDS
+            if source_id in instruction_readers:
+                detail_fields |= {"instruction_fields"}
             if source_id in standalone_auxiliary:
                 reported = details.get("source_role") if isinstance(details, dict) else None
                 if (not isinstance(reported, str) or reported not in table_import.STANDALONE_SOURCE_ROLES
@@ -1871,6 +1904,33 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     or source_profiles[source_id] in table_import.CSV_DIRECT_ORIGINAL_PROFILES):
                 detail_fields |= table_import.table_amount_sign.DETAILS_FIELDS
                 sign = table_import.table_amount_sign
+                questions = table_import.table_question_scope
+                if isinstance(details, dict) and not questions.DETAILS.isdisjoint(details):
+                    if source_id not in scoped_readers or role != "table" or not questions.valid(details, source_row):
+                        _invalid("原表待核问题的范围无效")
+                    detail_fields |= questions.DETAILS
+                replay = readbacks.pop((source_id, number), None)
+                if replay and (role != "table" or not isinstance(details, dict)):
+                    _invalid("冲正原件回读依据不属于原表")
+                if role == "table" and isinstance(details, dict) and (replay or reversal_support.FIELD in details):
+                    try:
+                        if not sealed or source_id not in operations or (replay or flow_id is not None) and not operations[source_id]:
+                            _invalid("冲正原行缺少对应的来源操作或校验依据")
+                        if replay:
+                            if source_id not in former_readers or source_id in retired_endpoints:
+                                _invalid("冲正原件回读依据与原读法不符")
+                            checked = reversal_support.with_readback(details, key, replay)
+                        else:
+                            if source_id not in ledger_readers:
+                                _invalid("冲正原行依据与登记读法不符")
+                            detail_fields |= {reversal_support.FIELD}
+                            checked = details
+                        if flow_id is not None and linked_disposition not in accepted:
+                            _invalid("冲正原行的来源关联无效")
+                        ledger_pairs.add(source_id, path, member_digest, source_row, number, disposition, reason, checked,
+                                         link=flow_id, stored=dict(zip(flow_fields, facts)), header=header_regions.get((source_id, path)))
+                    except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError):
+                        _invalid("冲正原行与本方账簿、收付方向或配对依据不符")
                 if source_id in endpoint_readers and role == "table" and isinstance(details, dict):
                     detail_fields |= {sign.ENDS_BOOK, sign.ENDS_FIELD}
                     try:
@@ -1933,10 +1993,24 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
                         table_import.table_amount_sign.POSTING_LIMIT if field in {
-                            table_import.table_amount_sign.POSTING_FIELD, table_import.table_amount_sign.ENDS_FIELD} else
-                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD, table_import.table_amount_sign.ANSWER} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
+                            table_import.table_amount_sign.POSTING_FIELD, table_import.table_amount_sign.ENDS_FIELD,
+                            reversal_support.FIELD} else
+                        8192 if field in {table_import.table_question_scope.ALSO_OWNER, table_import.table_question_scope.ALSO_SCALE,
+                                          evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD, table_import.table_amount_sign.ANSWER} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
+            if "instruction_fields" in details_json:
+                try:
+                    basis = json.loads(details.get("table_structure_basis") or "{}")
+                except ValueError:
+                    _invalid("收付指令原栏依据无效")
+                if not isinstance(basis, dict) or ("instruction_fields" in basis and "instruction_fields" in details):
+                    _invalid("收付指令原栏依据重复或无效")
+                fields = details.get("instruction_fields")
+                if "instruction_fields" in basis:
+                    fields = json.dumps(basis["instruction_fields"])
+                if fields is not None and not import_posting_overlap.instruction_fields(fields):
+                    _invalid("收付指令原栏依据无效")
             if printed_figures.FIELD in details and printed_figures.read(details[printed_figures.FIELD]) is None:
                 _invalid("原件所印手续费或汇率的登记无效")
             if source_ledger.OWN_CARD_FIELD in details:
@@ -2010,6 +2084,12 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
             if tiered_journal is not None:
                 tiered_journal.record(previous_row, source_row, reason, disposition, details)
                 header_regions[source_id, path] = tiered_journal.header
+            if (source_id in scoped_readers and (table_import.table_question_scope.ALSO_OWNER in details
+                                                 or table_import.table_question_scope.ALSO_SCALE in details)):
+                has_secondary = True
+                if not table_import.table_question_scope.valid_position(
+                        details, header_regions.get((source_id, path)), path, member_digest, scoped_digests[source_id]):
+                    _invalid("原表待核问题的来源位置无效")
             ledger_entry = None
             if source_ledger.FIELD in details:
                 try:
@@ -2361,7 +2441,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     known_facts.setdefault(key, []).append((source_id, flow))
                 if cancellation_rule:
                     current_facts[source_id, number] = flow
-            elif flow_id is not None and table_import.table_amount_sign.ENDS_FIELD not in details and not (ledger_rule and ledger_entry
+            elif flow_id is not None and not replay and not {table_import.table_amount_sign.ENDS_FIELD, reversal_support.FIELD}.intersection(details) and not (ledger_rule and ledger_entry
                     and ledger_entry["kind"] != "context" and role == "table"
                     and (ledger_entry["kind"] == "ledger" or cancelled_original)
                     and linked_disposition in accepted):
@@ -2372,6 +2452,21 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     "record_key": key, "disposition": disposition,
                     "reason_code": reason, "details": details,
                 })
+    if has_secondary:
+        # Without originals, an independently recorded number cell can still
+        # establish the width of this exact row. Leave absent widths unknown.
+        for number_table in {"source_number_cells", "source_number_unnamed_cells"} & paths.keys():
+            if check.execute(f"""with anchors as (
+                    select source_id,member_path,source_row,
+                           unnest(json_extract_string(details_json, ['$.table_question_also_account',
+                                                                      '$.table_question_also_unit'])) as question
+                    from import_records where contains(details_json, '"table_question_also_'))
+                select 1 from {number_table} n join anchors a using (source_id,member_path,source_row)
+                where a.question is not null and (
+                    n.header_row <> cast(json_extract(a.question, '$.table') as bigint)
+                    or n.header_width < list_max(json_extract(a.question, '$.cells[*].column')::bigint[]))
+                limit 1""").fetchone():
+                _invalid("原表待核问题的原格超出已登记表区")
     if sealed and _sides_digest(sorted(third_sides.items())) != kept_sides:
         _invalid("来源记账与保留原始分录不一致")
     if address_qualifications:
@@ -2420,6 +2515,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
         _invalid("自动表格成员记录数不闭合")
     try:
         endpoint_pairs.finish()
+        ledger_pairs.finish()
     except ValueError:
         _invalid("冲正原行缺少另一端的配对依据")
     for reference, observations in pdf_observations.items():
@@ -2575,7 +2671,7 @@ def _validation_memory():
     return max(step, min(2 * 1024**3, spare // step * step))
 
 
-def _validate_package(content, directory, unlike=None):
+def _validate_package(content, directory, unlike=None, *, readbacks=None):
     """Validate and canonicalize every input before opening the database transaction."""
     source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
     source.seek(0, os.SEEK_END)
@@ -2610,6 +2706,10 @@ def _validate_package(content, directory, unlike=None):
                 _invalid("案件包版本较新，请升级程序后再导入")
             if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
                 _invalid("不支持的格式版本")
+            from . import reversal_support
+            if reversal_support.META in meta and not {"import_records.parquet", "import_sources.parquet",
+                                                       "import_source_operations.parquet"} <= set(names):
+                _invalid("冲正原件回读依据缺少登记记录")
             listed_cards = meta.pop(LISTED_OWN_CARDS, [])
             if (not isinstance(listed_cards, list) or len(listed_cards) > MAX_LISTED_OWN_CARDS
                     or not all(map(_listed_own_card, listed_cards))
@@ -3041,7 +3141,14 @@ def _validate_package(content, directory, unlike=None):
                         _invalid("记录日志引用了不存在或不支持的来源")
                 unlike = set() if unlike is None else unlike
                 _feedback_journals(check, paths, unlike)
-                _table_journals(check, paths, unlike, CONTENT_DIGEST in exported, exported.get(OWN_SIDES_KEPT))
+                from . import reversal_support
+                entries = reversal_support.package_entries(exported, paths, CONTENT_DIGEST)
+                _table_journals(check, paths, unlike, CONTENT_DIGEST in exported, exported.get(OWN_SIDES_KEPT),
+                                readbacks=entries)
+                if entries:
+                    _invalid("冲正原件回读依据找不到对应的记录")
+                if readbacks is not None:
+                    readbacks.extend(exported.get(reversal_support.META, []))
                 _pdf_journals(check, paths)
                 _pdf_text_journals(check, paths)
             from .services import materials
@@ -3102,7 +3209,8 @@ def _import_package(content, progress):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
         unlike = set()
-        name, paths, photos, material_groups, listed_cards = _validate_package(content, Path(tmp), unlike)
+        readbacks = []
+        name, paths, photos, material_groups, listed_cards = _validate_package(content, Path(tmp), unlike, readbacks=readbacks)
         progress("writing")
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)
@@ -3175,6 +3283,10 @@ def _import_package(content, progress):
                             if table in paths:
                                 cols = [field.strip() for field in fields.split(",") if field.strip() != "source_id"]
                                 con.execute(f"insert into {table}(case_id,source_id,{','.join(cols)}) select ?,s.new_id,{','.join('p.'+field for field in cols)} from read_parquet(?) p join {mapping} s on p.source_id=s.old_id", [new_cid, str(paths[table])])
+                        if readbacks:
+                            source_mapping = dict(con.execute(f'select old_id,new_id from {mapping}').fetchall())
+                            con.executemany("insert into reversal_readbacks values (?,?,?,?,?,?)",
+                                            [(new_cid, source_mapping[source], *entry) for source, *entry in readbacks])
                         if material_groups:
                             from .services import materials
                             source_mapping=dict(con.execute(f'select old_id,new_id from {mapping}').fetchall())
@@ -3348,7 +3460,7 @@ def delete_package_case(case_id):
                         shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "default_canvas_layouts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "default_canvas_layouts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

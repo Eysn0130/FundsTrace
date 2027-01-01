@@ -24,12 +24,14 @@ def for_comparison(text):
     return _SIGN.sub(lambda match: " " + _SIGNS[match[0].upper()] + " ", text)
 
 
-def ambiguous(value, codes):
+def ambiguous(value, codes, *, cnh_as_yuan=False):
     """A recognized code plus another writing cannot fill a blank by itself."""
     if len(codes) != 1 or "" in codes:
         return False
     for found in _ALTERNATIVE.finditer(for_comparison(value)):
         word = found[0].upper()
+        if cnh_as_yuan and word == "CNH":
+            word = "CNY"
         if word not in codes and word not in {"AND", "CCY"} and not (word in {"RMB", "¥"} and "CNY" in codes):
             return True
     return False
@@ -74,7 +76,7 @@ def remark_column(heading):
     return bool(_REMARK_COLUMN.search(heading))
 
 
-def scope(text, mention, *, title=False, bound=False):
+def scope(text, mention, *, title=False, bound=False, intact_names=()):
     """Remove only mentions that belong to an exclusion, a notice or another subject.
 
     The broad title scan must not promote a payment clause to an account title.
@@ -86,6 +88,10 @@ def scope(text, mention, *, title=False, bound=False):
     for match in mention.finditer(text):
         left, right = match.span()
         before, after = text[max(start, left - 48):left], text[right:right + 48]
+        # A neighboring label still needs the whole name. Removing 福林
+        # from 福林贸易公司 would turn 贸易公司 into an unknown currency value.
+        if left == 0 and match[0] in intact_names and re.match(r"[一-鿿]", after) and _COMPANY.fullmatch(text, right):
+            continue
         prefix = _EXCLUDES.search(before)
         excluded = bool(prefix or excluded and left - start <= 48 and _LIST.fullmatch(before))
         suffix = _EXCEPTED.match(after)

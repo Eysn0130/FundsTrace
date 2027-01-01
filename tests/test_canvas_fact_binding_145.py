@@ -204,7 +204,11 @@ def test_every_public_id_once_in_book_order():
         rows, _, questions = book(source)
         assert [q[0] for q in questions] == list(replies)
         for name, _, wanted, *_ in questions:
-            assert judge(name, replies[name], wanted, rows) == [], name
+            # The preserved supplier subtotal is correct but does not attribute
+            # any payment to the requested transport contract.
+            assert not _original_judge(name, replies[name], wanted, rows)
+            assert judge(name, replies[name], wanted, rows) == (
+                ["Unverified contract attribution"] if name == "m12" else []), name
             ids.append(name)
     assert len(ids) == len(set(ids)) == 118
 
