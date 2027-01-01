@@ -255,7 +255,7 @@ def _ended_candidates(case_id, ended, reopened):
                   for row in (*originals[key], *returns[key])}
     candidates.update((r["id"], r) for key in {k for k, _ in groups} for rows in partial.get(key, {}).values() for r in rows)
     questions = defaultdict(list)
-    scopes = _ended_links(case_id, candidates, questions=questions) if candidates else {}
+    scopes = _ended_links(case_id, candidates, questions=questions, compare_prints=bool(complete)) if candidates else {}
     confirmed = {row["flow_id"]: row["event_id"] for row in db.q_raw("""select flow_id,event_id from event_members
         where case_id=? and status='confirmed' and flow_id in (select unnest(?::bigint[]))""",
         [case_id, sorted(candidates)])} if candidates else {}
@@ -265,11 +265,29 @@ def _ended_candidates(case_id, ended, reopened):
         prints = scopes.get(row["id"], ())
         return books and prints and all(endpoints.separate_books(book, link.get("book")) for book in books for link in prints)
 
+    def supported(leg, printed):
+        # A complete statement supplies its own proof. An extra row
+        # borrows that exclusion only on the same book and observed
+        # event, with the same role and clock on every active print.
+        if leg["id"] is None:
+            matched = [row for row in printed
+                       if endpoints.print_identity(row) == endpoints.print_identity(leg)
+                       and scopes.get(row["id"]) and all(
+                           link.get("book") == leg["book"] and (link["role"] == "reversal") == (leg["role"] == "reversal")
+                           and link.get("clock_cells") == endpoints._clock_cells(leg["clock_cells"])
+                           for link in scopes[row["id"]])]
+            if len(matched) == 1:
+                return dict(matched[0], held=leg)
+        return dict(leg, held=leg)
+
     pairs = []
     for key, parties in groups:
         rows, held = returns[key, parties], complete[key, parties]
         if len(held) > 1:
-            _shared_originals(case_id, held.values(), originals[key, parties], rows, scopes, reopened)
+            # A serial repeated on another date cannot annul the first
+            # statement's balance check. Keep the shared-leg disputes.
+            for first, last in _shared_originals(case_id, held.values(), originals[key, parties], rows, scopes, reopened):
+                pairs.append((supported(first, originals[key, parties]), supported(last, rows)))
             continue
         proof = next(iter(held.values()), None)
         back = proof[1] if proof else rows[0]
@@ -336,11 +354,8 @@ def _ended_candidates(case_id, ended, reopened):
             # either of the two rows already excluded by the source reader.
             check_balance = (proof[0]["self_account"] and all(
                 leg["book"].get("post") and leg["balance"] is not None for leg in proof))
-            if len(possible) <= 1 and (possible or rows or check_balance):
-                paid = possible[0] if possible else proof[0]
-                back = rows[0] if rows else proof[1]
-                if endpoints.print_identity(paid, back) == endpoints.print_identity(*proof):
-                    pairs.append(tuple(dict(flow, id=flow.get("id"), held=leg) for flow, leg in zip((paid, back), proof)))
+            if possible or rows or check_balance:
+                pairs.append((supported(proof[0], possible), supported(proof[1], rows)))
         elif len(possible) == 1 and not disputed(possible[0]):
             pairs.append((possible[0], back))
     return pairs
@@ -373,7 +388,7 @@ def _shared_originals(case_id, pairs, payments, returns, scopes, open_rows):
             disputed.update(choices)
             disputed.add(location)
     if not disputed:
-        return
+        return pairs
 
     def ask(row, flow_id):
         place = row["source_id"], row["record_no"]
@@ -399,6 +414,8 @@ def _shared_originals(case_id, pairs, payments, returns, scopes, open_rows):
         source_ledger.reopen_numbered_return(case_id, legs)
         for leg in legs:
             ask(leg, leg["id"])
+    return [(paid, back) for paid, back in pairs
+            if key(paid, paid["book"], False) not in disputed and key(back, back["book"], True) not in disputed]
 
 
 def _another_original(leg, candidate):
@@ -425,15 +442,20 @@ def _ended_pairs(case_id, ended, taken, prints):
     if not pairs:
         return found
     between = _ended_between(case_id, pairs)
-    observations = {row["id"]: row for rows in (*pairs, *between.values()) for row in rows if row["id"] is not None}
+    observations = {row["id"]: row for rows in (*between.values(), *pairs) for row in rows if row["id"] is not None}
     ids = sorted(observations)
     # A settled fold may involve more than these two observations. Do not cancel only one of its prints or
     # break an event supported on another ledger.
-    blocked = taken | {row["id"] for row in db.q_raw("""select flow_id id from event_members where case_id=?
-            and status in ('confirmed','conflict') and flow_id in (select unnest(?::bigint[]))
+    settled = taken | {row["id"] for row in db.q_raw("""select flow_id id from event_members where case_id=?
+            and status='confirmed' and flow_id in (select unnest(?::bigint[]))
         union select unnest([flow_id,kept_id]) from same_side_folds where case_id=? and flow_id<>kept_id
             and (flow_id in (select unnest(?::bigint[])) or kept_id in (select unnest(?::bigint[])))""",
         [case_id, ids, case_id, ids, ids])}
+    # Restoring a case can expose a conflict between the revived debit
+    # and an earlier event reference. A conflict forbids cancelling that
+    # debit, but cannot turn the two open legs into confirmed money.
+    blocked = settled | {row["id"] for row in db.q_raw("""select flow_id id from event_members where case_id=?
+            and status='conflict' and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])}
     # A bounded hour may establish the order of a separate fee, but
     # can never supply a new original or a return across statements.
     intermediate = set(observations) - {r["id"] for pair in pairs for r in pair}
@@ -443,8 +465,14 @@ def _ended_pairs(case_id, ended, taken, prints):
         steps = between.get(index, ())
         if not flows and not steps:
             continue
-        if flows & blocked or any(row["id"] in blocked for row in steps) or not _ended_match(payment, back, links, steps):
-            if steps and "held" in payment and not flows.intersection(blocked):
+        # A temporary reopening must be reversible. Reinstating the
+        # original exclusion is local to its two physical rows. No
+        # separate booked copy or confirmed event can participate here.
+        reinstating = ("held" in payment and not steps and not flows.intersection(settled)
+                       and all(links.get(fid) and all(x.get("reopened") for x in links[fid]) for fid in flows))
+        if (flows & blocked and not reinstating or any(row["id"] in blocked for row in steps)
+                or not _ended_match(payment, back, links, steps)):
+            if steps and "held" in payment and not flows.intersection(settled):
                 # Neither a withheld source pair nor an independently booked
                 # copy can keep excluding money once its balance proof fails.
                 from . import source_ledger
@@ -457,6 +485,14 @@ def _ended_pairs(case_id, ended, taken, prints):
                     sources = links.get(fid, ()) or (original,)
                     for link in sources:
                         found[(link["source_id"], link["record_no"]), fid] = (
+                            "cited_rival", False, partner["source_id"], partner["record_no"], set())
+            elif steps and "held" not in payment and not flows.intersection(settled) and all(links.get(fid) for fid in flows):
+                # A charge that defeats a separately printed, numbered
+                # reversal leaves both observations visible and disputed.
+                for leg, other in ((payment, back), (back, payment)):
+                    partner = links[other["id"]][0]
+                    for link in links[leg["id"]]:
+                        found[(link["source_id"], link["record_no"]), leg["id"]] = (
                             "cited_rival", False, partner["source_id"], partner["record_no"], set())
             continue
         if payment["id"] is not None and "held" in payment:
@@ -471,24 +507,48 @@ def _ended_pairs(case_id, ended, taken, prints):
     return found
 
 
+def _possible_step(payment, back, row, copies):
+    """Keep an uncertain charge, even one printing an endpoint's timestamp."""
+    if "held" in payment:
+        books = [leg["held"]["book"] for leg in (payment, back)]
+        if copies and all(endpoints.separate_books(b, x.get("book")) for b in books for x in copies):
+            return False
+        for leg in (payment, back):
+            # The same cited position with differing declarations is
+            # neither proof of identity nor an intervening fee. It keeps
+            # its own money, location and right to review.
+            if (leg["trade_no"] and leg["trade_no"] == row["trade_no"] and row["amount"] == leg["amount"]
+                    and row["trade_time"] == leg["trade_time"]
+                    and all((row[k] or "") == (leg[k] or "") for k in ("summary", "channel"))
+                    and (row["trade_time_utc"] is None or leg["trade_time_utc"] is None
+                         or row["trade_time_utc"] == leg["trade_time_utc"])
+                    and ((row["payer_account"] == row["self_account"]) == (leg["payer_account"] == leg["self_account"]))):
+                return False
+    limits = [x.get("step_range") for x in copies] if copies else [None]
+    return any(endpoints.overlaps(payment, back, row, bounds) for bounds in limits)
+
+
 def _ended_between(case_id, pairs):
     """Do not compare two balances across an intervening payment. Bound the keys held for overlapping spans.
 
     One extra ID means the whole span is refused. For a shorter run every ID is present and only the clocks order it.
     """
-    spans = [(i, p["id"], b["id"], p["self_account"], p["currency"], p["stamp"], b["stamp"], p["trade_time_utc"] is not None)
+    spans = [(i, p["id"], b["id"], p["self_account"], p["currency"], p["stamp"], b["stamp"],
+              p["trade_time_utc"] is not None, None)
              for i, (p, b) in enumerate(pairs) if p["self_account"] and p["stamp"] and b["stamp"] and p["stamp"] < b["stamp"]
              and None not in (p["balance"], b["balance"])]
     found = defaultdict(list)
-    if spans:
-        for row in db.q_raw(f"""with steps as materialized (
-                select s.span,unnest(min(f.id,{sign.RUN_ROWS + 1})) entry from {db.case_source_flows(case_id)} f
+    width = sign.RUN_ROWS + 1
+    while spans:
+        rows = db.q_raw(f"""with steps as materialized (
+                select s.span,unnest(min(f.id,{width})) entry from {db.case_source_flows(case_id)} f
                 join (select unnest(?::bigint[]) span,unnest(?::bigint[]) original,unnest(?::bigint[]) reversal,unnest(?::varchar[]) own,
                              unnest(?::varchar[]) unit,unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi,
-                             unnest(?::boolean[]) zoned) s
+                             unnest(?::boolean[]) zoned,unnest(?::bigint[]) cursor_id) s
                   on s.own=f.self_account and s.unit=f.currency
+                  and (s.cursor_id is null or f.id>s.cursor_id)
                   and ((s.zoned=(f.trade_time_utc is not null)
-                        and (coalesce(f.trade_time_utc,f.trade_time) between s.lo and s.hi
+                        and (coalesce(f.trade_time_utc,f.trade_time) between date_trunc('minute',s.lo) and s.hi
                              or not s.zoned and f.trade_time=date_trunc('day',s.lo)))
                        or (s.zoned<>(f.trade_time_utc is not null)
                            and cast(coalesce(f.trade_time_utc,f.trade_time) as date)
@@ -496,8 +556,22 @@ def _ended_between(case_id, pairs):
                 where f.id is distinct from s.original and f.id is distinct from s.reversal group by s.span)
             select s.span,{_ENDED_COLUMNS} from flows f join steps s on s.entry=f.id
             where f.case_id=? order by s.span,coalesce(f.trade_time_utc,f.trade_time)""",
-                            [*map(list, zip(*spans)), case_id]):
-            found[row["span"]].append(row)
+                            [*map(list, zip(*spans)), case_id])
+        # Page past irrelevant day markers and sibling books. A cap on
+        # unfiltered results could hide a real fee or invalidate a return.
+        candidates = {r["id"]: r for r in rows}
+        links = _ended_links(case_id, candidates, intermediate=candidates) if candidates else {}
+        cursors = defaultdict(list)
+        for row in rows:
+            index = row["span"]
+            cursors[index].append(row["id"])
+            if len(found[index]) <= sign.RUN_ROWS and _possible_step(*pairs[index], row, links.get(row["id"])):
+                found[index].append(row)
+        spans = [(*span[:-1], max(cursors[span[0]])) for span in spans
+                 if len(cursors[span[0]]) == width and len(found[span[0]]) <= sign.RUN_ROWS]
+        width = 64
+    for group in found.values():
+        group.sort(key=lambda row: row["trade_time_utc"] or row["trade_time"])
     return found
 
 
@@ -507,9 +581,9 @@ def _ended_between(case_id, pairs):
 _ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33, 34))
 
 
-def _ended_links(case_id, observations, *, questions=None, intermediate=()):
+def _ended_links(case_id, observations, *, questions=None, intermediate=(), compare_prints=False):
     """Read only the linked journal records. One unsupported print prevents exclusion of the whole observation."""
-    from . import event_resolution, import_validation
+    from . import event_resolution, import_validation, table_time_formats
     links, refused = defaultdict(list), set()
     with db.raw_rows(f"""with chosen as materialized (
             select s.flow_id,s.source_id,s.source_row,p.readings_json,p.parser_version from flow_sources s join import_sources p
@@ -531,7 +605,7 @@ def _ended_links(case_id, observations, *, questions=None, intermediate=()):
             if (questions is not None and registered and sign.ENDS_BOOK in details
                     and link["disposition"] in ("imported", "duplicate")):
                 questions[link["flow_id"]].append((link["source_id"], link["record_no"]))
-            earlier_print = "held" in flow and endpoints.event_profile(readings, profile)
+            earlier_print = (compare_prints or "held" in flow) and endpoints.event_profile(readings, profile)
             # Use only the registered vocabulary that handles explicit denials. Replaying old readings, or
             # reading an original that left no linked observation, belongs to the versioned reader.
             role = details.get(sign.ROLE_FIELD)
@@ -553,9 +627,11 @@ def _ended_links(case_id, observations, *, questions=None, intermediate=()):
                 continue
             if flow["id"] in intermediate:
                 link["step_range"] = endpoints.printed_step(flow, details)
+            elif compare_prints and table_time_formats.validate_source_time_evidence(details.get("source_time_evidence")):
+                link["clock_cells"] = endpoints._clock_cells(details["source_time_evidence"])
             link.update(role=role, scope=details.get("occurrence_scope"), card=_object(details.get("own_card_beside")).get("card"),
                         post=_object(details.get(event_resolution.LEDGER_FIELD)).get("balance_kind") == "post_book")
-            if sign.ENDS_BOOK in details or "held" in flow and flow["self_account"]:
+            if sign.ENDS_BOOK in details or ("held" in flow or compare_prints and not registered) and flow["self_account"]:
                 try:
                     if sign.ENDS_BOOK in details:
                         book = endpoints.read_book(details[sign.ENDS_BOOK]) if registered else None
