@@ -11,8 +11,8 @@ details of the row it was given at (``FIELD``), so that a case package holds it.
 import json
 from typing import Callable, NamedTuple
 
-from app import db
-from app.table_amount_sign import QUESTION, USER_ANSWERS as FIELD
+from app import db, table_question_scope
+from app.table_amount_sign import USER_ANSWERS as FIELD
 
 from . import import_column_decision, import_row_direction_answer, imports
 from .cases import ServiceError
@@ -71,8 +71,7 @@ def account_choice(details):
     for item in json.loads(details.get(FIELD) or "[]"):
         if item["field"] == ACCOUNT:
             return {"value": item["value"]}
-    asked = json.loads(details.get(QUESTION) or "{}")
-    return {"value": None} if asked.get("field") == ACCOUNT and asked.get("table") else None
+    return {"value": None} if table_question_scope.account_question(details) else None
 
 
 def _answer_account(case_id, source_id, given):
@@ -85,17 +84,21 @@ def _answer_account(case_id, source_id, given):
         others = [item for item in rows if item.get("field") != ACCOUNT]
         for (path, row), value in given.items():
             before = kept.pop((path, row), None)
-            found = db.q_raw("""select details_json from import_records where case_id=? and source_id=? and member_path=?
+            found = db.q_raw("""select details_json,disposition from import_records where case_id=? and source_id=? and member_path=?
                 and source_row=?""", [case_id, source_id, path, row])
-            asked = json.loads(json.loads(found[0]["details_json"]).get(QUESTION) or "{}") if found else {}
-            table = before["table"] if before else asked.get("table") if asked.get("field") == ACCOUNT else None
-            if table is None:
+            details = json.loads(found[0]["details_json"]) if len(found) == 1 else {}
+            asked = table_question_scope.account_question(details)
+            if not details or not before and (not asked or found[0]["disposition"] not in ("imported", "duplicate")):
                 raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
             if value == (before or {}).get("value"):
                 raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
             if value is not None:
+                table = (before or asked)["table"]
+                scope = before.get("scope") if before else details.get(table_question_scope.OWNER)
+                if scope and not scope.startswith(f"{table}/"):
+                    raise ServiceError(409, "answer_settled", "本方账号问题的原表区已变化，请刷新后核对")
                 kept[path, row] = {"member_path": path, "source_row": row, "field": ACCOUNT, "value": value,
-                                   "at": import_row_direction_answer.now(), "table": table}
+                                   "at": import_row_direction_answer.now(), "table": table, **({"scope": scope} if scope else {})}
         import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + others,
                                             [(path, row, "") for path, row in sorted(given)])
     return import_row_direction_answer.started(case_id, new_id)
