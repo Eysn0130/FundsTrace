@@ -11,7 +11,7 @@ from contextvars import ContextVar
 
 # v4 also checks a numbered return on a two-ended statement and records
 # the two originals needed to recognize a later print of either row.
-VERSION = 4
+VERSION = 5
 POLICY = f"return-interval-v{VERSION}"
 PREVIOUS = "return-interval-v1"
 RECEIPT_KEY = "return_interval"

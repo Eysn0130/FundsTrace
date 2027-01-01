@@ -2834,7 +2834,7 @@ class Ended(NamedTuple):
     interval_seconds: bool = False
 
 
-def two_ended(facts, numbers=(), *, plan=None):
+def two_ended(facts, numbers=(), *, plan=None, page_pairs=None):
     """The pairs and marks of a table that writes both ends of every row, {"direction", "marks"}, or None.
 
     ``numbers``: (path, number) of the rows that failed or were not read; those are no original, though where nothing
@@ -2847,7 +2847,7 @@ def two_ended(facts, numbers=(), *, plan=None):
         return None
     if plan is not None:
         from . import two_ended_reversals
-        return two_ended_reversals.resolve(facts, numbers, plan)
+        return two_ended_reversals.resolve(facts, numbers, plan, page_pairs=page_pairs)
     # A status nobody explains, the same on every row of the table, tells none from another.
     states = defaultdict(set)
     for fact in facts:

@@ -409,13 +409,15 @@ from .cases import ServiceError
 #      when an ordinary reference channel resembles a succession of currency codes.
 # 116  return-interval-v4 checks both stated endpoints, book and order before
 #      cancellation and retains evidence for repeated exports of either leg.
-REREAD_GENERATION = 116
+# 117  return-interval-v5 compares intervening time ranges and explicit
+#      local row order. A day marker never becomes a midnight payment.
+REREAD_GENERATION = 117
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {116: "95e394d7dec0d646d541e757aedce988"}
+READINGS_PINNED = {117: "7307bacacbc13835b79657ea0d7fb8fd"}
 
 
 def readings_digest():

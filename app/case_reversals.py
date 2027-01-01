@@ -65,7 +65,8 @@ def _marked(case_id):
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
             contains(r.details_json,'{sign.RETURNED_PARTY}') proposed,
-            coalesce(try(json_extract_string(p.readings_json,'$.return_interval'))='{endpoints.READING}',false) current_return
+            coalesce(try(json_extract_string(p.readings_json,'$.return_interval'))
+                     in ('{endpoints.READING}','{endpoints.RANGE_READING}'),false) current_return
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and (contains(r.details_json,'"{sign.POSTING_FIELD}"')
           or (r.reason_code='{sign.PAIRED}' and contains(r.details_json,'"{sign.ENDS_FIELD}"'))
@@ -331,7 +332,11 @@ def _ended_candidates(case_id, ended, reopened):
         if proof:
             # A proof in the journal may support either print or both.
             # Never attach a separately booked rival to a merely similar leg.
-            if len(possible) <= 1 and (possible or rows):
+            # A fee may arrive on its own later sheet, without reprinting
+            # either of the two rows already excluded by the source reader.
+            check_balance = (proof[0]["self_account"] and all(
+                leg["book"].get("post") and leg["balance"] is not None for leg in proof))
+            if len(possible) <= 1 and (possible or rows or check_balance):
                 paid = possible[0] if possible else proof[0]
                 back = rows[0] if rows else proof[1]
                 if endpoints.print_identity(paid, back) == endpoints.print_identity(*proof):
@@ -429,11 +434,30 @@ def _ended_pairs(case_id, ended, taken, prints):
         union select unnest([flow_id,kept_id]) from same_side_folds where case_id=? and flow_id<>kept_id
             and (flow_id in (select unnest(?::bigint[])) or kept_id in (select unnest(?::bigint[])))""",
         [case_id, ids, case_id, ids, ids])}
-    links = _ended_links(case_id, observations)
+    # A bounded hour may establish the order of a separate fee, but
+    # can never supply a new original or a return across statements.
+    intermediate = set(observations) - {r["id"] for pair in pairs for r in pair}
+    links = _ended_links(case_id, observations, intermediate=intermediate)
     for index, (payment, back) in enumerate(pairs):
         flows = {payment["id"], back["id"]} - {None}
         steps = between.get(index, ())
+        if not flows and not steps:
+            continue
         if flows & blocked or any(row["id"] in blocked for row in steps) or not _ended_match(payment, back, links, steps):
+            if steps and "held" in payment and not flows.intersection(blocked):
+                # Neither a withheld source pair nor an independently booked
+                # copy can keep excluding money once its balance proof fails.
+                from . import source_ledger
+                absent = [leg["held"] for leg in (payment, back) if leg["id"] is None]
+                if absent:
+                    source_ledger.reopen_numbered_return(case_id, absent)
+                for leg, other in ((payment, back), (back, payment)):
+                    original, partner = leg["held"], other["held"]
+                    fid = leg["id"] if leg["id"] is not None else original["id"]
+                    sources = links.get(fid, ()) or (original,)
+                    for link in sources:
+                        found[(link["source_id"], link["record_no"]), fid] = (
+                            "cited_rival", False, partner["source_id"], partner["record_no"], set())
             continue
         if payment["id"] is not None and "held" in payment:
             prints[payment["id"]] = payment["held"], back["held"]
@@ -462,8 +486,13 @@ def _ended_between(case_id, pairs):
                 join (select unnest(?::bigint[]) span,unnest(?::bigint[]) original,unnest(?::bigint[]) reversal,unnest(?::varchar[]) own,
                              unnest(?::varchar[]) unit,unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi,
                              unnest(?::boolean[]) zoned) s
-                  on s.own=f.self_account and s.unit=f.currency and s.zoned=(f.trade_time_utc is not null)
-                  and coalesce(f.trade_time_utc,f.trade_time) between s.lo and s.hi
+                  on s.own=f.self_account and s.unit=f.currency
+                  and ((s.zoned=(f.trade_time_utc is not null)
+                        and (coalesce(f.trade_time_utc,f.trade_time) between s.lo and s.hi
+                             or not s.zoned and f.trade_time=date_trunc('day',s.lo)))
+                       or (s.zoned<>(f.trade_time_utc is not null)
+                           and cast(coalesce(f.trade_time_utc,f.trade_time) as date)
+                               between cast(s.lo as date)-1 and cast(s.hi as date)+1))
                 where f.id is distinct from s.original and f.id is distinct from s.reversal group by s.span)
             select s.span,{_ENDED_COLUMNS} from flows f join steps s on s.entry=f.id
             where f.case_id=? order by s.span,coalesce(f.trade_time_utc,f.trade_time)""",
@@ -478,7 +507,7 @@ def _ended_between(case_id, pairs):
 _ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33))
 
 
-def _ended_links(case_id, observations, *, questions=None):
+def _ended_links(case_id, observations, *, questions=None, intermediate=()):
     """Read only the linked journal records. One unsupported print prevents exclusion of the whole observation."""
     from . import event_resolution, import_validation
     links, refused = defaultdict(list), set()
@@ -516,11 +545,14 @@ def _ended_links(case_id, observations, *, questions=None):
             if (link["disposition"] not in ("imported", "duplicate")
                     or readings.get(sign.RECEIPT_KEY) != "amount-sign-reading-v31"
                     or readings.get("table_structure") not in _ENDED_READINGS and not (registered or earlier_print)
-                    or role not in (None, "reversal") or not endpoints.admitted(flow, details, role == "reversal")
+                    or role not in (None, "reversal") or not endpoints.admitted(
+                        flow, details, role == "reversal", intermediate=flow["id"] in intermediate)
                     or not import_validation.duplicate_digest_matches(details.get("flow_sha256"), flow, stated,
                                                                     respelled=link["disposition"] == "duplicate")):
                 refused.add(flow["id"])
                 continue
+            if flow["id"] in intermediate:
+                link["step_range"] = endpoints.printed_step(flow, details)
             link.update(role=role, scope=details.get("occurrence_scope"), card=_object(details.get("own_card_beside")).get("card"),
                         post=_object(details.get(event_resolution.LEDGER_FIELD)).get("balance_kind") == "post_book")
             if sign.ENDS_BOOK in details or "held" in flow and flow["self_account"]:
@@ -562,12 +594,18 @@ def _scoped_match(payment, back, links, steps):
         if "held" in row and (books[0] != row["held"]["book"]
                               or any(_file(link) == _file(row["held"]) and not link.get("reopened") for link in copies)):
             return False
-        checked.append(dict(row, book=books[0]))
+        if any(link.get("step_range") != copies[0].get("step_range") for link in copies[1:]):
+            return False
+        checked.append(dict(row, book=books[0], step_range=copies[0].get("step_range")))
     return endpoints.compatible(checked[0], checked[1], checked[2:])
 
 
 def _ended_match(payment, back, links, steps):
     """Check both parties, the clock and the evidence of every active print before asking the two-ended reader."""
+    # A possible intervening row in the other time domain is a veto. Never
+    # assign it an offset to prove an order or silently drop it from the sum.
+    if any((step["trade_time_utc"] is None) != (payment["trade_time_utc"] is None) for step in steps):
+        return False
     if "held" in payment or any(link.get("book") for row in (payment, back) for link in links.get(row["id"], ())):
         return _scoped_match(payment, back, links, steps)
     own = payment["self_account"]

@@ -155,7 +155,9 @@ from .table_import import _ISO_CURRENCIES
 # v89: revisit expressly cited returns across statements with both endpoints.
 # A current v88 cache may have no previous reversal row to invalidate.
 # v90: recheck two-ended reversals whose masked endpoints v89 treated as complete.
-POLICY = "ledger-mirror-pairs-v90"
+# v91: revalidate intervening fees, including printed hours, and reopen
+# an already excluded pair when a separate statement invalidates it.
+POLICY = "ledger-mirror-pairs-v91"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)

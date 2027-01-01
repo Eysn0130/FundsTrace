@@ -7212,6 +7212,25 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             numbered = numbered or bool(re.search("[账帐卡]号|[账帐]户$", name)) and sum(map(str.isdigit, value)) >= 8
         return numbered
 
+    def posting_day(row):
+        """A dated two-party posting can carry a printed hour or a damaged clock.
+
+        The ordinary reader still validates its date and every monetary field.
+        Calling that row a new header loses both its fee and the balance below.
+        """
+        if any(_time(_value(row, item)) is not None for item in times):
+            return True
+        if (not payers or not payees or return_interval.version() < 5 or not table_structure_reading.printed_clocks()
+                or not number(row, payers) or not number(row, payees)):
+            return False
+        if (_day_bound_clock(row, candidates)
+                or any(table_time_formats.source_time_value(_text(_value(row, item))).get("utc") for item in times)
+                or any(item.get("source_component") and _time(item["source_component"]) is not None
+                       for item in _certain_times(row, candidates).get("trade_time", ()))):
+            return_interval.observed()
+            return True
+        return False
+
     entries, again, seen, block_values = [], set(), [], set()
     for index in range(header_row + 1, len(rows) + 1):
         if index in block_values:
@@ -7224,7 +7243,7 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             continue
         seen.append((index, row))
         amounts = [abs(value) for item in moneys if (value := money(row, item))]
-        if (amounts or any(money(row, item) is not None for item in moneys)) and any(_time(_value(row, item)) is not None for item in times):
+        if (amounts or any(money(row, item) is not None for item in moneys)) and posting_day(row):
             # An amount of nothing is compared too: it may be a balance.
             amounts = amounts or [Decimal(0)]
             entries.append(table_second_part.Row(
@@ -22752,7 +22771,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if fact["row"] in beyond.get((fact["path"], fact["header"]), ()):
                     fact["unreached"] = True
         if overrides is None:
-            open_returns, open_originals = _unproved_reversal_order(sign_facts, two_ended, clock_bounds)
+            page_pairs = (two_ended_reversals.page_witnesses(two_ended, idle_numbers, clock_bounds, plan)
+                          if scoped_ends and return_interval.version() >= 5 else {})
+            order_checks = ([e for e in two_ended if (e.path, e.row) not in page_pairs]
+                            if page_pairs else two_ended)
+            open_returns, open_originals = _unproved_reversal_order(sign_facts, order_checks, clock_bounds)
             if open_returns:
                 # The pairing pass admits only facts without a disqualifying reason. Keep the row in
                 # the complete ledger and let the usual unmatched-reversal path record its question.
@@ -22766,7 +22789,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                  interval_evidence=interval_evidence)
             eligible = ([entry for entry in two_ended if (entry.path, entry.row) not in open_returns]
                         if open_returns else two_ended)
-            if ended := table_amount_sign.two_ended(eligible, idle_numbers, plan=plan if scoped_ends else None):
+            if ended := table_amount_sign.two_ended(eligible, idle_numbers, plan=plan if scoped_ends else None,
+                                                     page_pairs=page_pairs):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
                     overrides[name] = {**overrides[name], **found}

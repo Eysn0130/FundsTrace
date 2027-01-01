@@ -15,7 +15,9 @@ import re
 from . import account_keys, balance_chain, counterparty, return_interval, table_amount_sign as sign, transaction_time
 
 
+# The retained endpoint proof format is the same for both readings.
 READING = "return-interval-v4"
+RANGE_READING = "return-interval-v5"
 PRINT = "_two_ended_print"
 _SHORTENED = re.compile(r"[*＊×●○□?？某…#＃]|\.\.|[xXｘＸ]{3,}|[0-9][eE][+][0-9]+|[.][0-9]+[eE][0-9]+")
 _SUB = {"子账号", "子帐号", "子账户", "子账户号", "子账户序号", "子户号", "分户号"}
@@ -169,7 +171,21 @@ def precise(flow, details):
                                               "time_evidence_limited": details.get("source_time_evidence_limited")}, stamp=wall))
 
 
-def admitted(flow, details, back):
+def printed_step(flow, details):
+    """Closed limits for a possible balance step. Never qualify either endpoint this way."""
+    from . import time_precision
+    stamp = flow.get("trade_time")
+    if flow.get("trade_time_utc") is not None or not stamp or stamp.time() != time.min:
+        return None
+    hour = time_precision.bounded_hour(stamp, {
+        "time_evidence": details.get("source_time_evidence"),
+        "time_evidence_limited": details.get("source_time_evidence_limited")})
+    if hour is not None:
+        return stamp.replace(hour=hour), stamp.replace(hour=hour, minute=59, second=59, microsecond=999999)
+    return None
+
+
+def admitted(flow, details, back, *, intermediate=False, local_day=False):
     from . import identity_complement, import_validation, table_contracts
     return (details.get("direction_basis") == "explicit_parties"
             and details.get("balance_basis") != table_contracts.BREAKPOINT_BASIS
@@ -177,7 +193,13 @@ def admitted(flow, details, back):
             and not any(field in details for field in (sign.POSTING_FIELD, sign.QUESTION, sign.PARTY_FIELD, sign.BREAKPOINT,
                                                        identity_complement.CONFLICT_FIELD, "source_field_evidence_limited"))
             and (not flow["trade_no"] or {number.strip() for number in import_validation.stated_trade_numbers(details)}
-                 == {flow["trade_no"]}) and precise(flow, details))
+                 == {flow["trade_no"]}) and (precise(flow, details) or local_day and not back
+                                              or intermediate and not back and printed_step(flow, details) is not None))
+
+
+def _step_range(row):
+    stamp = transaction_time.clock(row)
+    return row.get("step_range") or (stamp, stamp)
 
 
 def _ends(row):
@@ -259,12 +281,18 @@ def compatible(payment, back, steps, *, local=False):
         return False
     if check_run and own and before.get("post") and after.get("post") and None not in (payment["balance"], back["balance"]):
         value, previous = payment["balance"], first
-        for step in steps:
-            moment = transaction_time.clock(step)
-            if (not step["book"].get("post") or not moment or not previous < moment < last
+        for step in sorted(steps, key=_step_range):
+            earliest, latest = _step_range(step)
+            if not earliest:
+                return False
+            if latest < first or earliest > last:
+                # The day's midnight marker entered the wider candidate search.
+                # Its original hour can prove it outside the interval.
+                continue
+            if (not step["book"].get("post") or not previous < earliest <= latest < last
                     or value + balance_chain._moves(step)[0] != step["balance"]):
                 return False
-            value, previous = step["balance"], moment
+            value, previous = step["balance"], latest
         if value - balance_chain._moves(payment)[0] != back["balance"]:
             return False
     return True
@@ -297,7 +325,88 @@ def _proof(member, payment, back):
     return values if all(len(text.encode()) <= sign.POSTING_LIMIT for text in values) else None
 
 
-def resolve(facts, unavailable, plan):
+def page_witnesses(facts, unavailable, bounds, plan):
+    """One bare statement can establish which named debit came first (F69).
+
+    There is no inferred time. The authorization consists of two physical
+    positions, for this call only. It cannot support a cross-file fold.
+    """
+    from . import table_time_formats
+    paths = {e.path for e in facts if e.reversal and not e.failed and not e.negative and
+             not e.waits and (e.original_number or e.number)}
+    if not paths:
+        return {}
+    days = {e.path for e in facts if e.path in paths and not e.reversal and e.time
+            and ((e.path, e.row) in bounds or e.time.endswith(" 00:00:00"))}
+    paths = {doc["member_path"] for doc in plan["documents"]
+             if doc["member_path"] in days and len(doc["header_rows"]) == 1}
+    if not paths:
+        return {}
+    by_document = defaultdict(list)
+    for entry in facts:
+        if entry.path in paths:
+            by_document[entry.path].append(entry)
+    relevant = {r["record_no"]: r for r in plan["records"] if r["member_path"] in paths}
+    posted = {}
+    for flow in plan["rows"]:
+        record = relevant.get(flow["_source_row"])
+        if not record:
+            continue
+        details, path = record["details"], record["member_path"]
+        if flow["self_account"] or sign.ENDS_BOOK in details:
+            paths.discard(path)
+        posted[path, record["source_row"]] = flow, details
+    approved = {}
+    for path in paths:
+        rows = by_document[path]
+        numbers, returns = defaultdict(list), defaultdict(list)
+        times = []
+        for row in rows:
+            if (row.failed or row.waits or row.zoned or row.negative or not row.time
+                    or (path, row.row) not in posted):
+                break
+            if row.interval_seconds and not row.time.endswith(" 00:00:00"):
+                times.append(row.time)
+            if row.reversal:
+                returns[row.original_number or row.number].append(row)
+            elif row.number:
+                numbers[row.number].append(row)
+        else:
+            # Do not use the order of different sections, gaps in physical
+            # evidence, a time-sorted export running backwards, or a lone
+            # unqualified midnight as an ordering witness.
+            ordered = (len(times) > 1 and times[0] < times[-1] and times == sorted(times)
+                       and all(a.row + 1 == b.row and a.time[:10] <= b.time[:10]
+                               for a, b in zip(rows, rows[1:])))
+            for number, backs in returns.items():
+                if not number or len(backs) != 1 or len(numbers[number]) != 1 or (path, number) in unavailable:
+                    continue
+                original, back = numbers[number][0], backs[0]
+                paid, evidence = posted[path, original.row]
+                returned, reversal = posted[path, back.row]
+                if (not admitted(paid, evidence, False, local_day=True) or not admitted(returned, reversal, True)
+                        or not table_time_formats.validate_source_time_evidence(evidence.get("source_time_evidence"))
+                        or not compatible(dict(paid, book=NO_BOOK), dict(returned, book=NO_BOOK), (), local=True)):
+                    continue
+                if not precise(paid, evidence):
+                    before = transaction_time.clock(paid)
+                    after = transaction_time.clock(returned)
+                    span = printed_step(paid, evidence)
+                    if span:
+                        if span[1] >= after:
+                            continue
+                    elif (before.time() != time.min or before.date() == after.date()
+                          and (not ordered or original.row >= back.row)):
+                        continue
+                # A different serial with a damaged clock cannot overrule
+                # independent, exact evidence of this pair's order.
+                approved[path, back.row] = original.row
+    if approved:
+        return_interval.observed()
+    return approved
+
+
+def resolve(facts, unavailable, plan, *, page_pairs=None):
     """Check all plausible originals before making any exclusion.
 
     The anonymous payer/payee layout without book evidence keeps its F69
@@ -316,6 +425,11 @@ def resolve(facts, unavailable, plan):
     for place, (_, partner) in list(result["direction"].items()):
         entry = positions[place]
         original = positions[entry.path, partner]
+        if (page_pairs and page_pairs.get(place) == partner
+                and original.time.endswith(" 00:00:00") and not original.zoned):
+            # The original in this table supplies the local order. Keep
+            # its reciprocal journal marks, without a portable clock proof.
+            continue
         if (entry.reversal and not entry.negative and not original.waits and not entry.waits
                 and entry.ends == original.ends[::-1]
                 and (entry.original_number or entry.number == original.number and sign._serial(entry.number))):
@@ -331,6 +445,7 @@ def resolve(facts, unavailable, plan):
     members = {m["member_path"]: m["sha256"] for m in plan["members"]}
     from . import event_resolution, evidence_resolution
     indexed, supports, references = {}, defaultdict(list), defaultdict(set)
+    bounded = return_interval.version() >= 5
     for flow in plan["rows"]:
         record = records.get(flow["_source_row"])
         if record is None:
@@ -346,9 +461,13 @@ def resolve(facts, unavailable, plan):
                "reference": reference, "identity": details.get(evidence_resolution.DETAIL_FIELD) if reference else None,
                "clock_cells": details.get("source_time_evidence"),
                "clear": bool(entry and not entry.waits and not entry.failed and admitted(flow, details, entry.reversal))}
+        if (bounded and entry and not entry.waits and not entry.failed
+                and not entry.reversal and not row["clear"] and admitted(flow, details, False, intermediate=True)):
+            row["step_range"] = printed_step(flow, details)
         indexed[place] = row
         if flow["self_account"]:
-            supports[place[0], flow["self_account"], flow["currency"]].append((row["stamp"], place[1]))
+            zoned = bounded and flow.get("trade_time_utc") is not None
+            supports[place[0], flow["self_account"], flow["currency"], zoned].append((row["stamp"], place[1]))
 
     # A missing end is a possible rival, never a candidate. The amount,
     # currency and serial narrow the set before any party or clock checks.
@@ -419,13 +538,33 @@ def resolve(facts, unavailable, plan):
             steps = []
             if (payment["self_account"] and payment["book"].get("post") and back["book"].get("post")
                     and None not in (payment["balance"], back["balance"])):
-                run = supports[path, payment["self_account"], currency]
+                zoned = bounded and payment.get("trade_time_utc") is not None
+                run = supports[path, payment["self_account"], currency, zoned]
+                if bounded and (other := supports.get((path, payment["self_account"], currency, not zoned))):
+                    # Only disjoint calendar ranges can rule out a step in an
+                    # incomparable clock domain. No assumed local UTC offset.
+                    start, end = payment["stamp"].toordinal() - 1, back["stamp"].toordinal() + 1
+                    i = bisect_left(other, start, key=lambda entry: entry[0].toordinal())
+                    if i < len(other) and other[i][0].toordinal() <= end:
+                        continue
                 left = bisect_left(run, (payment["stamp"],))
                 right = bisect_right(run, (back["stamp"], float("inf")))
-                if right - left > sign.RUN_ROWS + 2:
+                # All imprecise wall readings are stored at midnight. Include
+                # that bucket even when the debit is later in the day.
+                extra = ()
+                if bounded and not zoned:
+                    day = datetime.combine(payment["stamp"].date(), time.min)
+                    start = bisect_left(run, (day,))
+                    end = bisect_right(run, (day, float("inf")), hi=left)
+                    if end - start > sign.RUN_ROWS:
+                        continue
+                    extra = run[start:end]
+                if right - left + len(extra) > sign.RUN_ROWS + 2:
                     continue
-                steps = [indexed[path, n] for _, n in run[left:right] if n not in (payment["position"], back["position"])]
-                if any(not step["clear"] or positions[path, step["position"]].reversal for step in steps):
+                steps = [indexed[path, n] for _, n in (*extra, *run[left:right])
+                         if n not in (payment["position"], back["position"])]
+                if any(not (step["clear"] or step.get("step_range"))
+                       or positions[path, step["position"]].reversal for step in steps):
                     continue
             if not compatible(payment, back, steps, local=True):
                 continue
@@ -530,7 +669,7 @@ def event_profile(readings, profile):
 
 
 def registered(readings, profile):
-    return (readings.get(return_interval.RECEIPT_KEY) == READING
+    return (readings.get(return_interval.RECEIPT_KEY) in (READING, RANGE_READING)
             and readings.get(sign.RECEIPT_KEY) == "amount-sign-reading-v31"
             and (readings.get("table_structure") == "table-structure-reading-v33" or event_profile(readings, profile)))
 
