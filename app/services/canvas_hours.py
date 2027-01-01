@@ -34,6 +34,7 @@ class Search:
     when: tuple = ()  # The days as they were asked for, beyond the books too.
     block: str = ""
     most: tuple = ()  # What it wrote into `Facts.most`.
+    currencies: tuple = ()  # The explicit union actually queried, separate from a single tool argument.
 
     @property
     def parts(self):

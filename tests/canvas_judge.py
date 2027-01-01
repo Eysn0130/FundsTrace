@@ -785,7 +785,11 @@ def _conditions(title, rows, aliases, reverse=False, any_summary=False):
         elif serial := re.fullmatch(r"(?:交易)?流水号:\s*(\S+)", part):
             view = tuple(r for r in view if r.serial == serial[1].upper())
         elif unit := re.fullmatch(r"币种:\s*(\S+)", part):
-            view = tuple(r for r in view if r.currency == _unit(unit[1]))
+            codes = unit[1].split("、")
+            if len(codes) > 1 and (not all(re.fullmatch("[A-Z]{3}", code) for code in codes)
+                                   or len(codes) != len(set(codes))):
+                raise ValueError("currency list")
+            view = tuple(r for r in view if r.currency in {_unit(code) for code in codes})
         elif summary := re.fullmatch(r"摘要含“([^”]+)”", part):
             if not any_summary:
                 view = tuple(r for r in view if summary[1] in r.summary)
@@ -1038,12 +1042,20 @@ def _returns(rows):
             and a.account and a.account == b.account and a.currency == b.currency and a.amount == b.amount]
 
 
-def _reports(answer, rows, people, requested):
+def _reports(answer, rows, people, requested, question):
     """A reverse subtotal may introduce its own details. A reverse ranking stands alone."""
     covered, applied, denied = set(), set(), set()
     for title, lines in _sections(answer, rows, people[0]):
         empty = title.startswith(_EMPTY)
         conditions = title.removeprefix(_EMPTY).strip()
+        if conditions == "当前画布" or conditions.startswith("当前画布;"):
+            # This practice question draws every source row. The membership
+            # assertion is independent of any words in the model's reply.
+            if "画布上" not in question:
+                raise ValueError("unexpected drawing restriction")
+            conditions = conditions.removeprefix("当前画布").removeprefix(";").strip()
+            if not conditions:
+                conditions = "本案全部往来"
         primary = _conditions(conditions, rows, people[0]) if title else None
         if title and empty != (not primary):
             raise ValueError("report population")
@@ -1248,7 +1260,7 @@ def bindings(name, answer, rows, files=None, question="", documents=None, follow
     try:
         if documents is not None:
             _documents(answer, documents, question, ledger, people)
-        for view, section, footer, repeat in _reports(answer, ledger, people, requested):
+        for view, section, footer, repeat in _reports(answer, ledger, people, requested, question):
             # A labelled block is checked against that exact population. Only
             # unlabelled prose may rely on an implicit scope in the question.
             selected = scope if view is None else view

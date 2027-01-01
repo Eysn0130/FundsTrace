@@ -200,7 +200,11 @@ def _people(facts, names, value, words):
 
     def fits(one, side=None):
         said = [str(one.given[key]) for key in ((side,) if side else ("payer", "payee", "party")) if key in one.given]
-        return any(value in said_one or any(said_one in name or name in said_one for name in names) or re.fullmatch(r"[\d*]{4,}", said_one) for said_one in said if said_one != "本方" and said_one not in others)
+        # A number printed on another live account does not prove this
+        # person's scope. Have the caller resolve it to the requested name
+        # or ask for that name again, even when the number looks complete.
+        return any(value in person or any(person in name or name in person for name in names)
+                   for person in said if person and person != "本方" and person not in others)
     return Condition("people", words, fits, {"party": value})
 
 
@@ -536,8 +540,13 @@ def _clause(facts, clause, first):
     while match := _COIN.search(text):
         coins.append((match[0], _COINS[match[0].upper()]))
         take(match)
+    requested = tuple(sorted({code for _, code in coins}))
     for word, code in coins:
-        ask.add(Condition("currency", word, lambda one, code=code: _COINS.get(str(one.given.get("currency", "")).upper()) == code or len({some for _, some in coins}) > 1 and "currency" not in one.given, {"currency": code}))
+        def fits(one, code=code):
+            if len(requested) > 1:
+                return one.currencies == requested
+            return _COINS.get(str(one.given.get("currency", "")).upper()) == code
+        ask.add(Condition("currency", word, fits, {"currency": code}))
     for by, shape in _BY:
         if match := shape.search(text):
             if by == "对方":
@@ -863,6 +872,35 @@ def _ledger_words(facts, file):
     if file:
         names.append(file)
     return canvas_asked.book_words(facts, names)
+
+
+_DRAWING = re.compile(r"(?:画布|(?<!上)图)(?:上(?!图)|内|中|里)|当前画布|已上图")
+_COIN_LIST = re.compile(rf"(?<![A-Za-z])(?:{_COIN.pattern})(?:(?:以及|或者|[和及与或、,，/])(?:{_COIN.pattern}))+(?![A-Za-z])", re.I)
+
+
+def requested_range(facts):
+    """A drawing and a closed list of currencies apply to the entire sum.
+
+    Read only the user's words. A destination name, a quoted memo and a
+    second clause giving its own directions must not become query filters.
+    """
+    text = re.sub(r"\s+", "", canvas_asked.book_words(facts))
+    text = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"', "", text)
+    drawing = bool(_DRAWING.search(text))
+    if drawing and re.search(r"(?:不在|未在|除去|不限于|排除|之外的|不算)(?:当前)?(?:画布|图)|(?:画布|图)(?:上|中|内|里)?(?:以外|之外|外的)", text):
+        return False, (), "请明确要查询当前画布内的流水，还是整个案件。"
+    lists = list(_COIN_LIST.finditer(text))
+    if not lists:
+        return drawing, (), ""
+    match = lists[0]
+    before, after = text[:match.start()], text[match.end():]
+    if (len(lists) != 1 or _COIN.search(before) or _COIN.search(after)
+            or re.search(r"(?:不要|除了?|非|不看|不含|排除|不算|不是)$", before)
+            or re.match(r"(?:除外|以外|之外|不算|不要)", after)):
+        return drawing, (), "币种和统计范围需要分别核对，请明确要计入的币种。"
+    if re.match(r"的?(?:也|都|一起|一并)?(?:算上|算在内|包括在内|包含在内|在内)", after):
+        return drawing, (), ""
+    return drawing, tuple(sorted({_COINS[word.upper()] for word in _COIN.findall(match[0])})), ""
 
 
 def _explicit_conditions(facts, given):

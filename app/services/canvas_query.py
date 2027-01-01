@@ -194,7 +194,13 @@ class _Task:
                 raise HTTPException(400)
             if "question" in params:
                 self.facts.ask(params["question"][:2000])
-            if (issue := _missing_scope(self.facts)) and params["name"] in (
+            drawn, currencies, scope_issue = canvas_kept.requested_range(self.facts)
+            if params["name"] == case_database_review.QUERY_TOOL and (drawn or currencies or scope_issue):
+                # An arbitrary SQL query sees the whole case. It cannot assert
+                # that the statement membership or currency list was applied.
+                return {"content": [{"type": "text", "text": scope_issue or
+                                     "请用 case_db_summary 核对这个范围，程序会按问题指定的画布或币种筛选。"}]}
+            if (issue := _missing_scope(self.facts) or scope_issue) and params["name"] in (
                     case_database_review.EXPORT_TOOL, case_database_review.SUMMARY_TOOL, canvas_answer.ANSWER_TOOL):
                 if params["name"] == case_database_review.EXPORT_TOOL:
                     self.carried = []
