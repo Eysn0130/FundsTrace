@@ -65,8 +65,8 @@ def test_a_float_reader_number_cannot_book_a_stale_scale(client, database, make_
     [row] = database.q_raw("select request_json from import_sessions where case_id=? and import_id=?", [cid, key])
     request = json.loads(row["request_json"])
     saved = request[imports.READINGS_KEY]
-    assert saved[units.RECEIPT_KEY] == 8
-    saved[units.RECEIPT_KEY] = 8.0
+    assert saved[units.RECEIPT_KEY] == 9
+    saved[units.RECEIPT_KEY] = 9.0
     database.x("update import_sessions set request_json=? where case_id=? and import_id=?", [json.dumps(request), cid, key])
     job = complete(client, cid, view)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", units.REPREVIEW, True)

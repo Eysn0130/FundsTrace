@@ -419,13 +419,15 @@ from .cases import ServiceError
 #      scopes currency notes and checks the printed digits of numeric ISO codes.
 # 121  return-interval-v6 checks the complete clock sequence, separate books,
 #      explicit ordering and the ranges of imprecise intervening entries.
-REREAD_GENERATION = 121
+# 122  unit-statement-reading-v9 distinguishes a currency heading from
+#      an intervening name or remark in its actual column.
+REREAD_GENERATION = 122
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {121: "4398bce8b3981fbc66677b70149807a4"}
+READINGS_PINNED = {122: "9cc4e7be9abf247480f145420b858caa"}
 
 
 def readings_digest():
