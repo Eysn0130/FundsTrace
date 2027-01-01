@@ -7036,13 +7036,36 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             value = label and not value
         return True
 
+    def reference_words(texts, position):
+        # A row with an unreadable amount still carries evidence about the
+        # other prints of its event. Removing spaces from an ordinary channel
+        # name can turn every three letters into a supposed currency code,
+        # leaving e.g. the m in settlement as an apparent scale multiplier.
+        if (not table_structure_reading.event_words() or position in sums or position >= len(headers)
+                or len(texts) != len(headers) or not any(_time(_value(texts, item)) is not None for item in times)):
+            return False
+        from . import event_resolution
+        declared = event_resolution.HEADERS
+        if headers[position] not in (declared["issuer"], declared["channel"], declared["business_scope"]):
+            return False
+        value = texts[position]
+        if (not re.fullmatch(r"[a-zA-Z]{4,}(?:\s+[a-zA-Z]{4,})+", value)
+                or re.search(r"unit|amount|thousand|million|billion", value, re.I)):
+            return False
+        # Require a full event declaration and both sides in this row.
+        # Actual currency codes, labels, foreign scales and new headings
+        # still have to pass every existing declaration and heading check.
+        return bool(payers and payees and number(texts, payers) and number(texts, payees)
+                    and event_resolution.DETAIL_FIELD in event_resolution.parse_fields(headers, texts, accepted=False))
+
     def other_unit(texts):
         """Whether a cell in words names another unit or currency than the headings of the sums."""
         named = lambda text: {unit.lower().rstrip("元圆") for unit in _NAMED_UNIT.findall(text)}
         stated = [named(_text(headers[place])) for place in sorted(sums) if place < len(headers)]
         kept = {item["index"] for item in items("currency")}
         if any(unit and not any(unit in re.sub(r"[\s'()]", "", unicodedata.normalize("NFKC", _text(headers[place]))).lower()
-                                for place in sums if place < len(headers)) for unit in map(_scaled_unit, filter(None, texts))):
+                                for place in sums if place < len(headers)) and not reference_words(texts, at)
+               for at, text in enumerate(texts) if text and (unit := _scaled_unit(text))):
             return True
         if not may_head(texts):
             # A line that names a currency and heads no columns is a block of its own (_block_currencies), or the rows are asked.

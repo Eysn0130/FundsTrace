@@ -405,13 +405,15 @@ from .cases import ServiceError
 #      split payments and respects a row currency beside an unlabelled note.
 # 114  return-interval-v3 checks competing postings across sheets of one workbook.
 #      Positive proofs remain local. Keep v1 and v2 for replay and return.
-REREAD_GENERATION = 114
+# 115  table-structure-reading-v33 keeps a failed amount in its event group
+#      when an ordinary reference channel resembles a succession of currency codes.
+REREAD_GENERATION = 115
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {114: "3f4e0638c9c8486a759797c402491551"}
+READINGS_PINNED = {115: "0c238ab9ce65c66a124beae2e40f7010"}
 
 
 def readings_digest():
