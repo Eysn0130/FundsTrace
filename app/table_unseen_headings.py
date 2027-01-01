@@ -233,12 +233,29 @@ def _one_book(parser, found, lines):
 _A_CHARGE = re.compile(r"(?<!消)[费費]|佣金|税|稅|(?<![a-z])(?:fees?|charges?|commissions?|tax(?:es)?|vat|duty)(?![a-z])", re.I)
 
 
-def read_net(headers, parser, found, dated):
+def net_heading(parser, headers, candidates):
+    """A possible boundary, never authority to assign a sum."""
+    if (not candidates.get("trade_time") or len(candidates.get("balance", ())) != 1
+            or any(candidates.get(field) for field in _TAKEN["amount"])
+            or not any(candidates.get(field) for field in parser._ACCOUNT_USES)):
+        return False
+    placed = {item.get("index") for items in candidates.values() for item in items}
+    free = [name for i, cell in enumerate(headers) if i not in placed and (name := parser._text(cell))]
+    return len(free) >= 3 and any(_A_CHARGE.search(name) for name in free)
+
+
+def read_net(headers, parser, found, dated, *, region_rows=None, profile=None):
     """Read the column whose sums move the balance where no heading of money is known: gross less fee is net in every
     row, and the balance runs on by the net. The column taken off must be named as a charge: principal, interest and
     total add up as well, and which of them was paid no figure says."""
     if any(found.get(field) for field in _TAKEN["amount"]) or len(found.get("balance", ())) != 1:
         return
+    if region_rows is not None:
+        from .table_ledger_evidence import net_column
+        if item := net_column(parser, headers, found, region_rows, profile):
+            found["amount"] = [item]
+        return
+    # Frozen readings through v33 saw only the dated rows.
     rows, [after] = dated(), found["balance"]
     if len(rows) < 3:
         return
@@ -826,6 +843,241 @@ def outcome(codes, text):
         return meaning
     # A note that explains one failing code alone leaves the others as they are.
     return "" if meaning is None and len(codes) == 1 else f"来源未说明的代码{text}"
+
+
+# A dictionary of another operation is not a dictionary of the posting. The
+# subject may stand above a column, beside a note or in the note itself.
+_OTHER_PROCESS = re.compile(
+    r"短信|通知|提醒|推送|发送|回单|打印|出票|开票|发票|导出|下载|上传|登录|验证|校验|核验|审批|审核|查询|"
+    r"账户状态|账号状态|对账|退款|退货|冲正|撤销状态|sms|e-?mail|notification|print|export|delivery|refund|verification", re.I)
+_CODE_LABEL = re.compile(r"代码|代号|编码|码值|代碼|code", re.I)
+_CODE_VALUE = re.compile("[0-9A-Z]{1,8}", re.I)
+_CODE_OUTCOME = re.compile(_OUTCOME.pattern + "|入账|到账|完成|关闭|作废|取消|正常|closed|completed|succeeded", re.I)
+_LEGEND_PREFIX = re.compile(r"^(?:(?:说明|注释?|备注|附注|提示|note)[:：]\s*)+", re.I)
+_LEGEND_BREAK = re.compile(r"""[;。|,\n]\s*(?=[^;。|,\n:=()]{2,48}[:(]\s*["'“‘]?[0-9a-zA-Z]{1,8}""" + _MEANS + ")")
+_FIELD_PREFIX = re.compile(r"""^([^;。|,\n:=()]{2,48})[:(]\s*(?=["'“‘]?[0-9a-zA-Z]{1,8}""" + _MEANS + ")")
+
+
+def _subject(text):
+    """A whole field name, or the empty string for a non-specific note."""
+    name = _LEGEND_PREFIX.sub("", unicodedata.normalize("NFKC", text).strip())
+    name = re.sub(r"""[\s:'"“”‘’()【】《》_\-]""", "", name).casefold()
+    name = re.sub(r"(?:字段|一栏|一列|说明|释义|定义|含义|解释|代码表|码表|对照表|字典|描述|代码|编码|(?<=状态)码|(?<=结果)码)+$", "", name)
+    return "" if name in {"", "注", "附注", "备注", "提示", "状态", "结果", "成败", "码", "status", "code", "codes", "legend"} else name
+
+
+def _definitions(parser, text, label=""):
+    """Split changes of subject, retaining even a foreign label for its continuation line."""
+    for part in _LEGEND_BREAK.split(unicodedata.normalize("NFKC", text).strip()):
+        prefix = _FIELD_PREFIX.match(part)
+        if prefix:
+            name, part = prefix[1], part[prefix.end():]
+        else:
+            pairs, _ = _explained(part)
+            if not pairs:
+                continue
+            name = part[:pairs[0].start()]
+        subject = _subject(name) or _subject(label)
+        meanings = legend(parser, [part])
+        if _OTHER_PROCESS.search(subject) or any(_OTHER_PROCESS.search(word) for word in meanings.values()):
+            meanings = {}
+        yield subject, meanings
+
+
+def _other_state(parser, name):
+    """Only a whole outcome heading can claim that the state of a named process is the payment's."""
+    if _OTHER_PROCESS.search(name):
+        return True
+    if parser._norm(name) in parser._ALIASES["status"] or parser.table_status.outcome_heading(name):
+        return False
+    return bool(re.search("状态|狀態|结果|結果|成败|status|result", name, re.I)
+                and not parser.table_status.plain_word(name, "交易失败"))
+
+
+def _dictionary_rows(parser, sheet, separate, explanations):
+    """Yield (row, subject, meanings). A mere mention of I/A explains no value but prevents treating it as blank."""
+    title = sheet["name"]
+    default = _subject(title) if separate and not re.fullmatch(r"(?:sheet|工作表)\s*\d*", title, re.I) else ""
+    labels, continued, matrix = {}, {}, None
+    for at, row in enumerate(sheet["rows"]):
+        if not row:
+            continue
+        if not separate and sum(cell not in (None, "") for cell in row) > 2:
+            if parser._lists_codes(row):
+                yield at, "", None
+            labels, continued = {}, {}
+            continue
+        cells = {i: text for i, cell in enumerate(row) if (text := parser._text(cell).strip())}
+        if not cells or any(parser._time(text) is not None for text in cells.values()):
+            continue
+        first = cells.get(0, "")
+        if separate and len(cells) >= 2 and (_CODE_LABEL.fullmatch(first) or (
+                first in {"字段", "字段名", "列名"} and _CODE_LABEL.fullmatch(cells.get(1, "")))):
+            matrix = cells
+            continue
+        if separate and matrix:
+            vertical = not _CODE_LABEL.fullmatch(matrix.get(0, ""))
+            code = cells.get(int(vertical), "")
+            if _CODE_VALUE.fullmatch(code):
+                for i, meaning in cells.items():
+                    if i > int(vertical) and i in matrix:
+                        name = first if vertical else matrix[i]
+                        label = "" if name in {"含义", "说明", "名称", "描述", "meaning"} else _subject(name)
+                        for subject, meanings in _definitions(parser, f"{code}={meaning}", label or default):
+                            yield at, subject, meanings
+                continue
+            matrix = None
+        notes = {i: cell for i, cell in cells.items() if 4 <= len(cell) <= 600 and _CODE_OUTCOME.search(cell)
+                 and _explained(unicodedata.normalize("NFKC", cell))[0]}
+        if notes:
+            beside = [word for i, word in cells.items() if i not in notes]
+            for i, text in notes.items():
+                # A numbered note can match the syntax without explaining
+                # a code. The original note must still reach posting review.
+                if legend(parser, [text]) and isinstance(raw := parser._raw(row[i]), str):
+                    explanations[raw] = beside_legend(raw)
+                label = _subject(beside[0]) if len(beside) == 1 else _subject(labels.get(i, ""))
+                if not _FIELD_PREFIX.match(unicodedata.normalize("NFKC", text)):
+                    label = label or continued.get(i)
+                for subject, meanings in _definitions(parser, text, label or default):
+                    continued[i] = subject
+                    yield at, subject, meanings
+        elif separate and len(cells) == 2 and _CODE_VALUE.fullmatch(first) and 1 in cells and (labels or default):
+            for subject, meanings in _definitions(parser, f"{first}={cells[1]}", _subject(labels.get(0, "")) or default):
+                yield at, subject, meanings
+        elif parser._lists_codes(row) or parser.table_status.explains_codes(cells.values()):
+            if not any(_OTHER_PROCESS.search(text) for text in cells.values()):
+                yield at, default, None
+        elif any(parser.table_status.outcome_heading(cell) or _other_state(parser, cell) for cell in cells.values()):
+            labels, continued = cells, {}
+
+
+def _merge_codes(parser, definitions):
+    """Conflicts belong to a code of one column. Neither source order nor another code resolves them."""
+    combined = Codes()
+    for codes in definitions:
+        combined.spaced |= codes.spaced
+        for code, meaning in codes.items():
+            previous = combined.get(code, meaning)
+            if previous != meaning:
+                kinds = {parser.table_status.status([("交易状态", word, "state")]) for word in (previous, meaning) if word}
+                meaning = min(previous, meaning) if len(kinds) == 1 and kinds <= {"counted", "not_happened"} else ""
+            combined[code] = meaning
+    return combined
+
+
+def _is_code(parser, heading, text):
+    """Even an ASCII word like CLOSED may be a literal, as may a Y/N answer."""
+    return bool(_CODE_VALUE.fullmatch(text)) and (
+        text.isdigit() or parser.table_status.status([(heading, text, "state")]) == "unknown")
+
+
+def _code_key(text):
+    return unicodedata.normalize("NFKC", text).strip().upper()
+
+
+class ScopedLegends:
+    """Definitions of one workbook. A footer stays on its own sheet and under its own header."""
+
+    def __init__(self, parser, sheets, profile):
+        self.parser, self.profile = parser, profile
+        self.local, self.shared, self.regions, self.explanations = {}, [], {}, {}
+        for sheet in sheets:
+            header = parser._locate_header(sheet["rows"][:parser._OPEN_HEADER_ROWS], profile)[0]
+            definitions = list(_dictionary_rows(parser, sheet, header is None, self.explanations))
+            if header is None and definitions:
+                # A ledger opened by the figures alone has no recognized money
+                # heading. Its footer is still local to that sheet.
+                header = next((i for i, row in enumerate(sheet["rows"][:parser._OPEN_HEADER_ROWS]) if row
+                               and sum(map(parser._cell_present, row)) >= 3 and parser._candidates(row, profile).get("trade_time")), None)
+            if header is None:
+                self.shared.extend((name, meanings) for _, name, meanings in definitions)
+            elif definitions:
+                self.local[sheet["path"]] = header, definitions
+
+    def for_row(self, sheet, first, headers, candidates, index, unsaid):
+        key = sheet["path"], first
+        if key not in self.regions:
+            rows = sheet["rows"]
+            bare = unsaid.region(key[0], first or None, headers, candidates, rows)["codes"]
+            bare = {i: name for i, name in bare.items() if not _other_state(self.parser, name)}
+            found, possible, codes, moved, explained = self._columns(key[0], first, headers, candidates, rows)
+            self.regions[key] = found, possible, codes, bare, moved, explained
+        found, possible, codes, bare, moved, explained = self.regions[key]
+        return {"legend": ({}, found, possible, codes, bare, index - 1 in moved), "status_unexplained": not explained}
+
+    def _columns(self, path, first, headers, candidates, rows):
+        from . import table_ledger_evidence as ledger
+
+        parser = self.parser
+        names = [unicodedata.normalize("NFKC", parser._text(cell)) for cell in headers]
+        origin, local = self.local.get(path, (-1, ()))
+        explained = parser.table_status.explains_codes(name for name in names if not _other_state(parser, name))
+        if not (local or self.shared or any("(" in name and _CODE_OUTCOME.search(name) for name in names)):
+            return {}, {}, {}, set(), explained
+        lines, end, complete = ledger.region(parser, rows, first, headers, candidates, self.profile)
+        definitions = [*self.shared, *((name, codes) for at, name, codes in local if at < end and (at >= first or origin == first - 1))]
+        explained |= any(codes is None and not name for name, codes in definitions)
+        definitions = [(name, codes) for name, codes in definitions if codes]
+        placed = {item["index"] for field, items in candidates.items() if field != "status" for item in items if "index" in item}
+        states = {item["index"] for item in candidates.get("status", ()) if item.get("index") is not None}
+        states.update(i for i, name in enumerate(names) if parser.table_status.outcome_heading(name))
+        moved, still = (ledger.moved_lines(parser, headers, candidates, rows, first, lines, self.profile)
+                        if complete else (set(), set()))
+        found, possible, own, always = {}, {}, {}, {}
+        for i, name in enumerate(names):
+            if i in placed or _other_state(parser, name):
+                continue
+            base, _, bracket = name.partition("(")
+            key = _subject(base)
+            direct = [codes for subject, codes in definitions if subject and subject == key]
+            if bracket and parser.table_status.outcome_heading(base):
+                direct.extend(codes for subject, codes in _definitions(parser, bracket)
+                              if codes and (not subject or subject == key))
+            belongs = bool(direct)
+            if not states or i in states and len(states) == 1:
+                direct.extend(codes for subject, codes in definitions if not subject)
+            if not direct:
+                continue
+            said = _merge_codes(parser, direct)
+            written = {at: _code_key(text) for at in lines if i < len(rows[at]) and (text := parser._text(rows[at][i]).strip())}
+            cells = Counter(text for text in written.values() if _is_code(parser, name, text))
+            if i in states and said.keys() & {"I", "A"}:
+                explained = True
+            known = sum(count for code, count in cells.items() if code in said)
+            if not known or 2 * known < sum(cells.values()) and len(said) != 1:
+                continue
+            failed = {at for at, code in written.items() if fails(parser, said, code)}
+            belongs |= i in states
+            if not belongs and not states and not _CODE_OF_ELSE.search(name):
+                rest = set(written) - failed
+                belongs = bool(failed) and failed <= still and len(rest) > 1 and not rest & still and len(rest - moved) < 2
+            own[i] = said
+            if len(failed) == len(written) and (said.spaced or not any(
+                    word and not fails(parser, said, code) for code, word in said.items())):
+                always[i] = name
+            else:
+                (found if belongs else possible)[i] = name
+        return found, {**always, **({} if found or states else possible)}, own, moved, explained
+
+
+def replace_codes(parser, cells, places, told, headings, definitions, moved):
+    """Substitute code tokens only. Keep the existing heading, question polarity and text for every literal."""
+    changed = {}
+    for i, text in told.items():
+        value = _code_key(text)
+        if not _is_code(parser, headings[i], value):
+            if i not in places:
+                changed[i] = text
+            continue
+        codes = definitions[i]
+        if value in codes or len(codes) > 1 or i not in places:
+            changed[i] = outcome(codes, value)
+    kept = [cell for cell, place in zip(cells, places) if place not in changed]
+    kept.extend(("交易状态", value, "state") for value in changed.values())
+    if moved and any(fails(parser, definitions[i], _code_key(told[i])) for i in changed):
+        kept.append(("交易状态", "交易成功", "state"))
+    return kept
 
 
 @lru_cache(maxsize=1)
