@@ -552,9 +552,18 @@ CONFLICT_STATUS = "conflict"
 UNDECIDED = "undecided"
 
 
+# Every supported spelling contains one of these letters, including
+# 红冲, 反交易 and English "reversed". Spreading and denials can delete
+# characters or insert spaces but never introduce one of these letters.
+# Do not retain cell contents across rows or replay versions.
+_REVERSAL_LETTER = re.compile("[冲沖撤抹反Rr]")
+
+
 def reversal(text):
     """Whether text names a reversal (F69: never a negated one, nor a row
     table_status reads as a hold or another limit action)."""
+    if type(text) is str and not _REVERSAL_LETTER.search(text):
+        return False
     from . import table_status
     from . import table_structure_reading
     words, not_revoked, failed, negated = _words()
@@ -607,6 +616,8 @@ def denies_reversal(text):
 
 def offset(text):
     """Whether text says 冲账, which names a reversal only where its original is proven (_reversal_pairs)."""
+    if type(text) is str and "冲" not in text and "沖" not in text:
+        return False
     from . import table_status
     _reversal, _not_revoked, failed, negated = _words()
     if _later_words():
