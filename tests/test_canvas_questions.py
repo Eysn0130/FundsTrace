@@ -395,7 +395,7 @@ def _question_canvas(client, cid, questions, row_count):
     """The first book asks for a ranking on the drawing. Its fixture draws every payment."""
     canvas = create_canvas(client, cid, "Synthetic")
     if any(key == "payer_most" for key, *_ in questions):
-        response = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "size": 500})
+        response = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "page_size": row_count})
         assert response.status_code == 200, response.text
         ids = [int(row["id"]) for row in response.json()["items"]]
         assert len(ids) == len(set(ids)) == row_count
