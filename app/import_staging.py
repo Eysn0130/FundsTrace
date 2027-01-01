@@ -389,6 +389,13 @@ class _TrackedDict(dict):
         value = dict.__getitem__(self, key)
         return _TrackedChild(self, value) if isinstance(value, dict) else value
 
+    def __iter__(self):
+        # With the inherited dict iterator, CPython copies the raw value
+        # table directly in dict(item), unpacking, update and union. Route
+        # those shallow copies through __getitem__ so their nested writes
+        # still dirty the one live record.
+        return dict.__iter__(self)
+
     def get(self, key, default=None):
         value = dict.get(self, key, default)
         return _TrackedChild(self, value) if isinstance(value, dict) and key in self else value
@@ -743,6 +750,11 @@ class PlanStore:
         for (kind, _position), item in self._live.items():
             if kind == "records":
                 self._apply_member_details(item)
+                # As in _track, a record-specific occurrence binding has
+                # priority over the member default. Keep the same mapping
+                # so a caller holding a notes alias sees the same result.
+                if item._staged_binding:
+                    dict.__getitem__(item, "details").update(item._staged_binding)
         # Existing external aliases remain live; do not retain their newly
         # materialized notes under the old, smaller cache-byte accounting.
         self._clear_reads()
