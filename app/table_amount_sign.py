@@ -5380,7 +5380,7 @@ def _undone(facts, refused, paired, left, owing=frozenset()):
     return _reversal_pairs([*backs, *(fact for fact in refused if not fact.get("reversal"))], ledgers) if backs else {}
 
 
-def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blocked, endpoint_rows):
+def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blocked, endpoint_rows, evidence=None):
     """Count a returned payment and its retries in one source range.
 
     Two different cell patterns describe opposite edges between two balances.
@@ -5389,6 +5389,15 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
     next posting's starting balance decides which. Print counts are capacities,
     never amounts. Neither gross multiplicity nor a particular copy is proved.
     """
+    workbook = return_interval.version() >= 3
+    hours = evidence.hours if workbook and evidence is not None else {}
+    idle_books = defaultdict(set)
+    if workbook:
+        for f in idle:
+            idle_books[_ledger(f)[:4]].add(subaccount(f["card"]))
+    else:
+        idle = {(f["path"], f["header"]) for f in idle}
+
     def key(f):
         return f["path"], f["row"]
 
@@ -5408,9 +5417,12 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
             for f in rows))
 
     def prove(run, left, right, payments, returns):
-        if _ledger(run[0])[:2] in unlocated:
+        ledger = _ledger(run[0])
+        if not workbook and ledger[:2] in unlocated:
             return "表区有未定位的记录，需核实账号、币种和时间"
-        if _ledger(run[0])[:2] in idle:
+        failed = idle_books.get(ledger[:4])
+        if (not workbook and ledger[:2] in idle or failed and (
+                "" in failed or not (sub := subaccount(run[0]["card"])) or sub in failed)):
             return "需排除同表区失败或未入账记录的影响"
         if not boundary(left):
             return "需唯一可信的同币种前一笔余额"
@@ -5419,7 +5431,21 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
         if not all(map(reliable, run)) or len({f["card"] for f in (*left, *run, *right)}) != 1:
             return "需核实同一账卡的余额、状态和明示收付方向"
         d, r = payments[0], returns[0]
-        if len({f["interval_bank"] for f in (*left, *run, *right) if f.get("interval_bank")}) > 1:
+        banks = {f["interval_bank"] for f in (*left, *run, *right) if f.get("interval_bank")}
+        if workbook:
+            from .account_keys import whole_number
+            if not whole_number(d["own"]):
+                return "需核实本方账号"
+            for f in (*left, *run, *right):
+                if f.get("interval_alternatives") or f.get("interval_currency_conflict"):
+                    return "需核实同一账卡和币种"
+                banks.update(f.get("interval_banks", ()))
+            # A coarser clock cannot order an overlapping boundary.
+            earlier, later = return_interval.clock(left[0], hours), return_interval.clock(right[0], hours)
+            if any(earlier + "~" >= stamp or stamp + "~" >= later
+                   for stamp in (return_interval.clock(f, hours) for f in run)):
+                return "需核实冲正区间与前后交易的先后顺序"
+        if len(banks) > 1:
             return "需核对本方开户行与余额所属账本"
         if not d["counter"] or len({(f["counter"], f["counter_name"]) for f in run}) != 1:
             return "需核实原交易与冲正的对方账号及户名"
@@ -5466,7 +5492,10 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
         # closings can only leave a proposed payment open for review.
         close = tuple(end.get(field) for field in (
             "time", "amount", "flag", "sign", "card", "counter", "counter_name", "number", "original_number"))
-        signature = (_book(d), d.get("sub"), start["cells"], close, d["cells"], r["cells"])
+        if workbook:
+            close += (return_interval.clock(end, hours),)
+        scope = (_book(d)[1:], d["card"], frozenset(banks)) if workbook else (_book(d), d.get("sub"))
+        signature = (*scope, start["cells"], close, d["cells"], r["cells"])
         intervals.append((left, run, right, signature))
         for f in run:
             k = key(f)
@@ -5494,10 +5523,12 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
     for rows in books.values():
         if not any(f["reversal"] for f in rows):
             continue
-        days = {f["time"][:10] for f in rows if f["midnight"]}
+        days = {f["time"][:10] for f in rows if f["midnight"] and hours.get(key(f)) is None}
 
         def moment(f):
-            return f["time"][:10] if f["time"][:10] in days else f["time"]
+            if f["time"][:10] in days:
+                return f["time"][:10]
+            return return_interval.clock(f, hours) if f["midnight"] else f["time"]
 
         groups = [list(g) for _, g in groupby(sorted(rows, key=moment), moment)]
         for i, run in enumerate(groups):
@@ -5525,6 +5556,46 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
 
     owners = {}
     closings = defaultdict(set)
+    for _, run, right, signature in intervals:
+        closings[signature].add(ledgers.balance(right[0]))
+        for f in run:
+            owners[key(f)] = signature
+    if workbook:
+        veto = return_interval.competitors(intervals, facts, endpoint_rows, unlocated, evidence, subaccount)
+    else:
+        veto = _earlier_competitors(intervals, facts, unlocated, idle, endpoint_rows)
+    for k, row in paired.items():
+        other = k[0], row
+        if k in proposed or other in proposed:
+            link(k, other)
+            if owners.get(k) != owners.get(other):
+                veto.update((k, other))
+    pending = list((links.keys() - proposed.keys()) | veto)
+    while pending:
+        for k in links[pending.pop()]:
+            if k in proposed:
+                del proposed[k]
+                notes[k] = "重付笔数未定：需核实跨区间的冲正配对"
+                pending.append(k)
+    if notes or proposed:
+        return_interval.observed()
+    for k, row in proposed.items():
+        if row is None:
+            notes[k] = (return_interval.CONFLICT if len(closings[owners[k]]) > 1 else
+                        "同一时段有重印记录，前后余额证实冲正后仍有一笔收付。相同原行中哪一行是再次收付，无法区分。")
+            paired.pop(k, None)
+            final.pop(k, None)
+        else:
+            paired[k] = row
+            final[k] = "pair", row
+    return notes
+
+
+def _earlier_competitors(intervals, facts, unlocated, idle, endpoint_rows):
+    """The sheet-local competition check recorded by return-interval-v1/v2."""
+    def key(f):
+        return f["path"], f["row"]
+
     regions = defaultdict(set)
     touched = {_book(run[0]) for _, run, _, _ in intervals}
     incomplete = set()
@@ -5556,12 +5627,8 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
     # Even the very next posting under the same header can therefore be
     # inside the claimed balance interval. The copies map below excludes
     # only the participants in this exact proof.
-    same_header = return_interval.active() is True
+    same_header = return_interval.version() >= 2
     overlapping = touched if same_header else {k for k, headers in regions.items() if len(headers) > 1} | extra.keys() | incomplete
-    for _, run, right, signature in intervals:
-        closings[signature].add(ledgers.balance(right[0]))
-        for f in run:
-            owners[key(f)] = signature
     veto = set()
     if overlapping:
         # A day, a minute, a second and an exact instant are different
@@ -5609,34 +5676,11 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
                                for _, row, header, sub in values[first:last])):
                     veto.add(key(run[0]))
                     break
-    for k, row in paired.items():
-        other = k[0], row
-        if k in proposed or other in proposed:
-            link(k, other)
-            if owners.get(k) != owners.get(other):
-                veto.update((k, other))
-    pending = list((links.keys() - proposed.keys()) | veto)
-    while pending:
-        for k in links[pending.pop()]:
-            if k in proposed:
-                del proposed[k]
-                notes[k] = "重付笔数未定：需核实跨区间的冲正配对"
-                pending.append(k)
-    if notes or proposed:
-        return_interval.observed()
-    for k, row in proposed.items():
-        if row is None:
-            notes[k] = (return_interval.CONFLICT if len(closings[owners[k]]) > 1 else
-                        "同一时段有重印记录，前后余额证实冲正后仍有一笔收付。相同原行中哪一行是再次收付，无法区分。")
-            paired.pop(k, None)
-            final.pop(k, None)
-        else:
-            paired[k] = row
-            final[k] = "pair", row
-    return notes
+    return veto
 
 
-def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=None, *, endpoint_rows=(), pre_debt=False):
+def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=None, *, endpoint_rows=(), pre_debt=False,
+           interval_evidence=None):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -6509,9 +6553,9 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
     limits = {}
     if PAIRS and return_interval.active() and any(f.get("reversal") for f in facts):
         limits = _bounded_returns(
-            facts, ledgers, paired, final, folded, unlocated, {(f["path"], f["header"]) for f in idle},
+            facts, ledgers, paired, final, folded, unlocated, idle,
             owing | constant | doubtful | unread | set(status_final) | set(answers or ()) | set(taken) | apart,
-            endpoint_rows)
+            endpoint_rows, interval_evidence)
 
     outcomes = {**final, **fallback}
     asked_by = _asked_by(asked_for, outcomes, asked)
