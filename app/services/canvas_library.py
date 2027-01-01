@@ -338,8 +338,16 @@ def look(case, query, facts):
         by_name = [doc for doc in documents if doc not in gone and doc["id"] not in hits and stem(doc["name"]) in stem(query)
                    and (stem(doc["name"]) in called(facts) or doc["id"] in facts.read)]
         hits = hits or {key: clauses for key, clauses in loose.items() if key not in {doc["id"] for doc in by_name}}  # What has none of the words is no answer beside one that has.
-        blocks = [_told((doc, _passages(doc)), facts, [], True) for doc in by_name[:DOCUMENTS]]
-        blocks += [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
+        # A wider search can repeat the verified prices alongside headings
+        # or text from unrelated files. The exact selection checked every
+        # published document for competing labels and later corrections.
+        selected = selected_items(facts, facts.documents)
+        if selected and not gone and (selected.lines.issubset(hits.get(selected.source, ())) or
+                                      any(doc["id"] == selected.source for doc in by_name)):
+            blocks = [selected]
+        else:
+            blocks = [_told((doc, _passages(doc)), facts, [], True) for doc in by_name[:DOCUMENTS]]
+            blocks += [_quoted(by_id[key], list(dict.fromkeys(clauses))) for key, clauses in hits.items()]
         blocks = blocks or [f"**{'读得到的资料' if gone else '本案知识库'}里没有查到“{' '.join(words) or query}”**。"]
         facts.absent = set() if gone else facts.absent
     blocks += [_unread(gone)] * bool(gone)
@@ -493,12 +501,18 @@ def titled(known, question):
     """The most any title is said of in the question, and the documents that have it."""
     # A first amount line may look like a document title after removing
     # its trailing digits. Never use that shortcut for an itemized request.
+    title, found, _ = _selection(known, question)
+    return title, found
+
+
+def _selection(known, question):
     selection = _itemized(known, question)
     if selection is not None:
-        return selection
+        title, found = selection
+        return title, found, bool(found)
     said = [_title(question, *one) for one in known.all]
     best = max(said, key=len, default="")
-    return best, [one for one, title in zip(known.all, said) if best and len(title) == len(best)]
+    return best, [one for one, title in zip(known.all, said) if best and len(title) == len(best)], False
 
 
 _SIDES = re.compile("[甲乙丙]方")  # Of whichever contract: no one's name, nor the 乙 of one.
@@ -600,6 +614,19 @@ def _told(one, facts, whole, by_name):
     return _quoted(doc, told) + ("\n\n" + "".join(notes) if notes else "")
 
 
+class _ItemQuote(str):
+    """A single schedule verified for every part of this exact question."""
+    question: str
+    source: str
+    lines: frozenset[str]
+
+
+def selected_items(facts, blocks):
+    if not (facts.pieces or facts.agreed or facts.against):
+        return next((one for one in blocks if isinstance(one, _ItemQuote) and one.question == facts.question
+                     and facts.read == {one.source}), None)
+
+
 def ahead(case, known, facts, whole, short, loose, others):
     """The documents the question itself names, quoted. Returns them and the full numbers they are known by."""
     def say(block):
@@ -615,6 +642,7 @@ def ahead(case, known, facts, whole, short, loose, others):
     texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
     named_so = filed(known, called(facts))
     gone = _gone(doc for doc, _ in known.all)
+    selected = False
     if asked:
         stands = {one: list(dict.fromkeys(full for text in texts for full in ([one] * (one in numbers(text)) if one in whole else _segment(text, one))))
                   for one in asked}
@@ -631,7 +659,8 @@ def ahead(case, known, facts, whole, short, loose, others):
         rest = facts.question
         for name in sorted({*others, *facts.own}, key=len, reverse=True):
             rest = rest.replace(name, " ") if len(name) > 1 else rest
-        (title, found), missing = titled(known, rest), []
+        (title, found, itemized), missing = _selection(known, rest), []
+        selected = itemized and rest == facts.question and not facts.pieces
         if len(found) != 1 or _someone_else(facts.question.replace(title, " 《 "), "\n".join(found[0][1]), others, facts.own):
             return [], whole  # Which one is meant is not clear.
         if len(title) == 2 and re.search(rf"[一-鿿](?<![的份个这那本该和与跟在从看付签按照据问下查案]){title}|(?:[询讯]问|调查|备案){title}", rest):
@@ -654,7 +683,12 @@ def ahead(case, known, facts, whole, short, loose, others):
     if len(found) > DOCUMENTS:
         said.append(f"另有 {len(found) - DOCUMENTS} 份" + ("资料也写有这个编号" if asked else "同名资料") + "，未列。")
     said += [_unread(gone)] * bool(gone)
-    say("\n\n".join(said))
+    block = "\n\n".join(said)
+    if selected and not found[0][0].get("scans"):
+        block = _ItemQuote(block)
+        block.question = facts.question
+        block.source, block.lines = found[0][0]["id"], frozenset(found[0][1])
+    say(block)
     return found[:DOCUMENTS], whole
 
 

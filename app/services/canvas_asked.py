@@ -10,7 +10,7 @@ from datetime import date
 import re
 import unicodedata
 
-from . import canvas_dates, canvas_limits, canvas_paths, canvas_sums
+from . import canvas_dates, canvas_guard, canvas_limits, canvas_paths, canvas_sums
 
 _TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9_/-]*[A-Za-z0-9])?"
 _CALLED = r"(?:(?:银行|交易|业务)?流水(?:编号|单号|号码?)|交易(?:编号|号码?))"
@@ -304,6 +304,19 @@ def book_words(facts, files=None, *, marked=False):
     return worded if marked else question
 
 
+_MEMO = re.compile(
+    r"(?:请问)?(?:备注|摘要|附言)(?:里|上)?(?:写着|写的(?:是)?|注明|标明)[：:]?"
+    r"(?P<word>(?:[0-9]{1,12}(?:\.[0-9]{1,2})?[千万亿]?|[零一二两三四五六七八九十百千万亿]{1,12})(?:元|美元|港元|块钱?))"
+    r"的[这那]笔(?P<item>货款|借款|运费|工程款|材料款|服务费|租金|押金|定金|尾款|款项|转账|流水)?"
+    r"[,，]?(?:实际|到底)(?:支付|付|转|汇)了?多少(?:钱|元)?[?？。]?")
+
+
+def memo(facts):
+    """One payment located by what its memo says. A number there is literal text."""
+    if not facts.pieces and not facts.earlier:
+        return _MEMO.fullmatch(re.sub(r"\s+", "", facts.question))
+
+
 def look(facts, run, held):
     """The program's own search by each number. `held`: which of some numbers a payment has."""
     words = book_words(facts)
@@ -321,6 +334,16 @@ def look(facts, run, held):
             # A memo can repeat the number verbatim. The role was explicit.
             run("case_db_summary", given)
         facts.settled.update(facts.blocks[before:])
+        return
+    if clue := memo(facts):
+        # Read every direction and currency. Even an incoming payment can
+        # have an outgoing memo, and several rows can have the same memo.
+        before = len(facts.searches)
+        run("case_db_summary", {"summary": clue["word"], "original": True})
+        for one in facts.searches[before:]:
+            if (dict(one.holds()) == {"summary": clue["word"]} and one.days is None and not one.timed
+                    and not canvas_guard.numbers(facts.question, (), [one])):
+                facts.settled.add(one.block)
         return
     named, perhaps = numbers(words)
     if not named and not perhaps:
@@ -473,15 +496,55 @@ def surnamed(question, names):
     return any(name[at.start():at.end() + 1] in plain for name in names for at in re.finditer(f"{WEEK}(?=[一-鿿])", name))
 
 
+_SIDE_TOTAL = r"(?:一共|总共)?(?:多少|几)笔[、，,]?(?:合计|共计|总计|一共)多少(?:钱|金额)?"
+_HOLDER_TOTALS = re.compile(
+    rf"(?:请问)?(?P<name>[A-Za-z·一-鿿]{{2,20}}?)(?:一共|总共)?(?:付给别人|付出|转出|支出){_SIDE_TOTAL}"
+    rf"[?？。；;，,](?:收到|收进|转入|收入){_SIDE_TOTAL}[?？。]?")
+
+
+def _holder(facts):
+    if not (facts.pieces or facts.earlier or facts.unread or facts.weekdays):
+        if match := _HOLDER_TOTALS.fullmatch(re.sub(r"\s+", "", facts.question)):
+            return match["name"]
+    return ""
+
+
+def _directions(facts, name):
+    """Only unfiltered totals for this exact holder cover a direction."""
+    if name != facts.alone or name not in facts.holders:
+        return set()
+    return {side for one in facts.searches for side in ("payer", "payee")
+            if one.days is None and not one.timed and one.given.get("by", "不分组") == "不分组"
+            and dict(one.holds()) == {side: name}}
+
+
 def person(facts):
-    """[the conditions of the search for each such person whom nothing was searched by]"""
-    asked = []
+    """Yield missing searches for the named person, observing each completed search."""
     for word, called in facts.weekdays.items():
         name = called[0] if len(called) == 1 else word
         if not any(_about(one, word, called) for one in facts.searches):
             spans = canvas_limits._PERIOD.findall(_dates(facts.question, facts.books))
-            asked.append({"party": name, **({"when": spans[0]} if len(spans) == 1 else {})})
-    return asked
+            yield {"party": name, **({"when": spans[0]} if len(spans) == 1 else {})}
+
+    # Two separate counts and sums, with one explicit subject. A search
+    # for receipts alone cannot answer how much that holder paid.
+    if not (name := _holder(facts)):
+        return
+    if not facts.searches and not facts.alone:
+        # No call has read the case's names. Keep this first search only
+        # when the ledger resolves the entire subject as one own holder.
+        before = facts.kept()
+        yield {"payer": name}
+        if facts.unread or facts.unfinished:
+            return
+        if name != facts.alone or name not in facts.holders:
+            facts.back(before)
+            return
+    if name == facts.alone and name in facts.holders:
+        done = _directions(facts, name)
+        for side in ("payer", "payee"):
+            if side not in done:
+                yield {side: name}
 
 
 def _about(one, word, called):
@@ -561,8 +624,13 @@ def unapplied(facts):
     if not facts.question or any(one.days is not None or one.timed for one in facts.searches) or facts.weekdays or facts.surnamed or _FULL.search(facts.question):
         return ""
     plain = re.sub(r"\s", "", facts.question)
-    if facts.undated and re.sub(r"\s", "", facts.undated) in plain and not any(one.endswith(re.sub(r"\s", "", facts.undated)) for one in facts.parties):
-        return re.sub(r"\s", "", facts.undated)
+    attempted = re.sub(r"\s", "", facts.undated)
+    if attempted and attempted in plain and not any(one.endswith(attempted) for one in facts.parties):
+        # A refused "when" can be the holder's name. The case's own
+        # holders are absent from parties. Require an actual name filter.
+        if attempted != facts.alone or attempted not in facts.holders or not any(
+                one.given.get(side) == attempted for one in facts.searches for side in ("payer", "payee", "party")):
+            return attempted
     word = re.search(rf"[上下本这]*个?(?:第[一二三四五]个)?{canvas_dates._WEEK}(?:[一二三四五六日](?:{canvas_dates.MORE})?|[天末])"
                      r"|[上下本这]个?(?:月|周|星期|礼拜|季度)(?!初|底|末)|昨天|前天|今天|最近(?:[一二两三四五六七八九十几半\d]+个?)(?:天|日|周|星期|礼拜|月|季度|年)", plain)
     return word[0] if word else ""
@@ -618,6 +686,12 @@ def both(facts):
 def aside(facts):
     """The results nobody asked for: of the whole case, where another one was searched by what was named, and of more days
     than were asked for, where there is nothing on those."""
+    if (name := _holder(facts)) and len(_directions(facts, name)) == 2:
+        # Both requested totals have been read. A total of another
+        # holder's dealings can contain unrelated payments of their own.
+        others = facts.holders - {name}
+        return {one.block for one in facts.searches if one.days is None and not one.timed and len(one.holds()) == 1
+                and any(one.given.get(side) in others for side in ("payer", "payee", "party"))}
     if _WHOLE.search(facts.question):
         return set()
     return _whole_case(facts) | _wider(facts)

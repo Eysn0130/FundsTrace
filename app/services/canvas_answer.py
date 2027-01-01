@@ -213,6 +213,7 @@ def _beside(facts, holds, text):
 
 # People write what they like there. It says neither what was paid nor which way, nor what it was for.
 _REMARK = "摘要、备注多由办理转账的人自行填写，只作线索，不能证明钱的实际用途，也不改变流水登记的金额、币种和收付方向。"
+_BY_SUMMARY = "按摘要查的，摘要没有写这些字的流水不在内。"
 
 
 OTHER = "以下是另外查到的，和问话的条件没有全部对上，不能当作对问话的回答。"
@@ -228,6 +229,28 @@ def _many(block):
     return int(many[1]) if many else None
 
 
+def _linked_rows(block):
+    for line in block.splitlines():
+        if line.startswith("| "):
+            for flow in _listed(line):
+                yield flow, [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+
+
+def _memo_result(block, clue):
+    """A substring hit can be part of a larger number or refer to another item."""
+    if block.startswith(canvas_flows.NONE):
+        return block + "\n\n" + _REMARK
+    item = clue["item"] or ""
+    if item in ("款项", "转账", "流水"):
+        item = ""
+    wanted = {item + clue["word"], clue["word"] + item}
+    rows = [cells for _, cells in _linked_rows(block)]
+    unique = (_many(block) == 1 and len(rows) == 1 and len(rows[0]) == len(canvas_flows.LINE)
+              and re.sub(r"\s", "", rows[0][canvas_flows.LINE.index("摘要")]) in wanted)
+    warning = "" if unique else "仅凭摘要不能确定所问的是哪一笔。以下是按字样查到的流水，请核对原件。\n\n"
+    return warning + block + "\n\n" + _REMARK + _BY_SUMMARY
+
+
 def _condition(block):
     """What a result was asked for, from its first line."""
     line = block.splitlines()[0].removeprefix(canvas_flows.NONE + "符合条件的流水**：")
@@ -238,13 +261,10 @@ def _twice(blocks):
     """The payments listed in more than one result: a reader may take them for several."""
     places, numbers = {}, {}
     for at, block in enumerate(blocks):
-        for line in block.splitlines():
-            if line.startswith("| "):
-                cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
-                for flow in _listed(line):
-                    places.setdefault(flow, set()).add(at)
-                    if len(cells) == len(canvas_flows.LINE) and cells[6] != "未写":
-                        numbers[flow] = cells[6]
+        for flow, cells in _linked_rows(block):
+            places.setdefault(flow, set()).add(at)
+            if len(cells) == len(canvas_flows.LINE) and cells[6] != "未写":
+                numbers[flow] = cells[6]
     again = [flow for flow, some in places.items() if len(some) > 1]
     if not again:
         return ""
@@ -256,7 +276,13 @@ def _results(facts, cited, held=False):
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
     numbered = canvas_asked.of_numbers(facts)
     if facts.settled:
-        return "\n\n".join(one for one in facts.blocks if one in facts.settled)
+        settled = [one for one in facts.blocks if one in facts.settled]
+        if clue := canvas_asked.memo(facts):
+            if len(settled) != 1 or not any(one.block == settled[0] and one.given.get("summary") == clue["word"]
+                                            for one in facts.searches):
+                return NOTHING
+            return _memo_result(settled[0], clue)
+        return "\n\n".join(settled)
     if facts.only and numbered:
         # Nothing but this payment was asked for. Whatever else was searched says nothing of it.
         return "\n\n".join(_whole(numbered, facts))
@@ -333,7 +359,7 @@ def _results(facts, cited, held=False):
     listed = any("| 摘要 |" in one for one in blocks)
     if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
-        said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
+        said.append(_REMARK + (_BY_SUMMARY if by_word else ""))
     said += filter(None, (not whole and canvas_hours.told(facts), not whole and canvas_limits.told(facts), blocks and facts.books and canvas_dates.beyond(facts.question, *facts.books)))
     if unapplied or facts.everything and canvas_free.narrower(facts) and not blocks:
         said.insert(0, f"没有按“{unapplied or canvas_free.narrower(facts)}”筛选，所以没有列出流水。请写成具体日期再问，如 6月1日到6月15日。" if not blocks else f"以上没有按“{unapplied}”筛选。")
@@ -341,6 +367,11 @@ def _results(facts, cited, held=False):
         said.append("模型自己写的一次查询漏掉了首日或末日的流水，那次的结果没有列出。")
     if facts.late:
         said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
+    if left and canvas_library.selected_items(facts, blocks):
+        # Only an unasked summary is redundant here. A query by the
+        # question's own words, an omitted quote or a free query survives.
+        unrelated = {one.block for one in facts.searches if one.block in aside and canvas_claims.unasked(facts, one.block)}
+        left = [one for one in left if one not in unrelated]
     if left:
         said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
     if again := _twice(blocks):
