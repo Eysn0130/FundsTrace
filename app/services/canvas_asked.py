@@ -31,7 +31,8 @@ _ACCOUNT = re.compile(r"""[“"《「『‘'（(]?(?:(?P<role>[付收]款[方人
                       r"""(?P<value>[A-Za-z0-9*＊](?:[A-Za-z0-9_./@*＊-]*[A-Za-z0-9*＊])?)(?![A-Za-z0-9_/@-])[\s”"》」』’'）)]*""")
 _LITERAL = re.compile(r"""(?:摘要|附言|备注|用途|户名|名称|姓名)(?:是|为|含有?|包含|写着?|写的)?[\s:“"《「『‘']*$""")
 _EXCLUDE = r"除了|除去|除开|除掉|除|去掉|剔除|排除|扣除|扣掉|刨去|刨掉|撇开|抛开|不算上?|不含|不包括|不包含|不要|不计|不看|别算"
-_LEAVE = re.compile(rf"(?:{_EXCLUDE})(?:[付转打汇]?给|[收付]款[方人]?|对方)?[：:]*$")
+_GIVEN_TO = r"(?:支付|付款|[付转打汇])给"
+_LEAVE = re.compile(rf"(?:{_EXCLUDE})(?:本方)?(?:{_GIVEN_TO}|给|来自|[收付]款[方人]?|对方)?[：:]*$")
 _TO = re.compile(r"(?:[付转汇打交退]款?给|给|转到|汇到|打到|收款[方人]?|收方)(?:的|为|是|了|过|[:：])*$")
 _FROM = re.compile(r"(?:收到|来自|从|由|付款[方人]?|付方)(?:的|为|是|了|过|[:：])*$")
 # A piece of a number, or a row of numbers, is no payment's own.
@@ -136,6 +137,70 @@ def without_accounts(question):
     return re.sub(rf"(?:{_EXCLUDE})?\s*\0(?:以外|之外|除外)?", " ", question)
 
 
+_OMIT = re.compile(rf"(?:{_EXCLUDE})\s*(?:本方\s*)?(?P<verb>{_GIVEN_TO}|来自)?\s*")
+_OBJECT = re.compile(r"\s*的\s*(?:所有|全部)?(?:交易|付款|收款|款项|流水|转账)(?![方人号])")
+_RECIPIENT = re.compile(r"""(?P<role>[收付]款[人方](?:是|为)?)?[“"《「『‘']?(?P<name>[^，,；;。！？?!、”"》」』’'\n]{1,60}?)[”"》」』’']?"""
+                        rf"(?={_OBJECT.pattern})")
+_SERIAL_OUT = re.compile(rf"""(?P<item>{_SAID.pattern}[”"》」』’']?(?:{_OBJECT.pattern})?)\s*(?:除外|以外|之外|不算|不计)""")
+_INCOMPLETE = "无法核对要排除的完整账号、户名或流水号，请分别指定后再查。"
+
+
+def exclusions(question):
+    """Separate explicit negative roles before the positive account and number readers.
+
+    A payee is excluded only on that side. A serial is a whole registered
+    number. Keep the older undirected account, name and memo lists intact.
+    """
+    question = _SERIAL_OUT.sub(r"不含\g<item>", question)
+    spans, omitted = [], []
+    for match in _OMIT.finditer(question):
+        if spans and match.start() < spans[-1][1] or _LITERAL.search(question[:match.start()]):
+            continue
+        start, verb = match.end(), match["verb"]
+        if not verb and (serial := _SAID.match(question, start)):
+            values = re.findall(_TOKEN, serial["all"])
+            if any(len(value) > 60 or not re.search(r"\d", value) for value in values):
+                return question, (), _INCOMPLETE
+            omitted.extend(("trade_no", value.upper()) for value in values)
+            end = serial.end()
+            if end < len(question) and question[end] in '”"》」』’\'':
+                end += 1
+        elif (party := _ACCOUNT.match(question, start) or _RECIPIENT.match(question, start)) and (verb or party["role"]):
+            role = party["role"]
+            side = "payer" if verb == "来自" or not verb and role.startswith("付") else "payee"
+            value = canvas_sums.AccountNumber(party["value"]) if party.re is _ACCOUNT else party["name"].strip()
+            if (role and role.startswith("付") != (side == "payer")) or not value or len(value) > 60 or re.search("[*＊]", value):
+                return question, (), _INCOMPLETE
+            omitted.append((side, value))
+            end = party.end()
+        else:
+            if re.match(rf"{_CALLED}\s*(?:是|为|[:：])", question[start:]):
+                return question, (), _INCOMPLETE
+            continue
+        if re.match(r"\s*(?:或|还是|、|[和与及跟](?=[账帐卡]|\s*[a-zA-Z0-9])|[.~/—]|开头|结尾|到|至)", question[end:]):
+            return question, (), _INCOMPLETE
+        tail = _OBJECT.match(question, end)
+        # In 不含流水号 X 的付款, 付款 may be the only direction.
+        keep = tail[0][-2:] if tail and not re.search(r"[收付]款|收[进入]|支出|付出", question[:match.start()]) else ""
+        spans.append((match.start(), tail.end() if tail else end, keep))
+    for start, end, keep in reversed(spans):
+        question = question[:start] + " " + keep + question[end:]
+    if omitted:
+        roles, issue = account_scope(question)
+        included = {one for key, one in roles.items() if key != "without"}
+        numbers_asked = {one.upper() for found in _SAID.finditer(question) for one in re.findall(_TOKEN, found["all"])}
+        if issue or any(value in (numbers_asked if side == "trade_no" else included)
+                        or side != "trade_no" and not isinstance(value, canvas_sums.AccountNumber) and value in question
+                        for side, value in omitted):
+            return question, (), issue or "同一对象既要包含又要排除。请明确查询范围后再查。"
+    return question, tuple(dict.fromkeys(omitted)), ""
+
+
+def excludes(facts):
+    """The older short account form also applies to free lookups and drills."""
+    return bool(facts.exclusions) or any(one.side == "without" for one in accounts(book_words(facts)))
+
+
 def plain_account(question):
     """Only one stated account, with no other conditions or request for a comparison."""
     claims = list(accounts(question))
@@ -159,7 +224,7 @@ def _dates(question, books=()):
 
 def numbers(question):
     """(the numbers it calls a payment's own, others that are one if the books have them)."""
-    plain = without_accounts(_even(question))
+    plain = without_accounts(exclusions(_even(question))[0])
     if _PIECE.search(plain):
         return [], []
     said = [one for match in _SAID.finditer(plain) for one in re.findall(_TOKEN, match["all"]) if re.search(r"\d", one)]
@@ -301,7 +366,7 @@ def book_words(facts, files=None, *, marked=False):
     if words == facts.words:
         return facts.worded if marked else facts.question
     question, *_, worded = canvas_paths.split(words)
-    return worded if marked else question
+    return worded if marked else exclusions(question)[0] if facts.exclusions else question
 
 
 _MEMO = re.compile(

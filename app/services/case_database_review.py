@@ -140,6 +140,12 @@ def _query_result(snap, target, *, bound=False, canvas=False, shown=None):
             raise evidence.Unavailable(error.code) from None
         if canvas and error.code in ("memory", "timeout"):
             raise  # Answered to the model all the same, and told of to the person.
+        if canvas and error.code == "time_precision" and canvas_flows.asked_window(canvas.facts):
+            # An all-uncertain cut has no SQL subtotal. Keep the question
+            # available for the usual summary with its separate open amount.
+            with case_database.checked_read(snap, "select flow_no from ledger_rows"):
+                canvas_flows.scope(snap, canvas.facts)
+            canvas.facts.refused = str(error)
         # A refused or failed statement is answered, not a failed review: its one line (the check's reason, or
         # the engine's words about the statement) lets the model write another within its budget of calls.
         text, cut = evidence.render(_engine(error) if shown is not None and not canvas else str(error), CHAR_LIMIT)

@@ -346,7 +346,8 @@ class Snapshot:
     def clocks(self, flows=None):
         """Before the clock columns of `source_records` are used, under `lock`: of a large case they are read when asked for."""
         if self.unread:
-            _clocks(self.connection, self.documents, flows, lambda: self.closing or self.stopped.is_set())
+            _clocks(self.connection, self.documents, flows, lambda: self.closing or self.stopped.is_set(),
+                    ranges=self.has_ranges)
             self.unread = flows is not None
 
     def close(self):
@@ -549,7 +550,7 @@ def _together(counts):
     return groups
 
 
-def _clocks(connection, documents, flows=None, stop=lambda: False, *, day_bound=False):
+def _clocks(connection, documents, flows=None, stop=lambda: False, *, day_bound=False, ranges=False):
     """Read the clock columns of `source_records` from the registered cells, for these flows or (None) all that are left.
     `stop` is asked between rows: interrupting the connection ends a statement, not the reading of the cells."""
     import pandas as pd
@@ -574,6 +575,11 @@ def _clocks(connection, documents, flows=None, stop=lambda: False, *, day_bound=
             for row in rows], columns=columns, dtype=object))
         try:
             bounds = ",_source_time_lo=i.earliest::timestamp,_source_time_hi=i.latest::timestamp" if day_bound else ""
+            if ranges:
+                # A date and a written unzoned midnight remain visible as
+                # registered, but cannot prove any subdivision of their day.
+                bounds = """,_source_time_hi=case when i.time_precision in ('date','date_or_midnight')
+                    then i.source_time::timestamp + interval '23:59:59.999999' end"""
             connection.execute(f"""update source_records s set header_row=i.header_row::bigint,source_time=i.source_time::timestamp,time_precision=i.time_precision{bounds}
                 from incoming i where s.source_id=i.source_id and s.record_no=i.record_no::bigint""")
             connection.execute("delete from record_clocks c using incoming i where c.source_id=i.source_id and c.record_no=i.record_no::bigint")
@@ -643,14 +649,19 @@ def _load(connection, case_id):
         from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account order by l.own_account""")
     for table in ("main_marks", "chosen", "event_labels"):
         connection.execute(f"drop table {table}")
+    # sided_rows takes its private clock bounds from this very ledger.
+    ranges = time_range_projection.prepare(connection, lambda: _clocks(connection, documents, day_bound=True))
     canvas_sums.load(connection, _insert, registered)
+    if not ranges:
+        for side in ("lo", "hi"):
+            connection.execute(f"alter table sided_rows add column _time_{side} timestamp")
     if held:
         # These are not duplicate groups. Preserve original amounts and mark
         # only their affected rows on the private projection of this revision.
         connection.execute("alter table sided_rows add column reread_pending boolean default false")
         connection.execute("""update sided_rows set pending=true, reread_pending=true
             where flow_no in (select unnest(?::bigint[]))""", [sorted(held)])
-    return revision, registry, documents, bool(held), stamps
+    return revision, registry, documents, bool(held), stamps, ranges
 
 
 def _bound(connection, memory):
@@ -712,10 +723,9 @@ def build(case_id, *, store="memory"):
         connection = duckdb_engine.connect()
     try:
         _bound(connection, _memory_budget())
-        revision, registry, documents, held, stamps = _load(connection, case_id)
-        ranges = time_range_projection.prepare(connection, lambda: _clocks(connection, documents, day_bound=True))
+        revision, registry, documents, held, stamps, ranges = _load(connection, case_id)
         if not (later := connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE):
-            _clocks(connection, documents)
+            _clocks(connection, documents, ranges=ranges)
         if path is not None:
             connection.execute("checkpoint")
         reserved = frozenset(name.lower() for (name,) in connection.execute(
@@ -1049,7 +1059,7 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue, 
 
 
 @contextmanager
-def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES, *, guard_totals=False):
+def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES, *, guard_totals=False, days_alone=False):
     """One serialized read, including any trusted grouping over the checked selection. `tables` are the only
     ones the statement may read: the case's own, or those of another locked connection built like a snapshot."""
     with snap.lock:
@@ -1082,7 +1092,8 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES, *, guard_tot
                 if refused := case_money_guard.refusal(checked.tree, currencies or (), folded):
                     raise QueryError("total", refused)
             if snap.has_ranges:
-                checked = time_range_projection.project(snap.connection, checked, DESCRIPTIONS)
+                checked = time_range_projection.project(snap.connection, checked, DESCRIPTIONS, proved_only=guard_totals,
+                                                        days_alone=days_alone)
             yield checked
             check_support(snap)
         except check.Rejected as refused:
@@ -1117,7 +1128,7 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
     text)` turns each text value into what the reader may see of it (a background review:
     `case_database_review._seen`). With `days_alone`, for a text that goes to a person, an unknown time of day is
     left out (`bare_days`). A printed interval has no scalar payment time in either result."""
-    with checked_read(snap, sql, timeout, tables, guard_totals=guard_totals) as checked:
+    with checked_read(snap, sql, timeout, tables, guard_totals=guard_totals, days_alone=days_alone) as checked:
         # Fixed order: the statement's own ORDER BY, else every column left to right.
         cursor = check.execute(snap.connection, checked, None if checked.ordered else "select * from (select 1) order by all")
         columns = [d[0] for d in cursor.description]
@@ -1130,6 +1141,15 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
                 kept += batch[:row_limit - len(kept)]
             total += len(batch)
         more = total > COUNT_LIMIT
+        # A window extremum is an instant only when its bounds coincide.
+        # Each source interval lies on one day, so its date is still certain.
+        if checked.window_bounds:
+            for index, row in enumerate(kept):
+                cells = list(row)
+                for place in checked.window_bounds:
+                    lo, hi = cells[place]
+                    cells[place] = lo if lo == hi else lo.date()
+                kept[index] = tuple(cells)
         # Only the case's own tables hold registered records a row can name.
         known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
         days = bare_days(snap, projected=True) if days_alone and any(isinstance(value, dt.datetime) for row in kept for value in row) else ()
@@ -1138,8 +1158,11 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
     if days:
         buckets = _bucket_columns(checked.tree, columns)
         written = [_day_alone(columns, row, days, buckets) for row in kept]
-    text, listed, truncated = _render(columns, written, min(total, COUNT_LIMIT), more, char_limit=char_limit,
+    notice = ("部分流水的时刻精度不足，只列出确定符合时段的流水。请用 case_db_summary 核对未计入的笔数和金额。"
+              if checked.partial_time else "")
+    text, listed, truncated = _render(columns, written, min(total, COUNT_LIMIT), more, char_limit=max(0, char_limit - len(notice)),
                                       cell_limit=cell_limit, keyed=known is not None, clue=clue, shown=shown)
+    text += notice[:char_limit]
     # Each record once, in the order it first appears.
     cited = () if clue else tuple(dict.fromkeys(known[:listed]))
     return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated,

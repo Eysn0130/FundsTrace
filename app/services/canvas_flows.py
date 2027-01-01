@@ -6,7 +6,7 @@ from the ledger, never by the model: `canvas_answer` puts the answer together fr
 from collections import defaultdict
 from copy import copy
 from dataclasses import dataclass, field, replace
-from datetime import time, timedelta
+from datetime import time
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from threading import Event
@@ -275,6 +275,7 @@ class Facts:
     words: str = ""  # With the names of files, outside literal titles and memo values.
     literal_memo: str = ""
     literal_issue: str = ""
+    exclusions: tuple = ()  # Typed negative roles. The original words still bind each retry and page.
     carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
     carrier_stamps: dict = field(default_factory=dict, repr=False)
     # A quote, price, or statement about a missing document belongs to
@@ -306,6 +307,13 @@ class Facts:
         if len(question.encode("utf-16-le", "surrogatepass")) >= 4000:
             self.literal_issue = "问题可能已被截断，无法核对全部条件。请缩短问题后再查。"
         self.question, self.files, self.pieces, self.apart, self.worded = canvas_paths.split(self.words)
+        self.exclusions = ()
+        if self.literal_issue or not re.search(rf"{canvas_asked._EXCLUDE}|以外|之外", self.question):
+            return
+        positive, self.exclusions, issue = canvas_asked.exclusions(canvas_asked.book_words(self))
+        self.literal_issue = self.literal_issue or issue
+        if self.exclusions:
+            self.question = positive
 
     def kept(self):
         """What was read so far, to `back` out of a search that asked for nothing of the person's."""
@@ -762,8 +770,67 @@ def _unseen(db, value):
 _NAMELESS = """select key from parties where account is not null
     and party not in (select q.party from party_names n join parties q using(key) where n.name<>'')
     and key not in (select key from party_names where (whole,coalesce(number,key)) in (select whole,coalesce(number,key) from party_names where name<>''))"""
-# A day whose time of day the original leaves open is kept as its midnight, which is no hour (`_clockless`).
-_CLOCKED = "(flow_no not in (select flow_no from clockless)"
+
+
+def _unstated_exclusion(field, value):
+    if field == "trade_no":
+        return "流水号", "nullif(trim(trade_no),'') is null"
+    label = "收款方" if field == "payee" else "付款方"
+    if isinstance(value, canvas_sums.AccountNumber):
+        return label + "账号", f"nullif(trim({field}_account),'') is null"
+    return label + "户名", f"{field}_key is null or {field}_key in ({_NAMELESS})"
+
+
+def asked_window(facts):
+    """One unambiguous stretch for checking both ends of a free query and its details."""
+    stretches = canvas_dates.hours(facts.question)
+    if len(stretches) != 1 or len(stretches[0]) != 1:
+        return None
+    start, stop = stretches[0][0]
+    window = {"clock_from": start, "clock_to": stop}
+    if facts.books and all(facts.books):
+        period = canvas_limits.read(facts.question, *facts.books, {*facts.own, *facts.parties})
+        days = period[0] if period else canvas_free.span(facts.question, facts.books)
+        if days and (period or days != tuple(facts.books)):
+            window["when"] = [days]
+    return window
+
+
+def _window(given, *, possible=False):
+    """The whole printed interval must fit. For the separate uncertainty notice, any overlap suffices.
+
+    The last minute is included in full. A night starts on the requested day,
+    so the two parts test different calendar dates, even for the same print.
+    """
+    spans, weekly = given.get("when"), given.get("weekly")
+    day, previous, days, label = "true", "true", [], ""
+    if spans is not None:
+        days = [[str(a) for a, _ in spans]] if weekly else [str(edge) for span in spans for edge in span]
+        label = weekly or "、".join(str(a) if a == b else f"{a} 至 {b}" for a, b in spans)
+
+        def within(value):
+            if weekly:
+                return f"list_contains(?::date[],{value})"
+            return "(" + " or ".join([f"{value} between ?::date and ?::date"] * len(spans)) + ")"
+
+        day, previous = within('"time"::date'), within('("time"::date - 1)')
+    if not (given.get("clock_from") or given.get("clock_to")):
+        return day, days, "时间：" + label
+
+    start, stop = given.get("clock_from") or "00:00", given.get("clock_to") or "23:59"
+    lo, hi = (f"""strftime(coalesce(_time_{side},"time"),'%H:%M')""" for side in ("lo", "hi"))
+    first, last = (hi, lo) if possible else (lo, hi)
+    if start <= stop:
+        words = ("时间：" + label + "；" if label else "") + f"每天 {start} 至 {stop}"
+        return f"({day} and {first}>=? and {last}<=?)", [*days, start, stop], words
+    words = (label + (" 当晚" if weekly else " 每晚") if label else "每天") + f" {start} 至次日 {stop}"
+    parts = [f"({day} and {first}>=?)", f"({previous} and {last}<=?)"]
+    params = [*days, start, *days, stop]
+    # With adjacent minutes there is no gap on a day covered by both nights.
+    if not possible and (int(start[:2]) - int(stop[:2])) * 60 + int(start[3:]) - int(stop[3:]) == 1:
+        parts.append(f'({day} and {previous} and "time" is not null)')
+        params.extend([*days, *days])
+    return "(" + " or ".join(parts) + ")", params, words
 
 
 def _where(given, *, waiting=False):
@@ -790,6 +857,19 @@ def _where(given, *, waiting=False):
         add(f"not coalesce(({paid} or {got}),false)", [*values, *more], f"不含：{value}")
     for value in given.get("without_summary", ()):
         add(f"not coalesce(({_WRITTEN.format('summary')}),false)", [value], f"摘要不含“{value}”")
+    serials = []
+    for field, value in given.get("excluded", ()):
+        if field == "trade_no":
+            serials.append(value)
+            continue
+        condition, values = _named(field, value)
+        label = "收款方" if field == "payee" else "付款方"
+        _, missing = _unstated_exclusion(field, value)
+        add(f"(case when {condition} then false when {missing} then null else true end)", values, f"不含{label}：{value}")
+    if serials:
+        # Do not put a removed serial back in an Office detail or caption.
+        add("nullif(upper(trim(trade_no)),'') not in (select unnest(?::varchar[]))", [serials],
+            f"不含指定的 {len(serials)} 个交易流水号")
     if "currency" in given:
         unit = given["currency"]
         if isinstance(unit, canvas_scope.Currency):
@@ -809,29 +889,8 @@ def _where(given, *, waiting=False):
         condition = (f"(source_id,sheet) in (select source_id,sheet from ({_FILES if _explicit(file) else _FRAGMENTS}))" if waiting else
                      f"flow_no in (select flow_no from ({_supports(file)}))")
         add(condition, [file], f"文件：“{file}”" if _explicit(file) else f"文件含“{file}”")
-    if "when" in given:
-        spans, weekly = given["when"], given.get("weekly")
-        days = [[str(day) for day, _ in spans]] if weekly else [str(day) for span in spans for day in span]
-        time = weekly or "、".join(f"{a}" if a == b else f"{a} 至 {b}" for a, b in spans)
-
-        def within(day):
-            return f"list_contains(?::date[],{day})" if weekly else " or ".join([f"{day} between ?::date and ?::date"] * len(spans))
-        add(f"({within(chr(34) + 'time' + chr(34) + '::date')})", days, "时间：" + time)
-    clocks = [given.get("clock_from"), given.get("clock_to")]
-    if any(clocks):
-        start, stop = clocks[0] or "00:00", clocks[1] or "23:59"
-        # The last minute is meant whole.
-        if start <= stop:
-            add(_CLOCKED + " and strftime(\"time\",'%H:%M')>=? and strftime(\"time\",'%H:%M')<=?)", [start, stop], f"每天 {start} 至 {stop}")
-        elif "when" not in given:
-            add(_CLOCKED + " and (strftime(\"time\",'%H:%M')>=? or strftime(\"time\",'%H:%M')<=?))", [start, stop], f"每天 {start} 至次日 {stop}")
-        else:
-            # A night belongs to the day it begins on.
-            parts.pop(), said.pop()
-            add(f"""{_CLOCKED} and (select {within('night')} from (select case when strftime("time",'%H:%M')>=? then "time"::date
-                    when strftime("time",'%H:%M')<=? then "time"::date - 1 end night)))""", [], "")
-            said[-1] = (time + (" 当晚" if weekly else " 每晚") + f" {start} 至次日 {stop}")
-            params[-len(days):] = [*days, start, stop]
+    if {"when", "clock_from", "clock_to"} & given.keys():
+        add(*_window(given))
     same = given.get("at_least") is not None and given.get("at_least") == given.get("at_most")
     if same:
         add("amount=?", [given["at_least"]], f"金额等于 {given['at_least']:,f}")
@@ -956,6 +1015,16 @@ class Flows:
         self.selected = None
         if self.selection.issue or facts.literal_issue:
             raise Refused(self.selection.issue or facts.literal_issue)
+        for field, value in self.selection.exclusions:
+            if field == "trade_no":
+                continue
+            db = self.snap.connection
+            ends = canvas_sums.ask(db, value)
+            if not isinstance(value, canvas_sums.AccountNumber) and (ends or not db.execute(
+                    "select 1 from party_names where name=? limit 1", [value]).fetchone()):
+                raise Refused("没有核对清楚要排除的户名，请指定完整户名或账号。")
+            if ends and len(ends) > 1 and not canvas_kept.explicit_files(facts):
+                raise Refused("要排除的号码对应多个账户，请指定原件或完整号码。")
         if not self.selection.drawing:
             return
         if self.canvas is None:
@@ -982,7 +1051,8 @@ class Flows:
             facts.pair, facts.alone = canvas_pairs.read(db, facts.question)
             facts.clear = bool(facts.pair) and canvas_pairs.clear(db, facts.question)
             facts.plain = facts.clear and canvas_pairs.plain(db, facts.question) == facts.pair
-            facts.ways = canvas_pairs.ways(db, facts.question, getattr(facts.earlier, "ways", None), facts.words)
+            facts.ways = canvas_pairs.ways(db, facts.question, getattr(facts.earlier, "ways", None),
+                                           None if self.selection.exclusions else facts.words)
             facts.chain = canvas_pairs.chain(db, facts.question)
 
     def _fits(self, db, value, name):
@@ -1209,6 +1279,8 @@ class Flows:
             notes = [*notes, undecided]
         gaps = []
         if not ({"without", "without_summary"} & given.keys()) and (left := canvas_pairs.left_out(db, canvas_kept.scoped_words(self.facts)[1])):
+            if any(re.search("不包含|不包括|不含", part) for part in left):
+                raise Refused("未能核实要排除的流水，请单独指定完整的账号、户名或流水号。")
             gaps.append(f"用户说的“{'；'.join(left)}”没有作为条件，表里没有去掉。")
         for limits in (canvas_hours, canvas_limits):
             if said := limits.told(self.facts, self.searched):
@@ -1248,6 +1320,8 @@ class Flows:
         # _untold can then relax just this one test for an unstated currency.
         if self.selection.currency:
             given = {**given, "currency": self.selection.currency}
+        if self.selection.exclusions:
+            given = {**given, "excluded": self.selection.exclusions}
         if self.facts.literal_memo:
             given = {**given, "summary": self.facts.literal_memo}
         if days := self.selection.days:
@@ -1270,7 +1344,6 @@ class Flows:
         if self.export is not None and self.selection.separate:
             raise Refused(self.selection.export_issue)
         given = self._holder(db, self._requested(given))
-        _clockless(self.snap, given)
         self._read_ways(db)
         if self.export is not None:
             try:
@@ -1306,7 +1379,7 @@ class Flows:
             return f"**有同名原件或成员，无法确定文件**：“{_text(file)}”。请指定检材名或压缩包内的完整路径再查。", []
         given = canvas_asked.rows(facts.question, given)
         given = canvas_kept.without(facts, given)
-        for one in given.get("without", ()):
+        for one in (*given.get("without", ()), *(value for field, value in self.selection.exclusions if field != "trade_no")):
             if len(canvas_sums.ask(db, one) or ()) > 1:
                 ambiguous.add(one)
         self.searched = replace(self.searched, given={**self.searched.given, **{key: given[key] for key in ("without", "without_summary") if key in given}})
@@ -1335,6 +1408,8 @@ class Flows:
             raise Refused("没有按指定的所有日期查账，请重新查询。")
         if chosen.side and given.get(chosen.side) != OWN:
             raise Refused("收付方向没有核对，请重新查询。")
+        if chosen.exclusions != given.get("excluded", ()):
+            raise Refused("没有核对完整排除条件，请重新查询。")
         if facts.literal_memo and given.get("summary") != facts.literal_memo:
             raise Refused("没有按指定的摘要原文筛选，请重新查询。")
         where, params, said = self._where(given)
@@ -1994,13 +2069,8 @@ class Flows:
         def test(words, names, unknown, params=()):
             tests.append((words, names, _where({key: given[key] for key in given if key in names})[:2], unknown, params))
         if hours:
-            reach = {key: given[key] for key in ("when", "weekly") if key in given}
-            if reach and (given.get("clock_from") or "00:00") > (given.get("clock_to") or "23:59"):
-                # A night of that day may have been in its small hours, and those are the next day's.
-                spans = given["when"]
-                reach["when"] = [*spans, *((day + timedelta(1),) * 2 for day, _ in spans)] if given.get("weekly") else [(a, b + timedelta(1)) for a, b in spans]
-            day, params, _ = _where(reach)
-            test("时刻", {"when", "weekly", *hours}, f"flow_no in (select flow_no from clockless) and ({day})", params)
+            possible, params, _ = _window(given, possible=True)
+            test("时刻", {"when", "weekly", *hours}, possible, params)
         if "when" in given or hours:
             test("时间", {"when", "weekly", *hours}, '"time" is null')
         if names := {*_AMOUNTS} & given.keys():
@@ -2009,6 +2079,12 @@ class Flows:
             test("币种", {"currency"}, "nullif(trim(currency),'') is null")
         if "summary" in given:
             test("摘要", {"summary"}, "nullif(trim(summary),'') is null")
+        if omitted := given.get("excluded"):
+            # Missing evidence for a negative cannot prove its complement.
+            # A definite exclusion on another field still rules out the row.
+            predicate, values, _ = _where({"excluded": omitted})
+            for words, absent in dict.fromkeys(_unstated_exclusion(*one) for one in omitted):
+                test(words, {"excluded"}, f"({absent}) and ({predicate}) is null", values)
         for name, words in (("payer", "付款方"), ("payee", "收款方"), ("party", "对方")):
             if name in given and (name != "party" or given[name] not in OWN_WORDS):
                 test(words, {name}, "kind is null" if given[name] in OWN_WORDS else "payer_key is null or payee_key is null" if name == "party" else f"{name}_key is null")
@@ -2529,26 +2605,42 @@ class Flows:
             self.snap = snap
             self._selection()
             given = self._requested({}, materialized=True)
+            if canvas_asked.excludes(self.facts):
+                given = canvas_kept.explicit_conditions(self.facts, given)
             if self.selected is not None or given:
                 where, params, _ = self._where(given)
                 if not flows or snap.connection.execute(_BASE + f"""select count(*) from base
                         where flow_no in (select unnest(?::bigint[])) and ({where})""",
                         [list(flows), *params]).fetchone()[0] != len(flows):
                     raise Refused("无法确认这笔流水在指定范围内，请用 case_db_summary 核对后再下钻。")
-            # A payment that two ledgers tell of is one line, as in any other table.
-            rows = snap.connection.execute(_BASE + """, chosen as (select *,row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
-                    order by flow_no) rn from base where flow_no in (select unnest(?::bigint[])))
-                select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending,summary,trade_no,source_id,record_no,sheet,src_row
-                from chosen where rn=1""", [list(flows)[:200]]).fetchall()
+            # The query may give us IDs without applying a clock at all.
+            # Check the print before choosing a representative. Displaying
+            # a written midnight does not put it inside the requested night.
+            sure, possible, values, more = "true", "true", [], []
+            if window := asked_window(self.facts):
+                sure, values, _ = _window(window)
+                possible, more, _ = _window(window, possible=True)
+                # An unfiltered SELECT can also have found the opposite
+                # direction. Apply the same unambiguous reading as _one_way.
+                if side := canvas_limits.side(self.facts):
+                    possible = f"({possible}) and {side}_own"
+            elif canvas_dates.hours(self.facts.question):
+                sure = '_time_hi is null and "time" is not null'
+            rows = snap.connection.execute(_BASE + f""", fits as (
+                    select *,coalesce(({sure}),false) proved from base
+                    where flow_no in (select unnest(?::bigint[])) and ({possible})),
+                chosen as (select *,row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
+                    order by proved desc,flow_no) rn from fits)
+                select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending,summary,trade_no,source_id,record_no,sheet,src_row,proved
+                from chosen where rn=1""", [*values, list(flows)[:200], *more]).fetchall()
             stands = located(snap.case_id, [(row[10], row[11]) for row in rows])
             alone = self._days_alone(snap.connection, [row[:2] for row in rows])
-        timed = bool(canvas_dates.hours(self.facts.question))
         self.facts.unshown, self.facts.cut = False, ""
-        for flow, when, payer, payee, currency, amount, conflicted, pending, summary, trade, source, record, sheet, line in rows:
+        for flow, when, payer, payee, currency, amount, conflicted, pending, summary, trade, source, record, sheet, line, proved in rows:
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             self.facts.flows[flow] = Flow(flow, str(when)[:10] if when else "", payer or "", payee or "", currency or "未写", amount,
                                           state, _cells(when, flow in alone, payer, payee, currency, amount, summary, state, trade, _linked(
-                                              stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)), timed and flow in alone)
+                                              stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)), not proved)
 
     def queried(self, snap, result, sql):
         """A free query answers with the records it names. Its other numbers carry the model's own labels and are not shown.
@@ -2557,7 +2649,8 @@ class Flows:
         with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
             who(snap, self.facts)
             tree = canvas_free.written(snap.connection, sql)
-            self.facts.cut, said = canvas_free.look(snap.connection, self.facts, sql, result)
+            window = asked_window(self.facts)
+            self.facts.cut, said = canvas_free.look(snap.connection, self.facts, sql, result, _window(window)[:2] if window else None)
         if self.facts.cut:
             self.facts.unshown = True
             return self.facts.cut
@@ -2582,24 +2675,6 @@ def _text_long(text):
     return text.replace("|", "¦").replace("\n", " ").replace("*", "＊")
 
 
-def _clockless(snap, given):
-    """Mark unproved times before applying any hour, including a printed midnight without an offset."""
-    if not {"when", "clock_from", "clock_to"} & given.keys() or "clockless" in snap.kept:
-        return
-    db = snap.connection
-    bare = dict(db.execute("""select flow_no,"time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
-    if bare and snap.unread:
-        snap.clocks(sorted(bare))
-    told = {row[0] for row in db.execute("""select distinct flow_no from source_records
-        where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [[*bare]]).fetchall()}
-    # A printed midnight may be shown verbatim beside other clocks. Display
-    # evidence alone never places money inside an hourly window. Keep the
-    # row open unless one of its retained observations proves a clock.
-    db.execute("delete from clockless")
-    db.execute("insert into clockless select unnest(?::bigint[])", [sorted(bare.keys() - told)])
-    snap.kept["clockless"] = True
-
-
 def counted(db, given):
     where, params, _ = _where(given)
     return db.execute(_BASE + f"select count(distinct coalesce(fact_key,'flow:'||flow_no)) from base where {where}", params).fetchone()[0]
@@ -2608,7 +2683,6 @@ def counted(db, given):
 def times(snap, given):
     """When each payment was, one that two ledgers have told of once. An unknown time of day by its day alone, a midnight
     the original writes out as it stands (`case_database.written_midnights`)."""
-    _clockless(snap, given)
     where, params, _ = _where(given)
     rows = snap.connection.execute(_BASE + f"""select min("time"), min("time")=date_trunc('day',min("time"))
         and count(*) filter (where utc_time is not null and "time"=date_trunc('day',"time"))=0, list(flow_no) from base where {where}

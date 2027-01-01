@@ -107,6 +107,8 @@ class Condition:
     words: str
     fits: object  # Whether a search kept to it.
     fill: dict = field(default_factory=dict)  # What the program's own search has for it.
+    names: tuple = ()
+    remarks: tuple = ()
 
 
 @dataclass
@@ -407,8 +409,9 @@ def _clause(facts, clause, first):
                 ask.unread.append(words)
             else:
                 names = tuple(name for word, some in who for name in some)
-                ask.add(Condition("without", words, lambda one, names=names, what=tuple(what): {*names} <= {*one.given.get("without", ())} and {*what} <= {*one.given.get("without_summary", ())}))
-                ask.held["without"][-1].names, ask.held["without"][-1].remarks = names, tuple(what)
+                ask.add(Condition("without", words, lambda one, names=names, what=tuple(what):
+                                  {*names} <= {*one.given.get("without", ())} and {*what} <= {*one.given.get("without_summary", ())},
+                                  names=names, remarks=tuple(what)))
             take(match, "，" if match[0][-1] in "，," else GAP)
 
     # Time: 每周二 and 5月的周二 first, then the periods, then the hours.
@@ -770,7 +773,7 @@ def read(facts):
     papers = any(not one.startswith("**本案知识库里还没有资料**") for one in facts.documents)
     found = []
     words = _ledger_words(facts, file)
-    requested, rest = canvas_scope.read(words, memo=bool(facts.literal_memo), known=facts.known)
+    requested, rest = canvas_scope.read(words, memo=bool(facts.literal_memo), known=facts.known, exclusions=facts.exclusions)
     if requested.side:
         rest = "本方付款" if requested.side == "payer" else "本方收款"
     for clause in _clauses(facts, rest if requested.side or requested.drawing or requested.currency or requested.days else words):
@@ -790,6 +793,8 @@ def read(facts):
                 ask.unread.append(negated[0])
         if memo := facts.literal_memo:
             ask.add(Condition("summary", memo, lambda one: one.given.get("summary") == memo, {"summary": memo}))
+        if excluded := requested.exclusions:
+            ask.add(Condition("without", "指定排除条件", lambda one: one.given.get("excluded") == excluded))
         if file:
             ask.add(Condition("file", file, lambda one: str(one.given.get("file", "")).casefold() == file.casefold(), {"file": file}))
         if papers:
@@ -907,7 +912,8 @@ def _ledger_words(facts, file):
 
 def scoped_words(facts):
     """Shared predicates and what remains for the independent reader of parties and their exclusions."""
-    return canvas_scope.read(canvas_asked.book_words(facts), memo=bool(facts.literal_memo), known=facts.known)
+    return canvas_scope.read(canvas_asked.book_words(facts), memo=bool(facts.literal_memo), known=facts.known,
+                             exclusions=facts.exclusions)
 
 
 def selection(facts):
@@ -927,7 +933,7 @@ def requested_range(facts):
     return bool(scope.drawing), scope.codes, scope.issue
 
 
-def _explicit_conditions(facts, given):
+def explicit_conditions(facts, given):
     """Bind the selection before recording the conditions used for the answer and Office."""
     from .canvas_flows import Refused
     roles, issue = canvas_asked.account_scope(canvas_asked.book_words(facts))
@@ -958,7 +964,7 @@ def _explicit_conditions(facts, given):
 
 def complete_month(facts, given):
     """Complete explicit conditions before recording the search for either a summary or a file."""
-    given = _explicit_conditions(facts, given)
+    given = explicit_conditions(facts, given)
     if (not re.search(r"上个?月", facts.question) or facts.pieces
             or {"when", "trade_no", "original", "file"} & given.keys()):
         return given
@@ -987,7 +993,7 @@ def without(facts, given):
     if not facts.pieces and _whole_book(facts, given):
         return {key: value for key, value in given.items() if key != "party"}
     asks = [ask for ask in read(facts) if ask.held]
-    if len(asks) != 1 or not (leaves := asks[0].held.get("without")):
+    if len(asks) != 1 or not (leaves := [one for one in asks[0].held.get("without", ()) if one.names or one.remarks]):
         return given
     if len(leaves) > 1 and (asks[0].unread or not re.search(r"(?:还要|再|同时|并且?)(?:去掉|扣除|排除|不(?:含|算|包括))", facts.question)
                             or re.search("或者?|还是|分别|另(?:一|做|列)", facts.question)):
