@@ -92,7 +92,8 @@ from .services.import_posting_overlap import vector_relation
 # v38 (the same day): asked about, too, are two own numbers that one row writes beside each other, 账号 and 主账号 (``_own_numbers_of_one_row``).
 # v44 rechecks both a repeated page and two numbers named on a single row.
 # v45: opposite marks at a stored midnight need compatible printed hours (_marked_otherwise).
-POLICY = "same-side-pending-v45"
+# v46: check the physical instruction fields carried by posting identity v27 before joining exports.
+POLICY = "same-side-pending-v46"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -266,6 +267,9 @@ def _rows(case_id, flow_ids):
             )
             select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
                    fs.flow_trade_no,
+                   case when contains(r.details_json,'instruction_fields') then
+                     try(json_extract_string(json_extract_string(r.details_json,'$.table_structure_basis'),
+                                             '$.instruction_fields')) end instruction_fields,
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope,
@@ -1655,7 +1659,14 @@ def _two_ended(case_id):
     rows = _once_each(read)
     reading, blank = import_posting_overlap._number_reading, import_posting_overlap.is_placeholder
 
+    checks = {fid: [import_posting_overlap.instruction_fields(r["instruction_fields"]) for r in records if r.get("instruction_fields")]
+              for fid, records in rows.items()}
+
     def agrees(one, other):
+        if not one["own"] and not other["own"] and any(
+                import_posting_overlap.instruction_conflict(a, b)
+                for a in checks[one["id"]] for b in checks[other["id"]]):
+            return False
         return ((one["balance"] is None or other["balance"] is None or one["balance"] == other["balance"])
                 and _number_text(one["number"], other["number"]) != "distinct"
                 and not any(None not in (left["issued"], right["issued"])
@@ -1706,7 +1717,8 @@ def _two_ended(case_id):
         """All that ``one`` and ``even`` read of a row."""
         if flow_id not in stating:
             flow = facts[flow_id]
-            stating[flow_id] = files[flow_id], flow["number"], flow["balance"], frozenset(
+            evidence = frozenset(row.get("instruction_fields") for row in rows[flow_id])
+            stating[flow_id] = files[flow_id], flow["number"], flow["balance"], evidence, frozenset(
                 (None if row["issued"] is None else frozenset(row["issued"].items()), row["unnamed"]) for row in rows[flow_id])
         return stating[flow_id]
 

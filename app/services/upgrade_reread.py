@@ -423,13 +423,15 @@ from .cases import ServiceError
 #      an intervening name or remark in its actual column.
 # 123  table-structure-reading-v35 verifies gross less fees against the
 #      same ledger and keeps unrelated status codes out of the decision.
-REREAD_GENERATION = 123
+# 124  posting-identity-v27 separates contradictory instruction evidence
+#      from differences in supplementary customer notes.
+REREAD_GENERATION = 124
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {123: "9e1d3b49f1a0b40d2c8f5a8a114e69b6"}
+READINGS_PINNED = {124: "caa4c9cc51f5002c484b47ab471e7604"}
 
 
 def readings_digest():

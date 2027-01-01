@@ -1265,7 +1265,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # that two files write alike elsewhere tells two of their rows apart; both count and are asked.
 # v25 preserves page boundaries and checks the other original columns before an order identifies two rows.
 # v26 binds customer, issuing bank and sub-account to their registered physical roles on each page.
-POSTING_IDENTITY_VERSION = 26
+# v27 retains the separate cell evidence of a two-ended instruction when a customer note joins its summary.
+POSTING_IDENTITY_VERSION = 27
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"

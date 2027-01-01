@@ -222,7 +222,7 @@ def test_case_restore(client, database, make_case):
     case = make_case()
     files = _pair()[::-1]
     bundle = _load(client, case, ("pair.zip", archive(files)))
-    assert bundle["readings"]["posting_identity"] == "posting-identity-v26+unmapped-source-reference-v5"
+    assert bundle["readings"]["posting_identity"] == "posting-identity-v27+unmapped-source-reference-v5"
     _check(client, database, case, 2)
     left, right = _links(client, database, case, bundle)
     assert set(left).isdisjoint(right)

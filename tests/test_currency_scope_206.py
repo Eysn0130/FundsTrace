@@ -280,7 +280,7 @@ def test_upgrade_and_return_keep_the_original_journal_and_receipt(client, databa
     _reopen(database)
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
-    assert (current["state"], current["generation"]) == ("current", 123), current
+    assert (current["state"], current["generation"]) == ("current", 124), current
     [active] = database.q_raw("select source_id from import_source_operations where case_id=? and active", [cid])
     assert receipt(client, cid, active["source_id"])["readings"]["unit_statement"] == "unit-statement-reading-v9"
     _reopen(database)
