@@ -243,9 +243,8 @@ def stats(case_id):
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
         funds, fields, currency_counts = funds_projection.summaries(source, [cid], unique=True)
-        bounds = raw_query(funds_projection.cte("""select case_id,id,amount,currency,balance,trade_time,trade_time_utc
-            from (select * from effective_flows where case_id=?) _funds_input""", unique=True)
-            + f"select {transaction_time.sql_bounds()} from ordinary_facts", [cid])[0]
+        bounds = transaction_time.case_bounds(cid, funds_projection.cte("""select case_id,id,amount,currency,balance,
+            trade_time,trade_time_utc from (select * from effective_flows where case_id=?) _funds_input""", unique=True))
         rows = raw_query("""select (select count(*) from batches where case_id=?) batches,
             (select count(*) from flows where case_id=?) raw_flows""", [cid, cid])
         row = rows[0]

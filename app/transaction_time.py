@@ -143,13 +143,100 @@ def sql_order(alias=""):
     return f"({p}trade_time_utc is not null) desc,{sql_clock(alias)} desc nulls last,{p}id desc"
 
 
-def sql_bounds(alias="", low="tmin", high="tmax"):
+def sql_bounds(alias="", low="tmin", high="tmax", *, scalar=False):
+    """Bounds of the selected records, per group. A group with no record keys
+    (the legacy export's aliased endpoints) cannot look up a source by its time.
+    case_bounds asks for the scalar pass before refining both edges separately.
+    """
     p = alias + "." if alias else ""
     domain = f"case when {p}trade_time_utc is not null then 'utc' else 'unqualified' end"
     kinds = f"count(distinct {domain}) filter(where {p}trade_time is not null)"
     suffix = f"case when bool_or({p}trade_time_utc is not null) then 'Z' else '' end"
-    return ",".join(f"case when {kinds}=1 then cast({op}({sql_clock(alias)}) as varchar)||{suffix} end {name}"
-                    for op, name in (("min", low), ("max", high))) + f",case when {kinds}>1 then 'mixed' when bool_or({p}trade_time_utc is not null) then 'utc' else 'unqualified' end time_basis"
+    marker = None
+    if alias and not scalar:
+        # The workbook groups keep no case/flow key. Their unqualified
+        # midnight can stand for any time that day (time_precision.of).
+        # Never borrow the hour of a different row with the same stamp.
+        marker = f"{p}trade_time_utc is null and {p}trade_time::time=time '00:00:00'"
+    elif not scalar:
+        from .source_ledger import _BOUND_CLOCK
+        from .table_cancellation_links import active_support_sql
+        marker = f"""trade_time_utc is null and trade_time::time=time '00:00:00' and exists (
+            select 1 from (select case_id cid,id fid) chosen
+            join flow_sources l on l.case_id=chosen.cid and l.flow_id=chosen.fid
+            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            where r.disposition<>'removed' and {active_support_sql('l')} and {_BOUND_CLOCK})"""
+
+    def edge(op, name):
+        point = f"{op}({sql_clock(alias)})"
+        value = f"cast({point} as varchar)||{suffix}"
+        if marker:
+            value = f"""case when {point}::date=({op}({p}trade_time) filter(where {marker}))::date
+                then {point}::date::varchar else {value} end"""
+        return f"case when {kinds}=1 then {value} end {name}"
+
+    return (f"{edge('min', low)},{edge('max', high)},case when {kinds}>1 then 'mixed' "
+            f"when bool_or({p}trade_time_utc is not null) then 'utc' else 'unqualified' end time_basis")
+
+
+def printed_range(stamp, locator):
+    """Inclusive wall-clock limits of a registered day marker at database precision."""
+    from . import time_precision
+    hour = time_precision.bounded_hour(stamp, locator)
+    if hour is None:
+        return stamp, day_end(stamp)
+    return stamp.replace(hour=hour), day_end(stamp).replace(hour=hour)
+
+
+def case_bounds(case_id, facts):
+    """A case's existing scalar fields can state a day when the extremum on that day is uncertain.
+
+    Only unqualified markers on the first and last days of the same selection can change the answer.
+    Read their standing prints on the caller's snapshot, never a display note or a different observation.
+    """
+    from . import db, source_ledger
+    from .table_cancellation_links import active_support_sql
+
+    [bounds] = db.q_raw(facts + f"""select {sql_bounds(scalar=True)},
+        min(trade_time) filter (where trade_time::time<>time '00:00:00') first_clock,
+        max(trade_time) filter (where trade_time::time<>time '00:00:00') last_clock,
+        max(trade_time) filter (where trade_time::time=time '00:00:00') last_marker
+        from ordinary_facts""", [case_id])
+    if bounds["time_basis"] != "unqualified" or bounds["last_marker"] is None:
+        return bounds
+    first, last = parsed(bounds["tmin"]), parsed(bounds["tmax"])
+    days = {edge for edge in (first, bounds["last_marker"]) if edge.time() == time.min
+            and edge.date() in (first.date(), last.date())}
+    if not days or not db.q_raw(f"""select 1 from import_records r where r.case_id=?
+            and r.disposition<>'removed' and {source_ledger._BOUND_CLOCK} limit 1""", [case_id]):
+        return bounds
+    # A missing or incomplete clock beside a printed hour leaves the whole day open.
+    limits, printed = {}, set()
+    with db.raw_rows(facts + f""", markers as materialized (
+            select id,trade_time from ordinary_facts where trade_time in (select unnest(?::timestamp[]))
+        ), prints as (
+            select l.flow_id,json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+                   json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+            from flow_sources l join import_sources p using(case_id,source_id)
+            join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            where l.case_id=? and r.disposition<>'removed' and {active_support_sql('p')}
+              and l.flow_id in (select id from markers) and {source_ledger._BOUND_CLOCK})
+        select m.trade_time,p.time_evidence,p.time_evidence_limited from markers m left join prints p on m.id=p.flow_id""",
+        [case_id, sorted(days), case_id]) as rows:
+        for row in rows:
+            day = row["trade_time"]
+            if row["time_evidence"] is not None:
+                printed.add(day)
+            lo, hi = printed_range(day, row)
+            earliest, latest = limits.get(day, (lo, hi))
+            limits[day] = min(earliest, lo), max(latest, hi)
+    for key, edge, exact, pick, side in (("tmin", first, bounds["first_clock"], min, 0),
+                                         ("tmax", last, bounds["last_clock"], max, 1)):
+        day = datetime.combine(edge.date(), time.min)
+        if day in printed:
+            limit = limits[day][side]
+            bounds[key] = text(exact) if exact and pick(limit, exact) == exact else day.date().isoformat()
+    return bounds
 
 
 def window(start=None, end=None, alias=""):
