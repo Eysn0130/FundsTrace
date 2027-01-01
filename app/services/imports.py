@@ -4401,12 +4401,14 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     if len(retired) != 1:
                         raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
                     batch_id = retired[0]["batch_id"]
-                # The new registration alone owns this batch. Keep the old
-                # operation and receipt, as on a package restore.
+                # Retire the old links without changing the original receipt.
+                # An answer replaces the interpretation of the selected batch.
+                # A version upgrade creates a separate, reversible batch.
                 for journal in ("import_source_operations", "evidence_sources"):
                     db.x(f"update {journal} set batch_id=null where case_id=? and source_id=? and batch_id=? and not active",
                          [session["case_id"], previous, batch_id])
-                provenance["batch_id"] = batch_id
+                if answering:
+                    provenance["batch_id"] = batch_id
             phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,

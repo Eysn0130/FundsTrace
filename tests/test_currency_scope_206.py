@@ -281,8 +281,22 @@ def test_upgrade_and_return_keep_the_original_journal_and_receipt(client, databa
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
     assert (current["state"], current["generation"]) == ("current", 126), current
-    [active] = database.q_raw("select source_id from import_source_operations where case_id=? and active", [cid])
-    assert receipt(client, cid, active["source_id"])["readings"]["unit_statement"] == "unit-statement-reading-v10"
+    def registration():
+        [live] = database.q_raw(
+            "select source_id, batch_id from import_source_operations where case_id=? and active", [cid])
+        result = receipt(client, cid, live["source_id"])
+        assert live["source_id"] == result["source_id"]
+        assert str(live["batch_id"]) == result["batch_id"]
+        return result
+
+    current_receipt = registration()
+    assert current_receipt["readings"]["unit_statement"] == "unit-statement-reading-v10"
+    assert current_receipt["source_id"] != view["import_id"]
+    assert current_receipt["batch_id"] != previous["batch_id"]
+    # The old handle must not withdraw the replacement.
+    gone = client.delete(f"/api/batches/{previous['batch_id']}", params={"case_id": cid})
+    assert gone.status_code == 404
+    assert registration() == current_receipt
     _reopen(database)
     assert funds(client, cid) == (2, [{"currency": "AUD" if numeric else "", "amount": "12.35"}])
     assert len(source_ledger.open_questions(int(cid))) == (0 if numeric else 1)
@@ -292,6 +306,7 @@ def test_upgrade_and_return_keep_the_original_journal_and_receipt(client, databa
     _reopen(database)
     assert funds(client, cid) == old_totals
     assert records(client, cid, view) == original
+    assert registration() == previous
     assert receipt(client, cid, view["import_id"]) == previous
     path = f"/api/v1/cases/{cid}/sources/{view['import_id']}/file"
     assert client.get(path).raise_for_status().content == raw
