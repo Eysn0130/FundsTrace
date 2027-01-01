@@ -94,7 +94,8 @@ class _Task:
                      generation=owner["generation"], analysis_revision=revision)
         earlier = None
         self.inherited = frozenset()
-        if (previous is not None and case_database.support_current(previous.facts.carrier_stamps)
+        if (previous is not None and previous.facts.drawing_current(cid, canvas)
+                and case_database.support_current(previous.facts.carrier_stamps)
                 and canvas_ahead.library.current(previous.facts, cid) and self._originals_current(previous.originals)):
             earlier, self.inherited = previous.facts, previous.originals
         self.facts = canvas_flows.Facts(earlier=earlier, carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
@@ -110,7 +111,12 @@ class _Task:
         return not self.closed.is_set() and monotonic() < self.expiry
 
     def _sources_current(self):
-        return (case_database.support_current(self.facts.carrier_stamps)
+        # An inherited result may be quoted up to the first successful new
+        # read. A fresh book-wide read carries no dependency on a former drawing.
+        earlier = self.facts.earlier
+        return (self.facts.drawing_current(self.case_id, self.canvas)
+                and (earlier is None or earlier.drawing_current(self.case_id, self.canvas))
+                and case_database.support_current(self.facts.carrier_stamps)
                 and canvas_ahead.library.current(self.facts, self.case_id))
 
     def _originals_current(self, sources):

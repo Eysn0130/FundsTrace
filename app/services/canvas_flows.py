@@ -8,6 +8,8 @@ from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import time, timedelta
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+from threading import Event
 import json
 import re
 
@@ -152,6 +154,41 @@ KINDS = {"出": "付出", "入": "收入", "内": "本方账户之间互转", "�
          "名": "写着与本方相同或对得上的户名而没有账号，分不清是不是本方", None: "没有写明两方"}
 
 
+@dataclass(frozen=True)
+class _Drawing:
+    """The tracked rows actually used in a result. Shared by the retained read and its dependants."""
+    case: int
+    canvas: int
+    digest: str
+    retired: Event = field(default_factory=Event, compare=False, repr=False)
+
+    def current(self, case, canvas):
+        from . import case_database, trace_review
+        if self.retired.is_set() or (case, canvas) != (self.case, self.canvas):
+            return False
+        with case_database.committed(case):
+            if trace_review.canvas_membership(case, canvas) != self.digest:
+                self.retired.set()
+        return not self.retired.is_set()
+
+
+def _remember_drawing(facts, case, canvas, ordered):
+    # Digest the very list supplied to the aggregate. Re-reading membership
+    # here could attach the next drawing to a result computed on the first.
+    # Match trace_review.canvas_membership without retaining an entire canvas.
+    digest = sha256()
+    for start in range(0, len(ordered), 4096):
+        if start:
+            digest.update(b",")
+        digest.update(",".join(map(str, ordered[start:start + 4096])).encode("ascii"))
+    current = _Drawing(case, canvas, digest.hexdigest())
+    if facts.drawing is None:
+        facts.drawing = current
+    elif facts.drawing != current:
+        # Never combine facts from two drawings, including across a follow-up.
+        facts.drawing.retired.set()
+
+
 @dataclass
 class Facts:
     """What the program has read for one question."""
@@ -243,6 +280,10 @@ class Facts:
     # A quote, price, or statement about a missing document belongs to
     # the library edition and case that supplied it. Never send its grant.
     library_read: tuple | None = field(default=None, repr=False)
+    drawing: _Drawing | None = field(default=None, repr=False)
+
+    def drawing_current(self, case, canvas):
+        return self.drawing is None or self.drawing.current(case, canvas)
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""
@@ -1186,8 +1227,9 @@ class Flows:
         if given.get("by") == RETURNED:
             return "\n\n".join([title, self._returned(db, where, params, word, {"when", "clock_from", "clock_to"} & given.keys(),
                 None if given.get("party", OWN) in OWN_WORDS else given["party"], given.get("file")), *([waits] if (waits := self._waits(db, given)) else []), *notes]), []
+        if empty := self._most(db, given):
+            return empty, []
         parts = [title, self._totals(db, given, where, params, notes)]
-        self._most(db, given)
         if self.export is not None:
             self._exported(db, given, where, params, title.replace("**", ""), notes)
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
@@ -1581,8 +1623,13 @@ class Flows:
         free = {k: v for k, v in given.items() if k not in (*sides, "party", "by", "order", "limit", "original")}
         where, params, told = _where(free)
         place = "本案流水里" if free else "本案全部流水里"
-        if "画布" in facts.question and self.canvas is not None and (held := canvas_sums.drawn(self.snap, self.canvas)):
-            where, params, place = f"({where}) and flow_no in (select unnest(?::bigint[]))", [*params, sorted(held)], "当前画布上"
+        drawn = "画布" in facts.question and self.canvas is not None
+        if drawn:
+            held = sorted(canvas_sums.drawn(self.snap, self.canvas))
+            _remember_drawing(facts, self.snap.case_id, self.canvas, held)
+            if not held:
+                return "当前画布上没有流水，无法比较收付金额。"
+            where, params, place = f"({where}) and flow_no in (select unnest(?::bigint[]))", [*params, held], "当前画布上"
         alike, said, edges = {row[0] for row in db.execute("select key from own_alike").fetchall()}, [], self._edges(db, where, params)
         if any(len(name := party.label.removesuffix(SEVERAL)) > 1 and name in facts.question for _, *both in edges for party in both if party.party):
             return
@@ -1654,7 +1701,9 @@ class Flows:
             if open_:
                 said.append(f"{'' if first else place}不能确定谁{word}最多" + (f"的币种：{'、'.join(open_)}" if first else "") + (f"，因为{'、'.join(why)}可能改变结果。" if why else "。") + (f"{'；'.join(close)}。" if close else ""))
         if said:
-            self.searched = replace(self.searched, most=(where, tuple(map(str, params))))
+            # Keep the receipt compact even on a drawing with a million rows.
+            request = [*params[:-1], facts.drawing.digest] if drawn else params
+            self.searched = replace(self.searched, most=(where, tuple(map(str, request))))
             facts.most[self.searched.most] = "不分本方对方，" + (f"按“{_text_long(told)}”，" if free else "") + "".join(said)
 
     def _drawn(self, db, given, where, params):
@@ -1666,6 +1715,7 @@ class Flows:
         shown, chosen = (db.execute(_BASE + f"select count(*) from base where {sql}", given_).fetchone()[0]
                          for sql, given_ in ((inside, values), (where, params)))
         if not shown:
+            _remember_drawing(self.facts, self.snap.case_id, self.canvas, values[-1])
             return "当前画布上没有显示这些流水。"
 
         def whole(edges):
@@ -1676,6 +1726,7 @@ class Flows:
         here, there = whole(one for one, _, _ in self._edges(db, inside, values)), whole(one for one, _, _ in self._edges(db, where, params))
         if shown == chosen or here == there:
             return ""
+        _remember_drawing(self.facts, self.snap.case_id, self.canvas, values[-1])
         return f"当前画布上显示 {sum(count for count, _ in here.values())} 笔" + ("，合计 " + "、".join(
             f"{_text(currency or '未写')} {_money(amount)}" for currency, (_, amount) in here.items()) + "。" + self._undecided(db, inside, values, given)[0] if {"payer", "payee"} & given.keys() else "。")
 
