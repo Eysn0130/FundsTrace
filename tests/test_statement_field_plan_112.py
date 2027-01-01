@@ -139,7 +139,10 @@ def test_no_reuse_after_rebinding_or_a_new_window():
             assert reader.accepted is None
             assert exact(got) == exact(call(None, row, columns, 1, **kw))
 
-        for extra in ({"chain_direction": "in"}, {"overrides": {"status_override": "failed"}},
+        for extra in ({"overrides": {"opened": "out"}}, {"overrides": {"numbered": True}},
+                      {"overrides": {"legend": ({"A": "交易失败"}, {}, {}, {}, {}, False)}},
+                      {"overrides": {"legend": ({}, {}, {}, {}, {}, True)}},
+                      {"chain_direction": "in"}, {"overrides": {"status_override": "failed"}},
                       {"overrides": {"role": {"role": "reversal"}}},
                       {"overrides": {"override": ("direction", "in", "explicit_direction")}}):
             replay(**extra)
@@ -245,11 +248,21 @@ def test_spelling_sets_never_authorize_a_claim_or_read_past_a_selection():
         rows[-1][-1] = ""
         sentinel = object()
         with patch.object(table_movement_units, "collect", return_value=sentinel) as collect:
-            def units(included=None):
+            def units(included=None, *, names=()):
                 return plan.movement_units(rows, 0, columns, PROFILE, {}, included,
-                                           single_sheet=True, signed_contract=None, endpoint_notes={})
+                                           single_sheet=True, signed_contract=None, endpoint_notes={}, names=names)
 
+            # Current readings check even "000" as a possible scale, so
+            # these real-looking serials need the full position-aware scan.
+            assert units() is sentinel
+            rows[1:] = [[s.replace("000", "123") for s in row] for row in rows[1:]]
             assert units() == ({} if native.module is not None else sentinel)
+            names = (("文件名称", ("ask", "万元")),)
+            assert units(names=names) is sentinel
+            assert collect.call_args.kwargs["names"] is names
+            rows[-1][-1] = "000"
+            assert units() is sentinel
+            rows[-1][-1] = ""
             for clue in ("交易金额单位为万元", "金额", "amounts in millions", "本表币种为USD", "*100"):
                 rows[-1][-1] = clue
                 assert units() is sentinel

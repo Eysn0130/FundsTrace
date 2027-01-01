@@ -11,7 +11,7 @@ from decimal import Decimal, getcontext
 from . import (identity_complement, long_number_reading, native, return_interval,
                source_ledger, statement_evidence, table_amount_sign, table_contracts,
                table_import as table, table_movement_units, table_status, table_structure_reading as structure,
-               unit_statement_reading)
+               unit_captions, unit_statement_reading)
 
 _REQUIRED = {"trade_time", "amount", "currency", "direction", "self_account", "counter_account"}
 _FIELDS = _REQUIRED | {"trade_no", "balance", "self_name", "counter_name", "counter_bank",
@@ -28,7 +28,8 @@ _ROW_OPTIONS = {"source_row", "check_direction", "combined_column", "transaction
                 "payer_role_conflict", "endpoint_notes", "chain_direction", "amount_sign"}
 _SIGN_OPTIONS = {"off", "card", "book", "pairing", "receipt", "status_unexplained", "balances",
                  "status_columns", "report_columns", "used", "plus_written", "report_codes", "letters",
-                 "pinyin", "word_pair", "stated_flags", "status_override", "asked", "override", "role", "mark"}
+                 "pinyin", "word_pair", "stated_flags", "status_override", "asked", "override", "role", "mark",
+                 "legend", "opened", "numbered"}
 _ACCOUNTS = {"self_account": {"本方账号", "交易账号"},
              "counter_account": {"对方账号", "对手账号", "交易对方账号", "交易对手账号"}}
 
@@ -47,6 +48,12 @@ def _current(profile):
             and unit_statement_reading.version() == unit_statement_reading.VERSION
             and return_interval.active() is True and statement_evidence.active() is True
             and context.prec >= 18 and context.Emax >= 15 and context.Emin <= -2 and not context.clamp)
+
+
+def _empty_legend(value):
+    # An explained code can change a booking even when the flag is clear.
+    return value is None or (type(value) is tuple and len(value) == 6 and value[5] is False
+                             and all(type(part) is dict and not part for part in value[:5]))
 
 
 def _layout(headers, candidates):
@@ -110,7 +117,12 @@ def no_sign_notes(rows, profile, included):
 
 
 def _unit_cue(words):
+    captions = structure.units_beside()
     for word in words:
+        # A possible scale (even 000) needs the full scope check. The
+        # caption scan also considers the header and names outside the rows.
+        if captions and unit_captions._MAY.search(word):
+            return True
         # A digit-only cell or ordinary numeric punctuation cannot name
         # a unit. '*' is deliberately not here: '*100' is a scale cue.
         if word.isascii() and not word.strip("0123456789.-+/, :"):
@@ -124,17 +136,18 @@ def _unit_cue(words):
 
 
 def movement_units(rows, first, initial, profile, sections, included, *, single_sheet,
-                   signed_contract, endpoint_notes, tiers=None):
+                   signed_contract, endpoint_notes, tiers=None, names=()):
     """The no-claim return of collect for a direct, first-row CSV header."""
     if (included is None and getattr(native.module, "statement_spellings", None) is not None
             and type(rows) is list and len(rows) >= 64 and type(first) is int and first == 0
-            and not tiers and not endpoint_notes
+            and not tiers and not endpoint_notes and not names
             and _current(profile) and _layout(rows[0], initial) is not None
+            and not (structure.units_beside() and any(unit_captions._MAY.search(h) for h in rows[0]))
             and _absent(rows, 1, profile, included, _unit_cue)):
         return {}
     return table_movement_units.collect(rows, first, initial, profile, sections, included,
                                         single_sheet=single_sheet, signed_contract=signed_contract,
-                                        endpoint_notes=endpoint_notes, tiers=tiers)
+                                        endpoint_notes=endpoint_notes, tiers=tiers, names=names)
 
 
 def prepare(rows, start, candidates, headers, profile):
@@ -232,6 +245,8 @@ class _Window:
         Keep the business rules, pass-two facts and source capture in Python.
         """
         if (type(reading) is not dict or not reading.keys() <= _SIGN_OPTIONS or reading.get("off") is not False
+                or reading.get("opened") is not None or reading.get("numbered", False) is not False
+                or not _empty_legend(reading.get("legend"))
                 or reading.get("card", False) is not False or reading.get("status_columns", ()) != ()
                 or type(reading.get("report_columns", ())) is not tuple
                 or any(reading.get(key) for key in ("pairing", "receipt", "plus_written", "report_codes",
