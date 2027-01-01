@@ -119,6 +119,14 @@ def test_one_unchanged_price_in_a_second_chunk_is_not_a_second_schedule(told, mo
     ("补充协议.docx", ["价格另行确定。详见《费用清单》。"]),
     ("作废通知.pdf", ["涉及文件", "《费 用 清 单.xlsx》"]),
     ("修订版.pdf", ["《费用清", "单.xlsx》的收费标准改为另一标准。"]),
+    ("通知.txt", ["本通知废止《附件：费用清单.xlsx》。"]),
+    ("公告.txt", ["本通知废止《费用清单.xlsx（原件）》。"]),
+    ("告知书.txt", ["《附件二：费用清单.xlsx》所列金额单位为美元。"]),
+    ("通知.txt", ["《费用清单.xlsx》中的计价单位为万元。"]),
+    ("通知.txt", ["《费用清单.xlsx》中所有金额均以万元计。"]),
+    ("通知.txt", ["《费用清单.xlsx》内全部金额有误。"]),
+    ("通知.txt", ["《费用清单.xlsx》所列金额全部减半。"]),
+    ("通知.txt", ["《费用清单.xlsx》", "中的金额全部乘以十。"]),
 ])
 def test_another_published_file_can_qualify_the_schedule_by_name(told, monkeypatch, notice, chunks):
     _file(monkeypatch, {
@@ -133,6 +141,11 @@ def test_another_published_file_can_qualify_the_schedule_by_name(told, monkeypat
     ("撤销通知.docx", "《旧清单.xlsx》已作废。"),
     ("通知.pdf", "《费用清单2021.xlsx》已经失效。"),
     ("资料目录.pdf", "归档文件《费用清单.xlsx》。"),
+    ("资料目录.txt", "归档文件《附件二：费用清单.xlsx（原件）》。"),
+    ("通知.txt", "《附件：旧费用清单.xlsx》计价单位为万元。"),
+    ("撤销通知.txt", "旧费用清单.xlsx 作废。"),
+    ("通知.txt", "《费用清单.xlsx（2024版）》所列金额单位为美元。"),
+    ("通知.txt", "《费用清单.xls（原件）》中的计价单位为万元。"),
 ])
 def test_unrelated_cancellations_and_a_catalogue_do_not_void_the_prices(name, body):
     quoted = ["设备押金 3,000.00 元", "费用合计 9,750.50 元"]
