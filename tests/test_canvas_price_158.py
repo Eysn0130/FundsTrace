@@ -195,12 +195,19 @@ def test_whole_price_with_numbering_and_punctuation(monkeypatch, body):
 @pytest.mark.parametrize("other", [
     "另收人民币10.004元。", "另收USD10.004。", "另加壹拾元整。", "费用10.00元。", "另收0.001美元。",
     "单位：万元。", "计价币种：USD。", "实际为人民币9元。", "更正后为CNY10.0001。",
+    "合同币别：美元。", "本合同所有金额均为美元。", "原文金额须乘以10000。", "以下金额均以万元计。",
+    "原文金额须×100。", "合同币别：USD。\n单位：元。", "本合同所列金额采用港币。",
     "本合同不再适用。", "原合同被替代。", "总价以附件为准。", "逾期条款修改，原合同作废。",
     "价款 10.00 元。", "合同编号：HT-0050.1。", "该条作\n废。", "因违约本合同已作废。",
 ])
 def test_a_separate_amount_or_qualification_cannot_be_lost(monkeypatch, other):
     answer = issue(monkeypatch, LABEL + "人民币 10.00 元。" + other)
     assert "两数" not in answer and "没有比对合同" in answer, answer
+
+
+@pytest.mark.parametrize("terms", ["合同币别：人民币。", "本合同所有金额均为元。", "金额以人民币计价。"])
+def test_an_equivalent_currency_does_not_undo_a_supported_price(monkeypatch, terms):
+    assert "**两数相等**" in issue(monkeypatch, terms + "\n" + LABEL + "10.00元。")
 
 
 @pytest.mark.parametrize("different", ["押金", "违约金", "定金", "运费总额", "运费", "尾款"])

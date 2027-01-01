@@ -90,8 +90,15 @@ def _passages(doc, *, keep_repeated=False):
 _PRICE_LEAD = re.compile(r"(?:第[\d一二三四五六七八九十百]+条[、:：.，,]?)?(?:本|该|此)?(?:合同|协议)?"
                          r"(?:(?:编号[：:]?)?#[，,：:]?)?(?:约定)?的?(?:含税)?")
 _PRICE_END = re.compile(r"(?:[,，]\s*(?:含税|分[一二两三四五六七八九十\d]+次付清)|（含税）|\(含税\))$")
-_UNIT_LINE = re.compile(r"(?:计价|金额|货币|价格)?(币种|单位)[为是：:]([^。；;]+)[。；;]?")
-_PRICE_TERMS = re.compile(r"不再|替代|废除|停用|暂停|作廢|撤銷|無效|币种|(?:计价|金额|货币)?单位[为是：:]|以[十百千万亿]+元为单位")
+_UNIT_LINE = re.compile(r"(?:本|此|该)?(?:合同|协议)?(?:计价|金额|货币|价格|结算)?"
+                        r"(币种|币别|单位)[为是：:]([^。；;]+)[。；;]?")
+_ALL_AMOUNTS = re.compile(r"(?:本|此|该)?(?:合同|协议)?(?:所有|全部|所列)?金额(?:均|都|一律)?"
+                           r"(?:为|用|以|采用)([^。；;]+?)(?:计价|计|记)?[。；;]?")
+# References on a separate page can change every price without containing
+# another number. Unread instructions can veto a comparison, never scale it.
+_PRICE_TERMS = re.compile(r"不再|替代|废除|停用|暂停|作廢|撤銷|無效|有误|勿用|请勿|存在错误|不准确"
+                          r"|币种|币别|幣種|幣別|(?:计价|金额|货币)?单位[为是：:(（]|以[十百千万亿]+元为单位"
+                          r"|金额(?:均|都|一律)?(?:为|用|以|采用)|乘以|除以|减半|翻倍|加倍|[×÷]\d")
 _ADJUSTMENT = re.compile(r"(?:改为|变更为|调整为|下调|上调|只付|扣减|抵扣)([^。；;]+)[。；;]?$")
 _OTHER_ITEM = re.compile(r"押金|定金|保证金|违约金|首付|预付|尾款|单价|利息|运费|手续费|税费|[费税]总额")
 _ROLE = r"[甲乙丙买卖]方|出卖人|买受人"
@@ -149,8 +156,11 @@ def _agreed(number, documents, gone=(), *, known=None):
         return left("资料里还写有别的合同编号")
     declarations, notes = [], []
     for one in rest:
-        if declared := _UNIT_LINE.fullmatch("".join(one.split())):
+        words = unicodedata.normalize("NFKC", "".join(one.split()))
+        if declared := _UNIT_LINE.fullmatch(words):
             declarations.append(declared.groups())
+        elif stated := _ALL_AMOUNTS.fullmatch(words):
+            declarations.append(("单位", stated[1]))
         else:
             notes.append(_PARTY.sub("", one))
     price = price_of(_PRICE_END.sub("", value), declarations)
@@ -158,7 +168,7 @@ def _agreed(number, documents, gone=(), *, known=None):
         return left("合同价款的金额、单位或币种不能唯一确定到分")
     amount, currency = price
     # A notice can span two lines or chunks even though a price cannot.
-    compact = "".join("".join(one.split()) for one in notes)
+    compact = unicodedata.normalize("NFKC", "".join("".join(one.split()) for one in notes))
     if (_ITEM_CHANGED.search(compact) or _PRICE_TERMS.search(compact) or _ITEM_CHANGED.search(doc["name"])
             or _CHANGED.search(doc["name"]) or _OPEN.search(doc["name"])):
         return left("合同另有变动或限制，价款需要核实")
@@ -429,21 +439,28 @@ def _qualified_elsewhere(known, selected, *, contract=False):
         return True
     stem = canvas_paths.bare(name)
     quoted = re.compile(r"[《「『“‘〈\x22\x27]([^》」』”’〉\x22\x27]{1,260})[》」』”’〉\x22\x27]")
+
+    def named(title):
+        # NFKC has already normalized the punctuation. Strip only a
+        # document role, never an edition number or a different suffix.
+        title = re.sub(r"^(?:附件|附表|文件)(?:[一二三四五六七八九十\d]+)?:", "", title)
+        title = re.sub(r"\((?:原件|正本|原文)\)$", "", title)
+        return title in (name, stem)
+
     for doc, clauses in known.all:
         if doc is selected:
             continue
         # A file reference and its qualification can be on consecutive
         # lines or in the title. Never use a different schedule's amount.
         body = compact(doc["name"]) + "；" + "".join(map(compact, clauses))
-        names = {name, stem}
-        if not any(m[1] in names for m in quoted.finditer(body)):
+        if not any(named(m[1]) for m in quoted.finditer(body)):
             bare = quoted.sub(" ", body)
-            if name not in bare or contract and not any(
+            if name not in bare or not any(
                     re.sub(r"^(?:关于|涉及|依据|撤销|废止)", "", candidate) == stem or candidate == stem
                     for candidate in canvas_paths.split(bare)[1]):
                 continue
         rest = body.replace(name, "").replace(stem, "") if stem else body
-        if (contract and (_PRICE_TERMS.search(rest) or _PRICE.search(rest) and _FIGURE.search(rest))
+        if (_PRICE_TERMS.search(rest) or contract and _PRICE.search(rest) and _FIGURE.search(rest)
                 or _OPEN.search(rest) or _CHANGED.search(rest) or _ITEM_CHANGED.search(rest)
                 or re.search(r"不再|暂停|停用|废除|作廢|撤銷|無效|取消|\b(?:void(?:ed)?|revoked|superseded|cancelled)\b", rest)):
             return True
