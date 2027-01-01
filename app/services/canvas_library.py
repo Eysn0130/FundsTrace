@@ -297,8 +297,60 @@ def _title(question, doc, clauses):
     return best
 
 
+_ITEM_ASK = re.compile(r"(?:请问|请查一下|查一下)?([一-鿿]{2,24}?)(?:是|为|有)?多少(?:钱|元)?")
+_ITEM_SUM = re.compile(r"(?:[一-鿿]{0,22})(?:合计|总计|小计|共计|总额)")
+_ITEM_FIGURE = r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:[.][0-9]{1,2})?"
+_ITEM_VALUE = re.compile(rf"\s*[：:=]?\s*(?:(?:人民币|[¥￥])\s*{_ITEM_FIGURE}(?:\s*[元圆])?|"
+                         rf"{_ITEM_FIGURE}\s*(?:元|圆|人民币))\s*[。;；]?")
+
+
+def _itemized(known, question):
+    """An exact item and a written total may locate a single published document.
+
+    Keep the quoted source lines. Do not infer a total, search by a partial
+    label, combine documents, or treat the quoted prices as money booked.
+    """
+    from . import canvas_claims
+
+    if not 0 < len(question) <= 240 or canvas_claims.asks_books(question):
+        return None
+    parts = re.split(r"[？?，,；;。]+", re.sub(r"\s+", "", question).rstrip("？?，,；;。"))
+    if not 2 <= len(parts) <= CLAUSES:
+        return None
+    matches = [_ITEM_ASK.fullmatch(part) for part in parts]
+    if not all(matches):
+        return None
+    labels = {m[1] for m in matches}
+    if len(labels) != len(parts) or not 0 < sum(bool(_ITEM_SUM.fullmatch(x)) for x in labels) < len(labels):
+        return None
+    found, seen = [], set()
+    prefixes = tuple(labels)
+    for doc, clauses in known.all:
+        if doc.get("unavailable"):
+            return "", []
+        items = []
+        for line in clauses:
+            if not line.startswith(prefixes):
+                continue
+            label = max((label for label in labels if line.startswith(label)), key=len)
+            if len(line) > WIDTH or label in seen or not _ITEM_VALUE.fullmatch(line[len(label):]):
+                return "", []
+            items.append(line)
+            seen.add(label)
+        if items:
+            found.append((doc, items))
+    if len(found) != 1 or seen != labels:
+        return "", []
+    return max(labels, key=lambda word: (len(word), word)), found
+
+
 def titled(known, question):
     """The most any title is said of in the question, and the documents that have it."""
+    # A first amount line may look like a document title after removing
+    # its trailing digits. Never use that shortcut for an itemized request.
+    selection = _itemized(known, question)
+    if selection is not None:
+        return selection
     said = [_title(question, *one) for one in known.all]
     best = max(said, key=len, default="")
     return best, [one for one, title in zip(known.all, said) if best and len(title) == len(best)]
