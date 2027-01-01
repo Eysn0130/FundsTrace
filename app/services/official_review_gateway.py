@@ -1275,6 +1275,25 @@ class OfficialReviewProvider(models._LoopbackProvider):
             def log_message(self, *_args):
                 pass
 
+            def finish_refusal(self):
+                # Closing a socket with unread POST bytes can discard the
+                # refusal on Windows. Send it first, then discard a bounded
+                # body without parsing it, holding the review lock or
+                # changing the authorized session, even on a disconnect.
+                self.close_connection = True
+                self.wfile.flush()
+                size = self.headers.get("Content-Length", "")
+                if not re.fullmatch(r"[0-9]{1,9}", size) or self.headers.get("Transfer-Encoding"):
+                    return
+                remaining = min(int(size), models._MAX_BYTES)
+                deadline = monotonic() + 0.25
+                while remaining and (budget := deadline - monotonic()) > 0:
+                    self.connection.settimeout(budget)
+                    chunk = self.rfile.read1(min(remaining, 8192))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+
             def do_GET(self):
                 # Streamable HTTP clients may ask for an event stream or end a
                 # session. The gate has neither.
@@ -1305,9 +1324,10 @@ class OfficialReviewProvider(models._LoopbackProvider):
 
                 status, mime, data = 409, _JSON, b'{"error":"review_gateway_refused"}'
                 # Compared as bytes: a header may carry characters outside ASCII.
-                if self.client_address[0] == "127.0.0.1" and hmac.compare_digest(
+                authorized = self.client_address[0] == "127.0.0.1" and hmac.compare_digest(
                     self.headers.get("Authorization", "").encode("utf-8", "replace"), expected_key
-                ):
+                )
+                if authorized:
                     with guard:
                         try:
                             amount = int(self.headers.get("Content-Length", "0"))
@@ -1332,9 +1352,12 @@ class OfficialReviewProvider(models._LoopbackProvider):
                         self.send_header("Content-Length", str(len(data)))
                         self.end_headers()
                     self.wfile.write(data)
+                    if not authorized:
+                        self.finish_refusal()
                 except OSError:
-                    with guard:
-                        session.failed = True
+                    if authorized:
+                        with guard:
+                            session.failed = True
 
         with LoopbackHTTPServer(("127.0.0.1", 0), Handler) as server:
             # Each stage closes its own server before the final grant check.

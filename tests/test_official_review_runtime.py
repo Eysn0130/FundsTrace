@@ -227,6 +227,11 @@ def _closed_gate():
 
 def _composition(subset, tmp_path):
     """The rows the Harness composes from the review profile, run as a review runs it."""
+    if sys.platform == "win32":
+        # The product creates its own child before staging the profile.
+        # A standard user's inherited temp ACL need not allow labeling
+        # the parent. Keep the parent's rights and all isolation checks.
+        tmp_path = isolation.private_workspace(tmp_path)
     home = tmp_path / "home"
     shutil.copytree(PROFILE, home / "profiles" / runtime.PROFILE)
     cli = runtime.verify(subset, NODE, PROFILE)
