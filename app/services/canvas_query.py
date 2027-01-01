@@ -12,7 +12,7 @@ from time import monotonic, time
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_ahead, canvas_answer, canvas_asked, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_kept, canvas_limits, canvas_named, case_database, case_database_review
+from . import canvas_ahead, canvas_answer, canvas_asked, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_kept, canvas_limits, canvas_named, canvas_scope, case_database, case_database_review
 from .decisions import evidence
 from .decisions.investigate import ReviewToolFailure
 from .inference_slot import Scope
@@ -30,8 +30,8 @@ _OPPOSED = re.compile(r"(?:只算|仅算|只统计|只包括)([^，。；,;？?]
 
 def _missing_scope(facts):
     """A wall-clock predicate cannot prove an instant in a specified zone."""
-    if len(facts.words.encode("utf-16-le", "surrogatepass")) >= 4000:
-        return "问题可能已被截断，无法核对全部条件。请缩短问题后再查。"
+    if facts.literal_issue:
+        return facts.literal_issue
     question = re.sub(r"\s+", "", facts.question)
     if _OPPOSED.search(question):
         return "同一对象既要包含又要排除。请明确查询范围后再查。"
@@ -71,6 +71,10 @@ class _Task:
         self.looked = False
         self.more = 2  # Looks left to the model for a number that is nowhere to be found.
         self.carried = []  # The parts of a file's records the host has still to fetch.
+        self.page_question = None
+        self.lookup_question = None
+        self.redirected = None
+        self.prior = None
         self.rounds = {}  # How often each tool was asked for what it had given.
         self.canvas = canvas
         self.expiry = monotonic() + 1800
@@ -182,6 +186,22 @@ class _Task:
                 raise HTTPException(409)
         return {"current": True}
 
+    def _reference(self):
+        """History is for display. Only an immediately preceding, complete answer can be read again."""
+        facts = self.facts
+        issue = canvas_scope.previous(canvas_asked.book_words(facts), self.prior)
+        if issue is None:
+            return canvas_scope.PREVIOUS if facts.repeat else ""
+        if issue or facts.literal_memo or any(canvas_asked.input_files(facts)):
+            return canvas_scope.PREVIOUS
+        if not facts.repeat:
+            if not facts.earlier or facts.used:
+                return canvas_scope.PREVIOUS
+            facts.repeat = self.prior
+            facts.drawing = facts.earlier.drawing
+            self.sources.update(self.inherited)
+        return ""
+
     def call(self, params, publication):
         with self.serial, publication:
             if not self.active() or not self._sources_current():
@@ -194,14 +214,25 @@ class _Task:
                 raise HTTPException(400)
             if "question" in params:
                 self.facts.ask(params["question"][:2000])
-            drawn, currencies, scope_issue = canvas_kept.requested_range(self.facts)
-            if params["name"] == case_database_review.QUERY_TOOL and (drawn or currencies or scope_issue):
-                # An arbitrary SQL query sees the whole case. It cannot assert
-                # that the statement membership or currency list was applied.
-                return {"content": [{"type": "text", "text": scope_issue or
-                                     "请用 case_db_summary 核对这个范围，程序会按问题指定的画布或币种筛选。"}]}
-            if (issue := _missing_scope(self.facts) or scope_issue) and params["name"] in (
-                    case_database_review.EXPORT_TOOL, case_database_review.SUMMARY_TOOL, canvas_answer.ANSWER_TOOL):
+            issue = _missing_scope(self.facts) or self._reference()
+            selection = canvas_kept.selection(self.facts)
+            issue = issue or selection.issue
+            if (self.lookup_question is not None and params["name"] != case_database_review.EXPORT_TOOL
+                    and self.lookup_question != (self.facts.words, self.facts.literal_memo)):
+                issue = issue or "查账后提问的范围已变化，请重新提问，不能沿用之前的结果。"
+            if params["name"] == case_database_review.EXPORT_TOOL:
+                issue = issue or selection.export_issue
+            if params["name"] == case_database_review.QUERY_TOOL and (
+                    selection.drawing or selection.currency or selection.days or selection.separate or issue
+                    or self.facts.literal_memo or self.facts.repeat):
+                # An arbitrary SQL query sees the whole case. If the model
+                # stops here, a fully understood selection can still be read.
+                if not issue:
+                    self.redirected = self.facts.words, self.facts.literal_memo
+                return {"content": [{"type": "text", "text": issue or
+                                     "请用 case_db_summary 核对这个范围，程序会按问题指定的画布、币种、日期或摘要筛选。"}]}
+            if issue and params["name"] in (case_database_review.EXPORT_TOOL, case_database_review.SUMMARY_TOOL,
+                                           case_database_review.DRILL_TOOL, canvas_answer.ANSWER_TOOL):
                 if params["name"] == case_database_review.EXPORT_TOOL:
                     self.carried = []
                     issue = json.dumps({"refused": issue}, ensure_ascii=False)
@@ -235,6 +266,17 @@ class _Task:
                     return {"content": [{"type": "text", "text": said}]}
                 if late and not (self.facts.blocks or self.facts.unfinished or self.facts.unread):
                     return {"content": [{"type": "text", "text": ""}]}
+                if self.facts.repeat and not self.facts.settled:
+                    self._run("case_db_summary", {})
+                    if not self.facts.settled:
+                        return {"content": [{"type": "text", "text": canvas_scope.PREVIOUS}]}
+                elif (self.redirected == (self.facts.words, self.facts.literal_memo)
+                      and not (late or other or self.facts.searches or self.facts.documents)):
+                    if selection.side:
+                        self._run("case_db_summary", {})
+                    if not self.facts.searches:
+                        return {"content": [{"type": "text", "text": self.facts.refused or
+                                             "自由查询没有核对全部筛选条件，请分别说明范围并重新查账。"}]}
                 if not late and not other:
                     self._pair()
                 if not late:
@@ -275,7 +317,14 @@ class _Task:
                         self._run("case_db_summary", whole)
                 if not late and not other and self.facts.used and not settled:
                     self._complete()
-                return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said, other)}]}
+                answer = canvas_answer.answer(self.facts, said, other)
+                facts = self.facts
+                if (facts.complete_rows and not (other or late or facts.unfinished or facts.refused or facts.unread)
+                        and len(facts.searches) == 1 and facts.searches[0].block in answer):
+                    words, exact, _, whole = canvas_kept.told(facts)
+                    if whole and not words and facts.searches[0].block in exact:
+                        facts.delivered = facts.complete_rows
+                return {"content": [{"type": "text", "text": answer}]}
             if self.facts.nowhere and not first:
                 self.more -= 1
             if self.rounds.get(params["name"], 0) >= 3 or self.more < 0:
@@ -294,6 +343,9 @@ class _Task:
         the conditions: one of the two directions told apart in `split`. "named" with them: the words the file and the
         section are called by, whose people and direction must be those of the conditions. {"against": [amounts]}: those of the wrong way."""
         if arguments == {"next": True} and self.carried:
+            if self.page_question != (self.facts.words, self.facts.literal_memo):
+                self.carried = []
+                return {"refused": "提问的范围已变化，请重新导出。"}
             return self.carried.pop(0)
         against = arguments.get("against")
         if set(arguments) == {"against"}:
@@ -333,6 +385,7 @@ class _Task:
             parts[-1].append(row)
             size += length
         self.carried = [{"rows": part, "more": at < len(parts) - 1} for at, part in enumerate(parts)]
+        self.page_question = self.facts.words, self.facts.literal_memo
         return {**{key: found[key] for key in ("title", "head", "sums", "notes", "payment_count")}, "count": len(rows), **self.facts.called, **self.carried.pop(0)}
 
     def _still_current(self):
@@ -416,6 +469,8 @@ class _Task:
 
     def _run(self, name, arguments):
         before = self.facts.repeats
+        if name in (case_database_review.SUMMARY_TOOL, case_database_review.QUERY_TOOL, case_database_review.DRILL_TOOL):
+            self.lookup_question = self.facts.words, self.facts.literal_memo
         try:
             text, _ = self.tools[name].run(arguments)
         except ReviewToolFailure as error:
@@ -439,6 +494,7 @@ class CanvasQueries:
         self.prefix = None, None  # One case's questions begin alike: (case, its scope in the model's one sequence).
         self.spoken = {}  # The sessions in which an amount was named: a follow-up may mean it, after an import too.
         self.read = {}  # The last question's facts by session, for a follow-up that reads nothing more.
+        self.latest = {}  # Last registration per session, including intervening switches or unanswered prompts.
         self.published = {}  # Last read's turn while any registration for that key can still publish.
         self.turns = count()  # Registration order, including queued prompts from different windows.
         self.lock = Lock()
@@ -494,6 +550,15 @@ class CanvasQueries:
                     task.closed.set()
                     raise HTTPException(409)
                 task.facts.spoken = key[:3] in self.spoken
+                session = key[2]
+                if (earlier and task.facts.earlier and self.latest.get(session) == earlier.turn
+                        and task.facts.generation in (earlier.facts.generation, earlier.facts.generation + 1)):
+                    task.prior = earlier.facts.delivered
+                if self.latest.get(session, -1) < task.turn:
+                    self.latest.pop(session, None)
+                    self.latest[session] = task.turn
+                    while len(self.latest) > 64:
+                        self.latest.pop(next(iter(self.latest)))
                 if self.prefix[0] != task.case_key:
                     self.prefix = task.case_key, Scope()
                 task.prefix = self.prefix[1]
@@ -569,6 +634,9 @@ class CanvasQueries:
         task._still_current()
         with self.lock:
             if not task.active() or self.tasks.get(grant) is not task:
+                raise HTTPException(409)
+            if task.facts.repeat and self.latest.get(task.key[2]) != task.turn:
+                task.closed.set()
                 raise HTTPException(409)
             # Another window may still own a live prompt. Let it finish without
             # rolling the session back past an answer to a later prompt.

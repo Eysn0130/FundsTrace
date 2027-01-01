@@ -45,6 +45,40 @@ def _two(db, name):
     return any(_names(db, name[:at]) and _names(db, name[at:]) for at in range(2, len(name) - 1))
 
 
+def numbered_holder(words, known):
+    """A merchant named in full can contain a live identifier of a different account.
+
+    Keep the name, including all accounts bearing it. An explicit account has its
+    own reader. An exclusion, a pair or a list is not a single named endpoint.
+    """
+    if len(known) != 1:
+        return None
+    (word, names), = known.items()
+    if (len(names) != 1 or canvas_sums._plain(names[0]) != canvas_sums._plain(word)
+            or not re.search(r"\d", word) or not re.search("[一-鿿A-Za-z]", word)):
+        return None
+    text = re.sub(r"""[\s“”"‘’'「」『』《》]""", "", words)
+    if text.count(word) != 1:
+        return None
+    before, after = text.split(word)
+    if (re.search(r"除|不要|不算|不含|别算|不包括|剔除|去掉", before)
+            or re.match(r"的?(?:以外|之外|除外|不算|不要|和|与|及|或|、)", after)):
+        return None
+    before = re.sub(r"(?:户名|名称|姓名)?[是为:：]*$", "", before)
+    if before.endswith("给") and re.match(r"的?(?:付款|转账|汇款|打款|支付)", after):
+        return "payee", names[0]
+    if re.search(r"(?:[转付汇打]款?给|收款[人方]|向|转到|汇到|打到)(?:了|过)?$", before):
+        return "payee", names[0]
+    if re.search(r"(?:来自|收到|从|由|付款[人方])(?:了|过)?$", before):
+        return "payer", names[0]
+    if re.match(r"(?:给|[转付汇打]给)(?:本方|我方|本人|我)", after):
+        return "payer", names[0]
+    if re.match(r"的?(?:付款|支出|转出)", after):
+        return "payer", names[0]
+    if re.match(r"的?(?:收款|收入|转入)", after):
+        return "payee", names[0]
+
+
 def whole(db, facts, given, ours):
     """The conditions, with the name of the question for a piece of it. Notes in `facts` which searches are about the name."""
     asked = read(facts.question, facts.own)

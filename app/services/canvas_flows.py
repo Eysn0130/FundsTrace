@@ -15,7 +15,7 @@ import json
 import re
 
 from .. import counterparty, db as books
-from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_kept, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_kept, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_scope, canvas_sums, case_database as database, case_database_drill as drill
 from .canvas_membership import Drawing
 
 OWN = "本方"
@@ -269,7 +269,12 @@ class Facts:
     first: str = ""  # The result that answers the question's own pair. It is shown before all others.
     # What was read for the last question of the same session that read anything.
     earlier: object = None
-    words: str = ""  # All that the person said, with the names of files.
+    complete_rows: canvas_scope.Receipt | None = None  # Only an uncut, single selection may be repeated.
+    delivered: canvas_scope.Receipt | None = None  # Confirmed by the program's final answer.
+    repeat: canvas_scope.Receipt | None = None  # A fresh request to read that selection again.
+    words: str = ""  # With the names of files, outside literal titles and memo values.
+    literal_memo: str = ""
+    literal_issue: str = ""
     carry: object = None  # Reads a result for a file the Agent makes (case_database_review.for_canvas).
     carrier_stamps: dict = field(default_factory=dict, repr=False)
     # A quote, price, or statement about a missing document belongs to
@@ -297,8 +302,10 @@ class Facts:
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""
-        self.words = question
-        self.question, self.files, self.pieces, self.apart, self.worded = canvas_paths.split(question)
+        self.words, self.literal_memo, self.literal_issue = canvas_scope.literals(question)
+        if len(question.encode("utf-16-le", "surrogatepass")) >= 4000:
+            self.literal_issue = "问题可能已被截断，无法核对全部条件。请缩短问题后再查。"
+        self.question, self.files, self.pieces, self.apart, self.worded = canvas_paths.split(self.words)
 
     def kept(self):
         """What was read so far, to `back` out of a search that asked for nothing of the person's."""
@@ -784,8 +791,13 @@ def _where(given, *, waiting=False):
     for value in given.get("without_summary", ()):
         add(f"not coalesce(({_WRITTEN.format('summary')}),false)", [value], f"摘要不含“{value}”")
     if "currency" in given:
-        code = CURRENCIES.get(given["currency"].upper(), given["currency"])
-        add("upper(trim(currency)) in (upper(?),upper(?))", [code, given["currency"]], f"币种：{given['currency']}")
+        unit = given["currency"]
+        if isinstance(unit, canvas_scope.Currency):
+            test = "not in" if unit.excluded else "in"
+            add(f"nullif(upper(trim(currency)),'') {test} (select unnest(?::varchar[]))", [unit.spellings], f"币种：{unit}")
+        else:
+            code = CURRENCIES.get(unit.upper(), unit)
+            add("upper(trim(currency)) in (upper(?),upper(?))", [code, unit], f"币种：{unit}")
     if "summary" in given:
         add(_WRITTEN.format("summary"), [given["summary"]], f"摘要含“{given['summary']}”")
     if "trade_no" in given:
@@ -846,7 +858,7 @@ class Flows:
         self.named = {}  # What the file and the section are called that `rows` reads for.
         self.each = False  # The program has chosen the sides itself: nothing of them is put right or asked back.
         self.selected = None
-        self.currencies = ()
+        self.selection = canvas_scope.Selection()
         self.export = None  # Set by `rows` while a file asks for the records of a result as well.
         self.others = set()  # What was told of others on a shared number, which leaves the asked person's sum as sure.
 
@@ -861,6 +873,7 @@ class Flows:
 
     def _read(self, snap, target):
         given = _arguments(target)
+        self.facts.complete_rows = self.facts.delivered = None
         self.snap, self.sums = snap, {}
         asked = json.dumps(target, ensure_ascii=False, sort_keys=True)
         try:
@@ -892,6 +905,8 @@ class Flows:
             self.facts.first, self.facts.held = block, self.held
         if self.export is None:
             self.facts.searches.append(replace(self.searched, block=block))
+            if self.facts.repeat:
+                self.facts.settled.add(block)
         if again := repeated(self.facts, block):
             return again
         self.facts.blocks.append(block)
@@ -937,11 +952,11 @@ class Flows:
 
     def _selection(self):
         facts = self.facts
-        drawn, self.currencies, issue = canvas_kept.requested_range(facts)
+        self.selection = canvas_kept.selection(facts)
         self.selected = None
-        if issue:
-            raise Refused(issue)
-        if not drawn:
+        if self.selection.issue or facts.literal_issue:
+            raise Refused(self.selection.issue or facts.literal_issue)
+        if not self.selection.drawing:
             return
         if self.canvas is None:
             raise Refused("未绑定当前画布，无法核对画布上的流水。")
@@ -952,14 +967,11 @@ class Flows:
     def _where(self, given, *, waiting=False):
         where, params, said = _where(given, waiting=waiting)
         parts = [said] if said else []
-        if self.currencies:
-            where = f"({where}) and upper(trim(currency)) in (select unnest(?::varchar[]))"
-            params = [*params, list(self.currencies)]
-            parts.append("币种：" + "、".join(self.currencies))
         if self.selected is not None:
-            where = f"({where}) and flow_no in (select unnest(?::bigint[]))"
+            test = "not in" if self.selection.drawing == "画布外" else "in"
+            where = f"({where}) and flow_no {test} (select unnest(?::bigint[]))"
             params = [*params, self.selected]
-            parts.insert(0, "当前画布")
+            parts.insert(0, self.selection.drawing)
         return where, params, "；".join(parts)
 
     def _read_ways(self, db):
@@ -979,8 +991,30 @@ class Flows:
             mine = value if name is None else name
             return mine in OWN_WORDS or mine in self.facts.own and db.execute(
                 "select count(distinct label) from parties where own").fetchone()[0] == 1
-        return value in name or name in value or bool(db.execute("""select count(*) from party_numbers a join parties p using(party)
-            join party_names n using(key) where a.number=? and n.name=?""", [value, name]).fetchone()[0])
+        if value == name:
+            return True
+        ends = canvas_sums.identifiers(db, value)
+        if value.isdecimal() or ends:
+            # Account membership on one side cannot stand for just one of
+            # several accounts of a holder, or for a different holder on it.
+            if len(ends) != 1:
+                return False
+            return db.execute("""select distinct key,name from party_names
+                where (key=? or name=?) and name<>'' limit 2""", [ends[0][0], name]).fetchall() == [(ends[0][0], name)]
+        return value in name or name in value
+
+    def _holder(self, db, given):
+        """Resolve a named endpoint before either the answer or the Office direction check."""
+        if not (point := canvas_kept.numbered_holder(self.facts)):
+            return given
+        side, name = point
+        if canvas_sums.identifiers(db, name):
+            raise Refused(f"“{name}”同时是户名和账号，无法确认所指。请指定完整账号。")
+        if given.get("trade_no") and given["trade_no"] in name:
+            raise Refused(f"“{name}”是户名，不能用其中的数字作为流水号。")
+        if "party" in given and given["party"] not in OWN_WORDS:
+            given = {k: value for k, value in given.items() if k != "party"}
+        return {**given, side: name}
 
     def _way(self, db, given, people):
         """In an answer, 林合成的付款 with 林合成 filled in as the receiver, or as either, is a slip: put right once, before
@@ -995,6 +1029,9 @@ class Flows:
         if len(names) != 1 or not all(self._fits(db, value, names[0]) for value in people.values()):
             return None
         settled = _settled(dict(given), self.facts.own, self.facts.parties)
+        if (settled.get(side) == names[0] and re.search(r"\d", names[0] or "")
+                and settled.get("payee" if side == "payer" else "payer") in OWN_WORDS):
+            return None  # A named endpoint does not cancel the other side's condition.
         if settled.get(side) and self._fits(db, settled[side], names[0]) and not {"party", "payer", "payee"} - {side} & settled.keys():
             return None
         if names[0] in self.facts.own and any(settled.get(one) in OWN_WORDS and not self._fits(db, OWN, names[0]) for one in ("payer", "payee")):
@@ -1128,7 +1165,7 @@ class Flows:
                 for name in ways[next(iter(ways))] if len(ways) == 1 else [None]:
                     held = {next(iter(sides)): name or OWN} if len(ways) == 1 else {side: names[0] or OWN for side, names in sides.items()}
                     self._people(db, held)
-                    where, params, _ = self._where(held)
+                    where, params, _ = self._where(self._predicates(held, materialized=True))
                     known |= {row[0] for row in db.execute(_BASE + f"select distinct amount from base where amount is not null and {where}", params).fetchall()}
                     for by in ("不分组", "对方", "月份"):
                         sums = {}
@@ -1171,7 +1208,7 @@ class Flows:
         if undecided := self._undecided(db, where, params, given)[0] + self._waits(db, given):
             notes = [*notes, undecided]
         gaps = []
-        if not ({"without", "without_summary"} & given.keys()) and (left := canvas_pairs.left_out(db, self.facts.question)):
+        if not ({"without", "without_summary"} & given.keys()) and (left := canvas_pairs.left_out(db, canvas_kept.scoped_words(self.facts)[1])):
             gaps.append(f"用户说的“{'；'.join(left)}”没有作为条件，表里没有去掉。")
         for limits in (canvas_hours, canvas_limits):
             if said := limits.told(self.facts, self.searched):
@@ -1190,13 +1227,49 @@ class Flows:
                            payment_count=sum(one.count for one in grouped),
                            notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 
+    def _requested(self, given, *, materialized=False):
+        if repeat := self.facts.repeat:
+            # This is a request for all the previous rows, not a new model-selected
+            # subset. Re-run its predicates and check the actual IDs below.
+            given = {repeat.side: OWN, "order": "时间从早到晚", "limit": LIST_ROWS}
+            self.facts.ways = {repeat.side: [None]}
+            self.facts.objected.add("pair")
+        elif side := self.selection.side:
+            # With the complete request accounted for, neither a guessed
+            # filter nor an Office retry in the other direction is a part.
+            self.facts.ways = {side: [None]}
+            self.facts.objected.add("pair")
+            given = {key: value for key, value in given.items() if key in ("order", "by", "limit", "original") and value != RETURNED}
+            given[side] = OWN
+        return self._predicates(given, materialized=materialized)
+
+    def _predicates(self, given, *, materialized):
+        # Keep the full currency predicate with the other settled conditions.
+        # _untold can then relax just this one test for an unstated currency.
+        if self.selection.currency:
+            given = {**given, "currency": self.selection.currency}
+        if self.facts.literal_memo:
+            given = {**given, "summary": self.facts.literal_memo}
+        if days := self.selection.days:
+            if not self.facts.books or not all(self.facts.books):
+                raise Refused("没有可核对的流水日期，无法按指定日期筛选。")
+            try:
+                if "when" in given:
+                    _, start, stop = canvas_dates.clocks(given["when"])
+                    if start:
+                        given = {**given, "clock_from": start, "clock_to": stop}
+                given = {**given, "when": canvas_dates.ranges(days, *self.facts.books) if materialized else days}
+            except canvas_dates.Unread as error:
+                raise Refused(str(error)) from None
+        return given
+
     def _block(self, db, given):
         facts = self.facts
         scope(self.snap, facts)
         self._selection()
-        if self.currencies and "currency" in given:
-            # A single model argument cannot replace the user's full set.
-            given = {key: value for key, value in given.items() if key != "currency"}
+        if self.export is not None and self.selection.separate:
+            raise Refused(self.selection.export_issue)
+        given = self._holder(db, self._requested(given))
         _clockless(self.snap, given)
         self._read_ways(db)
         if self.export is not None:
@@ -1253,6 +1326,17 @@ class Flows:
                 and all(_ours(given.get(name, OWN), facts.own, facts.parties) for name in ("payer", "payee", "party"))
                 and re.search("谁|哪些人|哪几[个家]|哪些(?:公司|对方)", facts.question) and not _asked_order(facts.question)):
             given["by"], who_asked = "对方", True  # Asked who, 5 个对方 is no answer.
+        # These are the final predicates, after all endpoint, direction, date
+        # and grouping corrections. Do not certify a partially applied scope.
+        chosen = self.selection
+        if chosen.currency and given.get("currency") != chosen.currency:
+            raise Refused("没有核对完整币种范围，请重新查账。")
+        if chosen.days and given.get("when") != canvas_dates.ranges(chosen.days, *facts.books):
+            raise Refused("没有按指定的所有日期查账，请重新查询。")
+        if chosen.side and given.get(chosen.side) != OWN:
+            raise Refused("收付方向没有核对，请重新查询。")
+        if facts.literal_memo and given.get("summary") != facts.literal_memo:
+            raise Refused("没有按指定的摘要原文筛选，请重新查询。")
         where, params, said = self._where(given)
         word = given.get("summary") if given.get("by") == RETURNED else None
         if word:
@@ -1264,6 +1348,10 @@ class Flows:
             back, more, _ = self._where({**given, "payer": given["payee"], "payee": given["payer"]})
             where, params = f"(({where}) or ({back}))", [*params, *more]
         found = db.execute(_BASE + f"select count(*) from base where {where}", params).fetchone()[0]
+        if repeat := facts.repeat:
+            if found != len(repeat.flows) or {row[0] for row in db.execute(
+                    _BASE + f"select flow_no from base where {where}", params).fetchall()} != repeat.flows:
+                raise Refused(canvas_scope.PREVIOUS)
         accounts, first, last = db.execute(
             "select count(distinct nullif(trim(own_account),'')),min(\"time\")::date::varchar,max(\"time\")::date::varchar from ledger_rows").fetchone()
         span = f"（本案本方账户 {accounts} 个，流水 {first} 至 {last}）" if first else f"（本案本方账户 {accounts} 个）"
@@ -1271,7 +1359,7 @@ class Flows:
         notes = self._left_out(db, given, where, params)
         if not found:
             facts.empties += 1
-            if self.selected == []:
+            if self.selected == [] and self.selection.drawing == "当前画布":
                 return "**没有查到符合条件的流水**：当前画布上没有流水。", []
             for name in ("payer", "payee", "party"):
                 value = given.get(name)
@@ -1298,7 +1386,7 @@ class Flows:
             self._exported(db, given, where, params, title.replace("**", ""), notes)
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
         named = [given[name] for name in ("payer", "payee", "party") if name in given]
-        if self.selected is None and not self.currencies and not given.keys() - {
+        if self.selected is None and not given.keys() - {
                 "payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(
                 # One account of a person is not all the person paid.
                 "select count(*) from ledger_rows where list_has_any([own_account,own_card,peer_account],?::varchar[])", [named]).fetchone()[0]:
@@ -1335,6 +1423,12 @@ class Flows:
             parts[1:1] = first  # Asked which one it is, that one is named before all else.
             parts.append(listed)
             self.order = order
+            if (self.export is None and not facts.searches and not facts.flows and not facts.documents
+                    and len(facts.listed) == found <= LIST_ROWS
+                    and (side := next((k for k in ("payer", "payee") if given.get(k) == OWN), None))
+                    and not given.keys() - {side, "limit", "order", "currency", "when"}
+                    and given.get("currency") == self.selection.currency and bool(given.get("when")) == bool(self.selection.days)):
+                facts.complete_rows = canvas_scope.Receipt(side, self.selection, frozenset(facts.listed))
         if back:
             # Asked for this very way, that there is none of it is the answer, and what went the other way comes after.
             side = next((name for name in ("payer", "payee") if name in given and _ours(given[name], facts.own, facts.parties)), None)
@@ -1452,7 +1546,7 @@ class Flows:
                 if len(word) > 1 and len(named := [name for name in facts.parties if name.endswith(word) and re.search("[一-鿿]", name)]) == 1:
                     raise Refused(f"{error}本案有个对方叫“{named[0]}”，用户说的“{word}”如果是这个人，就去掉 when，填进 payer、payee 或 party 再查。") from None
                 raise Refused(f"{error}{self._parties()}") from None
-        self.searched = replace(canvas_hours.search(given, (first, last)), currencies=self.currencies)
+        self.searched = replace(canvas_hours.search(given, (first, last)), currencies=self.selection.codes)
         if limits := [given[name] for name in _AMOUNTS if name in given and abs(given[name]) < 10 ** 15]:
             facts.exact |= {row[0] for row in db.execute("select distinct amount from ledger_rows where amount in (select unnest(?::decimal(38,8)[]))", [limits]).fetchall()}
         part = given.get("trade_no", "").upper()
@@ -1693,7 +1787,7 @@ class Flows:
         place = "本案流水里" if free else "本案全部流水里"
         drawn = self.selected is not None
         if drawn:
-            place = "当前画布上"
+            place = "当前画布上" if self.selection.drawing == "当前画布" else "画布外"
         alike, said, edges = {row[0] for row in db.execute("select key from own_alike").fetchall()}, [], self._edges(db, where, params)
         if any(len(name := party.label.removesuffix(SEVERAL)) > 1 and name in facts.question for _, *both in edges for party in both if party.party):
             return
@@ -1898,14 +1992,14 @@ class Flows:
         tests = []
 
         def test(words, names, unknown, params=()):
-            tests.append((words, names, self._where({key: given[key] for key in given if key in names})[:2], unknown, params))
+            tests.append((words, names, _where({key: given[key] for key in given if key in names})[:2], unknown, params))
         if hours:
             reach = {key: given[key] for key in ("when", "weekly") if key in given}
             if reach and (given.get("clock_from") or "00:00") > (given.get("clock_to") or "23:59"):
                 # A night of that day may have been in its small hours, and those are the next day's.
                 spans = given["when"]
                 reach["when"] = [*spans, *((day + timedelta(1),) * 2 for day, _ in spans)] if given.get("weekly") else [(a, b + timedelta(1)) for a, b in spans]
-            day, params, _ = self._where(reach)
+            day, params, _ = _where(reach)
             test("时刻", {"when", "weekly", *hours}, f"flow_no in (select flow_no from clockless) and ({day})", params)
         if "when" in given or hours:
             test("时间", {"when", "weekly", *hours}, '"time" is null')
@@ -2432,13 +2526,21 @@ class Flows:
         """The records a free query or a drill showed, with both sides as the ledger has them."""
         with database.checked_read(snap, "select flow_no from ledger_rows", timeout=SECONDS):
             scope(snap, self.facts)
+            self.snap = snap
+            self._selection()
+            given = self._requested({}, materialized=True)
+            if self.selected is not None or given:
+                where, params, _ = self._where(given)
+                if not flows or snap.connection.execute(_BASE + f"""select count(*) from base
+                        where flow_no in (select unnest(?::bigint[])) and ({where})""",
+                        [list(flows), *params]).fetchone()[0] != len(flows):
+                    raise Refused("无法确认这笔流水在指定范围内，请用 case_db_summary 核对后再下钻。")
             # A payment that two ledgers tell of is one line, as in any other table.
             rows = snap.connection.execute(_BASE + """, chosen as (select *,row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
                     order by flow_no) rn from base where flow_no in (select unnest(?::bigint[])))
                 select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending,summary,trade_no,source_id,record_no,sheet,src_row
                 from chosen where rn=1""", [list(flows)[:200]]).fetchall()
             stands = located(snap.case_id, [(row[10], row[11]) for row in rows])
-            self.snap = snap
             alone = self._days_alone(snap.connection, [row[:2] for row in rows])
         timed = bool(canvas_dates.hours(self.facts.question))
         self.facts.unshown, self.facts.cut = False, ""

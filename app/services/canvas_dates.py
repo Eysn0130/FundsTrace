@@ -403,9 +403,34 @@ def week_words(days):
     return "每" + "、".join("周" + _DAYS[day - 1] for day in sorted(days))
 
 
+_D = r"[0-9零〇一二三四五六七八九十]{1,3}"
+DAY_POINT = rf"(?:(?:[0-9零〇一二三四五六七八九]{{4}}年)?{_D}月{_D}[日号]|\d{{4}}[-./]\d{{1,2}}[-./]\d{{1,2}})"
+_JOIN_DAYS = r"(?:以及|或者|和|与|及|或|、|,|，)"
+DAY_LIST = re.compile(rf"(?<!\d)(?:{DAY_POINT}|{_D}月{_D})(?:{_JOIN_DAYS}(?:{DAY_POINT}|{_D}[日号]))+(?!\d)")
+
+
+def listed_days(text):
+    """Spell out each calendar day in a list. A year or month can be written only once."""
+    year = month = ""
+    result = []
+    for piece in re.split(_JOIN_DAYS, _digits(text)):
+        if re.fullmatch(r"\d{4}[-./]\d{1,2}[-./]\d{1,2}", piece):
+            y, m, day = re.split("[-./]", piece)
+            year, month = y + "年", m + "月"
+        else:
+            point = re.fullmatch(r"(\d{4}年)?(\d{1,2}月)?(\d{1,2})[日号]?", piece)
+            if not point:
+                raise Unread(f"无法核对“{text}”里的全部日期，请逐个写明年月日。")
+            year, month, day = point[1] or year, point[2] or month, point[3]
+        result.append(f"{year}{month}{day}日")
+    return tuple(dict.fromkeys(result))
+
+
 def ranges(text, first, last):
     """[(first day, last day)] the words mean within books that run from `first` to `last`."""
     written = years(re.sub(r"\s", "", text), first, last)
+    if DAY_LIST.fullmatch(written):
+        return sorted({span for day in listed_days(written) for span in ranges(day, first, last)})
     plain = re.sub(r"\s+|的?时候|当天|那天|期间|之间|整个|全月", "", _digits(written))
     if _WEEKDAY.search(written):
         raise Unread(f"“{text}”是星期或人名，不是日期。是人名就填 payer、payee 或 party。")
