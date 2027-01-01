@@ -6,8 +6,9 @@ The same checks apply to a payment repeated in another statement.
 """
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from decimal import Decimal
+from itertools import chain
 import hashlib
 import json
 import re
@@ -172,11 +173,17 @@ def precise(flow, details):
 
 
 def printed_step(flow, details):
-    """Closed limits for a possible balance step. Never qualify either endpoint this way."""
-    from . import time_precision
+    """Closed limits for a possible balance step, never an exact endpoint."""
+    from . import table_time_formats, time_precision
     stamp = flow.get("trade_time")
-    if flow.get("trade_time_utc") is not None or not stamp or stamp.time() != time.min:
+    if not stamp:
         return None
+    if flow.get("trade_time_utc") is not None or stamp.time() != time.min:
+        if (stamp.second or stamp.microsecond or precise(flow, details) or details.get("source_time_evidence_limited")
+                or not table_time_formats.validate_source_time_evidence(details.get("source_time_evidence"))):
+            return None
+        minute = transaction_time.clock(flow)
+        return minute, minute.replace(second=59, microsecond=999999)
     hour = time_precision.bounded_hour(stamp, {
         "time_evidence": details.get("source_time_evidence"),
         "time_evidence_limited": details.get("source_time_evidence_limited")})
@@ -200,6 +207,25 @@ def admitted(flow, details, back, *, intermediate=False, local_day=False):
 def _step_range(row):
     stamp = transaction_time.clock(row)
     return row.get("step_range") or (stamp, stamp)
+
+
+def overlaps(payment, back, step, limits=None):
+    """Only discard an observation if every possible clock lies outside the run.
+
+    A boundary tie can hide another posting. With mixed domains the full
+    UTC-12 through UTC+14 civil envelope can disprove overlap, never prove
+    an ordering. Use differences even at the calendar's representable ends.
+    """
+    first, last = payment["stamp"], back["stamp"]
+    lo, hi = limits or _step_range(step)
+    if not lo:
+        return True
+    zoned = step.get("trade_time_utc") is not None
+    if not zoned and lo.time() == time.min and hi == lo:
+        hi = lo.replace(hour=23, minute=59, second=59, microsecond=999999)
+    if zoned == (payment.get("trade_time_utc") is not None):
+        return hi >= first and lo <= last
+    return first - hi <= timedelta(hours=14 if zoned else 12) and lo - last <= timedelta(hours=12 if zoned else 14)
 
 
 def _ends(row):
@@ -281,6 +307,8 @@ def compatible(payment, back, steps, *, local=False):
         return False
     if check_run and own and before.get("post") and after.get("post") and None not in (payment["balance"], back["balance"]):
         value, previous = payment["balance"], first
+        ordered = local and return_interval.version() >= 5
+        order = before.get("order") if ordered else None
         for step in sorted(steps, key=_step_range):
             earliest, latest = _step_range(step)
             if not earliest:
@@ -292,7 +320,13 @@ def compatible(payment, back, steps, *, local=False):
             if (not step["book"].get("post") or not previous < earliest <= latest < last
                     or value + balance_chain._moves(step)[0] != step["balance"]):
                 return False
+            if ordered and (position := step["book"].get("order")):
+                if order and int(position) <= int(order):
+                    return False
+                order = position
             value, previous = step["balance"], latest
+        if order and after.get("order") and int(order) >= int(after["order"]):
+            return False
         if value - balance_chain._moves(payment)[0] != back["balance"]:
             return False
     return True
@@ -365,8 +399,15 @@ def page_witnesses(facts, unavailable, bounds, plan):
             if (row.failed or row.waits or row.zoned or row.negative or not row.time
                     or (path, row.row) not in posted):
                 break
-            if row.interval_seconds and not row.time.endswith(" 00:00:00"):
-                times.append(row.time)
+            # The interval flag is only present on some zero-second
+            # spellings. Every printed clock can contradict page order.
+            flow, details = posted[path, row.row]
+            at = transaction_time.clock(flow)
+            span = printed_step(flow, details)
+            if span:
+                times.append(span)
+            elif at and at.time() != time.min:
+                times.append((at, at))
             if row.reversal:
                 returns[row.original_number or row.number].append(row)
             elif row.number:
@@ -375,7 +416,8 @@ def page_witnesses(facts, unavailable, bounds, plan):
             # Do not use the order of different sections, gaps in physical
             # evidence, a time-sorted export running backwards, or a lone
             # unqualified midnight as an ordering witness.
-            ordered = (len(times) > 1 and times[0] < times[-1] and times == sorted(times)
+            ordered = (len(times) > 1 and times[0][1] < times[-1][0]
+                       and all(a[1] <= b[0] for a, b in zip(times, times[1:]))
                        and all(a.row + 1 == b.row and a.time[:10] <= b.time[:10]
                                for a, b in zip(rows, rows[1:])))
             for number, backs in returns.items():
@@ -541,29 +583,36 @@ def resolve(facts, unavailable, plan, *, page_pairs=None):
                 zoned = bounded and payment.get("trade_time_utc") is not None
                 run = supports[path, payment["self_account"], currency, zoned]
                 if bounded and (other := supports.get((path, payment["self_account"], currency, not zoned))):
-                    # Only disjoint calendar ranges can rule out a step in an
-                    # incomparable clock domain. No assumed local UTC offset.
+                    # Adjacent dates narrow the search. Check the whole
+                    # possible interval and book before refusing a pair.
                     start, end = payment["stamp"].toordinal() - 1, back["stamp"].toordinal() + 1
                     i = bisect_left(other, start, key=lambda entry: entry[0].toordinal())
-                    if i < len(other) and other[i][0].toordinal() <= end:
+                    j = bisect_right(other, end, lo=i, key=lambda entry: entry[0].toordinal())
+                    if any(not separate_books(payment["book"], step["book"]) and overlaps(payment, back, step)
+                           for k in range(i, j) for step in (indexed[path, other[k][1]],)):
                         continue
-                left = bisect_left(run, (payment["stamp"],))
+                lower = payment["stamp"]
+                left = bisect_left(run, (lower.replace(second=0, microsecond=0) if bounded else lower,))
                 right = bisect_right(run, (back["stamp"], float("inf")))
                 # All imprecise wall readings are stored at midnight. Include
                 # that bucket even when the debit is later in the day.
-                extra = ()
+                start = end = 0
                 if bounded and not zoned:
                     day = datetime.combine(payment["stamp"].date(), time.min)
                     start = bisect_left(run, (day,))
                     end = bisect_right(run, (day, float("inf")), hi=left)
-                    if end - start > sign.RUN_ROWS:
+                steps = []
+                for k in chain(range(start, end), range(left, right)):
+                    n = run[k][1]
+                    if n in (payment["position"], back["position"]):
                         continue
-                    extra = run[start:end]
-                if right - left + len(extra) > sign.RUN_ROWS + 2:
-                    continue
-                steps = [indexed[path, n] for _, n in (*extra, *run[left:right])
-                         if n not in (payment["position"], back["position"])]
-                if any(not (step["clear"] or step.get("step_range"))
+                    step = indexed[path, n]
+                    if bounded and (separate_books(payment["book"], step["book"]) or not overlaps(payment, back, step)):
+                        continue
+                    steps.append(step)
+                    if len(steps) > sign.RUN_ROWS:
+                        break
+                if len(steps) > sign.RUN_ROWS or any(not (step["clear"] or step.get("step_range"))
                        or positions[path, step["position"]].reversal for step in steps):
                     continue
             if not compatible(payment, back, steps, local=True):
