@@ -163,7 +163,7 @@ def test_two_physical_sums_and_a_matching_fee_are_enough_even_beside_identifiers
 
 def test_replay_retains_the_old_mapping_even_when_the_current_proof_fails():
     raw = workbook(HEAD, FIRST[0], replace(FIRST[1], 币种="USD"), FIRST[2])
-    for version in range(28, 34):
+    for version in range(28, 35):
         old = read(raw, version)
         assert net_columns(old) == [(7, table_unseen_headings.NET_BASIS)]
         assert postings(old["rows"]) == [(A, "CNY", 3501), (A, "USD", -2000), (A, "CNY", 6001)]

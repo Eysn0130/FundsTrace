@@ -726,7 +726,8 @@ def event_profile(readings, profile):
 def registered(readings, profile):
     return (readings.get(return_interval.RECEIPT_KEY) in (READING, RANGE_READING, POSITION_READING)
             and readings.get(sign.RECEIPT_KEY) == "amount-sign-reading-v31"
-            and (readings.get("table_structure") in ("table-structure-reading-v33", "table-structure-reading-v34")
+            and (readings.get("table_structure") in ("table-structure-reading-v33", "table-structure-reading-v34",
+                                                     "table-structure-reading-v35")
                  or event_profile(readings, profile)))
 
 

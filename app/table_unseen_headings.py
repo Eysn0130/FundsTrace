@@ -255,7 +255,7 @@ def read_net(headers, parser, found, dated, *, region_rows=None, profile=None):
         if item := net_column(parser, headers, found, region_rows, profile):
             found["amount"] = [item]
         return
-    # Frozen readings through v33 saw only the dated rows.
+    # Frozen readings through v34 saw only the dated rows.
     rows, [after] = dated(), found["balance"]
     if len(rows) < 3:
         return

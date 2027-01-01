@@ -421,13 +421,15 @@ from .cases import ServiceError
 #      explicit ordering and the ranges of imprecise intervening entries.
 # 122  unit-statement-reading-v9 distinguishes a currency heading from
 #      an intervening name or remark in its actual column.
-REREAD_GENERATION = 122
+# 123  table-structure-reading-v35 verifies gross less fees against the
+#      same ledger and keeps unrelated status codes out of the decision.
+REREAD_GENERATION = 123
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {122: "9cc4e7be9abf247480f145420b858caa"}
+READINGS_PINNED = {123: "9e1d3b49f1a0b40d2c8f5a8a114e69b6"}
 
 
 def readings_digest():

@@ -225,7 +225,7 @@ def test_standing_prints_keep_only_their_own_evidence_after_withdrawal(client, m
     raw = lines(HEADER, HOUR)
     first, second = [register(client, cid, (name, raw)) for name in ("a.csv", "b.csv")]
     original = receipt(client, cid, second["source_id"])
-    assert original["readings"]["table_structure"] == "table-structure-reading-v34"
+    assert original["readings"]["table_structure"] == "table-structure-reading-v35"
     before = register(client, cid, ("before.csv", lines(HEADER, [DAY, "09:59:59.999999", OWN, PEER, "出", "0.01"])))
     register(client, other, ("other.csv", lines(HEADER, [DAY, "10:30:00.000001", OWN, PEER, "出", "1.23"])))
     cold_reopen(database)

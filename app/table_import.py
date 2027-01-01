@@ -3741,7 +3741,10 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             table_unseen_headings.pair_clock(sys.modules[__name__], headers, profile, found, region_rows, dated)
         table_unseen_headings.read_plain(sys.modules[__name__], headers, profile, found, region_rows, dated)
         if region_rows is not None:
-            table_unseen_headings.read_net(headers, sys.modules[__name__], found, dated)
+            if table_structure_reading.scoped_posting_evidence():
+                table_unseen_headings.read_net(written, sys.modules[__name__], found, dated, region_rows=region_rows, profile=profile)
+            else:
+                table_unseen_headings.read_net(headers, sys.modules[__name__], found, dated)
             table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
@@ -5234,6 +5237,7 @@ def _open_header(rows, profile, *, wordless=False):
     `wordless`: a column of days may head itself without a word for one, and a sum may write its unit."""
     if not table_structure_reading.near_headings() or profile not in READING_PROFILES:
         return None
+    earlier_net = None
     for index, row in enumerate(rows[:_OPEN_HEADER_ROWS]):
         written = [_norm(cell) for cell in row or () if isinstance(cell, str) and cell.strip()]
         other = any(_OTHER_LIST.search(cell) for cell in written)
@@ -5244,7 +5248,11 @@ def _open_header(rows, profile, *, wordless=False):
         paid = [item for field in _POSTED_MONEY for item in candidates.get(field, ())]
         timed = candidates.get("trade_time", ())
         if timed and paid and paid[0].get("basis") == table_unseen_headings.NET_BASIS:
-            return index  # The figures name the sum that no heading names.
+            # A preceding unproved ledger is not the preamble of the proved one.
+            return index if earlier_net is None else earlier_net
+        if earlier_net is None and table_structure_reading.scoped_posting_evidence() and table_unseen_headings.net_heading(
+                sys.modules[__name__], row, candidates):
+            earlier_net = index
         if other or bool(paid) == bool(timed) or not any(candidates.get(field) for field in _ACCOUNT_USES):
             continue
         postings = [line for line in rows[index + 1:index + 1 + _OPEN_REGION_ROWS] if line and not _closing_note(line) and (
@@ -14085,12 +14093,16 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # one code alone the others are read as ever where the heading names an outcome.
             places = [*(item["index"] for item in status_candidates), *(index for index, _ in amount_sign.get("status_columns", ()))]
             told = {index: _text(row[index]) if index < len(row) else "" for index in coded_outcomes}
-            of = lambda index: own_codes.get(index, codes)
-            taken = {index for index, text in told.items() if index not in places or len(of(index)) > 1 or of(index).get(text.strip().upper())}
-            cells = [cell for cell, index in zip(cells, places) if index not in taken]
-            cells += [("交易状态", table_unseen_headings.outcome(of(index), text), "state") for index, text in told.items() if index in taken]
-            if moved and any(table_unseen_headings.fails(sys.modules[__name__], of(index), told[index]) for index in taken):
-                cells.append(("交易状态", "交易成功", "state"))  # The balance moved by the amount: the code does not take the payment out.
+            if table_structure_reading.scoped_posting_evidence():
+                cells = table_unseen_headings.replace_codes(
+                    sys.modules[__name__], cells, places, told, coded_outcomes, own_codes, moved)
+            else:
+                of = lambda index: own_codes.get(index, codes)
+                taken = {index for index, text in told.items() if index not in places or len(of(index)) > 1 or of(index).get(text.strip().upper())}
+                cells = [cell for cell, index in zip(cells, places) if index not in taken]
+                cells += [("交易状态", table_unseen_headings.outcome(of(index), text), "state") for index, text in told.items() if index in taken]
+                if moved and any(table_unseen_headings.fails(sys.modules[__name__], of(index), told[index]) for index in taken):
+                    cells.append(("交易状态", "交易成功", "state"))  # The balance moved by the amount: the code does not take the payment out.
         # A legend that names no column of this table may still mean this one (现转标志 0, 1): what it calls failed counts and asks.
         if any(index < len(row) and table_unseen_headings.fails(sys.modules[__name__], own_codes.get(index, codes), _text(row[index])) for index in open_legend):
             cells.append(("交易状态", table_unseen_headings.outcome({}, next(_text(row[index]) for index in open_legend if index < len(row))), "state"))
@@ -16898,6 +16910,11 @@ def _later_header(row, candidates, profile=IDENTITY_PROFILE, *, checking_roles=F
         return False
     found = _boundary_candidates(row, profile)
     money_fields = ("amount", "income_amt", "expense_amt")
+    if (not has_old_time and not has_old_money and profile in READING_PROFILES
+            and table_structure_reading.scoped_posting_evidence()
+            and all(item.get("basis") == table_unseen_headings.NET_BASIS for field in money_fields for item in candidates.get(field, ()))
+            and table_unseen_headings.net_heading(sys.modules[__name__], row, found)):
+        return True  # Boundary only. The rows below must independently prove the amount.
     if not found.get("trade_time") or not any(found.get(key) for key in money_fields):
         return False
     if _shape(found, profile):
@@ -20571,14 +20588,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                  and all(sheet.get("encoding") in {"xlsx", "xls"} for sheet in sheets) else None)
     # A code list may stand on a sheet of its own: two cells of a row, or one.
     exported_codes = sign_reading and table_structure_reading.exported_codes()
-    status_unexplained = exported_codes and not table_status.explains_codes(
-        cell for sheet in sheets for row in sheet["rows"] for cell in row or () if isinstance(cell, str)) and not any(
-        _lists_codes(row) for sheet in sheets for row in sheet["rows"] if row)
-    legend_lines = table_unseen_headings.legend_cells(
-        sys.modules[__name__], sheets) if exported_codes and table_structure_reading.expanded_headings() else []
-    outcome_codes, outcome_names = table_unseen_headings.legend(sys.modules[__name__], legend_lines), table_unseen_headings.legend_names(legend_lines)
-    if outcome_codes and posting_evidence is not None:
-        posting_evidence.legends = {cell: table_unseen_headings.beside_legend(cell) for cell in legend_lines}
+    scoped_legends = None
+    if exported_codes and table_structure_reading.scoped_posting_evidence():
+        scoped_legends = table_unseen_headings.ScopedLegends(sys.modules[__name__], sheets, profile)
+        if posting_evidence is not None:
+            posting_evidence.legends = scoped_legends.explanations
+    else:
+        status_unexplained = exported_codes and not table_status.explains_codes(
+            cell for sheet in sheets for row in sheet["rows"] for cell in row or () if isinstance(cell, str)) and not any(
+            _lists_codes(row) for sheet in sheets for row in sheet["rows"] if row)
+        legend_lines = table_unseen_headings.legend_cells(
+            sys.modules[__name__], sheets) if exported_codes and table_structure_reading.expanded_headings() else []
+        outcome_codes, outcome_names = table_unseen_headings.legend(sys.modules[__name__], legend_lines), table_unseen_headings.legend_names(legend_lines)
+        if outcome_codes and posting_evidence is not None:
+            posting_evidence.legends = {cell: table_unseen_headings.beside_legend(cell) for cell in legend_lines}
     coded_columns, carried_days, opened_books = {}, {}, {}
     unsaid = (table_unseen_headings.Unsaid(sys.modules[__name__]) if exported_codes and table_structure_reading.expanded_headings() else None)
     letters_turned = exported_codes and table_amount_sign.turns_letters(
@@ -21333,7 +21356,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     details[table_amount_sign.QUESTION] = table_amount_sign.question(
                         {"counted", "not_counted"}, _question_cells(row, candidates), table_status.ANOTHER_TABLE_REASON.format(
                             head=document["header_rows"][-1]), field="status")
-            elif index in printed_again:
+            elif index in printed_again and not (table_structure_reading.scoped_posting_evidence() and any(
+                    item.get("basis") == table_unseen_headings.NET_BASIS for item in candidates.get("amount", ()))):
                 disposition, reason = "non_transaction", "repeated_header"
             elif index not in sections and index not in stated_headers and _overlapping_header(row, candidates, profile):
                 _remember_layout(ambiguous_layouts, candidates)
@@ -21341,7 +21365,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 declarations, tier_binding = (), None
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason)
-            elif (index in sections or index in stated_headers or (ambiguous_layouts and _unmistakable_header(row, profile, ambiguous_layouts))
+            # A repeated inferred net needs fresh evidence under this header.
+            elif (index in printed_again or index in sections or index in stated_headers or (ambiguous_layouts and _unmistakable_header(row, profile, ambiguous_layouts))
                   or not ambiguous_layouts and _carried(carry["later"], (sheet["path"], index),
                                                         lambda: _later_header(row, candidates, profile))):
                 if index in sections and len(row) == len(headers):
@@ -21695,15 +21720,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      sign_book["side"][1] or owed_tables.marks_debt(marked))},
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
-                                 "legend": (outcome_codes, *_carried(coded_columns, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
-                                                                     lambda: table_unseen_headings.legend_columns(
-                                                                         sys.modules[__name__], headers, candidates, raw_rows, outcome_codes, outcome_names)),
-                                            unsaid.region(sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows)["codes"]
-                                            if unsaid else {},
-                                            bool(coded_columns[sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0][0]) and index - 1 in _carried(
-                                                coded_columns, (sheet["path"], "moved", document["header_rows"][-1] if document["header_rows"] else 0),
-                                                lambda: table_unseen_headings.moved_lines(sys.modules[__name__], candidates, raw_rows))[0]),
-                                 "receipt": sign_receipt, "status_unexplained": status_unexplained, "balances": bool(candidates.get("balance")) or any(
+                                 **(scoped_legends.for_row(
+                                     sheet, document["header_rows"][-1] if document["header_rows"] else 0,
+                                     headers, candidates, index, unsaid) if scoped_legends is not None else {
+                                     "status_unexplained": status_unexplained,
+                                     "legend": (outcome_codes, *_carried(coded_columns, (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0),
+                                                                         lambda: table_unseen_headings.legend_columns(
+                                                                             sys.modules[__name__], headers, candidates, raw_rows, outcome_codes, outcome_names)),
+                                                unsaid.region(sheet["path"], *(document["header_rows"][-1:] or [None]), headers, candidates, raw_rows)["codes"]
+                                                if unsaid else {},
+                                                bool(coded_columns[sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0][0]) and index - 1 in _carried(
+                                                    coded_columns, (sheet["path"], "moved", document["header_rows"][-1] if document["header_rows"] else 0),
+                                                    lambda: table_unseen_headings.moved_lines(sys.modules[__name__], candidates, raw_rows))[0]),
+                                 }),
+                                 "receipt": sign_receipt, "balances": bool(candidates.get("balance")) or any(
                                      "余额" in name or "结余" in name or "结存" in name for name in map(_text, headers)),
                                  **dict(zip(("status_columns", "report_columns"), _status_columns(headers))), "used": sign_used,
                                  "plus_written": _plus_written(

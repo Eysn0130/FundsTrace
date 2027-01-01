@@ -236,7 +236,7 @@ def test_p5_reread_then_one_click_return(client, database, make_case, generation
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     _settle(cid)
     now = status(client, cid)
-    assert (now["state"], now["generation"]) == ("current", 122), now
+    assert (now["state"], now["generation"]) == ("current", 123), now
     assert now["summary"]["by_currency"] == [
         {"currency": "CNY", "added": 2, "added_amount": "20.02", "removed": 0, "removed_amount": "0.00", "changed": 0}]
     assert active_reading(database, cid)["return_interval"] == "return-interval-v6"
@@ -437,7 +437,7 @@ def test_a_previous_complete_pair_has_no_new_authority_until_reread(client, data
         assert not status(client, cid)["needs_review"]
         assert all(receipt(client, cid, key) == value for key, value in previous.items())
         return
-    assert (current["state"], current["generation"]) == ("current", 122), current
+    assert (current["state"], current["generation"]) == ("current", 123), current
     assert current["summary"]["by_currency"] == [
         {"currency": "CNY", "added": 0, "added_amount": "0.00", "removed": 1, "removed_amount": "10.01", "changed": 0}]
     cold_reopen(database)

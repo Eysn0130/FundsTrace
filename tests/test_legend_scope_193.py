@@ -170,7 +170,7 @@ def test_only_a_movement_of_that_account_and_currency_can_overrule_a_code(second
 def test_true_and_unrelated_codes_keep_their_registered_replays():
     cancelled = example(PAY, values=("S", "已撤销", "S"))
     sms_only = example("短信通知代码：S=成功；F=失败")
-    for version in range(28, 34):
+    for version in range(28, 35):
         check(cancelled, ALL, asked=(3,), version=version)
         check(sms_only, PAID, failed=(3,), version=version)
     check(cancelled, PAID, (3,))
