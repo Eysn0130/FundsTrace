@@ -471,6 +471,18 @@ def _row_numbers_named(headings, rows, first, times=(), postings=None):
     return tuple(named)
 
 
+def _formula_columns(columns):
+    """Fields adopting stored formula values and those used for text alone in this region."""
+    adopted, texts, other = set(), set(), set()
+    for field, items in columns.items():
+        if field == "feedback_reason":
+            continue
+        indices = {item["index"] for item in items if isinstance(item.get("index"), int)}
+        adopted.update(indices)
+        (texts if field in _TEXT else other).update(indices)
+    return frozenset(adopted), frozenset(texts - other)
+
+
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
                    readings=None, unreadable=None, joined=None, merged=None, each=None):
     """Only decode originals of rows that already have posting competitors.
@@ -485,9 +497,9 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     longer decodes is added to ``unreadable`` (member paths) and recorded in
     the diagnostics by its source and reason code only. A misaligned line is
     joined back into the column its import recorded (``merged``: (path, row)
-    -> column) and added to ``joined`` ((path, row)). ``each`` takes the rows
-    of one member after another instead of all at once; None is returned when
-    a later one failed, and what it took is void.
+    -> column) and added to ``joined`` ((path, row)). For number capture
+    ``each`` takes one page of one member at a time. A later read failure
+    returns None and voids every page already taken.
     """
     suffix = session["suffix"]
     failed = set() if unreadable is None else unreadable
@@ -517,13 +529,17 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     if not document or members.get(path) != sheet["sha256"]:
                         continue
                     headers = document.get("header_rows", ())
-                    layouts, citations, product_accounts = {}, {}, {}
+                    # These belong to this verified sheet under this reading only.
+                    heads, layouts, citations, product_accounts = {}, {}, {}, {}
                     for number in wanted.get(path, ()):
                         index = bisect_right(headers, number) - 1
                         if index < 0 or not headers[index] < number <= len(rows):
                             continue
                         first = headers[index]
-                        head, values = _region_header(document, rows, first), rows[number - 1]
+                        if first not in heads:
+                            heads[first] = _region_header(document, rows, first)
+                        head = heads[first]
+                        raw_cells = values = tuple(rows[number - 1])
                         if len(values) > len(head) and not any(table._cell_present(cell) for cell in values[len(head):]):
                             # Blank cells past the header (trailing commas)
                             # are ignored, as the import ignored them.
@@ -567,57 +583,62 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                         counts[value.strip(),_book_scope(source_row,card)]+=1
                             recognized = frozenset(item["index"] for items in columns.values() for item in items
                                                    if isinstance(item.get("index"), int))
-                            headings = _row_numbers_named(headings, rows, first, [item["index"] for item in columns.get("trade_time", ())])
                             times = [item["index"] for item in columns.get("trade_time", ())]
+                            headings = _row_numbers_named(headings, rows, first, times)
                             counters = {index: ends for index, heading in enumerate(headings) if exclusivity and index not in recognized
                                         and not _issued(table._norm(heading)) and (ends := table.line_counter(rows, first, index, times))}
-                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns, counters
-                        headings, alternatives, ref, has_text, card, counts, recognized, columns, counters = layouts[first]
+                            voucher_columns = ()
+                            if exclusivity and ref is not None:
+                                voucher_columns = tuple(i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS)
+                            layouts[first] = (headings, alternatives, ref, any(widths), card, counts, recognized, columns, counters,
+                                              voucher_columns, *_formula_columns(columns))
+                        (headings, alternatives, ref, has_text, card, counts, recognized, columns, counters,
+                         voucher_columns, adopted, texts) = layouts[first]
                         # A formula the row adopts reads by the result the workbook
                         # stored, as the import read it (_adopted_cells); only one
                         # without a usable stored result cannot be compared
                         # (review of dcd789e).
-                        adopted = {item["index"] for field, items in columns.items() if field != "feedback_reason"
-                                   for item in items if isinstance(item.get("index"), int)}
                         # A summary or channel cell reads as on import
                         # (_text_field_cell): a formula without a usable result or
                         # an error adds no text and the row stays comparable
                         # (review of 0f2fd7e). Only a transaction field's formula
                         # without a result, held as formula_value on import,
                         # leaves the row incomparable.
-                        texts = {item["index"] for field in _TEXT for item in columns.get(field, ())
-                                 if isinstance(item.get("index"), int)}
-                        texts -= {item["index"] for field, items in columns.items()
-                                  if field not in _TEXT and field != "feedback_reason"
-                                  for item in items if isinstance(item.get("index"), int)}
-                        values = [(table._text_field_cell(v) or "") if i in texts and isinstance(v, (table._XlsxError, table._WorkbookValue))
-                                  and (isinstance(v, table._XlsxError) or v.formula or v.invalid_type) else v
-                                  for i, v in enumerate(values)]
-                        unread = any(isinstance(v, table._WorkbookValue) and v.formula and v.stored is None
-                                     for i, v in enumerate(values) if i in adopted)
-                        values = table._adopted_cells(values, columns)
-                        literals = tuple(table._literal_tier_cell(v) for v in values)
-                        invalid = unread or any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
-                                                and (v.formula or v.invalid_type) for v in values)
+                        if all(type(v) is str for v in values):
+                            # Exact strings are already literal. _XlsxError is a str subclass.
+                            literals, invalid = tuple(values), False
+                        else:
+                            values = [(table._text_field_cell(v) or "") if i in texts and isinstance(v, (table._XlsxError, table._WorkbookValue))
+                                      and (isinstance(v, table._XlsxError) or v.formula or v.invalid_type) else v
+                                      for i, v in enumerate(values)]
+                            unread = any(isinstance(v, table._WorkbookValue) and v.formula and v.stored is None
+                                         for i, v in enumerate(values) if i in adopted)
+                            values = table._adopted_cells(values, columns)
+                            literals = tuple(table._literal_tier_cell(v) for v in values)
+                            invalid = unread or any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
+                                                    and (v.formula or v.invalid_type) for v in values)
                         # A placeholder states no reference number (F77): as a blank cell.
                         reference = ((headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str)
                                      and literals[ref] and not is_placeholder(literals[ref]) else None)
                         citation = (None, None)
                         if exclusivity and reference and not invalid:
-                            voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
                             if first not in citations:
                                 stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
                                 citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns})
-                            vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
+                            vouchers = [(i, literals[i]) for i in voucher_columns if isinstance(literals[i], str)]
                             # (status, (region index, reference column, reference literal)) for group decisions.
                             citation = (citations[first].status(number, values, ref, [(ref, reference[1]), *vouchers]),
                                         (citations[first], ref, reference[1].strip()))
-                        found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
-                            and counts[reference[1].strip(),_book_scope(literals,card)]==2
-                            and not counts[reference[1].strip(),None]), ref, *citation, recognized, tuple(rows[number - 1]), counters
+                        twice = bool(reference and card and (scope := _book_scope(literals, card))
+                                     and counts[reference[1].strip(), scope] == 2 and not counts[reference[1].strip(), None])
+                        found[path, number] = (first, alternatives, None if invalid else (headings, literals), reference, has_text,
+                                               card, twice, ref, *citation, recognized, raw_cells, counters)
+                        if each is not None and not exclusivity and len(found) >= import_staging.PLAN_CHUNK:
+                            each(found)
+                            found = {}
                     for region in citations.values():
                         region.settled()
-                    if each is not None:
+                    if each is not None and found:
                         each(found)
                         found = {}
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
@@ -2613,10 +2634,24 @@ def _written_clock(details):
     return f"时刻 {clock or text}"
 
 
-def _written_clocks(plan):
-    """``{(member, row): clock}`` of ``_written_clock`` for the counted rows of this upload."""
-    return {(record["member_path"], int(record["source_row"])): clock for record in plan["records"]
-            if record["disposition"] == "accepted" and record.get("source_row") and (clock := _written_clock(record.get("details") or {}))}
+def _written_clocks(plan, *, positions=None):
+    """Written clocks of this upload. Collect accepted lines of known number tables on the same pass."""
+    clocks = {}
+    for record in plan["records"]:
+        if positions is not None and type(record.get("member_path")) is not str:
+            positions.clear()  # Let the ordinary member lookup handle an unexpected record.
+            positions = None
+        if record["disposition"] != "accepted" or not (number := record.get("source_row")):
+            continue
+        if clock := _written_clock(record.get("details") or {}):
+            clocks[record["member_path"], int(number)] = clock
+        if positions is not None and (path := record["member_path"]) in positions:
+            if type(number) is int:
+                positions[path].add(number)
+            else:
+                positions.clear()
+                positions = None
+    return clocks
 
 
 def _main_members(plan):
@@ -2661,36 +2696,43 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     (``record_number_cells``) and its package.
     """
     docs = {d["member_path"]: d for d in plan["documents"]}
-    clocks = _written_clocks(plan)
     mains = _main_members(plan)
-    dated = {path for path, _number in clocks} | mains
     wanted_members = {path for path, d in docs.items()
                       if len(d.get("header_rows") or ()) > 1 or may_hold_unnamed(d.get("columns") or ())
-                      or path in dated
+                      or path in mains
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
+    positions = {path: set() for path in wanted_members}
+    clocks = _written_clocks(plan, positions=positions)
+    wanted_members.update(path for path, _ in clocks if path in docs)
     # A one-region table with no such heading states no number on any row.
     complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
     if not wanted_members:
         plan[NUMBER_MEMBERS] = sorted(complete)
         return
     members = {m["member_path"]: m["sha256"] for m in plan["members"] if m["member_path"] in wanted_members}
-    wanted = defaultdict(set)
-    for record in plan["records"]:
-        # Only rows that are transactions state numbers a later copy is
-        # compared by: a footer or total line is never read for them.
-        if (record["member_path"] in members and record.get("source_row")
-                and record["disposition"] == "accepted"):
-            wanted[record["member_path"]].add(int(record["source_row"]))
+    if positions and members.keys() <= positions.keys():
+        wanted = {path: positions[path] for path in members if positions[path]}
+    else:
+        # A clock can make a member with no number heading relevant on its last
+        # line. Read the complete member, including all preceding transactions.
+        positions.clear()
+        wanted = defaultdict(set)
+        for record in plan["records"]:
+            if (record["member_path"] in members and record.get("source_row")
+                    and record["disposition"] == "accepted"):
+                wanted[record["member_path"]].add(int(record["source_row"]))
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
+    mapped = {region: frozenset(indices) for region, indices in roles.items()}
+    no_columns = frozenset()
     read, counted = {}, Counter()
 
     def take(found):
         for (path, number), original in _with_clocks(clocks, found, mains).items():
             # Named cells and the cells no heading names (H-b): a row with text
             # under a blank or repeated heading is read too, its member complete.
-            named = _named_cells(original, frozenset(roles.get((path, original[0]), ())))
+            named = _named_cells(original, mapped.get((path, original[0]), no_columns))
             if named is None:
                 continue
             counted[path] += 1
@@ -3235,7 +3277,12 @@ def balanced_otherwise(case, plan, rows, excluded=(), held=()):
     one import the row that goes by its balances counts, or by the user's answer that it does. ``held``: rows that wait
     already, and count nothing."""
     from app import table_amount_sign as sign
-    rows = [row for row in rows if row["_source_row"] not in held]
+    # Read again after any adoption or user answer. In the common unheld
+    # case keep compact facts instead of pinning every live staged row.
+    if not held and isinstance(rows, import_staging.StagedSequence):
+        rows = import_staging.row_facts(rows)
+    else:
+        rows = [row for row in rows if row["_source_row"] not in held]
     counted, found = _by_posting(rows), set()
     mine, answered, said = set(), set(), set()
     for row, notes in _posting_notes(plan, rows):
@@ -3456,8 +3503,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     bound = plan.get("_trial_occurrence_links", {}).keys()
     with read_as():
         unbound = {row["_source_row"]: row for row in rows if row["_source_row"] not in bound}
-        twice = import_reprints.same_tables(plan, unbound, sheets_of)
-        reprinted, page_questions = import_reprints.page_heads(plan, unbound, sheets_of, twice)
+        twice, reprinted, page_questions = import_reprints.table_prints(plan, unbound, sheets_of)
+        del unbound  # Release this temporary index before building the registered-flow query.
         # An answer of the user's is not taken back: both count as answered, and the row says what speaks against it.
         # A row that three pages print is told of the second's; the answer may name the first's.
         printed_before = set()
@@ -3472,8 +3519,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             if PAGE_ANSWER_REASON not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + PAGE_ANSWER_REASON).strip()
         twice |= reprinted
-    for key, group in list(incoming.items()):
-        incoming[key] = [row for row in group if row["_source_row"] not in twice]
+    if twice:
+        for key, group in incoming.items():
+            incoming[key] = [row for row in group if row["_source_row"] not in twice]
     if not incoming:
         return set()
     args = [list(x) for x in zip(*incoming)]
@@ -3517,6 +3565,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path and m.role='table'
         where r.case_id=? and r.disposition in ('imported','duplicate')""",
         [*args, case, *([sorted(excluded)] if excluded else []), case])
+    del args  # The six column lists are used only to bind this query.
     history = defaultdict(list)
     previous = {}
     # Registered record keys of table sources, and the sources registered as
@@ -3577,8 +3626,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     replays_here = set()
     similar = import_reprints.candidates(case, incoming, history, replays_here)
     by_position = {row["_source_row"]: row for row in rows}
-    # As this upload writes them: a row may take the facts of the posting it prints below.
-    written_here = {pos: stated_trade_no(row) for pos, row in by_position.items()}
 
     def file_of(member):
         """The physical file a member belongs to (H2): every sheet of one workbook is one file."""
@@ -3594,6 +3641,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     moment_groups = import_reprints.at_one_moment(plan, incoming)
     if not twice and not page_questions and not collisions and not similar and not shared and not restated and not moment_groups and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
         return set()
+    # As this upload writes them: a row may take the facts of the posting it prints below.
+    written_here = {pos: stated_trade_no(row) for pos, row in by_position.items()}
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}
     docs = {d["member_path"]:d for d in plan["documents"]}
     positions = {item["_source_row"] for key in collisions for group in (incoming[key], read_only[key]) for item in group}

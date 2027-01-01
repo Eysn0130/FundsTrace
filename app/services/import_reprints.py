@@ -227,7 +227,21 @@ def _ordinals(rows, header, numbers):
             if table._norm(name) in overlap._ROW_ORDINAL}
 
 
-def same_tables(plan, by_position, sheets_of):
+def table_prints(plan, by_position, sheets_of):
+    """Whole tables and repeated page heads of this one reading of the journal."""
+    layout = _tables_of(plan, by_position)
+
+    def originals(members):
+        nonlocal layout
+        # Never carry the journal projection across a call out to the original reader.
+        layout = None
+        return sheets_of(members)
+
+    twice = same_tables(plan, by_position, originals, layout)
+    return twice, *page_heads(plan, by_position, sheets_of, twice, layout)
+
+
+def same_tables(plan, by_position, sheets_of, layout=None):
     """``{position: (position, note)}``: the rows of a table the upload holds twice, the same in every cell.
 
     One of them counts, whatever its rows write (ruling of 2026-12-24, 14:17 and 15:49): it is told from the whole
@@ -236,7 +250,7 @@ def same_tables(plan, by_position, sheets_of):
     with its title, and has to list more than one kind of row. ``sheets_of(members)``: ``[(member, rows)]``, asked
     only for tables whose rows were read alike.
     """
-    tables, headed, lines_of = _tables_of(plan, by_position)
+    tables, headed, lines_of = layout or _tables_of(plan, by_position)
     row_of = lines_of.__getitem__
 
     def scope(pos):
@@ -244,21 +258,26 @@ def same_tables(plan, by_position, sheets_of):
         stated = by_position[pos].get("_occurrence_scope")
         return stated if overlap._declared(stated) else ""
 
-    def alike(groups):
+    def alike(groups, *, varied=False):
         """The groups of tables, each a list of ``(header row, positions)``, whose rows were read the same."""
         found = defaultdict(list)
         for name, parts in groups:
             found[tuple((row_of(pos) - header, scope(pos), _facts(by_position[pos])) for header, positions in parts
                         for pos in positions)].append((name, [pos for _, positions in parts for pos in positions]))
-        return [group for said, group in found.items() if len(group) > 1 and said]
+        # Every table in a group has this exact tuple of facts in order.
+        # For a repeated section, check variation before releasing the tuple.
+        return [group for said, group in found.items() if len(group) > 1 and said
+                and (not varied or any(facts != said[0][2] for _, _, facts in said))]
 
     members = defaultdict(list)
     for (member, header), positions in tables.items():
         members[member].append((header, positions))
     whole = alike(members.items())
-    parts = [[(name, positions) for name, positions in group if len({_facts(by_position[pos]) for pos in positions}) > 1]
-             for member in members if len(members[member]) > 1
-             for group in alike(((member, header), [(header, positions)]) for header, positions in members[member])]
+    parts = []
+    for member, sections in members.items():
+        if len(sections) > 1:
+            groups = (((member, header), [(header, positions)]) for header, positions in sections)
+            parts.extend(alike(groups, varied=True))
     wanted = {name for group in whole for name, _ in group} | {name[0] for group in parts for name, _ in group}
     if not wanted:
         return {}
@@ -310,7 +329,7 @@ def _overlap(first, second):
     return _prefix_lengths([*second, None, *first[-len(second):]])[-1]
 
 
-def page_heads(plan, by_position, sheets_of, taken):
+def page_heads(plan, by_position, sheets_of, taken, layout=None):
     """``(proved, asked)`` of the first rows under a repeated header that are the last rows before it once more, the same in
     every cell and in the same order (coordinator rulings of 2026-12-29): a page that begins with the end of the page before.
 
@@ -322,7 +341,7 @@ def page_heads(plan, by_position, sheets_of, taken):
     """
     if all(len(document.get("header_rows") or ()) < 2 for document in plan["documents"]):
         return {}, {}
-    tables, headed, lines_of = _tables_of(plan, by_position)
+    tables, headed, lines_of = layout or _tables_of(plan, by_position)
     found = []
     for member, headers in headed.items():
         for before, header in zip(headers, headers[1:]):
@@ -1186,13 +1205,18 @@ def candidates(case, incoming, history, replays):
     flows of their very facts. Of those a row that states a number or a balance is given its flows as well: a further
     number that no field reads, on one of the two alone, does not make it a second posting (``_by_facts``). ``replays`` takes the others of those: they are such a
     flow again, and print no other row of the upload."""
-    wanted, found = [], defaultdict(dict)
+    wanted, paid, found = [], [], defaultdict(dict)
+    empty = Counter()
     for key, group in incoming.items():
         # As many rows as the case holds flows of their very facts are matched by those; a further one is not.
-        flows = defaultdict(dict)
-        for entry in history.get(key, ()):
-            flows[_facts(entry[1])][entry[0]] = entry[1]
-        known, stated = Counter({flow: facts for facts, same in flows.items() for flow in same}.values()), {}
+        # Don't build a counter and two indexes for each empty history. The
+        # lookup still converts and hashes the whole row, including its balance.
+        known = empty
+        if entries := history.get(key):
+            flows = defaultdict(dict)
+            for entry in entries:
+                flows[_facts(entry[1])][entry[0]] = entry[1]
+            known, stated = Counter({flow: facts for facts, same in flows.items() for flow in same}.values()), {}
         for row in group:
             if known[facts := _facts(row)]:
                 known[facts] -= 1
@@ -1202,16 +1226,17 @@ def candidates(case, incoming, history, replays):
                     found[row["_source_row"]] = stated[facts]
                 else:
                     replays.add(row["_source_row"])
-            elif _own_side(row):
+            elif side := _own_side(row):
                 wanted.append(row)
+                paid.append(side == "payer")
     if not wanted:
         return found
     columns = [[row["_source_row"] for row in wanted], [row.get("trade_time_utc") is not None for row in wanted],
                [row.get("trade_time_utc") or row["trade_time"] for row in wanted], [row["amount"] for row in wanted],
                [row.get("currency") or "CNY" for row in wanted], [row["self_account"] for row in wanted],
                [row.get("balance") for row in wanted],
-               [row.get("payee_account" if _own_side(row) == "payer" else "payer_account") or "" for row in wanted],
-               [_own_side(row) == "payer" for row in wanted], [overlap.stated_trade_no(row) for row in wanted]]
+               [row.get("payee_account" if payer else "payer_account") or "" for row, payer in zip(wanted, paid)],
+               paid, [overlap.stated_trade_no(row) for row in wanted]]
     asked = """w as (select unnest(?::bigint[]) pos,unnest(?::boolean[]) utc,unnest(?::timestamp[]) tm,
                      unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,unnest(?::varchar[]) own,
                      unnest(?::decimal(38,2)[]) bal,unnest(?::varchar[]) other,unnest(?::boolean[]) paid,
