@@ -19908,6 +19908,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     checks, which the second pass, reading the same rows, finds again.
     """
     arguments = dict(locals())
+    from . import statement_field_plan
     day_month_proofs = {}
     stated_days = {}  # the frozen orders met, checked against every proof once the source is read
     suffix = suffix.lower()
@@ -20365,6 +20366,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
+    project_csv = suffix == ".csv" and amount_sign is True and sign_reading and statement_field_plan.enabled()
+    collect_units = statement_field_plan.movement_units if project_csv else table_movement_units.collect
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
     figure_headers, figure_columns = None, []  # the header a table is read by, and its columns of fees and rates
@@ -20437,7 +20440,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             def of_the_sheet(tells):
                 return any(tells((_text(cell),)) and not spoken(number, column) for number, row in enumerate(raw_rows, 1)
                            for column, cell in enumerate(row or (), 1) if isinstance(_raw(cell), str))
-            sign_off, sign_receipt = of_the_sheet(table_amount_sign.perspective_note), of_the_sheet(table_status.receipt_material)
+            if not (project_csv and statement_field_plan.no_sign_notes(raw_rows, profile, sheet.get("included_positions"))):
+                sign_off, sign_receipt = of_the_sheet(table_amount_sign.perspective_note), of_the_sheet(table_status.receipt_material)
         layout = None
         if table_structure_reading.expanded_headings() and _block_currency_read() and structure:
             places = (_MEMBER_SCOPE.get() or table_structure_reading.source_name() or "").replace("\\", "/").split("/")
@@ -20784,7 +20788,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 ("压缩包名称", table_structure_reading.package_name())) if (said := unit_captions.of_name(name)))
             unit_names += (*((f"工作表「{name}」第 {line} 行", (unit_captions.ASK, unit)) for path, (name, (line, unit)) in unit_notes.items()
                              if path != sheet["path"]), *unit_captions.ELSEWHERE.get())
-        movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
+        movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: collect_units(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
             sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
@@ -20911,7 +20915,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # Never read ahead in a selection restricted to granted rows.
         for index, row in enumerate(raw_rows, start=1):
             if not (index - 1) % _TOKEN_LIMIT:
-                _prime_window(raw_rows if included is None else (), index - 1, candidates)
+                selected_rows = raw_rows if included is None else ()
+                _prime_window(selected_rows, index - 1, candidates)
+                # The token window and projection share one span. Never reuse a
+                # prior window after a decline, sheet switch or row restriction.
+                projection = (statement_field_plan.prepare(selected_rows, index - 1, candidates, headers, profile)
+                              if project_csv else None)
             balance_question = None
             one_code = None
             interpreted = summable = False
@@ -21588,7 +21597,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         reading = _with_cell(reading, column, word)
                     if own_cells := merged_own.get(index):
                         reading = [own_cells.get(column, cell) for column, cell in enumerate(reading)]
-                    return _interpret_table_row(
+                    return (projection or _interpret_table_row)(
                         reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                         sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
                         source_row=index, combined_column=combined_column,
@@ -22310,7 +22319,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 else:
                     proof_columns, fallback_roles = (_identity_proof_candidates(candidates, own_side)
                                                      if manual_mapping_evidence else (candidates, ()))
-                    identity_evidence = evidence_resolution.transaction_evidence(
+                    make_evidence = (projection.transaction_evidence if projection
+                                     else evidence_resolution.transaction_evidence)
+                    identity_evidence = make_evidence(
                         header_names, [_evidence_value(v, profile) for v in _adopted_cells(row, candidates)], proof_columns, identity_result, _identity_pair,
                         own_side=own_side, include_counter=include_counter, excluded_account_fallback=fallback_roles)
                     if identity_evidence is not None:

@@ -277,8 +277,9 @@ def test_spelling_sets_never_authorize_a_claim_or_read_past_a_selection():
 
 
 def test_csv_reader_retains_order_and_all_details_across_a_declined_middle_window(monkeypatch):
-    # Exercise actual table selection, pass two and source details without
-    # installing the proposed call sites in the production reader.
+    # Exercise the production entry, including pass two and source details.
+    # Observe the reader without installing any caller or making it accept rows.
+    monkeypatch.delenv("FUNDS_TRACE_STATEMENT_FIELDS", raising=False)
     raw = io.StringIO(newline="")
     writer = csv.writer(raw)
     writer.writerow(HEADERS)
@@ -295,22 +296,12 @@ def test_csv_reader_retains_order_and_all_details_across_a_declined_middle_windo
     with monkeypatch.context() as ref:
         ref.setattr(native, "module", None)
         expected = run()
-    original = table._interpret_table_row
-    prime = table._prime_window
-    window_reader = None
+    project_row = plan._Window.__call__
     batches, taken = [], []
 
-    def primed(rows, start, candidates):
-        nonlocal window_reader
-        prime(rows, start, candidates)
-        window_reader = plan.prepare(rows, start, candidates, HEADERS, table.PROFILE)
-
-    def read(*args, **kwargs):
-        if window_reader is None:
-            return original(*args, **kwargs)
-        with patch.object(table, "_interpret_table_row", original):
-            value = window_reader(*args, **kwargs)
-        if window_reader.accepted is not None:
+    def read(window, *args, **kwargs):
+        value = project_row(window, *args, **kwargs)
+        if window.accepted is not None:
             taken.append(kwargs["source_row"])
         return value
 
@@ -325,8 +316,7 @@ def test_csv_reader_retains_order_and_all_details_across_a_declined_middle_windo
             return values
 
         monkeypatch.setattr(native.module, "statement_fields", observed)
-    monkeypatch.setattr(table, "_prime_window", primed)
-    monkeypatch.setattr(table, "_interpret_table_row", read)
+    monkeypatch.setattr(plan._Window, "__call__", read)
     got = run()
     assert exact(got) == exact(expected)
     assert [item["source_row"] for item in got["records"]] == list(range(2, 518))
@@ -375,3 +365,38 @@ def test_an_accepted_binding_is_consumed_and_does_not_override_later_evidence():
         assert call(reader, rows[1], candidates, 1)[0] == call(None, rows[1], candidates, 1)[0]
         assert reader.accepted is None
         assert call(reader, rows[1], candidates, 2)[0][1] == "accepted" and reader.accepted is not None
+
+
+@needs_native
+def test_csv_projection_has_an_independent_off_switch_and_preserves_exact_cells(monkeypatch):
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(HEADERS)
+    writer.writerows(line(i, 交易金额="12.34" if i % 2 else "8.93", 币种="CNY", 交易后余额="") for i in range(65))
+    data = stream.getvalue().encode("utf-8-sig")
+
+    def run():
+        return table.parse(data, suffix=".csv", _structure_reading=True, _amount_sign=True)
+
+    with monkeypatch.context() as ref:
+        ref.setattr(native, "module", None)
+        plain = run()
+    assert all(r["disposition"] == "accepted" for r in plain["records"])
+    assert len(plain["rows"]) == len(plain["records"]) == 65
+    for i, (row, record) in enumerate(zip(plain["rows"], plain["records"])):
+        assert record["source_row"] == i + 2 and record["record_key"] == row["_record_key"]
+        assert row["currency"] == "CNY" and row["amount"] == Decimal("12.34" if i % 2 else "8.93")
+        assert (row["payer_account"], row["payee_account"]) == (
+            ("000-002", "000-001") if i % 2 else ("000-001", "000-002"))
+        assert row["trade_time"].microsecond == i
+    for value in ("0", "invalid"):
+        monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", value)
+        with patch.object(native.module, "statement_fields", side_effect=AssertionError("disabled")):
+            assert exact(run()) == exact(plain)
+    monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", "1")
+    with patch.object(native.module, "statement_fields", wraps=native.module.statement_fields) as project:
+        assert exact(run()) == exact(plain)
+        assert project.call_count == 1
+    with patch.object(native.module, "statement_fields", side_effect=MemoryError()):
+        assert exact(run()) == exact(plain)
+    assert table._WINDOW.get() is None

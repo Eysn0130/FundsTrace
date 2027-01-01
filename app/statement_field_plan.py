@@ -6,6 +6,7 @@ can also supply the literal account pairs to transaction_evidence. Neither
 the original rows nor the dictionaries of candidates are ever changed.
 """
 import datetime as dt
+import os
 from decimal import Decimal, getcontext
 
 from . import (identity_complement, long_number_reading, native, return_interval,
@@ -32,6 +33,11 @@ _SIGN_OPTIONS = {"off", "card", "book", "pairing", "receipt", "status_unexplaine
                  "legend", "opened", "numbered"}
 _ACCOUNTS = {"self_account": {"本方账号", "交易账号"},
              "counter_account": {"对方账号", "对手账号", "交易对方账号", "交易对手账号"}}
+
+
+def enabled():
+    """Keep the ordinary parser independently accessible on native builds."""
+    return native.module is not None and os.environ.get("FUNDS_TRACE_STATEMENT_FIELDS", "1") == "1"
 
 
 def _current(profile):
