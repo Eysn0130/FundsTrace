@@ -571,7 +571,8 @@ def cited(queries, request, flow_id, membership):
         entry = read.facts.cited.get(link.reference)
         if not entry or entry.retired.is_set() or entry.place.flow != flow_id:
             raise _unavailable()
-        if entry.membership != membership or read.facts.drawing and read.facts.drawing.retired.is_set():
+        if (not entry.drawing.matches(request.case_id, request.canvas_id, membership)
+                or read.facts.drawing and not read.facts.drawing.matches(request.case_id, request.canvas_id, membership)):
             entry.retired.set()
             raise _unavailable()
         return read

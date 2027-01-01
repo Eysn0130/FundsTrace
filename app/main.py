@@ -42,7 +42,7 @@ from . import license as lic
 from .services import imports as import_service
 from .services import accounts as account_service
 from .services import account_suggestions as account_suggestion_service
-from .services import trace_review
+from .services import canvas_membership, trace_review
 from .services import decisions
 from .services.knowledge import routes as knowledge_routes
 from .services.cases import ServiceError, entity_condition
@@ -1682,7 +1682,7 @@ def canvas_rename(body: CanvasRenameIn):
 def canvas_delete(canvas_id: int, case_id: int = 1,
                   expected_revision: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{32}$")] = None,
                   membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
-    with _case_transaction(case_id):
+    with _case_transaction(case_id), canvas_membership.editing(case_id, canvas_id):
         if canvas_id <= 0:
             raise HTTPException(400, "默认画布不可删除")
         _require_canvas(case_id, canvas_id)
@@ -1722,7 +1722,7 @@ def focus_node_set(body: FocusIn):
 @app.post("/api/track")
 @_with_more_memory
 def track(body: TrackIn):
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         from .services import book_scope
         if books := book_scope.active:
@@ -1750,7 +1750,7 @@ def track(body: TrackIn):
 
 @app.delete("/api/track")
 def untrack(body: TrackIn):
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         ids = _require_flows(body.case_id, body.flow_ids)
         if ids:
@@ -1767,7 +1767,7 @@ def untrack(body: TrackIn):
 @_with_more_memory
 def restore_track_state(body: TrackStateIn):
     """按预期集合原子恢复当前画布追踪；过期历史不得覆盖新的追踪操作。"""
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, None if body.review_token else body.canvas_id):
         from .services import book_scope
         if books := book_scope.active:
             books.bind_live(body.case_id,body.canvas_id)
@@ -1814,7 +1814,7 @@ def restore_track_state(body: TrackStateIn):
 @app.delete("/api/graph")
 def clear_graph(case_id: int, canvas_id: int = 0):
     """清空图谱：只清当前画布的追踪（不影响其他画布）"""
-    with _case_transaction(case_id):
+    with _case_transaction(case_id), canvas_membership.editing(case_id, canvas_id):
         _require_canvas(case_id, canvas_id)
         from .services import tracing
         tracing.removed(case_id, canvas_id, [row["flow_id"] for row in db.q(
@@ -1857,7 +1857,7 @@ def track_bulk(body: BulkTrackIn):
 @_with_more_memory
 def _traced(body):
     """(the answer, the questions the models may be asked of it) of ``track_bulk``, once drawn and committed."""
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         if body.expected_ids is not None:
             current = {row["flow_id"] for row in db.q(
@@ -2053,7 +2053,7 @@ def answer_track(body: TraceAnswerIn):
     from .services import tracing
     if bool(body.flow_ids) != (body.verdict == "chosen"):
         raise HTTPException(422, "请选择要认定的原始记录")
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id):
         from .services import book_scope
         if books := book_scope.active:
             books.bind_live(body.case_id, body.canvas_id)

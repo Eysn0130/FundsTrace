@@ -124,9 +124,9 @@ def answer(facts, text, other=False):
     return canvas_flows.presented(facts, result) if canvas_library.current(facts) else LIBRARY_CHANGED
 
 
-def _words(text):
+def _words(text, *, markdown=False):
     # Reference definitions, HTML and auto-links must not turn the model's words into a canvas action.
-    return re.sub("ftrow:", "ftrow：", canvas_flows.unlinked(text), flags=re.I)
+    return re.sub("ftrow:", "ftrow：", canvas_flows.unlinked(text, markdown=markdown), flags=re.I)
 
 
 def _answer(facts, text, other):
@@ -146,7 +146,12 @@ def _answer(facts, text, other):
     if _CHAT.fullmatch(facts.question) and not facts.pieces:
         return text
     if facts.earlier and not other:
-        return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
+        # A retained result is history. Its references belong to the answer
+        # that published them, even when this question has the same session.
+        history = _results(facts.earlier, set())
+        shown = _words(history, markdown=True)
+        note = "原件位置仅作历史记录，请重新查账后再打开原件。" if history != shown else ""
+        return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。" + note + "\n\n" + shown
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
 
 

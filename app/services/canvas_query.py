@@ -109,13 +109,20 @@ class _Task:
         return bool(rows) and self.case_key == f"{self.case_id}-{rows[0]['created_at']}"
 
     def active(self):
-        return not self.closed.is_set() and monotonic() < self.expiry
+        # This is also checked at the handoff under the registry lock, after
+        # the last database read. A committed edit can arrive in that gap.
+        drawing, earlier = self.facts.drawing, self.facts.earlier
+        return (not self.closed.is_set() and monotonic() < self.expiry
+                and (drawing is None or not drawing.retired.is_set())
+                and (earlier is None or earlier.drawing is None or not earlier.drawing.retired.is_set())
+                and all(not link.drawing.retired.is_set() and not link.retired.is_set()
+                        for link in self.facts.cited.values()))
 
     def _sources_current(self):
         # An inherited result may be quoted up to the first successful new
         # read. A fresh book-wide read carries no dependency on a former drawing.
         earlier = self.facts.earlier
-        return (self.facts.drawing_current(self.case_id, self.canvas)
+        return (self.facts.drawing_current(self.case_id, self.canvas, citations=True)
                 and (earlier is None or earlier.drawing_current(self.case_id, self.canvas))
                 and case_database.support_current(self.facts.carrier_stamps)
                 and canvas_ahead.library.current(self.facts, self.case_id))
@@ -505,7 +512,7 @@ class CanvasQueries:
                     or not isinstance(body["caseKey"], str) or not re.fullmatch(r"[1-9][0-9]{0,9}-.{1,64}", body["caseKey"])
                     or not isinstance(body["canvasId"], str) or not re.fullmatch(r"0|[1-9][0-9]{0,17}", body["canvasId"])
                     or not isinstance(body["sessionId"], str) or not 0 < len(body["sessionId"]) <= 256
-                    or type(body["generation"]) is not int or body["generation"] < 1
+                    or type(body["generation"]) is not int or not 1 <= body["generation"] <= 2**53 - 1
                     or not isinstance(body["revision"], str) or not re.fullmatch("[0-9a-f]{32}", body["revision"])):
                 raise HTTPException(400)
             return self._register(body)
@@ -547,6 +554,10 @@ class CanvasQueries:
             # Another window may still own a live prompt. Let it finish without
             # rolling the session back past an answer to a later prompt.
             if self.published.get(task.key, -1) > task.turn:
+                if task.facts.cited:
+                    # No click from this late answer can belong to the newer read.
+                    task.closed.set()
+                    raise HTTPException(409)
                 return
             if spoken:
                 self.spoken[task.key[:3]] = True

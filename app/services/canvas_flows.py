@@ -16,6 +16,7 @@ import re
 
 from .. import counterparty, db as books
 from . import canvas_asked, canvas_dates, canvas_free, canvas_hours, canvas_kept, canvas_limits, canvas_named, canvas_pairs, canvas_paths, canvas_sums, case_database as database, case_database_drill as drill
+from .canvas_membership import Drawing
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -155,25 +156,7 @@ KINDS = {"出": "付出", "入": "收入", "内": "本方账户之间互转", "�
          "名": "写着与本方相同或对得上的户名而没有账号，分不清是不是本方", None: "没有写明两方"}
 
 
-@dataclass(frozen=True)
-class _Drawing:
-    """The tracked rows actually used in a result. Shared by the retained read and its dependants."""
-    case: int
-    canvas: int
-    digest: str
-    retired: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def current(self, case, canvas):
-        from . import case_database, trace_review
-        if self.retired.is_set() or (case, canvas) != (self.case, self.canvas):
-            return False
-        with case_database.committed(case):
-            if trace_review.canvas_membership(case, canvas) != self.digest:
-                self.retired.set()
-        return not self.retired.is_set()
-
-
-def _remember_drawing(facts, case, canvas, ordered):
+def _remember_drawing(facts, case, canvas, ordered, selection=None):
     # Digest the very list supplied to the aggregate. Re-reading membership
     # here could attach the next drawing to a result computed on the first.
     # Match trace_review.canvas_membership without retaining an entire canvas.
@@ -182,10 +165,10 @@ def _remember_drawing(facts, case, canvas, ordered):
         if start:
             digest.update(b",")
         digest.update(",".join(map(str, ordered[start:start + 4096])).encode("ascii"))
-    current = _Drawing(case, canvas, digest.hexdigest())
+    current = (selection or Drawing(case, canvas)).selected(digest.hexdigest())
     if facts.drawing is None:
         facts.drawing = current
-    elif facts.drawing != current:
+    elif current.retired.is_set() or not facts.drawing.matches(case, canvas, current.digest):
         # Never combine facts from two drawings, including across a follow-up.
         facts.drawing.retired.set()
 
@@ -196,7 +179,7 @@ class Citation:
     place: drill.Place
     label: str
     evidence: tuple | None
-    membership: str
+    drawing: Drawing
     reference: str = field(default_factory=lambda: uuid4().hex)
     retired: Event = field(default_factory=Event, compare=False, repr=False)
 
@@ -292,13 +275,25 @@ class Facts:
     # A quote, price, or statement about a missing document belongs to
     # the library edition and case that supplied it. Never send its grant.
     library_read: tuple | None = field(default=None, repr=False)
-    drawing: _Drawing | None = field(default=None, repr=False)
+    drawing: Drawing | None = field(default=None, repr=False)
     generation: int | None = None
     places: dict[drill.Place, Citation] = field(default_factory=dict, repr=False)
     cited: dict[str, Citation] = field(default_factory=dict, repr=False)
 
-    def drawing_current(self, case, canvas):
-        return self.drawing is None or self.drawing.current(case, canvas)
+    def drawing_current(self, case, canvas, *, citations=False):
+        # A historical answer shows no links. A live answer must check every
+        # displayed link against the same population, even without a ranking.
+        views = {link.drawing for link in self.cited.values()} if citations else set()
+        if self.drawing is not None:
+            views.add(self.drawing)
+        if not views:
+            return True
+        if any(view.retired.is_set() for view in views):
+            return False
+        from . import trace_review
+        with database.committed(case):
+            digest = trace_review.canvas_membership(case, canvas)
+        return all(view.matches(case, canvas, digest) for view in views)
 
     def ask(self, question):
         """Takes the person's words. Where a file lies is no word to look up in the case."""
@@ -381,7 +376,9 @@ def presented(facts, result):
     return result
 
 
-def unlinked(text):
+def unlinked(text, *, markdown=False):
+    if markdown:
+        return _LINK.sub(r"\1", text)  # Keep the escaped filename literal in the historical table.
     return _LINK.sub(lambda found: re.sub(r"\\(.)", r"\1", found[1]), text)
 
 
@@ -1654,8 +1651,9 @@ class Flows:
         place = "本案流水里" if free else "本案全部流水里"
         drawn = "画布" in facts.question and self.canvas is not None
         if drawn:
+            selection = Drawing(self.snap.case_id, self.canvas)
             held = sorted(canvas_sums.drawn(self.snap, self.canvas))
-            _remember_drawing(facts, self.snap.case_id, self.canvas, held)
+            _remember_drawing(facts, self.snap.case_id, self.canvas, held, selection)
             if not held:
                 return "当前画布上没有流水，无法比较收付金额。"
             where, params, place = f"({where}) and flow_no in (select unnest(?::bigint[]))", [*params, held], "当前画布上"
@@ -1737,14 +1735,17 @@ class Flows:
 
     def _drawn(self, db, given, where, params):
         """What of it the canvas in front of the person shows, where that is not all of it."""
-        held = canvas_sums.drawn(self.snap, self.canvas) if self.canvas is not None else ()
+        if self.canvas is None:
+            return ""
+        selection = Drawing(self.snap.case_id, self.canvas)
+        held = canvas_sums.drawn(self.snap, self.canvas)
         if not held:
             return ""
         inside, values = f"({where}) and flow_no in (select unnest(?::bigint[]))", [*params, sorted(held)]
         shown, chosen = (db.execute(_BASE + f"select count(*) from base where {sql}", given_).fetchone()[0]
                          for sql, given_ in ((inside, values), (where, params)))
         if not shown:
-            _remember_drawing(self.facts, self.snap.case_id, self.canvas, values[-1])
+            _remember_drawing(self.facts, self.snap.case_id, self.canvas, values[-1], selection)
             return "当前画布上没有显示这些流水。"
 
         def whole(edges):
@@ -1755,7 +1756,7 @@ class Flows:
         here, there = whole(one for one, _, _ in self._edges(db, inside, values)), whole(one for one, _, _ in self._edges(db, where, params))
         if shown == chosen or here == there:
             return ""
-        _remember_drawing(self.facts, self.snap.case_id, self.canvas, values[-1])
+        _remember_drawing(self.facts, self.snap.case_id, self.canvas, values[-1], selection)
         return f"当前画布上显示 {sum(count for count, _ in here.values())} 笔" + ("，合计 " + "、".join(
             f"{_text(currency or '未写')} {_money(amount)}" for currency, (_, amount) in here.items()) + "。" + self._undecided(db, inside, values, given)[0] if {"payer", "payee"} & given.keys() else "。")
 
@@ -2224,17 +2225,19 @@ class Flows:
         if not records:
             return {}
         qualified = file and self.export is None
+        if qualified:
+            selection = Drawing(self.snap.case_id, self.canvas or 0)
         with database.committed(self.snap.case_id):
             stands = located(self.snap.case_id, [(place.source, place.record) for place in records])
             if qualified:
                 from . import original_table, trace_review
-                membership = trace_review.canvas_membership(self.snap.case_id, self.canvas or 0)
+                selection.selected(trace_review.canvas_membership(self.snap.case_id, self.canvas or 0))
                 evidence = original_table.citation_evidence(self.snap.case_id, records)
         links = {}
         for place in records:
             words = stands.get((place.source, place.record)) or f"{_text(place.member)} 第 {place.row} 行"
             if qualified and place not in self.facts.places:
-                self.facts.places[place] = Citation(place, words, evidence.get(place), membership)
+                self.facts.places[place] = Citation(place, words, evidence.get(place), selection)
             links[place] = _linked(words, place.flow, self.facts.places.get(place) if qualified else None)
         return links
 
