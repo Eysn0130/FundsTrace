@@ -75,7 +75,7 @@ def test_frozen_preview_with_a_separate_unit_requires_fresh_consent(client, data
     view = preview(client, cid, data)
     key = view["import_id"]
     request = json.loads(database.q("select request_json from import_sessions where import_id=?", [key])[0]["request_json"])
-    assert request["_readings"][units.RECEIPT_KEY] == 6
+    assert request["_readings"][units.RECEIPT_KEY] == 7
     request["_readings"][units.RECEIPT_KEY] = 5
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), key])
     old = complete(client, cid, view)
@@ -116,7 +116,11 @@ def test_an_owner_lookalike_cannot_hide_a_competing_scale():
     assert Decimal("400") not in money(now)
 
 
-def test_a_reread_keeps_the_booking_but_does_not_certify_the_contested_amount(client, database, make_case, monkeypatch):
+@pytest.mark.parametrize("version,generation,caption", [
+    (5, 100, ["单位：", "元"]), (6, 111, ["单位：元", "币种：人民币"]),
+])
+def test_a_reread_keeps_the_booking_but_does_not_certify_the_contested_amount(
+        client, database, make_case, monkeypatch, version, generation, caption):
     from app import analysis_snapshot
     from app.services import upgrade_reread as reread
     from test_automatic_table_import import preview
@@ -125,17 +129,17 @@ def test_a_reread_keeps_the_booking_but_does_not_certify_the_contested_amount(cl
     from test_feedback_import_api import complete
     from test_table_currency_region_lifecycle import receipt
 
-    data = statement(["单位：", "元"], ".csv")
+    data = statement(caption, ".csv")
     cid = make_case("Synthetic scope of a re-read")
     base = f"/api/v1/cases/{cid}"
     with monkeypatch.context() as earlier:
-        earlier.setattr(units, "version", lambda: 5)
-        earlier.setattr(reread, "REREAD_GENERATION", 100)
+        earlier.setattr(units, "version", lambda: version)
+        earlier.setattr(reread, "REREAD_GENERATION", generation)
         view = preview(client, cid, data)
         original = complete(client, cid, view)
     key = view["import_id"]
     assert original["stage"] == "done" and original["result"]["ok"] == 3
-    assert original["result"]["readings"]["unit_statement"] == "unit-statement-reading-v5"
+    assert original["result"]["readings"]["unit_statement"] == f"unit-statement-reading-v{version}"
 
     def listing():
         result = read(client, "/api/v1/cases", with_counts=True)
@@ -246,3 +250,55 @@ def test_a_new_posting_cannot_mask_a_missing_booked_row_in_the_same_member(clien
     assert reread._unproved_bookings(cid, key, [{**a, "member_path": "other.csv"}, b, c]) == missed[:1]
     assert reread._unproved_bookings(cid, key, [{**a, "details": b["details"]}, b, c]) == missed[:1]
     assert reread._unproved_bookings(cid, key, [c, b, b]) == missed[:1]
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("note", [
+    ["单位：元", "币种：人民币"], ["币种：CNY", "单位：元"], ["金额单位（元）", "交易币种：人民币"],
+    ["单位：元，币种：人民币"], ["单位：", "", "人民币元", "币别：人民币"],
+    ["币种：人民币", "计量单位：分"], ["单位：元", "币种", "人民币"],
+])
+def test_a_currency_label_cannot_hide_a_new_scale(suffix, note):
+    data = statement(note, suffix)
+    view = parsed(data, suffix, units.VERSION)
+    assert money(view) == [Decimal("12500.00"), Decimal("0.75")]
+    [entry] = [r for r in view["records"] if r["source_row"] == 4]
+    assert entry["disposition"] == "unresolved" and entry["reason_code"] == "unknown_unit"
+    assert entry["details"]["financial_effect"] == "undetermined"
+    if note == ["单位：元", "币种：人民币"]:
+        assert money(parsed(data, suffix, 6)) == [Decimal("12500"), Decimal("400"), Decimal("0.75")]
+
+
+@pytest.mark.parametrize("caption", [
+    ["币种：人民币", "余额单位：元"], ["币种：CNY", "单位：万元"],
+    ["开户单位：元宝商店", "币种：人民币"], ["摘要", "备注：元"], ["币种：人民币", "费用单位：元"],
+])
+def test_two_metadata_cells_must_name_the_payment_scale(caption):
+    view = parsed(statement(caption, ".csv"), ".csv", units.VERSION)
+    assert money(view) == [Decimal("12500.00"), Decimal("400.00"), Decimal("0.75")]
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_captioned_currency_retains_only_unchallenged_postings(client, database, make_case, suffix):
+    from app import account_identity
+    from test_cross_source_support import register, withdraw, cold_reopen
+
+    cid = make_case("Currency beside unit")
+    data = statement(["单位：元", "币种：人民币"], suffix)
+    source = register(client, cid, ("synthetic" + suffix, data))
+    assert account_identity.wait_idle(60)
+    base = f"/api/v1/cases/{cid}"
+    for attempt in range(2):
+        if attempt:
+            cold_reopen(database)
+        assert client.get(f"{base}/sources/{source['source_id']}/file").content == data
+        stats = client.get(base + "/stats").raise_for_status().json()
+        assert stats["flows"] == 2 and stats["amount_totals"] == [{"currency": "CNY", "amount": "12500.75"}]
+        rows = client.get(base + "/flows", params={"granularity": "observations"}).raise_for_status().json()["items"]
+        assert sorted((item["currency"], Decimal(item["amount"])) for item in rows) == [
+            ("CNY", Decimal("0.75")), ("CNY", Decimal("12500.00"))]
+        assert stats["certainty"]["confirmed"]["cnt"] == 2
+    assert withdraw(client, cid, source) == 200
+    assert account_identity.wait_idle(60)
+    cold_reopen(database)
+    assert client.get(base + "/stats").raise_for_status().json()["flows"] == 0

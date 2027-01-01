@@ -12,7 +12,7 @@ import tempfile
 
 import duckdb
 
-from . import code_identity, db, table_direction_recheck, transaction_time
+from . import code_identity, db, table_direction_recheck, table_time_formats, transaction_time
 from .money import money_decimal
 
 POLICY = "source-ledger-observations-v1"
@@ -901,6 +901,12 @@ def _named_pages(connection, case_id, flow_ids, members, originals):
         first = last
 
 
+# Only the registered time evidence decides this. A mention in a description or note does not.
+_BOUND_CLOCK = f"""case when contains(r.details_json,'{table_time_formats.DAY_BOUND_POLICY}')
+    then json_extract_string(json_extract_string(r.details_json,'$.source_time_evidence'),'$.policy')
+        ='{table_time_formats.DAY_BOUND_POLICY}' else false end"""
+
+
 @contextmanager
 def _record_pages(case_id, ids, *, members=(), originals=()):
     """Validate full snapshots before retaining only source-read fields.
@@ -919,13 +925,13 @@ def _record_pages(case_id, ids, *, members=(), originals=()):
             for source_id, numbers in _named_pages(connection, case_id, wanted, members, originals):
                 bounds = [case_id, source_id, numbers[0], numbers[-1], numbers]
                 rows, blank = [], []
-                with db.raw_rows("""select r.case_id,r.source_id,r.record_no,r.member_path,r.source_row,
-                    r.disposition,r.reason_code,r.ledger_evidence,s.flow_id,
+                with db.raw_rows(f"""select r.case_id,r.source_id,r.record_no,r.member_path,r.source_row,
+                    r.disposition,r.reason_code,r.ledger_evidence,s.flow_id,{_BOUND_CLOCK} bound_clock,
                     json_extract_string(r.details_json,'$.currency_basis') currency_basis,
                     case when r.disposition='cancelled' and r.reason_code='matched_cancellation'
                         then json_object('cancellation_role',json_extract_string(r.details_json,'$.cancellation_role'),
                             'paired_record_no',json_extract_string(r.details_json,'$.paired_record_no'))
-                        else '{}' end details_json
+                        else '{{}}' end details_json
                     from source_ledger_records r left join (
                         select case_id,source_id,source_row,flow_id from flow_sources
                         where case_id=? and source_id=? and source_row between ?::bigint and ?::bigint
@@ -970,22 +976,24 @@ _CHRONOLOGY = """with targets as materialized (
     ), parsed as (
         select r.source_id,r.member_path,r.record_no,json_extract_string(r.ledger_evidence,
             ['$.header_scope','$.source_currency','$.row.self_account','$.own_card','$.direction','$.kind','$.row.trade_time','$.row.trade_time_utc',
-             '$.row.currency','$.issues']) e,json_extract_string(r.details_json,'$.currency_basis') basis
+             '$.row.currency','$.issues']) e,json_extract_string(r.details_json,'$.currency_basis') basis,
+             """ + _BOUND_CLOCK + """ bound_clock
         from source_ledger_records r where r.case_id=? and (r.source_id,r.member_path) in (select (source_id,member_path) from targets)
     ), read as (
         -- The currency as ``currency_of`` reads it: a blank cell and 人民币 are one book.
-        select source_id,member_path,record_no,e,[e[1],case when e[2]<>'' then e[2]
+        select source_id,member_path,record_no,e,bound_clock,[e[1],case when e[2]<>'' then e[2]
             when e[6]<>'ledger' and e[9] in (select unnest(?::varchar[])) then e[9]
             when basis in (select unnest(?::varchar[])) and not contains(e[10],'"invalid_currency"')
                 and (source_id,member_path) not in (select (unnest(?::varchar[]),unnest(?::varchar[]))) then 'CNY'
             else '' end,e[3],e[4]] scope from parsed
     ), book as materialized (
-        select source_id,member_path,scope,record_no,e[6]='context' context,
+        select source_id,member_path,scope,record_no,bound_clock,e[6]='context' context,
             coalesce(e[7],'')='' untimed,coalesce(e[8],'')<>'' zoned,coalesce(nullif(e[8],''),e[7]) stated
         from read where e[5]<>'unknown'
             and (source_id,member_path,scope) in (select (source_id,member_path,scope) from targets)
     ), clocks as materialized (
-        select source_id,member_path,scope,cast(stated as timestamp) clock,min(record_no) first_no,max(record_no) last_no
+        select source_id,member_path,scope,cast(stated as timestamp) clock,min(record_no) first_no,max(record_no) last_no,
+               min(record_no) filter (where bound_clock) bound_no
         from book where regexp_full_match(stated,'\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?') group by all
     ), found as (
         select source_id,unnest([min(record_no) filter (where context),min(record_no) filter (where untimed),
@@ -994,6 +1002,9 @@ _CHRONOLOGY = """with targets as materialized (
         union select source_id,unnest([first_no,last_no]) from clocks semi join targets using (source_id,member_path,scope,clock)
         union select c.source_id,unnest([c.first_no,c.last_no]) from targets t asof join clocks c
             on c.source_id=t.source_id and c.member_path=t.member_path and c.scope=t.scope and c.clock<t.clock
+        -- An exact clock between midnight and the target can hide an overlapping source hour.
+        union select c.source_id,c.bound_no from targets t asof join (select * from clocks where bound_no is not null) c
+            on c.source_id=t.source_id and c.member_path=t.member_path and c.scope=t.scope and c.clock<=t.clock
     ) select source_id,record_no,false odd from found where record_no is not null
     union all (select source_id,record_no,true from book where not untimed
         and not regexp_full_match(stated,'\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?') limit 1)"""
@@ -1003,8 +1014,9 @@ def _neighbours(case_id, targets):
     """The records ``_balance_change`` answers each target by, as it would by the target's whole book.
 
     What it asks of a book is whether a record without a place or a time is among them, whether they state one time
-    basis, who shares the target's clock, and who stands at the latest clock before it: one witness of each of the
-    first, two of each of the last, are enough. None when a clock is written some other way: then the book is read."""
+    basis, who shares the target's clock, and who stands at the latest clock before it. Include the latest
+    day-bound marker as well: it may occur between two known times even though it sorts before both.
+    None when a clock is written some other way: then the book is read."""
     if not targets:
         return set()
     clock = lambda row: row["trade_time_utc"] or row["trade_time"]
@@ -1093,14 +1105,15 @@ def _balance_change(target, group, *, unlocated=False):
         return datetime.fromisoformat(source["trade_time_utc"] or source["trade_time"])
     stamp = clock(target)
     peers = [item for item in group if clock(item) == stamp]
-    if len(peers) != 1:
+    if len(peers) != 1 or any(item.get("bound_clock") and clock(item).date() == stamp.date() for item in group):
         return {**result, "reason": "posting_order_unknown"}
     earlier = [item for item in group if clock(item) < stamp]
     if not earlier:
         return {**result, "reason": "no_preceding_source_balance"}
     latest = max(map(clock, earlier))
     previous = [item for item in earlier if clock(item) == latest]
-    if len(previous) != 1:
+    if len(previous) != 1 or any(item.get("bound_clock") and clock(item) < latest
+                                 and clock(item).date() == latest.date() for item in group):
         return {**result, "reason": "posting_order_unknown"}
     previous = previous[0]
     before = previous["evidence"]["row"]["balance"]
@@ -1225,6 +1238,76 @@ def paired_outside(case_id, ids):
         [case_id, sorted(set(map(int, ids)))])} if ids else set()
 
 
+def hold_unordered_returns(case_id):
+    """Check the case-wide reversal proposals before the final ledger decisions, in the rebuild transaction.
+
+    A pair across files was proposed on scalar stamps. Only new day-bound readings can veto it here.
+    Keep all prints of both sides together and retain their links for review. Never change the originals.
+    """
+    from . import time_precision
+    if not db.q_raw("select 1 from case_reversals where case_id=? and paired limit 1", [case_id]):
+        return False
+    # Keep unrelated historical pairs out of Python. A case with no affected pair needs no graph of prints.
+    timed = db.q_raw("""
+        with pairs as materialized (
+            select source_id,record_no from case_reversals where case_id=? and paired)
+        select r.source_id,r.record_no,json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+            json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+        from import_records r join pairs p using(source_id,record_no)
+        where r.case_id=? and contains(r.details_json,?)""", [case_id, case_id, table_time_formats.DAY_BOUND_POLICY])
+    limited = {(r["source_id"], r["record_no"]): r for r in timed
+               if json.loads(r["time_evidence"] or "{}").get("policy") == table_time_formats.DAY_BOUND_POLICY}
+    if not limited:
+        return False
+
+    def record(row):
+        return row["source_id"], row["record_no"]
+
+    def partner(row):
+        return row["partner_source"], row["partner_record"]
+
+    def hour(row, unknown):
+        stamp = row["trade_time"]
+        if record(row) not in limited:
+            return stamp.hour if stamp.time() != datetime.min.time() else unknown
+        known = time_precision.bounded_hour(stamp, limited[record(row)])
+        return known if known is not None else unknown
+
+    rows = db.q_raw("""select x.source_id,x.record_no,x.partner_source,x.partner_record,x.flow_id,x.role,
+            f.trade_time,f.trade_time_utc from flows f join case_reversals x
+            on f.id=x.flow_id and f.case_id=x.case_id where x.case_id=? and x.paired""", [case_id])
+    by_record = {record(r): r for r in rows}
+    held = set()
+    for row in rows:
+        if record(row) not in limited and partner(row) not in limited:
+            continue
+        other = by_record.get(partner(row))
+        if not other or not other["trade_time"] or not row["trade_time"]:
+            continue
+        paid, back = (other, row) if row["role"] == "reversal" else (row, other)
+        if (paid["trade_time_utc"] is not None or back["trade_time_utc"] is not None
+                or (paid["trade_time"].date(), hour(paid, 23)) >= (back["trade_time"].date(), hour(back, 0))):
+            held.update((record(row), record(other)))
+    if not held:
+        return False
+    # A repeated print can name the same flow or the same partner record.
+    related = defaultdict(set)
+    for row in rows:
+        for link in (partner(row), row["flow_id"]):
+            related[record(row)].add(link)
+            related[link].add(record(row))
+    todo = list(held)
+    while todo:
+        for key in related[todo.pop()] - held:
+            held.add(key)
+            todo.append(key)
+    positions = sorted(held & by_record.keys())
+    db.x("""update case_reversals set paired=false,role='clock_order' where case_id=? and paired
+            and (source_id,record_no) in (select unnest(?::varchar[]),unnest(?::bigint[]))""",
+         [case_id, *map(list, zip(*positions))])
+    return True
+
+
 def _current_pair(case_id, record, records):
     original = _pair_original(record, records)
     return bool(original and original["flow_id"] not in _effective_ids(case_id, [original["flow_id"]]))
@@ -1242,6 +1325,38 @@ def decorate(case_id, rows):
 _PROJECTED = re.compile(r"account|bank|card|counter|resolution|own_transfer")
 
 
+def _clock_window(case_id, where, params):
+    """Both listings append transaction_time.window last. Adjust only that exact typed, unzoned clause."""
+    if not params or not isinstance(params[-1], datetime):
+        return where, params
+    from . import time_precision
+
+    one = params[-1]
+    limits = [(one, None), (None, one)]
+    if len(params) >= 2 and isinstance(params[-2], datetime):
+        limits.insert(0, (params[-2], one))
+    for start, end in limits:
+        clause, bindings, basis = transaction_time.window(start, end)
+        if basis == "source_wall_clock" and where.endswith(" and " + clause):
+            break
+    else:
+        return where, params
+    inside, outside, partial = time_precision.window_adjustments(case_id, start, end)
+    prefix = where.removesuffix(" and " + clause)
+    if partial:
+        # A single total for a cut through a printed hour would assert a minute. Check the rest of the
+        # user's selection first: an unrelated account or amount must not prevent an exact answer.
+        selection, args, _ = visible_selection(case_id, prefix + " and id in (select unnest(?::bigint[]))",
+                                                [*params[:-len(bindings)], sorted(partial)])
+        if db.q_raw("select 1 from (" + selection + ") limited_rows limit 1", args):
+            from fastapi import HTTPException
+            raise HTTPException(422, "原表的时刻精度不足，无法确定部分流水是否在所选时段内。请按完整小时或整日查询。")
+    if not inside and not outside:
+        return where, params
+    adjusted = f"(({clause} and id not in (select unnest(?::bigint[]))) or id in (select unnest(?::bigint[])))"
+    return prefix + " and " + adjusted, [*params, sorted(outside), sorted(inside)]
+
+
 def visible_selection(case_id, where, params):
     """The records of ``effective_visible_flows as flows`` that meet ``where``, for a reader of their own columns only:
     their SQL, its parameters, and how their totals are read (funds_projection.Financial): from the financial
@@ -1252,6 +1367,7 @@ def visible_selection(case_id, where, params):
     once and in parts, which records meet it; the listing is then read from the records by their ids."""
     from . import scoped_flows
     from .funds_projection import Financial
+    where, params = _clock_window(case_id, where, params)
     case, stated = int(case_id), re.sub(r"\b(?:flows\.)?source_counter_(?:account|name|bank|id)\b", "''", where)
     if not _PROJECTED.search(where):
         return f"select * from source_visible_flows as flows where {where}", params, Financial(
@@ -1528,14 +1644,20 @@ def _asking_rows(case_id, flow_ids=None):
         prints = {*flow_ids, *(row["flow_id"] for row in twins if row["kept_id"] in flow_ids)}
         chosen, scope = [case_id, sorted(prints)], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
                 where case_id=? and flow_id in (select unnest(?::bigint[])))"""
+    # An unresolved cross-file return can change whether each payment counts. Ask it in this
+    # revision only, without putting a later file's question in the original import journal.
     # The journal is read once, here; everything after starts from the few rows found.
     return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,
-                json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') field,
+                case when uncertain then 'status'
+                     else json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') end field,
                 json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
                 case when disposition='unresolved' then
                     try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again
-            from import_records r where case_id=? and contains(details_json,'"{QUESTION}"')
+            from import_records r left join (
+                select case_id,source_id,record_no,true uncertain from case_reversals
+                where not paired and role='clock_order') using(case_id,source_id,record_no)
+            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"'))
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
         ), twins as (
@@ -1694,9 +1816,9 @@ def _answered_rows(case_id):
     return [{**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row", "filename")},
              "currency": row["currency"] or "", "amount": None if row["amount"] is None else format(row["amount"], ".2f"),
              "trade_time": None if row["trade_time"] is None else row["trade_time"].isoformat(sep=" "),
-             "note": ANSWER_CONVENTION, "summary": row["summary"] or "", "direction": answered(row["answer"])}
+             "note": row["told"] or ANSWER_CONVENTION, "summary": row["summary"] or "", "direction": answered(row["answer"])}
             for row in db.q_raw(f"""select r.source_id,r.record_no,r.member_path,r.source_row,p.filename,f.amount,f.currency,f.summary,
-                f.trade_time,json_extract_string(r.details_json,'$.{ANSWER}') answer
+                f.trade_time,json_extract_string(r.details_json,'$.{ANSWER}') answer,json_extract_string(r.details_json,'$.sign_convention') told
             from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
             left join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
             left join flows f on f.case_id=l.case_id and f.id=l.flow_id
@@ -1871,7 +1993,9 @@ def reversal_counts(case_id):
         select count(*) n, count(*) filter (where starts_with(
                 json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}'),'{TAKEN_BACK}')) taken
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
-        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_STILL_SUSPECT}""",
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_STILL_SUSPECT}
+          and not exists(select 1 from case_reversals x where x.case_id=r.case_id and x.source_id=r.source_id
+                         and x.record_no=r.record_no and x.role='clock_order')""",
         [case_id])[0]
     suspected = found["n"] - found["taken"] + db.q_raw(
         "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]
@@ -1886,7 +2010,7 @@ def reversal_counts(case_id):
 
 
 _QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号",
-                      "party": "对方账号"}
+                      "party": "对方账号", "unit": "金额单位"}
 
 
 def _subject(field):
@@ -1944,6 +2068,9 @@ def direction_question_note(case_id, flow_id):
     """The explanation the yellow dot opens: the original row, its cells and why, and a possible reversal besides."""
     from . import case_reversals, counterparty_copies
     if across := case_reversals.note(case_id, flow_id):
+        if db.q_raw("""select 1 from case_reversals where case_id=? and flow_id=?
+                       and not paired and role='clock_order' limit 1""", [case_id, int(flow_id)]):
+            return "两份原表的时刻不能证明原交易在冲正之前，两条分别计入，待核对。"
         return across
     named = counterparty_copies.note(case_id, flow_id)
     return " ".join(filter(None, (_question_note(case_id, flow_id), named))) or None
@@ -2003,7 +2130,9 @@ def reversal_suspect_note(case_id, flow_id):
             return None
         question = json.loads(details[PARTY_FIELD])
         cells = "、".join(f"第 {cell['column']} 列{cell['heading']}「{cell['raw']}」" for cell in question["cells"])
-        open_part = "这几列的内容待判定" if any(cell.get("role") == "beside" for cell in question["cells"]) else "对方号码待判定"
+        roles = {cell.get("role") for cell in question["cells"]}
+        open_part = ("这几列的内容待判定" if "beside" in roles else "本方待判定" if "own" in roles
+                     else "完整号码待核对" if "damaged" in roles else "对方号码待判定")
         return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。本行金额和方向照常计入，{open_part}。"
     reason = details.get(SUSPECT_REASON_FIELD, "")
     if reason.startswith(TAKEN_BACK):

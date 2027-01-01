@@ -160,7 +160,7 @@ def test_a_registered_retry_remains_held_until_review_of_the_original_minute(
     updated = complete(client, cid, fresh)
     assert updated["stage"] == "done"
     cold_reopen(database)
-    assert amounts() == current and receipt(database, cid)[key] == "return-interval-v2"
+    assert amounts() == current and receipt(database, cid)[key] == "return-interval-v3"
     assert not status(client, cid)["needs_review"]
     assert not upgrade_reread.run_pending()["reread"]
     assert client.delete(f"/api/batches/{updated['result']['batch_id']}", params={"case_id": cid}).status_code == 200

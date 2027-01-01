@@ -538,14 +538,16 @@ def test_a_table_scale_without_one_distinct_original_amount_column_holds_the_reg
 @pytest.mark.parametrize("note,where", [("本行开具的各笔流水金额以万元列示", "表尾"),
                                        ("导出金额 = 原值 ÷ 100", "表尾"),
                                        ("Amounts in billions of CNY", "表尾")])
-def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, database, make_case, note, where):
+def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, database, make_case, monkeypatch, note, where):
     raw = astra_table(note, where)
     cid = make_case("Synthetic R1 ambiguous scale")
-    with unit_statement_reading.reading(False):
-        view = preview(client, cid, raw)
-    _former(database, view)
-    job = complete(client, cid, view)
-    assert (job["stage"], job["error_code"]) == ("error", unit_statement_reading.REPREVIEW), job
+    with monkeypatch.context() as older:
+        older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
+        with unit_statement_reading.reading(False):
+            view = preview(client, cid, raw)
+        _former(database, view)
+        job = complete(client, cid, view)
+        assert (job["stage"], job["error_code"]) == ("error", unit_statement_reading.REPREVIEW), job
     view = preview(client, cid, raw)
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 0, job
@@ -651,7 +653,7 @@ def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, data
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
     after = complete(client, cid, preview(client, cid, raw))
     assert after["stage"] == "done" and after["result"]["ok"] == 4
-    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v6"
+    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v7"
 
 
 @pytest.mark.parametrize("other,accepted", [
@@ -752,7 +754,7 @@ def test_v3_a_booked_table_can_be_found_by_what_was_let_go(client, database, mak
     job = complete(client, cid, preview(client, cid, bank_table([NOTICE + "漏万", "", NOTICE + "合成货款3万元"])))
     assert job["result"]["ok"] == 130
     found = database.q("select r.source_row from import_records r join import_sources s using (case_id, source_id) "
-                       "where s.readings_json like '%unit-statement-reading-v6%' "
+                       "where s.readings_json like '%unit-statement-reading-v7%' "
                        "and r.details_json like '%余额请以账户余额为主/%' order by 1")
     assert [row["source_row"] for row in found] == [2, 4]
 

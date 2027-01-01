@@ -87,6 +87,14 @@ def _reset_first_screen():
 
 
 @pytest.fixture
+def remark_headings_left_open(monkeypatch):
+    """Leave a heading that plainly names a remark (业务附言, 交易摘要信息) to the models, as before reading 25, which reads each
+    of them by rule: how their answer about a column is asked for, proved and kept is tested on such a heading."""
+    from app import table_structure_reading
+    monkeypatch.setattr(table_structure_reading, "remark_heading", lambda _name: False)
+
+
+@pytest.fixture
 def former_amount_sign_reading(monkeypatch):
     """Import tables as releases before 2026-12-04 did: a negative is a no-money
     source observation. Old cases keep such observations (they are not

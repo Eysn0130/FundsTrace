@@ -32,6 +32,7 @@ from pathlib import Path
 import duckdb
 
 from .. import counterparty, counterparty_copies, db, duckdb_engine, funds_projection, rar_archive, source_ledger, table_import, table_time_formats, time_precision
+from .. import time_range_projection, transaction_time
 from . import canvas_sums, case_database_check as check, case_money_guard, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
@@ -224,7 +225,7 @@ DESCRIPTIONS = {
     "ledger_rows": ("本案生效观察，每个 flow_no 一行、只有一个方向。登记值，来源仅列首选项。同笔两侧可能都在", {
         "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "内部观察号，用于下钻，银行交易流水号见 trade_no",
         "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
-        "time": "登记本地时间，缺时退到 UTC，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
+        "time": "登记本地时间，缺时退到 UTC。只写小时的时点为空，可按整小时查，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
         "payer_bank": "付款方开户行，原件所写，没写才由账户资料补", "payer_bank_basis": "原件没写付款方开户行时记“由账户资料补”，否则为空", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
@@ -239,7 +240,7 @@ DESCRIPTIONS = {
         "file": "材料名", "sheet": "成员路径", "header_row": "已登记表头行，可空", "src_row": "物理行",
         "disposition": "imported 入账、duplicate 重复支持、review 或 unresolved 待核等",
         "reason_code": "处置原因码", "source_time": "本行交易时钟，未核明为空",
-        "time_precision": "date 日期、date_or_midnight 午夜未定、minute 分、second 秒、fraction 小数秒、空未知"}),
+        "time_precision": "date 日期、date_or_midnight 午夜未定、hour 小时、minute 分、second 秒、fraction 小数秒、空未知"}),
     "pending_members": ("待核组每成员一行，按 kind 和 group_key 找整组，再按 flow_no 查观察。成员间不一定能配对", {
         "flow_no": "观察号", "kind": "mirror 双边、same_side 同侧、event 事件",
         "group_key": "组号", "side": "双边角色", "candidates_complete": "组内候选是否列全，空未知，不能证明组外无竞争"}),
@@ -340,6 +341,7 @@ class Snapshot:
     has_reread_holds: bool = False
     stopped: threading.Event = field(default_factory=threading.Event)  # The running read is out of time.
     carrier_stamps: dict = field(default_factory=dict, repr=False)
+    has_ranges: bool = False
 
     def clocks(self, flows=None):
         """Before the clock columns of `source_records` are used, under `lock`: of a large case they are read when asked for."""
@@ -475,10 +477,19 @@ def _source_record(row, documents):
     header = scope if scope and scope.isdecimal() and 0 < int(scope) < int(row["src_row"]) else None
     row.update(header_row=header, source_time=None, time_precision=None)
     registered, profile = row.pop("registered_time"), row.pop("parser_version")
-    if not registered or not document or not header or locator["time_evidence_limited"]:
+    if not registered:
         return
     try:
         stamp = dt.datetime.fromisoformat(registered)
+        if row.get("day_bound"):
+            # These clocks never went through the scalar reader. An opaque or limited
+            # clock still identifies its registered day, never a minute or an instant.
+            if stamp.tzinfo is None and stamp.time() == dt.time.min:
+                low, high = transaction_time.printed_range(stamp, locator)
+                row.update(earliest=low, latest=high, time_precision="hour" if low.hour == high.hour else "date")
+            return
+        if not document or not header or locator["time_evidence_limited"]:
+            return
         precision = _registered_clock(locator, document, header, stamp, profile)
         if precision:
             row.update(source_time=str(stamp), time_precision=precision)
@@ -538,11 +549,13 @@ def _together(counts):
     return groups
 
 
-def _clocks(connection, documents, flows=None, stop=lambda: False):
+def _clocks(connection, documents, flows=None, stop=lambda: False, *, day_bound=False):
     """Read the clock columns of `source_records` from the registered cells, for these flows or (None) all that are left.
     `stop` is asked between rows: interrupting the connection ends a statement, not the reading of the cells."""
     import pandas as pd
     chosen, params = ("where flow_no in (select unnest(?::bigint[]))", [flows]) if flows is not None else ("", [])
+    if day_bound:
+        chosen, params = "where " + time_range_projection.DAY_BOUND, [table_time_formats.DAY_BOUND_POLICY] * 2
     names = ["source_id", "record_no", "sheet", "src_row", "parser_version", "registered_time", "time_evidence", "time_evidence_limited", "header_scope"]
     while True:
         rows = [dict(zip(names, row)) for row in connection.execute(
@@ -552,12 +565,16 @@ def _clocks(connection, documents, flows=None, stop=lambda: False):
         for row in rows:
             if stop():
                 raise duckdb.InterruptException("stopped")
+            row["day_bound"] = day_bound
             _source_record(row, documents)
-        connection.register("incoming", pd.DataFrame([[row[name] if row[name] is None else str(row[name]) for name in (
-            "source_id", "record_no", "header_row", "source_time", "time_precision")] for row in rows],
-            columns=["source_id", "record_no", "header_row", "source_time", "time_precision"], dtype=object))
+        columns = ["source_id", "record_no", "header_row", "source_time", "time_precision"]
+        if day_bound:
+            columns += ["earliest", "latest"]
+        connection.register("incoming", pd.DataFrame([[None if row.get(name) is None else str(row[name]) for name in columns]
+            for row in rows], columns=columns, dtype=object))
         try:
-            connection.execute("""update source_records s set header_row=i.header_row::bigint,source_time=i.source_time::timestamp,time_precision=i.time_precision
+            bounds = ",_source_time_lo=i.earliest::timestamp,_source_time_hi=i.latest::timestamp" if day_bound else ""
+            connection.execute(f"""update source_records s set header_row=i.header_row::bigint,source_time=i.source_time::timestamp,time_precision=i.time_precision{bounds}
                 from incoming i where s.source_id=i.source_id and s.record_no=i.record_no::bigint""")
             connection.execute("delete from record_clocks c using incoming i where c.source_id=i.source_id and c.record_no=i.record_no::bigint")
         finally:
@@ -696,6 +713,7 @@ def build(case_id, *, store="memory"):
     try:
         _bound(connection, _memory_budget())
         revision, registry, documents, held, stamps = _load(connection, case_id)
+        ranges = time_range_projection.prepare(connection, lambda: _clocks(connection, documents, day_bound=True))
         if not (later := connection.execute("select count(*) from ledger_rows").fetchone()[0] > LARGE):
             _clocks(connection, documents)
         if path is not None:
@@ -713,7 +731,8 @@ def build(case_id, *, store="memory"):
         if isinstance(error, duckdb.OutOfMemoryException):
             raise SnapshotError("memory", "本案流水太多，超出内存上限，没有读成。") from None
         raise
-    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry, documents, later, has_reread_holds=held, carrier_stamps=stamps)
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started, registry,
+                    documents, later, has_reread_holds=held, carrier_stamps=stamps, has_ranges=ranges)
 
 
 def _registry(case_id):
@@ -910,16 +929,21 @@ def written_midnights(snap, stamps):
         return time_precision.written_midnights(snap.case_id, stamps) if analysis_snapshot.revision(snap.case_id) == snap.revision else set()
 
 
-def bare_days(snap):
+def bare_days(snap, *, projected=False):
     """The midnights of the case that stand for a day whose clock is unknown, read under `lock`: those of a record
     whose original proves no instant (`utc_time`) and does not write the midnight out among other clocks
     (`written_midnights`)."""
-    if "bare days" not in snap.kept:
+    # A checked SELECT has already removed the scalar of a day-bound
+    # reading. Its marker must not hide another row's written midnight.
+    masked = projected and snap.has_ranges
+    key = "scalar bare days" if masked else "bare days"
+    if key not in snap.kept:
         bare = dict(snap.connection.execute(
-            """select flow_no,"time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")""").fetchall())
+            """select flow_no,"time" from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")"""
+            + (" and _time_lo is null" if masked else "")).fetchall())
         written = written_midnights(snap, bare)
-        snap.kept["bare days"] = frozenset(when for flow, when in bare.items() if flow not in written)
-    return snap.kept["bare days"]
+        snap.kept[key] = frozenset(when for flow, when in bare.items() if flow not in written)
+    return snap.kept[key]
 
 
 _BUCKETS = frozenset({"date_trunc", "datetrunc", "time_bucket"})
@@ -1025,7 +1049,7 @@ def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue, 
 
 
 @contextmanager
-def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
+def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES, *, guard_totals=False):
     """One serialized read, including any trusted grouping over the checked selection. `tables` are the only
     ones the statement may read: the case's own, or those of another locked connection built like a snapshot."""
     with snap.lock:
@@ -1049,8 +1073,16 @@ def checked_read(snap, sql, timeout=TIMEOUT_SECONDS, tables=TABLES):
         timer = threading.Thread(target=stop, daemon=True, name="case-query-limit")
         timer.start()
         try:
-            if "source_records" in sql.lower():
+            if "source_records" in checked.tables:
                 snap.clocks()  # Stopped, it goes on from there the next time.
+            if guard_totals:
+                currencies, folded = snap.connection.execute(
+                    """select list(distinct coalesce(currency,'') order by coalesce(currency,'')),
+                       count(fact_key)>count(distinct fact_key) from ledger_rows""").fetchone()
+                if refused := case_money_guard.refusal(checked.tree, currencies or (), folded):
+                    raise QueryError("total", refused)
+            if snap.has_ranges:
+                checked = time_range_projection.project(snap.connection, checked, DESCRIPTIONS)
             yield checked
             check_support(snap)
         except check.Rejected as refused:
@@ -1084,14 +1116,8 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
     With `guard_totals`, a total mixing currencies or counting a payment twice is refused. `shown(column,
     text)` turns each text value into what the reader may see of it (a background review:
     `case_database_review._seen`). With `days_alone`, for a text that goes to a person, an unknown time of day is
-    left out (`bare_days`); `rows` keeps the registered values."""
-    with checked_read(snap, sql, timeout, tables) as checked:
-        if guard_totals:
-            currencies, folded = snap.connection.execute(
-                """select list(distinct coalesce(currency,'') order by coalesce(currency,'')),
-                   count(fact_key)>count(distinct fact_key) from ledger_rows""").fetchone()
-            if refused := case_money_guard.refusal(checked.tree, currencies or (), folded):
-                raise QueryError("total", refused)
+    left out (`bare_days`). A printed interval has no scalar payment time in either result."""
+    with checked_read(snap, sql, timeout, tables, guard_totals=guard_totals) as checked:
         # Fixed order: the statement's own ORDER BY, else every column left to right.
         cursor = check.execute(snap.connection, checked, None if checked.ordered else "select * from (select 1) order by all")
         columns = [d[0] for d in cursor.description]
@@ -1106,7 +1132,7 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
         more = total > COUNT_LIMIT
         # Only the case's own tables hold registered records a row can name.
         known = _known_records(snap.connection, columns, kept) if tables is TABLES else None
-        days = bare_days(snap) if days_alone and any(isinstance(value, dt.datetime) for row in kept for value in row) else ()
+        days = bare_days(snap, projected=True) if days_alone and any(isinstance(value, dt.datetime) for row in kept for value in row) else ()
     clue = leads_only or known is None
     written = kept
     if days:

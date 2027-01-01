@@ -9,7 +9,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from app import table_import, table_structure_reading
+from app import table_amount_sign, table_import, table_structure_reading
 from app.services import upgrade_reread
 from test_amount_spellings import _case, _commit
 from test_cross_source_support import register
@@ -49,8 +49,12 @@ def before(monkeypatch, database=None):
                        lambda: bool(table_structure_reading.active()) and table_structure_reading._since(15))
         yield
     if database is not None:
-        database.x("""update import_sources set readings_json=replace(readings_json,
-            'amount-sign-reading-v29','amount-sign-reading-v28')""")
+        current = table_amount_sign.READING
+        assert current != "amount-sign-reading-v28"
+        assert database.q_raw("select 1 from import_sources where contains(readings_json, ?)", [current])
+        database.x("""update import_sources set readings_json=replace(readings_json, ?, 'amount-sign-reading-v28')
+            where contains(readings_json, ?)""", [current, current])
+        assert not database.q_raw("select 1 from import_sources where readings_json is null or not contains(readings_json,'amount-sign-reading-v28')")
 
 
 def times(client, cid):

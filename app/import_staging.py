@@ -245,6 +245,7 @@ def json_default(value):
 # engine/cache beside the application's DuckDB connection.
 PLAN_CHUNK = 128
 PLAN_CHUNK_BYTES = 2 * 1024 * 1024
+_SHORT_BINDING = 256
 # Only a small set of case-dependent edits may keep SQLite before-images in memory.
 PREVIEW_EDIT_LIMIT = 8192
 
@@ -300,8 +301,8 @@ def _encode_value(value):
     return json.dumps(_wire(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _decode_value(value):
-    if _native is not None:
+def _decode_value(value, *, tried_native=False):
+    if _native is not None and not tried_native:
         try:
             return _native.decode_value(value)
         except _native.Declined:
@@ -309,8 +310,13 @@ def _decode_value(value):
     return _unwire(json.loads(value))
 
 
-def _pack_value(value):
+def _pack_value(value, writer=None):
     raw = _encode_value(value)
+    if writer is not None:
+        try:
+            return writer.pack(raw)
+        except _native.Declined:
+            pass
     return len(raw).to_bytes(8, "big") + _compress(raw)
 
 
@@ -326,19 +332,66 @@ def _unpack_value(payload):
     return raw
 
 
+def _occurrence_fields(kind, fields):
+    """A derived overlay cannot supply financial facts or arbitrary notes."""
+    _validate(fields)
+    if kind == "records":
+        valid = fields.keys() == {"occurrence_scope"}
+    else:
+        valid = "_occurrence_scope" in fields and fields.keys() <= {"_occurrence_key", "_occurrence_scope"}
+    if not valid:
+        raise ValueError("invalid staged occurrence binding")
+    return fields
+
+
+def _read_binding(kind, text):
+    # Use the flat string codec without interning unchecked overlay keys.
+    # On a refusal, json.loads must see the original SQLite value and type.
+    if _native is not None and type(text) is str and len(text) <= _SHORT_BINDING:
+        try:
+            raw = text.encode("utf-8")
+            fields = _native.decode_notes(raw, False)
+        except (_native.Declined, UnicodeEncodeError):
+            pass
+        else:
+            return _occurrence_fields(kind, fields), len(raw)
+    return _occurrence_fields(kind, json.loads(text)), len(text.encode("utf-8"))
+
+
 class _TrackedDict(dict):
     """Ordinary mutable parser facts with bounded, write-back dirty tracking."""
-    def __init__(self, value, changed, ensure):
-        self._changed = changed
-        self._ensure = ensure
-        super().__init__(value)
+    __slots__ = ("_identity", "_staged_store", "_staged_size", "_staged_binding",
+                 "_staged_binding_size", "_staged_details_version", "__weakref__")
+
+    @property
+    def _staged_identity(self):
+        return self._identity
+
+    def _ensure(self):
+        store = self._staged_store()
+        if store is None or store._live.get(self._identity) is not self:
+            raise ValueError("staged import plan is closed")
+        store._check()
+        return store
+
+    def _changed(self):
+        store = self._ensure()
+        store._edited(*self._identity)
+        if self._identity not in store._dirty:
+            store._dirty_bytes += self._staged_size
+        store._dirty[self._identity] = self
+        store.peak_dirty_records = max(store.peak_dirty_records, len(store._dirty))
+        store.peak_dirty_input_bytes = max(store.peak_dirty_input_bytes, store._dirty_bytes)
+        if len(store._dirty) >= PLAN_CHUNK or store._dirty_bytes >= PLAN_CHUNK_BYTES:
+            store.flush()
 
     def __getitem__(self, key):
-        value = super().__getitem__(key)
+        value = dict.__getitem__(self, key)
         return _TrackedChild(self, value) if isinstance(value, dict) else value
 
     def get(self, key, default=None):
-        return self[key] if key in self else default
+        value = dict.get(self, key, default)
+        return _TrackedChild(self, value) if isinstance(value, dict) and key in self else value
 
     def items(self):
         return ((key, self[key]) for key in self)
@@ -348,6 +401,9 @@ class _TrackedDict(dict):
 
     def copy(self):
         return {key: self[key] for key in self}
+
+    def __copy__(self):
+        return self.copy()
 
     def __setitem__(self, key, value):
         self._ensure()
@@ -362,6 +418,16 @@ class _TrackedDict(dict):
     def update(self, *args, **kwargs):
         for key, value in dict(*args, **kwargs).items():
             self[key] = value
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+    def popitem(self):
+        self._ensure()
+        item = dict.popitem(self)
+        self._changed()
+        return item
 
     def pop(self, key, *default):
         self._ensure()
@@ -391,6 +457,8 @@ class _TrackedDict(dict):
 
 class _TrackedChild(MutableMapping):
     """A retained notes alias keeps its root alive without a root/child cycle."""
+    __slots__ = "_owner", "_value"
+
     def __init__(self, owner, value):
         self._owner, self._value = owner, value
     def __getitem__(self, key):
@@ -420,9 +488,16 @@ if _native is not None:
     _native.configure_staged([PackedDetails, _TrackedChild])
 
 
-def _dispose_plan(connection, directory):
+def _dispose_plan(connection, directory, readers):
+    # sqlite3_close_v2 defers closing the file until all stepped statements
+    # are finalized. A caller can pause a generator across cancellation.
+    # Release the cursors first, while their connection is still valid.
     try:
-        connection.close()
+        try:
+            while readers:
+                readers.pop().close()
+        finally:
+            connection.close()
     finally:
         directory.cleanup()
         _in_use.discard(os.path.basename(directory.name))
@@ -468,6 +543,14 @@ def remove_left_scratch():
             diagnostics.record("import_scratch_left", error=error)
 
 
+class _Scan:
+    """The last delivered positions, without retaining a generator or its rows."""
+    def __init__(self, kind, partner):
+        self.kind, self.partner = kind, partner
+        self.position = self.other = None
+        self.restart = False
+
+
 class PlanStore:
     """Complete replayable plan; Python residency is limited to working chunks.
 
@@ -499,13 +582,18 @@ class PlanStore:
                 connection.close()
             directory.cleanup()
             raise
-        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory)
+        self._readers = set()
+        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory, self._readers)
         self._closed = False
         self._dirty = OrderedDict()
         self._bindings = OrderedDict()
         self._binding_bytes = 0
         self._cache = OrderedDict()
         self._live = weakref.WeakValueDictionary()
+        self._owner = weakref.ref(self)
+        self._scans = set()
+        self._reader = None
+        self._record_binding = None
         self._counts = {}
         self._read_bytes = 0
         self._sizes = {}
@@ -533,6 +621,15 @@ class PlanStore:
     def _check(self):
         if self._closed:
             raise ValueError("staged import plan is closed")
+
+    def _edited(self, kind, position=None):
+        # SQLite may already have stepped to the next row. Discard that
+        # lookahead if an edit could affect an unread position or its join.
+        for scan in self._scans:
+            if kind == scan.kind and (position is None or position > scan.position):
+                scan.restart = True
+            elif kind == scan.partner and (kind != "records" or position is None or position != scan.other):
+                scan.restart = True
 
     def sequence(self, kind):
         return StagedSequence(self, kind)
@@ -588,21 +685,27 @@ class PlanStore:
         self._con.execute("pragma cache_spill=off")
         self._preview_left = PREVIEW_EDIT_LIMIT, MEMORY_PAYLOAD_BYTES
         before, counts, original_stats = plan.copy(), self._counts.copy(), stats.copy()
-        yield
-        self.flush()
-        if self._preview_left is not None:
-            self._con.rollback()
-            # No decoded case-bound record or live alias may supply a cached read.
-            self._live = weakref.WeakValueDictionary()
-            self._cache.clear()
-            self._sizes.clear()
-            self._read_bytes = 0
-            self._counts = counts
-            plan.clear()
-            plan.update(before)
-            stats.clear()
-            stats.update(original_stats)
-        self._finish_preview()
+        try:
+            yield
+            self.flush()
+        finally:
+            if not self._closed and self._preview_left is not None:
+                self._con.rollback()
+                # A failing consumer can leave changes in the Python buffers too.
+                self._dirty.clear()
+                self._dirty_bytes = 0
+                self._bindings.clear()
+                self._binding_bytes = 0
+                # Replacing the registry invalidates suspended scans and compact
+                # snapshots as well as any retained row or nested alias.
+                self._live = weakref.WeakValueDictionary()
+                self._clear_reads()
+                self._counts = counts
+                plan.clear()
+                plan.update(before)
+                stats.clear()
+                stats.update(original_stats)
+                self._finish_preview()
 
     def _finish_preview(self):
         if self._preview_left is not None:
@@ -642,6 +745,11 @@ class PlanStore:
                 self._apply_member_details(item)
         # Existing external aliases remain live; do not retain their newly
         # materialized notes under the old, smaller cache-byte accounting.
+        self._clear_reads()
+
+    def _clear_reads(self):
+        self._reader = None
+        self._record_binding = None
         self._cache.clear()
         self._sizes.clear()
         self._read_bytes = 0
@@ -657,50 +765,53 @@ class PlanStore:
         cached = self._live.get(identity)
         if cached is not None:
             return cached
-        raw = _unpack_value(payload)
-        size = len(raw)
+        decoded = None
+        if _native is not None and type(payload) is bytes:
+            try:
+                # Don't allocate a reader just to discard it for a large item.
+                if self._reader is None and int.from_bytes(payload[:8], "big") <= _native.StagedReader.MAX_SIZE:
+                    self._reader = _native.StagedReader()
+                if self._reader is not None:
+                    decoded = self._reader.read(payload, MAX_SPOOL_BYTES, kind == "records")
+            except _native.Declined:
+                self._reader = None
+        if decoded is None:
+            # Recheck the entire envelope on a refusal. For small values the
+            # fused reader already tried the same native tagged-value decoder.
+            raw = _unpack_value(payload)
+            size = len(raw)
+            attempted = _native is not None and type(payload) is bytes and size <= _native.StagedReader.MAX_SIZE
+        else:
+            size, value = decoded
         self.decoded_bytes += size
         self.decode_calls += 1
-        value = _decode_value(raw)
-        owner = weakref.ref(self)
-        def ensure():
-            store = owner()
-            if store is None or store._live.get(identity) is not result_ref():
-                raise ValueError("staged import plan is closed")
-            store._check()
-        def changed():
-            store = owner()
-            if store is None:
-                raise ValueError("staged import plan is closed")
-            store._check()
-            current = result_ref()
-            if current is None:
-                raise ValueError("staged import value is unavailable")
-            if identity not in store._dirty:
-                store._dirty_bytes += size
-            store._dirty[identity] = current
-            store.peak_dirty_records = max(store.peak_dirty_records, len(store._dirty))
-            store.peak_dirty_input_bytes = max(store.peak_dirty_input_bytes, store._dirty_bytes)
-            if len(store._dirty) >= PLAN_CHUNK or store._dirty_bytes >= PLAN_CHUNK_BYTES:
-                store.flush()
-        result = _TrackedDict(value, changed, ensure)
-        result._staged_identity = identity
-        result._staged_store = owner
-        result._staged_binding = _validate(json.loads(binding)) if binding else {}
-        expected_fields = {"occurrence_scope"} if kind == "records" else {"_occurrence_key", "_occurrence_scope"}
-        required_field = "occurrence_scope" if kind == "records" else "_occurrence_scope"
-        if binding and (required_field not in result._staged_binding or not set(result._staged_binding) <= expected_fields):
-            raise ValueError("invalid staged occurrence binding")
-        result._staged_binding_size = len(binding.encode("utf-8")) if binding else 0
+        result = _TrackedDict(_decode_value(raw, tried_native=attempted) if decoded is None else value)
+        result._identity = identity
+        result._staged_store = self._owner
         result._staged_details_version = details_version
+        result._staged_binding = None
+        result._staged_binding_size = 0
+        if binding:
+            # A journal overlay has exactly one text field. Retain one short
+            # validated spelling and its immutable value, never a mutable alias.
+            journal = kind == "records" and type(binding) is str
+            previous = self._record_binding
+            if journal and previous is not None and binding == previous[0]:
+                result._staged_binding = {"occurrence_scope": previous[1]}
+                result._staged_binding_size = previous[2]
+            else:
+                fields, length = _read_binding(kind, binding)
+                result._staged_binding, result._staged_binding_size = fields, length
+                if journal and length <= _SHORT_BINDING:
+                    self._record_binding = binding, fields["occurrence_scope"], length
         if kind == "records" and details_version < self._details_version:
             self._apply_member_details(result)
-            size += self._member_details_sizes[value["member_path"]]
-        if result._staged_binding:
+            size += self._member_details_sizes[dict.__getitem__(result, "member_path")]
+        if binding:
             target = dict.__getitem__(result, "details") if kind == "records" else result
             dict.update(target, result._staged_binding)
-            size += len(binding.encode("utf-8"))
-        result_ref = weakref.ref(result)
+            size += result._staged_binding_size
+        result._staged_size = size
         self._live[identity] = result
         self._cache[identity] = result
         self._sizes[identity] = size
@@ -708,9 +819,24 @@ class PlanStore:
         while len(self._cache) > 1 and (len(self._cache) > PLAN_CHUNK or self._read_bytes > PLAN_CHUNK_BYTES):
             key, _value = self._cache.popitem(last=False)
             self._read_bytes -= self._sizes.pop(key)
-        self.peak_read_records = max(self.peak_read_records, len(self._cache))
-        self.peak_read_bytes = max(self.peak_read_bytes, self._read_bytes)
+        if len(self._cache) > self.peak_read_records:
+            self.peak_read_records = len(self._cache)
+        if self._read_bytes > self.peak_read_bytes:
+            self.peak_read_bytes = self._read_bytes
         return result
+
+    def _resize(self, item, size):
+        # Another edit must be charged for its actual input, including growth
+        # since the initial decode. An evicted alias still has a dirty budget.
+        identity = item._staged_identity
+        item._staged_size = size
+        if identity in self._cache:
+            self._read_bytes += size - self._sizes[identity]
+            self._sizes[identity] = size
+            while len(self._cache) > 1 and self._read_bytes > PLAN_CHUNK_BYTES:
+                key, _value = self._cache.popitem(last=False)
+                self._read_bytes -= self._sizes.pop(key)
+            self.peak_read_bytes = max(self.peak_read_bytes, self._read_bytes)
 
     def bind_occurrence_fields(self, item, fields):
         """Store small derived bindings separately from immutable source payloads.
@@ -720,22 +846,22 @@ class PlanStore:
         the same behavior as an ordinary list plan.
         """
         self._check()
+        if item._ensure() is not self:
+            raise ValueError("item belongs to another staged plan")
         identity = item._staged_identity
+        _occurrence_fields(identity[0], fields)
         if identity in self._dirty:
             self.flush()
         target = dict.__getitem__(item, "details") if identity[0] == "records" else item
-        dict.update(target, fields)
-        item._staged_binding.update(fields)
-        encoded = json.dumps(item._staged_binding, ensure_ascii=False, separators=(",", ":"))
+        # Finish encoding before changing either the live alias or its overlay.
+        binding = dict(item._staged_binding or {})
+        binding.update(fields)
+        encoded = json.dumps(binding, ensure_ascii=False, separators=(",", ":"))
         encoded_size = len(encoded.encode("utf-8"))
-        if identity in self._cache:
-            delta = encoded_size - item._staged_binding_size
-            self._sizes[identity] += delta
-            self._read_bytes += delta
-            while len(self._cache) > 1 and self._read_bytes > PLAN_CHUNK_BYTES:
-                key, _value = self._cache.popitem(last=False)
-                self._read_bytes -= self._sizes.pop(key)
-            self.peak_read_bytes = max(self.peak_read_bytes, self._read_bytes)
+        dict.update(target, fields)
+        item._staged_binding = binding
+        self._edited(*identity)
+        self._resize(item, item._staged_size + encoded_size - item._staged_binding_size)
         item._staged_binding_size = encoded_size
         previous = self._bindings.get(identity, "")
         self._binding_bytes += encoded_size - len(previous.encode("utf-8"))
@@ -758,8 +884,9 @@ class PlanStore:
             return
         self._prepare_write()
         values = []
+        writer = _native.StagedWriter() if _native is not None else None
         for (kind, position), item in self._dirty.items():
-            payload = _pack_value(item)
+            payload = _pack_value(item, writer)
             self.update_encoded_bytes += len(payload)
             values.append((payload, item.get("member_path", ""), item.get("disposition", ""),
                            item.get("record_no", item.get("_source_row", position)),
@@ -768,8 +895,10 @@ class PlanStore:
             self._preview_edit(len(values), max(self._dirty_bytes, sum(len(row[0]) for row in values)))
         self._con.executemany("update items set payload=?,member=?,disposition=?,number=?,details_version=?,binding=null where kind=? and position=?", values)
         self.write_batches += 1
-        for item in self._dirty.values():
-            item._staged_binding.clear()
+        for item, row in zip(self._dirty.values(), values, strict=True):
+            item._staged_binding = None
+            item._staged_binding_size = 0
+            self._resize(item, int.from_bytes(row[0][:8], "big"))
         self._dirty.clear()
         self._dirty_bytes = 0
 
@@ -783,8 +912,7 @@ class PlanStore:
         self._bindings.clear()
         self._binding_bytes = 0
         self._dirty.clear()
-        self._cache.clear()
-        self._sizes.clear()
+        self._clear_reads()
         self._live.clear()
         self._member_details.clear()
         self._member_details_sizes.clear()
@@ -812,13 +940,13 @@ class RowFacts(Mapping):
     their field names, and rows near one another their accounts and names.
     ``update`` writes the plan's own row and is the only way to change one.
     """
-    __slots__ = "_rows", "_position", "_places", "_values"
+    __slots__ = "_at", "_position", "_places", "_values"
 
-    def __init__(self, rows, position, places, values):
-        self._rows, self._position, self._places, self._values = rows, position, places, values
+    def __init__(self, at, position, places, values):
+        self._at, self._position, self._places, self._values = at, position, places, values
 
     def update(self, values):
-        row = self._rows.at(self._position)
+        row = self._at(self._position)
         row.update(values)
         self._places = {name: place for place, name in enumerate(row)}
         self._values = tuple(dict.values(row))
@@ -844,6 +972,13 @@ def row_facts(rows):
     """Every staged row as ``RowFacts``; a plan held in memory stays as it is."""
     if not isinstance(rows, StagedSequence):
         return rows
+    live, kind = rows.store._live, rows.kind
+
+    def at(position):
+        if rows.store._live is not live or rows.kind != kind:
+            raise ValueError("staged import value is unavailable")
+        return rows.at(position)
+
     shapes, met, facts = {}, {}, []
     for row in rows:
         names = tuple(row)
@@ -852,43 +987,84 @@ def row_facts(rows):
             places = shapes[names] = {name: place for place, name in enumerate(names)}
         if len(met) > 4096:
             met.clear()
-        facts.append(RowFacts(rows, row._staged_identity[1], places, tuple([met.setdefault(value, value) if type(value) is str else value
+        facts.append(RowFacts(at, row._staged_identity[1], places, tuple([met.setdefault(value, value) if type(value) is str else value
                                                              for value in dict.values(row)])))
     return facts
 
 
 class StagedSequence(Sequence):
+    """A scan and every row it publishes belong to one fixed store and kind."""
     def __init__(self, store, kind):
-        self.store, self.kind = store, kind
+        self._store, self._kind = store, kind
         self._last_record = -1
+
+    @property
+    def store(self):
+        return self._store
+
+    @property
+    def kind(self):
+        return self._kind
 
     def __len__(self):
         self.store._check()
         return self.store._counts.get(self.kind, 0)
 
-    def __iter__(self):
+    def _scan(self, query, args, *, order="position", partner=None):
         store = self.store
         store.flush()
-        store.read_queries += 1
-        cursor = store._con.execute("select position,payload,details_version,binding from items where kind=? order by position", (self.kind,))
+        live = store._live
+        scan = _Scan(self.kind, partner)
+        store._scans.add(scan)
         try:
-            for position, payload, version, binding in cursor:
-                store._check()
-                yield store._track(self.kind, position, payload, version, binding)
+            while True:
+                store.read_queries += 1
+                if scan.position is None:
+                    cursor = store._con.execute(f"{query} order by {order}", args)
+                else:
+                    cursor = store._con.execute(f"{query} and {order}>? order by {order}", (*args, scan.position))
+                scan.restart = False
+                store._readers.add(cursor)
+                try:
+                    for row in cursor:
+                        scan.position = row[0]
+                        if partner:
+                            scan.other = row[4]
+                        yield row
+                        if store._closed or store._live is not live:
+                            raise ValueError("staged import plan is closed")
+                        if scan.restart:
+                            break
+                    else:
+                        return
+                finally:
+                    if cursor in store._readers:
+                        store._readers.remove(cursor)
+                        cursor.close()
+                store.flush()
         finally:
-            cursor.close()
+            store._scans.discard(scan)
+
+    def __iter__(self):
+        store, kind = self.store, self.kind
+        query = "select position,payload,details_version,binding from items where kind=?"
+        for position, payload, version, binding in self._scan(query, (kind,)):
+            yield store._track(kind, position, payload, version, binding)
 
     def __getitem__(self, index):
         if isinstance(index, slice):
             from itertools import islice
             start, stop, step = index.indices(len(self))
             return list(islice(self, start, stop, step))
+        count = len(self)
         if index < 0:
-            index += len(self)
-        if index < 0 or index >= len(self):
+            index += count
+        if index < 0 or index >= count:
             raise IndexError(index)
         store = self.store
-        if self.kind == "records":
+        # Ordinal and stable position agree only until a deletion leaves holes.
+        dense = store._ends.get(self.kind) == count
+        if self.kind == "records" and dense:
             previous, self._last_record = self._last_record, index
             identity = self.kind, index + 1
             if identity in store._dirty:
@@ -904,20 +1080,28 @@ class StagedSequence(Sequence):
             else:
                 start = index // PLAN_CHUNK * PLAN_CHUNK + 1
                 stop = start + PLAN_CHUNK
-            result = None
+                # The last page may have hit its byte limit before this
+                # position. A forward lookup must not decode its prefix again.
+                if index == previous + 1:
+                    start = index + 1
+            result, read = None, 0
             for position, payload, version, binding in store._con.execute(
                     "select position,payload,details_version,binding from items where kind=? and position>=? and position<? order by position",
                     (self.kind, start, stop)):
                 item = store._track(self.kind, position, payload, version, binding)
                 if position == index + 1:
                     result = item
-                if store._read_bytes >= PLAN_CHUNK_BYTES:
+                # Resident bytes fall on eviction. Charge this fetch cumulatively.
+                read += item._staged_size
+                if read >= PLAN_CHUNK_BYTES:
                     break
             if result is not None:
                 return result
             position, payload, version, binding = store._con.execute("select position,payload,details_version,binding from items where kind=? and position=?", identity).fetchone()
             return store._track(self.kind, position, payload, version, binding)
         store.flush()
+        if dense and type(index) is int:
+            return self.at(index + 1)
         store.read_queries += 1
         position, payload, version, binding = store._con.execute(
             "select position,payload,details_version,binding from items where kind=? order by position limit 1 offset ?",
@@ -928,6 +1112,8 @@ class StagedSequence(Sequence):
         """The live row stored at a position, whatever was removed before it."""
         store, identity = self.store, (self.kind, position)
         store._check()
+        if type(position) is not int or position < 1:
+            raise KeyError(position)
         if (live := store._live.get(identity)) is not None:
             return live
         store.flush()
@@ -939,7 +1125,6 @@ class StagedSequence(Sequence):
 
     def select(self, *, member=None, lower=None, upper=None, disposition=None):
         store = self.store
-        store.flush()
         clause, args = "kind=?", [self.kind]
         if member is not None:
             clause += " and member=?"
@@ -950,30 +1135,25 @@ class StagedSequence(Sequence):
         if disposition is not None:
             clause += " and disposition=?"
             args.append(disposition)
-        cursor = store._con.execute(f"select position,payload,details_version,binding from items where {clause} order by position", args)
-        store.read_queries += 1
-        try:
-            for position, payload, version, binding in cursor:
-                yield store._track(self.kind, position, payload, version, binding)
-        finally:
-            cursor.close()
+        query = f"select position,payload,details_version,binding from items where {clause}"
+        for position, payload, version, binding in self._scan(query, args):
+            yield store._track(self.kind, position, payload, version, binding)
 
     def with_records(self, records, *, missing_scope_only=False):
         """Pair financial rows with their exact journal positions in one scan."""
         store = self.store
         if records.store is not store or records.kind != "records":
             raise ValueError("source records belong to another staged plan")
-        store.flush()
-        store.read_queries += 1
         # This overlay is written only by the closed occurrence-binding helper.
         # Ordinary edits consume it during flush, so late changes take the full
         # decoding path. Keep broken row/journal references on that path too.
         scope_filter = """and (coalesce(json_extract(r.binding,'$._occurrence_scope'),'')=''
             or j.position is null or j.number is null or j.number!=r.number or r.number<=0)""" if missing_scope_only else ""
-        cursor = store._con.execute(f"""select r.position,r.payload,r.details_version,r.binding,
+        query = f"""select r.position,r.payload,r.details_version,r.binding,
                 j.position,j.payload,j.details_version,j.binding from items r left join items j
                 on j.kind='records' and j.position=r.number
-                where r.kind=? {scope_filter} order by r.position""", (self.kind,))
+                where r.kind=? {scope_filter}"""
+        cursor = self._scan(query, (self.kind,), order="r.position", partner="records")
         try:
             for position, payload, version, binding, record_position, record_payload, record_version, record_binding in cursor:
                 row = store._track(self.kind, position, payload, version, binding)
@@ -992,16 +1172,14 @@ class StagedSequence(Sequence):
         store = self.store
         if self.kind != "records" or rows.store is not store or rows.kind != "rows":
             raise ValueError("financial rows belong to another staged plan")
-        store.flush()
-        store.read_queries += 1
-        cursor = store._con.execute("""select j.position,j.payload,j.details_version,j.binding,
+        query = """select j.position,j.payload,j.details_version,j.binding,
                 r.position,r.payload,r.details_version,r.binding
             from items j left join items r on r.kind='rows' and r.number=j.position
-            where j.kind='records' order by j.position""")
+            where j.kind='records'"""
+        cursor = self._scan(query, (), order="j.position", partner="rows")
         matched_rows = 0
         try:
             for position, payload, version, binding, row_position, row_payload, row_version, row_binding in cursor:
-                store._check()
                 record = store._track("records", position, payload, version, binding)
                 if record["record_no"] != position:
                     raise ValueError("non-consecutive staged source records")
@@ -1030,10 +1208,14 @@ class StagedSequence(Sequence):
             store._prepare_write()
             store._con.executemany("insert into items(kind,position,number,member,disposition,details_version,payload) values (?,?,?,?,?,?,?)", pending)
             store.write_batches += 1
+            store._edited(self.kind)
             store._counts[self.kind] = store._counts.get(self.kind, 0) + len(pending)
             pending.clear()
+        # Reuse only compression state. A generator can mutate the same object
+        # between yields, so finish its complete snapshot before asking for more.
+        writer = _native.StagedWriter() if _native is not None else None
         for item in values:
-            payload = _pack_value(item)
+            payload = _pack_value(item, writer)
             if pending and (len(pending) >= PLAN_CHUNK or size + len(payload) > PLAN_CHUNK_BYTES):
                 write()
                 size = 0
@@ -1059,9 +1241,36 @@ class StagedSequence(Sequence):
         store.flush()
         store._con.execute("delete from items where kind=?", (self.kind,))
         store._counts[self.kind] = 0
-        store._cache.clear()
-        store._sizes.clear()
-        store._read_bytes = 0
+        self._forget_removed()
+
+    def _forget_removed(self):
+        # External aliases can outlive the cache. Revoke only positions that
+        # disappeared, keeping held aliases of the survivors authoritative.
+        store = self.store
+        store._edited(self.kind)
+        store._clear_reads()
+        held = [position for kind, position in store._live if kind == self.kind]
+        for start in range(0, len(held), PLAN_CHUNK):
+            positions = held[start:start + PLAN_CHUNK]
+            if store._counts[self.kind]:
+                store.read_queries += 1
+                positions = (p for p, in store._con.execute("""
+                    select h.value from json_each(?) h where not exists
+                        (select 1 from items where kind=? and position=h.value)
+                    """, (json.dumps(positions), self.kind)))
+            for position in positions:
+                store._live.pop((self.kind, position), None)
+
+    def _remove(self, query, values):
+        store = self.store
+        try:
+            store._con.executemany(query, ((self.kind, value) for value in values))
+        finally:
+            # An iterable can raise after SQLite has already deleted a prefix.
+            if not store._closed:
+                store._counts[self.kind] = store._con.execute(
+                    "select count(*) from items where kind=?", (self.kind,)).fetchone()[0]
+                self._forget_removed()
 
     def remove_numbers(self, numbers):
         store = self.store
@@ -1074,21 +1283,13 @@ class StagedSequence(Sequence):
                     from items where kind='rows' and number in (select value from json_each(?))""",
                     (json.dumps(list(numbers)),)).fetchone()
                 store._preview_edit(count, size)
-        store._con.executemany("delete from items where kind=? and number=?", ((self.kind, number) for number in numbers))
-        store._counts[self.kind] = store._con.execute("select count(*) from items where kind=?", (self.kind,)).fetchone()[0]
-        store._cache.clear()
-        store._sizes.clear()
-        store._read_bytes = 0
+        self._remove("delete from items where kind=? and number=?", numbers)
 
     def remove_positions(self, positions):
         store = self.store
         store._finish_preview()
         store.flush()
-        store._con.executemany("delete from items where kind=? and position=?", ((self.kind, position) for position in positions))
-        store._counts[self.kind] = store._con.execute("select count(*) from items where kind=?", (self.kind,)).fetchone()[0]
-        store._cache.clear()
-        store._sizes.clear()
-        store._read_bytes = 0
+        self._remove("delete from items where kind=? and position=?", positions)
 
 
 def _limit_pages(connection, limit):
@@ -1121,7 +1322,8 @@ class _WorkingMaps:
                 connection.close()
             directory.cleanup()
             raise
-        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory)
+        self._readers = set()
+        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory, self._readers)
 
     def _check(self):
         self.plan._check()
@@ -1189,12 +1391,17 @@ class StagedMap(MutableMapping):
 
     def __iter__(self):
         self.flush()
-        cursor = self.store._con.execute("select key from lookup where namespace=?", (self.namespace,))
+        store = self.store
+        cursor = store._con.execute("select key from lookup where namespace=?", (self.namespace,))
+        store._readers.add(cursor)
         try:
             for (key,) in cursor:
                 yield _decode_value(key)
+                store._check()
         finally:
-            cursor.close()
+            if cursor in store._readers:
+                store._readers.remove(cursor)
+                cursor.close()
 
     def __len__(self):
         self.flush()
@@ -1235,16 +1442,25 @@ def auxiliary_records(plan):
 
 
 def bind_occurrence_fields(row, record, key, scope):
+    # Check both aliases before either receives the derived binding.
+    owner = row._ensure() if isinstance(row, _TrackedDict) else None
+    journal = record._ensure() if isinstance(record, _TrackedDict) else None
+    if owner is not None and journal is not None and owner is not journal:
+        raise ValueError("source records belong to another staged plan")
+    if journal is not None and (record._staged_identity[0] != "records"
+                                or not isinstance(dict.__getitem__(record, "details"), dict)):
+        raise ValueError("invalid staged occurrence binding")
     fields = {"_occurrence_key": key} if key is not None else {}
     fields["_occurrence_scope"] = scope
-    for item, values in ((row, fields), (record, {"occurrence_scope": scope})):
-        if isinstance(item, _TrackedDict):
-            item._ensure()
-            item._staged_store().bind_occurrence_fields(item, values)
-        elif item is record:
-            item["details"].update(values)
-        else:
-            item.update(values)
+    if owner is None:
+        row.update(fields)
+    else:
+        owner.bind_occurrence_fields(row, fields)
+    notes = {"occurrence_scope": scope}
+    if journal is None:
+        record["details"].update(notes)
+    else:
+        journal.bind_occurrence_fields(record, notes)
 
 
 def row_records(plan, *, kinds=("rows", "cancelled_rows"), missing_scope_only=False):

@@ -430,9 +430,10 @@ HEADER_SYNONYMS = [(1, name) for name in ("主账号", "账户账号", "支付�
     [(0, name) for name in ("入账日期", "入账时间", "会计日期", "交易日", "受理时间", "处理时间", "记账日期", "记账时间",
                             "TXN_DATE")] + \
     [(6, name) for name in ("发生额", "人民币金额", "TRX_AMT")] + [(5, name) for name in ("资金流向", "进出标志", "DR_CR")] + \
-    [(3, name) for name in ("收/付方账号", "对方账户账号", "CPTY_ACCT")] + \
+    [(3, name) for name in ("对方账户账号", "CPTY_ACCT")] + \
     [(4, name) for name in ("收/付方名称", "对方账户名", "对方帐户名称")] + \
     [(7, "货币代号"), (8, "交易说明"), (9, "对方开户机构"), (10, "交易订单号")]
+# 收/付方账号 may hold either side, so it is suggested and never read (test_payer_and_payee_heading; ruling of 2026-12-29).
 # A posting, acceptance or processing time alone is read as the day (P1).
 DATE_ONLY_HEADINGS = {"入账日期", "入账时间", "会计日期", "受理时间", "处理时间", "记账日期", "记账时间"}
 
@@ -1277,10 +1278,10 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v29",
+                "amount_sign": "amount-sign-reading-v31",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
-                "unit_statement": "unit-statement-reading-v6"}
+                "unit_statement": "unit-statement-reading-v7"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected

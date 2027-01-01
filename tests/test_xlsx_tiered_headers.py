@@ -402,9 +402,20 @@ def test_mixed_direction_cold_replay_coordinates_package_and_withdrawal(database
 def test_old_ready_and_historical_support_survive_new_orphan_assessment(client, make_case, monkeypatch):
     case = make_case()
     raw = workbook(ORPHAN_ROWS)
-    # The program of the old session knew neither the tiers nor the lines that may head a second table (reading 25).
+    # This ready session predates the second-table vocabulary in v25. Disabling
+    # the clock helper alone leaves the later unit and heading grammar active,
+    # a combination that never belonged to a saved reading.
+    from app.services import imports, upgrade_reread
+    version = 24
+    previous = "table-structure-reading-v24"
+    grammar = table_structure_reading.reading
     with monkeypatch.context() as reading:
-        reading.setattr(table_structure_reading, "clocks_and_parties", lambda: False)
+        reading.setattr(table_structure_reading, "reading",
+                        lambda enabled, *a, **kw: grammar(version if enabled is True else enabled, *a, **kw))
+        reading.setattr(table_structure_reading, "POLICY", previous)
+        reading.setattr(upgrade_reread, "REREAD_GENERATION", 88)
+        reading.setitem(imports._READING_GATES, table_structure_reading.RECEIPT_KEY,
+                        (version, table_structure_reading.REPREVIEW))
         with monkeypatch.context() as predecessor:
             predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
             old = preview(client, case, raw, "old.xlsx")
@@ -416,6 +427,8 @@ def test_old_ready_and_historical_support_survive_new_orphan_assessment(client, 
         import_preview_cache.discard()
         old_job = complete(client, case, cold_old)
     assert old_job["stage"] == "done" and old_job["result"]["ok"] == 3
+    assert old_job["result"]["readings"]["table_structure"] == previous
+    assert {row["amount"] for row in ok(client.get(case_url(case) + "/flows"))["items"]} == {"10.00", "20.00", "301.00"}
 
     new = preview(client, case, raw, "new.xlsx")
     assert new["table_summary"]["profile"] == "funds-trace-table-v94"

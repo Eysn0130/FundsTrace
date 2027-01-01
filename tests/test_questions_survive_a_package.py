@@ -93,6 +93,11 @@ def _two_clocks():
                     for at, (clock, moment, out, came, left) in enumerate(rows, 1)))
 
 
+def _units(above=(), between=()):
+    rows = [(f"2026-05-0{at} 08:01:02", OWN, "12.50", "收", str(100 + 12.5 * at), PEER, "虚构甲", "货款") for at in range(1, 7)]
+    return [*above, ("交易时间", "本方账号", "交易金额", "收付标志", "余额", "对方账号", "对方户名", "摘要"), *rows[:3], *between, *rows[3:]]
+
+
 def _workbook(*sheets):
     book, held = Workbook(), io.BytesIO()
     for number, lines in enumerate(sheets, 1):
@@ -126,6 +131,10 @@ CASES = {
     "status, a return with conflicting closing balances": [_disputed_return()],
     "direction, a debt": ["\n".join(["贷款账户明细", *loans._table()]) + "\n"],
     "account": [_accounts()],
+    "account, printed above a ledger": [_lines(("供应商往来明细账", *[""] * 4), (f"开户银行：中国银行  账号：{OWN}", *[""] * 4),
+                                               ("交易时间", "摘要", "借方金额", "贷方金额", "余额"),
+                                               ("2030-01-01 08:00:00", "采购材料", "", "1000.00", "1000.00"), ("2030-01-02 09:00:00", "支付货款", "400.00", "", "600.00"),
+                                               ("2030-01-03 09:00:00", "采购材料", "", "250.00", "850.00"), ("2030-01-04 09:00:00", "支付货款", "300.00", "", "550.00"))],
     "a line like a total": [_lines(("交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "交易流水号", "摘要"),
                                    ("2026-01-05 10:00:00", OWN, PEER, "出", "14.37", "CNY", "SYN-01", "合成消费甲"),
                                    ("2026-01-05 10:01:00", OWN, PEER, "出", "2.81", "USD", "SYN-02", "合成消费乙"),
@@ -134,6 +143,22 @@ CASES = {
     "two clocks": [_two_clocks()],
     "a last row cut short": [_lines(("交易日期", "本方账号", "支出", "账户余额", "收入"), ("2024-01-03", OWN, "", "1000.00", "1000.00"),
                                     ("2024-01-04", OWN, "50.00", "950.00", ""), ("2024-01-05", OWN, "50.00", "900.00"))],
+    "status, another table without a heading": [_lines(*_units(between=[("万元",)]))],
+    "status, a row like a balance": [_lines(("账号", "交易时间", "交易金额", "借贷标志", "对方账号", "对方户名", "账户余额", "摘要"),
+                                            (OWN, "2024-03-05 09:30:00", "100.00", "进", PEER, "虚构公司", "5100.00", "转账"),
+                                            (OWN, "2024-03-06 09:30:00", "40.00", "出", PEER, "虚构公司", "5060.00", "转账"),
+                                            (OWN, "2024-03-07 09:30:00", "5060.00", "进", "", "", "5060.00", "其他"))],
+    "unit, of another sheet": [_workbook(_units(above=[("单位：万元",)]), _units())],
+    "unit, unread words beside it": [_lines(*_units(above=[("单位：元 1000",)]))],
+    "unit, a total in another": [_lines(*_units(above=[("合计：75.00万元",)]))],
+    "party, a number cut to a figure": [_lines(("交易时间", "交易金额", "借贷标志", "账号", "对方账号"),
+                                               ("2024-03-01 09:30:05", "100.25", "贷", OWN, "6.20099E+18"), ("2024-03-02 09:30:05", "30.00", "借", OWN, PEER))],
+    "account, a column nobody names the owner of": [_lines(("交易时间", "交易金额", "收付标志", "相关账号", "对方账号", "余额"), *(
+        (f"2026-05-0{at} 08:01:02", "100.00", "收", OWN, PEER, f"{100 * at}.00") for at in range(1, 9)))],
+    "account, a line between the rows": [_lines((f"账号：{OWN}", *[""] * 4), ("交易时间", "交易金额", "收付标志", "对方账号", "余额"),
+                                                ("2026-05-01 08:01:02", "100.00", "收", PEER, "100.00"), ("2026-05-02 08:01:02", "100.00", "付", PEER, "0.00"),
+                                                (f"账户代码：{OTHER}", *[""] * 4), ("2026-05-03 08:01:02", "4000.00", "收", PEER, "4000.00"),
+                                                ("2026-05-04 08:01:02", "50.00", "付", PEER, "3950.00"))],
     "accounts of one balance": [_lines(GROUPED_HEAD, *interleaved())],
     "two sheets with one row": [two_sheets(*([posting("", "2032-06-07 09:00:00", "50.00", "支", 本方卡号="", 交易余额=left)] for left in ("100.00", "")))],
 }

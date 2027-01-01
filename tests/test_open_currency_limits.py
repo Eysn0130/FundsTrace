@@ -36,9 +36,10 @@ def _asked(plan):
 
 @pytest.mark.parametrize("cell,account,counted", [
     ("01", "人民币", "CNY"), ("XX", "美元", "USD"), ("韩元", "韩元", "KRW"), ("840", "美元", "USD"), ("港元户", "港币", "HKD"),
-    ("840", "人民币", "840"), ("韩元", "人民币", "KRW"), ("日币", "人民币", "JPY"), ("美钞", "人民币", "USD"),
+    ("840", "人民币", "USD"), ("韩元", "人民币", "KRW"), ("日币", "人民币", "JPY"), ("美钞", "人民币", "USD"),
     ("港元户", "人民币", "HKD"), ("韩元", "美元", "KRW"), ("0840", "美元", "USD"), ("0840", "人民币", "0840"),
-    *((cell, "人民币", cell) for cell in ("578", "挪威克朗", "外币", "外汇", "非人民币", "其他币种", "美元-840", "HK$", "€", "$",
+    ("578", "人民币", "NOK"),  # The three figures of a standard currency number name it.
+    *((cell, "人民币", cell) for cell in ("挪威克朗", "外币", "外汇", "非人民币", "其他币种", "美元-840", "HK$", "€", "$",
                                           "USD/CNY", "韩元(KRW)", "US", "现汇", "KZT", "USD1", "840USD", "DOLLAR", "USA", "OTHER",
                                           "NON-CNY", "XYZ", "398", "104", "012", "KZT/CNY", "人民币KZT", "人民币/坚戈", "CNY/398",
                                           "除人民币外", "不是人民币", "EX-CNY")),
@@ -48,7 +49,7 @@ def _asked(plan):
 def test_another_column_names_no_cell_that_speaks_of_another_currency_or_writes_a_scale(cell, account, counted):
     plan = _read(HEAD, _row(currency=cell, account=account))
     assert _booked(plan) == ([("50.00", counted)] if counted else [])
-    if counted not in ("CNY", "USD", "HKD", "KRW", "JPY"):
+    if counted not in ("CNY", "USD", "HKD", "KRW", "JPY", "NOK"):
         assert counted is None or _asked(plan) == [2]
 
 
@@ -69,15 +70,14 @@ def test_a_sum_never_takes_in_the_cell_that_speaks_of_another_currency(client, m
     _import(client, cid, "a.csv", _csv(HEAD, [_row(day=1, amount="15.00"), _row(currency="840", account="人民币"),
                                               _row(currency="人民币万元", account="人民币", day=3)]))
     totals = {item["currency"]: item["amount"] for item in client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]}
-    assert totals["CNY"] == "15.00" and totals["840"] == "50.00"
-    assert {group["currency"]: group["count"] for group in cases.undecided_groups(int(cid))}["840"] == 1
+    assert totals["CNY"] == "15.00" and totals["USD"] == "50.00"  # 840 is the number of the dollar.
 
 
 @pytest.mark.parametrize("version", [12, 13])
 def test_older_readings_read_what_they_read(version):
     booked = [*HEAD[:6], "入账金额", "入账币种"]
     old = {"_structure_reading": version, "_unit_statement": 3}
-    assert table_structure_reading.VERSION > 13 and unit_statement_reading.VERSION == 6
+    assert table_structure_reading.VERSION > 13 and unit_statement_reading.VERSION == 7
     assert _booked(_read(booked, [*_row(currency="美元", amount="10.00")[:6], "72.00", "-"], **old)) == [("10.00", "USD")]
     assert _booked(_read(booked, [*_row(currency="美元", amount="10.00")[:6], "72.00", "-"])) != [("10.00", "USD")]
     assert not _booked(_read(HEAD[:6], _row("借-人民币", "840")[:6], **old))
@@ -367,9 +367,9 @@ def test_payments_below_an_account_block_count_only_where_each_names_its_account
     head = _FLAGGED if named else _FLAGGED.replace("本方账号,", "")
     block = [_BLOCK_TITLE + ",", f"2020-01-01,6222000000000002,合成户,{currency},1000.00,,,"]
     lines = ["账号：6222000000000001", head + ",币种", paid(2, "100.00", "1100.00"), paid(3, "50.00", "1150.00"), *block, paid(4, "10.00", "1160.00"), paid(5, "20.00", "1180.00")]
-    assert len(_sheet_of(lines)) == (4 if named else 2)
-    assert not named or set(_sheet_of(lines)) == {"币种待定"}
-    assert len(_sheet_of([*lines[:6], f"2020-01-02,6222000000000003,合成户,{currency},2000.00,,,", *lines[6:]])) == 2
+    # Without an account of its own no row counts in yuan, those above the block included.
+    assert _sheet_of(lines) == (["币种待定"] * 4 if named else [])
+    assert len(_sheet_of([*lines[:6], f"2020-01-02,6222000000000003,合成户,{currency},2000.00,,,", *lines[6:]])) == (2 if named else 0)
 
 
 @pytest.mark.parametrize("structure, expected", [

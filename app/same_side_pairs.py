@@ -89,7 +89,10 @@ from .services.import_posting_overlap import vector_relation
 # v35 (the same day): all of them together.
 # v37 (the same day): the same rules in train 4, whose trials also bore v36.
 # v39 (the same day; v38 stands on another branch): the rows a page prints again are one question (``_of_one_page``).
-POLICY = "same-side-pending-v39"
+# v38 (the same day): asked about, too, are two own numbers that one row writes beside each other, 账号 and 主账号 (``_own_numbers_of_one_row``).
+# v44 rechecks both a repeated page and two numbers named on a single row.
+# v45: opposite marks at a stored midnight need compatible printed hours (_marked_otherwise).
+POLICY = "same-side-pending-v45"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -935,6 +938,39 @@ def _stored(case_id, flow_ids, paths):
                     [case_id, sorted(flow_ids), case_id, sorted(flow_ids), list(paths), case_id])
 
 
+def _opposite_marks(inward, outward, hours):
+    """Opposite marks in stable source order, and whether another possible partner contests a fold.
+
+    Only disjoint hours change the old one-to-one comparison. An unproved hour can meet any hour.
+    Check alternatives before assigning a partner so a disjoint row cannot take a competitor's place.
+    """
+    def grouped(side):
+        groups = defaultdict(list)
+        for row in side:
+            groups[hours.get(row["id"])].append(row)
+        return groups
+
+    left, right = grouped(inward), grouped(outward)
+    if not any(a != b for a in left if a is not None for b in right if b is not None):
+        for one, other in zip(inward, outward):
+            yield one, other, False
+        return
+
+    def rivals(hour, groups):
+        return sum(len(rows) for key, rows in groups.items() if hour is None or key in (None, hour)) > 1
+
+    # Oversize groups store no individual pairs for case_reversals. In a crowd keep one-to-one
+    # alignment within each compatible pair of hours, still weighing every rival on both sides.
+    compare = product if len(inward) + len(outward) <= GROUP_LIMIT else zip
+    for a, first in left.items():
+        for b, second in right.items():
+            if a is not None and b is not None and a != b:
+                continue
+            competing = rivals(a, right) or rivals(b, left)
+            for one, other in compare(first, second):
+                yield one, other, competing
+
+
 def _marked_otherwise(case_id):
     """``(full, partial, rows, turned)``: one posting that two files mark in opposite directions: one own account, time,
     amount and transaction number, and no file that lists both ways (a payment and its return share a number too).
@@ -942,8 +978,9 @@ def _marked_otherwise(case_id):
     ``full``: where the running balance of one file proves its direction (``table_amount_sign.RUNNING_BASIS``) and
     the other writes no balance or the same one, it is one payment in that direction (ruling of 2026-12-26); ``turned`` are the flows of
     the unproved one. ``partial``: without that proof each counts as its file writes it, and is asked, unless their balances
-    follow one another: a payment and its return."""
-    from . import table_amount_sign
+    follow one another: a payment and its return. Disjoint printed hours disprove the common time alone.
+    Which payment a reversal takes back is still decided by case_reversals."""
+    from . import same_side_clock_evidence, table_amount_sign
     from .services import import_reprints
     book = _book(case_id)
     slots = defaultdict(lambda: ([], []))
@@ -967,6 +1004,7 @@ def _marked_otherwise(case_id):
     found = {row["id"]: row for sides in slots.values() for side in sides for row in side}
     if not found:
         return set(), set(), {}, set()
+    hours = same_side_clock_evidence.hours(case_id, found, book)
     rows, confirmed = _rows(case_id, sorted(found)), _confirmed(case_id, found)
     told = defaultdict(list)
     for row in _stored(case_id, found, ("$.direction_basis", f"$.{table_amount_sign.ANSWER}")):
@@ -996,9 +1034,11 @@ def _marked_otherwise(case_id):
         # Every row must follow every other: which two are compared below is chosen by their cells alone.
         if all(follow(one, other) for one in inward for other in outward):
             continue
-        for one, other in zip(sorted(inward, key=lambda row: _stable(rows[row["id"]])), sorted(outward, key=lambda row: _stable(rows[row["id"]]))):
+        for side in (inward, outward):
+            side.sort(key=lambda row: _stable(rows[row["id"]]))
+        for one, other, competing in _opposite_marks(inward, outward, hours):
             pair = min(one["id"], other["id"]), max(one["id"], other["id"])
-            if one["other"] and other["other"] and one["other"] != other["other"]:
+            if competing or one["other"] and other["other"] and one["other"] != other["other"]:
                 partial.add(pair)
                 continue
             sure = [(here["id"], there["id"]) for here, there in ((one, other), (other, one)) if proved(here["id"])
@@ -2098,8 +2138,10 @@ def _numbers_apart(case_id):
                 partial.add(pair)
             continue
         told = {posting_prints.agree(left, right) for left in here for right in there}
-        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there):
-            # Two holders and no whole account number of both: nothing proves one posting, and nothing is silent.
+        if any(import_reprints.meet_two_holders(left["own"], right["own"]) for left in here for right in there) or any(
+                import_reprints.two_customers(left, there, row["issued"], [other_row["issued"] for other_row in rows[other["id"]]])
+                for left in here for row in rows[one["id"]]):
+            # Two holders and no whole account number of both, or that number under two 主账号: nothing proves one posting, and nothing is silent.
             if told - {None}:
                 partial.add(pair)
             continue
@@ -2727,6 +2769,22 @@ def _copied_rows(case_id, bank):
     return pairs, {flow_id: rows[flow_id] for pair in pairs for flow_id in pair}
 
 
+def _own_numbers_of_one_row(case_id, owns):
+    """The pairs of ``owns`` that a row of the case writes beside each other as its own accounts: 账号 beside another 主账号.
+    They stay two accounts; another file may write a payment of the one under the other."""
+    by_key = defaultdict(set)
+    for own in owns:
+        by_key[account_keys.spelling_key(own) or own].add(own)
+    pairs = set()
+    for row in db.q_raw("""select distinct account_value own,others_json from import_identity_cells
+            where case_id=? and side='self' and account_value<>'' and contains(others_json,'"account"')""", [case_id]):
+        for other in json.loads(row["others_json"]):
+            if other["kind"] == "account" and other["value"] != row["own"] and all(map(account_keys.whole_number, (row["own"], other["value"]))):
+                ends = [by_key.get(account_keys.spelling_key(value) or value, ()) for value in (row["own"], other["value"])]
+                pairs |= {(min(left, right), max(left, right)) for left in ends[0] for right in ends[1] if left != right}
+    return pairs
+
+
 def _one_number_written_two_ways(case_id):
     """``(pairs, rows)``: rows of two tables that bear one transaction number, amount, side, currency and day, under two own
     numbers that one export may write for the other (``account_keys.one_by_writing``: the digits
@@ -2736,7 +2794,7 @@ def _one_number_written_two_ways(case_id):
     from . import account_identity
     owns = [row["own"] for row in db.q_raw(f"""select distinct self_account own from {_spelled(case_id, "flows")}
         where case_id=? and coalesce(self_account,'')<>''""", [case_id])]
-    if not (near := account_keys.one_by_writing(owns)):
+    if not (near := {*account_keys.one_by_writing(owns), *_own_numbers_of_one_row(case_id, owns)}):
         return set(), {}
     known = {(row["left_key"], row["right_key"]): row["verdict"] for row in db.q_raw(
         "select left_key,right_key,verdict from standing_ledger_identity_pairs where case_id=?", [case_id])}

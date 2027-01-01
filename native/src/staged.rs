@@ -49,6 +49,15 @@ fn configure_staged(py: Python<'_>, copied: Vec<Py<PyType>>) -> PyResult<()> {
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
+const WIDE_TEXT: usize = 4096;
+
+/// Find the first byte needing the ordinary JSON quoting or unquoting
+/// rules, including any unescaped control before the next quote or slash.
+fn plain_prefix(bytes: &[u8]) -> usize {
+    let end = memchr::memchr2(b'"', b'\\', bytes).unwrap_or(bytes.len());
+    bytes[..end].iter().position(|&b| b < 0x20).unwrap_or(end)
+}
+
 /// The text being written. Without memory to grow it is left to Python.
 struct Text(Vec<u8>);
 
@@ -73,29 +82,36 @@ impl Text {
     fn string(&mut self, value: &str) -> PyResult<()> {
         self.put(b"\"")?;
         let bytes = value.as_bytes();
+        let prefix = if bytes.len() >= WIDE_TEXT { plain_prefix(bytes) } else { 0 };
         let mut start = 0;
-        for (at, &byte) in bytes.iter().enumerate() {
+        for (index, &byte) in bytes[prefix..].iter().enumerate() {
             if byte >= 0x20 && byte != b'"' && byte != b'\\' {
                 continue;
             }
-            self.put(&bytes[start..at])?;
+            let at = index + prefix;
+            // The longest escape is six bytes. Reserve the entire run before
+            // copying it so the Vec cannot grow through an infallible append.
+            self.reserve(at - start + 6)?;
+            self.0.extend_from_slice(&bytes[start..at]);
             start = at + 1;
             match byte {
-                b'"' => self.put(b"\\\"")?,
-                b'\\' => self.put(b"\\\\")?,
-                b'\n' => self.put(b"\\n")?,
-                b'\r' => self.put(b"\\r")?,
-                b'\t' => self.put(b"\\t")?,
-                0x0c => self.put(b"\\f")?,
-                0x08 => self.put(b"\\b")?,
+                b'"' => self.0.extend_from_slice(b"\\\""),
+                b'\\' => self.0.extend_from_slice(b"\\\\"),
+                b'\n' => self.0.extend_from_slice(b"\\n"),
+                b'\r' => self.0.extend_from_slice(b"\\r"),
+                b'\t' => self.0.extend_from_slice(b"\\t"),
+                0x0c => self.0.extend_from_slice(b"\\f"),
+                0x08 => self.0.extend_from_slice(b"\\b"),
                 _ => {
-                    self.put(b"\\u00")?;
+                    self.0.extend_from_slice(b"\\u00");
                     self.hex(byte)?;
                 }
             }
         }
-        self.put(&bytes[start..])?;
-        self.put(b"\"")
+        self.reserve(bytes.len() - start + 1)?;
+        self.0.extend_from_slice(&bytes[start..]);
+        self.0.push(b'"');
+        Ok(())
     }
 
     fn hex(&mut self, byte: u8) -> PyResult<()> {
@@ -246,15 +262,26 @@ fn append(value: &mut String, text: &str) -> PyResult<()> {
     Ok(())
 }
 
+/// A short string at a given point in a row often repeats in the next row.
+/// Keep the complete quoted token: neither the field's name nor its position
+/// alone is evidence that the value is the same.
+const WORDS: usize = 96;
+const WORD_BYTES: usize = 96;
+type Words = Vec<Option<(Vec<u8>, Py<PyString>)>>;
+
 /// Reads only the compact text this codec writes; anything else is declined.
 struct Reader<'a> {
     text: &'a str,
     at: usize,
+    words: Option<&'a mut Words>,
+    slot: usize,
+    reverse: bool,
 }
 
 impl<'a> Reader<'a> {
     fn new(raw: &'a [u8]) -> PyResult<Self> {
-        std::str::from_utf8(raw).map_or_else(|_| declined(), |text| Ok(Reader { text, at: 0 }))
+        let Ok(text) = std::str::from_utf8(raw) else { return declined() };
+        Ok(Reader { text, at: 0, words: None, slot: 0, reverse: false })
     }
 
     fn peek(&self) -> u8 {
@@ -294,6 +321,9 @@ impl<'a> Reader<'a> {
         self.eat("\"")?;
         let bytes = self.text.as_bytes();
         let mut from = self.at;
+        if bytes.len() - from >= WIDE_TEXT {
+            self.at += plain_prefix(&bytes[from..]);
+        }
         let mut owned: Option<String> = None;
         loop {
             match bytes.get(self.at) {
@@ -310,6 +340,9 @@ impl<'a> Reader<'a> {
                 }
                 Some(b'\\') => {
                     let value = owned.get_or_insert_with(String::new);
+                    if value.capacity() == 0 {
+                        value.try_reserve((bytes.len() - from).min(1024)).or_else(|_| declined())?;
+                    }
                     append(value, &self.text[from..self.at])?;
                     let mark = bytes.get(self.at + 1).copied();
                     self.at += 2;
@@ -388,7 +421,7 @@ impl<'a> Reader<'a> {
 
     fn scalar<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self.peek() {
-            b'"' => Ok(PyString::new(py, &self.string()?).into_any()),
+            b'"' => Ok(self.word(py, false)?.into_any()),
             b'n' => self.eat("null").map(|()| py.None().into_bound(py)),
             b't' => self.eat("true").map(|()| PyBool::new(py, true).to_owned().into_any()),
             b'f' => self.eat("false").map(|()| PyBool::new(py, false).to_owned().into_any()),
@@ -396,12 +429,33 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Field names repeat in every row, so one object is shared by all of them.
-    fn key<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyString>> {
-        Ok(match self.string()? {
-            Cow::Borrowed(text) => PyString::intern(py, text),
-            Cow::Owned(text) => PyString::new(py, &text),
-        })
+    fn word<'py>(&mut self, py: Python<'py>, key: bool) -> PyResult<Bound<'py, PyString>> {
+        let start = self.at;
+        // A joined scan alternates two layouts. Start them at opposite ends of
+        // the same bounded table. Wide objects can still use all of its slots.
+        let index = if self.reverse && self.slot < WORDS { WORDS - 1 - self.slot } else { self.slot };
+        self.slot += 1;
+        if let Some(Some((token, value))) = self.words.as_ref().and_then(|words| words.get(index)) {
+            if self.text.as_bytes()[start..].starts_with(token) {
+                self.at += token.len();
+                return Ok(value.bind(py).clone());
+            }
+        }
+        let word = match self.string()? {
+            Cow::Borrowed(text) if key => PyString::intern(py, text),
+            text => PyString::new(py, &text),
+        };
+        if self.at - start <= WORD_BYTES {
+            if let Some(slot) = self.words.as_mut().and_then(|words| words.get_mut(index)) {
+                let token = &self.text.as_bytes()[start..self.at];
+                let mut bytes = slot.take().map(|(raw, _)| raw).unwrap_or_default();
+                bytes.clear();
+                bytes.try_reserve_exact(WORD_BYTES).or_else(|_| declined())?;
+                bytes.extend_from_slice(token);
+                *slot = Some((bytes, word.clone().unbind()));
+            }
+        }
+        Ok(word)
     }
 
     fn value<'py>(&mut self, py: Python<'py>, types: &Types, depth: usize) -> PyResult<Bound<'py, PyAny>> {
@@ -420,7 +474,7 @@ impl<'a> Reader<'a> {
                 self.eat("[")?;
                 self.list("]", |reader| {
                     reader.eat("[")?;
-                    let key = reader.key(py)?;
+                    let key = reader.word(py, true)?;
                     reader.eat(",")?;
                     dict.set_item(key, reader.value(py, types, depth + 1)?)?;
                     reader.eat("]")
@@ -462,13 +516,14 @@ fn decode_value<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyAny>>
 }
 
 #[pyfunction]
-fn decode_notes<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyDict>> {
+#[pyo3(signature = (raw, intern_keys=true))]
+fn decode_notes<'py>(py: Python<'py>, raw: &[u8], intern_keys: bool) -> PyResult<Bound<'py, PyDict>> {
     guarded(|| {
         let mut reader = Reader::new(raw)?;
         let notes = PyDict::new(py);
         reader.eat("{")?;
         reader.list("}", |reader| {
-            let key = reader.key(py)?;
+            let key = reader.word(py, intern_keys)?;
             reader.eat(":")?;
             let value = reader.string()?;
             notes.set_item(key, PyString::new(py, &value))
@@ -478,24 +533,74 @@ fn decode_notes<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyDict>
     })
 }
 
+fn deflate(encoder: &mut Compress, raw: &[u8], out: &mut Text) -> PyResult<()> {
+    loop {
+        out.reserve(raw.len() / 2 + 64)?;
+        let read = encoder.total_in() as usize;
+        match encoder.compress_vec(&raw[read..], &mut out.0, FlushCompress::Finish) {
+            // zlib-rs takes at most 4 GiB in one call and would end the stream there.
+            Ok(Status::StreamEnd) if encoder.total_in() == raw.len() as u64 => return Ok(()),
+            Ok(Status::StreamEnd) => return declined(),
+            Ok(_) => {} // The buffer was full.
+            Err(_) => return declined(),
+        }
+    }
+}
+
 /// `zlib.compress(raw, 1)`: a zlib stream of the same text, not always the same bytes.
 #[pyfunction]
 fn compress<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
     guarded(|| {
-        let mut encoder = Compress::new(Compression::new(1), true);
         let mut out = Text(Vec::new());
-        loop {
-            out.reserve(raw.len() / 2 + 64)?;
-            let read = encoder.total_in() as usize;
-            match encoder.compress_vec(&raw[read..], &mut out.0, FlushCompress::Finish) {
-                // zlib-rs takes at most 4 GiB in one call and would end the stream there.
-                Ok(Status::StreamEnd) if encoder.total_in() == raw.len() as u64 => return Ok(PyBytes::new(py, &out.0)),
-                Ok(Status::StreamEnd) => return declined(),
-                Ok(_) => {} // The buffer was full.
-                Err(_) => return declined(),
-            }
-        }
+        deflate(&mut Compress::new(Compression::new(1), true), raw, &mut out)?;
+        Ok(PyBytes::new(py, &out.0))
     })
+}
+
+/// A batch reuses the encoder's workspace. Each item is a complete,
+/// independent stream and is frozen before the input iterator advances.
+#[pyclass(module = "app._native")]
+struct StagedWriter {
+    encoder: Option<Compress>,
+}
+
+#[pymethods]
+impl StagedWriter {
+    #[new]
+    fn new() -> Self {
+        Self { encoder: None }
+    }
+
+    fn pack<'py>(&mut self, py: Python<'py>, raw: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        guarded(|| {
+            let mut encoder = match self.encoder.take() {
+                Some(mut encoder) => {
+                    encoder.reset();
+                    encoder
+                }
+                None => Compress::new(Compression::new(1), true),
+            };
+            let mut out = Text(Vec::new());
+            out.put(&(raw.len() as u64).to_be_bytes())?;
+            deflate(&mut encoder, raw, &mut out)?;
+            let packed = PyBytes::new(py, &out.0);
+            self.encoder = Some(encoder);
+            Ok(packed)
+        })
+    }
+}
+
+fn inflate(decoder: &mut Decompress, stream: &[u8], raw: &mut [u8]) -> PyResult<()> {
+    let status = decoder.decompress(stream, raw, FlushDecompress::Finish);
+    // Only StreamEnd says the checksum was read and matched.
+    if matches!(status, Ok(Status::StreamEnd))
+        && decoder.total_out() == raw.len() as u64
+        && decoder.total_in() == stream.len() as u64
+    {
+        Ok(())
+    } else {
+        declined()
+    }
 }
 
 /// The `size` bytes a zlib stream after `offset` holds. A stream that is damaged or cut,
@@ -508,23 +613,68 @@ fn decompress<'py>(py: Python<'py>, payload: &[u8], offset: usize, size: usize) 
         if size / 1032 > stream.len() {
             return declined();
         }
-        PyBytes::new_with(py, size, |raw| {
-            let mut decoder = Decompress::new(true);
-            let status = decoder.decompress(stream, raw, FlushDecompress::Finish);
-            // Only `StreamEnd` says that the checksum was read and matched.
-            if matches!(status, Ok(Status::StreamEnd))
-                && decoder.total_out() == size as u64
-                && decoder.total_in() == stream.len() as u64
-            {
-                Ok(())
-            } else {
-                declined()
-            }
-        })
+        PyBytes::new_with(py, size, |raw| inflate(&mut Decompress::new(true), stream, raw))
     })
 }
 
+/// One plan reuses the inflater and its output buffer. Never read ahead of
+/// a yielded alias: it can edit, rebind or delete the next item.
+#[pyclass(module = "app._native")]
+struct StagedReader {
+    decoder: Decompress,
+    raw: Vec<u8>,
+    words: Words,
+}
+
+#[pymethods]
+impl StagedReader {
+    #[classattr]
+    const MAX_SIZE: u64 = 64 * 1024;
+
+    #[new]
+    fn new() -> PyResult<Self> {
+        guarded(|| {
+            let mut words = Vec::new();
+            words.try_reserve_exact(WORDS).or_else(|_| declined())?;
+            words.resize_with(WORDS, || None);
+            Ok(Self { decoder: Decompress::new(true), raw: Vec::new(), words })
+        })
+    }
+
+    #[pyo3(signature = (payload, limit, journal=false))]
+    fn read<'py>(
+        &mut self,
+        py: Python<'py>,
+        payload: &[u8],
+        limit: usize,
+        journal: bool,
+    ) -> PyResult<(usize, Bound<'py, PyAny>)> {
+        guarded(|| {
+            let Some((header, stream)) = payload.split_first_chunk::<8>() else { return declined() };
+            let size = u64::from_be_bytes(*header);
+            // Larger single items use the ordinary reader and leave no large buffer behind.
+            if size > Self::MAX_SIZE || size > limit as u64 || size / 1032 > stream.len() as u64 {
+                return declined();
+            }
+            let size = size as usize;
+            self.raw.clear();
+            self.raw.try_reserve_exact(size.next_power_of_two()).or_else(|_| declined())?;
+            self.raw.resize(size, 0);
+            self.decoder.reset(true);
+            inflate(&mut self.decoder, stream, &mut self.raw)?;
+            let mut reader = Reader::new(&self.raw)?;
+            reader.words = Some(&mut self.words);
+            reader.reverse = journal;
+            let value = reader.value(py, types(py)?, 0)?;
+            reader.end()?;
+            Ok((size, value))
+        })
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<StagedReader>()?;
+    m.add_class::<StagedWriter>()?;
     m.add_function(wrap_pyfunction!(configure_staged, m)?)?;
     m.add_function(wrap_pyfunction!(encode_value, m)?)?;
     m.add_function(wrap_pyfunction!(decode_value, m)?)?;

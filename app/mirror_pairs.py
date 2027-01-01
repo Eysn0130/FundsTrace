@@ -152,7 +152,9 @@ from .table_import import _ISO_CURRENCIES
 # for it (mirror_cards._released). v82 to v85 belong to other changes.
 # v88: keep the v84 question through either choice of print and preserve v86 card competitors.
 # Two trial branches used v87 for different subsets. Rebuild both under this shared interpretation.
-POLICY = "ledger-mirror-pairs-v88"
+# v89: revisit expressly cited returns across statements with both endpoints.
+# A current v88 cache may have no previous reversal row to invalidate.
+POLICY = "ledger-mirror-pairs-v89"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -5478,8 +5480,15 @@ def rebuild(case_id):
     # Spellings of one number are read as one account (F15), and the card
     # aliases the user's answers state come next: they decide on which
     # relation the records of those answers now stand.
-    from . import account_identity, account_keys, case_derivation, event_resolution, mirror_cards
+    from . import account_identity, account_keys, case_derivation, event_resolution, mirror_cards, source_ledger
     case_derivation.require(case_id)
+    if clock_doubts := source_ledger.hold_unordered_returns(case_id):
+        # The preceding cross-file pass may have left both rows out of events and same-side groups.
+        # Rebuild those dependants on the restored payments before deriving any mirror conclusions.
+        from . import counterparty_copies, same_side_pairs
+        event_resolution._rebuild_events(case_id, force_full=True)
+        same_side_pairs.rebuild(case_id)
+        counterparty_copies.refresh_folded(case_id)
     mirror_cards.clear(case_id)
     aliased = account_keys.refresh(case_id)
     # Whether an answer makes a card an account's is asked of the records as written: an alias that
@@ -5625,7 +5634,7 @@ def rebuild(case_id):
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
     del classes, serials
-    return _store_pairs(case_id, groups, found, together, covered, behind, aliased)
+    return _store_pairs(case_id, groups, found, together, covered, behind, aliased) or clock_doubts
 
 
 def _store_pairs(case_id, groups, found, together, covered, behind, aliased):

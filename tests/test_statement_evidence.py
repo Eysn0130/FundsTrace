@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import csv
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 
 import pytest
@@ -51,6 +51,8 @@ def signed(direction="收", word="期末余额"):
     ("元", "万元", None, ["-10.25", "11", -123400, 12300]),
     ("千元", "万元", "元", [-10250, 11000, -123400, "1.23"]),
     ("万元", "千元", None, [-102500, 110000, -12340, 1230]),
+    ("千元", "元", None, [-10250, 11000, "-12.34", "1.23"]),
+    ("千元", "万元", None, [-10250, 11000, -123400, 12300]),
 ])
 def test_scales_remain_local_to_the_current_header(first, second, third, expected):
     records, flows = read(*scale(first, second, third=third))
@@ -123,6 +125,38 @@ def test_saved_preview_cannot_commit_changed_money(client, database, make_case, 
     done = _commit(client, case, view)
     assert done["stage"] == "error" and statement_evidence.REPREVIEW in json.dumps(done)
     assert not facts(database, case)["flows"]
+
+
+@pytest.mark.parametrize("cue", ["万元", "交易明细（万元）", "单位：万元"])
+def test_a_caption_replays_identically_from_its_own_reading_flags(cue):
+    from test_unit_written_beside_the_table import HEAD as PAGE, _rows
+    raw = encoded([[cue], PAGE, *_rows()])
+
+    def replay(explicit):
+        return table_import.parse(BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True,
+                                  _source_name="synthetic.csv", _explicit_statement=explicit)
+
+    first = replay(True)
+    again = replay(bool(first.get(statement_evidence.PLAN_FLAG)))
+    expected = [Decimal("125000.00")] * 3 if cue == "单位：万元" else []
+    for plan in (first, again):
+        assert [Decimal(r["amount"]) for r in plan["rows"]] == expected
+        if not expected:
+            assert sum(r["reason_code"] == "unknown_unit" for r in plan["records"]) == 3
+        assert plan.get(statement_evidence.PLAN_FLAG) is True
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_a_former_preview_cannot_silently_book_a_new_unit_question(client, database, make_case, monkeypatch, archive):
+    from test_unit_written_beside_the_table import HEAD as PAGE, _rows
+    cid = make_case("合成旧表头")
+    raw = encoded([["交易明细（万元）"], PAGE, *_rows()])
+    source = ("history.zip", _zip("input.csv", raw)) if archive else ("input.csv", raw)
+    with previous(monkeypatch):
+        view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": source}).raise_for_status().json()
+    done = _commit(client, cid, view)
+    assert done["stage"] == "error" and statement_evidence.REPREVIEW in json.dumps(done)
+    assert not facts(database, cid)["flows"]
 
 
 def total(database, cid):
