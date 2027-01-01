@@ -403,13 +403,15 @@ from .cases import ServiceError
 #      currency caption before the next transfer in the same region.
 # 113  table-structure-reading-v32 keeps balance-side markers separate from
 #      split payments and respects a row currency beside an unlabelled note.
-REREAD_GENERATION = 113
+# 114  return-interval-v3 checks competing postings across sheets of one workbook.
+#      Positive proofs remain local. Keep v1 and v2 for replay and return.
+REREAD_GENERATION = 114
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {113: "a38131f61cb0dc10860d9c316e1242b2"}
+READINGS_PINNED = {114: "3f4e0638c9c8486a759797c402491551"}
 
 
 def readings_digest():

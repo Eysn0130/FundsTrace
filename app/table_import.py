@@ -20373,6 +20373,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     figure_headers, figure_columns = None, []  # the header a table is read by, and its columns of fees and rates
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin, silent_notes = [], set(), set(), {}, {}, {}, {}, {}, {}, {}
     clock_bounds = {}
+    interval_evidence = (return_interval.Evidence(clock_bounds) if sign_reading and amount_sign_overrides is None
+                         and return_interval.version() >= 3 else None)
     words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, seen_parties, first_headers = {}, {}, {}
@@ -22082,6 +22084,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             return next((_text(_value(row, item)) for item in candidates.get(field, ()) if "index" in item), "")
                         own = tuple(_text(_value(row, item)) for item in candidates.get("self_account", ()) if "index" in item) or ("",)
                         balance_rows.setdefault(region, []).append((index, own, *map(told, ("currency", "amount", "direction", "balance"))))
+                    if interval_evidence is not None:
+                        interval_evidence.observe(region, index, header_names, row, row_candidates, actual_mode,
+                                                  fact, disposition, parsed_details)
                     if fact is not None and "ends" in fact:
                         fact["ends"] = row_ends.setdefault(fact["ends"], fact["ends"])
                         two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **fact))
@@ -22705,7 +22710,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment,
                                                  {region: found for region, columns in (words_beside or {}).items()
                                                   if (found := {place: cells for place, cells in columns.items() if cells})},
-                                                 endpoint_rows=two_ended, pre_debt=table_amount_sign.earlier(amount_sign))
+                                                 endpoint_rows=two_ended, pre_debt=table_amount_sign.earlier(amount_sign),
+                                                 interval_evidence=interval_evidence)
             eligible = ([entry for entry in two_ended if (entry.path, entry.row) not in open_returns]
                         if open_returns else two_ended)
             if ended := table_amount_sign.two_ended(eligible, idle_numbers):

@@ -9,7 +9,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-VERSION = 2
+VERSION = 3
 POLICY = f"return-interval-v{VERSION}"
 PREVIOUS = "return-interval-v1"
 RECEIPT_KEY = "return_interval"
