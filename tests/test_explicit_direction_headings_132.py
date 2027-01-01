@@ -1,0 +1,215 @@
+"""Independent directions in a dated own-account statement. No model or live data."""
+import csv
+from decimal import Decimal
+from io import BytesIO, StringIO
+
+import pytest
+
+from app import table_amount_sign, table_import
+
+OWN = "6200900000000001"
+OTHER = "6200910000000002"
+
+
+def read(lines, version=True):
+    raw = StringIO(newline="")
+    csv.writer(raw).writerows(lines)
+    return table_import.parse(BytesIO(raw.getvalue().encode("utf-8-sig")), suffix=".csv",
+                              _structure_reading=version, _amount_sign=True)
+
+
+def simple(heading, words, extra=()):
+    return [["交易时间", "本方账号", "对方账号", heading, "交易金额", *(x[0] for x in extra)],
+            *[[f"2026-05-{i:02} 10:00:00", OWN, OTHER, word, f"{i}.09", *(x[1] for x in extra)]
+              for i, word in enumerate(words, 1)]]
+
+
+def signed(lines):
+    return [Decimal(row["amount"]) * (1 if row["payee_account"] == OWN else -1) for row in lines["rows"]]
+
+
+@pytest.mark.parametrize("heading", ["付款方向", "方向"])
+@pytest.mark.parametrize("out,into", [("出", "进"), ("转出", "转入"), ("支出", "收入")])
+def test_unambiguous_opposite_words_have_their_own_sides(heading, out, into):
+    values = simple(heading, [out, into, into, out])
+    plan = read(values)
+    assert signed(plan) == [Decimal("-1.09"), Decimal("2.09"), Decimal("3.09"), Decimal("-4.09")]
+    assert [row["source_row"] for row in plan["records"] if row["disposition"] == "accepted"] == [2, 3, 4, 5]
+    assert not signed(read(values, 29))
+    assert not signed(read(values, 30))
+
+
+@pytest.mark.parametrize("heading", ["付款方向", "方向"])
+def test_no_guessing_numeric_codes_or_borrowing_a_siblings_value(heading):
+    assert not signed(read(simple(heading, ["1", "0", "1", "0"])))
+    valid_and_unknown = read(simple(heading, ["进", "情况不详", "出", ""]))
+    assert signed(valid_and_unknown) == [Decimal("1.09"), Decimal("-3.09")]
+    assert [r["source_row"] for r in valid_and_unknown["records"] if r["disposition"] == "unresolved"] == [3, 5]
+
+
+@pytest.mark.parametrize("heading", ["付款方向", "方向"])
+def test_d_is_provisional_with_one_question_but_d_and_j_are_pinyin(heading):
+    provisional = read(simple(heading, ["D"] * 4))
+    assert signed(provisional) == [-Decimal(v) for v in ("1.09", "2.09", "3.09", "4.09")]
+    details = [r["details"] for r in provisional["records"] if r["disposition"] == "accepted"]
+    assert [table_amount_sign.QUESTION in r for r in details] == [True, False, False, False]
+    assert all(str(r.get("direction_asked_by")) == "2" for r in details[1:])
+    mixed = read(simple(heading, ["D", "J", "J", "D"]))
+    assert signed(mixed) == [Decimal("1.09"), Decimal("-2.09"), Decimal("-3.09"), Decimal("4.09")]
+
+
+@pytest.mark.parametrize("heading", ["对方方向", "对方付款方向", "余额方向", "方向编号", "风向"])
+def test_a_non_transaction_heading_is_no_direction(heading):
+    assert not signed(read(simple(heading, ["出", "进", "出"])))
+
+
+def card(title, heading="余额"):
+    # A liability of 1000.00 owed to the bank. Opening balance not printed.
+    debt = Decimal("1000.00")
+    body = []
+    for day, amount in enumerate(("-35.01", "110.02", "-25.03", "-15.04", "60.05", "-37.06", "44.07"), 1):
+        debt -= Decimal(amount)
+        body.append([f"2026-04-0{day} 12:00:00", amount.lstrip("-"),
+                     "消费" if amount.startswith("-") else "还款", OWN, OTHER, str(debt)])
+    return [[title], ["交易时间", "交易金额", "摘要", "账号", "对方账号", heading], *body]
+
+
+@pytest.mark.parametrize("heading", ["余额", "账面余额", "本次余额", "结存余额", "交易余额"])
+def test_card_title_with_both_proved_movements(heading):
+    lines = card("银行卡", heading)
+    got = read(lines)
+    assert signed(got) == [Decimal(a) for a in ("-35.01", "110.02", "-25.03", "-15.04", "60.05", "-37.06", "44.07")]
+    assert not signed(read(lines, 29))
+    assert not signed(read(lines, 30))
+
+
+@pytest.mark.parametrize("title", ["普通账户", "银行卡号", "对方银行卡", "借记银行卡", "银行卡存款明细"])
+def test_card_evidence_cannot_be_a_fragment_of_another_role(title):
+    assert not signed(read(card(title)))
+
+
+@pytest.mark.parametrize("heading", ["可用余额", "交易后金额"])
+def test_explicit_credit_title_does_not_treat_an_unqualified_balance_as_proof(
+    client, make_case, database, heading
+):
+    from test_canvas_confirmed import reopen
+    from test_signed_amount_direction import _csv, _import, _records
+
+    lines = card("信用卡对账单", heading)
+    lines[0] += [""] * (len(lines[1]) - 1)
+    cid = make_case("Credit with no independent book balance")
+    preview, _ = _import(client, cid, "card.csv", _csv(lines[0], lines[1:]))
+    expected = sum((Decimal(line[1]) for line in lines[2:]), Decimal(0))
+    for attempt in range(2):
+        if attempt:
+            reopen(database, cid)
+        records = _records(client, cid, preview)
+        included = [record for record in records.values() if record["disposition"] == "imported"]
+        assert len(included) == len(lines) - 2
+        assert all(r["details"].get("direction_basis") == "source_card_action" for r in included)
+        assert sum(bool(row["details"].get(table_amount_sign.QUESTION)) for row in included) == 1
+        assert sum(bool(row["details"].get("direction_asked_by")) for row in included) == len(included) - 1
+        # Direction cannot change whole-case gross, but every account
+        # amount and its directional subtotals remain provisional (A85).
+        stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+        split = stats["certainty"]
+        assert split["state"] == "settled"
+        assert split["confirmed"]["cnt"] == len(included) and split["open"]["cnt"] == 0
+        assert sum(Decimal(item["amount"]) for item in split["confirmed"]["amount_totals"]) == expected
+        account = client.get("/api/account-registry/profile", params={"case_id": cid, "account": OWN}).raise_for_status().json()
+        split = account["certainty"]
+        assert split["confirmed"]["cnt"] == 0 and split["open"]["cnt"] == len(included)
+        assert sum(Decimal(item["amount"]) for item in split["open"]["amount_totals"]) == expected
+        assert account["in_certainty"]["confirmed"]["cnt"] == account["out_certainty"]["confirmed"]["cnt"] == 0
+        assert account["in_certainty"]["open"]["cnt"] + account["out_certainty"]["open"]["cnt"] == len(included)
+
+
+def test_a_new_direction_mapping_waits_for_an_explicit_review(client, make_case, database, monkeypatch):
+    from app.services import upgrade_reread
+    from test_automatic_table_import import preview
+    from test_cross_source_support import cold_reopen
+    from test_printed_clock_118 import _before_hour_reading
+    from test_same_ledger_repeat import _records
+    from test_signed_amount_direction import _csv
+    from test_table_currency_region_lifecycle import receipt
+    from test_table_structure_reading import committed
+    from test_upgrade_reread import status
+
+    cid = make_case("SYN replay of named direction headers")
+    data = simple("付款方向", ["出", "进", "转出", "转入"])
+    content = _csv(data[0], data[1:])
+    with monkeypatch.context() as old:
+        _before_hour_reading(old, 30, 110)
+        original = preview(client, cid, content)
+        saved, _, stats = committed(client, cid, original)
+    assert saved["result"]["readings"]["table_structure"] == "table-structure-reading-v30"
+    assert stats["flows"] == 0
+    source = original["import_id"]
+    stored = _records(cid, source)
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    summary = status(client, cid)
+    # The automatic path may not add a mapped direction to a past
+    # confirmation. See P5 and test_upgrade_reread's changed-map rule.
+    assert (summary["state"], summary["generation"]) == ("none", 111)
+    [request] = summary["needs_review"]
+    assert (request["source_id"], request["reason"]) == (source, "reread_needs_review")
+    assert _records(cid, source) == stored
+    assert receipt(client, cid, source) == saved["result"]
+    assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 0
+    review = client.post(f"/api/v1/cases/{cid}/reread/sources/{source}/preview").raise_for_status().json()
+    assert review["mapping"]["direction"] == "付款方向" and review["table_summary"]["accepted"] == 4
+    from test_api_v1 import poll
+    body = {"mode": review["mode"], "mapping": review["mapping"]}
+    if evidence := review.get("layout_review") or review.get("ready_evidence"):
+        body["ready_revision"] = evidence["revision"]
+    client.post(f"/api/v1/cases/{cid}/imports/{review['import_id']}/commit", json=body).raise_for_status()
+    assert poll(client, cid, review["import_id"])["stage"] == "done"
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert not status(client, cid)["needs_review"]
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    assert stats["flows"] == 4 and stats["amount_totals"] == [{"currency": "CNY", "amount": "10.36"}]
+    assert receipt(client, cid, source) == saved["result"]
+
+
+def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, database, monkeypatch):
+    from app.services import upgrade_reread
+    from test_automatic_table_import import preview
+    from test_cross_source_support import cold_reopen
+    from test_printed_clock_118 import _before_hour_reading
+    from test_same_ledger_repeat import _records
+    from test_signed_amount_direction import _csv
+    from test_table_currency_region_lifecycle import receipt
+    from test_table_structure_reading import committed
+    from test_upgrade_reread import revert_current, status
+
+    cid = make_case("SYN replay of named direction headers")
+    data = card("银行卡")
+    data[0] += [""] * (len(data[1]) - 1)
+    content = _csv(data[0], data[1:])
+    with monkeypatch.context() as old:
+        _before_hour_reading(old, 30, 110)
+        original = preview(client, cid, content)
+        saved, _, stats = committed(client, cid, original)
+    assert saved["result"]["readings"]["table_structure"] == "table-structure-reading-v30"
+    assert stats["flows"] == 0
+    source = original["import_id"]
+    stored = _records(cid, source)
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    expected = sum(Decimal(line[1]) for line in data[2:])
+    summary = status(client, cid)
+    assert (summary["state"], summary["generation"]) == ("current", 111), summary
+    assert summary["summary"]["by_currency"] == [{"currency": "CNY", "added": 7, "removed": 0, "changed": 0,
+                                                 "added_amount": str(expected), "removed_amount": "0.00"}]
+    assert receipt(client, cid, source) == saved["result"]
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    assert stats["flows"] == 7 and stats["amount_totals"] == [{"currency": "CNY", "amount": str(expected)}]
+    assert revert_current(client, cid).raise_for_status().json()["state"] == "reverted"
+    cold_reopen(database)
+    assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 0
+    assert _records(cid, source) == stored
+    assert receipt(client, cid, source) == saved["result"]

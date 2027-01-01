@@ -3184,6 +3184,14 @@ def _names_the_account(names, at, times, rows):
     return bool(numbers) and 2 * len(set(numbers)) <= len(numbers)
 
 
+def _ordinary_role(name):
+    # These are column headings on an ordinary dated statement. Do not
+    # apply them to free text or to the opposite side of a two-ended export.
+    if name in {"付款方向", "方向"} and table_structure_reading.named_directions():
+        return "direction"
+    return _ORDINARY_ROLES.get(name)
+
+
 def _ordinary_role_columns(headers, profile, found, region_rows):
     """Bind the exact v3 headings of this region, never rows of the next table.
 
@@ -3200,7 +3208,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     pair = _counter_pair(names)
     for index, name in enumerate(names):
         # The two counterparties differ by nature: neither contradicts the other, nor a third column.
-        if (field := _ORDINARY_ROLES.get(name)) and (name not in DEPOSIT_WITHDRAWAL or table_structure_reading.exported_codes()) and not (
+        if (field := _ordinary_role(name)) and (name not in DEPOSIT_WITHDRAWAL or table_structure_reading.exported_codes()) and not (
                 pair and (index in pair or name in _COUNTER_PAIR_NAMES) or name == _COUNTER_PAIR_NAMES[1] and _COUNTER_PAIR_NAMES[0] in names):
             pending[field].append(index)
     # A split column or an existing marker already supplies direction.
@@ -3372,7 +3380,7 @@ def _as_defined(headers, region_rows, profile):
                        and not re.search("付款|收款|转出|转入|汇款", other) for place, other in enumerate(names)):
                 give(index, word)
     explained = [index for index, header in enumerate(headers) if _CODES_EXPLAINED.fullmatch(unicodedata.normalize("NFKC", _text(header)).strip())]
-    if len(explained) == 1 and not any(index not in explained and (name in _DIRECTION_HEADERS or name in _ALIASES["direction"] or _ORDINARY_ROLES.get(name) == "direction")
+    if len(explained) == 1 and not any(index not in explained and (name in _DIRECTION_HEADERS or name in _ALIASES["direction"] or _ordinary_role(name) == "direction")
                                        for index, name in enumerate(names)):
         give(explained[0], "借贷标志")
     if region_rows is None or not (open_names := {"工作时间", "往来标志", "当前余额", "账户"} & taken):
@@ -3389,7 +3397,7 @@ def _as_defined(headers, region_rows, profile):
                     re.fullmatch(r"\d{1,2}[:：]?\d{2}[:：]?\d{2}(?:\.\d+)?|\d{1,2}[:：]\d{2}", cell) for cell in cells):
                 give(index, "交易时间")
         elif name == "往来标志":
-            if not any(other in _ALIASES["direction"] or other in _DIRECTION_HEADERS or other in _ORDINARY_ROLES and _ORDINARY_ROLES[other] == "direction"
+            if not any(other in _ALIASES["direction"] or other in _DIRECTION_HEADERS or _ordinary_role(other) == "direction"
                        for other in names) and all(_enum(cell) in _CLEAR_WAYS for cell in cells):
                 give(index, "收支标志")
         elif name == "当前余额":  # One figure on every row is the balance of the day of the printing, no row's own.
@@ -16326,7 +16334,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             movements = candidates.get("income_amt") or candidates.get("expense_amt")
             if movements and unit_statement_reading.active():
                 checks = tuple((index, _norm(_text(cell))) for index, cell in enumerate(headers)
-                               if index not in proved_columns and _ORDINARY_ROLES.get(_norm(_text(cell))) == "direction")
+                               if index not in proved_columns and _ordinary_role(_norm(_text(cell))) == "direction")
                 if checks:
                     movements[0]["ordinary_direction_checks"] = checks
             proved_columns.update({column - 1: role for column, _, _, role, _ in tiered_proof["columns"]
@@ -16650,7 +16658,7 @@ def _boundary_candidates(row, profile):
     found = _candidates(row, profile)
     if profile in READING_PROFILES and table_structure_reading.role_headers() and found.get("trade_time"):
         for index, cell in enumerate(row):
-            field = _ORDINARY_ROLES.get(_norm(_text(cell)))
+            field = _ordinary_role(_norm(_text(cell)))
             if field in _REGION_IDENTITIES:
                 found.setdefault(field, []).append({"index": index})
     return found

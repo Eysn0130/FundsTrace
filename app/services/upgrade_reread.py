@@ -397,13 +397,15 @@ from .cases import ServiceError
 #      and excludes explicit negations from the reversal wording.
 # 110  table-structure-reading-v30 retains printed hour bounds and marks clocks
 #      that cannot establish a point on the booked day (source-time-roles-v3).
-REREAD_GENERATION = 110
+# 111  table-structure-reading-v31 recognizes the two named direction labels
+# and rechecks a bank-card title against the entire liability chain.
+REREAD_GENERATION = 111
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {110: "3745d159e9f75f97cf2ac1e1dc030bdd"}
+READINGS_PINNED = {111: "d9cdd881d2dae64d1c9d27f9b07aafbb"}
 
 
 def readings_digest():

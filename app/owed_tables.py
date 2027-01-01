@@ -171,7 +171,11 @@ def title(cells, headers=(), sheet_name=""):
         return None if names_bank(texts, headers) else BOOK
     if any(_HELD_CARDS.search(text) for text in texts):
         return None
-    if any(_CARDS.search(text) for text in texts):
+    # 银行卡 names a card without naming a debt. It can qualify the
+    # existing two-purchases and two-repayments test, never a credit title.
+    from . import table_structure_reading
+    if (any(_CARDS.search(text) for text in texts)
+            or table_structure_reading.named_directions() and "银行卡" in texts):
         return CARD
     if any(_ANY_BOOK.search(text) for text in texts) and not names_bank(texts, headers):
         return BOOK
