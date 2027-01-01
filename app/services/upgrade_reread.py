@@ -577,7 +577,7 @@ def _unjudged(row):
     return [item for item in json.loads((row or {}).get("review_json") or "[]") if item.get("reason") == UNJUDGED]
 
 
-def _set(case_id, *, verified_sources=(), **fields):
+def _set(case_id, *, verified_sources=(), replaced_sources=(), **fields):
     current = _row(case_id) or {"case_id": case_id, "generation": 0, "declined_generation": 0, "state": "none",
                                 "snapshot_dir": None, "staging_dir": None, "write_revision": None,
                                 "summary_json": None, "progress_done": 0, "progress_total": 0,
@@ -593,19 +593,28 @@ def _set(case_id, *, verified_sources=(), **fields):
         prior = _money_reviews(current)
         pending = prior.keys() - set(verified_sources) - _money_reviews(fields).keys()
         if pending:
-            active = {row["source_id"] for row in db.q_raw("""select distinct source_id from import_source_operations
-                where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, sorted(pending)])}
+            # The journal is outside the snapshot. A new registration can be
+            # verified while the one it replaces still needs its old review
+            # if restored. Only active registrations affect money and export.
+            # Preserve these entries across reads appended to that snapshot.
+            snapshot = current.get("snapshot_dir")
+            if snapshot and fields.get("snapshot_dir", snapshot) == snapshot:
+                keep = pending
+            else:
+                keep = pending.intersection(replaced_sources)
+                keep.update(row["source_id"] for row in db.q_raw("""select source_id from import_source_operations
+                    where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, sorted(pending)]))
             items = json.loads(fields["review_json"] or "[]")
             listed = {item["source_id"]: item for item in items if item["reason"] != UNJUDGED}
             for previous in json.loads(current["review_json"]):
                 source = previous["source_id"]
-                if source not in active or previous["reason"] == UNJUDGED:
+                if source not in keep or previous["reason"] == UNJUDGED:
                     continue
                 if source not in listed:
                     listed[source] = dict(previous)
                     items.append(listed[source])
                 listed[source]["_affected_records"] = prior[source]
-                active.remove(source)
+                keep.remove(source)
             fields["review_json"] = json.dumps(items, ensure_ascii=False)
     # A refused read retains the old booking. Its certainty can change even
     # when the observation rows, user choices and import receipts do not.
@@ -646,16 +655,101 @@ def _supporting_copies(case_id, prior, copies):
         [case_id, sorted(copies), case_id, sorted(prior)])}
 
 
-def preserve_pending_copies(case_id, batch_id):
-    """Inside a user's withdrawal, retain a pending reading with the remaining registrations.
+def _preserve_disputes(case_id, batch_id, state):
+    """Before removing the old links, attach their open questions to the same bookings on surviving copies.
 
-    A copy may have inherited the withdrawn source's posting split, even when
-    it was itself read by the current program. A missing or manually mapped
-    registration can have kept a previous re-read from correcting that split.
+    A journal number belongs to one registration. Another reading may have
+    numbered the same physical row differently, or never booked it at all.
+    Whether a surviving registration can be re-read is a separate question.
     """
-    from . import imports
+    held = _money_reviews(state)
+    if not held:
+        return set()
+    # A repacked archive can carry the same member at a different journal
+    # offset. Neither an identical outer archive nor a session is required.
+    copies = db.q_raw("""
+        with dropping as (
+            select distinct m.source_id,m.sha256,m.size_bytes from import_members m
+            join import_source_operations o using(case_id,source_id)
+            where m.case_id=? and o.active and o.batch_id=? and m.source_id in (select unnest(?::varchar[]))
+              and m.sha256<>'')
+        select distinct d.source_id,m.source_id import_id,s.filename from import_members m
+        join dropping d on d.sha256=m.sha256 and d.size_bytes=m.size_bytes
+        join import_source_operations o on o.case_id=m.case_id and o.source_id=m.source_id
+        join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+        where m.case_id=? and o.active and o.batch_id<>?""", [case_id, batch_id, list(held), case_id, batch_id])
+    if not copies:
+        return set()
+    reviews = {row["source_id"]: held[row["source_id"]] for row in copies}
+    survivors = {row["import_id"]: row for row in copies}
+    # Restrict the journal to links of the disputed payments first. Avoid
+    # comparing all pairs of rows when many repeats share a single flow.
+    # A standalone file has no archive location. Each packed copy of that
+    # file can carry its posting. Between archives a repeated member needs
+    # its exact path, even when other members print the same flow.
+    inherited = {}
+    with db.raw_rows("""
+        with holds as (select unnest($prior::varchar[]) source_id, unnest($positions::bigint[][]) positions),
+        specific as (select source_id,unnest(positions) record_no from holds),
+        disputed as materialized (
+            select source_id,source_row,flow_id from flow_sources where case_id=$cid
+              and source_id in (select source_id from holds) and disposition in ('imported','duplicate')
+              and (source_id in (select source_id from holds where len(positions)=0)
+                   or (source_id,source_row) in (select source_id,record_no from specific))),
+        links as (
+            select *,true challenged from disputed union all
+            select source_id,source_row,flow_id,false from flow_sources where case_id=$cid
+              and source_id in (select unnest($kept::varchar[])) and disposition in ('imported','duplicate')
+              and flow_id in (select flow_id from disputed)),
+        members as (
+            select m.source_id,m.member_path,m.sha256,m.size_bytes,
+                   m.sha256=s.sha256 and m.size_bytes=s.size_bytes standalone,
+                   count(*) over (partition by m.source_id,m.sha256,m.size_bytes) copies
+            from import_members m join import_sources s using(case_id,source_id)
+            where m.case_id=$cid and m.source_id in (select unnest($sources::varchar[])) and m.sha256<>''),
+        journal as materialized (
+            select r.source_id,r.record_no,r.member_path,r.source_row,m.sha256,m.size_bytes,m.copies,m.standalone,
+                   f.flow_id,f.challenged,json_extract_string(r.details_json,'$.flow_sha256') facts
+            from import_records r join links f on f.source_id=r.source_id and f.source_row=r.record_no
+            join members m on m.source_id=r.source_id and m.member_path=r.member_path
+            where r.case_id=$cid and r.source_id in (select unnest($sources::varchar[]))
+              and r.disposition in ('imported','duplicate'))
+        select k.source_id,k.record_no from journal k semi join journal d
+          on d.challenged and k.flow_id=d.flow_id and k.sha256=d.sha256 and k.size_bytes=d.size_bytes
+          and k.source_row=d.source_row and k.facts is not distinct from d.facts
+          and (k.member_path=d.member_path or d.facts is not null
+               and (d.standalone or k.standalone or k.copies=1 and d.copies=1))
+        where not k.challenged""",
+        {"cid": case_id, "prior": list(reviews), "positions": list(reviews.values()), "kept": list(survivors),
+         "sources": [*reviews, *survivors]}) as rows:
+        for row in rows:
+            inherited.setdefault(row["source_id"], set()).add(row["record_no"])
+    if not inherited:
+        return set()
+    # Keep the original public refusal (e.g. a trial's mapping needs review)
+    # and union the private scope with any questions already on that copy.
+    items = json.loads(state["review_json"])
+    listed = {item["source_id"]: item for item in items if item["reason"] != UNJUDGED}
+    for source, records in inherited.items():
+        if held.get(source) == []:
+            continue  # An older warning without row detail already covers this whole source.
+        if source not in listed:
+            listed[source] = _review_item(survivors[source], LOSES)
+            items.append(listed[source])
+        listed[source]["_affected_records"] = sorted(records.union(held.get(source, ())))
+    # The enclosing withdrawal invalidates the case revision in this transaction.
+    db.x("update case_rereads set review_json=? where case_id=?", [json.dumps(items, ensure_ascii=False), case_id])
+    return set(inherited)
+
+
+def _pending_splits(case_id, batch_id, state):
+    """Registrations which may have inherited the withdrawn source's posting split.
+
+    Even for a current copy, a missing or manually mapped registration can
+    have kept a previous re-read from correcting that split.
+    """
     copies = db.q_raw("""select old.source_id, old.parser_version source_parser, old.readings_json source_readings,
-            previous.request_json, kept.import_id, kept.request_json kept_request
+            previous.request_json, kept.import_id
         from import_source_operations dropping
         join import_sources old on old.case_id=dropping.case_id and old.source_id=dropping.source_id
         join import_sessions previous on previous.case_id=old.case_id and previous.import_id=old.source_id
@@ -665,26 +759,37 @@ def preserve_pending_copies(case_id, batch_id):
           and staying.batch_id<>dropping.batch_id and kept.stage='done' and kept.source_state='retained'""",
         [case_id, batch_id])
     if not copies:
-        return
-    state = _row(case_id) or {}
+        return set()
     waiting = {item["source_id"] for item in json.loads(state.get("review_json") or "[]") if item.get("reason") != UNJUDGED}
     pending = [copy for copy in copies if copy["source_id"] in waiting
                or _needs_reading(json.loads(copy["request_json"] or "{}"), copy)]
     if not pending:
+        return set()
+    return _supporting_copies(case_id, {copy["source_id"] for copy in pending}, {copy["import_id"] for copy in pending})
+
+
+def preserve_pending_copies(case_id, batch_id, *, replacing=False):
+    """Retain disputes in the withdrawal transaction. Schedule only retained copies for another comparison."""
+    from . import imports
+    rows = db.q_raw("select generation,state,review_json from case_rereads where case_id=?", [case_id])
+    state = rows[0] if rows else {}
+    pending = _preserve_disputes(case_id, batch_id, state)
+    if not replacing:
+        pending.update(_pending_splits(case_id, batch_id, state))
+    if not pending:
         return
-    shared = _supporting_copies(case_id, {copy["source_id"] for copy in pending}, {copy["import_id"] for copy in pending})
-    for copy in pending:
-        if copy["import_id"] not in shared:
-            continue
+    retained = db.q_raw("""select import_id,request_json from import_sessions where case_id=? and stage='done'
+        and source_state='retained' and import_id in (select unnest(?::varchar[]))""", [case_id, sorted(pending)])
+    for copy in retained:
         # Only scheduling metadata changes. The saved generation, source
         # readings, original cells and completed receipts stay as they were.
-        kept = json.loads(copy["kept_request"] or "{}")
+        kept = json.loads(copy["request_json"] or "{}")
         db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
              [imports._json({**kept, _PENDING_COPY: True}), case_id, copy["import_id"]])
-        if state.get("generation") == REREAD_GENERATION and state["state"] in ("current", "none", "waiting", "pending"):
-            # A user's withdrawal invalidates the previous snapshot. Take a
-            # fresh one on the next pass, never append across that withdrawal.
-            _set(case_id, generation=0, restore_due=False)
+    if retained and state.get("generation") == REREAD_GENERATION and state["state"] in ("current", "none", "waiting", "pending"):
+        # A user's withdrawal invalidates the previous snapshot. Take a
+        # fresh one on the next pass, never append across that withdrawal.
+        _set(case_id, generation=0, restore_due=False)
 
 
 def _eligible(case_id):
@@ -2230,7 +2335,8 @@ def _reread_pass(case_id, gives_way, left):
             issued = analysis_snapshot.revision(case_id)
             if previous.get("snapshot_dir") and not appending:
                 _queue_folder(previous["snapshot_dir"])
-            _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(directory), staging_dir=None,
+            _set(case_id, replaced_sources=old_ids, generation=REREAD_GENERATION, state="current",
+                 snapshot_dir=str(directory), staging_dir=None,
                  summary_json=json.dumps(summary, ensure_ascii=False), write_revision=issued, issued_revision=issued,
                  progress_done=len(sources), attempts=0, forced=False, restore_due=False, mapping_file=mapping,
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
@@ -2516,14 +2622,16 @@ def _other_carriers(case_id, impacted, reviews, stamps):
     from .import_posting_overlap import SUPPORT_NOTE
     if not impacted:
         return set()
-    # A large old import with no other source must not decode its journal.
+    # Multiple registrations of the same bytes cannot witness each other.
+    # Keep their potentially large journal out of Python even on a full hold.
     # A review limited to specific records does not disqualify unrelated
     # records in that file. A source-wide warning still disqualifies all.
     available = db.q_raw("""select f.flow_id from flow_sources f
         join import_source_operations o using(case_id,source_id)
-        where f.case_id=? and o.active and f.disposition in ('imported','duplicate')
+        join import_sources s using(case_id,source_id)
+        where f.case_id=? and o.active and s.origin='upload' and f.disposition in ('imported','duplicate')
           and f.flow_id in (select unnest(?::bigint[]))
-        group by f.flow_id having count(distinct f.source_id) > 1""", [case_id, sorted(impacted)])
+        group by f.flow_id having count(distinct s.sha256) > 1""", [case_id, sorted(impacted)])
     if not available:
         return set()
     selected = [item["flow_id"] for item in available]

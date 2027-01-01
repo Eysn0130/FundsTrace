@@ -4247,6 +4247,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 batch_id = require_replacement(current, request)
                 carrying = True
                 upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
+                # Confirming this reading does not verify a posting retained by a different registration.
+                upgrade_reread.preserve_pending_copies(session["case_id"], batch_id, replacing=True)
                 _withdraw_batch(session["case_id"], batch_id)
                 upgrade_reread.own_retained_flows(session["case_id"])
             import_column_decision.check_party(session["case_id"], party_regions)
