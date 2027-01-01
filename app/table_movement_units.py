@@ -1027,7 +1027,11 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             previous = region
         for region, told in captions.items():
             for number, column, unit, plain in told:
-                claim = _Claim((number, column, "本表" if plain else "", ALL if plain else "", unit if plain else "", bool(signed_contract)))
+                amount = (not plain and source.table_structure_reading.explicit_field_evidence()
+                          and len(told) == 1 and number and number == region - 1
+                          and unit_captions.amount_only(rows[number - 1], unit))
+                subject = ALL if plain else "金额" if amount else ""
+                claim = _Claim((number, column, "本表" if subject else "", subject, unit if subject else "", bool(signed_contract)))
                 claim.text = unit
                 by_region[region, 0].append(claim)
     return by_region

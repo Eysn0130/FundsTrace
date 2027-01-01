@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v28).
+"""Ordinary statement structures read by rule (table-structure-reading-v29).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -122,8 +122,8 @@ import re
 import unicodedata
 
 
-VERSION = 28
-POLICY = "table-structure-reading-v28"
+VERSION = 29
+POLICY = "table-structure-reading-v29"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -183,7 +183,8 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v13", "table-structure-reading-v14", "table-structure-reading-v15", "table-structure-reading-v16",
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
-            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26", "table-structure-reading-v27", POLICY)
+            "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26", "table-structure-reading-v27",
+            "table-structure-reading-v28", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -326,6 +327,11 @@ EXPANDED_HEADINGS = 28
 def expanded_headings():
     """Whether the registered source can use the extended role and row grammar."""
     return _since(EXPANDED_HEADINGS)
+
+
+def explicit_field_evidence():
+    """Apply scoped amounts and explicit denials only to their registered reading."""
+    return _since(29)
 
 
 def units_beside():

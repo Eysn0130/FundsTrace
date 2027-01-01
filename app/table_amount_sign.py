@@ -461,6 +461,10 @@ _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|�
 _REFUND = re.compile("|".join(REFUND_WORDS))
 _PAID_OUT = re.compile("付|支出|支取|[转轉划劃汇匯]出|扣|给|給")
 _NEGATED = re.compile(r"(?:(?:未|非|不|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*|无|無|反(?=冲|沖|撤|抹))(?:" + "|".join(_TAKES_BACK + OFFSET_WORDS + REFUND_WORDS) + ")")
+# A negation and its object belong together. Remove just that phrase,
+# so an independent, affirmative reversal in the same cell is still read.
+_DENIAL_OF_ACTION = re.compile(r"(?:不是|並不是|并不是|并非|並非|不属[于於]?|不屬[于於]?)\s*(?:一笔|一筆)?\s*"
+                               r"(?:" + "|".join(REVERSAL_WORDS + RED_WORDS + OFFSET_WORDS) + ")")
 _DENIED_REVERSAL = re.compile(r"(?:未|非|不是|没有|沒有|没|沒|并未|尚未|未经|未被|无|無)\s*(?:被)?(?:" + "|".join(REVERSAL_WORDS) + ")")
 # What explains reversals or is charged by the rules on them, and is none itself (冲正手续费说明, 冲正规则).
 _OF_REVERSALS = re.compile("(?:" + "|".join(REVERSAL_WORDS) + r")[^；;，,。\s]{0,8}(?:说明|說明|须知|规则|規則|规定|通知|提示)")
@@ -552,7 +556,10 @@ def reversal(text):
     """Whether text names a reversal (F69: never a negated one, nor a row
     table_status reads as a hold or another limit action)."""
     from . import table_status
+    from . import table_structure_reading
     words, not_revoked, failed, negated = _words()
+    if table_structure_reading.explicit_field_evidence():
+        text = _DENIAL_OF_ACTION.sub(" ", text or "")
     if _later_words():
         text = without_else_called_off(text)
         text = _NO_REVERSAL.sub(" ", _CHARGE_OF.sub(" ", _OF_REVERSALS.sub(" ", _TICKET_TAKEN_BACK.sub(" ", _SPREAD.sub(r"\1\2", text or "")))))
@@ -592,7 +599,10 @@ def customers_sentence(heading, text):
 
 def denies_reversal(text):
     """Whether a cell says that its row is no reversal (未冲正, 非冲正) and nothing else of one."""
-    return bool(_DENIED_REVERSAL.search(text or "")) and not reversal(text)
+    from . import table_structure_reading
+    denied = _DENIED_REVERSAL.search(text or "") or (
+        table_structure_reading.explicit_field_evidence() and _DENIAL_OF_ACTION.search(text or ""))
+    return bool(denied) and not reversal(text)
 
 
 def offset(text):

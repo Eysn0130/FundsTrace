@@ -387,6 +387,19 @@ def elsewhere(notes):
         ELSEWHERE.reset(token)
 
 
+_AMOUNT_ALONE = re.compile(r"(?:交易金额|发生额|金额)\s*:\s*(千元|万元)")
+
+
+def amount_only(row, unit):
+    """A field declaration, never the scale of a balance, a filename or a remark."""
+    values = [source._text(cell) for cell in row or () if source._cell_present(cell)]
+    if len(values) != 1:
+        return False
+    token = unicodedata.normalize("NFKC", values[0]).translate(source._UNIT_VARIANTS)
+    match = _AMOUNT_ALONE.fullmatch(token)
+    return bool(match and match[1] == unit)
+
+
 def collect(rows, first, boundaries, maps, names, included, speaks, records, sums):
     """``({region: [(place, column, unit, plain)]}, the cells read here)``.
 

@@ -393,13 +393,15 @@ from .cases import ServiceError
 #      independent account and header evidence, multi-row direction questions, debt statements
 #      and checks for competing columns without dropping the earlier reversal and unit evidence.
 #      v26 and v27 were used on separate branches. A frozen version is never renamed in place.
-REREAD_GENERATION = 108
+# 109  table-structure-reading-v29 binds an adjacent, single-column amount scale
+#      and excludes explicit negations from the reversal wording.
+REREAD_GENERATION = 109
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {108: "7c7853e472dc51518700628211b384b0"}
+READINGS_PINNED = {109: "f269d5a7d3cdf56150fba0604e8cb7a9"}
 
 
 def readings_digest():
