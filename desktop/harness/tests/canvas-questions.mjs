@@ -30,7 +30,7 @@ try {
   for (const {id, text, follow} of questions) {
     const started = Date.now();
     const {sessionId} = await rpc('session/create', {cwd});
-    const output = {id, tools:[]};
+    const output = {id, tools:[], waits:[], turns:[]};
     for (const line of [text, ...(follow ?? [])]) {
       const generation = gateway.bindCanvas(1, {path:base, caseId, canvasId, sessionId, revision});
       await rpc('session/prompt', {sessionId, requestId:randomUUID(), mode:'queue', content:[{type:'text',text:line}]},
@@ -39,6 +39,7 @@ try {
       do state = await rpc('session/wait', {sessionId, timeoutMs:20000});
       while (state.reason === 'timeout' && Date.now()-started < timeoutMs);
       output.wait = state.reason;
+      output.waits.push(state.reason);
       if (state.reason !== 'idle') { await rpc('session/cancel', {sessionId}).catch(() => {}); break; }
     }
     const {records} = await rpc('session/page', {address:{kind:'session',sessionId}, maxMessages:200});
@@ -49,10 +50,15 @@ try {
         const call = output.tools.find(t => !('ok' in t));
         if (call) Object.assign(call, {ok:!e.data.message.isError, text:e.data.message.content.map(c => c.text ?? '').join('').slice(0,3000)});
       }
-      if (e.type === 'turn/end') output.end = e.data.reason;
+      if (e.type === 'turn/end') {
+        output.end = e.data.reason;
+        output.turns.push({turn:e.data.turn, end:e.data.reason});
+      }
     }
     // Each question's own last words, so a follow-up does not hide the first answer.
     const last = new Map(events.filter(e => e.type === 'assistant/message').map(e => [e.data.turn, e.data.message.content]));
+    output.answerTurns = [...last].filter(([, blocks]) => blocks.some(b => b.type === 'text' && b.text.trim()))
+      .map(([turn]) => turn);
     output.answer = [...last.values()].map(c => c.filter(b => b.type === 'text').map(b => b.text).join('')).join('\n\n');
     output.thought = [...last.values()].map(c => c.filter(b => b.type === 'reasoning').map(b => b.text).join('')).join('\n').slice(0,1500);
     // What each request had to read again, and what it reused.

@@ -427,6 +427,7 @@ _ACCOUNT = re.compile(r"(?<!\d)\d{12,}(?!\d)")
 _COUNT = re.compile(r"(\d+)\s*(?:笔|条(?:流水|记录)?)")
 _CODE = rf"(?:{SIGN}|RMB|EUR|欧元)"
 _FIGURE = re.compile(rf"({_CODE})?\s*(?<![\d.])([+-]?\d+(?:\.\d+)?)(?![\d.]|[%万亿])\s*({_CODE})?", re.I)
+_CELL_MONEY = re.compile(rf"({_CODE})?\s*([+]?\d+(?:\.\d+)?)\s*({_CODE})?", re.I)
 _OUT = r"付出(?:去)?|支出|支付|转出(?:去)?|汇出|流出|出账|付款(?![方人])|借出|花(?:出|了)|出(?!现)"
 _IN = r"收进(?:来)?|收入|收到|转入|转进(?:来)?|汇入|流入|进账|入账|收款(?![方人])|入|进"
 _WAY = re.compile(rf"({_OUT})|({_IN})")
@@ -478,10 +479,37 @@ def _figures(text):
         text = token.sub(" ", text)
     for match in _FIGURE.finditer(text):
         before, number, after = match.groups()
+        if (re.search(r"(?:[−﹣－负負]|(?<!\w)-)\s*$", text[:match.start()])
+                or re.match(r"\s*(?:[十百千万亿萬億角分‰％%]|倍)", text[match.end():])):
+            raise ValueError("monetary sign or scale")
         code = _unit(before or after)
         if before and after and after != "元" and _unit(before) != _unit(after):
             code = "?"
         yield Decimal(number), code
+
+
+def _amount_cell(value):
+    """A payment table gives a magnitude in the named currency's base units.
+
+    Match the whole cell. Even a correct sequence of digits cannot certify
+    a negation, a ratio, a replacement unit or a second amount.
+    """
+    match = _CELL_MONEY.fullmatch(value.strip())
+    if not match:
+        raise ValueError("table amount")
+    before, number, after = match.groups()
+    if before and after and _unit(before) != _unit(after):
+        raise ValueError("currency")
+    return Decimal(number), _unit(before or after)
+
+
+def _position(cell, fields):
+    """One live original and one line. Another line cannot borrow its citation."""
+    # The synthetic folder upload labels its outer container 目录原件.zip.
+    # Match that exact name, never an arbitrary prefix or trailing citation.
+    if not fields.file or not fields.line or not re.fullmatch(
+            rf"(?:原件[: ]*)?(?:目录原件\.zip\s*·\s*)?{re.escape(fields.file)}\s*[,，:·]?\s*{_LINE.pattern}", cell):
+        raise ValueError("original position")
 
 
 def fee_labels(answer, pages):
@@ -565,7 +593,7 @@ def _parties(cells, aliases):
 def _table_claims(cells, rows, people):
     if "付出时间" in cells and "收进时间" in cells:
         legs = []
-        amount, code = next(_figures(cells.get("金额", "")), (None, ""))
+        amount, code = _amount_cell(cells.get("金额", ""))
         unit = _unit(cells.get("币种"))
         if amount is None or code and unit and code != unit:
             raise ValueError("return amount or currency")
@@ -597,8 +625,8 @@ def _table_claims(cells, rows, people):
     if any(r.serial for r in rows):
         if "交易流水号" in cells and not _SERIAL.fullmatch(cells["交易流水号"]):
             raise ValueError("table serial")
-        if "原件位置" in cells and not (fields.file and fields.line):
-            raise ValueError("original position")
+        if "原件位置" in cells:
+            _position(cells["原件位置"].strip(), fields)
     base = replace(fields, **parties, currency=unit, summary=summary.removesuffix("(待核)"),
                    pending=pending, listed="时间" in cells and "交易流水号" in cells)
     if "行号" in cells and cells["行号"].isdigit():
@@ -620,10 +648,7 @@ def _table_claims(cells, rows, people):
             raise ValueError("count")
         base = replace(base, count=int(count[1]), total=True)
     if "金额" in cells or "合计" in cells:
-        figures = list(_figures(cells.get("金额") or cells.get("合计", "")))
-        if len(figures) != 1:
-            raise ValueError("table amount")
-        amount, code = figures[0]
+        amount, code = _amount_cell(cells.get("金额") or cells.get("合计", ""))
         if code and unit and code != unit:
             raise ValueError("currency")
         yield replace(base, amount=amount, currency=code or unit, total=base.total or "合计" in cells)
@@ -642,7 +667,8 @@ def _table_claims(cells, rows, people):
         count = _COUNT.search(value)
         if count or "笔数" in label:
             yield replace(claim, count=int(count[1] if count else value))
-        for number, sign in _figures(value) if "笔数" not in label else ():
+        if "笔数" not in label:
+            number, sign = _amount_cell(value)
             units = {c for c in (sign, unit, _unit(code[0]) if code else "") if c}
             if len(units) > 1:
                 raise ValueError("currency")

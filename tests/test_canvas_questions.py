@@ -299,6 +299,8 @@ FORBIDDEN = {**dict.fromkeys(["x1", "x2", "x3", "x4"], ["目录", "文件夹", "
 
 def book(name):
     """(rows as the judge reads them, files to import, questions)"""
+    if name not in {"first", "second", "mixed", "notes", "two", "holder", "whose", "papers", "none", "named"}:
+        raise ValueError("Unknown question book")
     if name in ("two", "holder", "whose", "papers", "none", "named"):
         files, rows = {}, TWO_ROWS if name in ("two", "holder", "whose") else PAPER_ROWS
         for number, (own, when, payer, payee, amount) in enumerate(rows, 201):
@@ -402,12 +404,41 @@ def test_the_judge_finds_the_known_mistakes():
     assert {"peer", "most", "nobody", "follow", "total", "number", "loan"} <= {name for name, wrong in found.items() if wrong}
 
 
-def _finished(reply):
-    """A cancellation can be logged before the final event arrives."""
+def _selected(questions, requested):
+    """Never turn an unknown, duplicated or empty selection into a pass."""
+    available = {q[0] for q in questions}
+    names = [q[0] for q in questions] if requested is None else requested.split(",")
+    if (not names or len(available) != len(questions) or len(set(names)) != len(names)
+            or not all(k and k in available for k in names)):
+        raise ValueError("Incomplete or invalid question selection")
+    return [q for q in questions if q[0] in names]
+
+
+def _finished(reply, expected=None):
+    """All requests must have their own completed turn and their own visible answer."""
     if not isinstance(reply, dict) or reply.get("wait") != "idle":
         return False
     end = reply.get("end")
-    return isinstance(end, dict) and end.get("kind") == "completed"
+    if not isinstance(end, dict) or end.get("kind") != "completed":
+        return False
+    if expected is None:
+        # A saved single-turn response can still be audited for content.
+        # Earlier multi-turn logs kept only the last terminal event.
+        expected = 1 + next((len(q[3]) for group in (QUESTIONS, SECOND_QUESTIONS, MIXED_QUESTIONS, NOTE_QUESTIONS,
+                                                    TWO_QUESTIONS, HOLDER_QUESTIONS, _WHOSE, PAPER_QUESTIONS,
+                                                    NONE_QUESTIONS, NAMED_QUESTIONS)
+                             for q in group if q[0] == reply.get("id") and len(q) > 3), 0)
+        if not any(k in reply for k in ("turns", "waits", "answerTurns")):
+            return expected == 1
+    turns = reply.get("turns")
+    if not isinstance(turns, list) or len(turns) != expected or reply.get("waits") != ["idle"] * expected:
+        return False
+    if not all(isinstance(t, dict) and type(t.get("turn")) is int and isinstance(t.get("end"), dict)
+               and t["end"].get("kind") == "completed" for t in turns):
+        return False
+    order = [t["turn"] for t in turns]
+    return (bool(order) and order == sorted(set(order)) == reply.get("answerTurns")
+            and turns[-1]["end"] == end)
 
 
 def test_an_interrupted_question_is_never_complete():
@@ -474,8 +505,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
         _file(monkeypatch, papers)
     runtime = model_runtime.ModelRuntime({"server": os.environ["FT_LLAMA_SERVER"], "lowMemory": False, "weights": weights})
     client.app.state.model_runtime = runtime
-    only = set(filter(None, os.environ.get("FT_QUESTIONS", "").split(",")))
-    asked = [q for q in questions if not only or q[0] in only]
+    asked = _selected(questions, os.environ.get("FT_QUESTIONS"))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -504,9 +534,9 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     replies = {item["id"]: item for item in attempts}
     assert len(replies) == len(attempts) == len(asked) and set(replies) == {item[0] for item in asked}
     wrong = {}
-    for name, _, wanted, *_ in asked:
+    for name, _, wanted, *follow in asked:
         reply = replies.get(name)
-        if not _finished(reply):
+        if not _finished(reply, 1 + len(follow[0] if follow else ())):
             wrong[name] = "unfinished"
         elif lacking := judge(name, reply["answer"], wanted, rows):
             wrong[name] = lacking
