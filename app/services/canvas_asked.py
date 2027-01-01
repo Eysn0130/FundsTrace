@@ -9,12 +9,15 @@ from datetime import date
 import re
 import unicodedata
 
-from . import canvas_dates, canvas_limits
+from . import canvas_dates, canvas_limits, canvas_paths
 
 _TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9_/-]*[A-Za-z0-9])?"
 _CALLED = r"(?:(?:银行|交易|业务)?流水(?:编号|单号|号码?)|交易(?:编号|号码?))"
 _SAID = re.compile(rf"{_CALLED}(?:是|为)?[:“\"']*\s*(?P<all>{_TOKEN}(?:[”\"']?(?:\s*[、,和与及跟]\s*|\s+)[“\"']?{_TOKEN})*)")
-_IN_FILE = re.compile(rf"文件\s*(?:[里中内上]面?的?|的)\s*(?={_CALLED})")
+_IN_FILE = re.compile(rf"""[“"《「『‘']?文件[”"》」』’']?\s*(?:[里中内上]面?的?|的)\s*(?={_CALLED})""")
+_DESTINATION = re.compile(canvas_paths._SAVED.pattern + "$")
+_QUOTED = re.compile(r"""[“"《「『‘']([^“”"《》「」『』‘'/\\\n]*)$""")
+_JOINED = re.compile(r"""[”"》」』’']?\s*(?:和|与|及|、|或)\s*[“"《「『‘']?""")
 _THIS = re.compile(rf"(?<![A-Za-z0-9_/-])({_TOKEN})[”\"']?\s*(?:的)?[这那该](?:一)?[笔条]")
 # 流水 SYN0999 and SYN0999 号交易 are said of a payment as well.
 _OF = re.compile(rf"(?:流水|交易)[:“\"']*\s*({_TOKEN})(?![A-Za-z0-9_/-])|(?<![A-Za-z0-9_/-])({_TOKEN})\s*号?的?(?:流水|交易)(?!号|编号)")
@@ -86,17 +89,77 @@ def only(question, named):
     return not _CURRENCY.sub("", _PAYMENT.sub("", _ITSELF.sub("", plain, count=1))).strip("?。.!")
 
 
+def _files(facts):
+    """Names in the person's words, what follows each and whether it names an output.
+    Never decide which file was meant by which ones still have records."""
+    names = sorted((part for part in facts.pieces if canvas_paths.ending(part)), key=len, reverse=True)
+    if not names:
+        return
+    tokens = re.compile("|".join(map(re.escape, names)), re.I)
+    together = []
+    for match in tokens.finditer(facts.words):
+        before, name, after = facts.words[:match.start()], match[0], facts.words[match.end():]
+        if after.startswith(("/", "\\")) or re.match(r"\s*·\s*", after):  # The container of an archive member.
+            continue
+        # The path reader leaves possible verbs in the question. Inside quotes or a
+        # separate filename, keep the entire input, including 付 in 合成付款.csv.
+        if re.match(r"""[”"》」』’']""", after) and (quote := _QUOTED.search(before)):
+            before, name = before[:quote.start()], quote[1] + name
+        elif (head := re.search(r"""(?:^|\s)([^\s/\\:，。、“"《「『‘']+)$""", before)) and canvas_paths.bare(
+                head[1] + name) in facts.files and not re.match("请|查|看|从|在|把|将|按|导出|保存|另存", head[1]):
+            before, name = before[:head.start(1)], head[1] + name
+        # Preserve a relative member path, never a local absolute path.
+        while folder := re.search(r"""([^\s/\\:，。、“"《「『‘']+)[/\\]$""", before):
+            if folder[1].upper() not in facts.pieces:
+                break
+            before, name = before[:folder.start()], folder[1] + "/" + name
+        if before.endswith(("/", "\\")):
+            name = match[0]
+        if container := re.search(rf"({tokens.pattern})\s*·\s*$", before, re.I):
+            before, name = before[:container.start()], container[1] + " · " + name
+        if _DESTINATION.search(before):
+            yield name, after, True
+            continue
+        if (join := _JOINED.match(after)) and tokens.match(after, join.end()):
+            together.append(name)
+            continue
+        for one in (*together, name):
+            yield one, after, False
+        together.clear()
+
+
+def input_files(facts):
+    """Only the inputs can qualify the records a person asks for."""
+    return ((name, after) for name, after, output in _files(facts) if not output)
+
+
+def only_outputs(facts):
+    """At least one explicit destination, no other file."""
+    return {output for _, _, output in _files(facts)} == {True}
+
+
 def numbered_file(facts, number):
-    """A single file explicitly qualifying this printed number. Keep the condition even after withdrawal."""
-    if not number or not facts.pieces:
+    """A single file explicitly qualifying this printed number, even after withdrawal."""
+    if not number:
         return None
-    words = _even(facts.worded)
-    if not any((said := _SAID.match(words, at.end())) and number.upper() in re.findall(_TOKEN, said["all"].upper())
-               for at in _IN_FILE.finditer(words)):
-        return None
-    files = [name for name in facts.pieces if re.search(r"\.[A-Z][A-Z0-9]{1,4}$", name)]
+    files = {}
+    for name, after in input_files(facts):
+        words = "文件" + _even(after)
+        if (at := _IN_FILE.match(words)) and (said := _SAID.match(words, at.end())) and number.upper() in re.findall(_TOKEN, said["all"].upper()):
+            files[name.upper()] = name
     if len(files) == 1:
-        return next((name for name in facts.sources if name.upper() == files[0]), files[0])
+        return next(iter(files.values()))
+
+
+def book_words(facts, files, *, marked=False):
+    """Mask the full ledger input when the path reader kept part of it as possible words
+    of the question. Leave the original reading for documents and other searches."""
+    whole = sorted((name for name in files if name.upper() not in facts.pieces), key=len, reverse=True)
+    if not whole:
+        return facts.worded if marked else facts.question
+    words = re.sub("|".join(map(re.escape, whole)), "文件" if marked else " ", facts.words, flags=re.I)
+    question, *_, worded = canvas_paths.split(words)
+    return worded if marked else question
 
 
 def look(facts, run, held):
@@ -108,7 +171,8 @@ def look(facts, run, held):
     facts.numbers = [*named, *(one for one in perhaps if one in there)][:5]
     if not facts.numbers:
         return
-    question = _IN_FILE.sub("", _even(facts.worded)) if any(numbered_file(facts, one) for one in facts.numbers) else facts.question
+    files = {name for one in facts.numbers if (name := numbered_file(facts, one))}
+    question = _IN_FILE.sub("", _even(book_words(facts, files, marked=True))) if files else facts.question
     facts.only = only(question, facts.numbers)
     original = bool(re.search("原件|原文|原格|原始|怎么写", facts.question))
     for one in facts.numbers:

@@ -537,19 +537,34 @@ def _way_named(sides):
 # The snapshot's records with both sides as the canvas draws them (canvas_sums.ROWS).
 _BASE = "with base as (select * from sided_rows)\n"
 
-# File selection ranges over all registered supports.
-# The physical member key stays paired with its source even for a search by displayed name.
-_FILES = """select source_id,sheet,has_suffix from file_members, (select lower(?) wanted)
+# A fragment may name several originals. A filename must name just one original or
+# one member, even when that workbook has several sheets. Use the displayed path
+# to find it and the registered path to distinguish members with identical labels.
+_FRAGMENTS = """select source_id,sheet,has_suffix from file_members, (select lower(?) wanted)
     where contains(lower(file),wanted) or contains(lower(filename),wanted) or contains(lower(member_name),wanted)"""
-_SUPPORTS = f"""select r.*,m.has_suffix from source_records r join ({_FILES}) m using(source_id,sheet)
-    where r.flow_no is not null and r.disposition in ('imported','duplicate')"""
+_FILES = """select source_id,sheet,has_suffix,
+        case when wanted not in (lower(file),lower(filename))
+             then regexp_replace(sheet,'(^|/)worksheets/[0-9]{4}$','') end member
+    from file_members, (select lower(replace(?,chr(92),'/')) wanted)
+    where wanted in (lower(file),lower(filename),lower(member_name),lower(regexp_extract(member_name,'[^/]+$')),
+                     lower(filename||'/'||member_name),lower(filename||' · '||member_name))"""
+
+
+def _explicit(file):
+    ending = canvas_paths.ending(file)
+    return bool(ending and len(file) > len(ending) or re.fullmatch(r"[0-9]{8}-[1-9][0-9]*-[1-9][0-9]*号检材", file))
+
+
+def _supports(file):
+    return f"""select r.*,m.has_suffix from source_records r join ({_FILES if _explicit(file) else _FRAGMENTS}) m using(source_id,sheet)
+        where r.flow_no is not null and r.disposition in ('imported','duplicate')"""
 
 
 def _details(file, params):
     """Choose one matching location per flow, in the same order as case_database._CHOSEN_SQL."""
     if not file:
         return _BASE, params
-    return f"""with matched as ({_SUPPORTS}
+    return f"""with matched as ({_supports(file)}
             qualify row_number() over (partition by r.flow_no order by {database.SOURCE_ORDER})=1),
         base as (select b.* replace (s.source_id as source_id,s.record_no as record_no,s.file as file,
                 s.sheet as sheet,s.src_row as src_row)
@@ -640,16 +655,27 @@ def _asks_most(question, names):
     return list(dict.fromkeys(asked))
 
 
+def _numbered(side, value):
+    """Use the ledger's resolved endpoint, or a card on this posting's own side only."""
+    own_way = {"payer": "出", "payee": "入"}[side]
+    return (f"({side}_key in (select endpoint from party_numbers where number=?) or (way='{own_way}' and own_card=?))",
+            [value, value])
+
+
 def _named(side, value):
     """A person or account on one side: the whole name where the case has it, else part of one, or the whole number.
     What one record leaves out or writes otherwise, another of the same account may say (canvas_sums.ask)."""
+    numbered, params = _numbered(side, value)
+    if canvas_sums.account_number(value):
+        return numbered, params
     own_way, like = {"payer": "出", "payee": "入"}[side], canvas_sums.LIKE.format
     def written(name):
         # Looked for among the names there are, not in every record.
         return f"coalesce({name},'') in (select coalesce({name},'') from {side}_names where {like(name)})"
-    return (f"({written(side + '_name')} or (way='{own_way}' and ({written('own_name')} or own_card=?))"
-            f" or {side}_party in (select party from party_numbers where number=?)"
-            f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))", [value] * 9)
+    return (f"({numbered} or (not exists ({canvas_sums.ENDPOINTS}) and ("
+            f"{written(side + '_name')} or (way='{own_way}' and {written('own_name')})"
+            f" or ({side}_key,{side}_written) in (select key,written from asked_names where asked=? and state in ('named','same')))))",
+            [*params, *([value] * 9)])
 
 
 def _unseen(db, value):
@@ -700,9 +726,10 @@ def _where(given, *, waiting=False):
         add("upper(trim(trade_no))=upper(?)", [number], f"流水号：{number}")
     if "file" in given:
         # A row still awaiting a direction has a physical location but no booked flow.
-        condition = (f"(source_id,sheet) in (select source_id,sheet from ({_FILES}))" if waiting else
-                     f"flow_no in (select flow_no from ({_SUPPORTS}))")
-        add(condition, [given["file"]], f"文件含“{given['file']}”")
+        file = given["file"]
+        condition = (f"(source_id,sheet) in (select source_id,sheet from ({_FILES if _explicit(file) else _FRAGMENTS}))" if waiting else
+                     f"flow_no in (select flow_no from ({_supports(file)}))")
+        add(condition, [file], f"文件：“{file}”" if _explicit(file) else f"文件含“{file}”")
     if "when" in given:
         spans, weekly = given["when"], given.get("weekly")
         days = [[str(day) for day, _ in spans]] if weekly else [str(day) for span in spans for day in span]
@@ -1081,8 +1108,10 @@ class Flows:
             given = {**given, "trade_no": number}  # syn0119 and SYN0119 are one search.
         # The file the person explicitly names for this number binds both the automatic
         # lookup and the model's conditions, including those it sends straight to Office.
-        if file := canvas_asked.numbered_file(facts, number):
-            given = {**given, "file": file}
+        file = canvas_asked.numbered_file(facts, number)
+        inputs = [file] if file else canvas_kept.explicit_files(facts)
+        if len(inputs) == 1:
+            given = {**given, "file": inputs[0]}
         given = canvas_limits.edges(facts, given)
         if "when" in given and re.search("月中(?=[付转收支花])", re.sub(r"\s", "", facts.question)):
             given = {**given, "when": re.sub("月中(?!旬)", "月中旬", re.sub(r"\s", "", given["when"]))}
@@ -1091,14 +1120,23 @@ class Flows:
                 given = {**given, "when": year}
             given = self._one_way(canvas_named.whole(db, facts, given, OWN_WORDS))
         given = self._subject(_settled(self._own_side(db, self._asked(db, self._unsplit(db, given))), facts.own, facts.parties))
-        self._people(db, given)
+        ambiguous = self._people(db, given)
         given = canvas_kept.complete_month(facts, given)
         self._checked(db, given)
+        if len(inputs) > 1:
+            return "**指定了多个文件，无法确定唯一来源**。请逐个指定文件再查。", []
+        if (file := given.get("file")) and _explicit(file) and len(db.execute(
+                f"select distinct source_id,member from ({_FILES}) limit 2", [file]).fetchall()) > 1:
+            return f"**有同名原件或成员，无法确定文件**：“{_text(file)}”。请指定检材名或压缩包内的完整路径再查。", []
         given = canvas_asked.rows(facts.question, given)
         given = canvas_kept.without(facts, given)
         for one in given.get("without", ()):
-            canvas_sums.ask(db, one)
+            if len(canvas_sums.ask(db, one) or ()) > 1:
+                ambiguous.add(one)
         self.searched = replace(self.searched, given={**self.searched.given, **{key: given[key] for key in ("without", "without_summary") if key in given}})
+        for one in sorted(ambiguous):
+            if not given.get("file") or self._several(db, one, given["file"]):
+                return f"**号码对应多个账户，无法确定所指**：“{_text(one)}”。请指定原件或能区分账户的完整号码再查。", []
         if self.named_alone:
             facts.objected.add("alone")  # Asked back, the same is read again of the next try.
         if given.get("by") == RETURNED:
@@ -1400,13 +1438,28 @@ class Flows:
 
     def _people(self, db, given):
         """Those asked for by name. An account is called by the name they were found under on it."""
-        self.called = {}
+        self.called, ambiguous = {}, set()
         for person in {value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS}:
-            canvas_sums.ask(db, person)
+            if (ends := canvas_sums.ask(db, person)) is not None:
+                if len(ends) > 1:
+                    ambiguous.add(person)
+                continue
             for party, label in db.execute(f"""select p.party,min(a.label) from asked_names a join parties p using(key) where a.asked=? and a.label<>'' group by 1
                     union all select p.party,min(n.name) from party_names n join parties p using(key)
                         where not n.known and n.name<>'' and {canvas_sums.LIKE.format('n.name')} group by 1""", [person] * 4).fetchall():
                 self.called.setdefault(party, set()).add(label)
+        return ambiguous
+
+    @staticmethod
+    def _several(db, number, file):
+        """Whether the selected support still has more than one endpoint for this identifier."""
+        where, params, _ = _where({"file": file})
+        ends = set()
+        for side in ("payer", "payee"):
+            match, values = _numbered(side, number)
+            ends.update(db.execute(_BASE + f"select distinct {side}_key from base where {where} and {match} limit 2",
+                                   [*params, *values]).fetchall())
+        return len(ends) > 1
 
     def _apart(self, db, given):
         """What the account of a person asked for by name holds under names that are not, or may not be, that person's."""
@@ -2347,9 +2400,10 @@ def who(snap, facts):
         facts.surnamed = canvas_asked.surnamed(facts.question, names)
         if facts.pieces:
             facts.sources = [row[0] for row in db.execute("""select distinct unnest(
-                [file,filename,regexp_extract(member_name,'[^/]+$')]) from file_members""").fetchall() if row[0]]
+                [file,filename,member_name,regexp_extract(member_name,'[^/]+$'),
+                 filename||'/'||member_name,filename||' · '||member_name]) from file_members""").fetchall() if row[0]]
         canvas_kept.books(facts, db.execute("select name,bool_or(own) from party_names where name<>'' group by 1 order by 1 limit 20000").fetchall(),
-                          [row[0] for row in db.execute("select distinct summary from ledger_rows where nullif(trim(summary),'') is not null order by 1 limit 5000").fetchall()])
+                          [row[0] for row in db.execute("select distinct summary from ledger_rows where nullif(trim(summary),'') is not null order by 1 limit 5000").fetchall()], db)
 
 
 def _cells(when, day_alone, payer, payee, currency, amount, summary, state, trade, position):
