@@ -468,9 +468,16 @@ if _native is not None:
     _native.configure_staged([PackedDetails, _TrackedChild])
 
 
-def _dispose_plan(connection, directory):
+def _dispose_plan(connection, directory, readers):
+    # sqlite3_close_v2 defers closing the file until all stepped statements
+    # are finalized. A caller can pause a generator across cancellation.
+    # Release the cursors first, while their connection is still valid.
     try:
-        connection.close()
+        try:
+            while readers:
+                readers.pop().close()
+        finally:
+            connection.close()
     finally:
         directory.cleanup()
         _in_use.discard(os.path.basename(directory.name))
@@ -555,7 +562,8 @@ class PlanStore:
                 connection.close()
             directory.cleanup()
             raise
-        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory)
+        self._readers = set()
+        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory, self._readers)
         self._closed = False
         self._dirty = OrderedDict()
         self._bindings = OrderedDict()
@@ -978,6 +986,7 @@ class StagedSequence(Sequence):
                 else:
                     cursor = store._con.execute(f"{query} and {order}>? order by {order}", (*args, scan.position))
                 scan.restart = False
+                store._readers.add(cursor)
                 try:
                     for row in cursor:
                         scan.position = row[0]
@@ -991,7 +1000,8 @@ class StagedSequence(Sequence):
                     else:
                         return
                 finally:
-                    if not store._closed:
+                    if cursor in store._readers:
+                        store._readers.remove(cursor)
                         cursor.close()
                 store.flush()
         finally:
@@ -1271,7 +1281,8 @@ class _WorkingMaps:
                 connection.close()
             directory.cleanup()
             raise
-        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory)
+        self._readers = set()
+        self._finalizer = weakref.finalize(self, _dispose_plan, self._con, directory, self._readers)
 
     def _check(self):
         self.plan._check()
@@ -1339,12 +1350,17 @@ class StagedMap(MutableMapping):
 
     def __iter__(self):
         self.flush()
-        cursor = self.store._con.execute("select key from lookup where namespace=?", (self.namespace,))
+        store = self.store
+        cursor = store._con.execute("select key from lookup where namespace=?", (self.namespace,))
+        store._readers.add(cursor)
         try:
             for (key,) in cursor:
                 yield _decode_value(key)
+                store._check()
         finally:
-            cursor.close()
+            if cursor in store._readers:
+                store._readers.remove(cursor)
+                cursor.close()
 
     def __len__(self):
         self.flush()
