@@ -407,13 +407,15 @@ from .cases import ServiceError
 #      Positive proofs remain local. Keep v1 and v2 for replay and return.
 # 115  table-structure-reading-v33 keeps a failed amount in its event group
 #      when an ordinary reference channel resembles a succession of currency codes.
-REREAD_GENERATION = 115
+# 116  return-interval-v4 checks both stated endpoints, book and order before
+#      cancellation and retains evidence for repeated exports of either leg.
+REREAD_GENERATION = 116
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {115: "0c238ab9ce65c66a124beae2e40f7010"}
+READINGS_PINNED = {116: "95e394d7dec0d646d541e757aedce988"}
 
 
 def readings_digest():

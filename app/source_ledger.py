@@ -833,6 +833,39 @@ def _commit_snapshot(case_id, source_id):
         yield records()
 
 
+def reopen_numbered_return(case_id, originals):
+    """Publish only previously unlinked originals of a disputed two-ended pair.
+
+    These are the original positive observations, under the batch that
+    supplied the proof. The import decision and receipt stay unchanged.
+    The caller holds the case rebuild transaction and has just checked
+    both physical rows. A subsequent rebuild uses the same links and IDs.
+    """
+    from . import import_validation, two_ended_reversals
+    source = originals[0]["source_id"]
+    operations = db.q_raw("""select distinct o.batch_id from import_source_operations o
+            join batches b on b.case_id=o.case_id and b.id=o.batch_id
+            where o.case_id=? and o.source_id=? and o.active""", [case_id, source])
+    if len(operations) != 1 or any(row["source_id"] != source for row in originals):
+        raise import_validation.IntegrityError("missing original operation for a disputed reversal")
+    records = [({"record_no": row["record_no"], "member_path": row["member_path"],
+                 "member_sha256": row["member_sha256"], "source_row": row["position"]}, row) for row in originals]
+    _commit_records(case_id, source, operations[0]["batch_id"], records)
+    actual = {r["source_row"]: r for r in db.q_raw(f"""select s.source_row,s.flow_id,
+            {','.join('f.' + k for k in FLOW_FIELDS)} from flow_sources s join flows f
+              on f.case_id=s.case_id and f.id=s.flow_id
+            where s.case_id=? and s.source_id=? and s.source_row in (select unnest(?::bigint[]))""",
+            [case_id, source, [row["record_no"] for row in originals]])}
+    for original in originals:
+        stored = actual.get(original["record_no"])
+        if not stored or two_ended_reversals.print_identity(stored) != two_ended_reversals.print_identity(original):
+            raise import_validation.IntegrityError("disputed two-ended observation changed")
+        original["id"] = stored["flow_id"]
+    if any(row["identity"] for row in originals):
+        from . import evidence_resolution
+        evidence_resolution.rebuild(case_id)
+
+
 def commit(case_id, source_id, batch_id):
     """Publish typed observations in the same transaction as their journal."""
     added = duplicates = 0
@@ -1648,15 +1681,15 @@ def _asking_rows(case_id, flow_ids=None):
     # revision only, without putting a later file's question in the original import journal.
     # The journal is read once, here; everything after starts from the few rows found.
     return db.q_raw(f"""with asked as materialized (
-            select source_id,record_no,member_path,source_row,disposition,
+            select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
                 case when uncertain then 'status'
                      else json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') end field,
                 json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
                 case when disposition='unresolved' then
                     try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again
             from import_records r left join (
-                select case_id,source_id,record_no,true uncertain from case_reversals
-                where not paired and role='clock_order') using(case_id,source_id,record_no)
+                select case_id,source_id,record_no,true uncertain,role='cited_rival' reopened from case_reversals
+                where not paired and role in ('clock_order','cited_rival')) using(case_id,source_id,record_no)
             where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"'))
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
@@ -1671,13 +1704,14 @@ def _asking_rows(case_id, flow_ids=None):
             where {active_support_sql('p')}
         ), counted as materialized (
             select id from case_source_effective_flows(?)
-            where id in (select flow_id from standing where disposition in ('imported','duplicate'))
+            where id in (select flow_id from standing where disposition in ('imported','duplicate') or reopened)
         )
         select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,
             coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,
-            case s.disposition when 'unresolved' then 'pending' when 'non_transaction' then 'left_out' else 'counted' end state
+            case when s.reopened then 'counted' when s.disposition='unresolved' then 'pending'
+                 when s.disposition='non_transaction' then 'left_out' else 'counted' end state
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
-        where s.disposition not in ('imported','duplicate') or s.flow_id in (select id from counted)
+        where s.disposition not in ('imported','duplicate') and not s.reopened or s.flow_id in (select id from counted)
         order by s.source_id,s.record_no,s.flow_id""",
         [case_id, *chosen, *([row[key] for row in twins] for key in ("flow_id", "kept_id", "currency")), *[case_id] * 3])
 
@@ -1995,7 +2029,7 @@ def reversal_counts(case_id):
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')} and {_STILL_SUSPECT}
           and not exists(select 1 from case_reversals x where x.case_id=r.case_id and x.source_id=r.source_id
-                         and x.record_no=r.record_no and x.role='clock_order')""",
+                         and x.record_no=r.record_no and x.role in ('clock_order','cited_rival','cited_receipt'))""",
         [case_id])[0]
     suspected = found["n"] - found["taken"] + db.q_raw(
         "select count(distinct flow_id) n from case_reversals where case_id=? and not paired", [case_id])[0]["n"]

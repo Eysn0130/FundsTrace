@@ -279,6 +279,10 @@ PAIR_ROW_FIELD = "reversal_pair_row"
 # no flow, the second may have none.
 POSTING_FIELD = "reversal_posting"
 POSTING_LIMIT = 8192
+# A two-ended statement is not an own-ledger posting. Its numbered pair
+# has a distinct schema and may never fall through to read_posting.
+ENDS_FIELD = "reversal_endpoints"
+ENDS_BOOK = "reversal_book"
 _POSTING_TEXTS = {"own": 128, "counter": 128, "counter_name": 120, "number": 256, "original_number": 256, "sub": 32}
 # Before the number by which a reversal names a row of its own table, one that numbers its rows: no other file holds it.
 OWN_ROW = "本表行次"
@@ -350,7 +354,8 @@ DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTIO
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
                             POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY, USER_ANSWERS))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER,
+                              ENDS_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -2829,7 +2834,7 @@ class Ended(NamedTuple):
     interval_seconds: bool = False
 
 
-def two_ended(facts, numbers=()):
+def two_ended(facts, numbers=(), *, plan=None):
     """The pairs and marks of a table that writes both ends of every row, {"direction", "marks"}, or None.
 
     ``numbers``: (path, number) of the rows that failed or were not read; those are no original, though where nothing
@@ -2840,6 +2845,9 @@ def two_ended(facts, numbers=()):
     is taken."""
     if not any(fact.reversal for fact in facts):
         return None
+    if plan is not None:
+        from . import two_ended_reversals
+        return two_ended_reversals.resolve(facts, numbers, plan)
     # A status nobody explains, the same on every row of the table, tells none from another.
     states = defaultdict(set)
     for fact in facts:

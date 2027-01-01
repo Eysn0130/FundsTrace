@@ -1312,6 +1312,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
     # strict cancellation pairing on a copy (table_cancellations.resolve_strict):
     # its unresolved rows may keep that pairing's finding (review of 2668a06).
     strict_readers = set()
+    from . import two_ended_reversals
+    endpoint_readers, endpoint_pairs = set(), two_ended_reversals.Pairs()
     from .table_amount_sign import RECEIPT_KEY as AMOUNT_SIGN_KEY, STRICT_READINGS
     if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
         for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
@@ -1321,6 +1323,11 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
             if readings.get(AMOUNT_SIGN_KEY) in STRICT_READINGS:
                 strict_readers.add(source_id)
+            if two_ended_reversals.registered(readings, source_profiles[source_id]):
+                endpoint_readers.add(source_id)
+    retired_endpoints = ({sid for sid, in check.execute("""select source_id from import_source_operations
+        group by source_id having bool_and(not active)""").fetchall()} & endpoint_readers
+        if endpoint_readers and "import_source_operations" in paths else set())
     if table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE in source_profiles.values():
         _invalid("旧来源用途尚未核定物理表区，请从同一原件重新预览")
     source_times = {source_id: time for source_id, _profile, time, _digest in tables}
@@ -1573,6 +1580,13 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
             if not isinstance(details_json, str) or len(details_json.encode("utf-8")) > (source_ledger.MAX_BYTES + 8192 if ledger_rule else 8192):
                 _invalid("自动表格语义元数据过大或无效")
             details = json.loads(details_json)
+            # Withdrawing a reopened observation retires its link just
+            # like any other. Check the unchanged historical pair below.
+            # Neither the stored disposition nor the operation is revived.
+            if (source_id in retired_endpoints and disposition == "removed" and reason == "flow_deleted"
+                    and linked_disposition is None and flow_id is None and isinstance(details, dict)
+                    and table_import.table_amount_sign.ENDS_FIELD in details):
+                disposition, reason = "non_transaction", table_import.table_amount_sign.PAIRED
             if source_profiles[source_id] == table_import.SHORT_TAB_PREFIX_PROFILE:
                 # One header, then every physical record. No other member,
                 # substitution of the final record or financial link for it.
@@ -1857,6 +1871,21 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     or source_profiles[source_id] in table_import.CSV_DIRECT_ORIGINAL_PROFILES):
                 detail_fields |= table_import.table_amount_sign.DETAILS_FIELDS
                 sign = table_import.table_amount_sign
+                if source_id in endpoint_readers and role == "table" and isinstance(details, dict):
+                    detail_fields |= {sign.ENDS_BOOK, sign.ENDS_FIELD}
+                    try:
+                        if sign.ENDS_BOOK in details:
+                            two_ended_reversals.read_book(details[sign.ENDS_BOOK])
+                        if sign.ENDS_FIELD in details:
+                            endpoint_pairs.add(source_id, path, member_digest, source_row, number,
+                                               disposition, reason, details, link=flow_id)
+                            if flow_id is not None:
+                                original = two_ended_reversals._decode(details, source_row)
+                                if (linked_disposition not in accepted or two_ended_reversals.print_identity(
+                                        dict(zip(flow_fields, facts))) != two_ended_reversals.print_identity(original)):
+                                    _invalid("已重新计入的冲正原行与流水不一致")
+                    except (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError):
+                        _invalid("冲正原行的两端、账簿或配对依据无效")
                 if isinstance(details, dict) and any(field in details and not sign.valid_question(details[field])
                                                      for field in (sign.QUESTION, sign.PARTY_FIELD)):
                     _invalid("收付方向待决问题无效")
@@ -1903,7 +1932,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                         8192 if source_id in measure_feedback_sources and field in ("reason","reported_measure_feedback") else
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
-                        table_import.table_amount_sign.POSTING_LIMIT if field == table_import.table_amount_sign.POSTING_FIELD else
+                        table_import.table_amount_sign.POSTING_LIMIT if field in {
+                            table_import.table_amount_sign.POSTING_FIELD, table_import.table_amount_sign.ENDS_FIELD} else
                         8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION, table_import.table_amount_sign.PARTY_FIELD, table_import.table_amount_sign.ANSWER} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
@@ -2331,7 +2361,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                     known_facts.setdefault(key, []).append((source_id, flow))
                 if cancellation_rule:
                     current_facts[source_id, number] = flow
-            elif flow_id is not None and not (ledger_rule and ledger_entry
+            elif flow_id is not None and table_import.table_amount_sign.ENDS_FIELD not in details and not (ledger_rule and ledger_entry
                     and ledger_entry["kind"] != "context" and role == "table"
                     and (ledger_entry["kind"] == "ledger" or cancelled_original)
                     and linked_disposition in accepted):
@@ -2388,6 +2418,10 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 _invalid("已确认物理映射的表区末行或来源行数不闭合")
     if any(counts.get(reference, 0) != values[2] for reference, values in member_rows.items()):
         _invalid("自动表格成员记录数不闭合")
+    try:
+        endpoint_pairs.finish()
+    except ValueError:
+        _invalid("冲正原行缺少另一端的配对依据")
     for reference, observations in pdf_observations.items():
         _, digest, count = member_rows[reference]
         if len(observations) != count:
