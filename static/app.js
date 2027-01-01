@@ -300,6 +300,9 @@ function initWatermark() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  // The workbench registers its files page with app-navigation.js, which
+  // is parsed after this script. A cached loader can otherwise arrive first.
+  if (window.FundsAgentWorkbench) void import('/__agent/loader.js');
   const startup = Promise.withResolvers();
   let opening;
   try {
@@ -11623,5 +11626,3 @@ function bindUI() {
   bindContextUI();
 
 }
-
-if (window.FundsAgentWorkbench) void import('/__agent/loader.js');

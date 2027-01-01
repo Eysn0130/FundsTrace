@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { setImmediate: flush } = require('node:timers/promises');
 
-function workbench() {
+function workbench(loadAgent) {
   const listeners = new Map(), signals = [];
   const storage = { getItem: () => null, setItem() {} };
   const context = vm.createContext({
@@ -17,7 +17,12 @@ function workbench() {
     localStorage: storage, FundsMoney: { count: String }, URL, URLSearchParams, clearTimeout, setTimeout,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
   });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../static/app.js'), 'utf8'), context);
+  const source = fs.readFileSync(path.join(__dirname, '../../static/app.js'), 'utf8');
+  if (loadAgent) {
+    context.window.FundsAgentWorkbench = {};
+    context.loadAgent = loadAgent;
+  }
+  vm.runInContext(loadAgent ? source.replace("import('/__agent/loader.js')", 'loadAgent(window.FundsAppNavigation)') : source, context);
   for (const name of ['initWatermark', 'bindUI', 'installNeighborhood', 'installNodeFinder', 'initGraph', 'installAnnotationDialog',
     'refreshStats', 'loadGraph', 'applyPendingFocusEdge', 'refreshCanvasList']) {
     vm.runInContext(`${name} = async () => {}`, context);
@@ -396,4 +401,23 @@ test('business preload publishes its fixed shell offset and updates page zoom on
   listeners.get('resize')();
   assert.equal(css.get('--funds-window-content-offset'), '44px');
   assert.equal(css.get('--funds-window-page-zoom'), '1.44');
+});
+
+test('a cached workbench cannot register its files page before navigation has loaded', async () => {
+  const starts = [];
+  const harness = workbench(navigation => starts.push(navigation));
+  assert.deepEqual(starts, []);
+  // index.html registers navigation after app.js. It can hide the browser
+  // caption, leaving a narrow dock without a visible reopen control.
+  const navigation = harness.context.window.FundsAppNavigation = { registerPage() {}, sync() {} };
+  harness.context.projection = Promise.withResolvers();
+  harness.context.projection.resolve();
+  vm.runInContext(`doSearch = () => state.firstScreen.follow(Promise.resolve().then(() => {
+    state.firstScreen.graph = state.lastGraph;
+    state.firstScreen.stats = state.stats;
+    return true;
+  }))`, harness.context);
+  await harness.start();
+  assert.deepEqual(harness.signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+  assert.deepEqual(starts, [navigation]);
 });
