@@ -1,10 +1,12 @@
 //! Narrow readers for ordinary statement cells, adapted from 56091acf05.
-//! Only lexical recognition belongs here. The caller owns every version,
-//! scale, financial interpretation and fallback.
+//! The field projection reuses these lexical values. Python owns every
+//! reading version, financial decision and fallback.
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
 use crate::{declined, guarded};
+
+mod fields;
 
 /// At most 16 integral places and two fractional places in base units.
 /// Preserve negative zero and the exponent of the Python cent quantizer.
@@ -139,6 +141,8 @@ fn statement_tokens<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(fields::statement_spellings, m)?)?;
+    m.add_function(wrap_pyfunction!(fields::statement_fields, m)?)?;
     m.add_function(wrap_pyfunction!(statement_tokens, m)?)?;
     m.add_function(wrap_pyfunction!(statement_amount, m)?)?;
     m.add_function(wrap_pyfunction!(statement_clock, m)?)

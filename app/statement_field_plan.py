@@ -1,0 +1,312 @@
+"""One optional projection for the current statement token window.
+
+Call prepare immediately after table_import._prime_window with the same
+selection. A returned window can stand in for _interpret_table_row. It
+can also supply the literal account pairs to transaction_evidence. Neither
+the original rows nor the dictionaries of candidates are ever changed.
+"""
+import datetime as dt
+from decimal import Decimal, getcontext
+
+from . import (identity_complement, long_number_reading, native, return_interval,
+               source_ledger, statement_evidence, table_amount_sign, table_contracts,
+               table_import as table, table_movement_units, table_status, table_structure_reading as structure,
+               unit_statement_reading)
+
+_REQUIRED = {"trade_time", "amount", "currency", "direction", "self_account", "counter_account"}
+_FIELDS = _REQUIRED | {"trade_no", "balance", "self_name", "counter_name", "counter_bank",
+                       "summary", "channel", "status"}
+_COMMON = {"index", "source_name", "basis", "factor", "unit", "unit_currency", "signed",
+           "same_entry_before", "same_entry_after"}
+_EXTRAS = {
+    "trade_time": {"time_role", "time_corroborates", "zoned_time", "time_note_indices"},
+    # These potential columns matter to _unread_money on a missing/zero amount.
+    "amount": {"unread_money", "unread_codes", "unread_sides"},
+    "status": {"numeric_status_policy"},
+}
+_ROW_OPTIONS = {"source_row", "check_direction", "combined_column", "transaction_status_policy",
+                "payer_role_conflict", "endpoint_notes", "chain_direction", "amount_sign"}
+_SIGN_OPTIONS = {"off", "card", "book", "pairing", "receipt", "status_unexplained", "balances",
+                 "status_columns", "report_columns", "used", "plus_written", "report_codes", "letters",
+                 "pinyin", "word_pair", "stated_flags", "status_override", "asked", "override", "role", "mark"}
+_ACCOUNTS = {"self_account": {"本方账号", "交易账号"},
+             "counter_account": {"对方账号", "对手账号", "交易对方账号", "交易对手账号"}}
+
+
+def _current(profile):
+    context = getcontext()
+    # fixed_headings() also returns True for replay of an older numbered
+    # reading. The uncoerced flag distinguishes those from this preview.
+    return (type(profile) is str and profile in (
+                table.VOUCHER_REFERENCE_PROFILE, table.VOUCHER_REFERENCE_EVIDENCE_PROFILE,
+                table.BANK_SOURCE_ARCHIVE_PROFILE, table.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE)
+            and structure.active() is (profile in table.READING_PROFILES) and structure._FIXED.get() is True
+            and table.IDENTITY_CELLS_POLICY == "identity-cells-v1"
+            and table.cell_reading_on() and table.balance_reading_on() and long_number_reading.active()
+            and identity_complement.version() == identity_complement.VERSION
+            and unit_statement_reading.version() == unit_statement_reading.VERSION
+            and return_interval.active() is True and statement_evidence.active() is True
+            and context.prec >= 18 and context.Emax >= 15 and context.Emin <= -2 and not context.clamp)
+
+
+def _layout(headers, candidates):
+    """Only existing, direct single-column roles. Never pick among candidates."""
+    if (type(headers) not in (list, tuple) or not 6 <= len(headers) <= 256
+            or any(type(h) is not str or len(h) > 512 for h in headers)
+            or len(set(headers)) != len(headers) or type(candidates) is not dict
+            or not _REQUIRED <= candidates.keys() <= _FIELDS):
+        return None
+    columns = {}
+    for field, items in candidates.items():
+        if type(field) is not str or type(items) is not list or len(items) != 1:
+            return None
+        item = items[0]
+        if (type(item) is not dict or not _COMMON <= item.keys() <= _COMMON | _EXTRAS.get(field, set())
+                or type(i := item["index"]) is not int or not 0 <= i < len(headers) or i in columns.values()
+                or type(name := item["source_name"]) is not str or name != headers[i]
+                or item["basis"] != "exact_header_alias" or table._norm(name) not in table._ALIASES[field]
+                or item["unit"] != "元/默认基础单位" or item["unit_currency"] != ""
+                or type(item["factor"]) is not Decimal or item["factor"].as_tuple() != (0, (1,), 0)
+                or item["signed"] is not False or item["same_entry_after"] is not False
+                or item["same_entry_before"] is not False):
+            return None
+        if field in _ACCOUNTS and name not in _ACCOUNTS[field]:
+            return None
+        if field == "trade_time" and (item.get("time_role") != "transaction" or item.get("time_note_indices") != ()
+                                     or item.get("time_corroborates") is not False or item.get("zoned_time") is not True):
+            return None
+        if field == "status" and (name != "交易是否成功" or item.get("numeric_status_policy") != "unknown"):
+            return None
+        columns[field] = i
+    return columns
+
+
+def _absent(rows, start, profile, included, possible):
+    """Prove absence only. One possible match needs the original positions."""
+    module = native.module
+    words = getattr(module, "statement_spellings", None)
+    if (included is not None or words is None or type(rows) is not list or len(rows) < 64
+            or not _current(profile)):
+        return False
+    try:
+        for pos in range(start, len(rows), table._TOKEN_LIMIT):
+            if possible(words(rows[pos:pos + table._TOKEN_LIMIT])):
+                return False
+    except (module.Declined, MemoryError):
+        return False
+    return True
+
+
+def _sign_or_receipt(words):
+    # Both predicates test one cell at a time. Neither accepts an ASCII
+    # spelling (a perspective word, 回执 or 不作为…到账依据 is required).
+    texts = [word.strip() for word in words if not word.isascii()]
+    return table_amount_sign.perspective_note(texts) or table_status.receipt_material(texts)
+
+
+def no_sign_notes(rows, profile, included):
+    """Only skip the two of_the_sheet searches when neither can match."""
+    return _absent(rows, 0, profile, included, _sign_or_receipt)
+
+
+def _unit_cue(words):
+    for word in words:
+        # A digit-only cell or ordinary numeric punctuation cannot name
+        # a unit. '*' is deliberately not here: '*100' is a scale cue.
+        if word.isascii() and not word.strip("0123456789.-+/, :"):
+            continue
+        # A split caption can include the next cell. Any possible first
+        # half, and a cue even outside a note column, requires collect().
+        if (word.rstrip().endswith(("金额", "金額", "余额", "餘額", "发生额", "發生額"))
+                or table_movement_units._statement(word) or table_movement_units._note_unit_cue(word)):
+            return True
+    return False
+
+
+def movement_units(rows, first, initial, profile, sections, included, *, single_sheet,
+                   signed_contract, endpoint_notes, tiers=None):
+    """The no-claim return of collect for a direct, first-row CSV header."""
+    if (included is None and getattr(native.module, "statement_spellings", None) is not None
+            and type(rows) is list and len(rows) >= 64 and type(first) is int and first == 0
+            and not tiers and not endpoint_notes
+            and _current(profile) and _layout(rows[0], initial) is not None
+            and _absent(rows, 1, profile, included, _unit_cue)):
+        return {}
+    return table_movement_units.collect(rows, first, initial, profile, sections, included,
+                                        single_sheet=single_sheet, signed_contract=signed_contract,
+                                        endpoint_notes=endpoint_notes, tiers=tiers)
+
+
+def prepare(rows, start, candidates, headers, profile):
+    """Return a bounded, single-use reader, or None for the original reader.
+
+    A restricted selection passes () just as it does to _prime_window.
+    Literal dates and amounts have already been validated there.
+    """
+    module = native.module
+    project = getattr(module, "statement_fields", None)
+    slot = table._WINDOW.get()
+    if (project is None or type(rows) is not list or type(start) is not int
+            or not 0 <= start < len(rows) or not slot or not slot[0] or not slot[1]
+            or not _current(profile)):
+        return None
+    try:
+        columns = _layout(headers, candidates)
+        if columns is None:
+            return None
+        lines = rows[start:start + table._TOKEN_LIMIT]
+        projected = project(lines, columns, len(headers), *slot)
+        if type(projected) is not list or len(projected) != len(lines) or not any(projected):
+            return None
+        return _Window(module, slot, profile, columns, candidates, start + 1, lines, projected)
+    except (module.Declined, MemoryError):
+        return None
+
+
+def _same_cells(cells, snapshot):
+    # str subclasses and replacement values with permissive __eq__ cannot
+    # borrow a projection. Cells retained in the snapshot are exact strings.
+    return (type(cells) is list and len(cells) == len(snapshot)
+            and all(a is b for a, b in zip(cells, snapshot)))
+
+
+class _Window:
+    def __init__(self, module, slot, profile, columns, candidates, first, lines, projected):
+        self.module = module
+        self.clocks, self.money = slot
+        self.profile, self.columns = profile, columns
+        self.first, self.lines, self.projected = first, lines, projected
+        self.candidates = candidates
+        # Also guard in-place edits. Ordinary dict equality would equate a
+        # float or another Decimal exponent with the original factor.
+        self.bound = [(key, items, items[0], tuple(items[0].items())) for key, items in candidates.items()]
+        self.accepted = None
+
+    def _live(self, candidates):
+        slot = table._WINDOW.get()
+        if (native.module is not self.module or not slot or slot[0] is not self.clocks
+                or slot[1] is not self.money or not _current(self.profile)
+                or candidates is not self.candidates or len(candidates) != len(self.bound)):
+            return False
+        for key, items, item, values in self.bound:
+            if (candidates.get(key) is not items or len(items) != 1 or items[0] is not item
+                    or len(item) != len(values)):
+                return False
+            for name, value in values:
+                if item.get(name, self) is not value:
+                    return False
+        return True
+
+    def __call__(self, row, candidates, mode, profile, reference_policy, source_contract, sign_contract, **options):
+        self.accepted = None
+        number = options.get("source_row")
+        if (options.keys() <= _ROW_OPTIONS and mode == "B" and profile == self.profile
+                and reference_policy is None and sign_contract is None
+                and type(source_contract) is table_contracts.Contract and source_contract.amount_model == "legacy_magnitude"
+                and not source_contract.paired and not source_contract.after_indices
+                and type(number) is int and 0 <= (pos := number - self.first) < len(self.lines)
+                and self.lines[pos] is row and (projection := self.projected[pos]) is not None
+                and _same_cells(row, projection[0]) and self._live(candidates)
+                and not options.get("check_direction") and options.get("combined_column") is None
+                and options.get("transaction_status_policy") is None and not options.get("endpoint_notes")
+                and not options.get("payer_role_conflict") and options.get("chain_direction") is None):
+            self.lines[pos] = self.projected[pos] = None
+            reading = options.get("amount_sign")
+            outcome = self._read(row, projection, source_contract, reading)
+            if outcome is not None:
+                self.accepted = projection[0]
+                # _interpret_candidates has no other layout to compare here.
+                settings = dict(reference_policy=None, financial=True, source_contract=source_contract,
+                                source_roles=True, retain_endpoint_role=profile in table.EVIDENCE_PROFILES,
+                                sign_contract=None, source_ledger=True, corroborate_trade_clock=False,
+                                compact_dated_clock=False, bind_named_ledger_parties=False,
+                                transaction_status_policy=None, amount_sign=reading)
+                return outcome, candidates, None, table._interpret_candidates, settings
+        return table._interpret_table_row(row, candidates, mode, profile, reference_policy,
+                                          source_contract, sign_contract, **options)
+
+    def _read(self, row, projection, contract, reading):
+        """Finish only decided, positive magnitudes with a literal flag.
+
+        Status in *other* columns, including unmapped ones, still matters.
+        Keep the business rules, pass-two facts and source capture in Python.
+        """
+        if (type(reading) is not dict or not reading.keys() <= _SIGN_OPTIONS or reading.get("off") is not False
+                or reading.get("card", False) is not False or reading.get("status_columns", ()) != ()
+                or type(reading.get("report_columns", ())) is not tuple
+                or any(reading.get(key) for key in ("pairing", "receipt", "plus_written", "report_codes",
+                                                    "letters", "pinyin", "word_pair", "stated_flags"))
+                or any(reading.get(key) is not None for key in ("status_override", "asked", "override", "role", "mark"))
+                or type(book := reading.get("book")) is not dict or book.get("type") or book.get("card")):
+            return None
+        _, fields, direction, identity = projection
+        stamp, amount = fields["trade_time"], fields["amount"]
+        balance, currency = fields["balance"], fields["currency"]
+        if (type(stamp) is not dt.datetime or type(amount) is not Decimal or amount <= 0
+                or balance is not None and type(balance) is not Decimal
+                or currency not in table._ISO_CURRENCIES or table._source_currency(currency) != currency
+                or table._masked_number(fields["payer_account"]) or table._masked_number(fields["payee_account"])):
+            return None
+        flag = row[self.columns["direction"]]
+        if not source_ledger.states_direction(flag, direction):
+            return None
+        for index, heading in reading.get("report_columns", ()):
+            if index < len(row) and (text := row[index].strip()) and (
+                    table_status.told_failure(heading, text)
+                    or structure.clocks_and_parties() and table_status.record_letter(heading, text)):
+                return None
+        action = "；".join(filter(None, (fields["summary"], fields["channel"])))
+        if table_status.action(action) in {"hold", "unclear"}:
+            return None
+        notes = {}
+        if "status" in self.columns:
+            status = row[self.columns["status"]]
+            states = [("交易是否成功", status, "unknown_code")]
+            if (table_status.status(states) != "counted" or table_status.success_code(states) is not None
+                    or status not in table._FORMER_STATUS_VALUES):
+                return None
+            notes["reported_status"] = "source_reported_success"
+        text = table._sign_words(row, self.candidates)
+        sign = table_amount_sign.classify(negative=False, flag=direction, signed=False,
+                                          sign_direction="in", off=False, text=text, kind="", coded=False)
+        resolved, issues, basis = table_contracts.resolve_direction(
+            contract, mode="B", amount=amount, direction=direction, signed_direction=None,
+            split_direction=None, party_direction=None, before=None, after=None)
+        if (resolved != direction or issues or not sign or sign["status"] != table_amount_sign.DECIDED
+                or sign["direction"] != direction or sign["basis"] != "explicit_direction"):
+            return None
+        notes["source_account_column"] = "mapped_self_account"
+        notes.update(basis)
+        snapshot = source_ledger.capture(
+            fields, amount=amount, balance=balance, currency=currency, source_currency=currency, stamp=stamp,
+            direction=direction, raw_direction=flag, card="", issues=issues, signed=False, mode="B",
+            reported_status=notes.get("reported_status"), original_direction=flag)
+        if not snapshot:
+            return None
+        notes[source_ledger.FIELD] = snapshot
+        counter = "payer" if direction == "in" else "payee"
+        table._amount_sign_fact(row, self.candidates, notes, sign, issues, amount=amount,
+                                fields={**fields, "counter_account": fields[counter + "_account"],
+                                        "counter_name": fields[counter + "_name"]},
+                                currency=currency, times=[stamp], zoned={}, balance=balance, before=None,
+                                text=text, negative=False, coded=False, book=book)
+        if self.profile in table.EVIDENCE_PROFILES:
+            notes["_resolved_own_side"] = "payee" if direction == "in" else "payer"
+        notes.update(financial_effect="source_reported", flow_sha256=table.flow_digest(fields))
+        if structure.own_identity_headings():
+            notes[table.IDENTITY_CELLS_FIELD] = identity
+        return fields, "accepted", "transaction_valid", notes
+
+    def transaction_evidence(self, headers, cells, candidates, result, pair_reader, **options):
+        """Reuse only the original typed account cells. The evidence writer
+        still sees all headers, all cells and the final, possibly revised row.
+        """
+        from . import evidence_resolution
+        if (self.accepted is not None and pair_reader is table._identity_pair
+                and _same_cells(cells, self.accepted) and self._live(candidates)):
+            pair_reader = self._pair
+        return evidence_resolution.transaction_evidence(headers, cells, candidates, result, pair_reader, **options)
+
+    def _pair(self, cells, candidates, field, issues):
+        # Payer and payee were projected, never present as explicit columns.
+        return (cells[self.columns[field]] if field in _ACCOUNTS else "", "")
