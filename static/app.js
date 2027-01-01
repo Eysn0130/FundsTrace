@@ -300,6 +300,9 @@ function initWatermark() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  // The workbench registers its files page with app-navigation.js, which
+  // is parsed after this script. A cached loader can otherwise arrive first.
+  if (window.FundsAgentWorkbench) void import('/__agent/loader.js');
   const startup = Promise.withResolvers();
   let opening;
   try {
@@ -7724,8 +7727,10 @@ function traceDotEdgeHits(edges, pending) {
 }
 
 async function openDirectionQuestion(id) {
-  await openContext(id);
-  if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
+  const loading = openContext(id), selection = state.ctx, load = selection?.load;
+  await loading;
+  if (selection === state.ctx && selection?.load === load && selection?.data?.review?.token && String(selection.flowId) === String(id))
+    await openContextRecord(id, null);
 }
 
 // The records drawn: on an edge, or on their own account's subtotal line when they name no counterparty.
@@ -7801,11 +7806,31 @@ function locateFlowRecord(caseId, event) {
   const link = event.target?.closest?.('a[href^="ftrow:"]');
   if (!link) return;
   event.preventDefault(); event.stopImmediatePropagation();
-  const [, id] = /^ftrow:([1-9]\d{0,18})$/.exec(link.getAttribute('href')) || [];
+  const href = link.getAttribute('href');
+  const [, id, reference] = /^ftrow:([1-9]\d{0,18})(?::([0-9a-f]{32}))?$/.exec(href) || [];
   if (!id || !event.isTrusted || event.button !== 0 || String(state.caseId) !== caseId) return;
   const context = caseContext();
+  if (reference) {
+    // Main's generation belongs to the live conversation, never to the Markdown.
+    const frame = link.ownerDocument?.defaultView, panel = frame?.parent;
+    if (!frame || event.currentTarget !== frame || !(event instanceof frame.MouseEvent)
+        || panel.frameElement?.parentElement !== document.getElementById('agentPreviewDock')) return;
+    const session = panel.FundsLiveQuery?.()?.id;
+    const generation = session && panel.FundsQueryGeneration?.(frame, session);
+    const label = link.textContent;
+    const current = () => link.isConnected && link.ownerDocument.defaultView === frame && isCurrentCase(context)
+      && link.getAttribute('href') === href && link.textContent === label
+      && link.closest('[data-conversation-variant="main"]')?.dataset.conversationSession === session
+      && panel.FundsQueryGeneration?.(frame, session) === generation;
+    if (!Number.isSafeInteger(generation) || generation < 1 || !current() || state.screenFailed ||
+        state.graphLoading || state.firstScreen || window.FundsInvestigation?.projectionReady?.() === false) {
+      toast('这条原件引用暂不可用，请在当前画布重新查证。', 'warn');
+      return;
+    }
+    return showOriginalRows(link, [id], null, {binding:{session_id:session, generation, reference}, label, current});
+  }
   openDirectionQuestion(id).then(() => String(state.ctx?.flowId) === id && !state.ctx.closed && !!state.ctx.data, () => false).then(opened => {
-    if (!opened && isCurrentCase(context, false)) toast('没能打开这笔原始记录，可能流水已撤回或画布还在载入，请稍后再点', 'warn');
+    if (!opened && isCurrentCase(context)) toast('没能打开这笔原始记录，可能流水已撤回或画布还在载入，请稍后再点', 'warn');
   });
 }
 
@@ -9487,15 +9512,23 @@ function readContextRecord(selection, id, signal, { open = false } = {}) {
     `/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}${open ? '' : '&check_only=true'}`, { signal });
 }
 
-function showOriginalRows(trigger, ids, edge = null) {
+function showOriginalRows(trigger, ids, edge = null, citation = null) {
   if (!trigger.isConnected || !ids.length || document.querySelector('dialog.flow-original[open]')) return;
   const context = caseContext(), view = state.graphView, revision = view.revision;
   const {analysis_revision, membership_digest} = state.lastGraph;
   const current = () => trigger.isConnected && isCurrentCase(context) && view === state.graphView &&
     revision === view.revision && analysis_revision === state.lastGraph?.analysis_revision &&
-    membership_digest === state.lastGraph?.membership_digest && (!edge || edgeWorkspaceIsCurrent(edge));
-  window.FundsOriginalSheet.open({trigger, ids:[...new Set(ids.map(String))], context, current, api,
-    scope:{case_id:context.caseId, canvas_id:context.canvasId || 0, analysis_revision, membership_digest, tracked:!!edge}});
+    membership_digest === state.lastGraph?.membership_digest && (!edge || edgeWorkspaceIsCurrent(edge))
+    && (!citation || citation.current());
+  const scope = {case_id:context.caseId, canvas_id:context.canvasId || 0, analysis_revision, membership_digest, tracked:!!edge};
+  if (citation) scope.citation = citation.binding;
+  const read = async (url, options) => {
+    const result = await api(url, options);
+    if (result.citation?.reference !== citation.binding.reference || result.citation.label !== citation.label)
+      throw Object.assign(new Error('原件引用不符'), {status:409});
+    return result;
+  };
+  window.FundsOriginalSheet.open({trigger, ids:[...new Set(ids.map(String))], context, current, api:citation ? read : api, scope});
 }
 
 function contextOriginalMarkup(original) {
@@ -11623,5 +11656,3 @@ function bindUI() {
   bindContextUI();
 
 }
-
-if (window.FundsAgentWorkbench) void import('/__agent/loader.js');

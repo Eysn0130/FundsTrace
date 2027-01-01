@@ -531,8 +531,73 @@ def _stamp(case_id, source):
     return (session["sha256"], file.st_dev, file.st_ino, file.st_size, file.st_mtime_ns, file.st_ctime_ns)
 
 
-def _one(case_id, flow_id, position):
-    places = trace_review._locators(case_id, [flow_id], include_ledger=True, every_source=True)
+def _identity(place):
+    from .case_database_drill import Place
+    return Place(place["flow_id"], place["source_id"], place["record_no"], place["member_path"], place["source_row"])
+
+
+def _evidence(place):
+    from . import upgrade_reread
+    stamp = upgrade_reread._support_stamp(place["source_id"], place["suffix"])
+    if stamp:
+        return (place["sha256"], place["parser_version"], place["member_sha256"], place["record_key"],
+                place["filename"], place["sheet"], place["encoding"], place["disposition"], place["batch_id"],
+                place["revoked_revision"], stamp)
+
+
+def citation_evidence(case_id, records):
+    wanted = set(records)
+    places = trace_review._locators(case_id, {r.flow for r in wanted}, include_ledger=True, every_source=True, cited=True)
+    return {key: _evidence(place) for place in places if (key := _identity(place)) in wanted}
+
+
+def _unavailable():
+    return HTTPException(409, "引用的原件或画布已变化，请重新查证。")
+
+
+def cited(queries, request, flow_id, membership):
+    """Under the database lock, check the published answer against the current case and drawing."""
+    link = request.citation
+    if queries is None or request.position != 1:
+        raise _unavailable()
+    [case] = db.q("select created_at from cases where id=?", [request.case_id])
+    key = (f"{request.case_id}-{case['created_at']}", str(request.canvas_id), link.session_id, request.analysis_revision)
+    # The tool grant ends with the prompt. Only a published read, in
+    # Main's same live generation, can identify a place in the answer.
+    with queries.lock:
+        read = queries.read.get(key)
+        if not read or read.facts.generation != link.generation:
+            raise _unavailable()
+        entry = read.facts.cited.get(link.reference)
+        if not entry or entry.retired.is_set() or entry.place.flow != flow_id:
+            raise _unavailable()
+        if entry.membership != membership or read.facts.drawing and read.facts.drawing.retired.is_set():
+            entry.retired.set()
+            raise _unavailable()
+        return read
+
+
+def _check_grants(read, citation, case_id):
+    # A library lookup may check the case under its own lock. Never
+    # enter it holding the database or registration lock.
+    if not read:
+        return
+    from . import canvas_library, case_database
+    if not case_database.support_current(read.facts.carrier_stamps) or not canvas_library.current(read.facts, case_id):
+        citation.retired.set()
+        raise _unavailable()
+
+
+def _one(case_id, flow_id, position, citation=None):
+    places = trace_review._locators(case_id, [flow_id], include_ledger=True, every_source=True, cited=citation is not None)
+    if citation is not None:
+        # A qualified jump has exactly one origin. Never use its ordinal
+        # in the list of copies, including on retry, search or file open.
+        places = [place for place in places if _identity(place) == citation.place]
+        if (len(places) != 1 or not citation.evidence or _evidence(places[0]) != citation.evidence
+                or citation.retired.is_set()):
+            citation.retired.set()
+            raise _unavailable()
     if places:
         if position > len(places):
             raise HTTPException(404, "没有该原行位置")
@@ -683,8 +748,10 @@ def _lookup(key, case_id, place):
 def read(flow_id, request, check):
     case_id = request.case_id
     with db.read_lock():
-        check()
-        total, place, origin = _one(case_id, flow_id, request.position)
+        owner = check()
+        citation = owner.facts.cited[request.citation.reference] if owner else None
+        total, place, origin = _one(case_id, flow_id, request.position, citation)
+    _check_grants(owner, citation, case_id)
     if not place:
         return {"total": 0, "original": None}
     source = place["source_id"]
@@ -704,10 +771,10 @@ def read(flow_id, request, check):
             page = {"key":sheet.identity, "cell":sheet.value(request.center, request.column)}
         else:
             page = sheet.page(origin["source_row"], request)
+        _check_grants(owner, citation, case_id)
         with db.read_lock():
-            check()
-            after, binding, _ = _one(case_id, flow_id, request.position)
-            if after != total or place != binding or stamp != _stamp(case_id, source):
+            after, binding, _ = _one(case_id, flow_id, request.position, citation)
+            if after != total or place != binding or stamp != _stamp(case_id, source) or check() is not owner:
                 raise HTTPException(409, "原件或画布已变化，请重新打开")
             result.update(table=page, verified=True, member_label=sheet.member_label)
     except (ServiceError, OSError, ValueError, UnicodeError, LookupError, StopIteration,
@@ -724,11 +791,14 @@ def read(flow_id, request, check):
                     result.update(verified=True, member_label=_member_label(session, place.get("member_path") or ""))
             except (ServiceError, OSError, ValueError, LookupError):
                 pass
+        _check_grants(owner, citation, case_id)
         with db.read_lock():
-            check()
-            current_total, current, _ = _one(case_id, flow_id, request.position)
-            if current_total != total or place != current:
+            current_total, current, _ = _one(case_id, flow_id, request.position, citation)
+            if current_total != total or place != current or check() is not owner:
                 raise HTTPException(409, "原件或画布已变化，请重新打开") from None
         if request.key:
             raise HTTPException(409, "原表暂不可读取，请重新打开") from None
-    return {"total": total, "original": result}
+    reply = {"total": total, "original": result}
+    if citation:
+        reply["citation"] = {"reference": citation.reference, "label": citation.label}
+    return reply

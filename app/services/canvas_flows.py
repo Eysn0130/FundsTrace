@@ -10,6 +10,7 @@ from datetime import time, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from threading import Event
+from uuid import uuid4
 import json
 import re
 
@@ -189,6 +190,17 @@ def _remember_drawing(facts, case, canvas, ordered):
         facts.drawing.retired.set()
 
 
+@dataclass(frozen=True)
+class Citation:
+    """One place chosen by the program, never a source or position supplied by the model."""
+    place: drill.Place
+    label: str
+    evidence: tuple | None
+    membership: str
+    reference: str = field(default_factory=lambda: uuid4().hex)
+    retired: Event = field(default_factory=Event, compare=False, repr=False)
+
+
 @dataclass
 class Facts:
     """What the program has read for one question."""
@@ -281,6 +293,9 @@ class Facts:
     # the library edition and case that supplied it. Never send its grant.
     library_read: tuple | None = field(default=None, repr=False)
     drawing: _Drawing | None = field(default=None, repr=False)
+    generation: int | None = None
+    places: dict[drill.Place, Citation] = field(default_factory=dict, repr=False)
+    cited: dict[str, Citation] = field(default_factory=dict, repr=False)
 
     def drawing_current(self, case, canvas):
         return self.drawing is None or self.drawing.current(case, canvas)
@@ -309,7 +324,7 @@ class Facts:
             if one.most not in {other.most for other in self.searches}:
                 self.most.pop(one.most, None)
         # A free query may show them again.
-        places = lambda blocks: {int(flow) for block in blocks for flow in re.findall(r"\(ftrow:(\d+)\)", block)}  # noqa: E731
+        places = lambda blocks: {int(flow) for block in blocks for flow in listed_flows(block)}  # noqa: E731
         self.listed -= places(gone) - places(self.blocks)
         if self.first in gone:
             self.first, self.held, self.shown = "", frozenset(), False
@@ -350,16 +365,30 @@ def plain(text):
 
 
 # A place in an original, which the panel opens (static/app.js `FundsRecordLocate`). The model reads its words only.
-_LINK = re.compile(r"\[((?:\\.|[^\\\]])*)\]\(ftrow:\d+\)")
+_TARGET = r"ftrow:([1-9][0-9]{0,18})(?::([0-9a-f]{32}))?"
+_LINK = re.compile(r"\[((?:\\.|[^\\\]])*)\]\(" + _TARGET + r"\)")
+_PLACE = re.compile(r"\]\(" + _TARGET + r"\)")
+
+
+def listed_flows(block):
+    return [match[1] for match in _PLACE.finditer(block)]
+
+
+def presented(facts, result):
+    # Only the links in the final program answer survive the publication checks.
+    shown = {match[2] for match in _PLACE.finditer(result) if match[2]}
+    facts.cited = {item.reference: item for item in facts.places.values() if item.reference in shown}
+    return result
 
 
 def unlinked(text):
     return _LINK.sub(lambda found: re.sub(r"\\(.)", r"\1", found[1]), text)
 
 
-def _linked(words, flow):
+def _linked(words, flow, citation=None):
     words = re.sub(r"([\\\[\]*_~])", r"\\\1", words)
-    return f"[{words}](ftrow:{flow})"
+    suffix = f":{citation.reference}" if citation else ""
+    return f"[{words}](ftrow:{flow}{suffix})"
 
 
 # A sheet may literally be named with a quote, a backtick or a vertical bar. Retain the
@@ -882,7 +911,7 @@ class Flows:
                 + "要看原件原格，用同样条件加 original 再查一次，不要去找文件。"
                 + ("" if not empty else "用户说的流水号本案没有，这就是答案，不要改查别的，直接结束。" if str(target.get("trade_no", "")).strip().upper() in self.facts.numbers
                    else "先看条件是否填错，填错就改条件再查。" + self._parties()))
-        return unlinked(block) + note
+        return unlinked(block + note)
 
     def rows(self, snap, target, each=False, named=None):
         """A result as a file of the Agent takes it: the same conditions, objections and sums as `read`, and every record
@@ -2190,6 +2219,25 @@ class Flows:
             return bare - database.written_midnights(self.snap, {flow: when for flow, when in stamps if flow in bare})
         return set()
 
+    def _positions(self, records, file):
+        """Keep the same journal key for the label, cells and click. Never put it in the URL."""
+        if not records:
+            return {}
+        qualified = file and self.export is None
+        with database.committed(self.snap.case_id):
+            stands = located(self.snap.case_id, [(place.source, place.record) for place in records])
+            if qualified:
+                from . import original_table, trace_review
+                membership = trace_review.canvas_membership(self.snap.case_id, self.canvas or 0)
+                evidence = original_table.citation_evidence(self.snap.case_id, records)
+        links = {}
+        for place in records:
+            words = stands.get((place.source, place.record)) or f"{_text(place.member)} 第 {place.row} 行"
+            if qualified and place not in self.facts.places:
+                self.facts.places[place] = Citation(place, words, evidence.get(place), membership)
+            links[place] = _linked(words, place.flow, self.facts.places.get(place) if qualified else None)
+        return links
+
     def _listed(self, db, order, limit, where, params, original, file=None):
         by_amount = order.startswith("amount")
         window = "partition by currency " if by_amount else ""
@@ -2221,7 +2269,7 @@ class Flows:
             dated = bool(bare) and len(flows) == 1
             if bare and not dated:
                 unclear = f"**{_MOST[named]}的在 {day}**，当天有 {len(flows)} 笔，其中 {bare} 笔时刻不明，分不出先后。"
-        stands = located(self.snap.case_id, [(row[8], row[9]) for row in rows])
+        positions = self._positions([drill.Place(row[0], *row[8:12]) for row in rows], file)
         lines, places, many, first = [], [], {}, [unclear] if unclear else []
         days = self._days_alone(db, [row[:2] for row in rows])
         if asked:
@@ -2233,14 +2281,15 @@ class Flows:
             self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending), ("待认定", flow in questioned)) if on)
-            position = _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
+            location = drill.Place(flow, source, record, sheet, line)
+            position = positions[location]
             lines.append(_cells(when, flow in days, payer, payee, currency, amount, summary, state, trade, position))
             if asked and not unclear and place == 1 and (amount if by_amount else when) is not None:
                 one = f"{str(when)[:10] + '（时刻不明）' if dated and flow in days else lines[-1][0]}，{lines[-1][1]} 付给 {lines[-1][2]} {lines[-1][3]} {lines[-1][4]}{f'（{state}）' if state else ''}，{position}。"
                 most = (f"{_text(currency)} " if by_amount else "") + _MOST[named]
                 first.insert(sum(line.startswith("**") for line in first), f"**{most}的一笔**：{one}" if alike == 1 else f"**{most}的有 {alike} 笔，{'金额' if by_amount else '时间'}相同**，其中一笔：{one}")
             if original and len(places) < ORIGINALS:
-                places.append(drill.Place(flow, source, record, sheet, line))
+                places.append(location)
         table = _table(LINE, lines)
         left = sum(many.values()) - len(rows)
         return first, table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
@@ -2291,11 +2340,12 @@ class Flows:
             whose = "本方" if beside else ""
             return "\n\n".join([f"没有同一{whose}账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，{other}）" if word else ""), *beside])
         lines, days = [], self._days_alone(db, [stamp for row in rows for stamp in (row[:2], row[6:8])])
-        stands = located(self.snap.case_id, [row[at:at + 2] for row in rows for at in (17, 22)])
+        positions = self._positions([drill.Place(row[at], *row[start:start + 4]) for row in rows
+                                     for at, start in ((0, 17), (6, 22))], file)
 
         def origin(flow, trade, source, record, sheet, line):
             self.facts.listed.add(flow)
-            return (_text(trade) + "，" if trade else "") + _linked(stands.get((source, record)) or f"{_text(sheet)} 第 {line} 行", flow)
+            return (_text(trade) + "，" if trade else "") + positions[drill.Place(flow, source, record, sheet, line)]
         for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, rereading, named, again, count, own, *places in rows:
             lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", _moment(out_time, out in days),
                           f"{_text(back_payer)} 付给 {_text(back_payee)}", _moment(back_time, back in days),

@@ -755,7 +755,7 @@ def _flow_rows(account="", name="", counter="", kw="", min_amount=None, max_amou
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
 
-def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked):
+def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked, *, answer=None):
     def check():
         require_case(case_id)
         _require_canvas(case_id, canvas_id)
@@ -765,11 +765,22 @@ def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_
         if tracked and not db.q("select 1 from tracked_flows where case_id=? and canvas_id=? and flow_id=?",
                                 [case_id, canvas_id, flow_id]):
             raise HTTPException(404, "画布上没有该流水")
-        if (analysis_snapshot.revision(case_id) != analysis_revision
-                or trace_review.canvas_membership(case_id, canvas_id) != membership_digest):
+        revision = analysis_snapshot.revision(case_id)
+        membership = trace_review.canvas_membership(case_id, canvas_id)
+        # Retire an answer against the actual drawing, even when an old
+        # request still supplies its old digest. Forged digests retire nothing.
+        owner = answer(membership) if answer else None
+        if revision != analysis_revision or membership != membership_digest:
             raise HTTPException(409, "画布依据已更新，请重新打开")
+        return owner
 
     return check
+
+
+class AnswerCitation(BaseModel, extra="forbid"):
+    session_id: str = Field(min_length=1, max_length=256)
+    generation: int = Field(strict=True, gt=0, le=2**53 - 1)
+    reference: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
 class OriginalTableRequest(BaseModel):
@@ -779,6 +790,7 @@ class OriginalTableRequest(BaseModel):
     membership_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     position: int = Field(1, ge=1)
     tracked: bool
+    citation: AnswerCitation | None = None
     center: int | None = Field(None, ge=0, le=1048575)
     column: int | None = Field(None, ge=0, le=255)
     key: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
@@ -791,8 +803,12 @@ def flow_original_table(flow_id: int, body: OriginalTableRequest, response: Resp
     """Only the requested sheet, in a bounded, read-only window. Keep searches out of URLs."""
     from .services import original_table
     response.headers["Cache-Control"] = "no-store"
+
+    def answer(membership):
+        return original_table.cited(getattr(app.state, "canvas_queries", None), body, flow_id, membership)
+
     check = _original_access(flow_id, body.case_id, body.canvas_id, body.analysis_revision,
-                             body.membership_digest, body.tracked)
+                             body.membership_digest, body.tracked, answer=answer if body.citation else None)
     return original_table.read(flow_id, body, check) | {
         "case_id": body.case_id, "canvas_id": body.canvas_id, "flow_id": str(flow_id), "position": body.position,
         "analysis_revision": body.analysis_revision, "membership_digest": body.membership_digest}

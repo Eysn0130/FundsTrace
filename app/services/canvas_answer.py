@@ -121,12 +121,17 @@ def answer(facts, text, other=False):
     if not canvas_library.current(facts):
         return LIBRARY_CHANGED
     result = _answer(facts, text, other)
-    return result if canvas_library.current(facts) else LIBRARY_CHANGED
+    return canvas_flows.presented(facts, result) if canvas_library.current(facts) else LIBRARY_CHANGED
+
+
+def _words(text):
+    # Reference definitions, HTML and auto-links must not turn the model's words into a canvas action.
+    return re.sub("ftrow:", "ftrow：", canvas_flows.unlinked(text), flags=re.I)
 
 
 def _answer(facts, text, other):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
-    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    cited, text = {int(number) for number in _CITED.findall(text)}, _words(_CITED.sub("", text)).strip()
     if other and text and canvas_claims.file_work(facts):
         # The books were looked at on the way, for nothing the person asked.
         return text + "\n\n以上不是查账结果。" + ("另外查到的流水和资料没有列出，可以单独再问。" if facts.used else "")
@@ -148,13 +153,13 @@ def _answer(facts, text, other):
 def beside(facts, holds, text):
     if not canvas_library.current(facts):
         return LIBRARY_CHANGED
-    result = _beside(facts, holds, text)
-    return result if canvas_library.current(facts) else LIBRARY_CHANGED
+    result = _beside(facts, _words(holds), text)
+    return canvas_flows.presented(facts, result) if canvas_library.current(facts) else LIBRARY_CHANGED
 
 
 def _beside(facts, holds, text):
     """The contents of the files that were made, then what else was read, without what was read for a file, then the model's words."""
-    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    cited, text = {int(number) for number in _CITED.findall(text)}, _words(_CITED.sub("", text)).strip()
     results = _results(facts, cited, True) if facts.used or facts.unfinished or facts.unread else NOTHING
     return "\n\n".join(filter(None, [holds, results != NOTHING and results, text and f"**其他部分**（不是查账结果）\n\n{text}"]))
 
@@ -167,7 +172,7 @@ OTHER = "以下是另外查到的，和问话的条件没有全部对上，不�
 
 
 def _listed(block):
-    return re.findall(r"\]\(ftrow:(\d+)\)", block)
+    return canvas_flows.listed_flows(block)
 
 
 def _many(block):
@@ -189,7 +194,7 @@ def _twice(blocks):
         for line in block.splitlines():
             if line.startswith("| "):
                 cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
-                for flow in re.findall(r"\]\(ftrow:(\d+)\)", line):
+                for flow in _listed(line):
                     places.setdefault(flow, set()).add(at)
                     if len(cells) == len(canvas_flows.LINE) and cells[6] != "未写":
                         numbers[flow] = cells[6]

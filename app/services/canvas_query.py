@@ -98,7 +98,8 @@ class _Task:
                 and case_database.support_current(previous.facts.carrier_stamps)
                 and canvas_ahead.library.current(previous.facts, cid) and self._originals_current(previous.originals)):
             earlier, self.inherited = previous.facts, previous.originals
-        self.facts = canvas_flows.Facts(earlier=earlier, carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
+        self.facts = canvas_flows.Facts(earlier=earlier, generation=scope["generation"],
+                                        carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
         self.tools = {tool.name: tool for tool in case_database_review.for_canvas(
             scope, lambda: self.active() and self.same_case(), self.facts, self.sources.add)}
 
