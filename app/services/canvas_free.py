@@ -59,11 +59,11 @@ def _wheres(tree):
             yield from _wheres(value)
 
 
-def _bare(node):
-    """The same condition on a table of its own, so that `l.time` is `time`."""
+def _bare(node, clock):
+    """The same time condition, applied to one bound of a print."""
     if isinstance(node, dict):
-        return {key: value[-1:] if key == "column_names" else _bare(value) for key, value in node.items()}
-    return [_bare(one) for one in node] if isinstance(node, list) else node
+        return {key: [clock] if key == "column_names" else _bare(value, clock) for key, value in node.items()}
+    return [_bare(one, clock) for one in node] if isinstance(node, list) else node
 
 
 def _written(db, where):
@@ -216,7 +216,7 @@ def written(db, sql):
     return json.loads(db.execute("select json_serialize_sql(?)", [sql]).fetchone()[0])
 
 
-def look(db, facts, sql, result):
+def look(db, facts, sql, result, window=None):
     """(what to tell the model where the query lost the first or the last day, what to tell the person of the query)."""
     tree = written(db, sql)
     wheres = [*_wheres(tree)]
@@ -229,14 +229,18 @@ def look(db, facts, sql, result):
     for one in (bound for where in wheres for bound in _bounds(where)):
         if not asked:
             break
-        held = "\"time\"::date between ?::date and ?::date"
-        first, last, lost, early, late = db.execute(f"""select min(day),max(day),count(*) filter (not kept),min(day) filter (not kept),max(day) filter (not kept)
-            from (select "time"::date as day,coalesce(({_written(db, _bare(one))}),false) as kept from ledger_rows where {held})""", [str(day) for day in asked]).fetchone()
-        if not lost:
-            continue
-        ends = db.execute(f"""select count(*) from ledger_rows where {held} and "time"::date not in (?::date,?::date)
-            and not coalesce(({_written(db, _bare(one))}),false)""", [*(str(day) for day in asked), first, last]).fetchone()[0]
-        if not ends:
+        # Do not count unrelated hours as missing from an explicit stretch.
+        # The checked statement used the print's two edges, not its stored
+        # midnight. Both must also pass this first/last day check.
+        held, params = window or ('"time"::date between ?::date and ?::date', list(asked))
+        left, right = (_written(db, _bare(one, name)) for name in ("lo", "hi"))
+        lost, early, late, middle = db.execute(f"""
+            with scoped as (select "time"::date as day,coalesce(_time_lo,"time") lo,coalesce(_time_hi,"time") hi
+                from sided_rows where {held}),
+            limits as (select min(day) a,max(day) b from scoped)
+            select count(*),min(day),max(day),count(*) filter (where day not in (a,b))
+            from scoped,limits where not coalesce(({left}) and ({right}),false)""", params).fetchone()
+        if lost and not middle:
             days = "、".join(dict.fromkeys(str(day) for day in (early, late)))
             return (f"这次查询没有查全：时间条件漏掉了 {days} 的 {lost} 条流水，结果不给用户看。首末两天都要算在内，起点写 time >= '{asked[0]}'，"
                     f"终点写 time < '{asked[1] + timedelta(1)}'，再查一次。能用 case_db_summary 就用它。"), said

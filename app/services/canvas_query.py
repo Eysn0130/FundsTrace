@@ -72,6 +72,7 @@ class _Task:
         self.more = 2  # Looks left to the model for a number that is nowhere to be found.
         self.carried = []  # The parts of a file's records the host has still to fetch.
         self.page_question = None
+        self.retry_question = None
         self.lookup_question = None
         self.redirected = None
         self.prior = None
@@ -192,7 +193,7 @@ class _Task:
         issue = canvas_scope.previous(canvas_asked.book_words(facts), self.prior)
         if issue is None:
             return canvas_scope.PREVIOUS if facts.repeat else ""
-        if issue or facts.literal_memo or any(canvas_asked.input_files(facts)):
+        if issue or facts.literal_memo or facts.exclusions or any(canvas_asked.input_files(facts)):
             return canvas_scope.PREVIOUS
         if not facts.repeat:
             if not facts.earlier or facts.used:
@@ -222,15 +223,17 @@ class _Task:
                 issue = issue or "查账后提问的范围已变化，请重新提问，不能沿用之前的结果。"
             if params["name"] == case_database_review.EXPORT_TOOL:
                 issue = issue or selection.export_issue
+                if self.retry_question and self.retry_question != (self.facts.words, self.facts.literal_memo):
+                    issue = issue or "重试时提问的范围已变化，请重新提问后导出。"
             if params["name"] == case_database_review.QUERY_TOOL and (
-                    selection.drawing or selection.currency or selection.days or selection.separate or issue
+                    selection.drawing or selection.currency or selection.days or canvas_asked.excludes(self.facts) or selection.separate or issue
                     or self.facts.literal_memo or self.facts.repeat):
                 # An arbitrary SQL query sees the whole case. If the model
                 # stops here, a fully understood selection can still be read.
                 if not issue:
                     self.redirected = self.facts.words, self.facts.literal_memo
                 return {"content": [{"type": "text", "text": issue or
-                                     "请用 case_db_summary 核对这个范围，程序会按问题指定的画布、币种、日期或摘要筛选。"}]}
+                                     "请用 case_db_summary 核对这个范围，程序会按问题指定的画布、币种、日期、摘要或排除条件筛选。"}]}
             if issue and params["name"] in (case_database_review.EXPORT_TOOL, case_database_review.SUMMARY_TOOL,
                                            case_database_review.DRILL_TOOL, canvas_answer.ANSWER_TOOL):
                 if params["name"] == case_database_review.EXPORT_TOOL:
@@ -274,6 +277,10 @@ class _Task:
                       and not (late or other or self.facts.searches or self.facts.documents)):
                     if selection.side:
                         self._run("case_db_summary", {})
+                    elif canvas_asked.excludes(self.facts):
+                        # The excluded object is never a positive lookup.
+                        # Recover the stated conditions through the usual reader.
+                        self._complete()
                     if not self.facts.searches:
                         return {"content": [{"type": "text", "text": self.facts.refused or
                                              "自由查询没有核对全部筛选条件，请分别说明范围并重新查账。"}]}
@@ -363,6 +370,12 @@ class _Task:
             self.closed.set()
             raise HTTPException(409) from None
         if not found:
+            # A writer can immediately retry a correction or ask each side
+            # of a split. Neither may omit the original negative or window.
+            if (self.facts.right or self.facts.split) and (
+                    self.facts.exclusions or re.search(canvas_asked._EXCLUDE, self.facts.question)
+                    or canvas_dates.hours(self.facts.question)):
+                self.retry_question = self.facts.words, self.facts.literal_memo
             return {"refused": refused or "没有读到流水。", **({"empty": True} if self.facts.none else {}), **({"right": self.facts.right} if self.facts.right else {}),
                     **({"split": self.facts.split} if self.facts.split else {}), **self.facts.called}
         if "against" in found:
@@ -401,6 +414,8 @@ class _Task:
             return ""
         self.looked = True
         try:
+            if self.redirected and canvas_asked.excludes(self.facts) and not self.facts.books:
+                case_database_review.sides(self.case_id, self.revision, self.facts)
             canvas_asked.look(self.facts, self._run, lambda some: case_database_review.numbered(self.case_id, self.revision, self.facts, some))
             if (asked := canvas_asked.beyond(self.facts)) and (name := case_database_review.beyond(self.case_id, self.revision, self.facts, *asked[:2])):
                 before = len(self.facts.blocks)

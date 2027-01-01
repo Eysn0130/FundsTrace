@@ -1,4 +1,4 @@
-"""Use v30's registered wall-clock ranges on the private case SQL snapshot.
+"""Use registered wall-clock ranges on the private case SQL snapshot.
 
 The two endpoints are for proving a selection or a bucket, never for reporting a
 payment's time. They stay on the locked copy, with its own case and revision.
@@ -23,26 +23,36 @@ REFUSAL = "原表的时刻精度不足，无法确定所选流水是否符合条
 
 
 def prepare(connection, read_markers):
-    """Read just the day-bound records before the remaining clocks can be deferred.
+    """Read just the printed ranges before the remaining clocks can be deferred.
 
     Keep every source's own interval. Multiple supports of one observation
     must agree to supply an hour. A card or a posting date cannot supply it.
     """
-    if not connection.execute(f"select 1 from record_clocks where {DAY_BOUND} limit 1",
-                              [table_time_formats.DAY_BOUND_POLICY] * 2).fetchone():
+    printed = connection.execute(f"select 1 from record_clocks where {DAY_BOUND} limit 1",
+                                 [table_time_formats.DAY_BOUND_POLICY] * 2).fetchone()
+    if not printed and not connection.execute("""
+            select 1 from ledger_rows where utc_time is null and "time"=date_trunc('day',"time")
+            union all select 1 from record_clocks where flow_no is null and try_cast(registered_time as timestamp)::time=time '00:00:00'
+            limit 1""").fetchone():
         return False
     for table, clocks in _CLOCKS.items():
         for name in clocks:
             for side in _LIMITS:
                 connection.execute(f"alter table {table} add column _{name}_{side} timestamp")
-    read_markers()
+    if printed:
+        read_markers()
+    # _lo replaces a marker whose scalar must be masked on display. A
+    # registered date or written midnight retains its public scalar as the
+    # lower edge. In both cases _hi makes the uncertainty explicit.
     connection.execute("""update ledger_rows l set
-        _time_lo=if(b.agree and l."time"=date_trunc('day',b.lo),b.lo,l."time"),
+        _time_lo=if(b.agree and l."time"=date_trunc('day',b.lo),b.lo,if(b.printed,l."time",null)),
         _time_hi=if(b.agree and l."time"=date_trunc('day',b.hi),b.hi,l."time"+interval '23:59:59.999999')
         from (
             select flow_no,min(_source_time_lo) lo,max(_source_time_hi) hi,
+                   count(_source_time_lo)>0 as printed, count(_source_time_lo)=count(*) and
                    min(_source_time_lo)=max(_source_time_lo) and min(_source_time_hi)=max(_source_time_hi) as agree
-            from source_records where _source_time_lo is not null and disposition in ('imported','duplicate')
+            from source_records where disposition in ('imported','duplicate') and flow_no in (
+                select flow_no from ledger_rows where utc_time is null and "time"=date_trunc('day',"time"))
             group by flow_no
         ) b where l.flow_no=b.flow_no and l.utc_time is null and l."time"=date_trunc('day',l."time")""")
     # Recompute both extremes over all observations of the affected accounts.
@@ -52,11 +62,9 @@ def prepare(connection, read_markers):
         _first_time_lo=if(b.flo<>b.fhi,b.flo,null),_first_time_hi=if(b.flo<>b.fhi,b.fhi,null),
         _last_time_lo=if(b.llo<>b.lhi,b.llo,null),_last_time_hi=if(b.llo<>b.lhi,b.lhi,null)
         from (select own_account,min(lo) flo,min(hi) fhi,max(lo) llo,max(hi) lhi
-              from (select own_account,_time_lo,coalesce(_time_lo,"time") lo,
-                   coalesce(_time_hi,case when utc_time is null and "time"=date_trunc('day',"time")
-                       then "time"+interval '23:59:59.999999' else "time" end) hi
+              from (select own_account,_time_hi,coalesce(_time_lo,"time") lo,coalesce(_time_hi,"time") hi
                    from ledger_rows)
-              group by own_account having count(_time_lo)>0) b where a.account=b.own_account""")
+              group by own_account having count(_time_hi)>0) b where a.account=b.own_account""")
     return True
 
 
@@ -140,12 +148,19 @@ class _Projection:
         # Only system expressions are introduced. The caller's operands stay
         # syntax nodes. check.execute verifies both trees on their way to SQL.
         template = check._parsed(connection, """select coalesce(x,y), x and y, x or y, not x,
-            x is not null, hour(x) is distinct from hour(y), x>=y, x<=y, case when x is null then y end, false""")
+            x is not null, hour(x) is distinct from hour(y), x>=y, x<=y, case when x is null then y end, false, list_value(x,y)""")
         (self.coalesce, self.both, self.either, self.negate, self.present, self.different,
-         self.ge, self.le, self.scalar, self.false) = template["statements"][0]["node"]["select_list"]
+         self.ge, self.le, self.scalar, self.false, self.pair) = template["statements"][0]["node"]["select_list"]
+
+    @staticmethod
+    def _join(node, parts):
+        # DuckDB folds adjacent ANDs and ORs into one list on reparse.
+        # Build the same shape for the interval tests we introduce.
+        return dict(node, children=[part for child in parts for part in (
+            child["children"] if child["type"] == node["type"] else [child])])
 
     def _any(self, parts):
-        return dict(self.either, children=parts) if len(parts) > 1 else parts[0] if parts else self.false
+        return self._join(self.either, parts) if len(parts) > 1 else parts[0] if parts else self.false
 
     def _private(self, ref, side):
         return dict(ref, alias="", column_names=[*ref["column_names"][:-1], f"_{_name(ref)}_{side}"])
@@ -155,9 +170,8 @@ class _Projection:
 
     def _unknown(self, ref, precision):
         if precision == "hour":
-            # Two NULL limits mean a scalar, never an indeterminate comparison.
-            return _bind(self.different, x=self._private(ref, "lo"), y=self._private(ref, "hi"))
-        return dict(self.present, children=[self._private(ref, "lo")])
+            return _bind(self.different, x=self._edge(ref, "lo"), y=self._edge(ref, "hi"))
+        return dict(self.present, children=[self._private(ref, "hi")])
 
     def _replace(self, node, questions, need="instant"):
         """Use a representative only inside an expression constant on the whole range."""
@@ -203,6 +217,20 @@ class _Projection:
         if _name(ref) in self.clocks:
             return tuple(self._edge(ref, side) if ref is item else dict(item, child=self._edge(ref, side))
                          for side in _LIMITS)
+        # These expressions also increase monotonically within a day. A
+        # comparison can be certain without knowing the displayed minute.
+        # minute(time), for example, resets on the hour and cannot do this.
+        if item.get("class") == "FUNCTION":
+            name, args = item["function_name"].lower(), _args(item)
+            if name == "hour" and len(args) == 1:
+                ref = args[0]
+            elif (name in ("date_part", "datepart", "extract") and len(args) == 2
+                  and (_literal(args[0]) or "").lower() == "hour"):
+                ref = args[1]
+            elif name == "strftime" and len(args) == 2 and _literal(args[1]) in ("%H", "%H:%M", "%H:%M:%S"):
+                ref = args[0]
+            if _name(ref) in self.clocks:
+                return tuple(_bind(item, **{_name(ref): self._edge(ref, side)}) for side in _LIMITS)
         if not any(_name(n) in self.clocks for n in _walk(item)):
             return item, item
 
@@ -210,7 +238,7 @@ class _Projection:
         kind = node["type"]
         if kind in ("CONJUNCTION_AND", "CONJUNCTION_OR"):
             parts = [self._condition(child) for child in node["children"]]
-            return tuple(dict(node, children=list(items)) for items in zip(*parts))
+            return tuple(self._join(node, items) for items in zip(*parts))
         if kind == "OPERATOR_NOT":
             may, must = self._condition(node["children"][0])
             return dict(node, children=[must]), dict(node, children=[may])
@@ -245,7 +273,25 @@ class _Projection:
         return (dict(self.either, children=[missing, value]),
                 dict(self.both, children=[dict(self.negate, children=[missing]), value]))
 
-    def project(self, checked, tree, node):
+    def _display_window(self, item, questions):
+        """Compute the two bounds of a displayed MIN/MAX within each window.
+
+        The partition and frame remain subject to the ordinary precision
+        checks. Only the direct operand is replaced by its respective edge.
+        """
+        args = _args(item)
+        if item.get("function_name", "").lower() not in ("min", "max") or len(args) != 1 or _name(args[0]) not in self.clocks:
+            return None
+        key = "arguments" if item.get("arguments") else "children"
+        frame = self._replace(dict(item, alias="", **{key: []}), questions)
+        ends = []
+        for side in _LIMITS:
+            edge = self._edge(args[0], side)
+            [arg] = item[key]
+            ends.append(dict(frame, **{key: [dict(arg, expression=edge) if "expression" in arg else edge]}))
+        return dict(_bind(self.pair, x=ends[0], y=ends[1]), alias=item.get("alias", ""))
+
+    def project(self, checked, tree, node, *, proved_only, days_alone):
         where = node.pop("where_clause")
         questions = []
         may, must = self._condition(where) if where else (None, None)
@@ -256,7 +302,7 @@ class _Projection:
                        or any(m["type"] == "DISTINCT_MODIFIER" for m in node["modifiers"]))
         selected = node.pop("select_list")
         replaced = self._replace(node, questions)
-        columns = []
+        columns, windows = [], []
         for position, item in enumerate(selected, 1):
             name = _name(item)
             if listing and name in self.clocks:
@@ -271,7 +317,14 @@ class _Projection:
                 scalar = _bind(self.scalar, x=self._private(item, "lo"), y=dict(item, alias=""))
                 columns.append(dict(scalar, alias=item.get("alias") or item["column_names"][-1]))
             else:
-                columns.append(self._replace(item, questions))
+                if (days_alone and listing and not node["modifiers"] and item.get("class") == "WINDOW"
+                        and not any(_name(n) == item.get("alias", "").lower() for n in _walk([selected, where]))
+                        and (bounds := self._display_window(item, questions))):
+                    columns.append(bounds)
+                    windows.append(position - 1)
+                else:
+                    columns.append(self._replace(item, questions))
+        partial = False
         if where or questions:
             probe = self.probe["statements"][0]["node"]
             probe["from_table"] = node["from_table"]
@@ -280,14 +333,24 @@ class _Projection:
             if where:
                 probe["select_list"] += [dict(may, alias="possible"), dict(must, alias="certain")]
                 scope = "select 1 from (select 1) where possible and (certain is not true or uncertain) limit 1"
-            if check.execute(self.connection, replace(checked, tree=json.dumps(self.probe)), scope).fetchone():
+            probe_query = replace(checked, tree=json.dumps(self.probe))
+            if proved_only and where and may != must:
+                # The canvas reports uncertain payments beside a proved subtotal.
+                # Never publish a zero for a partial cut, or an uncertain grouping
+                # or order. Background checks still require a complete selection.
+                known, partial, unclear = check.execute(self.connection, probe_query, """
+                    select count(*) filter (where certain), count(*) filter (where possible and certain is not true),
+                           count(*) filter (where certain and uncertain) from (select 1)""").fetchone()
+                if unclear or partial and not known:
+                    raise check.Rejected("time_precision", REFUSAL)
+            elif check.execute(self.connection, probe_query, scope).fetchone():
                 raise check.Rejected("time_precision", REFUSAL)
-        replaced.update(select_list=columns, where_clause=may)
+        replaced.update(select_list=columns, where_clause=must if partial else may)
         tree["statements"][0]["node"] = replaced
-        return replace(checked, tree=json.dumps(tree))
+        return replace(checked, tree=json.dumps(tree), partial_time=bool(partial), window_bounds=tuple(windows))
 
 
-def project(connection, checked, descriptions):
+def project(connection, checked, descriptions, *, proved_only=False, days_alone=False):
     """Only a direct selection has unambiguous column bindings. Refuse unclear uses of a ranged clock."""
     tables = set(checked.tables) & _CLOCKS.keys()
     if not tables:
@@ -321,4 +384,6 @@ def project(connection, checked, descriptions):
         return checked
     if not direct:
         raise check.Rejected("time_precision", REFUSAL)
-    return _Projection(connection, table["table_name"].lower()).project(checked, tree, node)
+    name = table["table_name"].lower()
+    return _Projection(connection, name).project(checked, tree, node, proved_only=proved_only and name == "ledger_rows",
+                                                  days_alone=days_alone)
