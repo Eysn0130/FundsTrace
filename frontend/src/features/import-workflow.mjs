@@ -136,6 +136,15 @@ export function createImportWorkflow(options) {
       mapping: {}, dirty: false, referenceReview: undefined,
       error: sourceIssueMessage(failure?.code) });
   }
+  function retireEvidence(item, failure, revision) {
+    if (item.phase === 'ready') return retirePreview(item, failure);
+    // A read failure cannot settle a write. Preserve the eventual receipt
+    // without reopening any offer or source access on this revision.
+    columnWatches.delete(item);
+    item.retiredRevision = revision;
+    if (item.job) item.job = { ...item.job, source_available: false };
+    update(item, { ...clearedColumns, columnError: sourceIssueMessage(failure.code) });
+  }
   // A position can be offered again, even within one preview revision.
   // Reuse values and confirmations only across an uninterrupted offer.
   function refreshOffers(item, watch, decisions) {
@@ -181,7 +190,8 @@ export function createImportWorkflow(options) {
             const response = await options.client.columnValues(item.importId, revision, [...asked.keys()], lifetime.signal);
             if (response.revision === revision) columns = response.columns;
           } catch (failure) {
-            if (failure.name === 'AbortError' || obsolete(failure)) return;
+            if (!valid() || item.columnHistory || failure?.name === 'AbortError') return;
+            if (obsolete(failure)) return retireEvidence(item, failure, revision);
           }
           if (!valid() || item.columnHistory) return;
           const current = columns.filter(row => asked.has(row.position) &&
@@ -287,18 +297,13 @@ export function createImportWorkflow(options) {
       }
     } catch (failure) {
       if (!valid()) return;
-      if (obsolete(failure) && item.phase === 'ready') return retirePreview(item, failure);
-      // A column read must not settle an in-flight write. Keep the historical receipt.
-      if (obsolete(failure)) {
-        item.retiredRevision = revision;
-        if (item.job) item.job = { ...item.job, source_available: false };
-      }
+      if (obsolete(failure)) return retireEvidence(item, failure, revision);
       // After the deadline another upload can still own the queue. A
       // transient GET failure must not revoke the already queued rule commit.
       const transient = readingProgress && failure.name !== 'AbortError' &&
         (failure.status == null || failure.status >= 500 || [408, 429].includes(failure.status));
       update(item, { ...clearedColumns, autoSubmit: transient && item.autoSubmit,
-        columnError: obsolete(failure) ? sourceIssueMessage(failure.code) : failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
+        columnError: failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
     }
   }
   function stop(message = STOPPED_MESSAGE) {
