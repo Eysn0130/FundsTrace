@@ -2810,7 +2810,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                         if explicit:
                                             part[table_import.statement_evidence.PLAN_FLAG] = explicit
                                         if interval_read:
-                                            part[table_import.return_interval.PLAN_FLAG] = True
+                                            part[table_import.return_interval.PLAN_FLAG] = interval_read
                                 finally:
                                     part.pop("_csv_format", None)
                                     part.pop(table_import.table_amount_sign.FALLBACK, None)
@@ -2832,8 +2832,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 raise
                         if observed := part.pop(table_import.statement_evidence.PLAN_FLAG, None):
                             plan[table_import.statement_evidence.PLAN_FLAG] = observed
-                        if part.pop(table_import.return_interval.PLAN_FLAG, None):
-                            plan[table_import.return_interval.PLAN_FLAG] = True
+                        if interval_read := part.pop(table_import.return_interval.PLAN_FLAG, None):
+                            plan[table_import.return_interval.PLAN_FLAG] = interval_read
                         if part.pop(table_import.BALANCE_AFFECTED, None):
                             plan[table_import.BALANCE_AFFECTED] = True
                         if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:

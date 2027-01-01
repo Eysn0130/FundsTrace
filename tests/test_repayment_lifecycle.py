@@ -96,10 +96,11 @@ def test_reading_survives_original_binding_and_package_restore(client, database,
     assert not upgrade_reread._eligible(int(restored))
 
 
-@pytest.mark.parametrize("version", [None, 0, True, 1.0, "1", -1, 2])
+@pytest.mark.parametrize("version", [None, 0, True, False, 1.0, 2.0, "1", "2", -1, 3])
 def test_return_versions_require_the_exact_registered_integer(version):
     assert not return_interval.saved(version)
-    assert return_interval.saved(1)
+    assert type(return_interval.saved(1)) is int and return_interval.saved(1) == 1
+    assert return_interval.saved(2) is True
     stored = {imports.READINGS_KEY: {**imports._current_readings(), return_interval.RECEIPT_KEY: version}}
     assert imports._pending_readings(stored) == [return_interval.RECEIPT_KEY]
     with return_interval.reading(False):

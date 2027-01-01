@@ -4930,7 +4930,12 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
             else:
                 extra[book].append(record)
     incomplete.update(book for book in touched if book[0] in unknown)
-    overlapping = {k for k, headers in regions.items() if len(headers) > 1} | extra.keys() | incomplete
+    # Sorting a coarse timestamp puts it at the start of its interval.
+    # Even the very next posting under the same header can therefore be
+    # inside the claimed balance interval. The copies map below excludes
+    # only the participants in this exact proof.
+    same_header = return_interval.active() is True
+    overlapping = touched if same_header else {k for k, headers in regions.items() if len(headers) > 1} | extra.keys() | incomplete
     for _, run, right, signature in intervals:
         closings[signature].add(ledgers.balance(right[0]))
         for f in run:
@@ -4976,7 +4981,7 @@ def _bounded_returns(facts, ledgers, paired, final, folded, unlocated, idle, blo
                 first = bisect_left(values, (start["time"][:min(extent, width(start))],))
                 last = bisect_left(values, (stop["time"][:min(extent, width(stop))] + "~",))
                 if (book in incomplete or last - first > 512
-                        or any(header != run[0]["header"]
+                        or any((same_header or header != run[0]["header"])
                                and not (sub and signature[1] and sub != signature[1])
                                and signature not in copies.get((book[0], row), ())
                                for _, row, header, sub in values[first:last])):

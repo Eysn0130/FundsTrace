@@ -9200,7 +9200,7 @@ def source_readings(plan):
     if plan.get(statement_evidence.PLAN_FLAG):
         readings[statement_evidence.RECEIPT_KEY] = statement_evidence.policy(plan[statement_evidence.PLAN_FLAG])
     if plan.get(return_interval.PLAN_FLAG):
-        readings[return_interval.RECEIPT_KEY] = return_interval.POLICY
+        readings[return_interval.RECEIPT_KEY] = return_interval.policy(plan[return_interval.PLAN_FLAG])
     if plan.get(same_ledger_repeat.PLAN_KEY):
         # Recorded only where the reading wrote a row as a same-ledger repeat (I7).
         readings[same_ledger_repeat.RECEIPT_KEY] = same_ledger_repeat.POLICY
@@ -17755,7 +17755,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         if declared[0]:
             plan[statement_evidence.PLAN_FLAG] = declared[0]
         if repeated[0]:
-            plan[return_interval.PLAN_FLAG] = True
+            plan[return_interval.PLAN_FLAG] = repeated[0]
         if long_numbers[0]:
             plan[long_number_reading.AFFECTED] = True
         if pdf_raw is not None:

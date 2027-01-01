@@ -7,8 +7,9 @@ without this additional reading is compared on the old path before booking.
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-VERSION = 1
-POLICY = "return-interval-v1"
+VERSION = 2
+POLICY = "return-interval-v2"
+PREVIOUS = "return-interval-v1"
 RECEIPT_KEY = "return_interval"
 PLAN_FLAG = "_read_return_interval"
 REPREVIEW = "return_interval_repreview"
@@ -25,7 +26,17 @@ def active():
 
 
 def saved(version):
-    return type(version) is int and version == VERSION
+    if type(version) is not int:
+        return False
+    return 1 if version == 1 else version == VERSION
+
+
+def policy(mark):
+    if mark is True:
+        return POLICY
+    if type(mark) is int and mark == 1:
+        return PREVIOUS
+    raise ValueError("unknown retry interval reading")
 
 
 @contextmanager
@@ -33,7 +44,7 @@ def reading(enabled):
     if enabled is None:
         yield
         return
-    token = _ACTIVE.set(enabled is True)
+    token = _ACTIVE.set(True if enabled is True else saved(enabled))
     try:
         yield
     finally:
@@ -53,4 +64,4 @@ def recording():
 def observed():
     flag = _USED.get()
     if flag is not None:
-        flag[0] = True
+        flag[0] = active()

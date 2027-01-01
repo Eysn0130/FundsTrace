@@ -387,13 +387,15 @@ from .cases import ServiceError
 # 105  statement-evidence-v1 checks the signed balance, reversal denial and the latest scoped unit.
 # 106  statement-evidence-v2 keeps a yuan caption from filling blank per-row units
 #      or closing a disputed currency. Retain v1 for replay and one-click return.
-REREAD_GENERATION = 106
+# 107  return-interval-v2 considers a competing debit with overlapping printed
+#      precision even when the ledger repeats no header. V1 remains replayable.
+REREAD_GENERATION = 107
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {106: "a6032cd97885ad8e85b212b9e76f67c8"}
+READINGS_PINNED = {107: "a16ef34c115c2edf2ee4e517ad065f0d"}
 
 
 def readings_digest():
@@ -1690,10 +1692,20 @@ def _prepare(case_id, old, replacing, budget, gives_way):
         # write binds each new reading again after all earlier ones are withdrawn.
         held, disputed, balanced = set(), [], set()
 
+        registered = None
+
+        def counted():
+            nonlocal registered
+            if registered is None:
+                registered = db.q_raw("""select count(*) n from import_records where case_id=? and source_id=?
+                    and disposition in ('imported','duplicate')""", [case_id, old["import_id"]])[0]["n"]
+            return registered
+
         def compare_bookings(plan):
-            # Only a possible loss needs this additional read. With no
-            # row-level proof a loss stays open for the whole source.
-            if _counted_among(case_id, old["import_id"], held):
+            # A newly paired reversal is no longer a posting but may not
+            # appear in the held set. Compare physical coordinates while the
+            # plan is open so only genuinely unsupported amounts stay open.
+            if len(plan["rows"]) < counted() or _counted_among(case_id, old["import_id"], held):
                 balanced.update(_balanced_coordinates(plan))
                 disputed.extend(_unproved_bookings(case_id, old["import_id"], plan["records"], balanced=balanced))
 
@@ -1718,9 +1730,7 @@ def _prepare(case_id, old, replacing, budget, gives_way):
         # A payment the case counts is never taken out on the program's own word: it stays, and the original is listed.
         # What only the write can tell, it tells there (``_lost_record_numbers``).
         reading = (preview.get("table_summary") or {}).get("accepted")
-        shortfall = 0 if reading is None else db.q_raw(
-            "select count(*) n from import_records where case_id=? and source_id=? and disposition in ('imported','duplicate')",
-            [case_id, old["import_id"]])[0]["n"] - reading
+        shortfall = 0 if reading is None else counted() - reading
         fewer = (shortfall > 0 and (not balanced or bool(disputed) or shortfall > len(balanced))
                  or _counted_among(case_id, old["import_id"], held - balanced))
         if (preview.get("automatic") is not True or fewer or preview.get("mode") != frozen.get("mode")
