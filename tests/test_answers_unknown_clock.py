@@ -45,9 +45,29 @@ def test_an_unknown_clock_is_the_day_alone_and_a_proved_midnight_stays(snap):
     """select date_trunc('hour',"time"),count(*) n from ledger_rows where amount<4 group by 1 order by 1""",
     """select time_bucket(interval 1 hour,"time") h,count(*) n from ledger_rows where amount<4 group by 1 order by 1""",
     """with b as (select date_trunc('hour',"time") h,count(*) n from ledger_rows where amount<4 group by 1) select h as start,n from b order by 1"""])
-def test_the_hour_of_a_grouping_keeps_its_clock_on_a_day_that_has_an_unknown_one(snap, sql):
-    """2026-01-04 | 2 would read as that day's total, which is 3."""
-    assert _lines(snap, sql) == ["2026-01-04 00:00:00 | 2", "2026-01-04 10:00:00 | 1"]
+def test_the_hour_of_a_grouping_keeps_its_clock_on_a_day_that_has_an_unknown_one(snap, sql, client, make_case):
+    """A stored day and an unzoned midnight do not establish two midnight payments."""
+    with pytest.raises(case_database.QueryError, match="时刻精度") as failure:
+        _lines(snap, sql)
+    assert failure.value.code == "time_precision"
+    # A grouping key must itself be proved. The date total is still available.
+    with pytest.raises(case_database.QueryError, match="时刻精度"):
+        case_database.query(snap, sql, days_alone=True, guard_totals=True)
+    assert _lines(snap, 'select count(*),sum(amount) from ledger_rows where amount<4') == ["3 | 6.00"]
+    if not sql.startswith("with "):
+        proved = sql.replace("amount<4", "amount in (3,5)")
+        assert _lines(snap, proved) == ["2026-01-04 00:00:00 | 1", "2026-01-04 10:00:00 | 1"]
+
+    # With two explicit midnight instants the original query must produce
+    # both complete groups, including through the named SQL subquery.
+    cid = make_case("SYN verified groups")
+    timed = BOOK.replace("2026-01-04 00:00:00,", "2026-01-04T00:00:00+08:00,").replace(
+        "2026-01-04,SYN", "2026-01-04T00:00:03+08:00,SYN")
+    register(client, cid, ("known.csv", timed.encode()))
+    try:
+        assert _lines(case_database.snapshot(cid), sql) == ["2026-01-04 00:00:00 | 2", "2026-01-04 10:00:00 | 1"]
+    finally:
+        case_database.release(cid)
 
 
 def test_a_time_beside_a_bucket_is_still_the_day_alone(snap):
