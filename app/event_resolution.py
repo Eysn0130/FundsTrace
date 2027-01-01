@@ -7,6 +7,7 @@ number alone is not an event key. Neither contract authenticates a statement.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import time
 from decimal import Decimal, localcontext
 import hashlib
 import json
@@ -19,7 +20,8 @@ from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 POLICY = "scoped-event-reference-v1"
 # v7: a word or zeros in the number cell join no two postings.
 # v8: a single posting whose other end is any number nothing explains is judged again beside its receipt.
-BANK_SUMMARY_POLICY = "scoped-source-postings-v8"
+# v9 rechecks printed hours in a mixed bank and explicit-reference case.
+BANK_SUMMARY_POLICY = "scoped-source-postings-v9"
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"
@@ -33,7 +35,7 @@ HEADERS = {"issuer": "参考号机构", "channel": "参考号渠道", "business_
            "reference": "跨账簿事件参考号"}
 POST_BALANCE_HEADERS = frozenset(("交易后账面余额", "本笔交易后账面余额"))
 _MAX_FIELD = 128
-CACHE_VERSION = "event-observation-cache-v4"
+CACHE_VERSION = "event-observation-cache-v5"
 _CACHE_COLUMNS = ("case_id", "source_id", "record_no", "reference_key", "flow_id", "effective",
                   "payer_account", "payee_account", "self_account", "currency", "amount", "trade_time",
                   "source_typed", "typed_accounts", "evidence", "trade_time_utc")
@@ -125,12 +127,14 @@ def resolve(observations, *, scope_restrictions=()):
     for key, rows in sorted(groups.items()):
         unique = {}
         problems = set()
+        printed = set()
         for row in rows:
             flow_id = row.get("flow_id")
             if flow_id is None or not row.get("effective"):
                 problems.add("unresolved_or_excluded_observation")
                 continue
             flow_id = str(flow_id)
+            printed.update(row.get("printed_hours", ()))
             facts = tuple(row.get(field) for field in ("payer_account", "payee_account", "currency", "amount", "trade_time"))
             if row.get("trade_time_utc") is not None:
                 facts = (*facts[:4], ("utc", transaction_time.clock(row)))
@@ -155,7 +159,7 @@ def resolve(observations, *, scope_restrictions=()):
             other = values[1][0]
             if facts[:4] == other[:4] and isinstance(facts[4], tuple) != isinstance(other[4], tuple):
                 reason = "time_basis_incomparable"
-            elif facts != other:
+            elif facts != other or len(printed) > 1:
                 reason = "conflicting_event_facts"
             elif {own, values[1][1]} != set(facts[:2]):
                 reason = "multiple_entries_on_one_side"
@@ -349,6 +353,40 @@ def _rebuild_events(case_id, *, changed_sources=None, force_full=False, pair_dec
     return result
 
 
+def _printed_hours(case_id, observations):
+    """A midnight stored for a whole day cannot erase disjoint hours.
+
+    Read the supporting originals again, including repeats without a
+    reference. An unknown clock cannot overrule two incompatible ones.
+    """
+    from . import table_time_formats, time_precision
+    from .table_cancellation_links import active_support_sql
+
+    stamps = {row["flow_id"]: row["trade_time"] for row in observations
+              if row.get("effective") and row.get("trade_time_utc") is None
+              and row.get("trade_time") and row["trade_time"].time() == time.min}
+    if not stamps:
+        return
+    hours = defaultdict(set)
+    with db.raw_rows(f"""
+            with links as materialized (
+                select s.case_id,s.source_id,s.source_row,s.flow_id from flow_sources s
+                where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('s')})
+            select l.flow_id,json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+                   json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+            from import_records r join links l
+              on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            where r.case_id=? and r.disposition in ('imported','duplicate') and contains(r.details_json,?)""",
+            [case_id, sorted(stamps), case_id, table_time_formats.DAY_BOUND_POLICY]) as rows:
+        for row in rows:
+            flow = row["flow_id"]
+            if (hour := time_precision.bounded_hour(stamps[flow], row)) is not None:
+                hours[flow].add(hour)
+    for row in observations:
+        if row["flow_id"] in hours:
+            row["printed_hours"] = hours[row["flow_id"]]
+
+
 def _full_rebuild(case_id, *, pair_decision=None):
     observations = _observations(case_id)
     cacheable = all(all(key in row for key in ("source_id", "record_no", "source_typed")) for row in observations)
@@ -364,6 +402,7 @@ def _full_rebuild(case_id, *, pair_decision=None):
             union all select 1 from resolved_events where case_id=$cid limit 1""", {"cid": case_id}):
         return None
     restrictions = trial_delayed_pair.same_instant_counterevidence(case_id) if observations else ()
+    _printed_hours(case_id, observations)
     if restrictions is None or restrictions:
         events, memberships = resolve(observations, scope_restrictions=restrictions)
     else:
@@ -511,21 +550,33 @@ def _replace_cache(case_id, observations, source_ids=None):
 
 
 def _source_manifest(case_id):
-    sources = {row["source_id"]: [row["parser_version"], row["sha256"], row["active"]]
-               for row in db.q_raw("select s.source_id,s.parser_version,s.sha256,coalesce(b.active,false) active "
-                                   "from import_sources s left join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id "
-                                   "where s.case_id=?", [case_id])}
+    return _source_manifests([case_id])[case_id]
+
+
+def _source_manifests(case_ids):
+    """Compare the same evidence on a cold open as on the next write, in batches."""
+    sources = {case: {} for case in case_ids}
+    if not sources:
+        return sources
+    ids = sorted(sources)
+    for row in db.q_raw("""select s.case_id,s.source_id,s.parser_version,s.sha256,coalesce(b.active,false) active
+            from import_sources s left join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id
+            where s.case_id in (select unnest(?::int[]))""", [ids]):
+        sources[row["case_id"]][row["source_id"]] = [row["parser_version"], row["sha256"], row["active"]]
     # A declaration returning to an existing source has no old cache row
     # to check. Cover those records too, including unlinked vetoes. Only
     # aggregate the journal, never hold its details on the build side.
-    active = [key for key, (profile, _, live) in sources.items() if live and profile in PROFILES]
+    active = {key for group in sources.values() for key, (profile, _, live) in group.items()
+              if live and profile in PROFILES}
     if active:
-        for row in db.q_raw("""select source_id,count(*) n,
+        for row in db.q_raw("""select case_id,source_id,count(*) n,
                 sum(hash(record_no,member_path,source_row,disposition,details_json)::hugeint) digest
-            from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
-              and disposition<>'removed' and contains(details_json,?) group by source_id""",
-            [case_id, sorted(active), '"' + DETAIL_FIELD + '"']):
-            sources[row["source_id"]].extend((row["n"], row["digest"]))
+            from import_records where case_id in (select unnest(?::int[])) and source_id in (select unnest(?::varchar[]))
+              and disposition<>'removed' and contains(details_json,?) group by case_id,source_id""",
+            [ids, sorted(active), '"' + DETAIL_FIELD + '"']):
+            item = sources[row["case_id"]].get(row["source_id"])
+            if item and item[2] and item[0] in PROFILES:
+                item.extend((row["n"], row["digest"]))
     return sources
 
 
@@ -638,10 +689,17 @@ def _incremental(case_id, source_ids):
     references.update(row["reference_key"] for row in old)
     flow_ids = {row["flow_id"] for row in old if row["flow_id"] is not None}
     del old
+    if source_ids:
+        # The changed print need not itself carry a reference and may have
+        # been withdrawn. Include the day markers it could have supported.
+        flow_ids.update(row["flow_id"] for row in db.q_raw("""
+            select distinct flow_id from event_observation_cache where case_id=? and effective
+              and trade_time_utc is null and trade_time=date_trunc('day',trade_time)""", [case_id]))
     references, flow_ids = _closure(case_id, references, flow_ids)
     observations = db.q_raw("select * from event_observation_cache where case_id=? "
                             "and reference_key in (select unnest(?::varchar[])) order by source_id,record_no",
                             [case_id, sorted(references)]) if references else []
+    _printed_hours(case_id, observations)
     events, memberships = resolve(observations)
     if flow_ids:
         affected = sorted(flow_ids)
@@ -681,17 +739,47 @@ def stale_bank_projections(case_id=None):
         [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY, case_id, case_id])
     # Before v4 an overwritten veto or a retired link could leave a wrong
     # decision on disk. Use the normal case derivation and revision path.
-    marks = db.q_raw("""select s.case_id,s.version,
-            json_extract_string(try_cast(s.sources_json as json),'$.projection') projection
+    marks = db.q_raw("""select s.case_id,s.version,s.sources_json
         from event_projection_cache_state s where (?::integer is null or s.case_id=?)
           and (s.version=? or exists(select 1 from event_observation_cache c where c.case_id=s.case_id)
             or exists(select 1 from event_state e where e.case_id=s.case_id
                 and json_extract_string(try_cast(e.summary_json as json),'$.policy')=?))""",
         [case_id, case_id, CACHE_VERSION, POLICY])
     facts = _projection_facts(row["case_id"] for row in marks if row["version"] == CACHE_VERSION)
+    journals = _source_manifests(facts)
     cases = {row["case_id"] for row in stale}
-    cases.update(row["case_id"] for row in marks if row["version"] != CACHE_VERSION
-                 or row["projection"] != _json(facts[row["case_id"]]))
+    for row in marks:
+        key = row["case_id"]
+        try:
+            saved = json.loads(row["sources_json"])
+        except (ValueError, TypeError):
+            saved = None
+        if (row["version"] != CACHE_VERSION or not isinstance(saved, dict)
+                or saved.get("projection") != facts[key] or saved.get("sources") != journals[key]):
+            cases.add(key)
+
+    # A missing marker is not a clean slate. Bank and delayed-bridge cases
+    # deliberately do not use the incremental explicit-reference cache.
+    from .services import trial_delayed_pair
+    missing = db.q_raw("""with unmarked as materialized (
+            select s.case_id,s.source_id from import_sources s
+            join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
+            anti join event_projection_cache_state m on m.case_id=s.case_id
+            where (?::integer is null or s.case_id=?) and s.parser_version in (select unnest(?::varchar[]))),
+        existing as (
+            select case_id from event_state union all select case_id from event_observation_cache
+            union all select case_id from event_members union all select case_id from resolved_events)
+        select e.case_id from existing e anti join event_projection_cache_state s using(case_id)
+        where (?::integer is null or e.case_id=?)
+        union
+        select r.case_id from unmarked u join import_records r using(case_id,source_id)
+        where r.disposition<>'removed' and contains(r.details_json,?)""",
+        [case_id, case_id, sorted(PROFILES), case_id, case_id, '"' + DETAIL_FIELD + '"'])
+    for row in missing:
+        key = row["case_id"]
+        if (key not in cases and not bank_posting_pairs.has_sources(key)
+                and not trial_delayed_pair.has_sources(key) and not trial_delayed_pair.has_projection(key)):
+            cases.add(key)
     # An earlier version let a word or zeros name an event; the cache still holds such a declaration. A rebuild leaves none.
     held = db.q_raw("""select distinct case_id,evidence from event_observation_cache
         where not regexp_matches(coalesce(json_extract_string(try_cast(evidence as json),'$.reference'),''),'[1-9]')
