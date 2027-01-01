@@ -23,6 +23,7 @@ several regions, and a count here covers one page.
 from collections import Counter, OrderedDict
 import csv
 from datetime import datetime
+from decimal import Decimal
 import json
 import re
 import threading
@@ -87,6 +88,17 @@ _STEPS = ("up", "down", "flat", CONFLICT, None)
 _SHOWN_STEP = {"up": "增", "down": "减", "flat": "平", CONFLICT: "反", None: "未证"}
 
 
+class Posting(NamedTuple):
+    """The preview's own reading of one physical line, never sent to a judge."""
+    number: str
+    amount: Decimal
+    currency: str
+    wall: datetime
+    utc: datetime | None
+    seconds: bool
+    account: str
+
+
 class Region(NamedTuple):
     """One table region of one original, column by column.
 
@@ -121,6 +133,7 @@ class Region(NamedTuple):
     written: Mapping[int, str] = {}
     accepted_rows: frozenset[int] = frozenset()
     doubted: int = 0
+    postings: Mapping[int, Posting] | None = None
 
     @property
     def timed(self):
@@ -566,10 +579,10 @@ _CACHE, _CACHE_SIZE, _CACHE_LOCK = OrderedDict(), 1, threading.Lock()
 
 def _written(plan, member_path, header_row, last):
     """Settled directions, chain breakpoints and all accepted rows, including self-transfers."""
-    from ... import table_import
+    from ... import table_import, time_precision, transaction_time
 
     results = {result["_source_row"]: result for result in plan["rows"]}
-    written, breaks, accepted = {}, set(), set()
+    written, breaks, accepted, postings = {}, set(), set(), {}
     for record in plan["records"]:
         if record["member_path"] != member_path or not header_row < record["source_row"] <= last:
             continue
@@ -581,7 +594,23 @@ def _written(plan, member_path, header_row, last):
         sign = table_import._ledger_sign(result) if result is not None else 0
         if sign:
             written[record["source_row"]] = "up" if sign > 0 else "down"
-    return written, breaks, frozenset(accepted)
+            # An unscaled input cell, an unqualified midnight and a provisional
+            # reading must never supply second-book proof. Keep the very same
+            # money, time and ownership that the receipt would book.
+            details = record.get("details") or {}
+            if (not result.get("currency") or not result.get("trade_no") or not result.get("self_account")
+                    or not isinstance(result.get("amount"), Decimal) or result["amount"] <= 0
+                    or any(key.endswith(("_question", "_asked_by")) for key in details)):
+                continue
+            clock = {"time_evidence": details.get("source_time_evidence"),
+                     "time_evidence_limited": details.get("source_time_evidence_limited")}
+            stamp = transaction_time.parsed(result.get("trade_time"))
+            if time_precision.of(stamp, clock)[0] == "time":
+                postings[record["source_row"]] = Posting(
+                    result["trade_no"], result["amount"] if sign > 0 else result["amount"].copy_negate(),
+                    result["currency"], stamp, transaction_time.parsed(result.get("trade_time_utc")),
+                    time_precision.writes_seconds(clock, stamp=stamp), result["self_account"])
+    return written, breaks, frozenset(accepted), postings
 
 
 def _entries(plan, member_path, header_row, last):
@@ -728,7 +757,7 @@ def _load(session, member_path, header_row, last):
                  else "no_balance_column" if not balances else "several_balance_columns" if len(balances) > 1
                  else "balance_not_post_book")
         steps, segments, timed, doubted = None, 0, frozenset(), 0
-        written, breaks, accepted = _written(plan, member_path, header_row, last)
+        written, breaks, accepted, postings = _written(plan, member_path, header_row, last)
         if chain is None:
             entries = _entries(plan, member_path, header_row, last)
             if any(key is not None for _row, key, _entry in entries):
@@ -744,7 +773,7 @@ def _load(session, member_path, header_row, last):
                     for row, cells in sorted(read.items()) if row not in ledger and row not in headings_read)
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
                   numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed_rows=timed,
-                  written=written, accepted_rows=accepted, doubted=doubted)
+                  written=written, accepted_rows=accepted, doubted=doubted, postings=postings)
 
 
 def _read(binding, *, allow_committed=False, explain_source=False):
