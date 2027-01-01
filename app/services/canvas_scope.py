@@ -87,6 +87,7 @@ class Selection:
     side: str = ""
     separate: str = ""
     issue: str = ""
+    exclusions: tuple = ()
 
     @property
     def codes(self):
@@ -123,7 +124,7 @@ def _masked(text, known):
     return "".join(mask)
 
 
-def read(words, *, memo=False, known=None):
+def read(words, *, memo=False, known=None, exclusions=()):
     """Return the shared selection and the remaining words. Separate questions can have different currencies."""
     rest = re.sub(r"\s+", "", unicodedata.normalize("NFKC", words))
     text = _masked(rest, known or {})
@@ -181,9 +182,9 @@ def read(words, *, memo=False, known=None):
             rf"{canvas_dates.DAY_POINT}.*?[收付转支？?；;、,和与及或].*?{canvas_dates.DAY_POINT}", text):
         separate = "日期"
     side = ""
-    if (drawing or currency or days or memo) and (one := _PAYMENT.fullmatch(text.replace(" ", ""))):
+    if (drawing or currency or days or memo or exclusions) and (one := _PAYMENT.fullmatch(text.replace(" ", ""))):
         side = "payer" if one["way"] in ("付款", "支出", "付出", "转出") else "payee"
-    return Selection(drawing, currency, days, side, separate), rest
+    return Selection(drawing, currency, days, side, separate, exclusions=exclusions), rest
 
 
 @dataclass(frozen=True)

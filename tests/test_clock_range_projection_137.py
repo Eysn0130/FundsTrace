@@ -156,18 +156,32 @@ def test_mixed_clocks_are_kept_in_scope_and_in_their_own_domains(client, make_ca
             (Decimal("7.00"), dt.datetime(2025, 8, 31)),)
         assert query(snap, """select utc_time from ledger_rows where utc_time is not null""") == (
             (dt.datetime(2025, 8, 30, 16),),)
-        assert query(snap, """select hour("time"),count(*),sum(amount) from ledger_rows group by 1 order by 1""") == (
-            (0, 2, Decimal("8.00")), (10, 5, Decimal("26.34")), (11, 1, Decimal("6.00")))
-        assert query(snap, """select count(*),sum(amount) from ledger_rows where hour("time")=10""") == (
+        # Only 7.00 has a proved offset at midnight. The raw 1.00 row
+        # remains in the daily amount but cannot enter any exact bucket.
+        def guarded(sql):
+            refused(snap, sql)
+            partial = case_database.query(snap, sql, days_alone=True, guard_totals=True)
+            assert "时刻精度不足" in partial.text
+            return partial.rows
+
+        refused(snap, """select hour("time"),count(*),sum(amount) from ledger_rows group by 1 order by 1""")
+        grouped = query(snap, """select hour("time"),count(*),sum(amount) from ledger_rows
+                                 where amount<>1 group by 1 order by 1""")
+        assert grouped == ((0, 1, Decimal("7.00")), (10, 5, Decimal("26.34")), (11, 1, Decimal("6.00")))
+        assert sum(n for _, n, _ in grouped) == 7
+        assert sum(amount for _, _, amount in grouped) + Decimal("1.00") == Decimal("40.34")
+        assert guarded("""select count(*),sum(amount) from ledger_rows where hour("time")=0""") == (
+            (1, Decimal("7.00")),)
+        assert guarded("""select count(*),sum(amount) from ledger_rows where hour("time")=10""") == (
             (5, Decimal("26.34")),)
-        assert query(snap, """select count(*),sum(amount) from ledger_rows where hour("time")=11""") == (
+        assert guarded("""select count(*),sum(amount) from ledger_rows where hour("time")=11""") == (
             (1, Decimal("6.00")),)
-        assert query(snap, """select amount from ledger_rows where amount<10 and "time" > '2025-08-31 10:15:00'
-                              and "time"<='2025-08-31 10:15:00.000001'""") == ((Decimal("4.00"),),)
+        assert guarded("""select amount from ledger_rows where amount<10 and "time" > '2025-08-31 10:15:00'
+                          and "time"<='2025-08-31 10:15:00.000001'""") == ((Decimal("4.00"),),)
         assert query(snap, """select minute("time"),sum(amount) from ledger_rows where amount=4 group by 1""") == (
             (15, Decimal("4.00")),)
-        assert query(snap, """select sum(amount) from ledger_rows where "time" < '2025-08-31 10:00'""") == (
-            (Decimal("8.00"),),)
+        assert guarded("""select sum(amount) from ledger_rows where "time" < '2025-08-31 10:00'""") == (
+            (Decimal("7.00"),),)
         assert client.get(base + f"/sources/{book['source_id']}/file").raise_for_status().content == packet
     finally:
         case_database.release(cid)

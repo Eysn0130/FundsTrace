@@ -40,7 +40,7 @@ def bounded_hour(trade_time, locator):
 
 
 def window_adjustments(case_id, start, end):
-    """For a wall-clock listing, IDs inside, outside and across a cut through a day-bound reading.
+    """For a wall-clock listing, IDs inside, outside and across a cut through a source interval.
 
     Only the first and last days can differ from the scalar filter. Compare every active print on those
     days, without trusting a display note. A conflicting print cannot supply a definite answer.
@@ -52,32 +52,43 @@ def window_adjustments(case_id, start, end):
     inside, outside, partial = set(), set(), set()
     if not days or (start and end and start > end):
         return inside, outside, partial
+    # A stored unzoned midnight is a day even when the column permits printing
+    # 00:00:00. Only a validated hour on every standing print narrows it.
+    hours = {}
     with db.raw_rows(f"""
             with markers as materialized (
-                select f.id,f.trade_time,l.source_id,l.source_row from flows f
-                join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id
-                join import_sources p on p.case_id=l.case_id and p.source_id=l.source_id
-                where f.case_id=? and f.trade_time_utc is null and f.trade_time in (select unnest(?::timestamp[]))
-                  and {active_support_sql('p')})
-            select m.id,m.trade_time,json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-                   json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
-            from import_records r join markers m on m.source_id=r.source_id and m.source_row=r.record_no
-            where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,?)""",
+                select id,case_id,trade_time from flows where case_id=? and trade_time_utc is null
+                  and trade_time in (select unnest(?::timestamp[]))),
+            prints as (
+                select l.flow_id, l.case_id, r.details_json from flow_sources l
+                join import_sources p using(case_id,source_id)
+                join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+                where l.case_id=? and l.flow_id in (select id from markers)
+                  and r.disposition in ('imported','duplicate') and {active_support_sql('p')})
+            select m.id,m.trade_time,
+                   case when contains(p.details_json,?) then json_extract_string(p.details_json,'$.source_time_evidence') end time_evidence,
+                   json_extract_string(p.details_json,'$.source_time_evidence_limited') time_evidence_limited
+            from markers m left join prints p on p.case_id=m.case_id and p.flow_id=m.id""",
             [case_id, sorted(days), case_id, table_time_formats.DAY_BOUND_POLICY]) as rows:
         for row in rows:
-            if json.loads(row["time_evidence"] or "{}").get("policy") != table_time_formats.DAY_BOUND_POLICY:
+            key = row["id"]
+            if not row["time_evidence"]:
+                # Only days actually cut by a boundary were loaded.
+                partial.add(key)
                 continue
-            stamp = row["trade_time"]
-            hour = bounded_hour(stamp, row)
-            first = stamp.replace(hour=hour if hour is not None else 0)
-            last = stamp.replace(hour=hour if hour is not None else 23, minute=59, second=59, microsecond=999999)
-            if (not start or start <= first) and (not end or last <= end):
-                inside.add(row["id"])
-            elif start and last < start or end and first > end:
-                outside.add(row["id"])
-            else:
-                partial.add(row["id"])
-    return inside, outside, partial | (inside & outside)
+            limits = transaction_time.printed_range(row["trade_time"], row)
+            if limits[0].hour != limits[1].hour or hours.setdefault(key, limits) != limits:
+                partial.add(key)
+    for key, (first, last) in hours.items():
+        if key in partial:
+            continue
+        if (not start or start <= first) and (not end or last <= end):
+            inside.add(key)
+        elif start and last < start or end and first > end:
+            outside.add(key)
+        else:
+            partial.add(key)
+    return inside, outside, partial
 
 
 def of(trade_time, locator):
