@@ -293,7 +293,7 @@ class _Task:
         places = canvas_flows.located(self.case_id, [(one["source_id"], one["record_no"]) for row in found["rows"] for one in row[10]], for_office=True)
         rows = []
         for flow, when, payer, payer_account, payee, payee_account, currency, amount, summary, trade, stands, conflicted, pending in found["rows"]:
-            stamp = "" if when is None else str(when.date() if flow in found["midnight"] else when.replace(microsecond=0))
+            stamp = "" if when is None else str(when.date() if flow in found["midnight"] else when)
             rows.append([stamp, payer or "方向未定", payer_account or "", payee or "方向未定", payee_account or "", currency or "未写",
                          None if amount is None else format(amount, "f"), summary or "", trade or "",
                          "；".join(places.get((one["source_id"], one["record_no"])) or f"{one['sheet'] or ''} 第 {one['src_row']} 行" for one in stands),

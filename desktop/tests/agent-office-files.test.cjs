@@ -1056,3 +1056,24 @@ test('a requested original location survives projection and readback beside each
   })), /word read back/);
   for (const label of ['原件位置', ...positions]) assert.ok(word.includes(label), label);
 });
+
+test('an exported and reopened sheet retains separate microseconds, midnight and a date without a clock', async t => {
+  const { createOfficeFile, deps, cells } = await setup(t);
+  const clocks = ['2026-03-01 10:00:00.000001', '2026-03-01 10:00:00.000002', '2026-03-02 00:00:00', '2026-03-03'];
+  const posted = clocks.map((time, i) => [time, '合成甲', '0001', '合成乙', '0002', 'CNY', '0.0' + (i + 1),
+    '合成精度验证', 'SYN-' + (301 + i), 'clock.csv 第 ' + (i + 2) + ' 行', '']);
+  const carry = async args => args.next ? { rows: posted.slice(1), more: false }
+    : { title: '合成流水', head: ['币种', '笔数', '合计'], sums: [['CNY', '4', '0.10']], notes: [], count: 4,
+      rows: posted.slice(0, 1), more: true };
+  const file = '流水.xlsx';
+  await createOfficeFile({ file, sections: [{ case_flows: { party: '合成甲', show: 'rows' } }] }, deps('导出', { carry }));
+  const sheet = await cells(file);
+  assert.deepEqual(clocks.map((_, i) => sheet.get('A' + (i + 2)).value), clocks);
+  assert.deepEqual(clocks.map((_, i) => sheet.get('G' + (i + 2)).value), ['0.01', '0.02', '0.03', '0.04']);
+  assert.ok(clocks.every((_, i) => sheet.get('A' + (i + 2)).text));
+  for (const stamp of ['2026-02-29 10:00:00.000011', '2026-02-28.123', '2026-02-28 25:00:00.123456', 'not a time']) {
+    posted[2][0] = stamp;
+    await assert.rejects(createOfficeFile({ file: '拒绝.xlsx', sections: [{ case_flows: { party: '合成甲', show: 'rows' } }] },
+      deps('导出', { carry })), /时间无法核对/);
+  }
+});

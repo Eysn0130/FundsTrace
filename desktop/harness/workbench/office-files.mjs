@@ -252,7 +252,16 @@ async function flowsBlocks(section, carry, format, last, recent = last, once, ki
     if (show !== 'rows') put(both ? '合计' : '', head.head, head.head.map(name => name === '合计' ? 'amount' : name === '笔数' ? 'integer' : 'text'), head.sums, KIND, [COUNT, SUM], [...whole.values()].every(Boolean));
     if (show !== 'sums') {
       const marked = rows.filter(row => row[10]).length, width = marked ? 11 : 10;
-      put(both ? '明细' : '', DETAILS.slice(0, width), ['date', 'text', 'text', 'text', 'text', 'text', 'amount', 'text', 'text', 'text', 'text'], rows.map(row => row.slice(0, width)), 5, [6], agree);
+      // Excel's date serial cannot reliably distinguish adjacent microseconds.
+      // Keep this whole ordered column in ISO text when a row needs fractions.
+      const precise = rows.some(([stamp]) => /:\d{2}\.\d{1,6}$/.test(stamp));
+      if (precise) for (const [stamp] of rows) {
+        if (stamp == null || stamp === '') continue;
+        const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2})?)(?:\.\d{1,6})?$/.exec(stamp);
+        if (!match || !date(match[1]) || (match[1].length === 10 && match[1] !== stamp))
+          throw new OfficeFileError('原表中的交易时间无法核对，文件没有生成。');
+      }
+      put(both ? '明细' : '', DETAILS.slice(0, width), [precise ? 'text' : 'date', 'text', 'text', 'text', 'text', 'text', 'amount', 'text', 'text', 'text', 'text'], rows.map(row => row.slice(0, width)), 5, [6], agree);
       if (marked && !blocks.at(-1).table.columns.some(one => one.name === '状态')) notes.push(`其中 ${marked} 笔有冲突或待核。`);
     }
     if (format === 'pptx' && kinds.length > 1) notes.push('合计：' + kinds.map(money => `${money} ${whole.get(money) ? shown({kind: 'decimal', value: whole.get(money)}, 'amount') : '有金额没有读出'}`).join('；') + '。');
