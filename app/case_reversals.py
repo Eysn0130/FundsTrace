@@ -34,7 +34,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
-from . import balance_chain, counterparty, db, table_amount_sign as sign
+from . import balance_chain, counterparty, db, table_amount_sign as sign, two_ended_reversals as endpoints
 from .principal_ledger import KNOWN_CURRENCIES
 from .source_ledger import open_currency_twins_sql, settled_flows_sql
 from .table_archive import DIRECTORY_ORIGINAL
@@ -64,9 +64,11 @@ def _marked(case_id):
             json_extract_string(r.details_json,'$.{sign.POSTING_FIELD}') posting,
             json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}') as role,
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
-            contains(r.details_json,'{sign.RETURNED_PARTY}') proposed
+            contains(r.details_json,'{sign.RETURNED_PARTY}') proposed,
+            coalesce(try(json_extract_string(p.readings_json,'$.return_interval'))='{endpoints.READING}',false) current_return
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and (contains(r.details_json,'"{sign.POSTING_FIELD}"')
+          or (r.reason_code='{sign.PAIRED}' and contains(r.details_json,'"{sign.ENDS_FIELD}"'))
           or (r.disposition in ('imported','duplicate') and contains(r.details_json,'"{sign.ROLE_FIELD}"')
               and json_extract_string(r.details_json,'$.{sign.ROLE_FIELD}')='reversal'
               and json_extract_string(r.details_json,'$.direction_basis')='explicit_parties'))
@@ -81,21 +83,22 @@ def rebuild(case_id):
     """Find the pairs of the case; True when flows leave the totals for one. ``same_side_folds`` is current."""
     marked = _marked(case_id)
     found = _ledger_pairs(case_id, marked)
-    ended = [(row["source_id"], row["record_no"]) for row in marked if row["posting"] is None and row["role"] == "reversal"]
+    ended = [row for row in marked if row["posting"] is None and row["role"] == "reversal"]
+    prints, retries = {}, set()
     if ended:
-        found.update(_ended_pairs(case_id, ended, {flow_id for _, flow_id in found}))
+        found.update(_ended_pairs(case_id, ended, {flow_id for _, flow_id in found}, prints))
     if not found:
         return False
     # Whether a payment stands once or twice is still asked: until it is answered no reversal takes one of the two.
-    waiting = _undecided(case_id, {flow_id for _, flow_id in found if flow_id})
+    waiting = _undecided(case_id, {flow_id for _, flow_id in found if flow_id}, prints, retries)
     rows = [(*record, flow_id, *value[:4]) for (record, flow_id), value in found.items() if not value[4] & waiting]
-    rows += _prints_beside(case_id, rows)
+    rows += _prints_beside(case_id, rows, retries)
     if rows:
         db.x("""insert into case_reversals(case_id,source_id,record_no,flow_id,role,paired,partner_source,partner_record)
                 select ?,unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[]),
                     unnest(?::varchar[]),unnest(?::bigint[])""",
              [case_id, *map(list, zip(*sorted(rows, key=lambda row: row[:2])))])
-    return any(row[4] for row in rows)
+    return any(row[4] or row[3] in ("cited_rival", "cited_receipt") for row in rows)
 
 
 def _ledger_pairs(case_id, marked):
@@ -130,82 +133,294 @@ def _ledger_pairs(case_id, marked):
 
 
 _ENDED_COLUMNS = """id,trade_no,trade_time,trade_time_utc,trade_time_original,trade_time_offset,amount,currency,balance,
-    self_account,payer_account,payee_account,payer_bank,payee_bank,payer_name,payee_name,summary,channel"""
+    self_account,self_name,payer_account,payee_account,payer_bank,payee_bank,payer_name,payee_name,summary,channel"""
 
 
-def _ended_number(flow):
-    """Which issued number a marked two-ended return names. A fresh payment or charge beside the word is no proof."""
-    from . import near_times
-    cells = [text for text in (flow["summary"], flow["channel"]) if text]
-    words = "；".join(cells)
-    named = sign.original_number(words)
-    # The reader can extract the visible prefix of a masked number, or the first of two alternatives. Check
-    # where its token ended in its own cell, even when the reversal word is in the other column.
-    citations = [match for cell in cells for match in sign._LATER_ORIGINAL_NUMBER.finditer(cell)]
-    if citations and (len(citations) != 1 or citations[0][1] != named
-                      or citations[0].string[citations[0].end():].strip("，,。；; ")):
-        return None
-    plain = sign._LATER_ORIGINAL_NUMBER.sub("", words, count=1).strip("，,；; ") if named else words
-    number = named or flow["trade_no"]
-    if (not sign._serial(number) or sign.placeholder_number(number) or _SHORTENED.search(number)
-            or sign._ORIGINAL_NUMBER_HEADING.search(plain) or not near_times._plain(plain)
-            or sign.charged(words) or sign.refund(words) or sign.repayment_only(words)):
-        return None
-    return number, named
+def _ended_obstacles(case_id, numbers):
+    """The failed or unread originals that are not in the monetary flow set."""
+    doubtful = defaultdict(set)
+    for item in db.q_raw(f"""select distinct number,facts,blank from ({_KEPT_OUT_NUMBERS})
+            where (disposition in ('unresolved','review') or reason_code='failed_transaction')
+              and number in (select unnest(?::varchar[]))""", [*[case_id] * 4, numbers]):
+        facts = _object(item["facts"])
+        doubtful[item["number"]].add((facts.get("account"), facts.get("currency"), _shown_amount(item, facts)))
+
+    def disputed(payment):
+        return any((amount is None or amount == payment["amount"])
+                   and (not account or not payment["self_account"] or account == balance_chain.account_key(payment["self_account"]))
+                   and (currency not in KNOWN_CURRENCIES or currency == payment["currency"])
+                   for account, currency, amount in doubtful.get(payment["trade_no"], ()))
+    return disputed
 
 
-def _ended_candidates(case_id, ended):
+def _opposite_receipts(case_id, complete):
+    """A live statement of the other book can contest a local pair.
+
+    This is only a veto. The ordinary event reader has to verify the
+    institutional scope, typed parties and whole reference group itself.
+    """
+    from . import event_resolution
+    asked = defaultdict(set)
+    for group in complete.values():
+        for pair in group.values():
+            for leg in pair:
+                if not (leg["reference"] and leg["identity"] and leg["self_account"]
+                        and event_resolution._names_event(leg["reference"])):
+                    continue
+                payer, payee = leg["payer_account"], leg["payee_account"]
+                other = payee if leg["self_account"] == payer else payer
+                key = (leg["reference"], payer, payee, other, leg["amount"], leg["currency"],
+                       leg["trade_time_utc"] is not None, leg["stamp"])
+                asked[key].add((leg["source_id"], leg["record_no"]))
+    if not asked:
+        return set()
+    seen = set()
+    for row in db.q_raw(f"""with claims as materialized (
+            select s.flow_id,json_extract_string(r.details_json,'$.{event_resolution.DETAIL_FIELD}') evidence
+            from import_records r join flow_sources s on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            join evidence_sources b on b.case_id=r.case_id and b.source_id=r.source_id and b.active
+            join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            where r.case_id=? and r.disposition in ('imported','duplicate')
+              and p.parser_version in (select unnest(?::varchar[]))
+              and json_extract_string(r.details_json,'$.{event_resolution.DETAIL_FIELD}') in (select unnest(?::varchar[])))
+        select c.evidence,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.trade_time,f.trade_time_utc
+        from {db.case_source_flows(case_id)} f join claims c on c.flow_id=f.id""",
+        [case_id, sorted(event_resolution.PROFILES), sorted({key[0] for key in asked})]):
+        key = (row["evidence"], row["payer_account"], row["payee_account"], row["self_account"],
+               row["amount"], row["currency"], row["trade_time_utc"] is not None, row["trade_time_utc"] or row["trade_time"])
+        seen.update(asked.get(key, ()))
+    return seen
+
+
+def _ended_candidates(case_id, ended, reopened):
     """Two active, separately booked observations of one numbered pair.
 
     An unmatched return in mode A has a role and both parties in its linked flow, but no reversal_posting.
     Look up its number before reading the journal. Neither the nearest equal amount nor the order of the imports
     resolves a tie. Exact party and currency keys keep independent payments out of this comparison.
     """
-    from . import account_keys, transaction_time
-    backs = db.q_raw("""select id,trade_no,summary,channel from flows where case_id=? and id in (
-            select s.flow_id from flow_sources s join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) r
-              on r.source_id=s.source_id and r.record_no=s.source_row where s.case_id=?)""",
-        [case_id, *map(list, zip(*ended)), case_id])
-    claims = {row["id"]: claim for row in backs if (claim := _ended_number(row))}
-    if not claims:
+    from . import transaction_time
+    complete = defaultdict(dict)
+    if any(row["kept"] for row in ended):
+        try:
+            for paid, back in endpoints.saved_pairs(case_id):
+                key = paid["trade_no"], paid["currency"], paid["amount"]
+                parties = frozenset((paid["payer_account"], paid["payee_account"]))
+                exact = endpoints.print_identity(paid, back), tuple(tuple(row["book"].items()) for row in (paid, back))
+                prior = complete[key, parties].setdefault(exact, (paid, back))
+                # An identical complete pair can stand in several exports.
+                # Any of them may also contain the later, genuine retry.
+                locations = prior[0].setdefault("printed_in", set())
+                locations.add(_file(paid))
+                if any(r["id"] for r in (paid, back)) and not any(r["id"] for r in prior):
+                    paid["printed_in"] = locations
+                    complete[key, parties][exact] = paid, back
+        except (TypeError, KeyError, AttributeError, ValueError, ArithmeticError, RecursionError):
+            return []  # A damaged original is neither support nor evidence that there was no rival.
+    linked = [(row["source_id"], row["record_no"], row["current_return"]) for row in ended]
+    backs = db.q_raw("""select f.id,f.trade_no,f.summary,f.channel,b.current_return from flows f join (
+            select s.flow_id,bool_and(r.current_return) current_return from flow_sources s
+              join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no,unnest(?::boolean[]) current_return) r
+              on r.source_id=s.source_id and r.record_no=s.source_row where s.case_id=? group by s.flow_id) b
+              on f.id=b.flow_id where f.case_id=?""",
+        [*map(list, zip(*linked)), case_id, case_id]) if linked else ()
+    claims = {row["id"]: claim for row in backs if (claim := endpoints.claim(row, current=row["current_return"]))}
+    if not claims and not complete:
         return []
-    numbers = sorted({number for number, _ in claims.values()})
-    returns, originals, partial = defaultdict(list), defaultdict(list), defaultdict(set)
+    numbers = sorted({number for number, _ in claims.values()} | {key[0] for key, _ in complete})
+    returns, originals = defaultdict(list), defaultdict(list)
+    partial = defaultdict(lambda: defaultdict(list))
     for row in db.q_raw(f"""select {_ENDED_COLUMNS}
             from {db.case_source_flows(case_id)} where id in (select unnest(?::bigint[]))
                 or trade_no in (select unnest(?::varchar[]))""", [sorted(claims), numbers]):
         ends = row["payer_account"], row["payee_account"]
         number, named = claims.get(row["id"], (row["trade_no"], ""))
         key = number, row["currency"], row["amount"]
-        parties = frozenset(end for end in ends if counterparty.given(end)
-                            and not account_keys.masked(end) and account_keys.partial_number(end) is None)
+        parties = frozenset(end for end in ends if endpoints.whole(end))
         if len(parties) != 2:
             # A rival with a missing or masked end cannot win, but may prevent a unique answer.
-            partial[key].update(parties or {None})
+            partial[key][next(iter(parties), None)].append(row)
             continue
         row.update(ends=ends, named=named, stamp=transaction_time.clock(row))
         (returns if row["id"] in claims else originals)[key, parties].append(row)
+    disputed = _ended_obstacles(case_id, numbers)
+    opposite = _opposite_receipts(case_id, complete)
+    # A sibling subaccount may use the same serial. Only disqualify a
+    # possible original where all active prints state the separate book.
+    groups = returns.keys() | complete.keys()
+    candidates = {row["id"]: row for key in groups
+                  if key in complete or len(originals[key]) > 1 or len(returns[key]) > 1 or partial.get(key[0])
+                  or any(map(disputed, originals[key]))
+                  for row in (*originals[key], *returns[key])}
+    candidates.update((r["id"], r) for key in {k for k, _ in groups} for rows in partial.get(key, {}).values() for r in rows)
+    questions = defaultdict(list)
+    scopes = _ended_links(case_id, candidates, questions=questions) if candidates else {}
+    confirmed = {row["flow_id"]: row["event_id"] for row in db.q_raw("""select flow_id,event_id from event_members
+        where case_id=? and status='confirmed' and flow_id in (select unnest(?::bigint[]))""",
+        [case_id, sorted(candidates)])} if candidates else {}
+
+    def elsewhere(row, back):
+        books = [back["book"]] if "book" in back else [l.get("book") for l in scopes.get(back["id"], ())]
+        prints = scopes.get(row["id"], ())
+        return books and prints and all(endpoints.separate_books(book, link.get("book")) for book in books for link in prints)
+
     pairs = []
-    for (key, parties), rows in returns.items():
-        if len(rows) != 1 or partial[key] & (parties | {None}):
+    for key, parties in groups:
+        rows, held = returns[key, parties], complete[key, parties]
+        if len(held) > 1:
+            _shared_originals(case_id, held.values(), originals[key, parties], rows, scopes, reopened)
             continue
-        back = rows[0]
+        proof = next(iter(held.values()), None)
+        back = proof[1] if proof else rows[0]
         # A later payment cannot have been reversed before it was made. If its clock is incomparable it
         # remains a rival. If it may be another print, _undecided still withholds the pair.
-        possible = [item for item in originals[key, parties] if not item["stamp"] or not back["stamp"]
-                    or transaction_time.basis(item) != transaction_time.basis(back) or item["stamp"] <= back["stamp"]]
-        if len(possible) == 1:
+        possible = [item for item in originals[key, parties] if not elsewhere(item, back)
+                    and (not item["stamp"] or not back["stamp"] or transaction_time.basis(item) != transaction_time.basis(back)
+                         or item["stamp"] <= back["stamp"])]
+        if proof:
+            rows = [row for row in rows if not elsewhere(row, back)]
+        # Keep the location of an unidentifiable contender. Its own
+        # status is as open as those of the two identified entries.
+        incomplete = [r for end in (*parties, None) for r in partial.get(key, {}).get(end, ()) if not elsewhere(r, back)]
+        # Two entries of an already confirmed event cannot compete for
+        # their own return simply because the two banks print one serial.
+        if (not proof and not incomplete and len(possible) == 2 and len(rows) == 1 and not any(map(disputed, possible))
+                and possible[0]["id"] in confirmed and confirmed[possible[0]["id"]] == confirmed.get(possible[1]["id"])):
+            continue
+        opposed = proof and any((row["source_id"], row["record_no"]) in opposite for row in proof)
+        contested = (incomplete or disputed(proof[0]) or any(
+            _another_original(leg, row) for leg, group in zip(proof, (possible, rows)) for row in group)
+            if proof else possible and (incomplete or len(possible) > 1 or len(rows) > 1 or disputed(possible[0])))
+        if contested:
+            # Every possible original and the return are open, regardless
+            # of how many of their own rows happened to have links already.
+            # A self-reference records a question, never a chosen partner.
+            for item in (*possible, *rows, *incomplete):
+                for place in questions.get(item["id"], ()):
+                    reopened[place, item["id"]] = ("cited_rival", False, *place, set())
+        if contested or opposed:
+            if not proof:
+                continue
+            # A local pair can be disputed after import. Existing linked
+            # originals already count. Publish any missing observation at
+            # its own source, without borrowing a row from the rival.
+            from . import source_ledger
+            missing = [leg for leg, group in zip(proof, (possible, rows)) if leg["id"] is None
+                       and not any(endpoints.print_identity(row) == endpoints.print_identity(leg) for row in group)]
+            if missing:
+                source_ledger.reopen_numbered_return(case_id, missing)
+            if not contested:
+                # An independent other book is no rival original. Just
+                # the return remains in question, as on separate files.
+                if back["id"] is not None:
+                    reopened[(back["source_id"], back["record_no"]), back["id"]] = (
+                        "cited_receipt", False, proof[0]["source_id"], proof[0]["record_no"], set())
+                else:
+                    for row in rows:
+                        for link in scopes.get(row["id"], ()):
+                            reopened[(link["source_id"], link["record_no"]), row["id"]] = (
+                                "cited_receipt", False, proof[0]["source_id"], proof[0]["record_no"], set())
+                continue
+            for leg, partner in (proof, proof[::-1]):
+                if leg["id"] is not None:
+                    reopened[(leg["source_id"], leg["record_no"]), leg["id"]] = (
+                        "cited_rival", False, partner["source_id"], partner["record_no"], set())
+            continue
+        if len(rows) > 1 or incomplete:
+            continue
+        if proof:
+            # A proof in the journal may support either print or both.
+            # Never attach a separately booked rival to a merely similar leg.
+            if len(possible) <= 1 and (possible or rows):
+                paid = possible[0] if possible else proof[0]
+                back = rows[0] if rows else proof[1]
+                if endpoints.print_identity(paid, back) == endpoints.print_identity(*proof):
+                    pairs.append(tuple(dict(flow, id=flow.get("id"), held=leg) for flow, leg in zip((paid, back), proof)))
+        elif len(possible) == 1 and not disputed(possible[0]):
             pairs.append((possible[0], back))
     return pairs
 
 
-def _ended_pairs(case_id, ended, taken):
+def _shared_originals(case_id, pairs, payments, returns, scopes, open_rows):
+    """One row cannot support different cancellations in two complete exports.
+
+    One exact print names two distinct partners. Show each observation
+    once until withdrawal resolves that choice. Reuse only a current
+    link or an identical verified print. Two disjoint pairs that happen
+    to have the same local number give no such evidence.
+    """
+    from . import source_ledger
+
+    def key(row, book, back):
+        return endpoints.print_identity(row), tuple(sorted(book.items())), back
+
+    edges, originals = defaultdict(set), {}
+    for paid, back in pairs:
+        first, last = key(paid, paid["book"], False), key(back, back["book"], True)
+        for location, row, partner in ((first, paid, last), (last, back, first)):
+            if location not in originals or row["id"] is not None:
+                originals[location] = row
+            edges[location].add(partner)
+    disputed = set()
+    for location, choices in edges.items():
+        # A difference in local posting order alone is not another movement.
+        if len({other[0] for other in choices}) > 1:
+            disputed.update(choices)
+            disputed.add(location)
+    if not disputed:
+        return
+
+    def ask(row, flow_id):
+        place = row["source_id"], row["record_no"]
+        open_rows[place, flow_id] = ("cited_rival", False, *place, set())
+
+    observed = set()
+    for group, reversal in ((payments, False), (returns, True)):
+        for row in group:
+            for link in scopes.get(row["id"], ()):
+                if link.get("book") and (link["role"] == "reversal") == reversal:
+                    location = key(row, link["book"], reversal)
+                    if location in disputed:
+                        observed.add(location)
+                        ask(link, row["id"])
+    missing = defaultdict(list)
+    for location, leg in originals.items():
+        if location in disputed:
+            if leg["id"] is not None:
+                ask(leg, leg["id"])
+            elif location not in observed:
+                missing[leg["source_id"]].append(leg)
+    for legs in missing.values():
+        source_ledger.reopen_numbered_return(case_id, legs)
+        for leg in legs:
+            ask(leg, leg["id"])
+
+
+def _another_original(leg, candidate):
+    """A distinct time on a possibly common book can contest the cited row.
+
+    An extra offset on the very same printed clock cannot authorize
+    either exclusion of the earlier print or ordering the two records.
+    """
+    same_basis = (candidate["trade_time_utc"] is None) == (leg["trade_time_utc"] is None)
+    clock = "stamp" if same_basis else "trade_time"
+    second_return = (leg["role"] == "reversal" and candidate["trade_no"] and leg["trade_no"]
+                     and candidate["trade_no"] != leg["trade_no"])
+    return ((candidate[clock] != leg[clock] or second_return)
+            and (not endpoints.whole(candidate["self_account"]) or not endpoints.whole(leg["self_account"])
+                 or candidate["self_account"] == leg["self_account"])
+            and all(candidate[k] == leg[k] for k in ("payer_account", "payee_account"))
+            and all(not candidate[k] or not leg[k] or candidate[k] == leg[k] for k in ("payer_bank", "payee_bank")))
+
+
+def _ended_pairs(case_id, ended, taken, prints):
     """Recheck the active evidence and keep a separate location for each supporting print of a pair."""
-    pairs = _ended_candidates(case_id, ended)
+    found = {}
+    pairs = _ended_candidates(case_id, ended, found)
     if not pairs:
-        return {}
+        return found
     between = _ended_between(case_id, pairs)
-    observations = {row["id"]: row for rows in (*pairs, *between.values()) for row in rows}
+    observations = {row["id"]: row for rows in (*pairs, *between.values()) for row in rows if row["id"] is not None}
     ids = sorted(observations)
     # A settled fold may involve more than these two observations. Do not cancel only one of its prints or
     # break an event supported on another ledger.
@@ -215,27 +430,17 @@ def _ended_pairs(case_id, ended, taken):
             and (flow_id in (select unnest(?::bigint[])) or kept_id in (select unnest(?::bigint[])))""",
         [case_id, ids, case_id, ids, ids])}
     links = _ended_links(case_id, observations)
-    # A failed attempt or an unreadable row can carry the very number cited, although neither is a financial flow.
-    doubtful = defaultdict(set)
-    numbers = sorted({payment["trade_no"] for payment, _ in pairs})
-    for item in db.q_raw(f"""select distinct number,facts,blank from ({_KEPT_OUT_NUMBERS})
-            where (disposition in ('unresolved','review') or reason_code='failed_transaction')
-              and number in (select unnest(?::varchar[]))""", [*[case_id] * 4, numbers]):
-        facts = _object(item["facts"])
-        doubtful[item["number"]].add((facts.get("account"), facts.get("currency"), _shown_amount(item, facts)))
-    found = {}
-    for payment, back in pairs:
-        flows = {payment["id"], back["id"]}
-        if any((amount is None or amount == payment["amount"])
-               and (not account or not payment["self_account"] or account == balance_chain.account_key(payment["self_account"]))
-               and (currency not in KNOWN_CURRENCIES or currency == payment["currency"])
-               for account, currency, amount in doubtful[payment["trade_no"]]):
-            continue
-        steps = between.get(payment["id"], ())
+    for index, (payment, back) in enumerate(pairs):
+        flows = {payment["id"], back["id"]} - {None}
+        steps = between.get(index, ())
         if flows & blocked or any(row["id"] in blocked for row in steps) or not _ended_match(payment, back, links, steps):
             continue
+        if payment["id"] is not None and "held" in payment:
+            prints[payment["id"]] = payment["held"], back["held"]
         for one, other, role in ((payment, back, "reversed"), (back, payment, "reversal")):
-            partner = links[other["id"]][0]
+            if one["id"] is None:
+                continue  # The journal already holds this leg without a financial observation.
+            partner = other["held"] if other["id"] is None else links[other["id"]][0]
             for link in links[one["id"]]:
                 found[(link["source_id"], link["record_no"]), one["id"]] = (
                     role, True, partner["source_id"], partner["record_no"], flows)
@@ -247,23 +452,23 @@ def _ended_between(case_id, pairs):
 
     One extra ID means the whole span is refused. For a shorter run every ID is present and only the clocks order it.
     """
-    spans = [(p["id"], b["id"], p["self_account"], p["currency"], p["stamp"], b["stamp"], p["trade_time_utc"] is not None)
-             for p, b in pairs if p["self_account"] and p["stamp"] and b["stamp"] and p["stamp"] < b["stamp"]
+    spans = [(i, p["id"], b["id"], p["self_account"], p["currency"], p["stamp"], b["stamp"], p["trade_time_utc"] is not None)
+             for i, (p, b) in enumerate(pairs) if p["self_account"] and p["stamp"] and b["stamp"] and p["stamp"] < b["stamp"]
              and None not in (p["balance"], b["balance"])]
     found = defaultdict(list)
     if spans:
         for row in db.q_raw(f"""with steps as materialized (
-                select s.original,unnest(min(f.id,{sign.RUN_ROWS + 1})) entry from {db.case_source_flows(case_id)} f
-                join (select unnest(?::bigint[]) original,unnest(?::bigint[]) reversal,unnest(?::varchar[]) own,
+                select s.span,unnest(min(f.id,{sign.RUN_ROWS + 1})) entry from {db.case_source_flows(case_id)} f
+                join (select unnest(?::bigint[]) span,unnest(?::bigint[]) original,unnest(?::bigint[]) reversal,unnest(?::varchar[]) own,
                              unnest(?::varchar[]) unit,unnest(?::timestamp[]) lo,unnest(?::timestamp[]) hi,
                              unnest(?::boolean[]) zoned) s
                   on s.own=f.self_account and s.unit=f.currency and s.zoned=(f.trade_time_utc is not null)
                   and coalesce(f.trade_time_utc,f.trade_time) between s.lo and s.hi
-                where f.id not in (s.original,s.reversal) group by s.original)
-            select s.original,{_ENDED_COLUMNS} from flows f join steps s on s.entry=f.id
-            where f.case_id=? order by s.original,coalesce(f.trade_time_utc,f.trade_time)""",
+                where f.id is distinct from s.original and f.id is distinct from s.reversal group by s.span)
+            select s.span,{_ENDED_COLUMNS} from flows f join steps s on s.entry=f.id
+            where f.case_id=? order by s.span,coalesce(f.trade_time_utc,f.trade_time)""",
                             [*map(list, zip(*spans)), case_id]):
-            found[row["original"]].append(row)
+            found[row["span"]].append(row)
     return found
 
 
@@ -273,15 +478,15 @@ def _ended_between(case_id, pairs):
 _ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33))
 
 
-def _ended_links(case_id, observations):
+def _ended_links(case_id, observations, *, questions=None):
     """Read only the linked journal records. One unsupported print prevents exclusion of the whole observation."""
-    from . import event_resolution, import_validation, table_contracts, time_precision
+    from . import event_resolution, import_validation
     links, refused = defaultdict(list), set()
     with db.raw_rows(f"""with chosen as materialized (
-            select s.flow_id,s.source_id,s.source_row,p.readings_json from flow_sources s join import_sources p
+            select s.flow_id,s.source_id,s.source_row,p.readings_json,p.parser_version from flow_sources s join import_sources p
                 on p.case_id=s.case_id and p.source_id=s.source_id
             where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('p')})
-        select s.flow_id,r.source_id,r.record_no,r.member_path,r.details_json,s.readings_json,r.disposition
+        select s.flow_id,r.source_id,r.record_no,r.member_path,r.details_json,s.readings_json,s.parser_version,r.disposition
         from import_records r join chosen s on s.source_id=r.source_id and s.source_row=r.record_no
         where r.case_id=? and r.disposition<>'removed'""", [case_id, sorted(observations), case_id]) as records:
         for link in records:
@@ -289,32 +494,82 @@ def _ended_links(case_id, observations):
             details = _object(link.pop("details_json"))
             stated = import_validation.stated_trade_numbers(details)
             readings = _object(link.pop("readings_json"))
+            profile = link.pop("parser_version")
+            registered = endpoints.registered(readings, profile)
+            # A masked owner may leave direction undetermined. Retain
+            # the active location to ask about it, never as authority
+            # to exclude money. The proof checks below remain mandatory.
+            if (questions is not None and registered and sign.ENDS_BOOK in details
+                    and link["disposition"] in ("imported", "duplicate")):
+                questions[link["flow_id"]].append((link["source_id"], link["record_no"]))
+            earlier_print = "held" in flow and endpoints.event_profile(readings, profile)
             # Use only the registered vocabulary that handles explicit denials. Replaying old readings, or
             # reading an original that left no linked observation, belongs to the versioned reader.
             role = details.get(sign.ROLE_FIELD)
+            held = flow.get("held")
+            if (held and registered and link["disposition"] == "non_transaction"
+                    and _file(held) == _file(link) and link["record_no"] == held["record_no"]
+                    and details.get(sign.ENDS_FIELD) == held["proof"] and flow["id"] == held["id"]):
+                link.update(role=role, book=held["book"], reopened=True)
+                links[flow["id"]].append(link)
+                continue
             if (link["disposition"] not in ("imported", "duplicate")
                     or readings.get(sign.RECEIPT_KEY) != "amount-sign-reading-v31"
-                    or readings.get("table_structure") not in _ENDED_READINGS
-                    or details.get("direction_basis") != "explicit_parties"
-                    or details.get("balance_basis") == table_contracts.BREAKPOINT_BASIS
-                    or role not in (None, "reversal") or role is None and sign.SUSPECT_FIELD in details
-                    or any(field in details for field in (sign.POSTING_FIELD, sign.QUESTION, sign.PARTY_FIELD, sign.BREAKPOINT,
-                                                          "source_field_evidence_limited", "source_time_evidence_limited"))
-                    or flow["trade_no"] and {number.strip() for number in stated} != {flow["trade_no"]}
+                    or readings.get("table_structure") not in _ENDED_READINGS and not (registered or earlier_print)
+                    or role not in (None, "reversal") or not endpoints.admitted(flow, details, role == "reversal")
                     or not import_validation.duplicate_digest_matches(details.get("flow_sha256"), flow, stated,
-                                                                    respelled=link["disposition"] == "duplicate")
-                    or not time_precision.writes_seconds({"time_evidence": details.get("source_time_evidence")}, stamp=flow["trade_time"])):
+                                                                    respelled=link["disposition"] == "duplicate")):
                 refused.add(flow["id"])
                 continue
             link.update(role=role, scope=details.get("occurrence_scope"), card=_object(details.get("own_card_beside")).get("card"),
                         post=_object(details.get(event_resolution.LEDGER_FIELD)).get("balance_kind") == "post_book")
+            if sign.ENDS_BOOK in details or "held" in flow and flow["self_account"]:
+                try:
+                    if sign.ENDS_BOOK in details:
+                        book = endpoints.read_book(details[sign.ENDS_BOOK]) if registered else None
+                    else:
+                        book = endpoints.previous_book(flow, details) if not registered else None
+                except (TypeError, KeyError, ValueError, RecursionError):
+                    book = None
+                if (not book or not book.get("clear") or book["own"] != flow["self_account"]
+                        or link["scope"] and book["bank"] and link["scope"] != book["bank"]
+                        or link["card"] and book["card"] != link["card"]):
+                    refused.add(flow["id"])
+                    continue
+                link["book"] = book
             links[flow["id"]].append(link)
     return {fid: sorted(rows, key=lambda row: (row["source_id"], row["record_no"]))
             for fid, rows in links.items() if fid not in refused}
 
 
+def _scoped_match(payment, back, links, steps):
+    """Every independent print must agree. A missing leg can only be the verified journal partner."""
+    if "held" not in payment and set(map(_file, links.get(payment["id"], ()))) & set(map(_file, links.get(back["id"], ()))):
+        return False
+    checked = []
+    for row in (payment, back, *steps):
+        if row["id"] is None:
+            checked.append(row["held"])
+            continue
+        copies = links.get(row["id"])
+        if not copies or any((link["role"] == "reversal") != (row is back) for link in copies):
+            return False
+        books = [link.get("book") or {**endpoints.NO_BOOK, "own": row["self_account"] or "", "bank": link["scope"] or "",
+                                      "card": link["card"] or "", "post": link["post"]}
+                 for link in copies]
+        if any(book != books[0] for book in books[1:]):
+            return False
+        if "held" in row and (books[0] != row["held"]["book"]
+                              or any(_file(link) == _file(row["held"]) and not link.get("reopened") for link in copies)):
+            return False
+        checked.append(dict(row, book=books[0]))
+    return endpoints.compatible(checked[0], checked[1], checked[2:])
+
+
 def _ended_match(payment, back, links, steps):
     """Check both parties, the clock and the evidence of every active print before asking the two-ended reader."""
+    if "held" in payment or any(link.get("book") for row in (payment, back) for link in links.get(row["id"], ())):
+        return _scoped_match(payment, back, links, steps)
     own = payment["self_account"]
     if (len(steps) > sign.RUN_ROWS or own != back["self_account"] or own and own not in payment["ends"]
             or payment["amount"] <= 0 or payment["currency"] not in KNOWN_CURRENCIES
@@ -361,7 +616,7 @@ def _ended_match(payment, back, links, steps):
     return paired and paired["direction"].get(("", back["id"])) == ("pair", payment["id"])
 
 
-def _prints_beside(case_id, rows):
+def _prints_beside(case_id, rows, retries):
     """The rows that count beside a paired one while the user is asked whether the two are one payment: one table lists it
     under two own numbers that are not proved one book. The reversal took one print; the other may be the same payment, and is
     asked about in its place (ruling of 2026-12-29). ``rows``: what ``rebuild`` found."""
@@ -372,7 +627,7 @@ def _prints_beside(case_id, rows):
             and (left_id in (select unnest(?::bigint[])) or right_id in (select unnest(?::bigint[]))) order by left_id,right_id""",
                         [case_id, sorted(taken), sorted(taken)]) if taken else ():
         for one, other in ((row["left_id"], row["right_id"]), (row["right_id"], row["left_id"])):
-            if one in taken and other not in said:
+            if one in taken and other not in said and (one, other) not in retries:
                 beside.setdefault(other, taken[one])
     return [(link["source_id"], link["source_row"], link["flow_id"], "print_beside", False, *beside[link["flow_id"]]) for link in db.q_raw(f"""
         select s.flow_id,s.source_id,s.source_row from flow_sources s join import_sources p on p.case_id=s.case_id and p.source_id=s.source_id
@@ -1136,7 +1391,7 @@ def _once(postings):
     return kept, doubles
 
 
-def _undecided(case_id, flows):
+def _undecided(case_id, flows, prints=None, retries=None):
     """Which of these flows, and the flows they are asked with, may still be one payment with a flow of another file."""
     ids = sorted(flows)
     asked = [(row["left_id"], row["right_id"]) for row in db.q_raw("""select left_id,right_id from same_side_group_pairs
@@ -1152,12 +1407,33 @@ def _undecided(case_id, flows):
             right join links l on r.source_id=l.source_id and r.record_no=l.source_row""",
                         [case_id, sorted({flow_id for pair in asked for flow_id in pair}), case_id]):
         sources[row["flow_id"]].add(_file(row))
-    return {flow_id for pair in asked if not sources[pair[0]] & sources[pair[1]] for flow_id in pair}
+    apart = [(left, right) for left, right in asked if not sources[left] & sources[right]]
+    if not prints:
+        return {flow_id for pair in apart for flow_id in pair}
+    # A linked payment can also stand, unlinked, before its return in the
+    # very statement that shows the later debit. Recheck that occurrence
+    # instead of relying on a shared number, or the later clock alone.
+    candidates = [(one, other) for a, b in apart for one, other in ((a, b), (b, a))
+                  if one in prints and prints[one][0]["printed_in"] & sources[other]]
+    if candidates:
+        rows = {row["id"]: row for row in db.q_raw(f"""select {_ENDED_COLUMNS}
+                from {db.case_source_flows(case_id)} where id in (select unnest(?::bigint[]))""",
+                [sorted({other for _, other in candidates})])}
+        linked = _ended_links(case_id, rows)
+        for one, other in candidates:
+            paid, back = prints[one]
+            if any(_file(link) in paid["printed_in"] and not link["role"] and link.get("book")
+                   and endpoints.retry(paid, back, rows[other], link["book"]) for link in linked.get(other, ())):
+                retries.add((one, other))
+    return {flow_id for pair in apart if pair not in retries and pair[::-1] not in retries for flow_id in pair}
 
 
 def _name(case_id, row):
     """The file a row stands in, as its reader knows it: of an upload of several tables, which one."""
-    if row["filename"] != DIRECTORY_ORIGINAL and db.q_raw("select count(distinct member_path) n from import_records where case_id=? and source_id=?",
+    # The partner of a repeated two-ended print is a physical row in the
+    # member, including when this ZIP happens to hold just the one table.
+    show_member = row.get("endpoints") and (row["filename"] or "").lower().endswith(".zip")
+    if not show_member and row["filename"] != DIRECTORY_ORIGINAL and db.q_raw("select count(distinct member_path) n from import_records where case_id=? and source_id=?",
                 [case_id, row["source_id"]])[0]["n"] < 2:
         return f"《{row['filename']}》"
     path = row["member_path"]
@@ -1181,7 +1457,7 @@ def note(case_id, flow_id):
             where x.case_id=? and x.flow_id=? order by x.source_id,x.record_no""", [case_id, int(flow_id)]):
         places = {(record["source_id"], record["record_no"]): record for record in db.q_raw(f"""
             select source_id,record_no,member_path,source_row,reason_code,
-                contains(details_json,'{sign.RETURNED_PARTY}') otherwise
+                contains(details_json,'{sign.RETURNED_PARTY}') otherwise,contains(details_json,'"{sign.ENDS_FIELD}"') endpoints
             from import_records where case_id=? and (source_id=? and record_no=? or source_id=? and record_no=?)""",
             [case_id, found["own_source"], found["own_record"], found["source_id"], found["partner_record"]])}
         if partner := places.get((found["source_id"], found["partner_record"])):
@@ -1193,11 +1469,18 @@ def note(case_id, flow_id):
     if row is None:
         return None
     file = _name(case_id, row)
+    if row["role"] == "cited_receipt":
+        return "另一账簿在相同时刻写明了同一作用域的事件参考号，冲正关系待核对，本行照常计入。"
+    if row["role"] == "cited_rival":
+        return "本案另有可能对应同一冲正的记录，原配对依据不足，原行分别计入，待核对。"
     if row["paired"] and row["reason_code"] == "failed_transaction":
         return (f"本行冲正的是{file}第 {row['source_row']} 行，那一行写明没有成功或已冲正，钱没有动（跨文件核对）；"
                 "本行保留原行，不计入统计和画布。")
     if row["paired"] and row["beside"] and row["otherwise"]:
         return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：两行写的对方不同，但余额正好退回付款之前；"
+                "两条都保留原行，不计入统计和画布。")
+    if row["paired"] and row["beside"] and row["endpoints"]:
+        return (f"本行与{file}第 {row['source_row']} 行是同一对冲正，完整编号、收付双方及原行相符。"
                 "两条都保留原行，不计入统计和画布。")
     if row["paired"] and row["beside"]:
         return (f"本行与同一份文件第 {row['source_row']} 行是同一对冲正：摘要写明的编号在本案流水里都对不上，"

@@ -14304,6 +14304,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
         if reversal_role.get("posting"):
             notes[table_amount_sign.POSTING_FIELD] = reversal_role["posting"]
+        if mode == "A" and reversal_role.get("endpoints"):
+            notes[table_amount_sign.ENDS_FIELD] = reversal_role["endpoints"]
+            if reversal_role.get("identity"):
+                from . import evidence_resolution
+                notes[evidence_resolution.DETAIL_FIELD] = reversal_role["identity"]
     if sign is not None and sign["status"] == table_amount_sign.PAIRED:
         # D6: one row of a reversal pair; the pair's partner holds the other.
         return None, "non_transaction", table_amount_sign.PAIRED, {
@@ -20398,6 +20403,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     clock_bounds = {}
     interval_evidence = (return_interval.Evidence(clock_bounds) if sign_reading and amount_sign_overrides is None
                          and return_interval.version() >= 3 else None)
+    # A standalone event declaration selects v71 after decoding. That
+    # profile pauses structural changes, retaining the fixed field roles.
+    scoped_ends = (sign_reading and amount_sign is True and return_interval.version() >= 4
+                   and (table_structure_reading.active() is True or profile == VOUCHER_REFERENCE_EVIDENCE_PROFILE
+                        and table_structure_reading._FIXED.get() is True))
+    if scoped_ends:
+        from . import two_ended_reversals
     words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, seen_parties, first_headers = {}, {}, {}
@@ -21583,6 +21595,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                      column < len(row) and table_amount_sign.numbered(_text(row[column])) for column in _reversal_mark_columns(headers))}
                                 if sign_reading else None)
 
+                if scoped_ends and actual_mode == "A":
+                    action = two_ended_reversals.action_number(row, row_money_candidates)
+                    if action is not None:
+                        sign_options["report_columns"] = tuple(
+                            cell for cell in sign_options["report_columns"] if cell[0] != action)
+                        return_interval.observed()
+
                 # F92: the currency column names 原币金额, not this row's own amount.
                 pair_header = sheet["path"], tuple(_text(value) for value in headers)
                 unit_columns = {item["index"] for field, items in candidates.items() if field.endswith("_unit") for item in items}
@@ -22147,10 +22166,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         idle_numbers |= {(region[0], _text(_value(row, item)).strip()) for item in row_candidates.get("trade_no", ())}
                         if disposition == "unresolved":
                             sign_unlocated.add(region)
-                        elif amount_sign_overrides is None and sheet["path"] not in adapted:
+                        elif (amount_sign_overrides is None or scoped_ends) and sheet["path"] not in adapted:
                             sign_options = {**sign_options, "status_override": "supposed", "used": set()}
-                            if (fact := read_row(row)[0][3].get(table_amount_sign.FACT)) is not None and "ends" in fact:
+                            attempt, _, _, attempted = read_row(row)[0]
+                            if (fact := attempted.get(table_amount_sign.FACT)) is not None and "ends" in fact:
                                 two_ended.append(table_amount_sign.Ended(path=region[0], row=index, **{**fact, "waits": ""}, failed=True))
+                            if scoped_ends and attempt and attempt["trade_no"] and not money_problem:
+                                # A failed attempt can veto a cited payment, never supply a ledger movement.
+                                # Without its unit and magnitude it would veto a different amount or currency too.
+                                parsed_details[balance_chain.PENDING_FIELD] = balance_chain.pending_facts(
+                                    None, attempt["currency"], attempt["amount"], None)
+                                return_interval.observed()
                     elif disposition == "unresolved":
                         sign_unlocated.add(region)
                     elif reason == "failed_transaction" and actual_mode == "B" and sheet["path"] not in adapted:
@@ -22501,6 +22527,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
             if disposition == "unresolved" and (interpreted or reason == "unknown_table") and index != named_only:
                 _ask_columns(asked_columns, document, reason, row_candidates if interpreted else {})
+            if (scoped_ends and disposition == "accepted" and two_ended
+                    and (two_ended[-1].path, two_ended[-1].row) == (sheet["path"], index)):
+                two_ended_reversals.book(result, details, header_names, row, row_candidates, two_ended[-1], region[1])
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
             section, stated, line = document["header_rows"][-1] if document["header_rows"] else None, row or (), None
@@ -22737,7 +22766,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                  interval_evidence=interval_evidence)
             eligible = ([entry for entry in two_ended if (entry.path, entry.row) not in open_returns]
                         if open_returns else two_ended)
-            if ended := table_amount_sign.two_ended(eligible, idle_numbers):
+            if ended := table_amount_sign.two_ended(eligible, idle_numbers, plan=plan if scoped_ends else None):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
                     overrides[name] = {**overrides[name], **found}

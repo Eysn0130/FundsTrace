@@ -991,7 +991,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2",
                                                 "unit-statement-reading-v3", "unit-statement-reading-v4",
                                                 "unit-statement-reading-v5", "unit-statement-reading-v6", "unit-statement-reading-v7"}),
-                   "return_interval": frozenset({"return-interval-v1", "return-interval-v2", "return-interval-v3"}),
+                   "return_interval": frozenset({"return-interval-v1", "return-interval-v2", "return-interval-v3",
+                                                 "return-interval-v4"}),
                    "statement_evidence": frozenset({"statement-evidence-v1", "statement-evidence-v2"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
@@ -1238,6 +1239,12 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
         source = _provenance_metadata(provenance, filename, mode, rows)
     else:
         source = _provenance_metadata(provenance, filename, mode, rows, _row_refs=validated_rows)
+    if source and rows and not trial_occurrence_links and not verified_reference_rows:
+        from . import two_ended_reversals
+        if two_ended_reversals.registered(source.get("readings") or {}, source["parser_version"]):
+            repeats = two_ended_reversals.repeated_links(case_id, rows)
+            if repeats:
+                posting_links = {**repeats, **posting_links}
     reference_rows = {}
     if verified_reference_rows:
         if (type(verified_reference_rows) is not dict or not source

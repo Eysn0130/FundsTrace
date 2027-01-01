@@ -337,7 +337,7 @@ def test_booking_cold_lookup_and_withdrawal(client, database, make_case, reverse
         if reopened:
             cold_reopen(database)
         exact(client, cid, expected)
-        assert receipt(database, cid)["return_interval"] == "return-interval-v3"
+        assert receipt(database, cid)["return_interval"] == "return-interval-v4"
         assert client.get(f"{base}/sources/{source}/file").raise_for_status().content == data
         records = database.q_raw("""select r.member_path, r.source_row, r.disposition, r.reason_code,
                                           f.payer_account, f.payee_account, f.amount
@@ -366,7 +366,7 @@ def test_booking_cold_lookup_and_withdrawal(client, database, make_case, reverse
         assert withdraw(client, cid, booked) == 200
         cold_reopen(database)
         exact(client, cid, expected)
-        assert receipt(database, cid)["return_interval"] == "return-interval-v3"
+        assert receipt(database, cid)["return_interval"] == "return-interval-v4"
         assert client.get(f"{base}/sources/{repeated['source_id']}/file").raise_for_status().content == data
         booked = repeated
     assert withdraw(client, cid, booked) == 200
@@ -435,7 +435,7 @@ def test_v2_receipt_and_source_survive_until_the_new_preview(client, database, m
     assert changed["stage"] == "done", changed
     cold_reopen(database)
     exact(client, cid, [*BASE, SPENT])
-    assert receipt(database, cid)["return_interval"] == "return-interval-v3"
+    assert receipt(database, cid)["return_interval"] == "return-interval-v4"
     assert not status(client, cid)["needs_review"]
     assert withdraw(client, cid, changed["result"]) == 200
     assert current(client, cid)[0] == []
@@ -454,7 +454,7 @@ def test_upgrade_of_an_additional_payment_can_be_reverted(client, database, make
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     cold_reopen(database)
     exact(client, cid, [*BASE, RETRY, SPENT])
-    assert receipt(database, cid)["return_interval"] == "return-interval-v3"
+    assert receipt(database, cid)["return_interval"] == "return-interval-v4"
     assert not upgrade_reread.run_pending()["reread"]
     revert_current(client, cid).raise_for_status()
     cold_reopen(database)
