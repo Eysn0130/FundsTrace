@@ -246,6 +246,39 @@ test('both automatic relaunches gate normal close on the same bound workbench an
   }
 });
 
+test('private relaunch failures reach the existing installer diagnostic without changing successful evidence', async () => {
+  const read = async file => (await fs.readFile(path.resolve(__dirname, file), 'utf8')).replaceAll('\r\n','\n');
+  const wrapper = await read('../../scripts/test-windows-updater.ps1');
+  const parent = await read('../../scripts/test-windows-installer.ps1');
+  const helper = await read('installed-update-relaunch.ps1');
+  const failing = wrapper.indexOf('\n} catch {\n    $Failed = $true');
+  assert.ok(failing > 0);
+  assert.equal(wrapper.slice(0, failing).includes('failureDetail'), false);
+  assert.ok(wrapper.slice(failing).includes("$Report['failureDetail'] = Get-UpdatedWorkspaceFailure $WorkspaceProbe"));
+  assert.ok(parent.includes("@('failureDetail', 'step')") && parent.includes("@('failureDetail', 'kind')"));
+  assert.ok(wrapper.includes("Wait-UpdatedWorkspace $Relaunched $InstallRoot $UserRoot $ExpectedCaseId 'SYN prior installer lifecycle case' -Probe $WorkspaceProbe"));
+  assert.ok(helper.includes('[DateTime]::UtcNow.AddSeconds(600)'));
+  assert.ok(helper.includes("throw 'Updated workspace did not become usable.'"));
+  // Every polling and terminal check must have a name the parent can carry.
+  const steps = [...helper.matchAll(/\$Probe\.step = '([^']+)'/g)].map(match => match[1]);
+  const list = helper.match(/\$AllowedSteps = @\(([\s\S]*?)\n    \)/);
+  assert.ok(list);
+  const allowed = [...list[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
+  assert.deepEqual(new Set(steps), new Set(allowed));
+  for (const step of allowed) assert.match(step, /^[a-z0-9-]{1,40}$/);
+  for (const required of ['window-response','startup-curtain','selector-present','case-value','case-selection',
+    'frame-or-tab','tab-invoke','editor-present','editor-focusable','selector-focus','curtain-clear',
+    'element-unavailable','saved-case-id','backend-count','backend-identity']) assert.ok(allowed.includes(required), required);
+});
+
+test('offline PowerShell exercises relaunch readiness, refusals and redacted failure reports',
+  { skip:process.platform !== 'win32' }, () => {
+    const result = spawnSync('pwsh.exe', ['-NoLogo','-NoProfile','-NonInteractive','-File',
+      path.join(__dirname,'installed-update-relaunch-controls.ps1')], { encoding:'utf8',timeout:30000 });
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(result.stdout.trim(),'RELAUNCH_CONTROLS_PASSED');
+  });
+
 test('PowerShell rejects a nonzero updated Main, failed or surviving owned backend, or a replacement child',
   { skip:process.platform !== 'win32' }, () => {
     const result = spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',`
