@@ -14,15 +14,16 @@ no number, no name. The previewed table itself is not in the case yet, so every 
 Not decided here: the least numbers, the name check, the rival columns and what a count allows. Those are the
 import check's (`import_assessed`).
 """
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from hashlib import sha256
 import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import db, import_balance_proof, mirror_pairs, table_import
+from ... import db, import_balance_proof, mirror_pairs, table_import, time_precision, transaction_time
+from ...table_cancellation_links import active_support_sql
 
-VERSION = "second-book-v3"
+VERSION = "second-book-v4"
 # Posting numbers looked up in one statement, and the columns the previewed table must have decided.
 _BATCH = 2000
 _OWN = ("self_account", "self_card")
@@ -136,6 +137,44 @@ def _serial(text):
     return mirror_pairs._evident_serial(text if isinstance(text, str) else None)
 
 
+def _support(case_id, chosen):
+    """A proof needs one actual linked row, not two unrelated column minima.
+
+    Revalidate retained bytes on every pass. A vanished print can be a
+    counterexample, so losing it cannot make the other matches stronger.
+    """
+    from .. import imports
+
+    flows = {flow["id"]: flow for flow in chosen.values()}
+    keys, sources, verified = sorted(flows), {}, set()
+    for start in range(0, len(keys), _BATCH):
+        for row in db.q_raw(f"""
+                select s.flow_id,s.source_id,s.source_row,
+                       json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+                       json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+                  from flow_sources s
+                  join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+                  join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
+                 where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))
+                   and s.disposition in ('imported','duplicate') and r.disposition in ('imported','duplicate')
+                   and {active_support_sql('s')}
+                 order by s.flow_id,s.source_id,s.source_row""", [case_id, keys[start:start + _BATCH]]):
+            flow = flows[row["flow_id"]]
+            if time_precision.of(flow["trade_time"], row)[0] != "time":
+                return None
+            source = row["source_id"]
+            if source not in verified:
+                try:
+                    imports._source(imports._source_session(case_id, source))
+                except imports.ServiceError:
+                    return None
+                verified.add(source)
+            if not time_precision.writes_seconds(row, stamp=flow["trade_time"]):
+                flow["minute"] = True
+            sources.setdefault(flow["id"], (source, int(row["source_row"])))
+    return sources if sources.keys() == flows.keys() else None
+
+
 def partners(case_id, region):
     """{row index: `Partner`} of the rows whose payment stands once in another book, or None where the table's posting
     number, amount and way, or time is not decided.
@@ -168,34 +207,53 @@ def partners(case_id, region):
         if serial is None:
             continue
         seen[serial] = seen.get(serial, 0) + 1
+        own = tuple(text for at in own_columns if (text := _text(region.cells, at, index)) is not None)
+        if region.postings is not None:
+            # The preview has already applied the header, table and cell
+            # scales, status, sign and currency. Never parse those cells a
+            # second time at factor one. A rejected row gives no proof.
+            entry = region.postings.get(region.rows[index])
+            if entry is not None and _serial(entry.number) == serial:
+                asked.append((index, serial, entry.amount, entry.currency, entry.utc or entry.wall,
+                              own + (entry.account,), entry.utc is not None, entry.seconds))
+            continue
+        # A standalone column investigation without a preview can use
+        # literal base amounts only. It cannot certify an annotated scale.
+        if any(region.headings[at] not in table_import._ALIASES[field] and
+               table_import._norm(region.headings[at]) not in table_import._ALIASES[field]
+               for field, at in (("amount", amount), ("income_amt", income), ("expense_amt", expense))
+               if at is not None):
+            return None
         row = {at: texts[index] for at, texts in region.cells.items()}
         if amount is None and any(
                 (read := import_queue._chain_money(row.get(at))) is not None and read < 0 for at in (income, expense)):
             continue  # A negative figure in an income or expense column turns the way round: the row does not read.
         movement = import_balance_proof._movement(row, combination, import_queue._chain_money, import_queue._chain_flag)
         stamp = _stamp(roles, region.cells, index)
-        if movement is None or not movement or stamp is None:
+        if movement is None or not movement or stamp is None or stamp.time() == time.min or stamp.tzinfo is not None:
             continue  # A row that does not read is neither proved nor against.
         # A blank currency is renminbi, as everywhere; a cell that names none or several does not read.
         currency = _text(region.cells, roles.get("currency"), index)
         codes = sorted(set(table_import._currency_codes(currency))) if currency else ["CNY"]
         if len(codes) != 1:
             continue
-        own = tuple(text for at in own_columns if (text := _text(region.cells, at, index)) is not None)
-        asked.append((index, serial, movement, codes[0], stamp, own))
+        asked.append((index, serial, movement, codes[0], stamp, own, False, True))
     # A number written on several rows of the table is a batch's, not one payment's.
     asked = [item for item in asked if seen[item[1]] == 1]
     if not asked:
         return {}
     tolerance = mirror_pairs.TOLERANCE
     amounts = sorted({abs(item[2]) for item in asked})
-    first, last = min(item[4] for item in asked) - tolerance, max(item[4] for item in asked) + tolerance
+    first, last = min(item[4] for item in asked), max(item[4] for item in asked)
+    first -= min(tolerance, first - datetime.min)
+    last += min(tolerance, datetime.max - last)
     with db.read_lock():
         booked = {}
         for start in range(0, len(amounts), _BATCH):
-            for flow in db.q_raw("""select id, trade_no, trade_time, amount, coalesce(currency,'CNY') currency,
-                    payer_account, payee_account, self_account, coalesce(self_name,'') self_name from flows
-                    where case_id=? and amount in (select unnest(?::decimal(18,2)[])) and trade_time between ? and ?
+            for flow in db.q_raw("""select id, trade_no, trade_time, trade_time_utc, amount, currency,
+                    payer_account, payee_account, self_account, coalesce(self_name,'') self_name from source_effective_flows
+                    where case_id=? and amount in (select unnest(?::decimal(18,2)[]))
+                      and coalesce(trade_time_utc,trade_time) between ? and ?
                       and coalesce(self_account,'')<>'' and coalesce(trade_no,'')<>''""",
                                  [case_id, amounts[start:start + _BATCH], first, last]):
                 if (serial := _serial(flow["trade_no"])) is not None:
@@ -207,7 +265,7 @@ def partners(case_id, region):
             return register.get(text) or table_import._party_key(text)
 
         chosen = {}
-        for index, serial, movement, currency, stamp, own in asked:
+        for index, serial, movement, currency, stamp, own, zoned, seconds in asked:
             ours = {subject(text) for text in own} | {table_import._party_key(text) for text in own}
             found = []
             for flow in booked.get(serial, ()):
@@ -216,7 +274,8 @@ def partners(case_id, region):
                 # The opposite way: money into this table's book left the other, and the reverse.
                 if (way == 0 or (movement > 0) == (way > 0) or flow["amount"] != abs(movement)
                         or flow["currency"] != currency or flow["trade_time"] is None
-                        or abs(flow["trade_time"] - stamp) > tolerance
+                        or (flow["trade_time_utc"] is not None) != zoned
+                        or abs(transaction_time.clock(flow) - stamp) > tolerance
                         or subject(flow["self_account"]) in ours
                         or table_import._party_key(flow["self_account"]) in ours):
                     continue
@@ -228,12 +287,19 @@ def partners(case_id, region):
         for index, flow in chosen.items():
             used.setdefault(flow["id"], []).append(index)
         chosen = {index: flow for index, flow in chosen.items() if len(used[flow["id"]]) == 1}
-        sources, flows = {}, sorted({flow["id"] for flow in chosen.values()})
-        for start in range(0, len(flows), _BATCH):
-            for item in db.q_raw("""select flow_id, min(source_id) source_id, min(source_row) record_no from flow_sources
-                    where case_id=? and flow_id in (select unnest(?::bigint[])) and disposition in ('imported','duplicate')
-                    group by flow_id""", [case_id, flows[start:start + _BATCH]]):
-                sources[item["flow_id"]] = (item["source_id"], int(item["record_no"]))
+        sources = _support(case_id, chosen)
+        if sources is None:
+            return None
+        # Every possible second in either printed minute must fit, not
+        # just the :00 used by the database for its lower bound.
+        minute = timedelta(minutes=1) - timedelta(microseconds=1)
+        for index, _, _, _, stamp, _, _, seconds in asked:
+            if (flow := chosen.get(index)) is None:
+                continue
+            delta = transaction_time.clock(flow) - stamp
+            if (delta > tolerance - (minute if flow.get("minute") else timedelta())
+                    or -delta > tolerance - (timedelta() if seconds else minute)):
+                del chosen[index]
     return {index: Partner(flow["self_account"], subject(flow["self_account"]), flow["self_name"], int(flow["id"]),
-                           *sources.get(flow["id"], ("", 0)))
+                           *sources[flow["id"]])
             for index, flow in chosen.items()}

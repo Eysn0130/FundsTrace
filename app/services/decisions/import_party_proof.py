@@ -18,7 +18,7 @@ from ... import account_identity, counterparty, db, party_sides, table_import
 from . import claims, heading_meaning, registry, second_book
 
 FIELD = "counter_account"
-VERSION = "party-second-book-v4"
+VERSION = "party-second-book-v5"
 PATH = f"{FIELD}__second_book"
 # The least a question needs (coordinator's ruling, 2026-12-26): payments, and the people they went to or came from. One
 # payee who stands for itself agrees on every payment and with every account it has.
