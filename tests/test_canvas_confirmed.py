@@ -238,3 +238,44 @@ def test_a_payment_that_waits_for_its_direction_stands_beside_every_sum_it_may_b
     assert beside + "，也没有核对是否符合“收款方：合成乙”。" in ask(case, payee="合成乙")
     for given in ({"when": "3月2日到3月3日"}, {"at_most": "500"}, {"currency": "美元"}):
         assert "收付方向待定" not in ask(case, **given), given
+
+
+def test_office_payment_count_stays_independent_of_pages_and_currencies(client, make_case, desktop, database, monkeypatch):
+    from app.services import canvas_query
+    from test_agent_file_rows import export as page
+    cid, group, _ = receipt_books(client, make_case, "exchange, dollars to yuan", "archive")
+    both = {"payer": PAYER, "payee": PAYEE}
+
+    def check(expected):
+        whole = office(client, desktop, cid, **both)
+        assert whole["count"] == len(whole["rows"]) == 2
+        assert whole["payment_count"] == expected
+        assert sorted((row[5], row[6]) for row in whole["rows"]) == [("CNY", "25276.78"), ("USD", "3499.00")]
+        assert all(row[9] for row in whole["rows"])
+
+    try:
+        check(2)
+        assert answer(client, cid, group, "same").status_code == 200
+        reopen(database, cid)
+        check(1)
+        for code in ("CNY", "USD"):
+            one = office(client, desktop, cid, **both, currency=code)
+            assert one["count"] == len(one["rows"]) == one["payment_count"] == 1
+        with monkeypatch.context() as part:
+            part.setattr(canvas_query, "EXPORT_BYTES", 1)
+            scope = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}
+            key = grant(desktop, binding(client, scope))
+            try:
+                first_page = page(desktop, key, conditions=both)
+                assert first_page["more"] and len(first_page["rows"]) == 1
+                assert first_page["count"] == 2 and first_page["payment_count"] == 1
+                rest = page(desktop, key, next=True)
+                assert not rest["more"] and len(rest["rows"]) == 1
+                assert first_page["rows"][0][5] != rest["rows"][0][5]
+            finally:
+                send(desktop, {"method": "revoke", "grant": key})
+        assert answer(client, cid, group, "open").status_code == 200
+        reopen(database, cid)
+        check(2)
+    finally:
+        case_database.release(cid)

@@ -314,7 +314,7 @@ class _Task:
             parts[-1].append(row)
             size += length
         self.carried = [{"rows": part, "more": at < len(parts) - 1} for at, part in enumerate(parts)]
-        return {**{key: found[key] for key in ("title", "head", "sums", "notes")}, "count": len(rows), **self.facts.called, **self.carried.pop(0)}
+        return {**{key: found[key] for key in ("title", "head", "sums", "notes", "payment_count")}, "count": len(rows), **self.facts.called, **self.carried.pop(0)}
 
     def _still_current(self):
         try:

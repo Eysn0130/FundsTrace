@@ -1077,3 +1077,25 @@ test('an exported and reopened sheet retains separate microseconds, midnight and
       deps('导出', { carry })), /时间无法核对/);
   }
 });
+
+test('one exchange can fill two pages without becoming two payments in the saved workbook', async t => {
+  const { createOfficeFile, read, root, deps } = await setup(t);
+  const detail = (code, amount, where) => ['2026-05-01 10:00:00', '合成甲', '0001', '合成乙', '0002',
+    code, amount, '兑换', 'XP', where, ''];
+  const primary = { title: '付款', head: ['币种', '笔数', '合计'], sums: [['CNY', '1', '25276.78'], ['USD', '1', '3499.00']],
+    notes: ['兑换两侧的金额分别列出。'], count: 2, payment_count: 1, more: true,
+    rows: [detail('CNY', '25276.78', 'a.csv 第 2 行')] };
+  const last = '导出每笔的时间、金额、原件位置，写明共几笔，保存为 result.xlsx';
+  const file = 'result.xlsx';
+  const carry = async args => args.next ? { more: false, rows: [detail('USD', '3499.00', 'b.csv 第 2 行')] } : primary;
+  const spec = { file, sections: [{ case_flows: { party: '合成甲', show: 'rows' } }] };
+  const saved = await createOfficeFile(spec, deps(last, { last, carry }));
+  const sheets = read.readXlsx(await fs.readFile(path.join(root, file)));
+  const data = sheets.flatMap(s => [...s.cells.values()].map(x => x.value));
+  assert.match(data.join(' '), /共 1 笔/);
+  assert.doesNotMatch(data.join(' '), /共 2 笔/);
+  assert.doesNotMatch(saved.text, /共 2 笔/);
+  for (const value of ['25276.78', '3499.00', 'a.csv 第 2 行', 'b.csv 第 2 行']) assert.ok(data.includes(value), value);
+  await assert.rejects(createOfficeFile({ ...spec, file: 'truncated.xlsx' },
+    deps(last, { last, carry: async () => ({ ...primary, more: false }) })), /incomplete/);
+});

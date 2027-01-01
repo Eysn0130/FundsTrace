@@ -1156,6 +1156,8 @@ class Flows:
         if self.facts.books and (said := canvas_dates.beyond(self.facts.question, *self.facts.books)):
             notes = [*notes, said]
         self.export.update(title=title, head=[*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"], sums=lines,
+                           # An exchange can have two monetary columns or two details but one payment.
+                           payment_count=sum(one.count for one in grouped),
                            notes=[plain(re.sub(r"\*\*", "", unlinked(one))) for one in notes], midnight=midnight, rows=rows)
 
     def _block(self, db, given):
