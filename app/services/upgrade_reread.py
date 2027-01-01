@@ -415,13 +415,15 @@ from .cases import ServiceError
 #      using the registered account columns of each physical table.
 # 119  table-structure-reading-v34 keeps role and clock precision together.
 #      A separate business timestamp cannot turn a minute into a second.
-REREAD_GENERATION = 119
+# 120  unit-statement-reading-v8 retains intervening amount declarations,
+#      scopes currency notes and checks the printed digits of numeric ISO codes.
+REREAD_GENERATION = 120
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {119: "075aa2182a38e034b6f736d0145acee7"}
+READINGS_PINNED = {120: "1ec85c0d3d08524a246ab1753b5199b0"}
 
 
 def readings_digest():

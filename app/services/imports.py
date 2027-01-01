@@ -3894,10 +3894,11 @@ def _session_reading(request, name):
 
 def _pending_readings(request):
     """The readings a session was not prepared under in their current version."""
+    # The registered readers accept JSON integers. Equality alone would
+    # let 8.0 (or true in place of 1) suppress comparison with the
+    # historical interpretation actually selected for this request.
     return [name for name, (version, _code) in _READING_GATES.items()
-            if (_session_reading(request, name) != version
-                or name in (table_structure_reading.RECEIPT_KEY, table_amount_sign.RECEIPT_KEY)
-                and type(_session_reading(request, name)) is not int
+            if (type(saved := _session_reading(request, name)) is not int or saved != version
                 or name == return_interval.RECEIPT_KEY and not _retry_enabled(request)
                 or name == statement_evidence.RECEIPT_KEY and not _explicit_statement(request))]
 

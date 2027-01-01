@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal
 
-from . import native, table_import as source
+from . import native, statement_currency, table_import as source, unit_statement_reading
 
 YUAN, PLAIN, ASK = "yuan", "plain", "ask"
 # 本表单位万元, 表内所有金额单位均为万元: words of the table before the label, 均 behind it.
@@ -141,6 +141,8 @@ def _words_spoken(text, named=False):
 
 def _spoken_in(text, named=False):
     """(kind, unit) of a title or a line that names a unit among other words, or None."""
+    if unit_statement_reading.version() >= 8:
+        text = statement_currency.without_desk(text)
     said = _words_spoken(text, named)
     if (said is None or said[0] == YUAN) and (end := _AT_THE_END.search(text)) and not _WHOSE.search(text[:end.start(1)].rstrip()):
         return ASK, end[1]
@@ -452,6 +454,68 @@ def scan_rows(rows, possible, *, restricted=False, lookahead=0):
 def _may_caption(value):
     # unread_lines can dismiss a payment before parsing the caption.
     return _MAY.search(_flat(value))
+
+
+_BOUNDARY_TEXT = str.maketrans({"單": "单", "単": "单", "額": "额", "頁": "页",
+                               "餘": "余", "萬": "万", "圓": "元", "幣": "币", "為": "为"})
+_BOUNDARY_LABEL = re.compile(r"(?:本页|本表|本表内|本表区|以下)?(?:交易|记账)?(?:金额|数额|发生额|计量|货币|计价)?单位(?:均|都)?(?:为|是)?[:=]?")
+_OTHER_FIELD = re.compile(r"(?:(?:账面|可用|账户)?余额|手续费|费用|利息)单位(?:为|是)?[:=]?")
+_PAGE = re.compile(r"本页|(?:第)?\d{1,6}页(?:[/共]\d{1,6}页?)?|页码:\d{1,6}(?:/\d{1,6})?")
+_IDENTIFICATION = re.compile(r"(?:(?:打印|出具|生成|对账|查询|导出)(?:日期|时间)[:=][\d年月日./:\-]{6,24}|"
+                             r"(?:开户行|开户银行|开户机构|打印机构|打印网点|开户单位|账户单位|工作单位)[:=][\w()·-]{1,50})")
+
+
+def _boundary_text(word):
+    return word[1:-1] if word and source._UNIT_BRACKETS.get(word[0]) == word[-1] else word
+
+
+def _stated_factor(word):
+    word = _boundary_text(word).removesuffix("(下同)").removesuffix("/笔")
+    # The parenthesis may qualify the currency. Neither a currency alone
+    # nor a free-standing number declares a multiplier.
+    word = re.sub(r"([万千元分角])\((?:人民币|RMB|CNY)\)$", r"\1", word, flags=re.I)
+    return source._boundary_factor(word)
+
+
+def intervening_units(row):
+    """Explicit payment captions on a metadata line can only dispute later amounts.
+
+    A second column can describe a balance, the page, bank or issue date.
+    Never harvest part of a transaction or arbitrate conflicting scales.
+    """
+    parts = []
+    for cell in row or ():
+        if not source._cell_present(cell):
+            continue
+        raw = source._text(cell)
+        if len(raw) > 256:
+            return ()
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", raw)).translate(_BOUNDARY_TEXT)
+        parts.extend(p for p in re.split("[,;、。]+", text) if p)
+        if len(parts) > 16:
+            return ()
+    factors = set()
+    parts = iter(parts)
+    for part in parts:
+        item = _boundary_text(part)
+        if _PAGE.fullmatch(item) or _IDENTIFICATION.fullmatch(item):
+            continue
+        if re.fullmatch(r"(?:交易)?(?:金额|数额|发生额)\(单位[^()]*\)", item):
+            item = item[item.index("(") + 1:-1]
+        label = _BOUNDARY_LABEL.match(item) or _OTHER_FIELD.match(item)
+        if label:
+            value = item[label.end():] or next(parts, "")
+            factor = _stated_factor(value)
+            if factor is None:
+                return ()
+            if label.re is _BOUNDARY_LABEL:
+                factors.add(factor)
+            continue
+        currency = source._CURRENCY_META.match(item)
+        word = (item[currency.end():] or next(parts, "")) if currency else item
+        if source._source_currency(word) not in source._ISO_CURRENCIES:
+            return ()
+    return factors
 
 
 def _caption_cue(value):

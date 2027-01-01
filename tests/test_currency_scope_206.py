@@ -248,7 +248,7 @@ def _previous_reading(old):
     old.setattr(unit_statement_reading, "version", lambda: 7)
     old.setattr(unit_statement_reading, "POLICY", "unit-statement-reading-v7")
     old.setitem(imports._READING_GATES, "unit_statement", (7, unit_statement_reading.REPREVIEW))
-    old.setattr(upgrade_reread, "REREAD_GENERATION", 116)
+    old.setattr(upgrade_reread, "REREAD_GENERATION", 119)
 
 
 def test_old_ready_requires_a_new_preview(client, make_case, monkeypatch):
@@ -280,7 +280,7 @@ def test_upgrade_and_return_keep_the_original_journal_and_receipt(client, databa
     _reopen(database)
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
-    assert (current["state"], current["generation"]) == ("current", 117), current
+    assert (current["state"], current["generation"]) == ("current", 120), current
     [active] = database.q_raw("select source_id from import_source_operations where case_id=? and active", [cid])
     assert receipt(client, cid, active["source_id"])["readings"]["unit_statement"] == "unit-statement-reading-v8"
     _reopen(database)

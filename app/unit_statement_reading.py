@@ -1,5 +1,6 @@
-"""Unit statements inside record rows (R1; unit-statement-reading-v7).
+"""Unit statements inside record rows (R1; unit-statement-reading-v8).
 
+Version 8 scopes currency declarations, exceptions and exact numeric codes.
 Version 7 retains amount-unit warnings beside an explicit currency caption.
 Version 6 also checks short captions and label/value pairs between postings.
 Version 5 checks a literal yuan amount or a standalone scale between payments
@@ -25,16 +26,17 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 LEGACY_POLICY = "unit-statement-reading-v1"
-POLICY = "unit-statement-reading-v7"
+POLICY = "unit-statement-reading-v8"
 # What each receipt was read by.
 POLICIES = {1: LEGACY_POLICY, 2: "unit-statement-reading-v2", 3: "unit-statement-reading-v3",
-            4: "unit-statement-reading-v4", 5: "unit-statement-reading-v5", 6: "unit-statement-reading-v6", 7: POLICY}
+            4: "unit-statement-reading-v4", 5: "unit-statement-reading-v5", 6: "unit-statement-reading-v6", 7: "unit-statement-reading-v7",
+            8: POLICY}
 SESSION_KEY = "_unit_statement_reading"
 RECEIPT_KEY = "unit_statement"
 # The 2+1 question of a row a heading line keeps from the CNY default (version 4).
 CURRENCY_QUESTION_FIELD = "currency_question"
 CURRENCY_QUESTION_POLICY = "currency-question-v1"
-VERSION = 7
+VERSION = 8
 REPREVIEW = "unit_statement_repreview"
 REPREVIEW_MESSAGE = "表内计量说明和币种写法的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 LABEL = "表内计量说明和币种写法的读法"

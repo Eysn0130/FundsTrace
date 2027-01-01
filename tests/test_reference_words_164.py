@@ -75,7 +75,7 @@ def test_registered_reading_keeps_the_original_until_a_checked_reassessment(clie
     state = status(client, cid)
     # The prior all-held mapping cannot gain a payment without an explicit
     # confirmation. Check the old receipt both before and after review.
-    assert (state["generation"], state["state"]) == (119, "none")
+    assert (state["generation"], state["state"]) == (120, "none")
     [request] = state["needs_review"]
     assert (request["source_id"], request["reason"]) == (source, "reread_needs_review")
     assert state["revert_available"] is False and receipt(client, cid, source) == saved

@@ -75,7 +75,7 @@ def test_frozen_preview_with_a_separate_unit_requires_fresh_consent(client, data
     view = preview(client, cid, data)
     key = view["import_id"]
     request = json.loads(database.q("select request_json from import_sessions where import_id=?", [key])[0]["request_json"])
-    assert request["_readings"][units.RECEIPT_KEY] == 7
+    assert request["_readings"][units.RECEIPT_KEY] == 8
     request["_readings"][units.RECEIPT_KEY] = 5
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), key])
     old = complete(client, cid, view)
@@ -118,6 +118,7 @@ def test_an_owner_lookalike_cannot_hide_a_competing_scale():
 
 @pytest.mark.parametrize("version,generation,caption", [
     (5, 100, ["单位：", "元"]), (6, 111, ["单位：元", "币种：人民币"]),
+    (7, 119, ["金额单位：元", "余额单位：元"]),
 ])
 def test_a_reread_keeps_the_booking_but_does_not_certify_the_contested_amount(
         client, database, make_case, monkeypatch, version, generation, caption):

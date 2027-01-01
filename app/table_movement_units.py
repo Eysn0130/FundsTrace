@@ -73,7 +73,9 @@ def _statement(text):
         return None
     value = _SPACES.sub("", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
     if (unit_statement_reading.version() >= 6 and "单位" in value
-            and (party := re.fullmatch(r"(?:账户|开户|工作|所属)单位(?:名称)?[:=]([一-鿿]{2,48}(?:银行|公司|分行|支行|中心))", value))
+            and (party := re.fullmatch(r"(?:账户|开户|工作|所属)单位(?:名称)?[:=]([一-鿿]{2,48}(?:银行|公司|分行|支行|中心))", value)
+                 or unit_statement_reading.version() >= 8 and re.fullmatch(
+                     r"(?:账户|开户|工作|所属)单位(?:名称)?[:=]([一-鿿]{2,48}(?:商店|商行|合作社|事务所|医院|学校|商场|酒店|经营部))", value))
             and not _CUE.search(party[1]) and not re.search(r"单位|金额|数额|万元|千元|余额|计量|币种", party[1])):
         return None  # The named organisation is not a magnitude, even if it starts with 元.
     if _BASE_UNIT_CAPTION.fullmatch(value):
@@ -935,7 +937,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         # is checked forward by the row reader. A title, final note, or claim
         # between separate tables still needs all the existing scope checks.
         if (unit_statement_reading.version() >= 6 and region + 1 < pos < len(rows)
-                and source._unit_boundary(rows[pos - 1]) is not None
+                and source._unit_boundaries(rows[pos - 1])
                 and _record_row(rows[pos - 2] or (), record_scopes[region])
                 and _record_row(rows[pos] or (), record_scopes[region])):
             continue
