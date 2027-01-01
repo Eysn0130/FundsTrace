@@ -65,12 +65,13 @@ _ENGLISH_SCALE = re.compile(
     r"|(?:amounts?shownare|amounts?are)\d+(?:\.\d+)?[%‰]of")
 _FOOTNOTE = re.compile(r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附注|注释|注):")
 _WIDER_THAN_ROW = re.compile(r"出具|开具|签发|打印|全[表部]|整[表份]|各笔|每笔|所有|其余|其他|本表|本文件|后同")
+_SPACES = re.compile(r"\s+")
 
 
 def _statement(text):
     if not isinstance(text, str) or len(text) < 3:
         return None
-    value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    value = _SPACES.sub("", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
     if (unit_statement_reading.version() >= 6 and "单位" in value
             and (party := re.fullmatch(r"(?:账户|开户|工作|所属)单位(?:名称)?[:=]([一-鿿]{2,48}(?:银行|公司|分行|支行|中心))", value))
             and not _CUE.search(party[1]) and not re.search(r"单位|金额|数额|万元|千元|余额|计量|币种", party[1])):
@@ -794,6 +795,12 @@ def _business_note(value, *, reference_slot=False):
 # The columns of a transaction row that may state its unit: those named for it. The others (备注, 摘要, 附言, names)
 # hold what people wrote about the payment, and no wording there changes, or puts in doubt, the unit of an amount.
 _UNIT_NOTE_HEADERS = frozenset(("单位说明", "计量说明", "币额说明", "币种说明", "金额说明", "金额符号约定"))
+_SPLIT_MEASURES = ("金额", "金額", "余额", "餘額", "发生额", "發生額")
+
+
+def declaration_cue(value):
+    """A possible first half, a whole declaration or a cue in any potential note column."""
+    return value.rstrip().endswith(_SPLIT_MEASURES) or _statement(value) is not None or _note_unit_cue(value)
 
 
 def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None, names=()):
@@ -818,8 +825,9 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     note_columns = {i for i, v in enumerate(rows[first], 1) if source._text(v) in note_headers}
     bank_summary = (next(i for i, heading in enumerate(rows[first], 1) if source._text(heading) == "摘要说明")
                     if profile in source.BANK_FEEDBACK39_WORKBOOK_PROFILES else None)
-    for pos, row in enumerate(rows, 1):
-        if pos == first + 1 or not row or included is not None and pos not in included:
+    restricted = included is not None or bool(bound) or type(endpoint_notes) is not dict or bool(endpoint_notes)
+    for pos, row, check in unit_captions.scan_rows(rows, declaration_cue, restricted=restricted):
+        if not check or pos == first + 1 or not row or included is not None and pos not in included:
             continue
         for col, cell in enumerate(row, 1):
             if col in endpoint_notes.get(pos, ()) or (pos, col) in bound:
@@ -829,8 +837,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             if not isinstance(value, str) or source._text(cell) == source._RECEIPT_TIME_STATEMENT:
                 continue
             claim = _statement(value)
-            if (not claim and value.rstrip().endswith(("金额", "金額", "余额", "餘額", "发生额", "發生額"))
-                    and unit_statement_reading.active()):
+            if not claim and value.rstrip().endswith(_SPLIT_MEASURES) and unit_statement_reading.active():
                 # A printed caption can span cells, including blank parts of
                 # a merged cell. Do not concatenate transaction values.
                 adjacent = next((source._text(cell) for cell in row[col:] if source._text(cell)), "")

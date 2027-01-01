@@ -129,8 +129,7 @@ def _unit_cue(words):
             continue
         # A split caption can include the next cell. Any possible first
         # half, and a cue even outside a note column, requires collect().
-        if (word.rstrip().endswith(("金额", "金額", "余额", "餘額", "发生额", "發生額"))
-                or table_movement_units._statement(word) or table_movement_units._note_unit_cue(word)):
+        if table_movement_units.declaration_cue(word):
             return True
     return False
 

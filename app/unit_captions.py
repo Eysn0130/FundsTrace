@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from decimal import Decimal
 
-from . import table_import as source
+from . import native, table_import as source
 
 YUAN, PLAIN, ASK = "yuan", "plain", "ask"
 # 本表单位万元, 表内所有金额单位均为万元: words of the table before the label, 均 behind it.
@@ -59,12 +59,21 @@ _ONE_VALUE = re.compile(r"(?:[^:]*:)?[¥￥]?[-+]?\d[\d,]*(?:\.\d+)?(?:[-~至]\d
 _YUAN_BESIDE = re.compile(r"(?<=[元圆圓分角厘])[(\[]?(?:人民[币幣]|rmb|cny)[)\]]?$", re.I)
 
 
+_APOSTROPHES = re.compile(r"[‘’`]")
+_PRECISION_NOTE = re.compile(r"[(（\[【]\s*精确到分\s*[)）\]】]")
+_UNIT_SEMICOLON = re.compile(r"([单單単]位|(?<![a-z])unit)\s*;", re.I)
+_ROW_COUNT = re.compile(r"(合计|总计|共计)\s*[:：]?\s*(\d{1,7})\s*([笔条])")
+
+
 def _flat(cell):
     text = source._raw(cell)
+    if not isinstance(text, str):
+        return ""
     # (精确到分) says how the sums are written, 合计 23 笔 how many rows there are.
-    text = re.sub(r"[(（\[【]\s*精确到分\s*[)）\]】]", "", re.sub(r"[‘’`]", "'", unicodedata.normalize("NFKC", text)).strip() if isinstance(text, str) else "")
-    text = re.sub(r"([单單単]位|(?<![a-z])unit)\s*;", r"\1:", text, flags=re.I)  # 单位；万元 is written for 单位：万元.
-    return re.sub(r"(合计|总计|共计)\s*[:：]?\s*(\d{1,7})\s*([笔条])", r"\1\2\3", text)
+    text = _APOSTROPHES.sub("'", unicodedata.normalize("NFKC", text)).strip()
+    text = _PRECISION_NOTE.sub("", text)
+    text = _UNIT_SEMICOLON.sub(r"\1:", text)  # 单位；万元 is written for 单位：万元.
+    return _ROW_COUNT.sub(r"\1\2\3", text)
 
 
 def word(text, stated=False):
@@ -265,8 +274,8 @@ def unread_beside(row, below=()):
 
 def unread_lines(rows, header_rows=()):
     """(line, unit, text) of the first line of a sheet, no payment and no heading, that ``unread_beside`` finds, or None."""
-    for number, row in enumerate(rows, 1):
-        if not row or number in header_rows or not any(
+    for number, row, check in scan_rows(rows, _may_caption, lookahead=3):
+        if not row or number in header_rows or not check or not any(
                 isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row):
             continue
         if any(source._time(cell) is not None for cell in row) and any(source._money_cell(cell) for cell in row if source._time(cell) is None):
@@ -400,6 +409,58 @@ def amount_only(row, unit):
     return bool(match and match[1] == unit)
 
 
+# In isolation these spellings contain neither a declaration nor a caption.
+# The numeric alphabet excludes '*', quotes and letters (including the s
+# of 000s). Up to three ASCII letters cannot spell "unit" or "cent".
+# A hyphen breaks _FACTOR and the longest all-digit suffix of a factor
+# (x1000000, USD1000000) has seven digits.
+# Keep the sheet's raw _MAY check, including 000, and never remove a cell
+# from a row: e.g. 1000 *beside* 单位 is a question about the table.
+_PLAIN_FIGURES = re.compile(r"[0-9.,:/+ -]*|[0-9]*[A-Za-z]{1,3}(?:-[0-9]+|[0-9]{8,})")
+
+
+def scan_rows(rows, possible, *, restricted=False, lookahead=0):
+    """Yield physical lines and whether they need the positional reading.
+
+    Prove only negatives, separately for each pass. A possible spelling
+    restores the entire row, including blank cells and adjacent words.
+    Include any lines a skipped reader could touch below the window so a
+    malformed neighbour still sends the original lines back to Python.
+    """
+    module = native.module
+    spellings = getattr(module, "statement_spellings", None)
+    if (restricted or type(rows) is not list or len(rows) < 64 or not source.cell_reading_on()
+            or source.table_structure_reading.active() is not True or source.statement_evidence.active() is not True
+            or source.unit_statement_reading.version() != source.unit_statement_reading.VERSION):
+        spellings = None
+    end, silent = 0, None
+    for number, row in enumerate(rows, 1):
+        if spellings is not None and number > end:
+            stop = number - 1 + source._TOKEN_LIMIT
+            end = stop - lookahead
+            try:
+                silent = {value for value in spellings(rows[number - 1:stop])
+                          if _PLAIN_FIGURES.fullmatch(value) or not possible(value)}
+            except (module.Declined, MemoryError):
+                silent = None
+        # Check the actual cells again. A replacement or a str subclass
+        # cannot borrow a negative from the row that occupied this position.
+        check = silent is None or type(row) is not list or any(type(v) is not str or v not in silent for v in row)
+        yield number, row, check
+
+
+def _may_caption(value):
+    # unread_lines can dismiss a payment before parsing the caption.
+    return _MAY.search(_flat(value))
+
+
+def _caption_cue(value):
+    # A label may take its value from beside or below. For any other
+    # spelling, neighbours can only suppress a reading of the cell alone.
+    text = _flat(value)
+    return _MAY.search(text) and (_LABEL.fullmatch(re.sub(r"\s", "", text)) or of_row((value,)))
+
+
 def collect(rows, first, boundaries, maps, names, included, speaks, records, sums):
     """``({region: [(place, column, unit, plain)]}, the cells read here)``.
 
@@ -407,7 +468,7 @@ def collect(rows, first, boundaries, maps, names, included, speaks, records, sum
     whether the line is a payment; ``sums``: the fields of sums."""
     read, captions = set(), {region: [] for region in boundaries}
     above = {region: [] for region in boundaries}
-    for number, row in enumerate(rows, 1):
+    for number, row, check in scan_rows(rows, _caption_cue, restricted=included is not None):
         if not row or number in captions or included is not None and number not in included:
             continue
         if not any(isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row):
@@ -415,7 +476,10 @@ def collect(rows, first, boundaries, maps, names, included, speaks, records, sum
         below = next((rows[at] for at in range(number, min(number + 3, len(rows))) if at + 1 not in captions
                       and any(source._text(cell) for cell in rows[at] or ())), ())
         region = boundaries[max(bisect_right(boundaries, number) - 1, 0)]
-        found = {column: said for column, said in of_row(row, below).items() if number < region or speaks(number, column, region)}
+        # Only the caption reading is empty. Keep the original lookahead,
+        # record checks and heading/filename scope even on those lines.
+        words = of_row(row, below).items() if check else ()
+        found = {column: said for column, said in words if number < region or speaks(number, column, region)}
         read.update((number, column) for column in found)
         following = boundaries[at] if (at := bisect_right(boundaries, number)) < len(boundaries) else None
         heads = following is not None and not any(records(line, region) for line in range(number + 1, following)) if number > region else True
