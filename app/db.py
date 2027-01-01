@@ -1740,6 +1740,27 @@ def interrupt(owner):
             connection.interrupt()
 
 
+def account_keys_sql(*, unmapped=False):
+    """The two ends of a flow, including the own side's exception for placeholder numbers.
+
+    Only a listing that has proved all mapping relations empty for this case can omit the lookups.
+    """
+    from . import counterparty
+    payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
+                        " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
+
+    def key(side, prefix, counter):
+        column = f"f.{side}_account"
+        untyped = "" if unmapped else f"{prefix}e.entity_id is null and "
+        number = column if unmapped else (
+            f"coalesce({prefix}e.entity_id,{prefix}a.account,{prefix}p.account,{prefix}s.account,{column})")
+        return (f"case when {untyped}({column} is distinct from f.self_account or {counter}) "
+                f"and {counterparty.sql_is_placeholder(column)} then '' else {number} end")
+
+    return (key("payer", "p", payer_is_counter),
+            key("payee", "q", f"f.payee_account = f.payer_account and not {payer_is_counter}"))
+
+
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
@@ -1932,21 +1953,13 @@ def con():
                 # An own account written like a placeholder (000000) keeps its key;
                 # a counterparty cell equal to it is still no counterparty, never a
                 # loop: the side named for the own account is kept, else the payer.
-                payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
-                                    " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
                 # The three endpoint lookups share the same card map.
                 # Resolve card-to-account competition once per statement;
                 # retaining three copies of the underlying million-row
                 # joins can exhaust the import transaction's memory.
                 # The three account keys of a record, read by the typed endpoints, the card map, the
                 # partial numbers and the spellings. effective_flows and ledger_key_flows share them.
-                payer_key = f"""case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
-                        and {counterparty.sql_is_placeholder('f.payer_account')} then ''
-                        else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end"""
-                payee_key = f"""case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
-                          or f.payee_account = f.payer_account and not {payer_is_counter})
-                        and {counterparty.sql_is_placeholder('f.payee_account')} then ''
-                        else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end"""
+                payer_key, payee_key = account_keys_sql()
                 self_key = "coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account)"
                 endpoint_joins = """left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
                     left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
