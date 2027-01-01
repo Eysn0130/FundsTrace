@@ -373,20 +373,29 @@ def test_local_number_cannot_supersede_the_cited_original(client, make_case, sec
     assert (str(kept["id"]), kept["trade_no"]) == (payments["rows"][3]["flow_id"], "SYN-8401742")
 
 
-def test_a_print_whose_currency_was_named_elsewhere_still_contributes_its_clock(client, make_case):
+@pytest.mark.parametrize("clock", ["", "上午10时"], ids=["overlap", "disjoint"])
+def test_a_print_whose_currency_was_named_elsewhere_still_contributes_its_clock(client, make_case, clock):
     from app import source_ledger
 
     case = make_case("SYN clock of another currency print")
     head = [*HEAD, "余额", "币种"]
     paid = register(client, case, ("cny.csv", lines(head, [*row("上午9时", "出"), "87.66", "CNY"])))
-    other = register(client, case, ("unknown.csv", lines(head, [*row("上午10时", "出"), "87.66", "SYN-UNREAD"])))
+    other = register(client, case, ("unknown.csv", lines(head, [*row(clock, "出"), "87.66", "SYN-UNREAD"])))
     back = register(client, case, ("in.csv", lines(head, [*row("上午10时", "进"), "", "CNY"])))
     assert account_identity.wait_idle(30)
     first, second, opposite = (int(src["rows"][2]["flow_id"]) for src in (paid, other, back))
     twins = db.q_raw(f"select flow_id,kept_id from ({source_ledger.open_currency_twins_sql(case)})")
-    assert {(item["flow_id"], item["kept_id"]) for item in twins} == {(first, first), (second, first)}
-    [pair] = questions(case)
-    assert (pair["left_id"], pair["right_id"], pair["judged"]) == (first, opposite, None)
+    if clock:
+        # [09,10) and [10,11) cannot be prints of this payment, even with the same local number.
+        assert twins == []
+        assert figures(client, case) == (3, [("CNY", "24.68"), ("SYN-UNREAD", "12.34")])
+        assert questions(case) == [] and reversals(case) == []
+    else:
+        # A whole-day print can be the 09 payment but cannot help exclude the opposite 10 mark.
+        assert {(item["flow_id"], item["kept_id"]) for item in twins} == {(first, first), (second, first)}
+        [pair] = questions(case)
+        assert (pair["left_id"], pair["right_id"], pair["judged"]) == (first, opposite, None)
+        assert figures(client, case) == (2, [("CNY", "24.68")])
     withdraw(client, case, other)
     assert figures(client, case) == (2, [("CNY", "24.68")])
     assert questions(case) == [] and reversals(case) == []

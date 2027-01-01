@@ -1,0 +1,383 @@
+"""Questions asked once and the physical records that depend on them.
+
+One collector belongs to one parse of a single file, including a workbook in
+an archive. Only a number supplied by the file name crosses sheet boundaries.
+A choice at a heading never applies to another declaration below that heading.
+"""
+from collections import defaultdict
+from dataclasses import dataclass, field
+from decimal import Decimal, localcontext
+import json
+import re
+
+from . import table_amount_sign as sign, table_structure_reading as structure
+
+
+OWNER = "table_question_owner"
+SCALE = "table_question_scale"
+# A second control is needed only where *every* payment asks something else.
+ALSO_OWNER = "table_question_also_account"
+ALSO_SCALE = "table_question_also_unit"
+DETAILS = frozenset((OWNER, SCALE, ALSO_OWNER, ALSO_SCALE))
+
+
+def account_question(details):
+    raw = details.get(ALSO_OWNER) or details.get(sign.QUESTION)
+    if raw and sign.valid_question(raw):
+        asked = json.loads(raw)
+        if (asked["field"] == "account" and type(asked.get("table")) is int and asked["table"] > 0
+                and set(asked["candidates"]) == {"statement", "dealings"}):
+            return asked
+    return None
+
+
+def valid(details, row):
+    """Package boundary. Scope markers can withhold certainty, never supply evidence or change a booking."""
+    if any(not isinstance(details[key], str) for key in DETAILS.intersection(details)):
+        return False
+    if OWNER in details and not re.fullmatch(
+            r"[1-9][0-9]{0,8}/(?:(?:file|sheet)/[0-9]{12,25}|(?:above|label|runs_on|pair|unsaid)/[0-9]{1,9})", details[OWNER]):
+        return False
+    if SCALE in details and not re.fullmatch(r"[1-9][0-9]{0,8}", details[SCALE]):
+        return False
+    try:
+        header = json.loads(details.get("source_ledger_evidence") or "{}").get("header_scope")
+        if OWNER in details:
+            _, kind, origin = details[OWNER].split("/")
+            if kind in ("file", "sheet"):
+                cell = json.loads(details[structure.DETAIL_FIELD])["own_account"]
+                if cell["source"] != ("文件名" if kind == "file" else "工作表名") or cell["value"] != origin:
+                    return False
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return False
+    for key, extra, name in ((OWNER, ALSO_OWNER, "account"), (SCALE, ALSO_SCALE, "unit")):
+        if key in details:
+            table = int(details[key].split("/")[0])
+            if table >= row or header is not None and header != table:
+                return False
+        if extra in details and (key not in details or sign.QUESTION not in details or not sign.valid_question(details[extra])
+                                 or json.loads(details[extra])["field"] != name or json.loads(details[extra]).get("table") != table):
+            return False
+    return True
+
+
+def possible_total(rows):
+    """A cheap caption check. Only the accepted transactions can prove a match."""
+    from . import unit_captions
+    return any(isinstance(cell, str) and re.search("[元圆圓]", cell)
+               and unit_captions._TOTAL.search(unit_captions._flat(cell)) for row in rows for cell in row or ())
+
+
+def _total(row, number):
+    from . import table_import as source, unit_captions
+    if any(source._time(cell) is not None for cell in row or ()):
+        return None
+    for cell in row or ():
+        text = unit_captions._flat(cell)
+        for match in unit_captions._TOTAL.finditer(text):
+            if re.search(r"(?:手续费|税费|利息|额度)\s*$", text[:match.start()]):
+                continue
+            if amount := Decimal(match[1].replace(",", "") or 0):
+                reason = (f"第 {number} 行写着「{match[0][:40]}」，数目与表内金额直接相加的结果相同，金额可能都以{match[2]}为单位；"
+                          "各行已按元计入，请核对")
+                return amount, match[0].startswith(("余额", "结余")), match[2], reason
+    return None
+
+
+def scale_issue(path, names, sheet_units, unread_units, totals_apart):
+    """The reason the original reader asks about an amount scale, before looking for an available row."""
+    if unread := unread_units.get(path):
+        return (unread[0], unread[1],
+                f"第 {unread[0]} 行写明单位是{unread[1]}，旁边还写着「{unread[2][:40]}」，程序不能确定这是否改变金额，已按{unread[1]}计入，请核对")
+    if sheet_units.get(path, ("", ()))[1] is None and not names and (other := next(
+            (said for said in sheet_units.values() if said[1]), None)):
+        return ("sheet", other[1][1],
+                f"同一工作簿的工作表「{other[0][:40]}」第 {other[1][0]} 行写明单位是{other[1][1]}，本表没有写金额单位，已按元计入，请核对")
+    if path in totals_apart:
+        return "total", None, ""
+    return None
+
+
+def supersedes(scales, header, declarations):
+    """A plain whole-table declaration already applied at the new heading replaces a carried scale."""
+    from .table_movement_units import ALL
+    return scales.carried and any(isinstance(at, int) and scales.claim[3] < at < header
+                                  and scope == "本表" and subject == ALL and not signed
+                                  for at, _, scope, subject, _, signed in declarations.get((header, 0), ()))
+
+
+@dataclass(slots=True)
+class _Amounts:
+    """The printed total must be a monetary figure of this account in this currency."""
+    received: Decimal = Decimal(0)
+    paid: Decimal = Decimal(0)
+    first: Decimal | None = None
+    last: Decimal | None = None
+
+    def add(self, row):
+        if not (self.received or self.paid):
+            self.first = row["balance"]
+        if row["self_account"] == row["payee_account"]:
+            self.received += row["amount"]
+        else:
+            self.paid += row["amount"]
+        self.last = row["balance"]
+
+    def matches(self, amount, balance):
+        if balance:
+            return amount in (self.first, self.last)
+        return amount in (self.received, self.paid, self.received + self.paid, abs(self.received - self.paid))
+
+
+@dataclass(slots=True)
+class _Question:
+    kind: str
+    choices: set
+    reason: str
+    # At most three candidate excerpts, plus a specifically requested row.
+    # A later withdrawal or another question may move the anchor. In that
+    # case the parser re-reads only to collect the selected row's own cells.
+    samples: dict = field(default_factory=dict)
+    first: dict | None = None
+    free: dict | None = None
+    rows: int = 0
+    named_others: int = 0
+
+    def consider(self, record, row, candidates, targets):
+        from . import table_import as source
+        number = record["record_no"]
+        occupied = sign.QUESTION in record["details"]
+        if (self.kind, number) in targets or not self.samples or not occupied and len(self.samples) < 3:
+            cells = []
+            remaining = 8192
+            for cell in source._question_cells(row, candidates):
+                size = len(json.dumps(cell, ensure_ascii=False).encode("utf-8"))
+                if size <= remaining:
+                    cells.append(cell)
+                    remaining -= size
+            self.samples[number] = cells
+
+    def select(self, record, reserved=False):
+        if self.first is None:
+            self.first = record
+        if self.free is None and not reserved and sign.QUESTION not in record["details"]:
+            self.free = record
+
+    def put(self, header):
+        record = self.free or self.first
+        details = record["details"]
+        key = sign.QUESTION if self.free else ALSO_OWNER if self.kind == "account" else ALSO_SCALE
+        cells = self.samples[record["record_no"]]
+        # Match the package's question budget. Preserve each included cell whole.
+        text = sign.question(self.choices, cells, self.reason, field=self.kind, table=header)
+        while cells and len(text.encode("utf-8")) > 8192:
+            cells.pop()
+            text = sign.question(self.choices, cells, self.reason, field=self.kind, table=header)
+        details[key] = text
+
+
+class Questions:
+    """Keep membership on the plan's own records. Never hold a second list of rows or their texts."""
+
+    def __init__(self, sheets, readings, member_path, resolved, targets):
+        self.owners, self.scales = {}, {}
+        # Only numbers that could have come from a name need witnesses.
+        self.names = {item["value"] for name in [structure.source_name(), *(s["name"] for s in sheets)]
+                      for item in structure.named_accounts(name) if not item["masked"] and not item["doubtful"]}
+        self.totals = {}
+        self.targets = targets
+        self.given, self.unbound = {}, {}
+        if readings and readings.table_accounts:
+            local = {member_path(sheet["path"]): sheet["path"] for sheet in sheets}
+            for (path, header, *scope), answer in readings.table_accounts.items():
+                if path not in local:
+                    continue
+                place = local[path], header
+                if not scope and resolved is None:
+                    # Old callers give only the header. Locate its actual
+                    # question before replay, never infer a scope from a name.
+                    self.unbound[place] = answer
+                    continue
+                if value := (scope[0].split("/", 1)[1] if scope else resolved.get(place)):
+                    self.given[self._key(*place, value)] = answer
+
+    @staticmethod
+    def _key(path, header, scope):
+        if scope.startswith("file/"):
+            return None, None, scope
+        return path, None if scope.startswith("sheet/") else header, scope
+
+    def owner(self, path, headers, above, columns, book, result):
+        """Identify where this payment took its own number, independently of its direction."""
+        from . import owed_tables, table_import as source
+        if not headers or not book or not result or not result.get("self_account"):
+            return None
+        pair = next((item["own_pair"] for item in columns.get("trade_time", ()) if "own_pair" in item), None)
+        cell = above["cell"] if above else {}
+        if pair:
+            kind = "pair" if pair is True else "unsaid"
+        elif source._of_an_unsaid_label(above):
+            kind = "runs_on" if any(item.get("unsaid_label") == source._BALANCE_RUNS_ON
+                                    for item in above["candidates"]["self_account"]) else "label"
+        elif named := source._of_a_name(above):
+            if structure.number_key(result["self_account"]) != named:
+                return None
+            kind = "sheet" if above["source"] == "工作表名" else "file"
+        elif owed_tables.another_account(book) and not any(
+                item.get("index") is not None for name in ("self_account", "self_card") for item in columns.get(name, ())):
+            kind = "above"
+        else:
+            return None
+        origin = cell["value"] if kind in ("file", "sheet") else cell.get("row", 0)
+        return self._key(path, headers[-1], f"{kind}/{origin}")
+
+    def account(self, record, key, header, row, candidates, result):
+        from . import table_import as source
+        if key is None:
+            if (self.names and result and result.get("self_account")
+                    and (number := structure.number_key(result["self_account"])) in self.names):
+                record["_stated_number"] = number
+            return
+        if key in self.given:
+            return
+        kind, _ = key[2].split("/")
+        if key not in self.owners:
+            reason = {"file": source.NAMED_OWN_REASON, "sheet": source.NAMED_OWN_REASON,
+                      "label": source.UNSAID_LABEL_REASON, "runs_on": source.RUNS_ON_REASON,
+                      "pair": source.OWN_PAIR_REASON, "unsaid": source.UNSAID_OWN_REASON,
+                      "above": source.OTHER_ACCOUNT_REASON}[kind]
+            self.owners[key] = _Question("account", {"statement", "dealings"}, reason)
+        ask = self.owners[key]
+        record[OWNER] = key, header
+        if kind == "above" and result.get("payer_account") and result.get("payee_account"):
+            record["_other_named"] = True
+        ask.consider(record, row, candidates, self.targets)
+
+    def unit(self, record, header, row, candidates, result, issue, scales, declarations):
+        if not issue:
+            return
+        from . import table_import as source
+        kind, unit, reason = issue
+        key = record["member_path"], header
+        if record["disposition"] != "accepted":
+            if kind == "total" and key not in self.totals and (note := _total(row, record["source_row"])):
+                self.totals[key] = note
+            return
+        if not header or not result:
+            return
+        if kind == "total" and (prior := self.totals.pop((record["member_path"], None), None)):
+            self.totals.setdefault(key, prior)
+        if source._names_a_unit(candidates):
+            return
+        # A caption with unread words belongs only to rows using that
+        # declaration. Another section can have its own explicit scale.
+        positions = {claim[0] for claim in declarations.get((header, 0), ())}
+        if scales and scales.claim and not supersedes(scales, header, declarations):
+            positions.add(scales.claim[3])
+        if positions and kind not in positions:
+            return
+        # An original cell can state its own unit. A balance, summary or
+        # another money column is not an unlabelled transaction amount.
+        values = [source._text(source._value(row, item)) for field in ("amount", "income_amt", "expense_amt")
+                  for item in candidates.get(field, ()) if item.get("index") is not None]
+        if any(re.search(r"[元圆圓]\s*$", value) for value in values):
+            return
+        if kind == "total" and not any(re.fullmatch(r"[-+]?\d+(?:\.\d+)?", raw := value.replace(",", "").lstrip("¥￥"))
+                                       and Decimal(raw).copy_abs() == result["amount"] for value in values):
+            return
+        if kind == "total":
+            record["_scale_amount"] = result
+        if key not in self.scales:
+            self.scales[key] = _Question("unit", {"元", unit}, reason)
+        self.scales[key].consider(record, row, candidates, self.targets)
+        record[SCALE] = key
+
+    def _check_totals(self, records):
+        """The caption scanner finds possible totals even in non-money columns. Require the actual booked side or balance."""
+        amounts = defaultdict(_Amounts)
+        with localcontext() as context:
+            context.prec = 50
+            for record in records:
+                if row := record.pop("_scale_amount", None):
+                    group = record[SCALE], row["self_account"], row["currency"]
+                    if record["disposition"] == "accepted":
+                        amounts[group].add(row)
+                    record["_scale_group"] = group
+            matched = set()
+            for group, sums in amounts.items():
+                if (note := self.totals.get(group[0])) and sums.matches(*note[:2]):
+                    ask = self.scales[group[0]]
+                    ask.choices, ask.reason = {"元", note[2]}, note[3]
+                    matched.add(group)
+        for record in records:
+            if (group := record.pop("_scale_group", None)) and group not in matched:
+                record.pop(SCALE)
+
+    def finish(self, records):
+        """Choose each question from surviving rows only. Return any missing sample positions for one bounded replay."""
+        from . import statement_evidence
+        if not (self.owners or self.scales or self.names):
+            return None, set()
+        if any(not ask.reason for ask in self.scales.values()):
+            self._check_totals(records)
+        stated = set()
+        for record in records:
+            number = record.pop("_stated_number", None)
+            if record["disposition"] != "accepted":
+                continue
+            if number:
+                stated.add(number)
+            if SCALE in record:
+                self.scales[record[SCALE]].select(record)
+            if OWNER in record:
+                ask = self.owners[record[OWNER][0]]
+                ask.rows += 1
+                ask.named_others += record.pop("_other_named", False)
+        missing, resolved = set(), {}
+        for key, ask in self.scales.items():
+            if ask.first is not None:
+                statement_evidence.observed()
+                if (number := (ask.free or ask.first)["record_no"]) in ask.samples:
+                    ask.put(key[1])
+                else:
+                    missing.add((ask.kind, number))
+        for record in records:
+            if record["disposition"] != "accepted":
+                continue
+            if SCALE in record:
+                record["details"][SCALE] = str(record[SCALE][1])
+            if OWNER not in record:
+                continue
+            key = record[OWNER][0]
+            ask = self.owners[key]
+            kind, origin = key[2].split("/")
+            if ((kind in ("file", "sheet") and origin in stated)
+                    or ask.named_others * 2 >= ask.rows):
+                continue
+            ask.select(record, reserved=("unit", record["record_no"]) in missing)
+        for key, ask in self.owners.items():
+            if (record := ask.free or ask.first) is None:
+                continue
+            header = record[OWNER][1]
+            place = record["member_path"], header
+            if place in self.unbound and resolved.setdefault(place, key[2]) != key[2]:
+                raise ValueError("本表有多项账号疑问，须指定原行")
+            if (number := record["record_no"]) in ask.samples:
+                ask.put(header)
+            else:
+                missing.add((ask.kind, number))
+        for record in records:
+            record.pop(SCALE, None)
+            record.pop("_other_named", None)
+            if (member := record.pop(OWNER, None)) and record["disposition"] == "accepted":
+                key, header = member
+                asked = self.owners[key]
+                if (anchor := asked.free or asked.first) is None:
+                    continue
+                details = record["details"]
+                details[OWNER] = f"{header}/{key[2]}"
+                if (anchor is not record and anchor["member_path"] == record["member_path"]
+                        and anchor["details"].get(OWNER, "").startswith(f"{header}/")
+                        and sign.QUESTION not in details and asked.free):
+                    details.setdefault(sign.DIRECTION_ASKED_BY, str(anchor["source_row"]))
+        return resolved or None, missing

@@ -613,11 +613,16 @@ def open_currency_twins_sql(case=None):
     table of a workbook are originals of their own, as they are uploaded one by one. One without a number is
     one with a number where nothing else is alike, and one without a balance is one with a balance where the other
     party and the summary are as well, as between prints of one currency (import_posting_overlap). Several alike in
-    one original are matched one to one with another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
-    withdrawing one gives the others back."""
+    one original are matched one to one within the same printed hour. A whole day can overlap
+    an hour, but cannot mediate between different hours. A damaged competitor is still a
+    competitor. Read from the records as they stand, so that withdrawing one gives the others back."""
+    from . import own_transfers
+    from .currency_twin_proof import open_spelling_sql, print_evidence_sql
     from .principal_ledger import KNOWN_CURRENCIES
+    from .table_cancellation_links import active_support_sql
     known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
     chosen = f"and f.case_id={case}" if case is not None else ""
+    sources = f"and s.case_id={case}" if case is not None else ""
     facts = ("coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,amount,balance,"
              "f.self_account=f.payer_account paid,coalesce(trade_no,'') number,"
              "trade_time<>date_trunc('day',trade_time) clocked,f.payer_account,f.payee_account,"
@@ -626,18 +631,20 @@ def open_currency_twins_sql(case=None):
     spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
     records = f"(select * from import_records where case_id={case})" if case is not None else "import_records"
     # A posting printed in several files is judged beside the rows of each of them: alone where it is so in all.
-    placed = f"""select * exclude(source_id,member_path,nth,alone,single),max(nth) nth,bool_and(alone) alone,bool_and(single) single
-          from (select *,row_number() over (partition by {keys},balance,number,named,source_id,member_path order by id) nth,
+    placed = f"""select * exclude(source_id,member_path,nth,alone,single,earliest,latest,intact,declaration),
+            max(nth) nth,bool_and(alone) alone,bool_and(single) single,max(latest) printed_hour,max(declaration) declaration,
+            bool_and(intact) and coalesce(min(earliest),-1)=max(latest)
+                and min(declaration) is not distinct from max(declaration) proved
+          from (select *,row_number() over (partition by {keys},balance,number,named,source_id,member_path,latest order by id) nth,
             count(*) over (partition by {keys},balance,named,source_id,member_path)=1 alone,
             count(*) over (partition by {keys},named,source_id,member_path)=1 single
-          from (select p.*,o.source_id,o.member_path from"""
-    printed = """(select distinct * from print_files) o
-            on o.case_id=p.case_id and o.flow_id=p.id)) group by all"""
+          from (select p.*,o.* exclude(case_id,flow_id) from"""
+    printed = """print_files o on o.case_id=p.case_id and o.flow_id=p.id)) group by all"""
     # Each file of an upload, each table of a workbook is an original of its own. The files come by the flows' own
     # links, never by source: every record of one would meet every record of it. The records stream past the links.
     return f"""
         with open_rows as materialized (
-          select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
+          select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,upper(trim(f.currency)) written,{facts} from flows f {spelled}
             where upper(trim(coalesce(f.currency,''))) not in {known} and trim(coalesce(f.currency,''))<>'' and amount>0
               and coalesce(f.self_account,'')<>'' and trade_time is not null
               and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}
@@ -646,23 +653,32 @@ def open_currency_twins_sql(case=None):
             where f.currency in {known} and exists (select 1 from open_rows) {chosen}) p
             semi join open_rows w using({keys})
         ), print_links as materialized (
-          select l.case_id,l.flow_id,l.source_id,l.source_row from flow_sources l
-          semi join (select case_id,id from open_rows union all select case_id,id from named_rows) p
+          select l.case_id,l.flow_id,l.source_id,l.source_row,case when not p.zoned and not p.clocked then p.moment end marker
+          from flow_sources l
+          join (select case_id,id,zoned,clocked,moment from open_rows semi join named_rows using({keys})
+                union all select case_id,id,zoned,clocked,moment from named_rows) p
             on p.case_id=l.case_id and p.id=l.flow_id
+          semi join (select s.case_id,s.source_id from import_sources s where {active_support_sql('s')} {sources}) s
+            on s.case_id=l.case_id and s.source_id=l.source_id
         ), print_files as materialized (
-          select l.case_id,l.flow_id,l.source_id,coalesce(r.member_path,'') member_path from {records} r
-          right join print_links l on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+          {print_evidence_sql(records)}
         ), open_prints as materialized (
-          {placed} open_rows p left join {printed}
+          {placed} open_rows p join {printed}
         ), named_prints as materialized (
-          {placed} named_rows p left join {printed}
+          {placed} named_rows p join {printed}
         ), print_pairs as materialized (
-          select o.case_id,o.id flow_id,n.id named_id,n.named currency from open_prints o join named_prints n using({keys})
-          where o.balance=n.balance and (o.number=n.number and o.nth=n.nth
+          select o.case_id,o.id flow_id,n.id named_id,n.named currency,greatest(o.printed_hour,n.printed_hour) printed_hour,
+                 o.proved and n.proved and o.declaration is not distinct from n.declaration supported
+          from open_prints o join named_prints n using({keys})
+          where {own_transfers._whole('o.own')} and {open_spelling_sql('o.written')}
+            and (o.clocked or {own_transfers._whole('o.number')})
+            and (o.balance=n.balance and (o.number=n.number and (
+                  not o.proved or not n.proved or o.printed_hour=n.printed_hour and o.nth=n.nth
+                  or (o.printed_hour=-1 or n.printed_hour=-1) and o.alone and n.alone)
               or (o.number='')<>(n.number='') and o.clocked and o.alone and n.alone)
             or (o.balance is null)<>(n.balance is null) and o.clocked and o.single and n.single
               and (o.number=n.number or o.number='' or n.number='') and (o.payer_account,o.payee_account,o.payer,o.payee,o.said)
-                is not distinct from (n.payer_account,n.payee_account,n.payer,n.payee,n.said)
+                is not distinct from (n.payer_account,n.payee_account,n.payer,n.payee,n.said))
         ), print_origins as materialized (
           select p.case_id,p.flow_id,p.named_id,a.source_id,a.member_path from print_pairs p
           join print_files a on a.case_id=p.case_id and a.flow_id=p.flow_id
@@ -670,12 +686,15 @@ def open_currency_twins_sql(case=None):
           select distinct p.case_id,p.flow_id,p.named_id from print_origins p
           join print_files b on b.case_id=p.case_id and b.flow_id=p.named_id and b.source_id=p.source_id and b.member_path=p.member_path
         ), one_posting as materialized (
-          select case_id,flow_id,min(named_id) named_id,min(currency) currency from print_pairs p
+          select case_id,flow_id,min(named_id) named_id,min(currency) currency,max(printed_hour) printed_hour from print_pairs p
           anti join one_original s using(case_id,flow_id,named_id)
-          group by case_id,flow_id having count(distinct currency)=1
+          group by case_id,flow_id having bool_and(supported) and count(distinct currency)=1 and count(distinct named_id)=1
+        ), compatible as materialized (
+          -- A date alone cannot connect copies at two different hours through a common print.
+          select * from one_posting qualify count(distinct nullif(printed_hour,-1)) over (partition by case_id,named_id)<=1
         ), its_prints as materialized (
-          select case_id,named_id,flow_id,currency from one_posting
-          union select case_id,named_id,named_id,currency from one_posting
+          select case_id,named_id,flow_id,currency from compatible
+          union select case_id,named_id,named_id,currency from compatible
         )
         select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
 
@@ -1664,10 +1683,11 @@ def _currency_twins(case_id):
     return db.q_raw(f"select flow_id,kept_id,currency from ({open_currency_twins_sql(int(case_id))})")
 
 
-def _asking_rows(case_id, flow_ids=None):
+def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
     from .table_amount_sign import CURRENCY_FIELD, OPEN_ROW, QUESTION
     from .table_cancellation_links import active_support_sql
+    from .table_question_scope import ALSO_OWNER, ALSO_SCALE, OWNER, SCALE
     # What one print of a posting asks is asked of the print that is kept, whichever was read first.
     if flow_ids is not None and not flow_ids:
         return []
@@ -1680,17 +1700,20 @@ def _asking_rows(case_id, flow_ids=None):
     # An unresolved cross-file return can change whether each payment counts. Ask it in this
     # revision only, without putting a later file's question in the original import journal.
     # The journal is read once, here; everything after starts from the few rows found.
+    extra = "table_question_" if dependencies else "table_question_also_"
     return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
                 case when uncertain then 'status'
                      else json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') end field,
+                json_exists(details_json,'$.{ALSO_OWNER}') or ({dependencies} and json_exists(details_json,'$.{OWNER}')) owner_open,
+                json_exists(details_json,'$.{ALSO_SCALE}') or ({dependencies} and json_exists(details_json,'$.{SCALE}')) scale_open,
                 json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
                 case when disposition='unresolved' then
                     try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again
             from import_records r left join (
                 select case_id,source_id,record_no,true uncertain,role='cited_rival' reopened from case_reversals
                 where not paired and role in ('clock_order','cited_rival')) using(case_id,source_id,record_no)
-            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"'))
+            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}'))
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
         ), twins as (
@@ -1701,12 +1724,12 @@ def _asking_rows(case_id, flow_ids=None):
             left join import_members m on m.case_id=p.case_id and m.source_id=a.source_id and m.member_path=a.member_path
             left join flow_sources l on l.case_id=p.case_id and l.source_id=a.source_id and l.source_row=a.record_no
             left join twins t on t.flow_id=l.flow_id
-            where {active_support_sql('p')}
+            where {active_support_sql('p')} and (a.field is not null or a.owner_open or a.scale_open)
         ), counted as materialized (
             select id from case_source_effective_flows(?)
             where id in (select flow_id from standing where disposition in ('imported','duplicate') or reopened)
         )
-        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,
+        select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,s.owner_open,s.scale_open,
             coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,
             case when s.reopened then 'counted' when s.disposition='unresolved' then 'pending'
                  when s.disposition='non_transaction' then 'left_out' else 'counted' end state
@@ -1749,7 +1772,41 @@ def _payments_of(case_id, flow_ids):
     return payments
 
 
-def open_questions(case_id, flow_ids=None):
+def independently_booked(case_id, flows):
+    """Payments stated in full by a different active original without a table doubt.
+
+    Only a registered link to this exact observation can support it. A copied
+    member, a similar number, or another print of the same question cannot.
+    """
+    from .table_amount_sign import DIRECTION_ASKED_BY, QUESTION
+    from .table_cancellation_links import active_support_sql
+    from .table_question_scope import OWNER, SCALE
+    if not flows:
+        return set()
+    return {row["flow_id"] for row in db.q_raw(f"""with shared as materialized (
+            select l.case_id,l.source_id,l.source_row,l.flow_id from flow_sources l
+            where l.case_id=? and l.flow_id in (select unnest(?::bigint[]))
+            qualify count(*) over (partition by flow_id)>1
+        ), records as materialized (
+            select l.flow_id,m.sha256,json_extract_string(r.details_json,'$.flow_sha256') facts,
+                json_extract_string(r.details_json,'$.{FIELD}') evidence,
+                json_exists(r.details_json,'$.{OWNER}') or json_exists(r.details_json,'$.{SCALE}')
+                    or json_exists(r.details_json,'$.{QUESTION}') or json_exists(r.details_json,'$.{DIRECTION_ASKED_BY}') uncertain,
+                json_extract_string(r.details_json,'$.source_account_column') own_column
+            from shared l join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            join import_sources p on p.case_id=l.case_id and p.source_id=l.source_id
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            where r.disposition in ('imported','duplicate') and {active_support_sql('p')} and {_UNPAIRED}
+        )
+        select distinct a.flow_id from records a join records b on b.flow_id=a.flow_id and b.sha256<>a.sha256 and b.facts=a.facts
+        join flows f on f.case_id=? and f.id=a.flow_id
+        where a.uncertain and not b.uncertain and b.own_column not in ('','文件名','工作表名')
+          and json_extract_string(b.evidence,'$.kind')='financial'
+          and json_extract_string(b.evidence,'$.row.self_account')=f.self_account
+          and json_extract_string(b.evidence,'$.row.currency')=f.currency""", [case_id, sorted(flows), case_id])}
+
+
+def open_questions(case_id, flow_ids=None, *, dependencies=False):
     """The rows whose registered question nothing has answered yet, whatever was done with them meanwhile.
 
     One list for every reader: the yellow dots, the case's groups to decide and
@@ -1763,13 +1820,16 @@ def open_questions(case_id, flow_ids=None):
     where the table prints a waiting row twice (table_restorations.copies) is it
     the question of its first print while that waits: the answer given there
     settles both.
-    ``flow_ids``: only these records.
+    ``flow_ids``: only these records. With ``dependencies``, include the
+    payments whose amounts follow a single question for their original
+    table. Only the totals need these, never the count of questions.
     """
-    rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids})
+    rows = _asking_rows(case_id, None if flow_ids is None else {int(value) for value in flow_ids}, dependencies=dependencies)
     payments = _payments_of(case_id, {row["flow_id"] for row in rows if row["state"] == "counted"})
     # The counterpart is asked about whether or not it is among ``flow_ids``.
     others = frozenset().union(*(others for _, others in payments.values()))
-    asking = {row["flow_id"] for row in (rows if flow_ids is None else _asking_rows(case_id, others))}
+    opposite = rows if dependencies and flow_ids is None else _asking_rows(case_id, others, dependencies=True)
+    asking = {row["flow_id"] for row in opposite}
     waiting = {(row["source_id"], row["member_path"], row["source_row"]) for row in rows
                if row["state"] == "pending" and row["field"] == "direction"}
     found = []
@@ -1782,40 +1842,68 @@ def open_questions(case_id, flow_ids=None):
                 continue
         elif row["flow_id"] is not None:
             fact = str(row["flow_id"])
-        found.append({**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": row["field"] or "",
-                      "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact})
+        fields = [row["field"]] if row["field"] else []
+        if row["owner_open"] and "account" not in fields:
+            fields.append("account")
+        if row["scale_open"] and "unit" not in fields:
+            fields.append("unit")
+        for field in fields:
+            found.append({**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": field,
+                          **({"scoped": True} if dependencies and field == "account" and row["owner_open"] else {}),
+                          "flow_id": None if row["flow_id"] is None else str(row["flow_id"]), "fact": fact})
     return found
 
 
 def directions_asked_elsewhere(case_id, questions):
-    """The counted records whose direction an open question put at another row of their table decides as well: a table asks
+    """The counted records whose direction or ownership a question at another row of their table decides as well: a table asks
     once, at one row, and each row that follows its answer names it (``table_amount_sign.DIRECTION_ASKED_BY``). An answer that
     turns the asking row leaves the rows that still name it open: they were read the way it denies. A record is
     settled where the counterparty's own ledger states the payment. ``questions``: ``open_questions`` of the case."""
-    from .table_amount_sign import DIRECTION_ASKED_BY, TURNED_ANSWER_CONVENTION
+    return set(asked_elsewhere(case_id, questions))
+
+
+def asked_elsewhere(case_id, questions):
+    """Keep the original meaning of a pointer. A direction can turn a payment. Rejecting its owner can remove it."""
+    from .table_amount_sign import DIRECTION_ASKED_BY, QUESTION, TURNED_ANSWER_CONVENTION
     from .table_cancellation_links import active_support_sql
-    asked = [item for item in questions if item["state"] in ("counted", "pending") and item["field"] in ("direction", "orientation")]
+    # A new ownership scope already names its exact members. Only older
+    # ownership questions need the single pointer shared with direction.
+    asked = [item for item in questions if not item.get("scoped") and item["state"] in ("counted", "pending")
+             and item["field"] in ("direction", "orientation", "account")]
     if told := _row_directions(case_id)[1]:
         asked += [{**row, "flow_id": None} for row in db.q_raw("""select source_id,record_no from import_records where case_id=?
             and (source_id,record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))
             and json_extract_string(details_json,'$.sign_convention')=?""",
             [case_id, [row["source_id"] for row in told], [row["record_no"] for row in told], TURNED_ANSWER_CONVENTION])]
     if not asked:
-        return set()
-    found = {row["flow_id"] for row in db.q_raw(f"""with asked as materialized (
-            select distinct r.source_id,r.member_path,r.source_row from import_records r where r.case_id=?
+        return {}
+    found = {row["flow_id"]: "account" if row["ownership"] else "direction" for row in db.q_raw(f"""with asked as materialized (
+            select distinct r.source_id,r.member_path,r.source_row,
+                json_extract_string(r.details_json,'$.{QUESTION}') question,
+                json_extract_string(r.details_json,'$.source_account_column') owner_cell,
+                json_extract_string(json_extract_string(r.details_json,'$.table_structure_basis'),'$.own_account') origin,
+                json_extract_string(json_extract_string(r.details_json,'$.{FIELD}'),'$.header_scope') header
+            from import_records r where r.case_id=?
                 and (r.source_id,r.record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))
         ), following as materialized (
-            select r.source_id,r.record_no from import_records r join asked a on a.source_id=r.source_id and a.member_path=r.member_path
+            select r.source_id,r.record_no,coalesce(json_extract_string(a.question,'$.field')='account',false) ownership
+            from import_records r join asked a on a.source_id=r.source_id and a.member_path=r.member_path
                 and a.source_row=try_cast(json_extract_string(r.details_json,'$.{DIRECTION_ASKED_BY}') as bigint) and a.source_row<>r.source_row
             where r.case_id=? and r.source_id in (select source_id from asked) and contains(r.details_json,'"{DIRECTION_ASKED_BY}"')
                 and r.disposition in ('imported','duplicate')
-        ) select distinct l.flow_id from following f join import_sources p on p.case_id=? and p.source_id=f.source_id
+                and (json_extract_string(a.question,'$.field') is distinct from 'account' or (
+                     try_cast(json_extract_string(a.question,'$.table') as bigint) between 1 and least(a.source_row,r.source_row)-1
+                     and (a.header is null or a.header=json_extract_string(a.question,'$.table'))
+                     and a.owner_cell=json_extract_string(r.details_json,'$.source_account_column')
+                     and coalesce(json_extract_string(json_extract_string(r.details_json,'$.{FIELD}'),'$.header_scope')
+                                      =json_extract_string(a.question,'$.table'),
+                                  a.origin=json_extract_string(json_extract_string(r.details_json,'$.table_structure_basis'),'$.own_account'))))
+        ) select l.flow_id,bool_or(f.ownership) ownership from following f join import_sources p on p.case_id=? and p.source_id=f.source_id
             join flow_sources l on l.case_id=p.case_id and l.source_id=f.source_id and l.source_row=f.record_no
-            where {active_support_sql('p')} and l.flow_id in (select id from case_source_effective_flows(?))""",
+            where {active_support_sql('p')} and l.flow_id in (select id from case_source_effective_flows(?)) group by l.flow_id""",
         [case_id, [item["source_id"] for item in asked], [item["record_no"] for item in asked], *[case_id] * 3])}
-    asking = {int(item["flow_id"]) for item in asked if item["flow_id"] is not None} | found
-    return {flow for flow, (_, others) in _payments_of(case_id, found).items() if not others - asking}
+    asking = {int(item["flow_id"]) for item in questions if item["state"] == "counted"} | found.keys()
+    return {flow: found[flow] for flow, (_, others) in _payments_of(case_id, found).items() if not others - asking}
 
 
 _ROW_DIRECTIONS = {}   # Last rows read for each case, by database, case and committed revision.
@@ -1937,7 +2025,7 @@ def open_row_totals(rows):
 def question_counts(questions, key="currency"):
     """How many questions, each payment's once, by ``key`` (a currency is "" where none is stated)."""
     counts = {}
-    for item in {item["fact"]: item for item in reversed(questions)}.values():
+    for item in {(item["fact"], item[key] if key == "field" else None): item for item in reversed(questions)}.values():
         counts[item[key]] = counts.get(item[key], 0) + 1
     return counts
 
@@ -2112,6 +2200,7 @@ def direction_question_note(case_id, flow_id):
 
 def _question_note(case_id, flow_id):
     from .table_amount_sign import QUESTION, valid_question
+    from .table_question_scope import ALSO_OWNER, ALSO_SCALE
     asked = open_questions(case_id, [flow_id])
     suspect = reversal_suspect_note(case_id, flow_id) or _doubtful_card_note(case_id, flow_id)
     own = own_transfer_note(case_id, flow_id)
@@ -2119,7 +2208,8 @@ def _question_note(case_id, flow_id):
         return own or suspect
     [row] = db.q_raw("select source_row,details_json from import_records where case_id=? and source_id=? and record_no=?",
                      [case_id, asked[0]["source_id"], asked[0]["record_no"]])
-    encoded = json.loads(row["details_json"]).get(QUESTION)
+    details = json.loads(row["details_json"])
+    encoded = details.get(QUESTION)
     if not valid_question(encoded):
         return suspect
     question = json.loads(encoded)
@@ -2131,8 +2221,11 @@ def _question_note(case_id, flow_id):
         reason, own = reason.removesuffix("，已照常计入"), own.split("：", 1)[-1]
         reason = reason.replace("计入", "记录")
     counted = own.rstrip("。") if own else "本行已照常计入资金统计" if asked[0]["state"] == "counted" else "本行未计入资金统计"
+    extra = "".join(f"{other['reason']}。规则未能认定{_subject(other['field'])}，待判定。"
+                    for key in (ALSO_OWNER, ALSO_SCALE) if key in details and valid_question(details[key])
+                    for other in [json.loads(details[key])])
     return (f"原第 {row['source_row']} 行：{cells}。{reason}。"
-            f"规则未能认定{_subject(question.get('field'))}，待判定；{counted}。{suspect or ''}")
+            f"规则未能认定{_subject(question.get('field'))}，待判定；{counted}。{extra}{suspect or ''}")
 
 
 def own_transfer_note(case_id, flow_id):

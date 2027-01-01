@@ -22,7 +22,8 @@ the model's queries) takes the split from here: ``confirmed`` + ``open`` = what 
 *   In one direction, a payment that may be one with a payment of the other direction is open; so is one beside a payment
     that names no currency.
 *   A counted row whose own registered question is open (``source_ledger.open_questions``) is open where the answer
-    changes the sum: whether money moved, or in which currency, everywhere; which way or whose, in an account's sums.
+    changes the sum: whether money moved, whether the statement belongs in the ledger, its scale and its currency
+    affect every selection. Direction alone affects an account's sums.
     So is a row that may be one payment with a row a reversal has taken back, and one whose direction the open question of another row of its table decides (``source_ledger.directions_asked_elsewhere``).
 *   While the statements of a case are being compared, or could not be, nothing is confirmed (``state``).
 """
@@ -35,7 +36,7 @@ from . import db
 from .lazy_value import lazy_value
 
 # Questions about a counted row that change the sum of any selection holding it; the others change an account's only.
-_OF_THE_MONEY = {"status", "currency"}
+_OF_THE_MONEY = {"status", "currency", "account", "unit"}
 _NONE = frozenset()
 _HELD = {}  # Last questions read for each case, by database, case and committed revision.
 
@@ -89,9 +90,18 @@ class Questions:
         copy_barriers = set()
         pairs.extend(((left,), (right,)) for left, right in same_side_pairs.indirect_amount_overlaps(
             case_id, pending, separations=copy_barriers))
-        questions = source_ledger.open_questions(case_id)
-        asked = dict.fromkeys(source_ledger.directions_asked_elsewhere(case_id, questions), "direction")
-        asked |= {int(item["flow_id"]): item["field"] for item in questions if item["state"] == "counted"}
+        questions = source_ledger.open_questions(case_id, dependencies=True)
+        asked = source_ledger.asked_elsewhere(case_id, questions)
+        for item in questions:
+            if item["state"] == "counted":
+                flow = int(item["flow_id"])
+                # A direction on this row cannot settle its table's amount.
+                if asked.get(flow) not in _OF_THE_MONEY or item["field"] in ("status", "currency"):
+                    asked[flow] = item["field"]
+        scoped = {flow for flow, field in asked.items() if field in ("account", "unit")}
+        for flow in source_ledger.independently_booked(case_id, scoped):
+            del asked[flow]
+        self.fields = asked.copy()
         # A reversal of another file took one of the two back: the other counts, and leaves with it if they are one payment.
         taken = {row["flow_id"] for row in db.q_raw(
             "select flow_id from case_reversals where case_id=? and paired and flow_id is not null", [case_id])}
