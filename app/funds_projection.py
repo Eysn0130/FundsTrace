@@ -604,16 +604,19 @@ def _plain_page(source_sql, params, page_size, offset, payload, financial):
     if (source_sql == "select * from source_visible_flows as flows where case_id = ?" and params == [case]
             and financial == Financial("select * from source_effective_flows as flows where case_id = ?", None,
                 "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case])):
+        ids = None
         source_sql = "select * from flows where case_id=?"
-    elif not (source_sql == f"""select * from flows where case_id={case}
+    elif (source_sql == f"""select * from flows where case_id={case}
             and id in (select unnest(?::bigint[]) union all select unnest(?::bigint[]))"""
-            and len(params) == 2 and params[1] == "[]" and financial == Financial(
+            and len(params) == 2 and isinstance(params[0], str) and params[1] == "[]" and financial == Financial(
                 f"""select * from {db.case_source_flows(case)}
             where id in (select unnest(?::bigint[])) and id not in (select unnest(?::bigint[]))""", None,
                 """select * from case_source_effective_flows(?)
             where id in (select unnest(?::bigint[])) and id in (select unnest(?::bigint[]))""", [case, params[0]])):
+        ids = params[0]
+    else:
         return None
-    if not scoped_flows.plain_listing(case):
+    if not scoped_flows.plain_listing(case, ids=ids):
         return None
     # No event, pending reference, fold or receipt can alter any of these observations.
     # Check even records outside the page and outside the selected counterparty.
@@ -623,21 +626,35 @@ def _plain_page(source_sql, params, page_size, offset, payload, financial):
             union all select 1 from same_side_folds where case_id=$1
             union all select 1 from covered_payments where case_id=$1 limit 1""", [case]):
         return None
-    ledger = db.q_raw(f"""with ordinary_facts as (
+    # Only a previously counted, small exact-counter block can share a materialized scan.
+    # For an entire case, keep two narrow streaming reads and fetch only the page's payload.
+    bounded = scoped_flows.bounded_counter(ids)
+    source = "_plain_matches" if bounded else f"({source_sql})"
+    totals = f"""with ordinary_facts as (
             select case_id,amount,currency,1::bigint observation_count,'unresolved' fact_status,
                 false fact_time_pending,false fact_pair_pending,false fact_joined,false fact_rest
-            from ({source_sql}) selected)
-        {_SUMMARY_TOTALS}""", params)
-    funds, selected, counts = _decode_summaries(ledger)
-    facts = db.q_raw(f"""select case_id,id,amount,currency,balance,
+            from {source} selected)
+        {_SUMMARY_TOTALS}"""
+    order = transaction_time.sql_order()
+    columns = "case_id,id,trade_time,trade_time_utc,amount,currency,balance"
+    page = f"""select {columns},
             null::varchar fact_pending_reference,null::boolean fact_time_pending,false fact_pair_pending,
             false fact_single_posting,'unresolved' fact_status,null::varchar fact_event_id,
             1::bigint observation_count,[cast(id as varchar)] observation_ids,
             amount observation_amount,currency observation_currency,balance observation_balance,
             null::bigint fact_rep_id,null::varchar mirror_role,null::bigint mirror_peer_id,
             null::varchar same_side_role,null::bigint same_side_kept_id
-        from ({source_sql}) selected order by {transaction_time.sql_order()} limit ? offset ?""",
-        [*params, page_size, offset])
+        from (select {columns} from {source} selected order by {order} limit ? offset ?) paged"""
+    if bounded:
+        [result] = db.q_raw(f"""with _plain_matches as materialized (
+                select {columns} from flows where case_id=? and id in (select unnest(?::bigint[])))
+            select (select list(t) from ({totals}) t) totals,
+                (select list(p order by {order}) from ({page}) p) facts""", [case, ids, page_size, offset])
+        ledger, facts = result["totals"], result["facts"] or []
+    else:
+        ledger = db.q_raw(totals, params)
+        facts = db.q_raw(f"{page} order by {order}", [*params, page_size, offset])
+    funds, selected, counts = _decode_summaries(ledger)
     rows = _page_rows(source_sql, params, facts, False, (scoped_flows.plain_page_sql(), [case]))
     return LedgerPage(rows, selected["cnt"], funds, selected, len(counts))
 

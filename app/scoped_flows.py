@@ -95,7 +95,25 @@ _MAPPING_TABLES = ("counterparty_copies", "resolved_endpoints", "flow_source_car
 _MAPPED = " union all ".join(f"select 1 from {name} where case_id=$1" for name in _MAPPING_TABLES)
 
 
-def plain_listing(case_id):
+class _CounterIds(str):
+    """One bounded exact-counter result. Only a routing hint, never a substitute for the snapshot checks."""
+
+    __slots__ = ()
+
+
+def bounded_counter(ids):
+    """Only an exact filter's single, small counted block, including an empty match."""
+    from .funds_projection import _COUNTED_BY_IDS
+    return isinstance(ids, _CounterIds) and (ids == "[]" or ids.count(",") < min(_COUNTED_BY_IDS, LARGEST_PART))
+
+
+def _fits_one_part(case_id):
+    from . import db
+    [size] = db.q_raw("select count(*) n from flows where case_id=?", [case_id])
+    return size["n"] <= LARGEST_PART
+
+
+def plain_listing(case_id, *, ids=None):
     """Can this snapshot read every record as both visible and financial, with no account lookups?
 
     source_effective_sql only removes cancellations, paired reversals, nonfinancial ledger
@@ -105,12 +123,14 @@ def plain_listing(case_id):
     from . import db
     if not db.in_read_snapshot() or db.snapshot_tables() or os.environ.get("FUNDS_TRACE_PLAIN_LISTING", "1") != "1":
         return False
-    # One listing statement must never combine more rows than found() ordinarily asks for at once.
-    if db.q_raw(f"""select 1 where (select count(*) from flows where case_id=$1)>$2
-            union all select 1 from import_records where case_id=$1 and disposition='cancelled'
+    # Other projected filters have the same selection SQL once found() has run.
+    # Keep their previous whole-case limit. An unfiltered page needs no ID block.
+    if ids is not None and not bounded_counter(ids) and not _fits_one_part(case_id):
+        return False
+    if db.q_raw(f"""select 1 from import_records where case_id=$1 and disposition='cancelled'
             union all select 1 from case_reversals where case_id=$1 and paired
             union all select 1 from source_ledger_index where case_id=$1
-            union all {_MAPPED} limit 1""", [case_id, LARGEST_PART]):
+            union all {_MAPPED} limit 1""", [case_id]):
         return False
     return source_ledger.settled_flows_sql(case_id) == "flows"
 
@@ -140,6 +160,39 @@ _EXACT_COUNTER = (
     "false) counted from {flows} as flows where case_id = ? and ((payer_account = ? or payee_account = ?) "
     "or source_counter_account = ? or source_counter_id = ?))")
 
+_RAW_COUNTER = "from flows where case_id=? and (payer_account=? or payee_account=?)"
+
+
+def _counter_block(case_id, query, params):
+    """An exact, nonempty key can only lose raw matches when placeholder ends are blanked.
+
+    Prove an upper bound in the same read before materializing even the narrow matches.
+    A dense number keeps the original part-by-part reader, even if it is a placeholder.
+    """
+    from . import counterparty, db
+    from .funds_projection import _COUNTED_BY_IDS
+    raw = [case_id, params[1], params[1]]
+    [size] = db.q_raw(f"""select n,{counterparty.sql_is_placeholder('asked')} placeholder
+        from (select count(*) n {_RAW_COUNTER}), (select ?::varchar asked)""", [*raw, params[1]])
+    # Above the old case limit, only take a block small enough to count by ID.
+    if size["n"] > LARGEST_PART or (size["n"] > _COUNTED_BY_IDS and not _fits_one_part(case_id)):
+        return None
+    if size["placeholder"]:
+        # Its own side may still keep a placeholder. Ask the original question of both actual keys.
+        payer, payee = db.account_keys_sql(unmapped=True)
+        source = f"""(with matches as materialized (
+            select case_id,id,payer_account,payee_account,self_account,payer_name,payee_name,self_name
+            {_RAW_COUNTER})
+            select case_id,id,{payer} payer_account,{payee} payee_account,
+                '' source_counter_account,'' source_counter_id from matches f)"""
+        [part] = db.q_raw(query.replace("{flows}", source), [*params[:5], *raw, *params[5:]])
+    else:
+        # No raw end equal to this value can be cleared. Both source-only keys are empty.
+        [part] = db.q_raw(f"select string_agg(id,',') counted,null::varchar aside {_RAW_COUNTER}", raw)
+    if size["n"] <= _COUNTED_BY_IDS:
+        part["counted"] = _CounterIds(part["counted"] or "")
+    return [part]
+
 
 def found(case_id, query, params, view="effective_visible_flows"):
     """The rows of ``query`` over every record of the case, one part of the case after another: ``{flows}`` in it
@@ -149,17 +202,10 @@ def found(case_id, query, params, view="effective_visible_flows"):
     are wanted. What a record states does not depend on the others, so neither does which part it is found in."""
     from . import db
     if (view == "effective_visible_flows" and query == _EXACT_COUNTER and len(params) == 10
-            and params[1] and params == [case_id, *([params[1]] * 4)] * 2 and plain_listing(case_id)):
-        # With no mappings the only change is to blank a placeholder. The raw filter
-        # is therefore a superset for a nonempty number. Apply it before the placeholder
-        # expressions, then ask the original question of the actual keys.
-        payer, payee = db.account_keys_sql(unmapped=True)
-        source = f"""(with matches as materialized (
-            select case_id,id,payer_account,payee_account,self_account,payer_name,payee_name,self_name
-            from flows where case_id=? and (payer_account=? or payee_account=?))
-            select case_id,id,{payer} payer_account,{payee} payee_account,
-                '' source_counter_account,'' source_counter_id from matches f)"""
-        return db.q_raw(query.replace("{flows}", source), [*params[:5], case_id, params[1], params[1], *params[5:]])
+            and isinstance(params[1], str) and params[1] and params == [case_id, *([params[1]] * 4)] * 2
+            and plain_listing(case_id)):
+        if (block := _counter_block(case_id, query, params)) is not None:
+            return block
     rows = []
     for flows in _parts(case_id, view):
         rows += db.q_raw(query.replace("{flows}", flows), params)
@@ -199,6 +245,9 @@ def listed(parts):
     """One parameter for ``unnest(?::bigint[])`` from the comma-separated ids that ``found`` read, part by part.
 
     As text: of a million ids it takes the engine a tenth of the time to write and Python none to hold."""
+    parts = tuple(parts)
+    if len(parts) == 1 and isinstance(parts[0], _CounterIds):
+        return _CounterIds(f"[{parts[0]}]")
     return "[" + ",".join(filter(None, parts)) + "]"
 
 
