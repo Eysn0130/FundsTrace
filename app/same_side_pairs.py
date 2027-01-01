@@ -91,7 +91,8 @@ from .services.import_posting_overlap import vector_relation
 # v39 (the same day; v38 stands on another branch): the rows a page prints again are one question (``_of_one_page``).
 # v38 (the same day): asked about, too, are two own numbers that one row writes beside each other, 账号 and 主账号 (``_own_numbers_of_one_row``).
 # v44 rechecks both a repeated page and two numbers named on a single row.
-POLICY = "same-side-pending-v44"
+# v45: opposite marks at a stored midnight need compatible printed hours (_marked_otherwise).
+POLICY = "same-side-pending-v45"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -937,6 +938,39 @@ def _stored(case_id, flow_ids, paths):
                     [case_id, sorted(flow_ids), case_id, sorted(flow_ids), list(paths), case_id])
 
 
+def _opposite_marks(inward, outward, hours):
+    """Opposite marks in stable source order, and whether another possible partner contests a fold.
+
+    Only disjoint hours change the old one-to-one comparison. An unproved hour can meet any hour.
+    Check alternatives before assigning a partner so a disjoint row cannot take a competitor's place.
+    """
+    def grouped(side):
+        groups = defaultdict(list)
+        for row in side:
+            groups[hours.get(row["id"])].append(row)
+        return groups
+
+    left, right = grouped(inward), grouped(outward)
+    if not any(a != b for a in left if a is not None for b in right if b is not None):
+        for one, other in zip(inward, outward):
+            yield one, other, False
+        return
+
+    def rivals(hour, groups):
+        return sum(len(rows) for key, rows in groups.items() if hour is None or key in (None, hour)) > 1
+
+    # Oversize groups store no individual pairs for case_reversals. In a crowd keep one-to-one
+    # alignment within each compatible pair of hours, still weighing every rival on both sides.
+    compare = product if len(inward) + len(outward) <= GROUP_LIMIT else zip
+    for a, first in left.items():
+        for b, second in right.items():
+            if a is not None and b is not None and a != b:
+                continue
+            competing = rivals(a, right) or rivals(b, left)
+            for one, other in compare(first, second):
+                yield one, other, competing
+
+
 def _marked_otherwise(case_id):
     """``(full, partial, rows, turned)``: one posting that two files mark in opposite directions: one own account, time,
     amount and transaction number, and no file that lists both ways (a payment and its return share a number too).
@@ -944,8 +978,9 @@ def _marked_otherwise(case_id):
     ``full``: where the running balance of one file proves its direction (``table_amount_sign.RUNNING_BASIS``) and
     the other writes no balance or the same one, it is one payment in that direction (ruling of 2026-12-26); ``turned`` are the flows of
     the unproved one. ``partial``: without that proof each counts as its file writes it, and is asked, unless their balances
-    follow one another: a payment and its return."""
-    from . import table_amount_sign
+    follow one another: a payment and its return. Disjoint printed hours disprove the common time alone.
+    Which payment a reversal takes back is still decided by case_reversals."""
+    from . import same_side_clock_evidence, table_amount_sign
     from .services import import_reprints
     book = _book(case_id)
     slots = defaultdict(lambda: ([], []))
@@ -969,6 +1004,7 @@ def _marked_otherwise(case_id):
     found = {row["id"]: row for sides in slots.values() for side in sides for row in side}
     if not found:
         return set(), set(), {}, set()
+    hours = same_side_clock_evidence.hours(case_id, found, book)
     rows, confirmed = _rows(case_id, sorted(found)), _confirmed(case_id, found)
     told = defaultdict(list)
     for row in _stored(case_id, found, ("$.direction_basis", f"$.{table_amount_sign.ANSWER}")):
@@ -998,9 +1034,11 @@ def _marked_otherwise(case_id):
         # Every row must follow every other: which two are compared below is chosen by their cells alone.
         if all(follow(one, other) for one in inward for other in outward):
             continue
-        for one, other in zip(sorted(inward, key=lambda row: _stable(rows[row["id"]])), sorted(outward, key=lambda row: _stable(rows[row["id"]]))):
+        for side in (inward, outward):
+            side.sort(key=lambda row: _stable(rows[row["id"]]))
+        for one, other, competing in _opposite_marks(inward, outward, hours):
             pair = min(one["id"], other["id"]), max(one["id"], other["id"])
-            if one["other"] and other["other"] and one["other"] != other["other"]:
+            if competing or one["other"] and other["other"] and one["other"] != other["other"]:
                 partial.add(pair)
                 continue
             sure = [(here["id"], there["id"]) for here, there in ((one, other), (other, one)) if proved(here["id"])
