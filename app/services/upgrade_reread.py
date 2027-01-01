@@ -398,14 +398,16 @@ from .cases import ServiceError
 # 110  table-structure-reading-v30 retains printed hour bounds and marks clocks
 #      that cannot establish a point on the booked day (source-time-roles-v3).
 # 111  table-structure-reading-v31 recognizes the two named direction labels
-# and rechecks a bank-card title against the entire liability chain.
-REREAD_GENERATION = 111
+#      and rechecks a bank-card title against the entire liability chain.
+# 112  unit-statement-reading-v7 checks a change of amount scale beside a
+#      currency caption before the next transfer in the same region.
+REREAD_GENERATION = 112
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {111: "d9cdd881d2dae64d1c9d27f9b07aafbb"}
+READINGS_PINNED = {112: "2942654ac1da6cf8c20af9234bec9c69"}
 
 
 def readings_digest():

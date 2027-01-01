@@ -12381,11 +12381,55 @@ def _boundary_factor(value):
     return _UNIT.get(word.casefold())
 
 
+_CURRENCY_META = re.compile(r"(?:交易|结算)?(?:币种|币别|货币种类|货币类型|货币|幣種|幣別)(?:为|是)?[:=]?")
+
+
+def _unit_beside_currency(row):
+    """A declaration line may split either label and value across cells.
+
+    Only a complete unit and a complete currency declaration are metadata
+    here. Never take the unit from a payment, another subject or a free note.
+    Checking the currency itself remains the currency reader's job.
+    """
+    parts = []
+    for cell in row or ():
+        if not _cell_present(cell):
+            continue
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", _text(cell))).rstrip("。.")
+        if len(text) > 128:
+            return None
+        for part in re.split(r"[,;、]+", text):
+            if part:
+                parts.append(part)
+        if len(parts) > 4:
+            return None
+    if not 2 <= len(parts) <= 4:
+        return None
+    factor = None
+    currency = False
+    it = iter(parts)
+    for part in it:
+        if (_AMOUNT_UNIT_LABEL.fullmatch(part) or _CURRENCY_META.fullmatch(part)):
+            part += next(it, "")
+        if (label := _CURRENCY_META.match(part)):
+            if currency or _source_currency(part[label.end():]) not in _ISO_CURRENCIES:
+                return None
+            currency = True
+        else:
+            if factor is not None or not (scale := _boundary_factor(part)):
+                return None
+            factor = scale
+    return factor if currency else None
+
+
 def _unit_boundary(row):
     """A unit printed on a line of its own between transactions, not in a remark."""
     cells = (_text(cell) for cell in row or () if _cell_present(cell))
     text = unicodedata.normalize("NFKC", next(cells, "")).strip()
     second = next(cells, None)
+    if unit_statement_reading.version() >= 7 and (second is not None or re.search("[,;、]", text)):
+        if (bound := _unit_beside_currency(row)) is not None:
+            return bound
     if second is not None:
         # Never combine arbitrary cells or read a caption out of a posting.
         if (unit_statement_reading.version() < 6 or next(cells, None) is not None

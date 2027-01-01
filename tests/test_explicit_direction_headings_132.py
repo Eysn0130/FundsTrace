@@ -151,7 +151,7 @@ def test_a_new_direction_mapping_waits_for_an_explicit_review(client, make_case,
     summary = status(client, cid)
     # The automatic path may not add a mapped direction to a past
     # confirmation. See P5 and test_upgrade_reread's changed-map rule.
-    assert (summary["state"], summary["generation"]) == ("none", 111)
+    assert (summary["state"], summary["generation"]) == ("none", 112)
     [request] = summary["needs_review"]
     assert (request["source_id"], request["reason"]) == (source, "reread_needs_review")
     assert _records(cid, source) == stored
@@ -200,7 +200,7 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     expected = sum(Decimal(line[1]) for line in data[2:])
     summary = status(client, cid)
-    assert (summary["state"], summary["generation"]) == ("current", 111), summary
+    assert (summary["state"], summary["generation"]) == ("current", 112), summary
     assert summary["summary"]["by_currency"] == [{"currency": "CNY", "added": 7, "removed": 0, "changed": 0,
                                                  "added_amount": str(expected), "removed_amount": "0.00"}]
     assert receipt(client, cid, source) == saved["result"]
