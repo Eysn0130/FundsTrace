@@ -32,7 +32,7 @@ import anyio
 
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import case_derivation, diagnostics, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import table_amount_sign
+from app import owed_tables, table_amount_sign
 from app import table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
@@ -682,7 +682,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                                             _trial_members=trial_members, member_isolation=member_isolation,
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                                             narrative_decisions=narrative_decisions, amount_sign=amount_sign,
-                                            structure_reading=structure_reading, long_numbers=long_numbers,
+                                            structure_reading=structure_reading, long_numbers=long_numbers, source_name=source_name,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -2647,9 +2647,9 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
         for index, entry in enumerate(done, 1):
             names, result, found = entry
             others = set(notes) - set(found.get("notes", ()))
-            letters = set(table_archive.LETTER_NOTES.values())
-            if (found.get("defaulted") and others - letters
-                    or found.get("lone") and table_archive.LETTER_NOTES["pair"] in notes and others & letters):
+            letters, units = set(table_archive.LETTER_NOTES.values()), {note for note in others if note.startswith(table_archive.UNIT_NOTE)}
+            if (found.get("defaulted") and others - letters - units or units
+                    or found.get("lone") and others & letters):
                 if cancelled.is_set():
                     raise _PreviewCancelled()
                 _discard_ready([result["import_id"]])
@@ -3840,7 +3840,7 @@ def _reading_off(name, request):
     if name == return_interval.RECEIPT_KEY:
         return {"retry_balance": _retry_enabled(request)}
     if name == table_amount_sign.RECEIPT_KEY:
-        return {"amount_sign": False}
+        return {"amount_sign": table_amount_sign.session_read(request)}
     if name == table_import.BALANCE_READING_RECEIPT_KEY:
         return {"balance_reading": False}
     if name == long_number_reading.RECEIPT_KEY:
@@ -3896,6 +3896,8 @@ def _pending_readings(request):
     """The readings a session was not prepared under in their current version."""
     return [name for name, (version, _code) in _READING_GATES.items()
             if (_session_reading(request, name) != version
+                or name in (table_structure_reading.RECEIPT_KEY, table_amount_sign.RECEIPT_KEY)
+                and type(_session_reading(request, name)) is not int
                 or name == return_interval.RECEIPT_KEY and not _retry_enabled(request)
                 or name == statement_evidence.RECEIPT_KEY and not _explicit_statement(request))]
 
@@ -4461,6 +4463,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     receipt["table_summary"]["export_limit_suspects"] = cut
                 if limits := export_limits.query_limits(session["case_id"], import_id):
                     receipt["table_summary"]["query_limits"] = limits
+            if request.get(import_column_decision.ROWS):
+                from . import import_answers
+                import_answers.write(session["case_id"], import_id, request)
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
@@ -5986,9 +5991,17 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 when self_account=payee_account then 'in' end way from flows
                 where case_id=? and id in (select unnest(?::bigint[])) and payer_account is distinct from payee_account''',
                 [cid, [int(item['flow_id']) for item in items if item['flow_id'] is not None]])}
+            from . import import_answers, import_row_direction_answer
+            alike = {}
+            if any(owed_tables.asks_of_an_account(item['details'].get(table_import.table_amount_sign.QUESTION))
+                   or item['details'].get(table_import.table_amount_sign.ANSWER) for item in items):
+                alike = import_row_direction_answer.accounts_alike(cid, source_id, {member_path}, json.loads(session['request_json'] or '{}'))
             for item in items:
                 if (choice := table_import.table_amount_sign.choice(item['disposition'], item['details'], booked.get(item['flow_id']))) is not None:
-                    item['row_direction'] = choice
+                    accounts = len(alike.get((member_path, item['source_row']), ()))
+                    item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
+                if (whose := import_answers.account_choice(item['details'])) is not None:
+                    item['table_account'] = whose
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}

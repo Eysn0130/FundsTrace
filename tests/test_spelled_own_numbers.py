@@ -80,7 +80,7 @@ def test_a_batch_beside_two_accounts_of_one_mask_joins_nothing(client, make_case
 
 
 @pytest.mark.parametrize("one,other,cells,book", [
-    (NUMBER + "-CNY", NUMBER + "-USD", ({}, {}), {}),
+    (NUMBER + "-CNY", NUMBER + "-USD", ({}, {"currency": "USD"}), {}),
     (NUMBER, NUMBER + "-USD", ({}, {"currency": "USD"}), {}),
     (NUMBER, "000" + NUMBER, ({}, {"holder": "王五"}), {}),
     (NUMBER, "000" + NUMBER, ({}, {}), {"times": 2}),
@@ -103,6 +103,12 @@ def test_only_one_of_the_short_books_lacks_transaction_numbers(client, make_case
     left = [(NUMBER, _cells(_book(0, 8)))]
     right = [("000" + NUMBER, _cells(_book(0, 8, serial=lambda n: "")))]
     assert _case(client, make_case, *((right, left) if reverse else (left, right))) == (16, 8)
+
+
+def test_a_currency_the_own_number_names_against_its_column_waits(client, make_case):
+    """…-USD beside a currency column that says CNY: which of the two the sums are in is not said (2026-12-29)."""
+    files = [[(NUMBER + mark, _cells(_book(0, 8)))] for mark in ("-CNY", "-USD")]
+    assert _case(client, make_case, *files)[0] == 8
 
 
 def test_two_balances_that_differ_are_two_postings(client, make_case):

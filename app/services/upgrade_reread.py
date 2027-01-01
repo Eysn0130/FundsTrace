@@ -389,13 +389,17 @@ from .cases import ServiceError
 #      or closing a disputed currency. Retain v1 for replay and one-click return.
 # 107  return-interval-v2 considers a competing debit with overlapping printed
 #      precision even when the ledger repeats no header. V1 remains replayable.
-REREAD_GENERATION = 107
+# 108  table-structure-reading-v28, amount-sign-reading-v31 and posting-identity-v25 join
+#      independent account and header evidence, multi-row direction questions, debt statements
+#      and checks for competing columns without dropping the earlier reversal and unit evidence.
+#      v26 and v27 were used on separate branches. A frozen version is never renamed in place.
+REREAD_GENERATION = 108
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {107: "a16ef34c115c2edf2ee4e517ad065f0d"}
+READINGS_PINNED = {108: "7c7853e472dc51518700628211b384b0"}
 
 
 def readings_digest():

@@ -1,6 +1,7 @@
 """Money in and money out in two columns: both are read, or the rows wait; none is lost as a zero. Synthetic only."""
 import io
 from collections import Counter
+from decimal import Decimal
 
 import pytest
 
@@ -18,7 +19,7 @@ def table(first, second, moves=MOVES, *, empty="0.00", extra="", cells=()):
     """A small ledger; `cells` are the extra column's values."""
     balance, lines = 1000, [f"账号,交易日期,{first},{second},账户余额,对方账号,对方名称" + (f",{extra}" if extra else "")]
     for n, (one, two) in enumerate(moves):
-        balance += (float(one or 0) - float(two or 0)) if first in INS else (float(two or 0) - float(one or 0))
+        balance += (Decimal(one or 0) - Decimal(two or 0)) if first in INS else (Decimal(two or 0) - Decimal(one or 0))
         lines.append(f"6200990000000000001,2024-03-0{n + 1},{one or empty},{two or empty},{balance:.2f},600099000000000001{n},虚构{n}"
                      + (f",{cells[n]}" if extra else ""))
     return ("\n".join(lines) + "\n").encode()
@@ -146,6 +147,16 @@ def test_naming_one_of_two_unread_sums_leaves_the_rows_of_the_other_waiting(clie
     assert again.json()["table_summary"]["reason_counts"] == {"transaction_valid": 2, "missing_amount": 2}
 
 
+@pytest.mark.parametrize("version", [23, 24, 25, 26, 27, True])
+def test_each_recorded_reader_replays_the_actual_deposit_column(version):
+    plan = table_import.parse(io.BytesIO(table("存入金额", "转出金额")), suffix=".csv",
+                              _structure_reading=version, _source_name="sides.csv", _amount_sign=True)
+    accepted = [r["source_row"] for r in plan["records"] if r["disposition"] == "accepted"]
+    assert accepted == ([3, 5] if version == 23 else [2, 3, 4, 5])
+    assert sorted(Decimal(row["amount"]) for row in plan["rows"]) == (
+        [Decimal("5"), Decimal("40")] if version == 23 else [Decimal(x) for x in ("5", "25", "40", "100")])
+
+
 def _formerly(monkeypatch, client, case, raw):
     """The original imported as the program before `table-structure-reading-v24` read it."""
     from app import table_structure_reading
@@ -153,12 +164,23 @@ def _formerly(monkeypatch, client, case, raw):
     from test_ordinary_role_headers import _commit
 
     with monkeypatch.context() as old:
-        old.setattr(table_structure_reading, "both_sides", lambda: False)
+        # Recreate the former reader, not just the old pair check. V25 can
+        # also recognize both columns through the unseen-heading vocabulary.
+        parse = table_import.parse
+
+        def at_23(*args, **kwargs):
+            if kwargs.get("_structure_reading") is True:
+                kwargs["_structure_reading"] = 23
+            return parse(*args, **kwargs)
+
+        old.setattr(table_import, "parse", at_23)
         old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v23")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 81)
         old.setattr(imports, "_READING_GATES", {**imports._READING_GATES, "table_structure": (23, table_structure_reading.REPREVIEW)})
         view = preview(client, case, raw)
-        assert _commit(client, case, view)["stage"] == "done"
+        old_job = _commit(client, case, view)
+        assert old_job["stage"] == "done"
+        assert old_job["result"]["readings"]["table_structure"] == "table-structure-reading-v23"
     return view
 
 
@@ -214,7 +236,7 @@ def test_an_original_that_lacks_a_side_and_gains_it_not_by_itself_says_so(client
 def test_a_zero_row_whose_balance_moves_by_a_figure_beside_it_waits(client, make_case, heading, newest_first):
     """5.00 and 3.50 left the account; the third zero row writes a fee, and its balance stands still."""
     balance, rows = 1000, []
-    for n, (amount, beside, left) in enumerate([(100, "0.00", 100), (0, "5.00", 5), (40, "0.00", 40), (0, "7.00", 0), (0, "3.50", 3.5), (60, "2.00", 60)], 1):
+    for n, (amount, beside, left) in enumerate([(100, "0.00", 100), (0, "5.00", 5), (40, "0.00", 40), (0, "7.00", 0), (0, "3.50", Decimal("3.50")), (60, "2.00", 60)], 1):
         balance -= left
         rows.append(f"6200990000000000001,2024-03-{n:02d} 10:00:00,{amount}.00,借,{beside},{balance:.2f},600099000000000001{n}")
     raw = (f"账号,交易时间,交易金额,借贷标志,{heading},账户余额,对方账号\n" + "\n".join(rows[::-1] if newest_first else rows) + "\n").encode()
@@ -366,3 +388,73 @@ def test_a_sum_in_words_or_in_a_remark_on_the_other_side_speaks_against_a_zero(h
     raw = f"账号,交易日期,收入金额,对方账号,{heading}\n6200990000000000001,2024-03-01,0,6000990000000000011,{cell}\n6200990000000000001,2024-03-02,5.00,6000990000000000011,\n".encode()
     reasons = read(raw)["stats"]["reason_counts"]
     assert reasons["transaction_valid"] == 1 and ("zero_amount" in reasons) is not waits
+
+
+def _steps(balances, clocks, newest_first=False, figure="12.00"):
+    """10.00 in, 0.00 with a figure under 说明, 10.00 out, 5.00 in; the balances printed after each."""
+    import csv
+    rows = [["10.00", "收", "a"], ["0.00", "收", figure], ["10.00", "付", "a"], ["5.00", "收", "b"]]
+    rows = [[clock, "6200990000000000001", amount, way, balance, "6200880000000000019", said]
+            for clock, (amount, way, said), balance in zip(clocks, rows, balances)]
+    out = io.StringIO()
+    csv.writer(out).writerows([["交易时间", "本方账号", "交易金额", "收付标志", "余额", "对方账号", "说明"], *(rows[::-1] if newest_first else rows)])
+    plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    return len(plan["rows"]), [record["reason_code"] for record in plan["records"] if record["disposition"] != "accepted"]
+
+
+CLOCKS = {"clocks": [f"2026-05-01 08:01:0{n}" for n in range(1, 5)], "one second": ["2026-05-01 08:01:01"] * 4, "days only": ["2026-05-01"] * 4}
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+@pytest.mark.parametrize("clocks", CLOCKS)
+@pytest.mark.parametrize("balances, waits", [
+    (["110.00", "110.00", "100.00", "105.00"], False), (["110.00", "", "100.00", "105.00"], False), (["", "", "", ""], False),
+    (["110.00", "98.00", "88.00", "93.00"], True),  # By the figure of a remark, which proves nothing of its own.
+    (["110.00", "97.50", "87.50", "92.50"], True), (["110.00", "130.00", "120.00", "125.00"], True)])
+def test_a_zero_beside_which_the_balance_moves_waits(balances, waits, clocks, newest_first):
+    """The coordinator's ruling of 2026-12-29: a zero row passes only where the balance stays, or none is printed."""
+    assert _steps(balances, CLOCKS[clocks], newest_first) == (3, ["missing_amount" if waits else "zero_amount"])
+
+
+def test_a_missing_payment_beside_a_zero_row_makes_it_wait_only_on_its_own_side():
+    # The step is above the zero row: a payment is missing there, or the zero row moved it.
+    assert _steps(["110.00", "60.00", "50.00", "55.00"], CLOCKS["clocks"], figure="") == (3, ["missing_amount"])
+    # It is below: the balance of the zero row is the one before it.
+    assert _steps(["110.00", "110.00", "50.00", "55.00"], CLOCKS["clocks"], figure="") == (3, ["zero_amount"])
+    # 0.00 beside 0.00 stands for no balance where the payments go on across it, and for a balance where they don't.
+    assert _steps(["110.00", "0.00", "100.00", "105.00"], CLOCKS["clocks"]) == (3, ["zero_amount"])
+    assert _steps(["110.00", "0.00", "88.00", "93.00"], CLOCKS["clocks"]) == (3, ["missing_amount"])
+    assert _steps(["110.00", "0.00", "-10.00", "-5.00"], CLOCKS["clocks"]) == (3, ["missing_amount"])
+    # A clock out of order beside balances that go on as the rows stand.
+    odd = ["2026-05-01 08:01:01", "2026-05-20 08:01:01", "2026-05-01 08:01:03", "2026-05-01 08:01:04"]
+    assert _steps(["110.00", "110.00", "100.00", "105.00"], odd) == (3, ["zero_amount"])
+    assert _steps(["110.00", "98.00", "88.00", "93.00"], odd) == (3, ["missing_amount"])
+
+
+def _book(rows):
+    """[(clock, amount, way, balance)] of one account; the reasons of the rows that do not count."""
+    lines = ["交易时间,本方账号,交易金额,收付标志,余额,对方账号", *(f"{clock},6200990000000000001,{amount},{way},{balance},6200880000000000019" for clock, amount, way, balance in rows)]
+    plan = table_import.parse(io.BytesIO("\n".join(lines).encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
+    return len(plan["rows"]), [record["reason_code"] for record in plan["records"] if record["disposition"] != "accepted"]
+
+
+def test_a_lost_sum_waits_where_the_clock_of_its_row_is_out_of_order():
+    """Review of 50d4969b: the step was taken for the row the clock calls the later one, though that row's payment does not make it."""
+    ways = [("10.00", "收"), ("7.00", "付"), ("0.00", "付"), ("5.00", "收"), ("3.00", "付"), ("8.00", "收")]
+    for lost, reason in ((31, "missing_amount"), (0, "zero_amount")):
+        balance, rows = 100, []
+        for number, (amount, way) in enumerate(ways):
+            balance += (1 if way == "收" else -1) * int(Decimal(amount)) - (lost if number == 2 else 0)
+            rows.append([f"2026-05-01 08:0{number}:00", amount, way, f"{balance}.00"])
+        rows[1][0], rows[2][0] = rows[2][0], rows[1][0]
+        assert _book(rows) == (5, [reason])
+
+
+def test_balances_that_are_not_those_of_the_payments_beside_them_hold_no_zero_row():
+    """Two sub-accounts by turns: no step is explained by a payment beside it."""
+    held, rows = [1000, 50000], []
+    for number in range(12):
+        amount = 0 if number in (5, 8) else 11 + 3 * number
+        held[number % 2] += amount
+        rows.append((f"2026-05-01 08:{number:02d}:00", f"{amount}.00", "收", f"{held[number % 2]}.00"))
+    assert _book(rows) == (10, ["zero_amount"] * 2)

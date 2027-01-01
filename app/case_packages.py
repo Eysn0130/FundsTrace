@@ -1860,6 +1860,10 @@ def _table_journals(check, paths, unlike, sealed, kept_sides):
                 if isinstance(details, dict) and any(field in details and not sign.valid_question(details[field])
                                                      for field in (sign.QUESTION, sign.PARTY_FIELD)):
                     _invalid("收付方向待决问题无效")
+                if isinstance(details, dict) and sign.DIRECTION_ASKED_BY in details and not re.fullmatch(r"[1-9]\d{0,8}", str(details[sign.DIRECTION_ASKED_BY])):
+                    _invalid("代为提问的原行无效")
+                if isinstance(details, dict) and sign.USER_ANSWERS in details and not sign.valid_answers(details[sign.USER_ANSWERS]):
+                    _invalid("用户对本表的回答无效")
                 if isinstance(details, dict) and sign.ANSWER in details and not sign.answered(details[sign.ANSWER]):
                     _invalid("用户指定的收付方向无效")
                 if isinstance(details, dict) and sign.OPEN_ROW in details and sign.open_facts(details[sign.OPEN_ROW]) is None:

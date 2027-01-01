@@ -300,17 +300,38 @@ def test_business_context_is_not_filtered_as_identity(heading):
 
 @pytest.mark.parametrize("heading,role", [("交易摘要信息", "summary"), ("辅助通道信息", "channel")])
 @pytest.mark.parametrize("posted,with_balance,accepted", [(False, False, 0), (True, False, 1)])
-@pytest.mark.usefixtures("former_amount_sign_reading")  # It held a row whose status it could not read.
+@pytest.mark.usefixtures("former_amount_sign_reading", "remark_headings_left_open")  # Replay both former readings.
 def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_blocked(
         client, make_case, models, posted, with_balance, accepted, heading, role):
     _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted, with_balance, accepted, heading, role)
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("heading,role", [("交易摘要信息", "summary"), ("辅助通道信息", "channel")])
 @pytest.mark.parametrize("posted", [False, True])
 @pytest.mark.parametrize("with_balance", [False, True])
 def test_a_status_nobody_can_read_blocks_no_row_and_no_question_of_a_note(client, make_case, models, posted, with_balance, heading, role):
     _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted, with_balance, 4, heading, role)
+
+
+def test_a_recognized_summary_needs_no_model_even_beside_an_opaque_status(client, make_case, models):
+    from test_import_summary_agreement import _ledger
+    from test_folder_evidence import complete
+
+    seen, _ = models
+    texts = ["货款", "代发工资", "水电费", "交通费"]
+    rows = _ledger("交易摘要信息", texts).decode().splitlines()
+    raw = ("\n".join(row + (",交易状态" if not pos else ",尚未判明")
+                     for pos, row in enumerate(rows)) + "\n").encode()
+    cid = make_case()
+    view = preview(client, cid, raw)
+    assert view["mapping"]["summary"] == "交易摘要信息"
+    assert import_queue.settle(client.app, 20) and not seen
+    job = complete(client, cid, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == len(texts)
+    assert [row["summary"] for row in db.q_raw(
+        "select summary from flows where case_id=? order by trade_time", [cid])] == texts
+    assert not seen
 
 
 def _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted, with_balance, accepted, heading, role):

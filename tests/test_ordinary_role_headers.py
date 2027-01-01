@@ -30,7 +30,7 @@ UNPROVED = {
     # v6 (user ruling of 2026-12-16): a joined own account/card column is read value
     # by value (tests/test_own_identity_headings.py); a product number still is not.
     1: ("产品号",),
-    2: ("对方账号或卡号",),
+    2: (),
     5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
     6: ("对方户名2", "对方客户名备注"),
 }
@@ -175,7 +175,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v26"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v28"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -783,6 +783,7 @@ def test_new_holder_rule_cannot_break_an_existing_role_tie(client, make_case, or
 
 def _v4_reader(old):
     old.setattr(table_structure_reading, "summary_descriptions", lambda: False)
+    old.setattr(table_structure_reading, "remark_columns", lambda: False)  # Read 摘要描述 too, since v26.
     old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v4")
     old.setattr(upgrade_reread, "REREAD_GENERATION", 17)
     old.setitem(imports._READING_GATES, "table_structure", (4, table_structure_reading.REPREVIEW))
@@ -893,7 +894,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v26"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v28"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]
