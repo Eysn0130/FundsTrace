@@ -273,7 +273,7 @@ def _ended_candidates(case_id, ended, reopened):
             matched = [row for row in printed
                        if endpoints.print_identity(row) == endpoints.print_identity(leg)
                        and scopes.get(row["id"]) and all(
-                           link.get("book") == leg["book"] and (link["role"] == "reversal") == (leg["role"] == "reversal")
+                           _printed_book(row, link) == leg["book"] and (link["role"] == "reversal") == (leg["role"] == "reversal")
                            and link.get("clock_cells") == endpoints._clock_cells(leg["clock_cells"])
                            for link in scopes[row["id"]])]
             if len(matched) == 1:
@@ -650,6 +650,14 @@ def _ended_links(case_id, observations, *, questions=None, intermediate=(), comp
             for fid, rows in links.items() if fid not in refused}
 
 
+def _printed_book(row, link):
+    # A bare two-party statement may have no owner. Match only the
+    # declarations it actually printed, both when locating a copy and
+    # when verifying the pair. An empty book never supplies an owner.
+    return link.get("book") or {**endpoints.NO_BOOK, "own": row["self_account"] or "", "bank": link["scope"] or "",
+                                "card": link["card"] or "", "post": link["post"]}
+
+
 def _scoped_match(payment, back, links, steps):
     """Every independent print must agree. A missing leg can only be the verified journal partner."""
     if "held" not in payment and set(map(_file, links.get(payment["id"], ()))) & set(map(_file, links.get(back["id"], ()))):
@@ -662,9 +670,7 @@ def _scoped_match(payment, back, links, steps):
         copies = links.get(row["id"])
         if not copies or any((link["role"] == "reversal") != (row is back) for link in copies):
             return False
-        books = [link.get("book") or {**endpoints.NO_BOOK, "own": row["self_account"] or "", "bank": link["scope"] or "",
-                                      "card": link["card"] or "", "post": link["post"]}
-                 for link in copies]
+        books = [_printed_book(row, link) for link in copies]
         if any(book != books[0] for book in books[1:]):
             return False
         if "held" in row and (books[0] != row["held"]["book"]
