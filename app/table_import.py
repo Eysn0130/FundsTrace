@@ -13696,6 +13696,34 @@ def _certain_times(row, candidates):
                              if field in candidates}}
 
 
+def _explicit_transaction_time(row, candidates, compact=False):
+    """Which row itself supplied a transaction timestamp, including an explicit midnight."""
+    return any(item.get("time_role") == "transaction" and _text(value := _value(row, item))
+               and (_time(value, compact_dated_clock=compact and not item.get("time_format")) is not None
+                    and not _date_only(value)
+                    or table_time_formats.source_time_value(_text(value))["basis"] == "explicit_offset")
+               for item in candidates.get("trade_time", ()))
+
+
+def _clock_note_candidates(row, candidates):
+    """Apply the same precedence to the note as to the amount-bearing row.
+
+    Preserve the original candidate set for raw evidence and for replay.
+    An independent business or posting clock is not a damaged transaction.
+    """
+    if not table_structure_reading.transaction_clock_authority() or not _explicit_transaction_time(row, candidates):
+        return candidates
+    tier = any(item.get("region_source_role") == "transaction_time" for item in candidates.get("trade_time", ()))
+
+    def included(item):
+        role = item.get("time_role")
+        return (role not in _NOT_THE_TRANSACTION and (not tier or role == "transaction")
+                and (role != "unspecified" or item.get("time_corroborates")))
+
+    return {**candidates, **{field: [x for x in candidates[field] if included(x)]
+                            for field in ("time_part", "trade_time") if field in candidates}}
+
+
 def _unread_clock(row, candidates):
     """The figures a row writes as its clock that nobody can read, where it counts by its day alone, else ""."""
     for field in ("time_part", "trade_time"):
@@ -14096,11 +14124,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             time_candidates = {field: list(items) for field, items in candidates.items()}
             tier_transaction = any(item.get("region_source_role") == "transaction_time"
                                    for item in candidates.get("trade_time", ()))
-            explicit_transaction = any(item.get("time_role") == "transaction" and _text(_value(row, item))
-                and (_time(_value(row, item), compact_dated_clock=compact_dated_clock and not item.get("time_format")) is not None
-                     and not _date_only(_value(row, item))
-                     or table_time_formats.source_time_value(_text(_value(row, item)))["basis"] == "explicit_offset")
-                for item in candidates.get("trade_time", []))
+            explicit_transaction = _explicit_transaction_time(row, candidates, compact_dated_clock)
             transaction, posting, explicit_zone = False, False, False
             for field in ("trade_time", "time_part"):
                 selected = []
@@ -20425,8 +20449,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # A standalone event declaration selects v71 after decoding. That
     # profile pauses structural changes, retaining the fixed field roles.
     scoped_ends = (sign_reading and amount_sign is True and return_interval.version() >= 4
-                   and (table_structure_reading.active() is True or profile == VOUCHER_REFERENCE_EVIDENCE_PROFILE
-                        and table_structure_reading._FIXED.get() is True))
+                   and (table_structure_reading.event_words() or profile == VOUCHER_REFERENCE_EVIDENCE_PROFILE
+                        and table_structure_reading._FIXED.get() in (True, 33)))
     if scoped_ends:
         from . import two_ended_reversals
     words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
@@ -21766,19 +21790,21 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # Ruling P1: the record names the column that gave its day (L11).
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
                 bound_clock = parsed_details.pop("_day_bound_clock", None)
+                note_clocks = (_clock_note_candidates(row, candidates) if structure and result is not None
+                               and result["trade_time"].time() == dt.time.min else candidates)
                 if bound_clock:
                     structure_notes.update(bound_clock.notes)
                     if bound_clock.question and disposition == "accepted":
                         details[table_structure_reading.TIME_QUESTION_FIELD] = json.dumps(
                             bound_clock.question, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 elif (structure and table_structure_reading.clocks_and_parties() and result is not None and not result.get("trade_time_utc")
-                        and result["trade_time"].time() == dt.time.min and (unread := _unread_clock(row, candidates))):
+                        and result["trade_time"].time() == dt.time.min and (unread := _unread_clock(row, note_clocks))):
                     structure_notes["clock"] = f"原表的时刻「{unread}」认不出，本行按日期计入，时刻不明"
                 elif (structure and table_structure_reading.clocks_and_parties() and result is not None
-                        and result["trade_time"].time() == dt.time.min and (booked := _booked_clock(row, candidates))):
+                        and result["trade_time"].time() == dt.time.min and (booked := _booked_clock(row, note_clocks))):
                     structure_notes["clock"] = f"原表的「{booked}」是入账类时刻，不是交易时刻，本行按日期计入，时刻不明"
                 elif (structure and table_structure_reading.clocks_and_parties() and result is not None and posted is None
-                        and result["trade_time"].time() == dt.time.min and (beside := _day_beside_clock(row, candidates))[0]):
+                        and result["trade_time"].time() == dt.time.min and (beside := _day_beside_clock(row, note_clocks))[0]):
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[beside[0]['index']], profile))}"
                     structure_notes["clock"] = f"原表的时刻「{beside[1]}」没有写日期，与入账类日期不一定同日，本行按日期计入，时刻不明"
                 # An unused posting clock and an unreadable clock also cannot authorize a time of day
@@ -22303,7 +22329,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             from . import time_precision
                             if time_precision.writes_seconds(
                                     {"time_evidence": details["source_time_evidence"], "time_evidence_limited": limited},
-                                    stamp=stamp):
+                                    stamp=stamp, selected=table_structure_reading.transaction_clock_authority()):
                                 if account_row:
                                     account_row["interval_seconds"] = True
                                 else:

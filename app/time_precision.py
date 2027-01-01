@@ -13,6 +13,25 @@ from . import db, table_import, table_time_formats, transaction_time
 CHUNK = 4096
 
 
+def transaction_cells(proof):
+    """Use only clocks eligible to establish this transaction's precision.
+
+    A timestamp in 业务时间 can be a separate business event. Keep it in
+    the journal, without borrowing its seconds or offset. A split date
+    and clock and a registered corroborating timestamp remain eligible.
+    """
+    cells = [e for e in proof.get("values", ()) if e["role"] in {"transaction", "unspecified"}]
+    if len(cells) <= 1 or not any(e["role"] == "unspecified" for e in cells):
+        return cells
+    if not any(e["role"] == "transaction" and isinstance(raw := e.get("raw"), str)
+               and (e.get("basis") == "explicit_offset"
+                    or table_import._time(raw, compact_dated_clock=True) is not None and not table_import._date_only(raw)
+                    or table_import._DAY_HOUR.fullmatch(raw)) for e in cells):
+        return cells
+    return [e for e in cells if e["role"] == "transaction"
+            or table_import._norm(e.get("column", "")) in table_import._TIME_CORROBORATION_HEADERS]
+
+
 def bounded_hour(trade_time, locator):
     """Hour of a v30 day marker, rechecked against its own cells. Never infer one from a supplied stamp."""
     stamp = transaction_time.parsed(trade_time)
@@ -23,7 +42,7 @@ def bounded_hour(trade_time, locator):
     proof = json.loads(raw)
     if proof["policy"] != table_time_formats.DAY_BOUND_POLICY or not proof["ordinary_time_role"]:
         return None
-    cells = [cell for cell in proof["values"] if cell["role"] in {"transaction", "unspecified"}]
+    cells = transaction_cells(proof)
     if (proof["ordinary_time_role"] not in {cell["role"] for cell in cells}
             or len({cell["column_index"] for cell in proof["values"]}) != len(proof["values"])
             or any(cell["basis"] != "source_wall_clock" for cell in cells)):
@@ -112,7 +131,7 @@ def of(trade_time, locator):
     evidence = json.loads(locator.get("time_evidence") or "{}")
     if evidence.get("policy") == table_time_formats.DAY_BOUND_POLICY:
         return unproved_clock
-    entries = [entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
+    entries = transaction_cells(evidence)
     if not entries:
         return unproved_clock
     if all(table_import._date_only(entry["raw"]) for entry in entries):
@@ -171,8 +190,8 @@ def _written_columns(locator, pattern):
     proof = json.loads(locator.get("time_evidence") or "{}")
     if proof.get("policy") == table_time_formats.DAY_BOUND_POLICY:
         return set()
-    return {entry["column_index"] for entry in proof.get("values", ())
-            if entry["role"] in {"transaction", "unspecified"} and not table_import._date_only(entry["raw"])
+    return {entry["column_index"] for entry in transaction_cells(proof)
+            if not table_import._date_only(entry["raw"])
             and re.search(pattern, entry["raw"].strip())}
 
 
@@ -290,7 +309,7 @@ def evidence(case_id, ids):
     return found
 
 
-def writes_seconds(locator, *, stamp=None):
+def writes_seconds(locator, *, stamp=None, selected=True):
     """Does the retained transaction clock explicitly carry seconds?
 
     A compact digit string can also be a date, reference or account. Only
@@ -303,7 +322,8 @@ def writes_seconds(locator, *, stamp=None):
     evidence = json.loads(raw)
     if evidence.get("policy") == table_time_formats.DAY_BOUND_POLICY:
         return False
-    entries = [entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
+    entries = (transaction_cells(evidence) if selected else [
+        entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}])
     if any(not isinstance(entry.get("raw"), str) or _SECONDS.search(entry["raw"]) for entry in entries):
         return True
     if stamp is None or len(entries) != 1:

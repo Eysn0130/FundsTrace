@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v33).
+"""Ordinary statement structures read by rule (table-structure-reading-v34).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -122,8 +122,8 @@ import re
 import unicodedata
 
 
-VERSION = 33
-POLICY = "table-structure-reading-v33"
+VERSION = 34
+POLICY = "table-structure-reading-v34"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -184,7 +184,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
             "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26", "table-structure-reading-v27",
-            "table-structure-reading-v28", "table-structure-reading-v29", "table-structure-reading-v30", "table-structure-reading-v31", "table-structure-reading-v32", POLICY)
+            "table-structure-reading-v28", "table-structure-reading-v29", "table-structure-reading-v30", "table-structure-reading-v31", "table-structure-reading-v32", "table-structure-reading-v33", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -352,6 +352,11 @@ def scoped_headings():
 def event_words():
     """v33 keeps ordinary words of a complete event declaration out of scale detection."""
     return _since(33)
+
+
+def transaction_clock_authority():
+    """v34 keeps a neighbouring business time out of the posting's precision."""
+    return _since(34)
 
 
 def units_beside():

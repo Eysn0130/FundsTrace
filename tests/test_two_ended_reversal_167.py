@@ -236,7 +236,7 @@ def test_p5_reread_then_one_click_return(client, database, make_case, generation
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     _settle(cid)
     now = status(client, cid)
-    assert (now["state"], now["generation"]) == ("current", 118), now
+    assert (now["state"], now["generation"]) == ("current", 119), now
     assert now["summary"]["by_currency"] == [
         {"currency": "CNY", "added": 2, "added_amount": "20.02", "removed": 0, "removed_amount": "0.00", "changed": 0}]
     assert active_reading(database, cid)["return_interval"] == "return-interval-v5"
@@ -437,7 +437,7 @@ def test_a_previous_complete_pair_has_no_new_authority_until_reread(client, data
         assert not status(client, cid)["needs_review"]
         assert all(receipt(client, cid, key) == value for key, value in previous.items())
         return
-    assert (current["state"], current["generation"]) == ("current", 118), current
+    assert (current["state"], current["generation"]) == ("current", 119), current
     assert current["summary"]["by_currency"] == [
         {"currency": "CNY", "added": 0, "added_amount": "0.00", "removed": 1, "removed_amount": "10.01", "changed": 0}]
     cold_reopen(database)
@@ -1037,4 +1037,4 @@ def test_a_v89_cache_cannot_hide_masked_parties_on_open(client, database, make_c
         _settle(cid)
         assert len(_money(client, cid, 2, CNY="20.02")) == 2
         assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
-            {"policy": "ledger-mirror-pairs-v91"}]
+            {"policy": "ledger-mirror-pairs-v92"}]

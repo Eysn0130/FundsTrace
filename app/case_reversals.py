@@ -504,7 +504,7 @@ def _ended_between(case_id, pairs):
 # Direct-party rows retain the same endpoint and denial evidence under
 # the printed hour, direction and scoped currency readers. Keep unknown
 # future versions out of this ruling until their evidence is qualified.
-_ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33))
+_ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33, 34))
 
 
 def _ended_links(case_id, observations, *, questions=None, intermediate=()):

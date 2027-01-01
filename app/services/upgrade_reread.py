@@ -413,13 +413,15 @@ from .cases import ServiceError
 #      local row order. A day marker never becomes a midnight payment.
 # 118  posting-identity-v26 distinguishes customers of different banks
 #      using the registered account columns of each physical table.
-REREAD_GENERATION = 118
+# 119  table-structure-reading-v34 keeps role and clock precision together.
+#      A separate business timestamp cannot turn a minute into a second.
+REREAD_GENERATION = 119
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {118: "d01ef6ae6ed81d5cdf4618084b4eb091"}
+READINGS_PINNED = {119: "075aa2182a38e034b6f736d0145acee7"}
 
 
 def readings_digest():

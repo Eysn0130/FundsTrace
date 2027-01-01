@@ -196,12 +196,12 @@ def test_p5_reread_and_return_preserve_the_registered_clock_and_receipt(
     cold_reopen(database)
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     state = status(client, cid)
-    assert (state["state"], state["generation"]) == ("current", 118), state
+    assert (state["state"], state["generation"]) == ("current", 119), state
     assert state["summary"]["by_currency"] == [{"currency": "CNY", "added": 2 if older else 1, "removed": 0, "changed": 0,
                                                 "added_amount": "17.35" if older else "5.01", "removed_amount": "0.00"}]
     [active] = database.q_raw("select source_id from import_source_operations where case_id=? and active", [cid])
     current = active["source_id"]
-    assert receipt(client, cid, current)["readings"]["table_structure"] == "table-structure-reading-v33"
+    assert receipt(client, cid, current)["readings"]["table_structure"] == "table-structure-reading-v34"
     assert basis(records(client, cid, {"import_id": current})[0])["clock_interval"]["start"] == DAY + " 10:00"
     cold_reopen(database)
     assert client.get(base + "/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "18.35" if older else "17.35"}]

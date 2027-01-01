@@ -157,7 +157,8 @@ from .table_import import _ISO_CURRENCIES
 # v90: recheck two-ended reversals whose masked endpoints v89 treated as complete.
 # v91: revalidate intervening fees, including printed hours, and reopen
 # an already excluded pair when a separate statement invalidates it.
-POLICY = "ledger-mirror-pairs-v91"
+# v92: recompute the time window from the transaction cells, without adjacent business clocks.
+POLICY = "ledger-mirror-pairs-v92"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
