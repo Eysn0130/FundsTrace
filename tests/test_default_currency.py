@@ -77,7 +77,9 @@ def test_blank_and_stated_currencies_of_one_table_stay_apart(client, make_case):
 
 
 # A preamble stating a foreign currency, in one cell or two, under any label.
-FOREIGN_LABELS = ["币种:美元", "币种：USD", "Currency: GBP", "币种：韩元", "币种：泰铢", "币种：外币", "币种,韩元",
+# A single-currency title explicitly conflicts with a written CNY cell (2026-12-29,
+# docs/automatic-import.md and test_heading_currency). Keep all six cell variants.
+FOREIGN_LABELS = ["美元账户交易明细", "币种:美元", "币种：USD", "Currency: GBP", "币种：韩元", "币种：泰铢", "币种：外币", "币种,韩元",
                   "币别：韩元", "原币：美元", "账户类型：美元活期",
                   # A qualifier written on, or a numeric code beside the name.
                   "币种：美元现汇", "币种：美元现钞", "币种：USD美元", "币种：美元USD", "币种：美元户", "币种：港币钞",
@@ -100,18 +102,18 @@ NEUTRAL_PREAMBLES = ["币种：全部", "查询条件：币种：全部 起始�
                      "本对账单币种为人民币", "产品名称：某某货币市场基金", "币种：人民币 第1页", "币种/钞汇：人民币/钞",
                      "币种：01", "CNY-人民币", "01-人民币", "币种：CNY-人民币", "Currency: ALL", "币种：--",
                      "货币资金：1,000.00", "币种：人民币现钞", "币种：CNY人民币", "币种：¥", "币种：￥", "币种：CNH",
-                     "币种：$", "币种,福林贸易公司", "美元账户交易明细", "户名：张福林", "香港元朗支行", "CAD 图纸",
+                     "币种：$", "币种,福林贸易公司", "户名：张福林", "香港元朗支行", "CAD 图纸",
                      "罗美金账户", "Account in Europe", "币种说明：见附表", "数字货币钱包明细", "虚拟货币兑换记录",
                      "货币基金申购", "货币兑换服务"]
 # A table without any currency column reads its notes strictly (the closed
 # list): these neutral preambles still hold it.
 # CNH (offshore CNY) is a CNY spelling (maintainer list F9, 2026-12-04).
-STRICTLY_HELD = {"币种：人民币 第1页", "币种：$", "美元账户交易明细", "币种说明：见附表",
+STRICTLY_HELD = {"币种：人民币 第1页", "币种：$", "币种说明：见附表",
                  "货币资金：1,000.00"}
 # The CNY cells a preamble can contradict: (currency heading, cell, recorded basis).
 # These name a foreign currency without saying whose it is: a blank cell is not
 # taken for yuan (unit-statement-reading-v4), one written 人民币 stays.
-ASKED_WHERE_BLANK = {"币种：$", "美元账户交易明细"}
+ASKED_WHERE_BLANK = {"币种：$"}
 CNY_CELLS = {"bound CNY": ("币种", "人民币", None), "bound blank": ("币种", "", BLANK_BASIS),
              # ¥ is also the yen sign: it yields to what a blank cell yields to.
              "bound yen sign": ("币种", "¥", "原表币种栏本行写¥，按人民币计"),
@@ -125,7 +127,7 @@ CNY_CELLS = {"bound CNY": ("币种", "人民币", None), "bound blank": ("币种
 def test_a_preamble_contradicts_a_cny_cell_only_by_stating_a_foreign_currency(client, make_case, cover, kind):
     # A cell written or left blank as CNY yields to a preamble stating a
     # foreign currency; a blank cell also to a foreign list, a numeric code or
-    # several currencies. Anything else (全部, 01, 156, a title) contradicts
+    # several currencies. Neutral words (全部, 01, 156) contradict
     # neither. Without a currency column the closed list decides.
     heading, cell, basis = CNY_CELLS[kind]
     cid = make_case(f"Synthetic preamble over {kind}")
@@ -137,6 +139,13 @@ def test_a_preamble_contradicts_a_cny_cell_only_by_stating_a_foreign_currency(cl
     else:
         held = cover in FOREIGN_LABELS or (cover in BLANK_ONLY_LABELS or cover in ASKED_WHERE_BLANK) and kind.endswith(("blank", "sign"))
         reason = "表前第 1 行写明的币种与原列不一致，金额待核。"
+        if cover == "美元账户交易明细" and cell == "人民币":
+            # A section title contradicts this row on its own original
+            # line. Retain both currencies and the literal evidence.
+            reason = "原表第 1 行写明的币种与原列不一致，金额待核。"
+            [entry] = rows
+            proof = json.loads(entry["details"]["currency_question"])
+            assert (proof["line"], proof["text"], proof["candidates"]) == (1, cover, ["CNY", "USD"])
     if held and heading is None:
         assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [("transaction_valid", OPEN_REASON)]
         assert funds(client, cid) == _open(1, "12.34")

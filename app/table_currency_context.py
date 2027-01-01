@@ -1,4 +1,4 @@
-"""Currency words in table context, unit-statement reading v8.
+"""Currency words in table context, unit-statement reading v9.
 
 A currency instruction, an account title and a payment's own words have
 different scopes. These predicates do not assign a currency to a transaction.
@@ -10,7 +10,7 @@ from . import unit_statement_reading
 
 
 def active():
-    return unit_statement_reading.version() >= 8
+    return unit_statement_reading.version() >= 9
 
 
 # The technical term names a design tool. Unknown nouns can identify

@@ -155,7 +155,7 @@ def test_replay_keeps_the_real_original_and_does_not_share_currency_answers():
     rows = [[*HEAD, "对方户名"], [*PAY[0], "合成"], [""] * 5 + ["USD account"], [*PAY[1], "合成"]]
     raw = _encode(rows, ".csv")
     checks = []
-    for version in (7, 8, 7, 8):
+    for version in (7, 9, 7, 9):
         plan = parse(rows, version=version)
         [member], [document] = plan["members"], plan["documents"]
         assert table_import.source_readings(plan)["unit_statement"] == f"unit-statement-reading-v{version}"
@@ -176,14 +176,14 @@ def test_replay_keeps_the_real_original_and_does_not_share_currency_answers():
         for flow, record, source in zip(plan["rows"], plan["records"][::2], PAY[:2], strict=True):
             assert flow["_record_key"] == record["record_key"] and flow["_source_row"] == record["record_no"]
             assert record["details"]["flow_sha256"] == table_import.flow_digest(flow)
-            if version == 8:
+            if version == 9:
                 proof = source_ledger.validate(record["details"]["source_ledger_evidence"])
                 assert (proof["source_currency"], proof["row"]["currency"], proof["row"]["amount"],
                         proof["row"]["trade_time"], proof["direction"]) == ("", "CNY", source[4], source[0], "out")
     assert checks[0] == checks[1] == checks[2] == checks[3]
-    for version in (8, 7, 8):
+    for version in (9, 7, 8, 9):
         result = parse([["CAD 图纸"], HEAD, PAY[0]], version=version)
-        assert money(result) == [(Decimal("1.03"), "CNY" if version == 8 else "")]
+        assert money(result) == [(Decimal("1.03"), "CNY" if version == 9 else "")]
 
 
 @pytest.mark.parametrize("before_header", [True, False])
@@ -196,11 +196,11 @@ def test_archive_uses_the_real_position_of_the_title_in_both_readings(before_hea
         bundle.writestr("a.csv", _encode(rows, ".csv"))
         bundle.writestr("b.csv", _encode([[*HEAD, "币种"], ["2031-08-02 09:10:11", *PAY[1][1:], "人民币"]], ".csv"))
     raw = file.getvalue()
-    for version in (8, 7):
+    for version in (9, 7):
         plan = table_archive.parse(io.BytesIO(raw), structure_reading=True, unit_statement=version, amount_sign=True)
         try:
             assert table_import.source_readings(plan)["unit_statement"] == f"unit-statement-reading-v{version}"
-            expected = ([""] * 4 if before_header else ["CNY"] * 4 if version == 8 else ["CNY", "", "", ""])
+            expected = ([""] * 4 if before_header else ["CNY"] * 4 if version == 9 else ["CNY", "", "", ""])
             assert money(plan) == [(Decimal(v), code) for v, code in zip(
                 ("1.03", "2.05", "3.07", "4.09", "2.05"), [*expected, "CNY"], strict=True)]
         finally:
@@ -237,11 +237,11 @@ def test_stale_preview_requires_a_fresh_decision_and_current_rows_can_be_withdra
     assert not database.q_raw("select source_id from import_sources where case_id=?", [cid])
     fresh = preview(client, cid, content)
     [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [fresh["import_id"]])
-    assert json.loads(saved["request_json"])["_readings"]["unit_statement"] == 8
+    assert json.loads(saved["request_json"])["_readings"]["unit_statement"] == 9
     job = complete(client, cid, fresh)
     assert job["stage"] == "done"
     result = job["result"]
-    assert result["ok"] == 1 and result["readings"]["unit_statement"] == "unit-statement-reading-v8"
+    assert result["ok"] == 1 and result["readings"]["unit_statement"] == "unit-statement-reading-v9"
     cold_reopen(database)
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
     base = f"/api/v1/cases/{cid}/sources/{result['source_id']}"
@@ -302,7 +302,7 @@ def test_title_proof_survives_eviction_without_changing_old_archive_receipts():
     file = io.BytesIO()
     with zipfile.ZipFile(file, "w") as archive:
         archive.writestr("a.csv", _encode([["美元账户交易明细"], head, *entries], ".csv"))
-    for version in (7, 8):
+    for version in (7, 9):
         plan = table_archive.parse(io.BytesIO(file.getvalue()), structure_reading=True, unit_statement=version, amount_sign=True)
         try:
             assert money(plan) == []
@@ -310,7 +310,7 @@ def test_title_proof_survives_eviction_without_changing_old_archive_receipts():
             proof = questions(plan)
             first = {"candidates": ["CNY", "USD"], "line": 1, "policy": "currency-question-v1", "text": "美元账户交易明细"}
             assert proof[0] == first
-            if version == 8:
+            if version == 9:
                 assert proof == [first] * 56
             else:
                 assert proof[-1] == {**first, "text": "", "candidates": ["CNY"]}

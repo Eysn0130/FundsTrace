@@ -171,7 +171,7 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
                 # The 交易余额 column was read by the balance reading (T3).
                 "balance_reading": "balance-reading-v1",
                 # Every table source read by the unit-statement reading (R1) records it.
-                "unit_statement": "unit-statement-reading-v8",
+                "unit_statement": "unit-statement-reading-v9",
                 "return_interval": "return-interval-v6",
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
