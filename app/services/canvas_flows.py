@@ -2446,7 +2446,7 @@ def _text_long(text):
 
 
 def _clockless(snap, given):
-    """The records whose original states a day alone, noted down before hours are asked for."""
+    """Mark unproved times before applying any hour, including a printed midnight without an offset."""
     if not {"when", "clock_from", "clock_to"} & given.keys() or "clockless" in snap.kept:
         return
     db = snap.connection
@@ -2455,7 +2455,9 @@ def _clockless(snap, given):
         snap.clocks(sorted(bare))
     told = {row[0] for row in db.execute("""select distinct flow_no from source_records
         where flow_no in (select unnest(?::bigint[])) and time_precision in ('minute','second','fraction')""", [[*bare]]).fetchall()}
-    told |= database.written_midnights(snap, {flow: when for flow, when in bare.items() if flow not in told})
+    # A printed midnight may be shown verbatim beside other clocks. Display
+    # evidence alone never places money inside an hourly window. Keep the
+    # row open unless one of its retained observations proves a clock.
     db.execute("delete from clockless")
     db.execute("insert into clockless select unnest(?::bigint[])", [sorted(bare.keys() - told)])
     snap.kept["clockless"] = True
