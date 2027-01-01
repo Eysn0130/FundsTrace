@@ -8,7 +8,7 @@ from decimal import Decimal
 import re
 import unicodedata
 
-from . import canvas_paths
+from . import canvas_asked, canvas_paths
 from .canvas_flows import plain
 from .knowledge import library, lookup, materials
 
@@ -55,7 +55,7 @@ _PAYMENT = re.compile(rf"(?:流水|交易|订单|凭证|单)(?:编?号码?)?(?:�
 
 
 def contracts(question):
-    return numbers(_PAYMENT.sub(" ", question))
+    return numbers(_PAYMENT.sub(" ", canvas_asked.without_accounts(question)))
 
 
 def _clauses(text):

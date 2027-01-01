@@ -1189,8 +1189,8 @@ class Flows:
                 given = {**given, "when": year}
             given = self._one_way(canvas_named.whole(db, facts, given, OWN_WORDS))
         given = self._subject(_settled(self._own_side(db, self._asked(db, self._unsplit(db, given))), facts.own, facts.parties))
-        ambiguous = self._people(db, given)
         given = canvas_kept.complete_month(facts, given)
+        ambiguous = self._people(db, given)
         self._checked(db, given)
         if len(inputs) > 1:
             return "**指定了多个文件，无法确定唯一来源**。请逐个指定文件再查。", []
@@ -1460,7 +1460,8 @@ class Flows:
             words = [row[0] for row in db.execute("""select summary from ledger_rows where nullif(trim(summary),'') is not null
                 group by 1 order by count(*) desc, 1 limit 500""").fetchall()]
             # 借出去 is asked of what the books call 借款.
-            meant = [word for word in words if len(word) > 1 and word in asked] or [
+            rest = re.sub(r"\s", "", canvas_asked.without_accounts(facts.question))
+            meant = [word for word in words if len(word) > 1 and word in rest] or [
                 word for word in words if "借" in word and "借" in asked and "还" not in word]
             if len(meant) == 1 and "summary" not in facts.objected:
                 facts.objected.add("summary")
@@ -1536,6 +1537,8 @@ class Flows:
         notes = []
         where, params, _ = _where(given)
         for person in dict.fromkeys(value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS):
+            if canvas_sums.account_number(person):
+                continue
             names = [name for name in ("payer", "payee", "party") if given.get(name) == person]
             rest, values, _ = _where({key: value for key, value in given.items() if key not in names})
             numbers = dict(db.execute("""select key,min(number) from party_names where key in (select key from asked_names where asked=? and key<>'')
@@ -2163,6 +2166,8 @@ class Flows:
         """Of a person asked for by name, how the records counted for them otherwise write it."""
         notes = []
         for person in dict.fromkeys(value for name in ("payer", "payee", "party") if (value := given.get(name, OWN)) not in OWN_WORDS):
+            if canvas_sums.account_number(person):
+                continue
             ends = [side for side in ("payer", "payee") if given.get(side) == person or given.get("party") == person]
             found = db.execute(_BASE + "select name,count(distinct flow_no) n from (" + " union all ".join(
                 f"""select b.flow_no,a.name from base b join asked_names a on a.key=b.{side}_key and a.written=b.{side}_written
