@@ -206,9 +206,9 @@ def test_rereading_the_midnight_fee_is_reversible(client, database, make_case, m
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     _settle(cid)
     current = status(client, cid)
-    assert (current["state"], current["generation"]) == ("current", 120)
+    assert (current["state"], current["generation"]) == ("current", 121)
     _money(client, cid, 3, CNY="20.05")
-    assert active_reading(database, cid)["return_interval"] == "return-interval-v5"
+    assert active_reading(database, cid)["return_interval"] == "return-interval-v6"
     assert revert_current(client, cid).raise_for_status().json()["state"] == "reverted"
     cold_reopen(database)
     _settle(cid)

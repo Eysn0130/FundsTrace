@@ -172,7 +172,7 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
                 "balance_reading": "balance-reading-v1",
                 # Every table source read by the unit-statement reading (R1) records it.
                 "unit_statement": "unit-statement-reading-v8",
-                "return_interval": "return-interval-v5",
+                "return_interval": "return-interval-v6",
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"

@@ -200,7 +200,7 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     expected = sum(Decimal(line[1]) for line in data[2:])
     summary = status(client, cid)
-    assert (summary["state"], summary["generation"]) == ("current", 120), summary
+    assert (summary["state"], summary["generation"]) == ("current", 121), summary
     assert summary["summary"]["by_currency"] == [{"currency": "CNY", "added": 7, "removed": 0, "changed": 0,
                                                  "added_amount": str(expected), "removed_amount": "0.00"}]
     assert receipt(client, cid, source) == saved["result"]

@@ -66,7 +66,7 @@ def _marked(case_id):
             json_extract_string(r.details_json,'$.{sign.PAIR_ROW_FIELD}') partner_row,
             contains(r.details_json,'{sign.RETURNED_PARTY}') proposed,
             coalesce(try(json_extract_string(p.readings_json,'$.return_interval'))
-                     in ('{endpoints.READING}','{endpoints.RANGE_READING}'),false) current_return
+                     in ('{endpoints.READING}','{endpoints.RANGE_READING}','{endpoints.POSITION_READING}'),false) current_return
         from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
         where r.case_id=? and r.disposition<>'removed' and (contains(r.details_json,'"{sign.POSTING_FIELD}"')
           or (r.reason_code='{sign.PAIRED}' and contains(r.details_json,'"{sign.ENDS_FIELD}"'))

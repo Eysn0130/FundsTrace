@@ -11,7 +11,9 @@ from contextvars import ContextVar
 
 # v4 also checks a numbered return on a two-ended statement and records
 # the two originals needed to recognize a later print of either row.
-VERSION = 5
+# v6 tests every comparable clock and posting position, using whole
+# printed intervals and a separately identified account book.
+VERSION = 6
 POLICY = f"return-interval-v{VERSION}"
 PREVIOUS = "return-interval-v1"
 RECEIPT_KEY = "return_interval"

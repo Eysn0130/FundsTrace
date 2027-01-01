@@ -115,3 +115,43 @@ def test_minute_coverage_on_a_separate_statement(client, make_case, minute, pair
     _upload(client, cid, [("both.csv", _csv([pay, back]))])
     _upload(client, cid, [("fee.csv", _csv([fee]))])
     _money(client, cid, 1 if paired else 3, CNY="0.03" if paired else "20.05")
+
+
+def test_saved_v5_minute_and_v6_restore_keep_their_own_receipts(client, database, make_case, monkeypatch):
+    from contextvars import ContextVar
+
+    from app import return_interval
+    from app.services import imports, upgrade_reread
+    from test_cross_source_support import register
+    from test_repayment_lifecycle import receipt as active_reading
+    from test_table_currency_region_lifecycle import receipt
+    from test_upgrade_reread import facts, revert_current, status
+
+    cid = make_case()
+    debit, back, fee = _parts("09:50")
+    debit["交易时间"] = "2026-02-04 09:50:30"
+    content = _csv([debit, fee, back])
+    earlier = _plan([debit, fee, back], version=5)
+    assert [r["trade_no"] for r in earlier["rows"]] == [fee["交易流水号"]]
+    with monkeypatch.context() as old:
+        old.setattr(return_interval, "_ACTIVE", ContextVar("return_v5", default=5))
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 120)
+        old.setitem(imports._READING_GATES, return_interval.RECEIPT_KEY, (5, return_interval.REPREVIEW))
+        source = register(client, cid, ("minute.csv", content))["source_id"]
+    _settle(cid)
+    prior = receipt(client, cid, source)
+    original = facts(database, cid)
+    assert active_reading(database, cid)["return_interval"] == "return-interval-v5"
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    _settle(cid)
+    assert status(client, cid)["state"] == "current"
+    assert active_reading(database, cid)["return_interval"] == "return-interval-v6"
+    _money(client, cid, 3, CNY="20.05")
+    assert revert_current(client, cid).raise_for_status().json()["state"] == "reverted"
+    cold_reopen(database)
+    _settle(cid)
+    assert facts(database, cid) == original
+    assert receipt(client, cid, source) == prior
+    assert client.get(f"/api/v1/cases/{cid}/sources/{source}/file").raise_for_status().content == content
+    assert not upgrade_reread.run_pending()["reread"]

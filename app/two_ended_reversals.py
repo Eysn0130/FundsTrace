@@ -19,6 +19,7 @@ from . import account_keys, balance_chain, counterparty, return_interval, table_
 # The retained endpoint proof format is the same for both readings.
 READING = "return-interval-v4"
 RANGE_READING = "return-interval-v5"
+POSITION_READING = "return-interval-v6"
 PRINT = "_two_ended_print"
 _SHORTENED = re.compile(r"[*＊×●○□?？某…#＃]|\.\.|[xXｘＸ]{3,}|[0-9][eE][+][0-9]+|[.][0-9]+[eE][0-9]+")
 _SUB = {"子账号", "子帐号", "子账户", "子账户号", "子账户序号", "子户号", "分户号"}
@@ -179,7 +180,8 @@ def printed_step(flow, details):
     if not stamp:
         return None
     if flow.get("trade_time_utc") is not None or stamp.time() != time.min:
-        if (stamp.second or stamp.microsecond or precise(flow, details) or details.get("source_time_evidence_limited")
+        if (return_interval.version() < 6 or stamp.second or stamp.microsecond or precise(flow, details)
+                or details.get("source_time_evidence_limited")
                 or not table_time_formats.validate_source_time_evidence(details.get("source_time_evidence"))):
             return None
         minute = transaction_time.clock(flow)
@@ -307,7 +309,7 @@ def compatible(payment, back, steps, *, local=False):
         return False
     if check_run and own and before.get("post") and after.get("post") and None not in (payment["balance"], back["balance"]):
         value, previous = payment["balance"], first
-        ordered = local and return_interval.version() >= 5
+        ordered = local and return_interval.version() >= 6
         order = before.get("order") if ordered else None
         for step in sorted(steps, key=_step_range):
             earliest, latest = _step_range(step)
@@ -403,8 +405,10 @@ def page_witnesses(facts, unavailable, bounds, plan):
             # spellings. Every printed clock can contradict page order.
             flow, details = posted[path, row.row]
             at = transaction_time.clock(flow)
-            span = printed_step(flow, details)
-            if span:
+            if return_interval.version() < 6:
+                if row.interval_seconds and not row.time.endswith(" 00:00:00"):
+                    times.append((row.time, row.time))
+            elif span := printed_step(flow, details):
                 times.append(span)
             elif at and at.time() != time.min:
                 times.append((at, at))
@@ -488,6 +492,7 @@ def resolve(facts, unavailable, plan, *, page_pairs=None):
     from . import event_resolution, evidence_resolution
     indexed, supports, references = {}, defaultdict(list), defaultdict(set)
     bounded = return_interval.version() >= 5
+    by_position = return_interval.version() >= 6
     for flow in plan["rows"]:
         record = records.get(flow["_source_row"])
         if record is None:
@@ -588,11 +593,12 @@ def resolve(facts, unavailable, plan, *, page_pairs=None):
                     start, end = payment["stamp"].toordinal() - 1, back["stamp"].toordinal() + 1
                     i = bisect_left(other, start, key=lambda entry: entry[0].toordinal())
                     j = bisect_right(other, end, lo=i, key=lambda entry: entry[0].toordinal())
-                    if any(not separate_books(payment["book"], step["book"]) and overlaps(payment, back, step)
-                           for k in range(i, j) for step in (indexed[path, other[k][1]],)):
+                    if not by_position and i != j or any(
+                            not separate_books(payment["book"], step["book"]) and overlaps(payment, back, step)
+                            for k in range(i, j) for step in (indexed[path, other[k][1]],)):
                         continue
                 lower = payment["stamp"]
-                left = bisect_left(run, (lower.replace(second=0, microsecond=0) if bounded else lower,))
+                left = bisect_left(run, (lower.replace(second=0, microsecond=0) if by_position else lower,))
                 right = bisect_right(run, (back["stamp"], float("inf")))
                 # All imprecise wall readings are stored at midnight. Include
                 # that bucket even when the debit is later in the day.
@@ -607,7 +613,7 @@ def resolve(facts, unavailable, plan, *, page_pairs=None):
                     if n in (payment["position"], back["position"]):
                         continue
                     step = indexed[path, n]
-                    if bounded and (separate_books(payment["book"], step["book"]) or not overlaps(payment, back, step)):
+                    if by_position and (separate_books(payment["book"], step["book"]) or not overlaps(payment, back, step)):
                         continue
                     steps.append(step)
                     if len(steps) > sign.RUN_ROWS:
@@ -718,7 +724,7 @@ def event_profile(readings, profile):
 
 
 def registered(readings, profile):
-    return (readings.get(return_interval.RECEIPT_KEY) in (READING, RANGE_READING)
+    return (readings.get(return_interval.RECEIPT_KEY) in (READING, RANGE_READING, POSITION_READING)
             and readings.get(sign.RECEIPT_KEY) == "amount-sign-reading-v31"
             and (readings.get("table_structure") in ("table-structure-reading-v33", "table-structure-reading-v34")
                  or event_profile(readings, profile)))
