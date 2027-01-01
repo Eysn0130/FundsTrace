@@ -13,6 +13,73 @@ from . import db, table_import, table_time_formats, transaction_time
 CHUNK = 4096
 
 
+def bounded_hour(trade_time, locator):
+    """Hour of a v30 day marker, rechecked against its own cells. Never infer one from a supplied stamp."""
+    stamp = transaction_time.parsed(trade_time)
+    raw = locator.get("time_evidence")
+    if (not stamp or stamp.tzinfo is not None or stamp.time() != time.min or locator.get("time_evidence_limited")
+            or not table_time_formats.validate_source_time_evidence(raw)):
+        return None
+    proof = json.loads(raw)
+    if proof["policy"] != table_time_formats.DAY_BOUND_POLICY or not proof["ordinary_time_role"]:
+        return None
+    cells = [cell for cell in proof["values"] if cell["role"] in {"transaction", "unspecified"}]
+    if (proof["ordinary_time_role"] not in {cell["role"] for cell in cells}
+            or len({cell["column_index"] for cell in proof["values"]}) != len(proof["values"])
+            or any(cell["basis"] != "source_wall_clock" for cell in cells)):
+        return None
+    if len(cells) == 1:
+        match = table_import._DAY_HOUR.fullmatch(cells[0]["raw"])
+        if match and table_import._time(match[1]) == stamp:
+            return table_time_formats.printed_hour(match[2])
+    elif len(cells) == 2:
+        for day, clock in (cells, cells[::-1]):
+            if table_import._date_only(day["raw"]) and table_import._time(day["raw"]) == stamp:
+                return table_time_formats.printed_hour(clock["raw"])
+    return None
+
+
+def window_adjustments(case_id, start, end):
+    """For a wall-clock listing, IDs inside, outside and across a cut through a day-bound reading.
+
+    Only the first and last days can differ from the scalar filter. Compare every active print on those
+    days, without trusting a display note. A conflicting print cannot supply a definite answer.
+    """
+    from .table_cancellation_links import active_support_sql
+
+    days = {edge.replace(hour=0, minute=0, second=0, microsecond=0)
+            for edge, whole in ((start, time.min), (end, time.max)) if edge and edge.time() != whole}
+    inside, outside, partial = set(), set(), set()
+    if not days or (start and end and start > end):
+        return inside, outside, partial
+    with db.raw_rows(f"""
+            with markers as materialized (
+                select f.id,f.trade_time,l.source_id,l.source_row from flows f
+                join flow_sources l on l.case_id=f.case_id and l.flow_id=f.id
+                join import_sources p on p.case_id=l.case_id and p.source_id=l.source_id
+                where f.case_id=? and f.trade_time_utc is null and f.trade_time in (select unnest(?::timestamp[]))
+                  and {active_support_sql('p')})
+            select m.id,m.trade_time,json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+                   json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+            from import_records r join markers m on m.source_id=r.source_id and m.source_row=r.record_no
+            where r.case_id=? and r.disposition<>'removed' and contains(r.details_json,?)""",
+            [case_id, sorted(days), case_id, table_time_formats.DAY_BOUND_POLICY]) as rows:
+        for row in rows:
+            if json.loads(row["time_evidence"] or "{}").get("policy") != table_time_formats.DAY_BOUND_POLICY:
+                continue
+            stamp = row["trade_time"]
+            hour = bounded_hour(stamp, row)
+            first = stamp.replace(hour=hour if hour is not None else 0)
+            last = stamp.replace(hour=hour if hour is not None else 23, minute=59, second=59, microsecond=999999)
+            if (not start or start <= first) and (not end or last <= end):
+                inside.add(row["id"])
+            elif start and last < start or end and first > end:
+                outside.add(row["id"])
+            else:
+                partial.add(row["id"])
+    return inside, outside, partial | (inside & outside)
+
+
 def of(trade_time, locator):
     """Return (precision, source_day): 'date', 'date_or_midnight', 'time' or None.
 
@@ -32,6 +99,8 @@ def of(trade_time, locator):
     if locator.get("time_evidence_limited"):
         return unproved_clock
     evidence = json.loads(locator.get("time_evidence") or "{}")
+    if evidence.get("policy") == table_time_formats.DAY_BOUND_POLICY:
+        return unproved_clock
     entries = [entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
     if not entries:
         return unproved_clock
@@ -88,7 +157,10 @@ def written_midnights(case_id, stamps):
 def _written_columns(locator, pattern):
     if locator.get("time_evidence_limited"):
         return set()
-    return {entry["column_index"] for entry in json.loads(locator.get("time_evidence") or "{}").get("values", ())
+    proof = json.loads(locator.get("time_evidence") or "{}")
+    if proof.get("policy") == table_time_formats.DAY_BOUND_POLICY:
+        return set()
+    return {entry["column_index"] for entry in proof.get("values", ())
             if entry["role"] in {"transaction", "unspecified"} and not table_import._date_only(entry["raw"])
             and re.search(pattern, entry["raw"].strip())}
 
@@ -218,6 +290,8 @@ def writes_seconds(locator, *, stamp=None):
         return False
     raw = locator.get("time_evidence") or "{}"
     evidence = json.loads(raw)
+    if evidence.get("policy") == table_time_formats.DAY_BOUND_POLICY:
+        return False
     entries = [entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
     if any(not isinstance(entry.get("raw"), str) or _SECONDS.search(entry["raw"]) for entry in entries):
         return True

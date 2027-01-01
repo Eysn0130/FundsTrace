@@ -13238,6 +13238,174 @@ def _spells_this_day(text, day, near=0):
 
 _WHOLE_DAY = r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}"
 _FIGURES_BEHIND_DAY = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}) (\d{5,6})(?:\.0+)?")
+_DAY_HOUR = re.compile(rf"({_WHOLE_DAY})(?:[ T]+|(?<=日))(.{{1,16}})")
+_DATE_HEADING = re.compile(r"(?:交易|业务|发生|转账)?日期|交易日|(?:transaction|trade)?date")
+
+
+def _uncertain_packed(text):
+    """93005000 could have lost a leading zero or be a serial. It states neither a day nor a clock.
+
+    Keep the existing checks for a possible calendar day, an invalid recent date and a column of HHMMSScc.
+    """
+    return (len(text) == 8 and text.isascii() and text.isdigit() and not text.startswith(("19", "20", "21"))
+            and not text[4:].startswith(("19", "20", "21")) and _packed_clock(text) is None
+            and _packed_clock("0" + text) is not None and _time(text) is None)
+
+
+class _DayClock(typing.NamedTuple):
+    day: dt.datetime
+    notes: dict
+    hour: int | None = None
+    question: tuple = ()
+
+
+def _hour_note(day, item, text, hour):
+    """Keep the half-open interval in the journal. Its lower bound is never a payment timestamp."""
+    start = day.replace(hour=hour)
+    if start.date() == dt.date.max and hour == 23:
+        return _DayClock(day, {"clock": f"原表的时刻「{text}」只写到小时，分秒不明，本行按日期计入"}, hour)
+    end = start + dt.timedelta(hours=1)
+    interval = {"column": item["index"] + 1, "precision": "hour", "start": start.isoformat(" ", "minutes"),
+                "end_exclusive": end.isoformat(" ", "minutes")}
+    until = ("次日" if end.date() != day.date() else "") + end.strftime("%H:%M")
+    note = f"原表的时刻「{text}」只写到小时，范围为 {start:%H:%M} 至 {until}（不含），分秒不明，本行按日期计入"
+    return _DayClock(day, {"clock": note, "clock_interval": interval}, hour)
+
+
+def _day_bound_clock(row, candidates):
+    """A known day with a clock that cannot be booked as a point (v30).
+
+    Read only the selected original columns. A declared clock, another date or competing timestamps
+    still go through the ordinary conflict checks. Keep the clock note's literal for overlap comparisons.
+    """
+    items = _time_items(candidates)
+    if len(items) > 1:
+        ordinary = [item for item in items if item.get("time_role") not in _NOT_THE_TRANSACTION]
+        if len(ordinary) == 2 or (len(ordinary) == 1 and _DAY_HOUR.fullmatch(_text(_value(row, ordinary[0])))):
+            items = ordinary
+    if not 1 <= len(items) <= 2 or any("index" not in item for item in items):
+        return None
+    for item in items:
+        if spec := item.get("time_format"):
+            if (spec not in {"YYYY-MM-DD", "YYYY/MM/DD", "YYYYMMDD"}
+                    or not table_time_formats.validate(_raw(_value(row, item)), spec, date_only=True)):
+                return None
+    for clock in items:
+        text = _text(_value(row, clock))
+        if not text or clock.get("time_format"):
+            continue
+        if len(items) == 1:
+            if (clock.get("time_role") in _NOT_THE_TRANSACTION or not text.endswith(("时", "時", "点", "點"))
+                    or not (match := _DAY_HOUR.fullmatch(text)) or (hour := table_time_formats.printed_hour(match[2])) is None
+                    or (day := _time(match[1])) is None):
+                return None
+            return _hour_note(day, clock, match[2], hour)
+        if clock not in candidates.get("time_part", ()) and _norm(clock.get("source_name", "")) not in _CLOCK_HEADERS:
+            continue
+        other = items[1] if clock is items[0] else items[0]
+        if other not in candidates.get("trade_time", ()):
+            continue
+        value = _value(row, other)
+        hour = table_time_formats.printed_hour(text)
+        packed = _uncertain_packed(text)
+        if hour is None and not packed and (_date_only(value) or not _DATE_HEADING.fullmatch(_norm(other.get("source_name", "")))):
+            continue
+        day = _time(value)
+        if day is None:
+            continue
+        if other.get("time_role") in _NOT_THE_TRANSACTION:
+            if hour is None and not packed:
+                continue
+            # P1 never joins a transaction clock to a posting day.
+            return _DayClock(dt.datetime.combine(day.date(), dt.time.min), {
+                "time": f"交易时间取自{other['source_name']}",
+                "clock": f"原表的时刻「{text}」没有写日期，与入账类日期不一定同日，本行按日期计入，时刻不明"})
+        if day.time() != dt.time.min:
+            continue
+        if clock.get("time_role") in _NOT_THE_TRANSACTION:
+            if hour is not None or packed:
+                return _DayClock(day, {"clock": f"原表的「{text}」是入账类时刻，不是交易时刻，本行按日期计入，时刻不明"})
+            continue
+        if not _date_only(value):
+            if not _DATE_HEADING.fullmatch(_norm(other.get("source_name", ""))):
+                continue
+            # A date column that actually writes midnight is not an Excel date-only cell. Both readings
+            # support the day, but neither the written midnight nor the other clock establishes the time.
+            if hour is None and not packed and (table_financial.clock(_plain_stamp(text)) or _plain_clock(text)) in (None, dt.time.min):
+                continue
+            question = tuple({"column": item["index"] + 1, "value": _text(_value(row, item))} for item in items)
+            return _DayClock(day, {"clock": f"原表的时刻「{text}」旁的日期列写有零点，无法确定交易时刻，本行按日期计入"},
+                             question=question)
+        if hour is not None:
+            return _hour_note(day, clock, text, hour)
+        if packed:
+            return _DayClock(day, {"clock": f"原表的时刻「{text}」可能是编号或省略了开头的零，本行按日期计入，时刻不明"})
+    return None
+
+
+def _split_precision_note(row, candidates, stamp):
+    """Two prints can normalize to the same :00. Preserve the precision left out of the comparison stamp."""
+    if stamp.second or stamp.microsecond or len(_time_items(candidates)) != 2:
+        return None
+    for item in _time_items(candidates):
+        if item.get("time_role") in _NOT_THE_TRANSACTION:
+            continue
+        text = _text(_value(row, item))
+        if not text or table_financial.clock(text) != stamp.time():
+            continue
+        if stamp.time() == dt.time.min:
+            return f"原表的时刻「{text}」为零点，本行按日期计入，时刻未证"
+        if _MINUTE_CLOCK.fullmatch(text):
+            return f"原表的时刻「{text}」只写到分，秒数不明"
+        return f"原表的时刻「{text}」写明了零秒"
+    return None
+
+
+def _unproved_reversal_order(facts, endpoints, bounds):
+    """Reversals and possible originals whose order a day marker cannot prove (v30).
+
+    Compare hours only if at least one side has an unbookable clock. Index the extremes by
+    day and party so a batch of equal payments does not require testing every pair of rows.
+    """
+    if not bounds or not (any(f["reversal"] or f["offset"] for f in facts) or any(e.reversal for e in endpoints)):
+        return set(), set()
+
+    def entries():
+        for fact in facts:
+            if fact["time"] and fact["amount"] and fact["own"]:
+                yield ((fact["path"], fact["row"]), (fact["path"], fact["own"], fact["currency"], fact["amount"], fact["time"][:10]),
+                       fact["counter"], fact["reversal"] or fact["offset"], fact["time"], fact["midnight"] or fact["utc"])
+        for entry in endpoints:
+            if entry.time and not entry.failed:
+                yield ((entry.path, entry.row), (entry.path, frozenset(entry.ends), entry.currency, entry.amount, entry.time[:10]),
+                       "", entry.reversal, entry.time, entry.zoned or entry.time.endswith(" 00:00:00"))
+
+    groups = {group for key, group, *_ in entries() if key in bounds}
+    soonest, latest = {}, {}
+    for key, group, party, back, stamp, unknown in entries():
+        if group not in groups:
+            continue
+        hour = bounds.get(key, None if unknown else int(stamp[11:13]))
+        # None as party matches all when the other side states none. An empty string matches any named party.
+        for who in (None, party):
+            for limited in ((False, True) if key in bounds else (False,)):
+                scope = group, who, limited
+                if back:
+                    soonest[scope] = min(soonest.get(scope, 24), 0 if hour is None else hour)
+                else:
+                    latest[scope] = max(latest.get(scope, -1), 23 if hour is None else hour)
+    held, questioned = set(), set()
+    for key, group, party, back, stamp, unknown in entries():
+        if group not in groups:
+            continue
+        hour = bounds.get(key, None if unknown else int(stamp[11:13]))
+        for who in ((party, "") if party else (None,)):
+            scope = group, who, key not in bounds
+            if back and latest.get(scope, -1) >= (0 if hour is None else hour):
+                held.add(key)
+            elif not back and soonest.get(scope, 24) <= (23 if hour is None else hour):
+                questioned.add(key)
+    return held, questioned
 
 
 def _counts_or_repeats(written):
@@ -13491,6 +13659,15 @@ def _twin_time_question(row, candidates, stamp):
 
 def _financial_times(row, candidates, issues, *, corroboration_notes=None, compact_dated_clock=False, source_parts=None):
     """Normalize every date/clock candidate before comparing semantic values."""
+    # A second column may narrow a printed hour, never silently replace it with another hour.
+    hours = set()
+    if table_structure_reading.printed_clocks() and len(items := _time_items(candidates)) > 1:
+        for item in items:
+            text = _text(_value(row, item))
+            if not item.get("time_format") and text.endswith(("时", "時", "点", "點")):
+                match = _DAY_HOUR.fullmatch(text)
+                if (hour := table_time_formats.printed_hour(match[2] if match else text)) is not None:
+                    hours.add(hour)
     candidates = _certain_times(row, _without_twins(row, candidates))
     if corroboration_notes is not None:
         corroborated = _corroborate_minute_clock(row, candidates, issues, source_parts=source_parts)
@@ -13568,6 +13745,8 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
                         and zoned["basis"] == "explicit_offset" else None)
     if not times:
         issues.append("invalid_time" if present else "missing_time")
+    elif hours and (len(hours) > 1 or any(not only_day and stamp.hour not in hours for only_day, stamp in zip(kinds, times))):
+        issues.append("conflicting_time")
     elif any(instants):
         if not all(instants) or len(set(instants)) > 1:
             issues.append("conflicting_time")
@@ -13815,7 +13994,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         time_candidates = candidates
         corroboration_notes = notes if (corroborate_trade_clock and
                                         _redundant_trade_clock_columns(candidates)) else None
-        if any("time_role" in item for field in ("trade_time", "time_part") for item in candidates.get(field, [])):
+        if table_structure_reading.printed_clocks() and (bound := _day_bound_clock(row, candidates)):
+            times = [bound.day]
+            time_candidates = {}  # No offset from a neighbouring posting may qualify this day.
+            notes["_day_bound_clock"] = bound
+        elif any("time_role" in item for field in ("trade_time", "time_part") for item in candidates.get(field, [])):
             time_candidates = {field: list(items) for field, items in candidates.items()}
             tier_transaction = any(item.get("region_source_role") == "transaction_time"
                                    for item in candidates.get("trade_time", ()))
@@ -14684,6 +14867,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # is the right one nor whether this payment was made again.
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"counted", "not_counted"}, _question_cells(row, candidates), return_interval.CONFLICT, field="status")
+    if reversal_role and reversal_role.get("clock_order_unproved") and table_amount_sign.QUESTION not in notes:
+        notes[table_amount_sign.QUESTION] = table_amount_sign.question(
+            {"counted", "not_counted"}, _question_cells(row, candidates),
+            "原表的时刻不能证明原交易在冲正之前，分别计入，待核对", field="status")
     if open_code:
         notes[OPEN_STATUS] = table_amount_sign.question(
             {"counted", "not_counted"}, _question_cells(row, candidates, status_places), table_status.UNKNOWN_REASON, field="status")
@@ -20124,6 +20311,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
     figure_headers, figure_columns = None, []  # the header a table is read by, and its columns of fees and rates
     sign_facts, sign_unlocated, sign_used, strict_regions, plus_written, flag_letters, report_flags, flag_pairs, flag_pinyin, silent_notes = [], set(), set(), {}, {}, {}, {}, {}, {}, {}
+    clock_bounds = {}
     words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
     seen_flags, seen_parties, first_headers = {}, {}, {}
@@ -21434,7 +21622,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         if (item.get("posting_date_only") or _names_its_day(row, item)) and _time(_value(row, item)) is not None), None)):
                     # Ruling P1: the record names the column that gave its day (L11).
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
-                if (structure and table_structure_reading.clocks_and_parties() and result is not None and not result.get("trade_time_utc")
+                bound_clock = parsed_details.pop("_day_bound_clock", None)
+                if bound_clock:
+                    structure_notes.update(bound_clock.notes)
+                    if bound_clock.question and disposition == "accepted":
+                        details[table_structure_reading.TIME_QUESTION_FIELD] = json.dumps(
+                            bound_clock.question, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                elif (structure and table_structure_reading.clocks_and_parties() and result is not None and not result.get("trade_time_utc")
                         and result["trade_time"].time() == dt.time.min and (unread := _unread_clock(row, candidates))):
                     structure_notes["clock"] = f"原表的时刻「{unread}」认不出，本行按日期计入，时刻不明"
                 elif (structure and table_structure_reading.clocks_and_parties() and result is not None
@@ -21444,6 +21638,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         and result["trade_time"].time() == dt.time.min and (beside := _day_beside_clock(row, candidates))[0]):
                     structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[beside[0]['index']], profile))}"
                     structure_notes["clock"] = f"原表的时刻「{beside[1]}」没有写日期，与入账类日期不一定同日，本行按日期计入，时刻不明"
+                # An unused posting clock and an unreadable clock also cannot authorize a time of day
+                # when the stored day is read back with another stamp.
+                day_bound_clock = table_structure_reading.printed_clocks() and "clock" in structure_notes
+                if day_bound_clock and sign_reading and amount_sign_overrides is None:
+                    clock_bounds[sheet["path"], index] = bound_clock.hour if bound_clock else None
+                if (not day_bound_clock and structure and table_structure_reading.printed_clocks() and result is not None
+                        and not result.get("trade_time_utc") and (precision := _split_precision_note(row, candidates, result["trade_time"]))):
+                    structure_notes["clock"] = precision
                 if structure and result is not None and (beside := next((item["booked_beside"] for item in candidates.get("trade_time", ()) if "booked_beside" in item), None)) is not None:
                     structure_notes["time"] = f"交易时间取自{_text(headers[candidates['trade_time'][0]['index']])}及其时刻；{_text(headers[beside])}写的是「{_text(row[beside])}」"
                 if structure and result is not None and any(
@@ -21923,10 +22125,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             else:
                                 values.append(entry)
                                 shown = shown or value != _text(cell)
-                    # Only a record whose date cell is written as the sheet shows it needs
-                    # v2; any other record stays v1, which older versions restore.
+                    policy = (table_time_formats.DAY_BOUND_POLICY if day_bound_clock else
+                              table_time_formats.SHOWN_SOURCE_TIME_POLICY if shown else table_time_formats.LEGACY_SOURCE_TIME_POLICY)
                     details["source_time_evidence"] = json.dumps({
-                        "policy": table_time_formats.SOURCE_TIME_POLICY if shown else table_time_formats.LEGACY_SOURCE_TIME_POLICY,
+                        "policy": policy,
                         "ordinary_time_role": ("transaction" if any(value["role"] == "transaction" for value in values) else "unspecified") if result is not None else None, "values": values},
                         ensure_ascii=False, separators=(",", ":"))
                     if limited:
@@ -22411,14 +22613,31 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if fact["row"] in beyond.get((fact["path"], fact["header"]), ()):
                     fact["unreached"] = True
         if overrides is None:
+            open_returns, open_originals = _unproved_reversal_order(sign_facts, two_ended, clock_bounds)
+            if open_returns:
+                # The pairing pass admits only facts without a disqualifying reason. Keep the row in
+                # the complete ledger and let the usual unmatched-reversal path record its question.
+                for fact in sign_facts:
+                    if (fact["path"], fact["row"]) in open_returns and fact["reason"] is None:
+                        fact["reason"] = "clock_order_unproved"
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated, failed_facts, _row_answers(sign_facts), no_payment,
                                                  {region: found for region, columns in (words_beside or {}).items()
                                                   if (found := {place: cells for place, cells in columns.items() if cells})},
                                                  endpoint_rows=two_ended, pre_debt=table_amount_sign.earlier(amount_sign))
-            if ended := table_amount_sign.two_ended(two_ended, idle_numbers):
+            eligible = ([entry for entry in two_ended if (entry.path, entry.row) not in open_returns]
+                        if open_returns else two_ended)
+            if ended := table_amount_sign.two_ended(eligible, idle_numbers):
                 overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
                 for name, found in ended.items():
                     overrides[name] = {**overrides[name], **found}
+            if open_returns:
+                overrides = overrides or {"direction": {}, "status": {}, "marks": {}}
+                for entry in two_ended:
+                    if (entry.path, entry.row) in open_returns:
+                        overrides["marks"][entry.path, entry.row] = {
+                            "role": "reversal", "note": table_amount_sign.UNMATCHED_NOTE, "suspect": (None, "时刻不足以证明原交易在先")}
+                for key in open_returns | open_originals:
+                    overrides["marks"].setdefault(key, {"role": None})["clock_order_unproved"] = True
             fallback, held_marks, rescue, postings, prints = (
                 {key: value for key, value in (overrides.pop(name, None) or {}).items() if key[0] not in adapted}
                 if overrides else None for name in ("fallback", "held_marks", "rescue", "postings", "prints"))

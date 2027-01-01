@@ -206,14 +206,37 @@ def plain_clock(raw):
     return "0" + raw if re.fullmatch(r"\d{5}", raw) else None
 
 
+_HOUR = re.compile(r"(上午|下午)?\s*([0-9]{1,2})\s*([时時点點])")
+
+
+def printed_hour(text):
+    """The hour as printed, never a replacement wall clock. Leave ambiguous halves of the day open."""
+    if not text.endswith(("时", "時", "点", "點")):
+        return None
+    match = _HOUR.fullmatch(unicodedata.normalize("NFKC", text))
+    if not match:
+        return None
+    period, digits, unit = match.groups()
+    hour = int(digits)
+    if period:
+        if 1 <= hour <= 11:
+            return hour + (12 if period == "下午" else 0)
+        return None
+    # 10时 uses the 24-hour clock. 10点 on its own does not distinguish morning from evening.
+    return hour if hour < 24 and (unit in "时時" or hour > 12 or hour == 0) else None
+
+
 # Retained time cells. v1 wrote a workbook date cell by its value, so a cell whose
 # number format shows only the date read as its midnight; v2 writes each cell as
 # the sheet shows it, that cell as its date. An import marks v2 only the records
-# whose date cell it wrote so; the rest read the same either way and stay v1.
-# Both are read back.
-SOURCE_TIME_POLICY = "source-time-roles-v2"
+# whose date cell it wrote so. v3 marks a clock deliberately kept apart from the
+# day's scalar stamp: none of its literals may lend that stamp a minute or second.
+# Other records and earlier structure readings keep their own v1/v2 evidence.
+DAY_BOUND_POLICY = "source-time-roles-v3"
+SOURCE_TIME_POLICY = DAY_BOUND_POLICY
+SHOWN_SOURCE_TIME_POLICY = "source-time-roles-v2"
 LEGACY_SOURCE_TIME_POLICY = "source-time-roles-v1"
-SOURCE_TIME_POLICIES = frozenset({LEGACY_SOURCE_TIME_POLICY, SOURCE_TIME_POLICY})
+SOURCE_TIME_POLICIES = frozenset({LEGACY_SOURCE_TIME_POLICY, SHOWN_SOURCE_TIME_POLICY, DAY_BOUND_POLICY})
 
 
 def validate_source_time_evidence(raw):

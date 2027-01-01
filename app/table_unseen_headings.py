@@ -473,7 +473,7 @@ def _figures_are_clocks(parser, rows, index, texts, found):
         all(any(len(text) > 4 and parser._spells_this_day(text, day, 9) for day in days) for text, days in written))
 
 
-def _clock_columns(parser, rows, headers, found):
+def _clock_columns(parser, rows, headers, found, *, hours=()):
     """The columns whose every written cell in these rows is a clock.
 
     Figures alone never make one: 100000.00 is 10:00:00 as a workbook may write it, and a credit line. Their heading
@@ -485,7 +485,8 @@ def _clock_columns(parser, rows, headers, found):
         if index in placed:
             continue
         texts = [text for row in rows if row and index < len(row) and (text := parser._text(row[index]).strip())]
-        if not texts or not all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or _bare_clock(parser, text) for text in texts) or any(
+        if not texts or not all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or _bare_clock(parser, text)
+                                or index in hours and parser.table_time_formats.printed_hour(text) is not None for text in texts) or any(
                 text.isdigit() for text in texts) and not _figures_are_clocks(parser, rows, index, texts, found):
             continue
         name = parser._norm(parser._text(header))
@@ -587,16 +588,26 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     items = found.get("trade_time", ())
     if not items or any(item.get("time_format") for item in (*items, *found.get("time_part", ()))):
         return
+    # An unassigned 时刻 column can carry an hour. Do not reassign an existing time role or
+    # use this extra reading to decide whether amounts are payments or totals.
+    hours = set()
+    if parser.table_structure_reading.printed_clocks():
+        bound = {item["index"] for item in (*items, *found.get("time_part", ())) if "index" in item}
+        hours = {i for i, header in enumerate(headers) if i not in bound
+                 and _OF_THE_PAYMENT.fullmatch(name := parser._norm(parser._text(header)))
+                 and not _CLOCK_OF_THE_BOOKING.search(name)}
     # Any cell written as a clock: the rows of payments are not known yet, and a line between them may write another word.
     ahead = {index for row in region_rows[0][region_rows[1]:region_rows[1] + 40] for index, cell in enumerate(row or ())
-             if (text := parser._text(cell).strip()) and (_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or len(text) == 6 and _bare_clock(parser, text))
+             if (text := parser._text(cell).strip()) and (_COLON_CLOCK.fullmatch(parser._plain_stamp(text))
+                    or len(text) == 6 and _bare_clock(parser, text)
+                    or index in hours and parser.table_time_formats.printed_hour(text) is not None)
              and (re.search("[:：]", text) or index < len(headers) and _NAMES_CLOCK.search(parser._norm(parser._text(headers[index]))))}
     if not ahead:
         return
     _late_day(parser, headers, profile, found, ahead)
     items = found["trade_time"]
     rows = dated()
-    clocks = _clock_columns(parser, rows, headers, found)
+    clocks = _clock_columns(parser, rows, headers, found, hours=hours)
     names = [parser._norm(parser._text(header)) for header in headers]
     # The clock of a day bears its name (清算时间 beside 清算日期), or one a payment's own clock bears.
     stems = {_stem(names[item["index"]]) for item in items if item["index"] not in clocks and item["index"] < len(names)} - {""}

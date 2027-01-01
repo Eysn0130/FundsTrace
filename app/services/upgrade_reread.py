@@ -395,13 +395,15 @@ from .cases import ServiceError
 #      v26 and v27 were used on separate branches. A frozen version is never renamed in place.
 # 109  table-structure-reading-v29 binds an adjacent, single-column amount scale
 #      and excludes explicit negations from the reversal wording.
-REREAD_GENERATION = 109
+# 110  table-structure-reading-v30 retains printed hour bounds and marks clocks
+#      that cannot establish a point on the booked day (source-time-roles-v3).
+REREAD_GENERATION = 110
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {109: "f269d5a7d3cdf56150fba0604e8cb7a9"}
+READINGS_PINNED = {110: "3745d159e9f75f97cf2ac1e1dc030bdd"}
 
 
 def readings_digest():
