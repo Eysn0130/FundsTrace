@@ -3,12 +3,16 @@ from array import array
 from collections import OrderedDict
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path
 from threading import Lock
 from uuid import uuid4
+from weakref import ref
 
+from fastapi import HTTPException
 from pydantic_core import to_json
 
 from . import analysis_snapshot, db, evidence_resolution
+from .services import canvas_membership
 
 STREAM_TYPE = "application/x-ndjson"
 _BATCH_SIZE = 2048
@@ -23,6 +27,86 @@ _lock = Lock()
 _frames = OrderedDict()
 
 
+def held_questions(case_id, revision):
+    """Inspect the existing case proof without starting a file read that may retire a grant."""
+    from . import confirmed_totals
+    held = confirmed_totals._HELD.get((str(db.DB_PATH), int(case_id)))
+    return held[1] if held and held[0] == revision else None
+
+
+@dataclass(frozen=True)
+class Support:
+    """The case-wide reading used for the node splits, including witnesses absent at that reading."""
+    database: Path
+    state: str
+    stamps: dict
+    # A cold reading can fail to verify a file even when stat succeeds. Never join
+    # its new split to old rows by stamp alone. Do not keep the case's questions alive.
+    questions: ref | None
+
+    @classmethod
+    def of(cls, reading):
+        questions = reading.questions if reading.state == "settled" else None
+        stamps = dict(questions.carrier_stamps) if questions is not None else {}
+        return cls(db.DB_PATH, reading.state, stamps, ref(questions) if stamps else None)
+
+    def current(self):
+        from .services import upgrade_reread
+        return self.database == db.DB_PATH and (not self.stamps or upgrade_reread.support_is_current(self.stamps))
+
+
+class Canvas(dict):
+    """A detached answer. The live membership watch and original evidence stay off the wire."""
+
+    def __init__(self, graph, drawing, support, *, kept=False):
+        super().__init__(graph)
+        self.drawing, self.support = drawing, support
+        self.kept = kept
+        self.index = None
+
+    def pending(self):
+        # Keep counted amounts. G6 reads an explicit split ahead of the drawing's unread mark.
+        self.index = self.support = None
+        self.pop("_frame", None)
+        self["ledgers_unread"] = self.get("ledgers_unread") or "pending"
+        for node in self["nodes"]:
+            node.pop("in_certainty", None)
+            node.pop("out_certainty", None)
+            node.pop("questions_elsewhere", None)
+
+    def bound(self):
+        return self.drawing is None or (self.drawing.database == db.DB_PATH
+                                        and self.drawing.digest == self["membership_digest"]
+                                        and not self.drawing.retired.is_set())
+
+    def supported(self):
+        if self.support is None:
+            return True  # Already pending, with the splits removed.
+        if not self.support.current() or (self.support.state == "settled" and self.get("ledgers_unread")):
+            return False
+        if self.drawing is not None and self.support.questions is not None:
+            # A cold verification can supersede a kept proof even at the same stamp.
+            # A fresh projection need not have been retained to stand on its own.
+            known = held_questions(self.drawing.case, self["analysis_revision"])
+            return not self.kept if known is None else known is self.support.questions()
+        return True
+
+    def check(self, *, partial=False):
+        supported = self.supported()
+        if not self.bound():
+            raise HTTPException(409, "本次图谱读取已失效，请重新读取画布")
+        if supported:
+            return
+        if partial or self.get("_frame", {}).get("base"):
+            # An index can name a previously settled row. It cannot be made pending here.
+            raise HTTPException(409, "原件的支持证据已变化，请重试。")
+        self.pending()
+
+    def publish(self):
+        if self.index is not None:
+            _remember(self["_frame"]["id"], self.index)
+
+
 @dataclass(frozen=True)
 class Frame:
     scope: tuple
@@ -30,6 +114,8 @@ class Frame:
     edges: bytes
     members: array | None
     decorations: bytes | None
+    support: Support | None
+    drawing: canvas_membership.Drawing | None
 
     @property
     def size(self):
@@ -57,11 +143,13 @@ def _decorations(case_id):
                                         ("effective_account_photos", "account,updated_at"))])
 
 
-def changes(case_id, canvas_id, token):
+def changes(case_id, canvas_id, token, *, support=None):
     """Resolve the membership frontier, or decline reuse before projection."""
     with _lock:
         old = _frames.get(token)
-    if not old or old.members is None or old.scope[:2] != (case_id, canvas_id):
+    if not old or old.members is None or old.drawing is None or old.scope[:2] != (case_id, canvas_id):
+        return None
+    if old.support is None or old.support != support or not old.support.current():
         return None
     if old.scope[2] != analysis_snapshot.revision(case_id):
         return None
@@ -71,6 +159,10 @@ def changes(case_id, canvas_id, token):
     tracked = [row["flow_id"] for row in db.q_raw(
         "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
     changed = sorted(set(old.members).symmetric_difference(tracked))
+    # A membership edit may use the frontier below. Returning to the old set
+    # after two commits is a new drawing, even if its digest is identical.
+    if not changed and old.drawing.retired.is_set():
+        return None
     if len(changed) > len(old.nodes) // _STRIDE // 3 or len(tracked) > _MAX_ROWS:
         return None
     accounts, pairs = set(), set()
@@ -142,14 +234,24 @@ def _index(rows, previous, identity, changed):
     return bytes(index), encoded
 
 
+def _remember(token, index):
+    with _lock:
+        _frames[token] = index
+        while len(_frames) > 6 or sum(v.size for v in _frames.values()) > _MAX_ROWS:
+            _frames.popitem(last=False)
+
+
 def encode(graph, case_id, canvas_id, token, *, delta=None, dependencies=False):
     """An ordinary read can always replace an evicted or ineligible frame."""
     if delta is None and (len(graph["nodes"]) < _MIN_NODES or len(graph["nodes"]) + len(graph["edges"]) > _MAX_ROWS):
         return graph
     scope = (case_id, canvas_id, graph["analysis_revision"], graph["resolution_revision"])
+    support, drawing = (graph.support, graph.drawing) if isinstance(graph, Canvas) else (None, None)
     with _lock:
         prior = delta.prior if delta else _frames.get(token)
-    if prior is not None and prior.scope != scope:
+    if prior is not None and (prior.scope != scope or prior.support != support or
+                              (not delta and prior.drawing is not None and prior.drawing.retired.is_set()
+                               and prior.drawing.digest == graph.get("membership_digest"))):
         if delta:
             raise ValueError("inconsistent graph read snapshot")
         prior = None
@@ -162,7 +264,9 @@ def encode(graph, case_id, canvas_id, token, *, delta=None, dependencies=False):
             raise ValueError("duplicate graph identity")
         return graph
     members = decorations = None
-    if dependencies and len(graph["tracked_ids"]) <= _MAX_ROWS:
+    # An already serialized graph has no proof of which originals its projection
+    # used. Its row hashes can still compress a full read, never skip calculation.
+    if dependencies and support is not None and drawing is not None and len(graph["tracked_ids"]) <= _MAX_ROWS:
         if delta or (len(edge_rows) > 1
                      and not db.q_raw("select 1 from source_ledger_index where case_id=? limit 1", [case_id])
                      and not any(n.get("name_leaf") for n in graph["nodes"])
@@ -172,22 +276,34 @@ def encode(graph, case_id, canvas_id, token, *, delta=None, dependencies=False):
             members = array("q", graph["tracked_ids"])
             decorations = prior.decorations if delta else _decorations(case_id)
     frame = uuid4().hex
-    with _lock:
-        _frames[frame] = Frame(scope, nodes, edges, members, decorations)
-        while len(_frames) > 6 or sum(v.size for v in _frames.values()) > _MAX_ROWS:
-            _frames.popitem(last=False)
-    return {**graph, "nodes": node_rows, "edges": edge_rows,
-            "_frame": {"id": frame, "base": token if prior else None,
-                       "case_id": case_id, "canvas_id": canvas_id,
-                       "node_count": len(node_rows), "edge_count": len(edge_rows)}}
+    index = Frame(scope, nodes, edges, members, decorations, support, drawing)
+    result = {**graph, "nodes": node_rows, "edges": edge_rows,
+              "_frame": {"id": frame, "base": token if prior else None,
+                         "case_id": case_id, "canvas_id": canvas_id,
+                         "node_count": len(node_rows), "edge_count": len(edge_rows)}}
+    if isinstance(graph, Canvas):
+        # Stage the index until the response is complete. An abandoned or stale
+        # read must not evict the frame the client still owns.
+        result = Canvas(result, drawing, support, kept=graph.kept)
+        result.index = index
+    else:
+        _remember(frame, index)
+    return result
 
 
 def stream_rows(graph):
     """Serialize a completed, detached projection. No database access during delivery."""
+    if isinstance(graph, Canvas) and not (graph.supported() and graph.bound()):
+        return
     nodes, edges = graph["nodes"], graph["edges"]
     facts = {k: v for k, v in graph.items() if k not in ("nodes", "edges")}
     yield to_json(("graph-v1", len(nodes), len(edges), facts)) + b"\n"
     for name, rows in (("nodes", nodes), ("edges", edges)):
         for start in range(0, len(rows), _BATCH_SIZE):
             yield to_json((name, start, rows[start:start + _BATCH_SIZE])) + b"\n"
+    # The client publishes only complete streams. A long transfer may outlive its proof.
+    if isinstance(graph, Canvas):
+        if not (graph.supported() and graph.bound()):
+            return
+        graph.publish()
     yield b'["complete"]\n'

@@ -948,11 +948,55 @@ def _directional_money(rows):
 
 # ---------------- 图谱 / 追踪 ----------------
 
+@contextmanager
+def _canvas_read(case_id, canvas_id, *, kept=False):
+    """Never wait behind a writer to retire a damaged original on snapshot exit."""
+    from . import confirmed_totals, graph_transfer
+    from .services import book_scope, upgrade_reread
+    with analysis_snapshot.case_read_snapshot(case_id, book=not kept, whole_case=not kept):
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id)
+        if kept:
+            yield None
+            return
+        reading = confirmed_totals.Reading(case_id)
+        if (db._lock._is_owned() or reading.state != "settled"
+                or not upgrade_reread.has_pending_payment_review(case_id)):
+            yield reading
+            return
+        # Pin exactly the warm questions we just checked. Looking them up again
+        # could turn into a cold read of a damaged file inside this snapshot.
+        held = graph_transfer.held_questions(case_id, analysis_snapshot.revision(case_id))
+        if held is not None and upgrade_reread.support_is_current(held.carrier_stamps):
+            reading.questions = held
+            yield reading
+            return
+    # A cold or changed witness can require a grant retirement after the read.
+    # Reserve outside read admission and start again in one committed view.
+    reserved = db._lock.acquire(blocking=False)
+    try:
+        with analysis_snapshot.case_read_snapshot(case_id, book=True):
+            if books := book_scope.active:
+                books.require_projection(case_id, canvas_id)
+            reading = confirmed_totals.Reading(case_id)
+            if not reserved and reading.state == "settled":
+                reading.state = "pending"
+            yield reading
+    finally:
+        if reserved:
+            db._lock.release()
+
+
 @pages_beside.served("canvas")
 def whole_graph(case_id, canvas_id):
-    from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(case_id, book=True):
-        return _graph(case_id, canvas_id)
+    from . import graph_transfer
+    drawing = canvas_membership.Drawing(case_id, canvas_id)
+    with _canvas_read(case_id, canvas_id) as reading:
+        support = graph_transfer.Support.of(reading)
+        result = _graph(case_id, canvas_id, reading=reading)
+        answer = graph_transfer.Canvas(result, drawing.selected(result["membership_digest"]), support)
+    answer.check()
+    return answer
 
 
 @app.get("/api/graph", response_model=dict)
@@ -965,39 +1009,50 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     try:
         result, stream = _canvas_drawn(case_id, canvas_id, frame, accept)
     except foreground.KeptWaiting:
-        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept, kept=pages_beside.found("canvas", case_id, canvas_id))
+        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept, kept=True)
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
         queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
+    result.check()
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),
                                  media_type=graph_transfer.STREAM_TYPE, headers=headers)
     if response is not None:
         response.headers.update(headers)
-    return result
+    result.publish()
+    return dict(result)
 
 
-def _canvas_drawn(case_id, canvas_id, frame, accept, kept=None):
+def _canvas_drawn(case_id, canvas_id, frame, accept, kept=False):
     """The canvas for a page, and whether it is sent row by row; ``kept``: as read before the case is derived."""
-    from . import analysis_snapshot, graph_transfer
+    from . import graph_transfer
     from .services import book_scope
     stream = False
-    with analysis_snapshot.case_read_snapshot(case_id, book=kept is None, whole_case=kept is None):
-        if books := book_scope.active:
-            books.require_projection(case_id, canvas_id)
-        if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
+    books = book_scope.active
+    framed = books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame)
+    drawing = canvas_membership.Drawing(case_id, canvas_id) if framed and not kept else None
+    with _canvas_read(case_id, canvas_id, kept=kept) as reading:
+        if framed or kept:
             _require_canvas(case_id, canvas_id)
-            token = frame.partition(":")[2]
-            delta = graph_transfer.changes(case_id, canvas_id, token) if token and kept is None else None
-            result = kept or _graph(case_id, canvas_id, delta=delta)
-            result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=kept is None)
+        token = frame.partition(":")[2] if framed else ""
+        delta = None
+        if kept:
+            result = pages_beside.found("canvas", case_id, canvas_id)
+        else:
+            support = graph_transfer.Support.of(reading)
+            if token:
+                delta = graph_transfer.changes(case_id, canvas_id, token, support=support)
+            graph = _graph(case_id, canvas_id, delta=delta, reading=reading)
+            if drawing:
+                drawing.selected(graph["membership_digest"])
+            result = graph_transfer.Canvas(graph, drawing, support)
+            result.check(partial=delta is not None)
+        if framed:
+            if result.support is not None:
+                result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=not kept)
             stream = (accept == graph_transfer.STREAM_TYPE and len(result["nodes"]) >= graph_transfer._MIN_NODES
                       and not result.get("_frame", {}).get("base"))
-        else:
-            if kept:
-                _require_canvas(case_id, canvas_id)  # It may have been deleted since.
-            result = kept or _graph(case_id, canvas_id)
         if books is None and not canvas_id:
             for row in db.q_raw("select layout from default_canvas_layouts where case_id=?", [case_id]):
                 result["default_layout"] = json.loads(row["layout"])
@@ -1194,7 +1249,7 @@ def _journal_figures(case_id, observations, relations, funds, transactions, *, w
     return ledger, None
 
 
-def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False):
+def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False, reading=None):
     """The canvas as drawn: the one reading of its nodes, relations and totals, whole, filtered or in a window.
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
@@ -1386,7 +1441,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
                                  | same_side_pairs.waiting_members(case_id, canvas_id))
         _decorate_terminals(case_id, nodes, source, params, dots, traced, waiting)
     _decorate_open_rows(case_id, nodes)
-    confirmed_totals.of_nodes(case_id, source, params, nodes)
+    confirmed_totals.of_nodes(reading or case_id, source, params, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -1418,6 +1473,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         node["identity_basis"] = (readings.get(node["account"], []) + marks.get("basis", []))[:20]
         node["possible_repeats"] = {"accounts": marks.get("accounts", [])[:20], "legs": marks.get("legs", 0)}
     ledgers_unread = account_identity.unread(case_id)
+    if reading is not None and reading.state != "settled" and not ledgers_unread:
+        ledgers_unread = reading.state
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
     result = {"analysis_revision": analysis_snapshot.revision(case_id),

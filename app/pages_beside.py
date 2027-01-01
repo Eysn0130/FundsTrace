@@ -18,7 +18,7 @@ is refused in the same words before any of it is written, and the page keeps wha
 Beside a write of the user's, an import with its own comparison above all, and a re-read nothing changes: a page of a
 large case waits for them.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import functools
 import pickle
 import threading
@@ -56,13 +56,36 @@ def refuse(case_id):
 
 
 def _state(case_id):
-    """What the kept pages were read from, in a snapshot of its own; None for a case that is gone."""
+    """What the kept pages were read from. A canvas checks this in its response snapshot."""
     from . import account_identity, graph_transfer
-    with db.read_snapshot():
+    with nullcontext() if db.in_read_snapshot() or db._lock._is_owned() else db.read_snapshot():
         revision = db.q_raw("select a.revision from cases c join analysis_state a on a.case_id=c.id where c.id=?", [case_id])
         return revision and (revision[0]["revision"], account_identity.unread(case_id), graph_transfer._decorations(case_id), *(
             tuple(db.q_raw(f"select count(*) n,bit_xor(hash(t)) h from {table} t where case_id=?", [case_id])[0].values())
             for table in _TABLES)) or None
+
+
+class _SavedCanvas:
+    """Keep the live watch outside the pickle, with the answer it watched."""
+
+    def __init__(self, answer):
+        self.data = pickle.dumps(dict(answer))
+        self.drawing, self.support = answer.drawing, answer.support
+        self.size = len(self.data) + (len(pickle.dumps(self.support.stamps)) if self.support else 0)
+
+    def __len__(self):
+        return self.size
+
+    def read(self, case_id, canvas_id, revision):
+        from . import analysis_snapshot, graph_transfer
+        from .services import trace_review
+        answer = graph_transfer.Canvas(pickle.loads(self.data), self.drawing, self.support, kept=True)
+        if (answer["analysis_revision"] != analysis_snapshot.shown(revision)
+                or not self.drawing.matches(case_id, canvas_id, trace_review.canvas_membership(case_id, canvas_id))):
+            work = foreground.work
+            raise foreground.KeptWaiting(same=work is None or case_id == work.case)
+        answer.check()
+        return answer
 
 
 def found(name, case_id, *args, **options):
@@ -70,6 +93,8 @@ def found(name, case_id, *args, **options):
     work, answer, state = foreground.work, _kept.get(_key(name, case_id, args, options)), _states.get(int(case_id))
     if answer is None or state is None or _state(int(case_id)) != state:
         raise foreground.KeptWaiting(same=work is None or int(case_id) == work.case)
+    if isinstance(answer, _SavedCanvas):
+        return answer.read(case_id, *args, revision=state[0])
     return pickle.loads(answer)
 
 
@@ -83,7 +108,7 @@ def served(name):
             except foreground.KeptWaiting:
                 return found(name, case_id, *args, **options)
             if (reading := getattr(_local, "reading", None)) is not None:
-                kept = pickle.dumps(answer)
+                kept = _SavedCanvas(answer) if name == "canvas" else pickle.dumps(answer)
                 if sum(map(len, reading.values())) + len(kept) <= KEPT_BYTES:
                     reading[_key(name, case_id, args, options)] = kept
             return answer
@@ -125,12 +150,21 @@ def _keep(cases, canvases):
                     break
             finally:
                 _local.reading = None
+    _retire_canvases()
     _kept, _states = kept, states
+
+
+def _retire_canvases():
+    # A request can already have a detached copy when the work commits.
+    for page in _kept.values():
+        if isinstance(page, _SavedCanvas):
+            page.drawing.retired.set()
 
 
 def drop():
     """From here on the case is read as it stands. Called as the derivation commits, under the writers' lock."""
     global _kept, _states
+    _retire_canvases()
     foreground.work, _kept, _states = None, {}, {}
 
 
