@@ -116,6 +116,7 @@ class Ask:
     alone: bool = True  # Whether it can be searched as it stands.
     numbers: bool = False
     either: bool = False  # Which way is not sure.
+    combined: bool = False  # An explicit total of both sides for the same named party.
     verb: str = ""
 
     def add(self, one):
@@ -674,6 +675,23 @@ def _file(facts):
     return [*held.values()][0] if len(held) == 1 == len({piece for piece in facts.pieces if re.search(r"\.[A-Z][A-Z0-9]{1,4}$", piece) and not piece.startswith("文件")} | held.keys()) else None
 
 
+_ALL_DEALINGS = re.compile(r"(?:本案|全案|本方|全部账户|所有账户)的?(?:所有|全部|全部的)?(?:往来|来往|收支|流水|交易)(?:记录|明细)?")
+_PARTIES = re.compile(r"(?:请|麻烦)?(?:帮我|给我)?(?:查一下|列出|看看|告诉我|查询|查查|查|统计|列一下)?"
+                      r"(?:他|她|本方|户主)(?:都|一共)?(?:跟|和|与)(?:哪些|哪几[个家位]?|什么|谁)"
+                      r"(?:人|公司|单位|对方|账户|对象|个人)?(?:有过?|发生过?|存在过?)?(?:往来|来往|交易)(?:的记录)?[吗呢？?。]*")
+
+
+def _whole_book(facts, given):
+    """A description of the whole book in a tool argument is not a named party."""
+    word = given.get("party")
+    if not word or not _ALL_DEALINGS.fullmatch(word) or word in facts.question or facts.earlier:
+        return False
+    # No widening of an actual name, a restricted search or a follow-up.
+    owners = {name for name in facts.holders if name and not re.fullmatch(r"[0-9*]+", name)}
+    return (len(owners) == 1 and not facts.known and not given.keys() - {"party", "limit", "order"}
+            and bool(_PARTIES.fullmatch(re.sub(r"\s+", "", facts.question))))
+
+
 def read(facts):
     """[Ask] for each sentence of the question that asks for something, or [] where there is nothing to hold to."""
     from .canvas_answer import of_documents
@@ -705,6 +723,12 @@ def read(facts):
             ask.either = True
             ask.add(found[-1].held["people"][0])
         searched = _searches(facts)
+        people = ask.held.get("people", ())
+        if (len(people) == 1 and people[0].fill.get("party") and "way" not in ask.held
+                and _ALL.search(clause)):
+            # A direction word inside a person's name must not supply a side.
+            rest = clause.replace(people[0].words, "")
+            ask.combined = bool(_OUT.search(rest) and _IN.search(rest))
         if not found and "people" not in ask.held and re.search("[他她](?!人)", clause) and searched and all(_strangers(facts, one) for one in searched):
             # The model takes 他 for somebody else, of whom the talk may have been before. The program does not know better.
             ask.held.pop("way", None)
@@ -807,6 +831,8 @@ def without(facts, given):
     """The conditions, without those whom the question leaves out."""
     if not facts.question or facts.pieces or {"trade_no", "file", "original"} & given.keys():
         return given
+    if _whole_book(facts, given):
+        return {key: value for key, value in given.items() if key != "party"}
     asks = [ask for ask in read(facts) if ask.held]
     if len(asks) != 1 or not (leaves := asks[0].held.get("without")):
         return given
@@ -843,7 +869,8 @@ def _differs(facts, ask, one):
     """The kinds of conditions in which a search is not what was read in the question."""
     more = {"time": one.days is not None, "hours": one.timed, "amount": bool({*canvas_limits._LIMITS} & one.given.keys()) and not facts.spoken, "people": bool(_strangers(facts, one)),
             **{kind: kind in one.given for kind in ("summary", "currency", "file", "without", "without_summary")},
-            "way": bool({"payer", "payee"} & one.given.keys()) and not _strangers(facts, one) and not ask.either}
+            "way": bool({"payer", "payee"} & one.given.keys()) and (
+                ask.combined or not _strangers(facts, one) and not ask.either)}
     if "without" in ask.held:
         more["without_summary"] = False
     return {*_missing(facts, ask, one), *(kind for kind, on in more.items() if on and kind not in ask.held)}
@@ -909,7 +936,19 @@ def _together(facts, ask, kept, mine):
     asked = [one.days for one in kept if one.days is not None]
     parts = [one for one in mine if asked and one.days is not None and one.days <= asked[0] and _differs(facts, ask, one) <= {"time"}]
     parts = parts if asked and frozenset().union(*(one.days for one in parts)) == asked[0] else []
-    return [*parts, *_halves(facts, ask, mine), *_bands(facts, ask, mine)]
+    sides = []
+    if ask.combined:
+        # These two calls supplied complementary parts of a total. Never
+        # add their figures: one transfer can have the person at both ends.
+        # The independent combined search supplies the count and the split.
+        party = ask.held["people"][0].fill["party"]
+        by_side = {side: [one for one in mine if one.given.get(side) == party
+                          and {"party", "payer", "payee"} & one.given.keys() == {side}
+                          and _differs(facts, ask, one) == {"way"}]
+                   for side in ("payer", "payee")}
+        if all(by_side.values()):
+            sides = by_side["payer"] + by_side["payee"]
+    return [*parts, *sides, *_halves(facts, ask, mine), *_bands(facts, ask, mine)]
 
 
 def _bands(facts, ask, mine):
