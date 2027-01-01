@@ -5,25 +5,35 @@ result is the whole answer, also where there is no such payment. A 周二 who is
 of the week. A result for the whole case never stands before one for what was named. A list is cut short only where the
 question says how many. All of it goes by the question's words and the books, never by the model's plan.
 """
+from dataclasses import dataclass
 from datetime import date
 import re
 import unicodedata
 
-from . import canvas_dates, canvas_limits, canvas_paths
+from . import canvas_dates, canvas_limits, canvas_paths, canvas_sums
 
 _TOKEN = r"[A-Za-z0-9](?:[A-Za-z0-9_/-]*[A-Za-z0-9])?"
 _CALLED = r"(?:(?:银行|交易|业务)?流水(?:编号|单号|号码?)|交易(?:编号|号码?))"
-_SAID = re.compile(rf"{_CALLED}(?:是|为)?[:“\"']*\s*(?P<all>{_TOKEN}(?:[”\"']?(?:\s*[、,和与及跟]\s*|\s+)[“\"']?{_TOKEN})*)")
-_IN_FILE = re.compile(rf"""[“"《「『‘']?文件[”"》」』’']?\s*(?:[里中内上]面?的?|的)\s*(?={_CALLED})""")
+_SAID = re.compile(rf"""{_CALLED}(?:是|为)?[\s:“"《「『‘']*(?P<all>{_TOKEN}(?:[”"》」』’']?(?:\s*[、,和与及跟]\s*|\s+)[“"《「『‘']?{_TOKEN})*)""")
+_IN_FILE = re.compile(rf"""[“"《「『‘']?文件[”"》」』’']?\s*(?:[里中内上]面?的?|的|[:,])?\s*(?={_CALLED})""")
 _DESTINATION = re.compile(canvas_paths._SAVED.pattern + "$")
-_QUOTED = re.compile(r"""[“"《「『‘']([^“”"《》「」『』‘'/\\\n]*)$""")
-_JOINED = re.compile(r"""[”"》」』’']?\s*(?:和|与|及|、|或)\s*[“"《「『‘']?""")
+_QUOTED = re.compile(r"""[“"《「『‘']([^“”"《》「」『』‘’'\n]*)$""")
+_JOINED = re.compile(r"""[”"》」』’']?\s*(?:和|与|及|、|或|以及|[,，])\s*[“"《「『‘']?""")
+_FILE_VERB = re.compile(rf"^(?:请|帮我|查一下|查询|查看|查|看|从|在|把|将|按|{canvas_paths._SAVED.pattern})+")
+_SAVED_AS = re.compile(rf"^(?:{_TOKEN}\s+)?{canvas_paths._SAVED.pattern}")
 _THIS = re.compile(rf"(?<![A-Za-z0-9_/-])({_TOKEN})[”\"']?\s*(?:的)?[这那该](?:一)?[笔条]")
 # 流水 SYN0999 and SYN0999 号交易 are said of a payment as well.
 _OF = re.compile(rf"(?:流水|交易)[:“\"']*\s*({_TOKEN})(?![A-Za-z0-9_/-])|(?<![A-Za-z0-9_/-])({_TOKEN})\s*号?的?(?:流水|交易)(?!号|编号)")
 _SPLIT = re.compile(rf"({_CALLED}(?:是|为)?[:“\"']*\s*[A-Za-z]{{1,8}})\s+(?=\d{{3}})")  # 流水号 SYN 0106.
 _ANY = re.compile(rf"(?<![A-Za-z0-9_/.,-])({_TOKEN})(?![A-Za-z0-9_/-])")
 _OTHER = re.compile(r"(?:账号|帐号|账户|帐户|卡号|卡|尾号|手机号?|电话|(?:订单|凭证|发票|支票|票据?)号?码?|合同(?:编?号)?|案号|文书号)(?:是|为)?[:“\"']*\s*$")
+_ACCOUNT = re.compile(r"""[“"《「『‘'（(]?(?:(?P<role>[付收]款[方人]?|[收付]方)的?\s*)?(?:[账帐](?:号|户号?)|(?:银行)?卡号)码?\s*(?:是|为)?[\s:=：＝“"《「『‘'（(]*"""
+                      r"""(?P<value>[A-Za-z0-9*＊](?:[A-Za-z0-9_./@*＊-]*[A-Za-z0-9*＊])?)(?![A-Za-z0-9_/@-])[\s”"》」』’'）)]*""")
+_LITERAL = re.compile(r"""(?:摘要|附言|备注|用途|户名|名称|姓名)(?:是|为|含有?|包含|写着?|写的)?[\s:“"《「『‘']*$""")
+_EXCLUDE = r"除了|除去|除开|除掉|除|去掉|剔除|排除|扣除|扣掉|刨去|刨掉|撇开|抛开|不算上?|不含|不包括|不包含|不要|不计|不看|别算"
+_LEAVE = re.compile(rf"(?:{_EXCLUDE})(?:[付转打汇]?给|[收付]款[方人]?|对方)?[：:]*$")
+_TO = re.compile(r"(?:[付转汇打交退]款?给|给|转到|汇到|打到|收款[方人]?|收方)(?:的|为|是|了|过|[:：])*$")
+_FROM = re.compile(r"(?:收到|来自|从|由|付款[方人]?|付方)(?:的|为|是|了|过|[:：])*$")
 # A piece of a number, or a row of numbers, is no payment's own.
 _PIECE = re.compile(r"开头|打头|结尾|末尾|尾号|包含|含有?|之间|[之以]后|[之以]前|前后|[到至~—]\s*[A-Za-z]*\d")
 _MOVED = "(?:流水|交易|转账|付款|收款|汇款|支出|收入|记录|钱|款)"
@@ -58,6 +68,87 @@ def _even(question):
     return _SPLIT.sub(r"\1", unicodedata.normalize("NFKC", question).replace("，", ","))
 
 
+@dataclass(frozen=True)
+class Account:
+    words: str
+    value: canvas_sums.AccountNumber
+    side: str
+    start: int
+
+
+def accounts(question):
+    """Read the role from the words, never from whether a ledger still has this spelling."""
+    excluded_until = None
+    for match in _ACCOUNT.finditer(question):
+        before = re.sub(r"\s+", "", question[:match.start()])
+        after = question[match.end():]
+        if _LITERAL.search(before) or re.match("[年月日点时笔]", after):
+            continue
+        if (_LEAVE.search(before) or re.match("的?(?:以外|之外|除外|不算|不计|不要|不含)", after)
+                or excluded_until is not None and re.fullmatch(r"\s*[和及与、]\s*", question[excluded_until:match.start()])):
+            side = "without"
+        elif match["role"]:
+            side = "payer" if match["role"].startswith("付") else "payee"
+        elif _TO.search(before):
+            side = "payee"
+        elif _FROM.search(before):
+            side = "payer"
+        elif re.match("的?(?:付款|付给|付出|转给|转出|汇出|打给|支出)", after):
+            side = "payer"
+        elif re.match("的?(?:收款|收到|收进|转入|汇入|收入)", after):
+            side = "payee"
+        else:
+            side = "party"
+        excluded_until = match.end() if side == "without" else None
+        yield Account(match[0].rstrip(), canvas_sums.AccountNumber(match["value"]), side, match.start())
+
+
+def account_scope(question):
+    """One conjunction, with the original spellings. Never turn a choice into an intersection."""
+    roles, excluded = {}, []
+    for claim in accounts(question):
+        if re.search(r"[*＊]", claim.value):
+            return {}, "账号含有遮挡字符，无法确定所指，请提供完整号码。"
+        if len(claim.value) > 60:
+            return {}, "账号太长，无法核对完整号码。"
+        if re.match(r"""\s*(?:或是?|或者|还是|[、和与及])\s*[“"「『‘']?[A-Za-z0-9]""", question[claim.start + len(claim.words):]):
+            return {}, "指定了多个账号，无法确定所指，请分别指定收付双方。"
+        if claim.side == "without":
+            excluded.append(claim.value)
+        elif roles.setdefault(claim.side, claim.value) != claim.value:
+            return {}, "同一方指定了多个账号，请逐个指定账号再查。"
+    if set(excluded) & set(roles.values()):
+        return {}, "同一账号既要包含又要排除。请明确查询范围后再查。"
+    if len(roles) > 1 and ("party" in roles or re.search("或|还是|分别", question)):
+        return {}, "无法确定多个账号的收付关系，请分别指定付款方和收款方。"
+    if excluded:
+        roles["without"] = tuple(dict.fromkeys(excluded))
+    return roles, ""
+
+
+def without_accounts(question):
+    """These mentions cannot independently identify a payment, a contract or a memo."""
+    claims = list(accounts(question))
+    if not claims:
+        return question
+    for claim in reversed(claims):
+        question = question[:claim.start] + "\0" + question[claim.start + len(claim.words):]
+    return re.sub(rf"(?:{_EXCLUDE})?\s*\0(?:以外|之外|除外)?", " ", question)
+
+
+def plain_account(question):
+    """Only one stated account, with no other conditions or request for a comparison."""
+    claims = list(accounts(question))
+    if len(claims) != 1 or claims[0].side == "without":
+        return None
+    claim = claims[0]
+    text = re.sub(r"\s+", "", question.replace(claim.words, "\0", 1))
+    if re.fullmatch(r"(?:请问|请|查一下|查|查询|统计|列出|把|将|本方|一共|总共)*"
+                    r"(?:[付转打汇]给|收到|来自|从|[收付]款[人方]?|涉及)?[是为:：]*\0"
+                    r"(?:的|有|共|一共|总共|合计|收了?|付了?|转出|转入|付款|收款|交易|流水|往来|记录|明细|金额|几笔|多少笔|多少|钱|[？?。！!])*", text):
+        return claim
+
+
 def _dates(question, books=()):
     """Without blanks, and with 五月十二日 as 5月12日. 周二 stays as it is. With the `books`, 上个月 is written as its dates."""
     plain = re.sub(r"\s", "", question)
@@ -68,7 +159,7 @@ def _dates(question, books=()):
 
 def numbers(question):
     """(the numbers it calls a payment's own, others that are one if the books have them)."""
-    plain = _even(question)
+    plain = without_accounts(_even(question))
     if _PIECE.search(plain):
         return [], []
     said = [one for match in _SAID.finditer(plain) for one in re.findall(_TOKEN, match["all"]) if re.search(r"\d", one)]
@@ -83,49 +174,69 @@ def numbers(question):
 def only(question, named):
     """Whether it asks for nothing but what the payments of these numbers are, read to its last word."""
     plain = re.sub(r"\s+", " ", _even(question)).upper()
+    plain = re.sub("[《》「」『』‘’]", '"', plain)
     for one in sorted(named, key=len, reverse=True):
         plain = re.sub(rf"(?<![A-Z0-9_/-]){re.escape(one)}(?![A-Z0-9_/-])", "\0", plain)
     plain = re.sub(r"\s+", "", plain).replace("N", "?").replace("\0", "N").strip("?。.!")
     return not _CURRENCY.sub("", _PAYMENT.sub("", _ITSELF.sub("", plain, count=1))).strip("?。.!")
 
 
-def _files(facts):
-    """Names in the person's words, what follows each and whether it names an output.
-    Never decide which file was meant by which ones still have records."""
-    names = sorted((part for part in facts.pieces if canvas_paths.ending(part)), key=len, reverse=True)
+def _mentions(facts):
+    """The span of each filename in the original question, with its relative member path."""
+    if "." not in facts.words:
+        return
+    names = canvas_paths.ledger_files(facts.words, facts.pieces)
     if not names:
         return
     tokens = re.compile("|".join(map(re.escape, names)), re.I)
-    together = []
     for match in tokens.finditer(facts.words):
         before, name, after = facts.words[:match.start()], match[0], facts.words[match.end():]
         if after.startswith(("/", "\\")) or re.match(r"\s*·\s*", after):  # The container of an archive member.
             continue
         # The path reader leaves possible verbs in the question. Inside quotes or a
         # separate filename, keep the entire input, including 付 in 合成付款.csv.
-        if re.match(r"""[”"》」』’']""", after) and (quote := _QUOTED.search(before)):
-            before, name = before[:quote.start()], quote[1] + name
-        elif (head := re.search(r"""(?:^|\s)([^\s/\\:，。、“"《「『‘']+)$""", before)) and canvas_paths.bare(
-                head[1] + name) in facts.files and not re.match("请|查|看|从|在|把|将|按|导出|保存|另存", head[1]):
-            before, name = before[:head.start(1)], head[1] + name
+        if (re.match(r"""[”"》」』’']""", after) and (quote := _QUOTED.search(before))
+                and not canvas_paths._ROOT.match(quote[1]) and not quote[1].startswith(("/", "\\"))):
+            before, name = before[:quote.start(1)], quote[1] + name
+        elif (saved := _SAVED_AS.match(name)) and canvas_paths.bare(name[saved.end():]):
+            # The general path reader allows an initial code and a space in a
+            # filename. In 流水号 X 导出到03.csv, X still belongs to the question.
+            before, name = before + name[:saved.end()], name[saved.end():]
+        elif (head := re.search(r"""(?:^|\s)([^\s/\\:，。、“"《「『‘']+)$""", before)):
+            prefix = _FILE_VERB.sub("", head[1])
+            if prefix and canvas_paths.bare(prefix + name) in facts.files:
+                before, name = before[:-len(prefix)], prefix + name
         # Preserve a relative member path, never a local absolute path.
         while folder := re.search(r"""([^\s/\\:，。、“"《「『‘']+)[/\\]$""", before):
-            if folder[1].upper() not in facts.pieces:
+            part = _FILE_VERB.sub("", folder[1])
+            if part.upper() not in facts.pieces and not part.isdecimal() and not canvas_paths.ending(part):
                 break
-            before, name = before[:folder.start()], folder[1] + "/" + name
+            before, name = before[:-len(part) - 1], part + "/" + name
         if before.endswith(("/", "\\")):
             name = match[0]
+            if (root := canvas_paths._ROOT.search(before)) and _DESTINATION.search(before[:root.start()]):
+                before = before[:root.start()]
         if container := re.search(rf"({tokens.pattern})\s*·\s*$", before, re.I):
             before, name = before[:container.start()], container[1] + " · " + name
-        if _DESTINATION.search(before):
-            yield name, after, True
-            continue
-        if (join := _JOINED.match(after)) and tokens.match(after, join.end()):
+        name = re.sub(r"(\.(?:zip|rar|7z))\s*·\s*", r"\1 · ", name.replace("\\", "/"), flags=re.I)
+        yield len(before), match.end(), name
+
+
+def _files(facts):
+    """An input list shares a qualifier. Output names never become sources, even after withdrawal."""
+    found = list(_mentions(facts))
+    at = 0
+    while at < len(found):
+        start, end, name = found[at]
+        output = bool(_DESTINATION.search(facts.words[:start]))
+        together = [name]
+        at += 1
+        while at < len(found) and _JOINED.fullmatch(facts.words[end:found[at][0]]):
+            _, end, name = found[at]
             together.append(name)
-            continue
-        for one in (*together, name):
-            yield one, after, False
-        together.clear()
+            at += 1
+        for one in together:
+            yield one, facts.words[end:], output
 
 
 def input_files(facts):
@@ -138,33 +249,80 @@ def only_outputs(facts):
     return {output for _, _, output in _files(facts)} == {True}
 
 
+def _numbered_files(facts):
+    for name, after in input_files(facts):
+        words = "文件" + _even(after)
+        if (at := _IN_FILE.match(words)) and (said := _SAID.match(words, at.end())):
+            yield name, re.findall(_TOKEN, said["all"].upper())
+
+
+def file_issue(facts):
+    """The ledger file predicate is positive only. An excluded source must not be selected."""
+    if not re.search(rf"{_EXCLUDE}|以外|之外", facts.words):
+        return ""
+    for start, end, name in _mentions(facts):
+        if _DESTINATION.search(facts.words[:start]):
+            continue
+        before = facts.words[:start].rstrip(""" ：:“"《「『‘'""")
+        after = facts.words[end:].lstrip(""" ”"》」』’'""")
+        unquoted = not re.search(r"""[“"《「『‘']$""", facts.words[:start])
+        if (_LEAVE.search(before.removesuffix("文件")) or re.match("的?(?:以外|之外|除外|不算|不计)", after)
+                or unquoted and re.match(rf"(?:{_EXCLUDE})(?=[A-Za-z0-9])", name)):
+            return "暂不能按文件排除流水，请指定要查询的原件。"
+    return ""
+
+
 def numbered_file(facts, number):
     """A single file explicitly qualifying this printed number, even after withdrawal."""
     if not number:
         return None
-    files = {}
-    for name, after in input_files(facts):
-        words = "文件" + _even(after)
-        if (at := _IN_FILE.match(words)) and (said := _SAID.match(words, at.end())) and number.upper() in re.findall(_TOKEN, said["all"].upper()):
-            files[name.upper()] = name
+    files = {name.upper(): name for name, numbers in _numbered_files(facts) if number.upper() in numbers}
     if len(files) == 1:
         return next(iter(files.values()))
 
 
-def book_words(facts, files, *, marked=False):
+def printed_number(facts, file):
+    """Direct export can precede the program's lookup. Use the same file and number there."""
+    if not file:
+        return None
+    named, _ = numbers(book_words(facts))
+    if len(named) == 1 and numbered_file(facts, named[0]) == file:
+        return named[0]
+
+
+def book_words(facts, files=None, *, marked=False):
     """Mask the full ledger input when the path reader kept part of it as possible words
     of the question. Leave the original reading for documents and other searches."""
-    whole = sorted((name for name in files if name.upper() not in facts.pieces), key=len, reverse=True)
-    if not whole:
+    whole = None if files is None else {name.upper() for name in files}
+    words = facts.words
+    for start, end, name in reversed(list(_mentions(facts))):
+        if whole is None or name.upper() in whole:
+            words = words[:start] + ("文件" if marked else " ") + words[end:]
+    if words == facts.words:
         return facts.worded if marked else facts.question
-    words = re.sub("|".join(map(re.escape, whole)), "文件" if marked else " ", facts.words, flags=re.I)
     question, *_, worded = canvas_paths.split(words)
     return worded if marked else question
 
 
 def look(facts, run, held):
     """The program's own search by each number. `held`: which of some numbers a payment has."""
-    named, perhaps = numbers(facts.question)
+    words = book_words(facts)
+    roles, issue = account_scope(words)
+    issue = issue or file_issue(facts)
+    if issue:
+        facts.used = True
+        facts.blocks.append(issue)
+        facts.settled.add(issue)
+        return
+    if claim := plain_account(words):
+        before = len(facts.blocks)
+        given = {claim.side: str(claim.value)}
+        if (run("case_db_summary", given) or "").startswith("核对条件"):
+            # A memo can repeat the number verbatim. The role was explicit.
+            run("case_db_summary", given)
+        facts.settled.update(facts.blocks[before:])
+        return
+    named, perhaps = numbers(words)
     if not named and not perhaps:
         return
     there = held([*named, *perhaps])
@@ -173,10 +331,11 @@ def look(facts, run, held):
         return
     files = {name for one in facts.numbers if (name := numbered_file(facts, one))}
     question = _IN_FILE.sub("", _even(book_words(facts, files, marked=True))) if files else facts.question
-    facts.only = only(question, facts.numbers)
+    facts.only = only(without_accounts(question) if roles else question, facts.numbers)
     original = bool(re.search("原件|原文|原格|原始|怎么写", facts.question))
     for one in facts.numbers:
-        run("case_db_summary", {"trade_no": one, **({"original": True} if original and one in there else {})})
+        run("case_db_summary", {"trade_no": one, **{key: str(value) for key, value in roles.items() if key != "without"},
+                                **({"original": True} if original and one in there else {})})
         if one not in there and not facts.only and not original and not numbered_file(facts, one):
             # A remark can help a broader inquiry, but cannot identify the payment or its original.
             kept = facts.kept()
@@ -265,13 +424,14 @@ def unsearched(facts):
 def of_numbers(facts):
     """[the results for the numbers the question names], or [] where not each of them has one."""
     found = []
+    roles, _ = account_scope(book_words(facts))
     for one in facts.numbers:
         file = numbered_file(facts, one)
-        conditions = [{"trade_no": one, "file": file.upper()}] if file else [{"trade_no": one}]
-        if not facts.only and not file:
+        conditions = [{**roles, "trade_no": one, **({"file": file.upper()} if file else {})}]
+        if not facts.only and not file and not roles:
             conditions.append({"summary": one})
         mine = [search.block for search in facts.searches if not search.timed and search.days is None
-                and {key: str(value).upper() for key, value in search.holds()} in conditions]
+                and {key: value.upper() if key in ("trade_no", "summary", "file") else value for key, value in search.holds()} in conditions]
         if not any(search.block in mine and "trade_no" in search.given for search in facts.searches):
             return []
         found += mine

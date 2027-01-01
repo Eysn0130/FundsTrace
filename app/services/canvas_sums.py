@@ -120,9 +120,13 @@ def identifiers(connection, value):
     return connection.execute(ENDPOINTS + " limit 2", [value, value]).fetchall()
 
 
+class AccountNumber(str):
+    """An account or card explicitly identified as such in this question, even if it is short."""
+
+
 def account_number(value):
-    """A whole numeric identifier stays one even if its last supporting original was withdrawn."""
-    return value.isdecimal() and _whole_number(value)
+    """An explicit role or a whole numeric identifier survives withdrawal of the last supporting original."""
+    return isinstance(value, AccountNumber) or value.isdecimal() and _whole_number(value)
 
 
 # For name searches only: all of it where the case has it, else a part.
