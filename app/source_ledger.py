@@ -613,11 +613,16 @@ def open_currency_twins_sql(case=None):
     table of a workbook are originals of their own, as they are uploaded one by one. One without a number is
     one with a number where nothing else is alike, and one without a balance is one with a balance where the other
     party and the summary are as well, as between prints of one currency (import_posting_overlap). Several alike in
-    one original are matched one to one with another's, and nothing is where the others name two currencies. Read from the records as they stand, so that
-    withdrawing one gives the others back."""
+    one original are matched one to one within the same printed hour. A whole day can overlap
+    an hour, but cannot mediate between different hours. A damaged competitor is still a
+    competitor. Read from the records as they stand, so that withdrawing one gives the others back."""
+    from . import own_transfers
+    from .currency_twin_proof import open_spelling_sql, print_evidence_sql
     from .principal_ledger import KNOWN_CURRENCIES
+    from .table_cancellation_links import active_support_sql
     known = "(" + ",".join(f"'{name}'" for name in KNOWN_CURRENCIES) + ")"
     chosen = f"and f.case_id={case}" if case is not None else ""
+    sources = f"and s.case_id={case}" if case is not None else ""
     facts = ("coalesce(trade_time_utc,trade_time) moment,trade_time_utc is not null zoned,amount,balance,"
              "f.self_account=f.payer_account paid,coalesce(trade_no,'') number,"
              "trade_time<>date_trunc('day',trade_time) clocked,f.payer_account,f.payee_account,"
@@ -626,18 +631,20 @@ def open_currency_twins_sql(case=None):
     spelled = "left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"
     records = f"(select * from import_records where case_id={case})" if case is not None else "import_records"
     # A posting printed in several files is judged beside the rows of each of them: alone where it is so in all.
-    placed = f"""select * exclude(source_id,member_path,nth,alone,single),max(nth) nth,bool_and(alone) alone,bool_and(single) single
-          from (select *,row_number() over (partition by {keys},balance,number,named,source_id,member_path order by id) nth,
+    placed = f"""select * exclude(source_id,member_path,nth,alone,single,earliest,latest,intact,declaration),
+            max(nth) nth,bool_and(alone) alone,bool_and(single) single,max(latest) printed_hour,max(declaration) declaration,
+            bool_and(intact) and coalesce(min(earliest),-1)=max(latest)
+                and min(declaration) is not distinct from max(declaration) proved
+          from (select *,row_number() over (partition by {keys},balance,number,named,source_id,member_path,latest order by id) nth,
             count(*) over (partition by {keys},balance,named,source_id,member_path)=1 alone,
             count(*) over (partition by {keys},named,source_id,member_path)=1 single
-          from (select p.*,o.source_id,o.member_path from"""
-    printed = """(select distinct * from print_files) o
-            on o.case_id=p.case_id and o.flow_id=p.id)) group by all"""
+          from (select p.*,o.* exclude(case_id,flow_id) from"""
+    printed = """print_files o on o.case_id=p.case_id and o.flow_id=p.id)) group by all"""
     # Each file of an upload, each table of a workbook is an original of its own. The files come by the flows' own
     # links, never by source: every record of one would meet every record of it. The records stream past the links.
     return f"""
         with open_rows as materialized (
-          select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,{facts} from flows f {spelled}
+          select f.case_id,f.id,coalesce(s.account,f.self_account) own,'' named,upper(trim(f.currency)) written,{facts} from flows f {spelled}
             where upper(trim(coalesce(f.currency,''))) not in {known} and trim(coalesce(f.currency,''))<>'' and amount>0
               and coalesce(f.self_account,'')<>'' and trade_time is not null
               and (coalesce(trade_no,'')<>'' or trade_time<>date_trunc('day',trade_time)) {chosen}
@@ -646,23 +653,32 @@ def open_currency_twins_sql(case=None):
             where f.currency in {known} and exists (select 1 from open_rows) {chosen}) p
             semi join open_rows w using({keys})
         ), print_links as materialized (
-          select l.case_id,l.flow_id,l.source_id,l.source_row from flow_sources l
-          semi join (select case_id,id from open_rows union all select case_id,id from named_rows) p
+          select l.case_id,l.flow_id,l.source_id,l.source_row,case when not p.zoned and not p.clocked then p.moment end marker
+          from flow_sources l
+          join (select case_id,id,zoned,clocked,moment from open_rows semi join named_rows using({keys})
+                union all select case_id,id,zoned,clocked,moment from named_rows) p
             on p.case_id=l.case_id and p.id=l.flow_id
+          semi join (select s.case_id,s.source_id from import_sources s where {active_support_sql('s')} {sources}) s
+            on s.case_id=l.case_id and s.source_id=l.source_id
         ), print_files as materialized (
-          select l.case_id,l.flow_id,l.source_id,coalesce(r.member_path,'') member_path from {records} r
-          right join print_links l on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+          {print_evidence_sql(records)}
         ), open_prints as materialized (
-          {placed} open_rows p left join {printed}
+          {placed} open_rows p join {printed}
         ), named_prints as materialized (
-          {placed} named_rows p left join {printed}
+          {placed} named_rows p join {printed}
         ), print_pairs as materialized (
-          select o.case_id,o.id flow_id,n.id named_id,n.named currency from open_prints o join named_prints n using({keys})
-          where o.balance=n.balance and (o.number=n.number and o.nth=n.nth
+          select o.case_id,o.id flow_id,n.id named_id,n.named currency,greatest(o.printed_hour,n.printed_hour) printed_hour,
+                 o.proved and n.proved and o.declaration is not distinct from n.declaration supported
+          from open_prints o join named_prints n using({keys})
+          where {own_transfers._whole('o.own')} and {open_spelling_sql('o.written')}
+            and (o.clocked or {own_transfers._whole('o.number')})
+            and (o.balance=n.balance and (o.number=n.number and (
+                  not o.proved or not n.proved or o.printed_hour=n.printed_hour and o.nth=n.nth
+                  or (o.printed_hour=-1 or n.printed_hour=-1) and o.alone and n.alone)
               or (o.number='')<>(n.number='') and o.clocked and o.alone and n.alone)
             or (o.balance is null)<>(n.balance is null) and o.clocked and o.single and n.single
               and (o.number=n.number or o.number='' or n.number='') and (o.payer_account,o.payee_account,o.payer,o.payee,o.said)
-                is not distinct from (n.payer_account,n.payee_account,n.payer,n.payee,n.said)
+                is not distinct from (n.payer_account,n.payee_account,n.payer,n.payee,n.said))
         ), print_origins as materialized (
           select p.case_id,p.flow_id,p.named_id,a.source_id,a.member_path from print_pairs p
           join print_files a on a.case_id=p.case_id and a.flow_id=p.flow_id
@@ -670,12 +686,15 @@ def open_currency_twins_sql(case=None):
           select distinct p.case_id,p.flow_id,p.named_id from print_origins p
           join print_files b on b.case_id=p.case_id and b.flow_id=p.named_id and b.source_id=p.source_id and b.member_path=p.member_path
         ), one_posting as materialized (
-          select case_id,flow_id,min(named_id) named_id,min(currency) currency from print_pairs p
+          select case_id,flow_id,min(named_id) named_id,min(currency) currency,max(printed_hour) printed_hour from print_pairs p
           anti join one_original s using(case_id,flow_id,named_id)
-          group by case_id,flow_id having count(distinct currency)=1
+          group by case_id,flow_id having bool_and(supported) and count(distinct currency)=1 and count(distinct named_id)=1
+        ), compatible as materialized (
+          -- A date alone cannot connect copies at two different hours through a common print.
+          select * from one_posting qualify count(distinct nullif(printed_hour,-1)) over (partition by case_id,named_id)<=1
         ), its_prints as materialized (
-          select case_id,named_id,flow_id,currency from one_posting
-          union select case_id,named_id,named_id,currency from one_posting
+          select case_id,named_id,flow_id,currency from compatible
+          union select case_id,named_id,named_id,currency from compatible
         )
         select case_id,flow_id,min(flow_id) over (partition by case_id,named_id) kept_id,currency from its_prints"""
 
