@@ -6,6 +6,7 @@ documents, the clauses and how the agreed price and what was paid differ are the
 from dataclasses import dataclass
 from decimal import Decimal
 import re
+import unicodedata
 
 from . import canvas_paths
 from .canvas_flows import plain
@@ -336,6 +337,32 @@ def _plain_schedule(doc, clauses, selected):
     return not remaining
 
 
+def _qualified_elsewhere(known, selected):
+    """A separate notice may change all prices without repeating an item label."""
+    def compact(text):
+        return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+    name = compact(selected["name"]).replace("\\", "/").rsplit("/", 1)[-1]
+    if not name:
+        return True
+    stem = canvas_paths.bare(name)
+    quoted = re.compile(r"[《「『“‘〈\x22\x27]([^》」』”’〉\x22\x27]{1,260})[》」』”’〉\x22\x27]")
+    for doc, clauses in known.all:
+        if doc is selected:
+            continue
+        # A file reference and its qualification can be on consecutive
+        # lines or in the title. Never use a different schedule's amount.
+        body = compact(doc["name"]) + "；" + "".join(map(compact, clauses))
+        names = {name, stem}
+        if not (any(m[1] in names for m in quoted.finditer(body)) or name in quoted.sub(" ", body)):
+            continue
+        rest = body.replace(name, "").replace(stem, "") if stem else body
+        if (_OPEN.search(rest) or _CHANGED.search(rest) or _ITEM_CHANGED.search(rest)
+                or re.search(r"不再|暂停|停用|废除|作廢|撤銷|無效|取消|\b(?:void(?:ed)?|revoked|superseded|cancelled)\b", rest)):
+            return True
+    return False
+
+
 def _itemized(known, question):
     """An exact item and a written total may locate a single published document.
 
@@ -378,7 +405,7 @@ def _itemized(known, question):
             if not _plain_schedule(doc, clauses, items):
                 return "", []
             found.append((doc, items))
-    if len(found) != 1 or seen != labels:
+    if len(found) != 1 or seen != labels or _qualified_elsewhere(known, found[0][0]):
         return "", []
     return max(labels, key=lambda word: (len(word), word)), found
 
