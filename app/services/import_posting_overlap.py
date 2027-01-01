@@ -1264,7 +1264,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v21 (rulings of 2026-12-29): the number of an order or a voucher proves no two rows one, and a column nobody has read
 # that two files write alike elsewhere tells two of their rows apart; both count and are asked.
 # v25 preserves page boundaries and checks the other original columns before an order identifies two rows.
-POSTING_IDENTITY_VERSION = 25
+# v26 binds customer, issuing bank and sub-account to their registered physical roles on each page.
+POSTING_IDENTITY_VERSION = 26
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"

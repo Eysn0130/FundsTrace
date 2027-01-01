@@ -411,13 +411,15 @@ from .cases import ServiceError
 #      cancellation and retains evidence for repeated exports of either leg.
 # 117  return-interval-v5 compares intervening time ranges and explicit
 #      local row order. A day marker never becomes a midnight payment.
-REREAD_GENERATION = 117
+# 118  posting-identity-v26 distinguishes customers of different banks
+#      using the registered account columns of each physical table.
+REREAD_GENERATION = 118
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {117: "7307bacacbc13835b79657ea0d7fb8fd"}
+READINGS_PINNED = {118: "d01ef6ae6ed81d5cdf4618084b4eb091"}
 
 
 def readings_digest():

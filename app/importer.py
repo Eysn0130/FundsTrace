@@ -964,7 +964,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v22+unmapped-source-reference-v5",
                                                   "posting-identity-v23+unmapped-source-reference-v5",
                                                   "posting-identity-v24+unmapped-source-reference-v5",
-                                                  "posting-identity-v25+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v25+unmapped-source-reference-v5",
+                                                  "posting-identity-v26+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
