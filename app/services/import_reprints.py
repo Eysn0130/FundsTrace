@@ -1532,7 +1532,7 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                     mine.remove(taker)
                     if flow in issued:
                         issued[flow].append(numbers(taker))
-        edges, reasons, wrote = {}, {}, {pos: {**_written(by_position[pos], still), "own": owns(pos)} for pos in positions}
+        edges, reasons, wrote = {}, {}, {pos: {**_written(by_position[pos], still), **owns(pos)} for pos in positions}
         waiting = set()
         for pos in sorted(positions):
             for flow in sorted(found[pos]):
@@ -1570,11 +1570,15 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
     return booked
 
 
-def two_customers(mine, rows, told, others):
+def two_customers(mine, rows, told=None, others=()):
     """Whether one account number stands under two 主账号 and under plainly two holders or at two banks: two customers',
-    whatever number or balance the rows share. ``told``, ``others``: the numbers the rows write, 主账号 among them."""
-    main = (told or {}).get(overlap.WRITTEN_MAIN)
-    apart = [other for other in others if other and main and other.get(overlap.WRITTEN_MAIN, main) != main]
+    whatever number or balance the rows share. Registered rows carry this evidence with the numbers.
+    New rows supply it independently even when another column leaves their numbers unknown."""
+    told = told or mine.get("companion") or {}
+    if not (main := told.get(overlap.WRITTEN_MAIN)):
+        return False
+    written = chain(others, (row.get("companion") for row in rows))
+    apart = [other for other in written if other and other.get(overlap.WRITTEN_MAIN, main) != main]
     return bool(apart) and (any(two_banks(told.get(overlap.WRITTEN_BANK), other.get(overlap.WRITTEN_BANK)) for other in apart)
                             or any(two_names(own[1], other[1]) for row in rows for own in mine["own"] for other in row["own"]))
 
@@ -1908,7 +1912,7 @@ def _between(case, plan, groups, settled, by_position, numbers, order, moved, ap
         crowd = sum(map(len, files.values())) ** 2 > 4 * PAIR_LIMIT
         # Of each posting kept, the rows told to state it, its own first.
         kept, stands = [], defaultdict(list)
-        written = {pos: {**_written(by_position[pos], still), "own": owns(pos)} for rows in files.values() for pos in rows}
+        written = {pos: {**_written(by_position[pos], still), **owns(pos)} for rows in files.values() for pos in rows}
 
         for path in sorted(files, key=lambda path: order.get(path, 0)):
             free, mine, alike, near = dict.fromkeys(kept), [], defaultdict(list), defaultdict(list)

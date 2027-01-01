@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 from zipfile import BadZipFile
 
-from app import account_keys, balance_chain, bank_posting_pairs, db, evidence_resolution, import_originals, import_staging, importer, pdf_tables, rar_archive, same_ledger_repeat, table_archive, table_import as table, time_precision
+from app import account_keys, balance_chain, bank_posting_pairs, counterparty, db, evidence_resolution, import_originals, import_staging, importer, pdf_tables, rar_archive, same_ledger_repeat, table_archive, table_import as table, time_precision
 from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
@@ -2634,56 +2634,112 @@ def _written_clock(details):
     return f"时刻 {clock or text}"
 
 
-def _written_clocks(plan, *, positions=None):
-    """Written clocks of this upload. Collect accepted lines of known number tables on the same pass."""
-    clocks = {}
+def _companion_heading(name):
+    # Capture runs inside the parser's reading context, comparison may run after it has closed.
+    return table._norm(name).replace("帐", "账")
+
+
+def _main_members(plan):
+    """Registered own account columns by member and region. A column mapped elsewhere cannot name the bank."""
+    regions = defaultdict(list)
+    for column in plan.get("mapping_evidence", ()):
+        name = _companion_heading(column.get("column")) if column["field"] == "self_account" else None
+        regions[column["member_path"], column["header_row"]].append((column["column_index"] - 1, name))
+    members = defaultdict(dict)
+    for (path, header), columns in regions.items():
+        own = tuple((i, name) for i, name in columns if name)
+        if len(own) > 1 and any(name == "主账号" for _, name in own):
+            members[path][header] = own, frozenset(i for i, name in columns if not name)
+    return members
+
+
+def _written_clocks(plan, mains, *, positions=None, wanted=None):
+    """Clocks and the booked account beside a main account, on the same pass as the accepted positions."""
+    clocks, accounts = {}, {}
     for record in plan["records"]:
         if positions is not None and type(record.get("member_path")) is not str:
             positions.clear()  # Let the ordinary member lookup handle an unexpected record.
             positions = None
         if record["disposition"] != "accepted" or not (number := record.get("source_row")):
             continue
-        if clock := _written_clock(record.get("details") or {}):
-            clocks[record["member_path"], int(number)] = clock
-        if positions is not None and (path := record["member_path"]) in positions:
+        path, details = record["member_path"], record.get("details") or {}
+        if wanted is not None and (path, int(number)) not in wanted:
+            continue
+        if clock := _written_clock(details):
+            clocks[path, int(number)] = clock
+        if path in mains and (ledger := details.get(SOURCE_LEDGER_FIELD)):
+            observed = json.loads(ledger)
+            header = observed.get("header_scope")
+            if header in mains[path] and (own := (observed.get("row") or {}).get("self_account")):
+                accounts[path, int(number)] = header, mains[path][header], own
+        if positions is not None and path in positions:
             if type(number) is int:
                 positions[path].add(number)
             else:
                 positions.clear()
                 positions = None
-    return clocks
+    return clocks, accounts
 
 
-def _main_members(plan):
-    """The members in which 主账号 stands beside the account of the rows."""
-    return {document["member_path"] for document in plan["documents"]
-            if any(table._norm(name) == _MAIN_HEADING for name in document.get("columns") or ()) or len(document.get("header_rows") or ()) > 1}
+@lru_cache(maxsize=512)
+def _companion_columns(headings, registered, other):
+    """Recheck each registered role against its own physical column in the original region."""
+    names = tuple(map(_companion_heading, headings))
+    if any(i in other or not 0 <= i < len(names) or names[i] != name or names.count(name) != 1
+           for i, name in registered):
+        return None
+    main = names.index("主账号")
+    return (main, tuple(i for i, _ in registered if i != main),
+            tuple(i for i, name in enumerate(names) if name in _OWN_BANK_HEADINGS and i not in other))
 
 
-_MAIN_HEADING = "主账号"
+def _companions(original, binding):
+    """The sub-account must actually be the one this row was booked under. A card or an unrelated
+    column, a repeated heading or competing own numbers do not identify a companion."""
+    header, columns, own = binding
+    headings, literals = original[2]
+    if header != original[0] or not (layout := _companion_columns(headings, *columns)):
+        return {}
+    main, accounts, banks = layout
+    if main >= len(literals):
+        return {}
+    number = account_keys.spelling_key(_cell_literal(literals[main]))
+    if not evidence_resolution._whole_number(number) or len(number) < 12:
+        return {}
+    stated = {account_keys.spelling_key(value) for i in accounts if i < len(literals) and (value := _cell_literal(literals[i]))}
+    if not table._whole_account(own) or stated != {account_keys.spelling_key(own)}:
+        return {}
+    more = {WRITTEN_MAIN: f"主账号 {number}"}
+    named = {text for i in banks if i < len(literals) and (text := _cell_literal(literals[i]))}
+    if len(named) == 1:
+        bank = named.pop()
+        parts = re.split(r"银行|信用(?:合作)?社|信用联社", unicodedata.normalize("NFKC", bank))
+        if len(parts) == 2 and counterparty.given(parts[0]) and not account_keys.masked(parts[0]):
+            more[WRITTEN_BANK] = f"{bank} 1"  # A cell without any digit is not kept.
+    return more
 
 
-def _with_clocks(clocks, found, mains=frozenset()):
+@lru_cache(maxsize=512)
+def _physical_headings(headings):
+    """A literal heading identical to an internal label is still an ordinary original column."""
+    return tuple(f"{name} [列{i}]" if _companion_heading(name) in _BESIDE_NUMBERS else name
+                 for i, name in enumerate(headings, 1))
+
+
+def _with_clocks(clocks, found, accounts):
     """Original rows of this upload with ``WRITTEN_CLOCK`` as one more cell where the row writes such a clock, and
-    ``WRITTEN_MAIN`` where a member of ``mains`` writes a whole 主账号 beside another account column."""
-    for place in found.keys() if mains else clocks.keys() & found.keys():
-        original = found[place]
-        if not original or original[2] is None or _BESIDE_NUMBERS.intersection(original[2][0]):
+    ``WRITTEN_MAIN`` where a row writes a whole 主账号 beside its registered account."""
+    for place, original in found.items():
+        if not original or original[2] is None:
             continue
         headings, literals = original[2]
         more = {WRITTEN_CLOCK: clocks[place]} if place in clocks else {}
-        names = [table._norm(name or "") for name in headings] if place[0] in mains else []
-        if names.count(_MAIN_HEADING) == 1 and "账号" in names and (at := names.index(_MAIN_HEADING)) < len(literals):
-            number = account_keys.spelling_key(str(literals[at] or ""))
-            if evidence_resolution._whole_number(number) and len(number) >= 12:
-                # In words, so that two of them may be two customers' or one's, as clocks nobody can read.
-                more[WRITTEN_MAIN] = f"主账号 {number}"
-                banks = {text for name, cell in zip(names, literals) if name in _OWN_BANK_HEADINGS and (text := str(cell or "").strip())}
-                if len(banks) == 1:
-                    more[WRITTEN_BANK] = f"{banks.pop()} 1"  # A cell without any digit is not kept.
-        if more:
+        if place in accounts:
+            more.update(_companions(original, accounts[place]))
+        physical = _physical_headings(headings)
+        if more or physical != headings:
             blank = (None,) * (len(headings) - len(literals))
-            found[place] = (*original[:2], ((*headings, *more), (*literals, *blank, *more.values())), *original[3:])
+            found[place] = (*original[:2], ((*physical, *more), (*literals, *blank, *more.values())), *original[3:])
     return found
 
 
@@ -2702,7 +2758,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
                       or path in mains
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
     positions = {path: set() for path in wanted_members}
-    clocks = _written_clocks(plan, positions=positions)
+    clocks, accounts = _written_clocks(plan, mains, positions=positions)
     wanted_members.update(path for path, _ in clocks if path in docs)
     # A one-region table with no such heading states no number on any row.
     complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
@@ -2729,7 +2785,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     read, counted = {}, Counter()
 
     def take(found):
-        for (path, number), original in _with_clocks(clocks, found, mains).items():
+        for (path, number), original in _with_clocks(clocks, found, accounts).items():
             # Named cells and the cells no heading names (H-b): a row with text
             # under a blank or repeated heading is read too, its member complete.
             named = _named_cells(original, mapped.get((path, original[0]), no_columns))
@@ -3653,7 +3709,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
                             joined=joined_here, merged=plan_merged_columns(plan))
-    _with_clocks(_written_clocks(plan), actual, _main_members(plan))
+    main_members = _main_members(plan)
+    clocks, accounts = _written_clocks(plan, main_members, wanted=actual)
+    _with_clocks(clocks, actual, accounts)
+    del clocks, accounts
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = {}
@@ -4252,9 +4311,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     printed_on = defaultdict(set)
 
-    def holders_of(pos):
-        """The own accounts and holders that a row and those told so far to print it write."""
-        return {import_reprints.own_of(by_position[pos])} | printed_on.get(pos, set())
+    def ownership(pos):
+        """The holders of a row and its prints, and the row's independently bound main account.
+
+        A digit under a repeated or blank heading makes numbers_of unknown. It cannot erase
+        a known customer conflict, nor can these companions prove any posting number.
+        """
+        owner = {"own": {import_reprints.own_of(by_position[pos])} | printed_on.get(pos, set())}
+        record = collision_records.get(pos)
+        if record and record.member in main_members:
+            original = actual.get((record.member, record.number))
+            if original and original[2] and WRITTEN_MAIN in original[2][0]:
+                owner["companion"] = {name: _number_reading(value) for name, value in zip(*original[2])
+                                      if name in (WRITTEN_MAIN, WRITTEN_BANK)}
+        return owner
 
     def keep_holders(found):
         """Remember what holder each row of ``found`` (``prints``) writes beside the row it prints."""
@@ -4272,7 +4342,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         transaction number and one balance prove one payment (ruling of 2026-12-26)."""
         if file_of(collision_records[pos].member) != file_of(collision_records[peer_pos].member):
             return None
-        if import_reprints.meet_two_holders(holders_of(pos), holders_of(peer_pos)):
+        mine, theirs = ownership(pos), ownership(peer_pos)
+        # Separate regions of one sheet meet here before the across-file customer check.
+        member = collision_records[pos].member
+        if import_reprints.meet_two_holders(mine["own"], theirs["own"]) or (
+                member == collision_records[peer_pos].member and import_reprints.two_customers(mine, [theirs])):
             return "holder"
         row, peer = by_position[pos], by_position[peer_pos]
         cards = own_card(pos), own_card(peer_pos)
@@ -4284,6 +4358,26 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             return None if (stated_trade_no(row) == stated_trade_no(peer)
                             and slot_of(row) == slot_of(peer) and one_number(pos, peer_pos)) else "holder"
         return None if one_number(pos, peer_pos) or by_balance(pos, peer_pos) else "partial"
+
+    def main_cell(pos):
+        record = collision_records[pos]
+        original = actual.get((record.member, record.number))
+        if original and original[2] and WRITTEN_MAIN in original[2][0]:
+            own, _ = main_members[record.member][original[0]]
+            main = next(i for i, name in own if name == "主账号")
+            return f"R{record.number}C{main + 1}"
+
+    def number_basis(pos, number, cited, basis, *, registered=False):
+        """Companion slots are internal. Cite the actual main-account column, never the appended slot."""
+        if basis == "apart":
+            return "两行均未载出具方编号，余额也不能证明是重复打印"
+        physical = [(name, column) for name, column in cited if name not in (WRITTEN_MAIN, WRITTEN_BANK)]
+        if cited and not physical:
+            return (f"本行主账号见原表{cell}，" if (cell := main_cell(pos)) else "") + "现有信息不足以认定两行是同一笔"
+        cells = "、".join(f"R{number}C{column}「{name}」" for name, column in physical[:8])
+        if registered:
+            return f"原格{cells or '（无编号）'}所载编号与其可能相同、无从证明"
+        return f"未映射的原格{cells}所载编号" + ("可能相同、无从证明" if basis == "possible" else "不同")
 
     def one_number(pos, peer_pos):
         """Whether two rows of one posting's facts state its number and balance, and the balances around them do not count
@@ -4307,7 +4401,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                                      prints.keys() | barred, booked_apart).items():
         unproved_rows.setdefault(pos, peers)
     prints.update(import_reprints.between_sheets(
-        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded, unproved_sheets, holders_of))
+        case, plan, sheets, by_position, numbers_of, prints.keys() | barred, moved, booked_apart, parted, excluded, unproved_sheets, ownership))
     keep_holders(prints)
     for pos, (kept, _) in prints.items():
         if (card := own_card(kept)) is not None and not card[0] and (named := own_card(pos)) is not None and named[0]:
@@ -4333,7 +4427,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     booked, others = import_reprints.across(
         case, plan, compared, by_position, similar, shared, numbers_of,
-        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, replays_here, holders_of, columned)
+        lambda pos: actual.get((collision_records[pos].member, collision_records[pos].number)) if pos in collision_records else None, file_of, session, snapshot, excluded, moved, booked_apart, parted, replays_here, ownership, columned)
     prints.update(others)
     for pos, kept in list(relisted.items()):
         if pos in moved or kept in prints or kept in booked or not import_reprints.same_facts(by_position[pos], by_position[kept]):
@@ -4651,12 +4745,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             number or a balance proving them one) or None (numbers differ).
             """
             separate[pos] = numbers
-            cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8])
             plan.setdefault("_source_reference_notes", {})[pos] = note or (
                 f"{where}另有规范字段相同的原行，"
-                + (f"未映射的原格{cells}所载编号可能相同、无从证明" if basis == "possible" else
-                   "两行均未载出具方编号，余额也不能证明是重复打印" if basis == "apart" else
-                   f"未映射的原格{cells}所载编号不同")
+                + number_basis(pos, number, cited, basis)
                 + ("，按各自原行分别登记" if basis != "possible" else
                    "，按各自原行分别登记并待核" if pending else
                    "，一方载有已核凭证，按各自原行分别登记，不作同侧待核")
@@ -4900,13 +4991,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         continue
                     told = next((relation for _, relation in found if relation is not None), None)
                     if told is not None and pos not in card_asked and pos not in card_notes:
-                        cited = "、".join(f"R{number}C{column}「{name}」" for name, column in told[2][:8])
-                        note = ("同表另有规范字段相同的原行，"
-                                + (f"未映射的原格{cited}所载编号可能相同、无从证明，按各自原行分别登记并待核"
-                                   if told[0] == "possible" else
-                                   "两行均未载出具方编号，余额也不能证明是重复打印，按各自原行分别登记"
-                                   if told[0] == "apart" else
-                                   f"未映射的原格{cited}所载编号不同，按各自原行分别登记") + f"（{SOURCE_REFERENCE_POLICY}）。")
+                        note = ("同表另有规范字段相同的原行，" + number_basis(pos, number, told[2], told[0])
+                                + "，按各自原行分别登记" + ("并待核" if told[0] == "possible" else "")
+                                + f"（{SOURCE_REFERENCE_POLICY}）。")
                         details = plan["records"][pos - 1]["details"]
                         if note not in details.get("reason", ""):
                             details["reason"] = (details.get("reason", "") + " " + note).strip()
@@ -5354,9 +5441,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         for fid in standing.classes[place] for entry in flows[fid] if entry[4] != own_bytes[0])
                     cited = [(name, own_cells[name][0] + 1) for name in sorted(own_numbers)] or [
                         (name, own_cells[name][0] + 1) for name in sorted(own_cells) if name in _ROW_ORDINAL]
-                    cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8]) or "（无编号）"
                     separated(pos, numbers, cited, "本案已登记来源", basis=basis, pending=pending, note=None if basis is None else (
-                        f"本案已登记来源另有规范字段相同的原行，原格{cells}所载编号与其可能相同、无从证明"
+                        "本案已登记来源另有规范字段相同的原行，" + number_basis(pos, number, cited, basis, registered=True)
                         + ("，本行按原行另行登记并待核" if pending else
                            "，本行按原行另行登记；本行载有已核凭证，不作同侧待核" if verified else
                            "，本行按原行另行登记；那条记录的来源不参与同侧待核")
