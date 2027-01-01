@@ -650,3 +650,25 @@ def test_a_contradictory_same_entry_balance_does_not_authorize_exclusion(client,
         _paired(client, cid, debit, back)
     else:
         _money(client, cid, 2, CNY="20.02")
+
+
+def test_an_old_complete_cache_with_no_cross_file_return_is_rebuilt_on_open(client, database, make_case, monkeypatch):
+    from app import case_reversals, mirror_pairs
+
+    cid = make_case()
+    debit, back = _originals()
+    with monkeypatch.context() as old:
+        old.setattr(mirror_pairs, "POLICY", "ledger-mirror-pairs-v88")
+        # v88 considered only postings with a registered ordinary-ledger role.
+        old.setattr(case_reversals, "_ended_pairs", lambda *_: {})
+        for part in _files(debit, back):
+            _upload(client, cid, [part])
+        _money(client, cid, 2, CNY="20.02")
+        assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
+            {"policy": "ledger-mirror-pairs-v88"}]
+    for _ in range(2):
+        cold_reopen(database)
+        _settle(cid)
+        _paired(client, cid, debit, back)
+        assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
+            {"policy": "ledger-mirror-pairs-v89"}]

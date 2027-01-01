@@ -465,14 +465,23 @@ def test_an_explicit_original_reference_and_a_later_hour_support_a_return(client
     assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 0
 
 
-def test_a_disputed_same_number_does_not_hide_the_order_after_user_separation(client, make_case):
+def test_a_disputed_same_number_does_not_hide_the_order_after_user_separation(client, make_case, database, monkeypatch):
+    from app import same_side_clock_evidence, same_side_pairs
     from test_same_side_pending import _decide
 
     cid = make_case("SYN adjudicated copies")
-    for name, clock, flag, memo in (("a", "上午9时", "出", "转账"), ("b", "上午10时", "进", "冲正")):
-        register(client, cid, (name + ".csv", lines([*HEAD, "摘要", "交易流水号"],
-                                                    [DAY, clock, *PAYMENT[:2], flag, "12.34", memo, "SYN-8401742"])))
-    _decide(client, cid, [("a.csv", 2), ("b.csv", 2)], "separate").raise_for_status()
+    # Version 44 presented this genuine earlier dispute because it only
+    # compared storage midnights. Current policy pairs these automatically.
+    with monkeypatch.context() as old:
+        old.setattr(same_side_pairs, "POLICY", "same-side-pending-v44")
+        old.setattr(same_side_clock_evidence, "hours", lambda *_: {})
+        for name, clock, flag, memo in (("a", "上午9时", "出", "转账"), ("b", "上午10时", "进", "冲正")):
+            register(client, cid, (name + ".csv", lines([*HEAD, "摘要", "交易流水号"],
+                                                        [DAY, clock, *PAYMENT[:2], flag, "12.34", memo, "SYN-8401742"])))
+        assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 2
+        _decide(client, cid, [("a.csv", 2), ("b.csv", 2)], "separate").raise_for_status()
+        assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 0
+    cold_reopen(database)
     assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 0
 
 

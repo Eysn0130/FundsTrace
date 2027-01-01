@@ -152,7 +152,9 @@ from .table_import import _ISO_CURRENCIES
 # for it (mirror_cards._released). v82 to v85 belong to other changes.
 # v88: keep the v84 question through either choice of print and preserve v86 card competitors.
 # Two trial branches used v87 for different subsets. Rebuild both under this shared interpretation.
-POLICY = "ledger-mirror-pairs-v88"
+# v89: revisit expressly cited returns across statements with both endpoints.
+# A current v88 cache may have no previous reversal row to invalidate.
+POLICY = "ledger-mirror-pairs-v89"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)

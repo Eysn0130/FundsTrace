@@ -108,7 +108,10 @@ def _read(snap, page, limit):
             params.extend([list(principal_ledger.KNOWN_CURRENCIES)] * 2)
         else:
             predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(",") if key) or "true"
-            sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,
+            # These program-authored details run outside the projected
+            # selection. A registered range has no exact time of its own.
+            stamp = 'case when l._time_lo is null then l."time" end' if snap.has_ranges else 'l."time"'
+            sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,{stamp} as "time",l.own_account,
                 l.payer_account,l.payee_account,l.trade_no,l.pending,s.disposition,s.source_time,s.time_precision,
                 s.file,s.header_row,
                 s.source_id,s.record_no,s.sheet,s.src_row

@@ -55,7 +55,7 @@ def test_only_the_marked_return_leaves_the_books(client, database, make_case, or
     sources = {name: register(client, case, (name, raw)) for name, raw in files[::order]}
     paid, back = (sources[name]["source_id"] for name, _ in files)
     receipts = {source: receipt(client, case, source) for source in (paid, back)}
-    assert all(result["ok"] == 2 and result["readings"]["table_structure"] == "table-structure-reading-v30"
+    assert all(result["ok"] == 2 and result["readings"]["table_structure"] == "table-structure-reading-v32"
                for result in receipts.values())
 
     def check():
@@ -235,7 +235,7 @@ def test_startup_rechecks_the_old_dispute_once(client, database, make_case, monk
     from app import analysis_snapshot, same_side_clock_evidence, same_side_pairs
 
     case = make_case("SYN stale midnight dispute")
-    # v44 compared exactly these rows by the stored timestamp alone. The source reading was already v30.
+    # v44 compared exactly these rows by the stored timestamp alone. The source reading already retained the printed hour.
     with monkeypatch.context() as earlier:
         earlier.setattr(same_side_pairs, "POLICY", "same-side-pending-v44")
         earlier.setattr(same_side_clock_evidence, "hours", lambda *_: {})
@@ -251,7 +251,7 @@ def test_startup_rechecks_the_old_dispute_once(client, database, make_case, monk
         assert (pair["relation"], pair["judged"]) == ("unproved", None)
         before = analysis_snapshot.revision(case)
         saved = receipt(client, case, paid["source_id"])
-        assert saved["readings"]["table_structure"] == "table-structure-reading-v30"
+        assert saved["readings"]["table_structure"] == "table-structure-reading-v32"
 
     cold_reopen(database)
     assert figures(client, case) == (0, [])

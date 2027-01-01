@@ -211,7 +211,7 @@ def test_standing_prints_keep_only_their_own_evidence_after_withdrawal(client, m
     raw = lines(HEADER, HOUR)
     first, second = [register(client, cid, (name, raw)) for name in ("a.csv", "b.csv")]
     original = receipt(client, cid, second["source_id"])
-    assert original["readings"]["table_structure"] == "table-structure-reading-v30"
+    assert original["readings"]["table_structure"] == "table-structure-reading-v32"
     before = register(client, cid, ("before.csv", lines(HEADER, [DAY, "09:59:59.999999", OWN, PEER, "出", "0.01"])))
     register(client, other, ("other.csv", lines(HEADER, [DAY, "10:30:00.000001", OWN, PEER, "出", "1.23"])))
     cold_reopen(database)
@@ -318,3 +318,14 @@ def test_account_workbook_cannot_call_the_earlier_payment_the_last_one(client, m
     rows = {row["账号"]: row for row in records(workbook(client, cid)["待调取账号"])}
     assert (rows[PEER]["币种"], rows[PEER]["交易总额"], rows[PEER]["末次交易"]) == ("CNY", "12.35", DAY)
     assert rows[other]["首次交易"] == rows[other]["末次交易"] == DAY + " 12:03:04.567891"
+
+
+def test_background_drill_never_presents_an_hour_marker_as_a_midnight_payment(client, four):
+    from test_case_database_drill import _case_tools, _lines
+
+    tools = _case_tools(client, four)
+    result, _ = tools["case_db_summary"].run({"sql": "select flow_no from ledger_rows", "by": "currency"})
+    detail, _ = tools["case_db_drill"].run({"handle": _lines(result)[0].split()[0]})
+    fields = detail.splitlines()[0].split(" | ")
+    entries = [dict(zip(fields, row.split(" | "), strict=True)) for row in _lines(detail)]
+    assert [(item["time"], item["source_time"], item["time_precision"]) for item in entries] == [("∅", "∅", "hour")] * 4
