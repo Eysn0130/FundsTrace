@@ -74,14 +74,15 @@ def _clauses(text):
     return found
 
 
-def _passages(doc):
+def _passages(doc, *, keep_repeated=False):
     """All of a document's sentences, read across the pieces it was cut into, which may overlap."""
     text = ""
     for chunk in doc["chunks"]:
         more = chunk["content"]
         shared = next((n for n in range(min(len(text), len(more), 2000), 9, -1) if text.endswith(more[:n])), 0)
         text += more[shared:] if shared else "\n" + more
-    return list(dict.fromkeys(_clauses(text)))
+    clauses = _clauses(text)
+    return clauses if keep_repeated else list(dict.fromkeys(clauses))
 
 
 def _agreed(number, documents, gone=()):
@@ -303,6 +304,37 @@ _ITEM_FIGURE = r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:[.][0-9]{1,2})?"
 _ITEM_VALUE = re.compile(rf"\s*[：:=]?\s*(?:(?:人民币|[¥￥])\s*{_ITEM_FIGURE}(?:\s*[元圆])?|"
                          rf"{_ITEM_FIGURE}\s*(?:元|圆|人民币))\s*[。;；]?")
 
+_ITEM_HEADING = re.compile(r"(?:报价页|(?:收费|费用|项目|报价|价格|结算|付款)?(?:明细|清单|价目|报价|费用)(?:表|页|单)?)[:：]?")
+_ITEM_LABEL = re.compile("[一-鿿]{1,22}(?:费用|项目|材料|人工|[费金价款税])")
+_ITEM_CHANGED = re.compile("更正|修正|重算|修改|替换|取代|变动|旧版|原版|废止|草案|暂行|预估|备选|示例|参考|样本|模拟|新旧"
+                           "|执行|应付|实际|改成|更名|另有|重定|撤销|撤回|调减|调增|另附|更替|另见|为准")
+
+
+def _plain_schedule(doc, clauses, selected):
+    """Only elide other literal prices and a heading. A condition elsewhere may govern every amount."""
+    name = canvas_paths.bare(doc["name"])
+    if _OPEN.search(name) or _CHANGED.search(name.replace("结算", "")) or _ITEM_CHANGED.search(name):
+        return False
+    # Search results normally collapse identical sentences. Two separate
+    # sections with the same price need their own scope even if the text agrees.
+    parts = _passages(doc, keep_repeated=True) if doc.get("chunks") else clauses
+    remaining = set(selected)
+    heading = False
+    for line in parts:
+        if line in remaining:
+            remaining.remove(line)
+            continue
+        if line in selected:
+            return False
+        if not heading and _ITEM_HEADING.fullmatch(line):
+            heading = True
+            continue
+        match = _ITEM_LABEL.match(line)
+        if (not match or not _ITEM_VALUE.fullmatch(line[match.end():]) or _ITEM_SUM.fullmatch(match[0])
+                or _OPEN.search(match[0]) or _CHANGED.search(match[0]) or _ITEM_CHANGED.search(match[0])):
+            return False
+    return not remaining
+
 
 def _itemized(known, question):
     """An exact item and a written total may locate a single published document.
@@ -331,6 +363,11 @@ def _itemized(known, question):
         items = []
         for line in clauses:
             if not line.startswith(prefixes):
+                # A qualifying sentence can refer to the item in the middle
+                # of a line, even in a separate document.
+                compact = "".join(line.split())
+                if any(label in compact for label in labels):
+                    return "", []
                 continue
             label = max((label for label in labels if line.startswith(label)), key=len)
             if len(line) > WIDTH or label in seen or not _ITEM_VALUE.fullmatch(line[len(label):]):
@@ -338,6 +375,8 @@ def _itemized(known, question):
             items.append(line)
             seen.add(label)
         if items:
+            if not _plain_schedule(doc, clauses, items):
+                return "", []
             found.append((doc, items))
     if len(found) != 1 or seen != labels:
         return "", []
