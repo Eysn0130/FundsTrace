@@ -134,6 +134,8 @@ class Region(NamedTuple):
     accepted_rows: frozenset[int] = frozenset()
     doubted: int = 0
     postings: Mapping[int, Posting] | None = None
+    # Veto only. An objection is not a settled direction or a proved step.
+    balance_objections: frozenset[int] = frozenset()
 
     @property
     def timed(self):
@@ -583,11 +585,20 @@ def _written(plan, member_path, header_row, last):
 
     results = {result["_source_row"]: result for result in plan["rows"]}
     written, breaks, accepted, postings = {}, set(), set(), {}
+    objections = set()
     for record in plan["records"]:
         if record["member_path"] != member_path or not header_row < record["source_row"] <= last:
             continue
         if table_amount_sign.BREAKPOINT in (record.get("details") or {}):
             breaks.add(record["source_row"])
+        if record["disposition"] == "unresolved":
+            # Read only the question the pinned parser has just rebuilt
+            # from this member. A later remark is not a direction veto.
+            raw = (record.get("details") or {}).get(table_amount_sign.QUESTION)
+            if raw and table_amount_sign.valid_question(raw):
+                question = json.loads(raw)
+                if question.get("field") == "direction" and question.get("reason") == table_amount_sign.BOOK_REASON:
+                    objections.add(record["source_row"])
         result = results.get(record["record_no"]) if record["disposition"] == "accepted" else None
         if record["disposition"] == "accepted":
             accepted.add(record["source_row"])
@@ -610,7 +621,7 @@ def _written(plan, member_path, header_row, last):
                     result["trade_no"], result["amount"] if sign > 0 else result["amount"].copy_negate(),
                     result["currency"], stamp, transaction_time.parsed(result.get("trade_time_utc")),
                     time_precision.writes_seconds(clock, stamp=stamp), result["self_account"])
-    return written, breaks, frozenset(accepted), postings
+    return written, breaks, frozenset(accepted), postings, frozenset(objections)
 
 
 def _entries(plan, member_path, header_row, last):
@@ -757,7 +768,7 @@ def _load(session, member_path, header_row, last):
                  else "no_balance_column" if not balances else "several_balance_columns" if len(balances) > 1
                  else "balance_not_post_book")
         steps, segments, timed, doubted = None, 0, frozenset(), 0
-        written, breaks, accepted, postings = _written(plan, member_path, header_row, last)
+        written, breaks, accepted, postings, objections = _written(plan, member_path, header_row, last)
         if chain is None:
             entries = _entries(plan, member_path, header_row, last)
             if any(key is not None for _row, key, _entry in entries):
@@ -773,7 +784,8 @@ def _load(session, member_path, header_row, last):
                     for row, cells in sorted(read.items()) if row not in ledger and row not in headings_read)
     return region(member_path, header_row, headings, rows, outside=outside, decided=decided,
                   numeric=dict(numeric), steps=steps, chain=chain, segments=segments, timed_rows=timed,
-                  written=written, accepted_rows=accepted, doubted=doubted, postings=postings)
+                  written=written, accepted_rows=accepted, doubted=doubted, postings=postings,
+                  balance_objections=objections)
 
 
 def _read(binding, *, allow_committed=False, explain_source=False):

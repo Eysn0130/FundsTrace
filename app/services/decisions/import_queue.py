@@ -1435,8 +1435,15 @@ def _direction_refusal(region, column, *, require_pair):
     # by the parser, e.g. the second row of a two-posting book.
     unreadable = False
     for row, value in zip(region.rows, cells):
+        # The reader can now withhold an entire book when the unexplained
+        # words oppose its balances. Losing the formerly booked direction
+        # must not make the same conflicting marker a confirmable answer.
+        opposed = row in region.balance_objections
         step = region.steps[row] if row in region.timed_rows else region.written.get(row)
-        if step not in ("up", "down") and row not in region.accepted_rows:
+        if opposed and step is None:
+            step = (region.steps or {}).get(row)
+        protected = row in region.accepted_rows or opposed
+        if step not in ("up", "down") and not protected:
             continue
         # Shape can establish that codes carry printed directions. It does
         # not mean the ordinary mapping can parse the combined text. A
@@ -1444,7 +1451,7 @@ def _direction_refusal(region, column, *, require_pair):
         marker = table_import._enum(value)
         sign = table_amount_sign.flag_word(marker)
         if sign is None:
-            unreadable |= row in region.accepted_rows
+            unreadable |= protected
             sign = table_amount_sign.flag_word(re.split("[-:]", marker)[-1])
         if (step == "up" and sign == "out") or (step == "down" and sign == "in"):
             return import_proofs.DIRECTION_CONFLICT

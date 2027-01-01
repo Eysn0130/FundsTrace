@@ -29,7 +29,8 @@ SPLIT = [[*row[:3], *(("", row[4]) if row[3] == "支出" else (row[4], "")), *ro
 # field: (heading the rules leave open, column from 1, path)
 CASES = {"balance": ("本次账面余额", 6, "balance__chain_closed"),
          "expense_amt": ("本次取出数额", 5, "expense_amt__chain_closed"),
-         "summary": ("业务事由", 7, "summary__whole_column"),
+         # 业务事由 now has a direct rule. Exercise the full decision path on an unlisted heading.
+         "summary": ("交易明细摘要", 7, "summary__whole_column"),
          "channel": ("柜台通道信息", 8, "channel__whole_column"),
          "currency": ("资金币别代号", 10, "currency__whole_column"),
          # The table is opened by its other headings (F93). A heading no rule knows has a path of its own.
@@ -129,7 +130,7 @@ def _adopt(client, case, view, decisions):
 
 
 def test_columns_that_open_rows_and_columns_that_do_not_are_adopted_together(client, make_case, models, monkeypatch):
-    head, rows = _renamed({"收支标志": "标记", "摘要": "业务事由"}), [
+    head, rows = _renamed({"收支标志": "标记", "摘要": CASES["summary"][0]}), [
         [*row[:3], {"支出": "借", "收入": "贷"}[row[3]], *row[4:]] for row in ROWS]
     models[1]["answer"] = lambda _role, text: (
         {"C4": "direction", "C7": "summary"}.get(asked_column(text), "NONE"), 0.95)
@@ -143,6 +144,39 @@ def test_columns_that_open_rows_and_columns_that_do_not_are_adopted_together(cli
     assert {(d["field"], d["admission"]) for d in decisions} == {("direction", "auto"), ("summary", "auto")}
     ready = _adopt(client, case, view, decisions).raise_for_status().json()
     assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["alone", "archive"])
+def test_plain_business_reason_reaches_the_ledger_by_rule(client, make_case, models, packed):
+    case = make_case()
+    blob = _csv(_renamed({"摘要": "业务事由"}), ROWS)
+    view = preview(client, case, _archive(blob) if packed else blob, "book.zip" if packed else "book.csv")
+    [fact] = [r for r in view["table_summary"]["mapping_evidence"] if r["field"] == "summary"]
+    assert (fact["column_index"], fact["basis"]) == ("7", "reading_header_alias")
+    assert import_queue.settle(client.app, 10)
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    assert complete(client, case, view, ready=True)["result"]["ok"] == 3
+    booked = client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["items"]
+    assert sorted((r["amount"], r["summary"]) for r in booked) == sorted((r[4], r[6]) for r in ROWS)
+
+
+def test_plain_business_reason_leaves_only_the_direction_to_the_models(client, make_case, models, monkeypatch):
+    head = _renamed({"收支标志": "标记", "摘要": "业务事由"})
+    rows = [[*r[:3], {"支出": "借", "收入": "贷"}[r[3]], *r[4:]] for r in ROWS]
+    models[1]["answer"] = lambda _role, text: (
+        {"C4": "direction", "C7": "summary"}.get(asked_column(text), "NONE"), 0.95)
+    monkeypatch.setattr(import_assessed, "_DIRECTION_STEPS", 1)
+    _calibrate(client, monkeypatch, "direction__chain_closed", "summary__whole_column")
+    case = make_case()
+    view = preview(client, case, _csv(head, rows))
+    assert view["table_summary"]["accepted"] == 2
+    assert import_queue.settle(client.app, 10)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert [(d["field"], d["admission"]) for d in decisions] == [("direction", "auto")]
+    ready = _adopt(client, case, view, decisions).raise_for_status().json()
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
+    booked = client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["items"]
+    assert sorted((r["amount"], r["summary"]) for r in booked) == sorted((r[4], r[6]) for r in rows)
 
 
 def test_an_answer_reaches_only_its_own_member(client, make_case, models, monkeypatch):

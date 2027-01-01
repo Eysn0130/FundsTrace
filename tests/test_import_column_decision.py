@@ -2,6 +2,8 @@
 session and replayed with no model call. Synthetic originals only."""
 import json
 
+import pytest
+
 from app import db
 from app.services.decisions import import_proofs, import_queue
 from test_automatic_table_import import preview
@@ -443,16 +445,18 @@ def test_an_expired_preview_shows_no_answers(client, make_case, models):
     assert staged(client, case, view).status_code == 409
 
 
-def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make_case, models, monkeypatch):
+@pytest.mark.parametrize("extra,open_columns", [("附加内容", 1), ("附带内容", 2)])
+def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make_case, models, monkeypatch, extra, open_columns):
     import threading
 
     seen, rule = models
-    data = ("交易时间,交易金额,标记,账号,对方账号,对方户名,附加内容\n"
+    data = (f"交易时间,交易金额,标记,账号,对方账号,对方户名,{extra}\n"
             "2026-01-01 10:00:00,100.25,收,SYN-A,SYN-B,合成乙,额外项\n"
             "2026-01-01 10:05:00,22.50,付,SYN-A,SYN-C,合成丙,额外项\n").encode()
     cid = make_case()
     view, direction = ready(client, cid, rule, data)
-    assert view["column_questions"] == 2
+    assert view["column_questions"] == open_columns
+    assert any(item["field"] == "summary" for item in view["table_summary"]["mapping_evidence"]) == (extra == "附加内容")
     repreview(client, cid, view, column_decisions=[
         {"receipt_id": direction["position"], "confirmed_by_user": True}]).raise_for_status()
     assert import_queue.settle(client.app, 10)
@@ -471,7 +475,7 @@ def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make
     other = make_case("Synthetic memory")
     try:
         second = preview(client, other, data)
-        assert second["column_questions"] == 2 and recorded.wait(5)
+        assert second["column_questions"] == open_columns and recorded.wait(5)
         early = staged(client, other, second).raise_for_status().json()
         assert early["planned"] is False
         assert [d["basis"] for d in early["decisions"]] == ["remembered_confirmation"]
