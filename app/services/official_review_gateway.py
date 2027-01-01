@@ -436,13 +436,21 @@ class _ReviewExchange:
                     raise models.ProviderError("model lease ended")
                 self.inference_profile = profile
                 scope = self.prefix_scope if not withdrawn else None
-                with slot.turn(scope, self.provider._remaining()) as turn:
-                    body, result = self._ask_model(raw, approved, withdrawn, turn=turn, port=port)
+                with slot.turn(scope, self.provider._remaining(), check_waiter=self._check_waiter) as turn:
+                    body, result = self._ask_model(raw, approved, withdrawn, turn=turn, port=port, slot=slot)
                     turn.complete = result is not None and not self.closed
                     return body, result
         return self._ask_model(raw, approved, withdrawn)
 
-    def _ask_model(self, raw, approved, withdrawn, *, turn=None, port=None):
+    def _check_waiter(self):
+        # The host can leave a handler waiting behind a foreground request.
+        # Poll only the lease here. The full source and delivery checks still
+        # run before forwarding and again on the connected socket.
+        if self._ended.is_set() or self.provider.preempted:
+            raise models.ProviderError("model lease ended")
+        self.provider._remaining()
+
+    def _ask_model(self, raw, approved, withdrawn, *, turn=None, port=None, slot=None):
         """Forward one approved turn. Record the path before a failed reply can lose it."""
         if withdrawn:
             approved = {key: value for key, value in approved.items() if key != "tools"}
@@ -488,7 +496,7 @@ class _ReviewExchange:
                 entry["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
         try:
             body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
-                                          sending=self._sending, expected_port=port)
+                                          sending=self._sending, expected_port=port, expected_slot=slot)
         except wire.TerminalFailure as exc:
             self._refuse(exc.stage, "Review HTTP response rejected")
         except (OSError, IncompleteRead) as exc:
@@ -1329,7 +1337,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
                         session.failed = True
 
         with LoopbackHTTPServer(("127.0.0.1", 0), Handler) as server:
-            thread = Thread(target=server.serve_forever, daemon=True)
+            # Each stage closes its own server before the final grant check.
+            # Bound the idle shutdown wait without extending that grant.
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             thread.start()
             ended = None
             try:
@@ -1445,7 +1455,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
             raise wire.TerminalFailure("native_response_over_budget")
         return body
 
-    def _forward(self, path, raw, *, sending, thinking=False, reasoning=0, expected_port=None):
+    def _forward(self, path, raw, *, sending, thinking=False, reasoning=0, expected_port=None, expected_slot=None):
         # The SSE envelope repeats the model and chunk metadata for each
         # token. Keep the old limit for short replies and a bounded allowance
         # for the longer private stream.
@@ -1465,9 +1475,14 @@ class OfficialReviewProvider(models._LoopbackProvider):
             timer.start()
             try:
                 headers = self._native_headers()
-                if expected_port is not None:
-                    headers.update(self.endpoints.inference_slot(port).headers())
                 with sending(conn.sock) as sent:
+                    if expected_port is not None:
+                        # The port can be reused during connect or a source check.
+                        # Only the process whose sequence we locked may receive this turn.
+                        if self.endpoints.inference_slot(port) is not expected_slot:
+                            raise models.ProviderError("model lease ended")
+                        headers.update(expected_slot.headers())
+                        self._remaining()
                     conn.request("POST", path, raw, headers)
                     sent()
                     with conn.getresponse() as response:
