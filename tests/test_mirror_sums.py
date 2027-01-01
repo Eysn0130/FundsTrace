@@ -96,7 +96,30 @@ def test_a_book_that_leaves_out_a_transfer_others_name_proves_nothing(client, ma
     # What A and D write of each other is a question of its own where A's row may be it. D names A, A's book is whole and
     # holds one such row a second later: that is the transfer, by the rule for a named book.
     named = own == ITS_ROW
-    assert Counter(rules) == Counter(["number"] * folded + ["named"] * named) and waiting >= 4 - folded
+    # Three five-yuan control credits, one payment by D, four debits and
+    # four receipts, plus the optional credit on A. No other row can vanish.
+    assert counted == 3 + 1 + 2 * len(PAYMENTS) + len(own) - folded - int(named)
+    assert Counter(rules) == Counter(["number"] * folded + ["named"] * named)
+
+    def members(rows):
+        by_pair = {}
+        for row in rows:
+            by_pair.setdefault(row["g"], []).append((row["owner"], row["amount"]))
+        return sorted(sorted(pair) for pair in by_pair.values())
+
+    # Check both sides of each economic payment, even when their plausible
+    # partners happen to have the same amount. A/D are a separate question.
+    expected = sorted(sorted([(payer, Decimal(value)), (B, Decimal(value))]) for payer, _, value in PAYMENTS)
+    paired = db.q_raw("""select p.kept_id g,f.self_account owner,f.amount from mirror_pairs p
+                         join flows f on f.id=p.flow_id and f.case_id=p.case_id
+                         where p.case_id=? and p.rule='number'""", [cid])
+    asked = db.q_raw("""select g.group_key g,f.self_account owner,f.amount from mirror_group_members m
+                        join mirror_groups g using(case_id,group_key)
+                        join flows f on f.id=m.flow_id and f.case_id=m.case_id
+                        where m.case_id=? and g.verdict is null and f.amount in (300,410,520,630)""", [cid])
+    assert members(paired) == (expected if folded else [])
+    assert members(asked) == ([] if folded else expected)
+    assert waiting >= len(expected) - folded
     if named:
         assert counted == 8
         pair = db.q_raw("""select f.self_account own,f.amount from mirror_pairs p
