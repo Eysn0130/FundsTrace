@@ -341,6 +341,29 @@ def _file(monkeypatch, documents):
 
 
 def judge(name, answer, wanted, rows):
+    """Keep the original checks first, including their exact reasons and order."""
+    from canvas_judge import bindings, fee_labels
+
+    wrong = _original_judge(name, answer, wanted, rows)
+    # The plain rows handed to the judge lack the file, physical line and serial.
+    # Recover these from the public input, never from a model reply or from wanted.
+    if name in {q[0] for q in TWO_QUESTIONS + HOLDER_QUESTIONS + _WHOSE}:
+        question = next(q[1] for q in TWO_QUESTIONS + HOLDER_QUESTIONS + _WHOSE if q[0] == name)
+        # The older two-ledger caller supplies [] for its sentence-only check.
+        return wrong + bindings(name, answer, rows or TWO_ROWS, book("two")[1], question)
+    if name == "p3":
+        return wrong + fee_labels(answer, PAPERS["费用清单.xlsx"])
+    if name == "p7" or name in {q[0] for q in NAMED_QUESTIONS + NONE_QUESTIONS}:
+        return wrong
+    source = next((label for label, questions in (("second", SECOND_QUESTIONS), ("notes", NOTE_QUESTIONS),
+                                                   ("papers", PAPER_QUESTIONS))
+                   if any(q[0] == name for q in questions)), "first")
+    return wrong + bindings(name, answer, rows, book(source)[1])
+
+
+def _original_judge(name, answer, wanted, rows):
+    from canvas_judge import legacy_faults
+
     if name in {question[0] for question in HOLDER_QUESTIONS + _WHOSE}:
         # Nothing of a named holder is told of all of them together.
         return [*map(str, missing(answer, wanted)), *(["本方"] * (name not in ("h4", "h5", "h6", "h7", "h8") and bool(re.search(r"本方 ?(?:付出|收进)共", answer))))]
@@ -358,7 +381,7 @@ def judge(name, answer, wanted, rows):
     own = {"q35": ("测试林一", r"2,?026\.00", 3), "q22": ("测试林一", r"9,?050\.75", 4), "above": ("合成甲", r"48,?845\.67", 2)}.get(name)
     books = re.sub(rf"(?m)^本方 付出共 {own[2]} 笔，合计 (?:CNY {own[1]}|{own[1]} CNY)。$", "", books) if own else books
     books = re.sub(rf"(?m)^(\| {own[0]}(?:（2 个账户）)? \|.*\| ){own[1]}(?= \|$)", r"\1", books) if own else books
-    return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
+    return [*map(str, missing(answer, wanted)), *legacy_faults(books, rows, FORBIDDEN.get(name, ()))]
 
 
 def test_that_there_is_none_is_a_mistake_only_where_the_books_have_one():
