@@ -308,6 +308,43 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     return pending;
   }
 
+  const saveEntry = /^(?:saved|pending)-[0-9a-f]{64}$/;
+  const validDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  const caseName = id => typeof id === 'string' && id.split('/').every(part =>
+    part && part !== '.' && part !== '..' && !/[\\:\u0000-\u001f]/.test(part));
+  // A valid-looking name or digest can also be from the wrong repair. Bind
+  // new results to the plan without copying a case path into another record.
+  const journalCheck = ({token, id, content, restore, owner, why, refused}, {live, final, restored}) =>
+    createHash('sha256').update(JSON.stringify([token, id, content, restore, owner, why, refused, live, final, restored])).digest('hex');
+  // The empty key is the guard's shared queue for a subagent's work.
+  const ownerOf = session => typeof session === 'string' ? session && createHash('sha256').update(session).digest('hex') : undefined;
+
+  async function editorJournal(dir) {
+    const planFile = path.join(dir, 'plan.json'), resultFile = path.join(dir, 'result.json');
+    if (!(await lstat(dir)).isDirectory() || !await detailsOf(planFile) || !await detailsOf(resultFile))
+      throw Error('Incomplete editor recovery record');
+    const plan = JSON.parse(await readFile(planFile, 'utf8')), result = JSON.parse(await readFile(resultFile, 'utf8'));
+    const {id, token, content, restore} = plan, {final, live, restored} = result;
+    if (!caseName(id) || typeof token !== 'string' || 'restore-' + token !== path.basename(dir)
+        || ![content, restore, live, final].every(validDigest)
+        || typeof restored !== 'boolean' || restored && (final !== content || live !== restore))
+      throw Error('Cannot identify a retained editor save');
+    // Older journals have no check. Pin their verified fields for this mount.
+    const check = journalCheck(plan, result), known = journals.get(dir);
+    const legacy = result.check === undefined && plan.owner === undefined;
+    if ((!legacy && result.check !== check) || (known && known.check !== check))
+      throw Error('The editor recovery record changed');
+    if (known) return known;
+    const job = {id, final, check, displaced:path.join(dir, 'displaced')};
+    if (restored && plan.owner !== undefined) {
+      const {owner, why, refused:copy} = plan, receipt = path.join(dir, 'reported-' + check);
+      if ((owner !== '' && !validDigest(owner)) || typeof why !== 'string' || (copy !== '' && !caseName(copy)))
+        throw Error('Invalid restore notice');
+      if (!await detailsOf(receipt)) job.notice = {owner, receipt, details:{id, why, copy}};
+    }
+    return job;
+  }
+
   async function inventory() {
     let dirs;
     try { dirs = await readdir(store, {withFileTypes:true}); }
@@ -322,19 +359,17 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     let retry = false;
     for (const entry of dirs) {
       if (!entry.isDirectory() || !/^restore-[a-f0-9-]{36}$/i.test(entry.name)) continue;
-      const dir = path.join(store, entry.name), displaced = path.join(dir, 'displaced');
-      const result = path.join(dir, 'result.json'), plan = path.join(dir, 'plan.json');
+      const dir = path.join(store, entry.name);
       try {
-        if (!await detailsOf(result) || !await detailsOf(plan)) continue;
-        const {id, token} = JSON.parse(await readFile(plan, 'utf8'));
-        const state = JSON.parse(await readFile(result, 'utf8'));
-        if (typeof id !== 'string' || !id || jobFolder(token) !== dir || !/^[0-9a-f]{64}$/.test(state.final)
-            || id.split('/').some(part => !part || part === '.' || part === '..' || /[\\:\0]/.test(part)))
-          throw Error('Cannot identify a retained editor save');
-        if (!journals.has(dir)) journals.set(dir, {id, final:state.final, displaced});
         const files = new Set(await readdir(dir));
+        // Preparation may stop before the move. Once there is a displaced file,
+        // a retained save or a receipt, a missing index must stay visible and
+        // retryable. Never infer a destination from the private files.
+        if (!files.has('result.json') && !files.has('displaced') && ![...files].some(name => saveEntry.test(name))) continue;
+        const job = await editorJournal(dir), {id} = job;
+        journals.set(dir, job);
         for (const name of files) {
-          if (!/^(?:saved|pending)-[0-9a-f]{64}$/.test(name)) continue;
+          if (!saveEntry.test(name)) continue;
           const actual = name.slice(name.indexOf('-') + 1), receipt = path.join(dir, 'saved-' + actual);
           if (notices.has(receipt)) continue;
           if (name.startsWith('pending-')) {
@@ -378,16 +413,18 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     }
     for (const [receipt, record] of notices) {
       if (delivering.has(receipt)) continue;
-      const dir = path.dirname(receipt), job = journals.get(dir);
+      const dir = path.dirname(receipt);
       const {id, actual} = record;
       try {
+        // An interrupted answer can outlive the records used at first publication.
+        const job = await editorJournal(dir);
         const present = record.copy && await matches(at(record.copy), actual);
         const retained = pendingFile(dir, actual);
         if (!await matches(retained, actual)) {
           // Earlier installations only kept a receipt. Recover the exact
           // version if possible. A later save must never stand in for it.
-          const source = present ? at(record.copy) : job?.displaced;
-          if (!source || !await matches(source, actual)) throw Error('Retained save needs review');
+          const source = present ? at(record.copy) : job.displaced;
+          if (!await matches(source, actual)) throw Error('Retained save needs review');
           await retainSave(dir, source, actual);
         }
         if (!present) {
@@ -402,19 +439,40 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     return {ready, unresolved};
   }
 
-  const reportLate = () => inTurn(async () => {
-    if (await interrupted()) return null;
-    const {ready, unresolved} = await lateSaves();
-    if (!ready.length && !unresolved) return null;
+  const reportLate = (session, {busy = false} = {}) => inTurn(async () => {
+    // Collect no new bytes during a command or repair. An already completed
+    // restoration can still be reported to its session.
+    let {ready, unresolved} = busy || await interrupted() ? {ready:[], unresolved:false} : await lateSaves();
+    // An ordinary restoration also has to reach the answer. It has no
+    // pending payload of its own, so acknowledge the completed repair itself.
+    const restored = [], owner = ownerOf(session);
+    for (const [dir, job] of journals) {
+      if (!job.notice || delivering.has(dir) || (job.notice.owner && job.notice.owner !== owner)) continue;
+      try { await editorJournal(dir); restored.push([dir, job]); }
+      catch { unresolved = true; }
+    }
+    if (!ready.length && !restored.length && !unresolved) return null;
     for (const [receipt] of ready) delivering.add(receipt);
+    for (const [dir] of restored) delivering.add(dir);
     return {
       unresolved,
       files: ready.map(([, {id,copy}]) => ({id,copy})),
+      restored: restored.map(([, job]) => job.notice.details),
       settle: sent => inTurn(async () => {
         let failed = false;
+        for (const [dir, job] of restored) {
+          try {
+            if (!sent) continue;
+            await editorJournal(dir);
+            await publishNotice(job.notice.receipt, {});
+            delete job.notice;
+          } catch { failed = true; }
+          finally { delivering.delete(dir); }
+        }
         for (const [receipt, {copy,actual}] of ready) {
           try {
             if (!sent || !await matches(at(copy),actual)) continue;
+            await editorJournal(path.dirname(receipt));
             await publishNotice(receipt, {copy, actual, delivered:true});
             notices.delete(receipt);
             if (await matches(at(copy),actual))
@@ -477,7 +535,8 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     const extra = final !== content && live !== final ? await beside(id, moved, final, '另次保存') : '';
     const copy = restored ? job.refused : await beside(id, atCopy(job), restore);
     const completed = path.join(dir, randomUUID() + '.partial');
-    await durable(completed, {live, final, restored, copy, extra});
+    const result = {live, final, restored, copy, extra};
+    await durable(completed, {...result, check:journalCheck(job, result)});
     await rename(completed, path.join(dir, 'result.json'));
     inventoryNeeded = true;
     await unlink(repair);
@@ -485,7 +544,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     await unlink(ready).catch(() => {});
     own.delete(id);
     made.delete(id);
-    return {id, restored, why:job.why, copy, concurrent:!restored, extra};
+    return {id, restored, queued:restored && job.owner !== undefined, why:job.why, copy, concurrent:!restored, extra};
   }
 
   function atCopy(job) {
@@ -496,11 +555,11 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
   }
 
   /** Restore only the exact observed entry. Never overwrite a concurrent save. */
-  async function putBack(id, record, judged, content, why) {
+  async function putBack(id, record, judged, content, why, owner) {
     const file = at(id), token = randomUUID(), dir = jobFolder(token);
     const temp = path.join(path.dirname(file), '.' + token + '.tmp');
     const refused = begins(id, await headOf(file)) === false ? '' : await beside(id, file, content, '未采用');
-    const job = {token, id, content, judged, copy:path.basename(record.copy), restore:record.hash, why, refused};
+    const job = {token, id, content, judged, copy:path.basename(record.copy), restore:record.hash, why, refused, owner};
     await mkdir(dir, {mode:0o700});
     await copyFile(record.copy, temp, constants.COPYFILE_EXCL);
     try {
@@ -520,7 +579,7 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     } finally { await rm(temp, {force:true}); }
   }
 
-  async function one(id, record, {certain, mayDrop, mentions, arrived}) {
+  async function one(id, record, {certain, mayDrop, mentions, arrived, owner}) {
     const file = at(id), stat = await look(file);
     if (stat === record.stat && sure(record)) return null;
     const soon = stat && fresh(stat);
@@ -542,9 +601,9 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     if (certain) {
       const why = await broken(id, record, {mayDrop:mayDrop || made.get(id) === record.hash, engine:true});
       if (why) {
-        const back = await putBack(id, record, stat, hash, why);
+        const back = await putBack(id, record, stat, hash, why, owner);
         // Saved again meanwhile: looked at anew.
-        if (!back) return one(id, record, {certain, mayDrop, mentions, arrived});
+        if (!back) return one(id, record, {certain, mayDrop, mentions, arrived, owner});
         if (back.restored) { record.stat = await look(file); record.fresh = true; }
         else { own.delete(id); made.delete(id); await drop(id, record); }
         return back;
@@ -570,9 +629,10 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
    * After a tool ran. `certain`: what changed did so while the tool was at work and nothing else is, so a broken file
    * is put back. Otherwise it may be the person's: it stays, and the former version is kept beside it. `mayDrop`: the
    * person asked for something to be taken out. Only files the call names count as the Agent's own afterwards.
+   * A session queues its restore notices for reportLate. Without a session, the caller reports them itself.
    * Returns [{id, restored, why, copy, gone, change}]; `failed` is set where a file could not be dealt with.
    */
-  const settle = ({certain = true, mayDrop = false, mentions = () => false} = {}) => inTurn(async () => {
+  const settle = ({certain = true, mayDrop = false, mentions = () => false, session} = {}) => inTurn(async () => {
     const done = [];
     const job = await interrupted();
     if (job) {
@@ -584,8 +644,9 @@ export function fileCopies(root, store, {opens = async () => null, look = detail
     }
     let list;
     const arrived = () => list ??= listOutputs(root).then(files => Promise.all(files.filter(file => !kept.has(file.id)).map(async file => [file.id, await digest(at(file.id)).catch(() => '')])));
+    const owner = ownerOf(session);
     for (const [id, record] of [...kept]) {
-      try { const result = await one(id, record, {certain, mayDrop, mentions, arrived}); if (result) done.push(result); }
+      try { const result = await one(id, record, {certain, mayDrop, mentions, arrived, owner}); if (result) done.push(result); }
       catch {
         done.push({id, failed:true});
         if (await interrupted()) return done;

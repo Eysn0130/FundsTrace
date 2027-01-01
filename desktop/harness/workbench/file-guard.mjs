@@ -101,18 +101,19 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
     .flatMap(one => one.content).filter(one => one.type === 'text').map(one => one.text).join('\n'); } catch { return ''; } };
   // A sub-agent's answer is not what the person reads: its notes wait for the next one that is.
   const key = agent => agent?.session.header?.origin === 'subagent' ? '' : agent?.session.id ?? '';
+  const restored = ({id, why, copy}) => `${id} 改后${why}，已恢复成改之前的文件。${copy ? `没有采用的一份在：${copy}` : ''}`;
 
   async function look(agent, {certain = false, mentions} = {}) {
     if (!open || running.size) return [];
-    const lines = [], results = await copies.settle({certain, mentions, mayDrop:REMOVES.test(agent ? said(agent) : '')});
+    const lines = [], results = await copies.settle({certain, mentions, session:key(agent), mayDrop:REMOVES.test(agent ? said(agent) : '')});
     for (const one of results) {
       if (one.late) continue; // claimed at the user-visible end, independently of tool delivery
       const person = one.failed ? `${one.id} 没能核对，改之前的内容程序仍留着，请关闭正在使用它的程序。`
         : one.separate ? `${one.id} 所在磁盘不能安全恢复原文件，已保留现有文件，改之前的版本在：${one.copy}。`
         : one.concurrent ? `${one.id} 在核对时又有改动，改之前的文件在：${one.copy}。${one.extra ? `另一份改动在：${one.extra}` : ''}`
-        : one.restored ? `${one.id} 改后${one.why}，已恢复成改之前的文件。${one.copy ? `没有采用的一份在：${one.copy}` : ''}`
+        : one.restored ? restored(one)
         : one.copy ? `${one.id} ${one.gone ? '已不在原处' : '已改动'}，改之前的文件留在本案文件里：${one.copy}` : '';
-      if (person) notes.set(key(agent), [...notes.get(key(agent)) ?? [], person]);
+      if (person && !one.queued) notes.set(key(agent), [...notes.get(key(agent)) ?? [], person]);
       if (one.invalid) lines.push(`${one.id} 不是有效的${binaryKind(one.id)}，用户打不开。`);
       else if (person || certain) lines.push([person || `${one.id} ${one.gone ? '已删除。' : '已改动。'}`, one.change].filter(Boolean).join('\n'));
     }
@@ -181,18 +182,28 @@ export async function mountFileGuard(ctx, {isAgentLoopRequest, root, store, own 
     const agent = ctx.agents.list().find(one => one.session.id === id);
     await look(agent).catch(() => {});
     if (key(agent) === '') return '';
-    const lines = [...notes.get(id) ?? [], ...notes.get('') ?? []];
-    if (agent) lines.push(...await results.closing(agent, answer).catch(error => { report('An answer could not be held to the files', error); return []; }));
-    if (agent) lines.push(...declined(agent, answer));
-    notes.delete(id); notes.delete('');
-    const late = running.size || working() ? null : await copies.reportLate().catch(() => {
+    const lines = await results.closing(agent, answer).catch(error => { report('An answer could not be held to the files', error); return []; });
+    lines.push(...declined(agent, answer));
+    const late = await copies.reportLate(id, {busy:running.size > 0 || working()}).catch(() => {
       lines.push('有一份后来保存的文件未能核对，程序仍保留恢复记录。');
       return null;
     });
+    if (late) lines.unshift(...late.restored.map(restored));
     if (late?.unresolved) lines.push('有一份后来保存的文件未能核对，程序仍保留恢复记录。');
     for (const {id,copy} of late?.files ?? []) lines.push(id + ' 后来又保存了一份，已单独保留在：' + copy + '。');
-    const message = lines.length ? '\n\n**程序核对**：' + [...new Set(lines)].join('\n') : '';
-    return late ? {text:message, settle:sent => late.settle(sent).catch(() => report('Editor notice remains pending', {}))} : message;
+    // Claim each batch only for this stream. If it stops before the final
+    // block is consumed, put the notices back ahead of any newer ones.
+    const claimed = [id, ''].filter(key => notes.has(key)).map(key => [key, notes.get(key)]);
+    for (const [key] of claimed) notes.delete(key);
+    lines.unshift(...claimed.flatMap(([, batch]) => batch));
+    if (!lines.length) return '';
+    return {
+      text:'\n\n**程序核对**：' + [...new Set(lines)].join('\n'),
+      settle:async sent => {
+        if (!sent) for (const [key, batch] of claimed) notes.set(key, [...batch, ...notes.get(key) ?? []]);
+        if (late) await late.settle(sent).catch(() => report('Editor notice remains pending', {}));
+      }
+    };
   });
   ctx.on('agent/disposed', ({agent}) => { results.forget(agent.session.id); });
   ctx.on('agent/status', ({agent, status}) => { if (status === 'idle') void look(agent).catch(() => {}); });
