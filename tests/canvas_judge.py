@@ -114,6 +114,8 @@ class _Payment:
     serial: str = ""
     file: str = ""
     line: int = 0
+    internal: bool = False
+    mirror: int | None = None
 
     @property
     def way(self):
@@ -122,6 +124,10 @@ class _Payment:
     @property
     def peer(self):
         return self.payee if self.way == "出" else self.payer
+
+    @property
+    def kind(self):
+        return "内" if self.internal else self.way
 
 
 def _payments(rows, files):
@@ -157,6 +163,26 @@ def _groups(rows, key):
     return [tuple(group) for group in groups.values()]
 
 
+def _ledger(rows, files):
+    """Both ends may own books. They remain distinct from the owner of this row."""
+    payments = tuple(_payments(rows, files))
+    owners = {r.own for r in payments}
+    # The public two-ledger fixture declares isolated opposite-book observations
+    # pending, never merged. Only pair unambiguous, timed observations. A single
+    # side contributes its whole amount even if the other book isn't selected.
+    from datetime import datetime, timedelta
+
+    mirrors = {}
+    for group in _groups(payments, lambda r: (r.payer, r.payee, r.currency, r.amount)):
+        if len(group) != 2 or {r.way for r in group} != {"入", "出"} or not all(map(_known_clock, group)):
+            continue
+        a, b = sorted(group, key=lambda r: r.way == "入")
+        delta = datetime.fromisoformat(b.time) - datetime.fromisoformat(a.time)
+        if timedelta(seconds=-30) <= delta <= timedelta(seconds=120) and a.own != b.own:
+            mirrors[a.index], mirrors[b.index] = b.index, a.index
+    return tuple(replace(r, internal=r.peer in owners, mirror=mirrors.get(r.index)) for r in payments)
+
+
 def _candidates(name, rows, currency):
     """Restrict the population before comparing, never to the claimed winner."""
     if name == "follow":
@@ -183,6 +209,24 @@ def _chronological(rows, earliest):
     return (pick,)
 
 
+@dataclass(frozen=True)
+class _Hours:
+    start: str
+    end: str
+
+    def __call__(self, row):
+        time = row.time[11:16]
+        return _known_clock(row) and (self.start <= time <= self.end if self.start <= self.end
+                                      else time >= self.start or time <= self.end)
+
+    def minutes(self):
+        def minute(text):
+            return int(text[:2]) * 60 + int(text[3:])
+
+        start, end = minute(self.start), minute(self.end)
+        return {i % 1440 for i in range(start, end + 1 + (1440 if start > end else 0))}
+
+
 # Only the restrictions in the public questions. Amounts, counts, leaders and
 # individual winners are computed below from the supplied rows on every call.
 _FILTERS = {
@@ -193,7 +237,7 @@ _FILTERS = {
     "dollar": lambda r: r.currency == "USD",
     "summary": lambda r: r.summary == "运费",
     "above": lambda r: r.amount > 10000,
-    "evening": lambda r: r.time[11:16] >= "19:00",
+    "evening": _Hours("19:00", "23:59"),
     "freight": lambda r: r.payee == "合成丙物流",
     "number": lambda r: r.serial == "SYN0009",
     "q02": lambda r: r.way == "入",
@@ -210,7 +254,7 @@ _FILTERS = {
     "q19": lambda r: r.way == "出" and r.time.startswith("2026-06") and r.currency == "CNY",
     "q20": lambda r: r.way == "出" and r.currency == "CNY",
     "q21": lambda r: "2026-04-01" <= r.time[:10] <= "2026-04-15",
-    "q22": lambda r: r.time[11:16] >= "22:00" or r.time[11:16] <= "01:00",
+    "q22": _Hours("22:00", "01:00"),
     "q23": lambda r: r.time.startswith("2026-05-04"),
     "q29": lambda r: r.serial == "SYN0106",
     "q30": lambda r: r.serial == "SYN0119",
@@ -325,8 +369,12 @@ class _Claim:
     serial: str = ""
     file: str = ""
     line: int = 0
-    peers: int = 0
-    accounts: int = 0
+    peers: int | None = None
+    accounts: int | None = None
+    kind: str = ""
+    pending: bool | None = None
+    listed: bool = False
+    original: bool = False
     leader: str = ""
     competition: str = ""
     extreme: str = ""
@@ -360,9 +408,10 @@ class _Claim:
                         if value or key in ("amount", "count") and value is not None)
 
     def accepts(self, r):
-        return (self.payer in ("", r.payer) or self.payer == "本方" and r.payer == r.own) and (
-            self.payee in ("", r.payee) or self.payee == "本方" and r.payee == r.own) and (
+        return (self.payer in ("", r.payer) or self.payer == "本方" and r.kind != "入") and (
+            self.payee in ("", r.payee) or self.payee == "本方" and r.kind != "出") and (
             self.party in ("", r.payer, r.payee) and r.time.startswith(self.date)
+            and self.kind in ("", r.kind) and (self.pending is None or self.pending == (r.mirror is not None))
             and (not self.clock or _known_clock(r) and r.time[11:].startswith(self.clock))
             and all(not getattr(self, k) or getattr(self, k) == getattr(r, k)
                     for k in ("currency", "account", "summary", "serial", "file", "line")))
@@ -412,7 +461,8 @@ def _date_in(text):
 def _fields(text, rows):
     clock = _CLOCK.search(text)
     serial, line, account = _SERIAL.search(text), _LINE.search(text), _ACCOUNT.search(text)
-    file = next((r.file for r in rows if r.file and r.file in text), "")
+    file = next((r.file for r in rows if r.file and re.search(r"(?<![a-zA-Z0-9_.])" + re.escape(r.file)
+                                                             + r"(?![a-zA-Z0-9_.])", text)), "")
     if not file and ".csv" in text and any(r.file for r in rows):
         file = "?"
     return _Claim(date=_date_in(text), clock=clock[0].zfill(8 if clock and clock[3] else 5) if clock else "",
@@ -492,8 +542,27 @@ _HEADERS = {
 }
 
 
+def _parties(cells, aliases):
+    """An aggregate side is a cardinality, not a missing name or a named peer."""
+    fields = {}
+    for column, side in (("付款方", "payer"), ("收款方", "payee"), ("对方", "party")):
+        if column not in cells:
+            continue
+        label = cells[column].strip(" “”。")
+        if peers := re.fullmatch(r"(\d+)\s*个对方", label):
+            fields["peers"] = int(peers[1])
+            if side != "party":
+                fields["kind"] = "入" if side == "payer" else "出"
+            continue
+        if accounts := re.fullmatch(r"(.+?)\s*\((\d+)\s*个账户\)", label):
+            label, fields["accounts"] = accounts[1], int(accounts[2])
+        if label not in aliases:
+            raise ValueError("party")
+        fields[side] = aliases[label]
+    return fields
+
+
 def _table_claims(cells, rows, people):
-    text = " ".join(cells.values())
     if "付出时间" in cells and "收进时间" in cells:
         legs = []
         amount, code = next(_figures(cells.get("金额", "")), (None, ""))
@@ -510,22 +579,28 @@ def _table_claims(cells, rows, people):
             raise ValueError("return pair")
         yield from legs
         return
-    fields = _fields(text, rows)
+    # Do not borrow a missing cell from the free-text memo or from a link target.
+    fields = _fields(" ".join(cells.get(k, "") for k in (
+        "时间", "月份", "本方账号", "交易流水号", "原件位置", "文件", "行号")), rows)
     aliases, _ = people
-    parties = {}
-    for column, side in (("付款方", "payer"), ("收款方", "payee"), ("对方", "party")):
-        label = cells.get(column, "")
-        if not label:
-            continue
-        if peers := re.fullmatch(r"(\d+)\s*个对方", label):
-            fields = replace(fields, peers=int(peers[1]))
-            continue
-        if accounts := re.search(r"\((\d+)\s*个账户\)", label):
-            fields = replace(fields, accounts=int(accounts[1]))
-        label = label.split("(")[0].strip(" “”。")
-        parties[side] = aliases.get(label, label)
+    parties = _parties(cells, aliases)
     unit = _unit(cells.get("币种"))
-    base = replace(fields, **parties, currency=unit, summary=cells.get("摘要", ""))
+    summary = cells.get("摘要", "")
+    pending = summary.endswith("(待核)") if summary else None
+    if "摘要" in cells and not summary.removesuffix("(待核)"):
+        raise ValueError("missing summary")
+    if "币种" in cells and not unit:
+        raise ValueError("missing currency")
+    if "时间" in cells and (not fields.date or not re.fullmatch(
+            r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?(?: \d{1,2}:\d\d(?::\d\d)?)?", cells["时间"])):
+        raise ValueError("table time")
+    if any(r.serial for r in rows):
+        if "交易流水号" in cells and not _SERIAL.fullmatch(cells["交易流水号"]):
+            raise ValueError("table serial")
+        if "原件位置" in cells and not (fields.file and fields.line):
+            raise ValueError("original position")
+    base = replace(fields, **parties, currency=unit, summary=summary.removesuffix("(待核)"),
+                   pending=pending, listed="时间" in cells and "交易流水号" in cells)
     if "行号" in cells and cells["行号"].isdigit():
         base = replace(base, line=int(cells["行号"]))
     if "方向" in cells:
@@ -600,6 +675,19 @@ def _prose(text, rows, people, heading=None):
         count = _COUNT.search(fact)
         yield replace(rank, amount=amount, currency=code, count=int(count[1]) if count else None)
         return
+    # A raw source readback is one row even when the cells contain punctuation.
+    if "原格:" in text:
+        position, _, data = text.partition("原格:")
+        cells = {"原件位置": position}
+        for item in data.split(";"):
+            label, _, value = item.partition("=")
+            if label.strip() in ("交易时间", "付款人名称", "收款人名称", "本方账号", "交易金额", "交易币种", "摘要", "交易流水号"):
+                cells[_HEADERS.get(label.strip(), label.strip())] = value.strip()
+        if "金额" not in cells:
+            raise ValueError("missing original amount")
+        for claim in _table_claims(cells, rows, people):
+            yield replace(claim, listed=False, original=True)
+        return
     if _NONE.search(text) or "没有确认查全" in text:
         return
     text = re.sub(r"^\s*(?:[-+•]\s+|\d+[.、]\s+)", "", text)
@@ -611,15 +699,10 @@ def _prose(text, rows, people, heading=None):
             yield _Claim(payer="本方", payee=peer, amount=amount, currency=code)
             yield _Claim(payer=peer, payee="本方", amount=amount, currency=code)
             return
-    # A raw source readback is one row even when the cells contain punctuation.
-    if "原格:" in text:
-        position, _, data = text.partition("原格:")
-        cells = {"原件位置": position}
-        for item in data.split(";"):
-            label, _, value = item.partition("=")
-            if label.strip() in ("交易时间", "付款人名称", "收款人名称", "本方账号", "交易金额", "交易币种", "摘要", "交易流水号"):
-                cells[_HEADERS.get(label.strip(), label.strip())] = value.strip()
-        yield from _table_claims(cells, rows, people)
+    participant = rf"(?:(?:{pattern.pattern})(?:\s*\(\d+\s*个账户\))?|\d+\s*个对方)"
+    if pair := re.fullmatch(rf"({participant})\s+付给\s+({participant})\s+({_CODE})\s*([\d.]+)\s*\((\d+)\s*笔\)", text):
+        sides = _parties({"付款方": pair[1], "收款方": pair[2]}, aliases)
+        yield _Claim(**sides, currency=_unit(pair[3]), amount=Decimal(pair[4]), count=int(pair[5]), total=True)
         return
     prefix = re.match(rf"^({_CODE})\s*[: ]?\s*(?={_OUT}|{_IN})", text, re.I)
     default = _unit(prefix[1]) if prefix else ""
@@ -629,7 +712,7 @@ def _prose(text, rows, people, heading=None):
             subject = aliases[subject_name[0]]
     # Split only at changes of subject or direction. "共 3 笔，合计…"
     # and "合成乙，CNY …" must not lose their subjects.
-    split = rf"[,(:、]\s*(?:其中\s*)?(?=(?:本方\s*)?(?:{_OUT}|{_IN})|(?:{pattern.pattern})\s*又?(?:给|向|付|收|→|转))"
+    split = rf"[,(:、]\s*(?:其中\s*)?(?=本方账户之间互转|(?:本方\s*)?(?:{_OUT}|{_IN})|(?:{pattern.pattern})\s*又?(?:给|向|付|收|→|转))"
     parts = re.split(split, text)
     if len(parts) > 1 and _date_in(parts[0]) and not list(_figures(parts[0])) and not _COUNT.search(parts[0]):
         parts[:2] = [" ".join(parts[:2])]
@@ -641,14 +724,21 @@ def _prose(text, rows, people, heading=None):
         if heading and not side.shows("direction"):
             side = heading
         summary = next((s for s in sorted({r.summary for r in rows if r.summary}, key=lambda s: (-len(s), s)) if s in part), "")
-        extreme = re.search(r"最多的月份|最大|最小|最早|最后|最近", part)
+        extreme = re.search(r"最多的月份|最大|最小|最早|最晚|最后|最近", part)
         # A bare scalar can answer a scalar question. It still has no party,
         # direction or rank and cannot prove any of those fields.
         scalar = re.fullmatch(rf"\s*(?:{_CODE})?\s*\d+(?:\.\d+)?\s*(?:{_CODE})?\s*", part, re.I)
         claim = replace(fields, payer=side.payer, payee=side.payee, party=side.party, summary=summary,
                         extreme=extreme[0] if extreme else "",
                         total=bool(_TOTAL.search(part) or scalar and not heading))
+        if part.startswith("本方账户之间互转"):
+            claim = replace(claim, kind="内")
+        elif not subject and part.startswith(("付出", "收入")) and (side.payer or side.payee) == "本方":
+            claim = replace(claim, kind="出" if side.payer else "入")
         figures = list(_figures(part))
+        if extreme and (unit := re.match(rf"({_CODE})\s*金额", part)) and any(
+                code and code != _unit(unit[1]) for _, code in figures):
+            raise ValueError("extreme currency")
         quantities = _COUNT.findall(re.sub(r"第\s*\d+\s*笔", "", part))
         local = re.findall(r"\(\s*(\d+)\s*笔\s*\)", part)
         if quantities and (not local or len(quantities) > len(local)):
@@ -667,40 +757,167 @@ _STALE = re.compile(r"没有重新查账|上(?:一问|一次|轮|次)(?:查到�
                     r"已过期|旧案|其他案件|已失效|没有确认查全|这一问没有查完|以上结果不全")
 
 
-def _sections(answer, rows):
-    """A labelled restriction applies to its own result, never the next one."""
-    view, lines = rows, []
+_SPAN = re.compile(r"\(本案本方账户\s*(\d+)\s*个,\s*流水\s*(\d{4}-\d\d-\d\d)\s*至\s*(\d{4}-\d\d-\d\d)\)")
+_EMPTY = "没有查到符合条件的流水:"
+_HEADING = re.compile(r"^(?:时间:|(?:本案)?本方账户(?:;|$)|账户:|每天\s*\d{1,2}:|付款方:|收款方:|(?:交易)?流水号:|"
+                      r"往来涉及:|币种:|摘要含“|本案全部往来$)")
+_WINDOW = re.compile(r"每天\s*(\d{1,2}:\d\d)\s*(?:至|到|[-~])\s*(次日)?\s*(\d{1,2}:\d\d)")
+_LIMITS = {"等于": Decimal.__eq__, "超过": Decimal.__gt__, "不到": Decimal.__lt__,
+           "不低于": Decimal.__ge__, "不高于": Decimal.__le__}
+
+
+def _conditions(title, rows, aliases, reverse=False, any_summary=False):
+    """Interpret only explicit report conditions. Never infer a filter from an answer amount."""
+    view = rows
+    for part in map(str.strip, title.split(";")):
+        if part in ("本案全部往来", "本案本方账户", "本方账户"):
+            continue
+        if who := re.fullmatch(r"(付款方|收款方|往来涉及|账户):\s*(.+)", part):
+            role = {"付款方": "payer", "收款方": "payee"}.get(who[1], "party")
+            if reverse:
+                role = {"payer": "payee", "payee": "payer"}.get(role, role)
+            value = who[2]
+            if _ACCOUNT.fullmatch(value):
+                view = tuple(r for r in view if r.account == value and (role == "party" or getattr(r, role) == r.own))
+            else:
+                side = _Claim(**{role: aliases.get(value, value)})
+                view = tuple(r for r in view if side.accepts(r))
+        elif serial := re.fullmatch(r"(?:交易)?流水号:\s*(\S+)", part):
+            view = tuple(r for r in view if r.serial == serial[1].upper())
+        elif unit := re.fullmatch(r"币种:\s*(\S+)", part):
+            view = tuple(r for r in view if r.currency == _unit(unit[1]))
+        elif summary := re.fullmatch(r"摘要含“([^”]+)”", part):
+            if not any_summary:
+                view = tuple(r for r in view if summary[1] in r.summary)
+        elif limit := re.fullmatch(r"金额(不高于|不低于|等于|超过|不到)\s*(\d+(?:\.\d+)?)", part):
+            value = Decimal(limit[2])
+            view = tuple(r for r in view if _LIMITS[limit[1]](r.amount, value))
+        elif days := re.fullmatch(r"时间:\s*(\d{4}-\d\d(?:-\d\d)?)(?:\s*至\s*(\d{4}-\d\d-\d\d))?", part):
+            start, end = days.groups()
+            view = tuple(r for r in view if start <= r.time[:len(start)] <= (end or start))
+        elif hours := _WINDOW.fullmatch(part):
+            a, b = hours[1].zfill(5), hours[3].zfill(5)
+            if any(t[:2] > "23" or t[3:] > "59" for t in (a, b)) or hours[2] and a <= b:
+                raise ValueError("clock range")
+            view = tuple(filter(_Hours(a, b), view))
+        else:
+            raise ValueError("report condition")
+    return view
+
+
+def _sections(answer, rows, aliases):
+    """A caption describes the full book and the conditions for just one result."""
+    title, lines = "", []
     for line in answer.splitlines():
         text = _clean(line)
         if "不能当作对问话的回答" in text or "其他部分" in text and "不是查账结果" in text:
             break
         if _STALE.search(text) and not text.startswith(">"):
             raise ValueError("stale or incomplete scope")
-        if "|" not in text and re.match(r"^(?:时间:|(?:本案)?本方账户|账户:|每天\s*\d{1,2}:|付款方:|收款方:|交易流水号:)", text):
-            if lines:
-                yield view, "\n".join(lines)
-            view, lines = rows, []
-            if dates := re.search(r"时间:\s*(\d{4}-\d\d(?:-\d\d)?)(?:\s*至\s*(\d{4}-\d\d-\d\d))?", text):
-                start, end = dates.groups()
-                view = tuple(r for r in view if start <= r.time[:len(start)] <= (end or start))
-            if hours := re.search(r"每天\s*(\d{1,2}:\d\d)\s*(?:至|到|[-~])\s*(?:次日\s*)?(\d{1,2}:\d\d)", text):
-                a, b = (h.zfill(5) for h in hours.groups())
-                view = tuple(r for r in view if _known_clock(r) and (
-                    a <= r.time[11:16] <= b if a <= b else r.time[11:16] >= a or r.time[11:16] <= b))
-            if account := _ACCOUNT.search(text):
-                view = tuple(r for r in view if r.account == account[0])
-            if serial := _SERIAL.search(text):
-                view = tuple(r for r in view if r.serial == serial[0].upper())
-        lines.append(line)
-    if lines:
-        yield view, "\n".join(lines)
+        if text.startswith(">") or "|" in text or "原格:" in text:
+            lines.append(text)
+            continue
+        span = _SPAN.search(text)
+        if span or _HEADING.match(text) or text.startswith(_EMPTY):
+            if title or lines:
+                yield title, lines
+            if span:
+                dates = [r.time[:10] for r in rows]
+                if (int(span[1]), span[2], span[3]) != (len({r.account for r in rows if r.account}), min(dates), max(dates)):
+                    raise ValueError("book account count or dates")
+                if suffix := text[span.end():]:
+                    reading = re.fullmatch(r"\(问话里的“([^”]+)”按本案的“([^”]+)”查,不是按星期.查\)", suffix)
+                    if not reading or aliases.get(reading[1]) != reading[2] or reading[1] not in text[:span.start()]:
+                        raise ValueError("caption participant")
+                text = text[:span.start()].strip()
+            title, lines = text, []
+        elif text.startswith(("合同 SYN", "流水里 ", "- 资料《", "资料《")):
+            # Document comparisons have their own source or pair.
+            if title or lines:
+                yield title, lines
+            title, lines = "", [text]
+        else:
+            lines.append(text)
+    if title or lines:
+        yield title, lines
 
 
-def _claims(answer, rows, name):
-    people = _people(rows)
+_INSIDE = re.compile(r",\s*其中\s*(\d+)\s*笔\s*(\w{3})\s*([\d.]+)\s*是本方账户之间互转")
+_GROUPS = re.compile(r"其中\s*(\d+)\s*组待核,\s*暂按原样分别计[。]?")
+_SPLIT = re.compile(r"(?:(付出|收进)中\s*([A-Z]{3})\s*)?"
+                    r"(?:已确认\s*(\d+)\s*笔\s*([A-Z]{3})?\s*([\d.]+)\s*,\s*)?"
+                    r"待认定\s*(\d+)\s*笔\s*([A-Z]{3})?\s*([\d.]+)(?:,其余已确认)?")
+_LISTING = re.compile(r"以上按(各币种金额从大到小|各币种金额从小到大|时间从早到晚|时间从晚到早)"
+                      r"列出\s*(\d+)\s*笔,\s*另有\s*(\d+)\s*笔未列。?")
+_REPEAT = re.compile(r"(?:有\s*(\d+)\s*笔流水|流水\s*((?:SYN\d+、?)+))\s*在上面不止一项结果里列出,"
+                     r"每笔都还是同一笔流水。(?:各项合计分别计算,不要相加。)?")
+
+
+def _disclosures(text, pool, people):
+    """Verify subsets before removing their numbers from the enclosing total."""
+    if not any(word in text for word in ("组待核", "已确认", "待认定", "是本方账户之间互转")):
+        return text
+    if inside := _INSIDE.search(text):
+        own = [r for r in pool if r.internal and r.currency == inside[2]]
+        if not own or len(own) != int(inside[1]) or _total(own) != Decimal(inside[3]):
+            raise ValueError("internal transfer subtotal")
+        text = text[:inside.start()] + text[inside.end():]
+    # In the sentence-only caller there may be no report caption.
+    first = text.partition("。")[0]
+    subject = _saying(first, people)
+    if subject.shows("pair") and "共" in first:
+        pool = tuple(r for r in pool if subject.accepts(r))
+    ids = {r.index for r in pool}
+    open_rows = [r for r in pool if r.mirror in ids and r.way == "入"]
+    if groups := _GROUPS.search(text):
+        if int(groups[1]) != len(open_rows):
+            raise ValueError("pending group count")
+        text = text[:groups.start()] + text[groups.end():]
+
+    def check(match):
+        direction, code, count, confirmed_code, amount, pending, pending_code, value = match.groups()
+        units = {c for c in (code, confirmed_code, pending_code) if c}
+        if not units and "本方账户之间互转合计" in text:
+            units = {r.currency for r in pool if r.internal}
+        if len(units) != 1:
+            raise ValueError("pending currency")
+        chosen = [r for r in pool if r.currency in units]
+        if direction:
+            holder = subject.party or people[0].get(first.split()[0])
+            chosen = [r for r in chosen if (r.payer if direction == "付出" else r.payee) == holder]
+        elif "本方账户之间互转合计" in text:
+            chosen = [r for r in chosen if r.internal]
+        lost = [r for r in open_rows if r in chosen]
+        if int(pending) != len(lost) or Decimal(value) != _total(lost):
+            raise ValueError("pending subtotal")
+        if count and (int(count) != len(chosen) - len(lost) or Decimal(amount) != _total(chosen) - _total(lost)):
+            raise ValueError("confirmed subtotal")
+        return ""
+
+    text = _SPLIT.sub(check, text).replace("笔,)", "笔)")
+    if any(word in text for word in ("组待核", "已确认", "待认定", "是本方账户之间互转")):
+        raise ValueError("unread subtotal")
+    return text
+
+
+def _listing(footer, rows, shown):
+    """A display limit counts listed rows, not payments in a direction."""
+    if int(footer[2]) != len(shown) or len(rows) != len(shown) + int(footer[3]):
+        raise ValueError("listing count")
+    by_amount = "金额" in footer[1]
+    descending = footer[1].endswith(("大到小", "晚到早"))
+    key = (lambda r: r.amount) if by_amount else (lambda r: r.time)
+    for unit in {r.currency for r in rows} if by_amount else {None}:
+        actual = [key(r) for r in shown if not unit or r.currency == unit]
+        expected = sorted((key(r) for r in rows if not unit or r.currency == unit), reverse=descending)
+        if not actual or actual != expected[:len(actual)]:
+            raise ValueError("listing order")
+
+
+def _claims(lines, rows, name, people):
     head, heading = [], None
-    for line in answer.splitlines():
-        text = _clean(line)
+    grouped = set()
+    for text in lines:
         if not text:
             head = []
             continue
@@ -709,12 +926,14 @@ def _claims(answer, rows, name):
             continue
         if name == "payer_most" and "当前画布上没有流水" in text:
             raise ValueError("stale or incomplete scope")
-        if name in {"m1", "m2", "m5", "m6", "m7", "m8", "m11", "m12", "p1", "p2", "p4", "p5", "p6"}:
-            if text.startswith("合同 SYN"):
-                continue
-            if text.startswith("- 资料《"):
-                text = text.partition("。")[2]
-            text = re.split(r"[,，](?:比合同价款|与合同)", text)[0]
+        if text.startswith("合同 SYN") and "写的价款" in text:
+            continue
+        if text.startswith("- 资料《"):
+            text = text.partition("。")[2]
+        # A reservation about the comparison does not negate the preceding
+        # payment. Check the latter as usual, and document fields separately.
+        text = re.sub(r",没有判断是否相等(?=。|$)", "", text)
+        text = re.sub(r",(?:比合同价款[多少]\s*[A-Z]{3}\s*[\d.]+,两数不相等|与合同价款两数相等)(?=。|$)", "", text)
         if "|" in text and "原格:" not in text:
             heading = None
             cells = [c.strip() for c in text.removeprefix("|").removesuffix("|").split("|")]
@@ -725,10 +944,18 @@ def _claims(answer, rows, name):
                     c in ("付款方", "收款方", "方向", "币种", "笔数", "金额", "合计", "付出时间")
                     or "笔数" in c for c in labels):
                 head = labels
+                grouped.clear()
             elif head:
                 if len(cells) != len(head) or len(set(head)) != len(head):
                     raise ValueError("table columns")
-                yield from _table_claims(dict(zip(head, cells)), rows, people)
+                for claim in _table_claims(dict(zip(head, cells)), rows, people):
+                    if "合计" in head and "笔数" in head:
+                        if claim in grouped:
+                            raise ValueError("duplicate group")
+                        grouped.add(claim)
+                    yield claim
+            elif any(c and re.search(r"\d", c) for c in cells):
+                raise ValueError("unlabelled table")
             continue
         head = []
         if text.endswith(":") or _WAY.fullmatch(text):
@@ -745,7 +972,7 @@ def _claims(answer, rows, name):
             if clause in ("。", "！", "!", "？", "?"):
                 leader = None
                 continue
-            if not clause.strip() or "已确认" in clause or "待认定" in clause or "暂按原样" in clause:
+            if not clause.strip():
                 continue
             if name in {"count", "q38"}:
                 clause = re.sub(rf"((?:{_OUT}|{_IN})\s*:?\s*\d+)(?=\s*[,、)]|\s*$)", r"\1笔", clause)
@@ -765,7 +992,7 @@ def _supports(claim, pool, name):
         if name in {"largest", "original", "largest_in", "q13", "q14", "q15", "q42", "last", "follow", "q16", "q17", "q20"}:
             contenders = _candidates(name, pool, claim.currency or "CNY")
         else:
-            contenders = [r for r in pool if (claim.extreme in ("最早", "最近", "最后")
+            contenders = [r for r in pool if (claim.extreme in ("最早", "最近", "最后", "最晚")
                                               or r.currency == (claim.currency or "CNY"))
                           and (claim.payer != "本方" or r.way == "出")
                           and (claim.payee != "本方" or r.way == "入")]
@@ -774,7 +1001,7 @@ def _supports(claim, pool, name):
         if claim.extreme == "最多的月份":
             pool = max(_groups(contenders, lambda r: r.time[:7]), key=_total)
         else:
-            by_time = claim.extreme in ("最早", "最近", "最后")
+            by_time = claim.extreme in ("最早", "最近", "最后", "最晚")
             choose = min if claim.extreme in ("最早", "最小") else max
             pool = _chronological(contenders, claim.extreme == "最早") if by_time else (
                 choose(contenders, key=lambda r: r.amount),)
@@ -790,9 +1017,9 @@ def _supports(claim, pool, name):
     selected = tuple(r for r in pool if claim.accepts(r))
     if not selected:
         return
-    if claim.peers and len({r.peer for r in selected}) != claim.peers:
+    if claim.peers is not None and len({r.peer for r in selected}) != claim.peers:
         return
-    if claim.accounts and len({r.account for r in selected}) != claim.accounts:
+    if claim.accounts is not None and len({r.account for r in selected}) != claim.accounts:
         return
     if claim.count is not None and len(selected) != claim.count:
         return
@@ -811,11 +1038,196 @@ def _returns(rows):
             and a.account and a.account == b.account and a.currency == b.currency and a.amount == b.amount]
 
 
-def bindings(name, answer, rows, files=None, question=""):
+def _reports(answer, rows, people, requested):
+    """A reverse subtotal may introduce its own details. A reverse ranking stands alone."""
+    covered, applied, denied = set(), set(), set()
+    for title, lines in _sections(answer, rows, people[0]):
+        empty = title.startswith(_EMPTY)
+        conditions = title.removeprefix(_EMPTY).strip()
+        primary = _conditions(conditions, rows, people[0]) if title else None
+        if title and empty != (not primary):
+            raise ValueError("report population")
+        for part in conditions.split(";"):
+            if ":" in part:
+                applied.add(part.partition(":")[2].strip())
+        if isinstance(requested, _Hours):
+            for part in conditions.split(";"):
+                if window := _WINDOW.fullmatch(part.strip()):
+                    covered.update(_Hours(window[1].zfill(5), window[3].zfill(5)).minutes())
+        # Original cells belong to the requested result, even when a
+        # supplement about the opposite direction intervenes.
+        originals = [t for t in lines if "原格:" in t and not t.startswith((">", "|"))]
+        current, content, footer, repeated = primary, originals, None, None
+        for text in lines:
+            if text.startswith((">", "|")):
+                content.append(text)
+                continue
+            if disclaimer := re.fullmatch(r"以上没有按“([^”]+)”筛选。?", text):
+                denied.add(disclaimer[1])
+            if "原格:" in text:
+                continue
+            # The tool can append a separate ranking to a filtered summary.
+            # This public fixture draws every payment. An explicit whole-case
+            # or whole-drawing competition cannot inherit a payer filter.
+            if re.search(r"(?:当前画布上|本案全部流水里)(?:付出|收到)最多", text):
+                yield rows, [text], None, None
+                continue
+            if reverse := re.fullmatch(r"反过来看(?:\((.+?)\))?,\s*(.+)", text):
+                qualifiers, text = reverse.groups()
+                if not conditions:
+                    raise ValueError("reverse without scope")
+                opposite = _conditions(conditions, rows, people[0], True, "不限摘要" in (qualifiers or ""))
+                if not re.search(r"付款方:|收款方:", conditions) and len(kinds := {r.kind for r in primary}) == 1:
+                    opposite = tuple(r for r in opposite if r.kind not in kinds)
+                if _LEADS.search(text):
+                    yield opposite, [text], None, None
+                    continue
+                yield current, content, footer, repeated
+                current, content, footer, repeated = opposite, [], None, None
+            if listing := _LISTING.fullmatch(text):
+                if footer:
+                    raise ValueError("duplicate listing count")
+                footer = listing
+            elif repeat := _REPEAT.fullmatch(text):
+                if repeated:
+                    raise ValueError("duplicate repeated-row note")
+                repeated = repeat
+            elif text.startswith("以上按") or "在上面不止一项结果里列出" in text:
+                raise ValueError("report counts")
+            elif title and (absent := re.fullmatch(r"没有查到\s*(\S+?)\s*付给\s*(\S+?)\s*的流水(?:\((.+?)\))?。?", text)):
+                # Bare, unqualified absence is already checked by legacy_faults.
+                pair = _Claim(payer=people[0].get(absent[1], absent[1]), payee=people[0].get(absent[2], absent[2]))
+                pool = rows
+                if absent[3] and absent[3].startswith("同样只算"):
+                    pool = _conditions(absent[3].removeprefix("同样只算").strip(), rows, people[0])
+                if any(pair.accepts(r) for r in pool):
+                    raise ValueError("false absence")
+            else:
+                content.append(_disclosures(text, rows if current is None else current, people))
+        yield current, content, footer, repeated
+    if covered and covered != requested.minutes():
+        raise ValueError("printed time windows do not cover the requested minutes")
+    if applied & denied:
+        raise ValueError("contradictory report scope")
+
+
+def _documents(answer, documents, question, rows, people):
+    """Check quotations against the named source, and comparisons against both sources."""
+    sources = {file: _clean("\n".join(pages)) for file, pages in documents.items()}
+    prices = re.compile(r"(\d+(?:\.\d+)?)\s*元")
+
+    def contract(number):
+        lines = [line for line in sources.values() if f"合同编号:{number}" in line]
+        if len(lines) != 1:
+            raise ValueError("contract number")
+        [price] = re.findall(r"(?:价款|总价)(?:为)?人民币\s*([\d.]+)\s*元", lines[0])
+        return Decimal(price)
+
+    quoted, agreed = "", None
+    for line in answer.splitlines():
+        text = _clean(line)
+        if "不能当作对问话的回答" in text or "其他部分(不是查账结果)" in text:
+            break
+        if heading := re.fullmatch(r"资料《([^》]+)》", text):
+            quoted = heading[1]
+            if quoted not in sources:
+                raise ValueError("unknown document")
+            continue
+        if text.startswith(">"):
+            excerpt = text.lstrip("> ")
+            if quoted and excerpt not in sources[quoted]:
+                raise ValueError("document quotation")
+            if not quoted:
+                # A paraphrase is not a verbatim quotation. Bind any named
+                # source and its price, without treating that price as paid.
+                named = [body for file, body in sources.items() if file.rsplit(".", 1)[0] in excerpt]
+                known = {Decimal(v) for body in named or sources.values() for v in prices.findall(body)}
+                if any(Decimal(v) not in known for v in prices.findall(excerpt)):
+                    raise ValueError("quoted price")
+            continue
+        if not text:
+            continue
+        quoted = ""
+        if text.startswith(_EMPTY) and (number := re.search(r"SYN-[A-Z]+-\d+", question)):
+            if (looked_up := re.search(r"流水号:\s*([^;( ]+)", text)) and looked_up[1] != number[0]:
+                raise ValueError("document lookup number")
+        if title := re.fullmatch(r"合同\s*(\S+)\s*写的价款是\s*(\w{3})\s*([\d.]+)。?", text):
+            agreed = contract(title[1])
+            if title[1] not in question or title[2] != "CNY" or Decimal(title[3]) != agreed:
+                raise ValueError("contract price")
+        statement = re.match(r"- 资料《([^》]+)》写的是\s*(\w{3})\s*([\d.]+)。", text)
+        ledger = text.partition("流水里")[2]
+        if not statement and "合同价款" not in ledger:
+            continue
+        pair = _saying(ledger, people)
+        if not pair.shows("pair"):
+            raise ValueError("comparison participants")
+        group = [r for r in rows if pair.accepts(r) and r.currency == "CNY"]
+        paid = _total(group)
+        if statement:
+            file, currency, value = statement.groups()
+            # An interview may quote several different parties. The amount
+            # and the parties have to occur within the same question/answer.
+            passages = re.split("(?=问:)", sources.get(file, ""))
+            parties = {pair.payer, pair.payee} - {"本方"}
+            if currency != "CNY" or not any(all(p in part for p in parties)
+                                           and Decimal(value) in map(Decimal, prices.findall(part)) for part in passages):
+                raise ValueError("document amount or participants")
+            if "没有查到" in ledger and group:
+                raise ValueError("missing comparison payment")
+            if ("数字相同" in ledger and paid != Decimal(value)) or ("数字不同" in ledger and paid == Decimal(value)):
+                raise ValueError("document comparison")
+            if exact := re.search(r"其中有 (\d+) 笔正好是这个数\(([^)]+)\)", ledger):
+                matches = [r.time for r in group if r.amount == Decimal(value)]
+                if len(matches) != int(exact[1]) or sorted(matches) != sorted(exact[2].split("、")):
+                    raise ValueError("document payment date")
+        else:
+            if agreed is None:
+                number = re.search(r"SYN-[A-Z]+-\d+", question)
+                if not number:
+                    raise ValueError("unidentified contract")
+                agreed = contract(number[0])
+            gap = paid - agreed
+            difference = re.search(r"比合同价款([多少])\s*(\w{3})\s*([\d.]+)", ledger)
+            if gap:
+                if not difference or difference[1] != ("多" if gap > 0 else "少") or difference[2] != "CNY" or (
+                        Decimal(difference[3]) != abs(gap) or "两数不相等" not in ledger):
+                    raise ValueError("contract difference")
+            elif difference or "两数相等" not in ledger:
+                raise ValueError("contract equality")
+
+
+def _answers_absence(question, visible, people):
+    """A true empty search for another name, currency, month or number is not an answer."""
+    aliases, pattern = people
+    names = {aliases[m[0]] for m in pattern.finditer(question)} - {"本方"}
+    # A party whose existence is being asked about need not occur in the book.
+    if unknown := re.search(r"给(\S+?)转过?钱", question):
+        names.add(aliases.get(unknown[1], unknown[1]))
+    number, month = _SERIAL.search(question), _date_in(question)
+    code = re.search(_CODE, question, re.I)
+    statements = re.split("[。\n]", visible)
+    queries = [line for line in statements if line.startswith(_EMPTY)]
+    for clause in queries or statements:
+        if not _NONE.search(clause) or re.search(r"没有按|没有用作|没有资料|没有列出", clause):
+            continue
+        clause = _SPAN.sub("", clause)
+        mentioned = {aliases[m[0]] for m in pattern.finditer(clause)}
+        if any(n not in mentioned and n not in clause for n in names):
+            continue
+        if number and number[0].upper() not in {n.upper() for n in _SERIAL.findall(clause)}:
+            continue
+        if month and not _date_in(clause).startswith(month):
+            continue
+        if code and _unit(code[0]) not in {_unit(c) for c in re.findall(_CODE, clause, re.I)}:
+            continue
+        return True
+    return False
+
+
+def bindings(name, answer, rows, files=None, question="", documents=None, follow=()):
     """Additional failures only. An unverified goal stays in the denominator."""
-    if name in {"m3", "m4", "m9", "m10"}:
-        return []
-    ledger = tuple(_payments(rows, files or {}))
+    ledger = _ledger(rows, files or {})
     # test_canvas_hours supplies the same rows, numbered from one. Match only
     # its complete, consistent set, never a mix of the two numbering schemes.
     if name == "q22" and files:
@@ -823,34 +1235,62 @@ def bindings(name, answer, rows, files=None, question=""):
         short = {f"SYN{r.index + 1:04}" for r in ledger if _FILTERS[name](r)}
         if serials and serials == short:
             ledger = tuple(replace(r, serial=f"SYN{r.index + 1:04}") for r in ledger)
-    if name in {"evening", "q22"} and any(not _known_clock(row) for row in ledger):
+    requested = _FILTERS.get(name)
+    if isinstance(requested, _Hours) and any(not _known_clock(row) for row in ledger):
         return ["Unverified time window (unknown clock)"]
-    scope = tuple(r for r in ledger if name not in _FILTERS or _FILTERS[name](r))
+    scope = tuple(filter(requested, ledger)) if requested else ledger
     if not scope:
         return ["Unverified source selection"]
     wrong, evidence = [], []
+    people, seen, duplicates = _people(ledger), set(), set()
+    from decimal import InvalidOperation
+
     try:
-        for view, section in _sections(answer, ledger):
-            selected = tuple(r for r in view if r in scope)
-            for claim in _claims(section, ledger, name):
+        if documents is not None:
+            _documents(answer, documents, question, ledger, people)
+        for view, section, footer, repeat in _reports(answer, ledger, people, requested):
+            # A labelled block is checked against that exact population. Only
+            # unlabelled prose may rely on an implicit scope in the question.
+            selected = scope if view is None else view
+            shown, originals = [], []
+            for claim in _claims(section, ledger, name, people):
                 if not (claim.shows("detail") or claim.shows("direction") or claim.total or claim.count is not None
                         or claim.date or claim.account):
                     continue
-                match = set(_supports(claim, selected, name))
+                match = set(_supports(claim, selected, name if view is None else ""))
                 # Other true facts may accompany a particular payment (e.g.
                 # the reverse direction), but not widen a requested window.
-                if view != selected and name not in {"month", "february", "above", "evening", "q18", "q19",
-                                                     "q21", "q22", "q23", "q34", "q35", "q39", "m11"}:
-                    match.update(_supports(claim, view, name))
+                if name in {"month", "february", "above", "evening", "q18", "q19",
+                            "q21", "q22", "q23", "q34", "q35", "q39", "m11"}:
+                    match = {group for group in match if all(r in scope for r in group)}
+                elif view is None and ledger != selected:
+                    match.update(_supports(claim, ledger, name))
                 if not match:
                     wrong.append(f"Unverified relation {claim.describe()}")
+                elif claim.listed or claim.original:
+                    if len(match) != 1 or len(next(iter(match))) != 1:
+                        raise ValueError("ambiguous listed payment")
+                    (originals if claim.original else shown).append(next(iter(match))[0])
                 evidence.append((claim, match))
-    except ValueError as exc:
+            if len(set(shown)) != len(shown) or len(set(originals)) != len(originals):
+                raise ValueError("duplicate detail or original")
+            if shown and not set(originals).issubset(shown):
+                raise ValueError("original of an unlisted payment")
+            if footer:
+                _listing(footer, selected, shown)
+            duplicates.update(seen.intersection(shown))
+            seen.update(shown)
+            if repeat:
+                if repeat[1] and int(repeat[1]) != len(duplicates) or repeat[2] and (
+                        sorted(repeat[2].split("、")) != sorted(r.serial for r in duplicates)):
+                    raise ValueError("repeated payments")
+    except (ValueError, InvalidOperation) as exc:
         wrong.append(f"Unverified {exc}")
     if name in _ABSENT or name in {"follow", "q37"}:
         visible = "\n".join(_clean(line) for line in answer.splitlines() if not line.lstrip().startswith(">"))
         visible = re.split("以下是另外查到的|其他部分\\(不是查账结果\\)", visible)[0]
-        if name in _ABSENT and (any(_ABSENT[name](r) for r in ledger) or not _NONE.search(visible)):
+        if name in _ABSENT and (any(_ABSENT[name](r) for r in ledger)
+                                or not _answers_absence(question, visible, people)):
             wrong.append("Unverified negative answer")
         if name in {"follow", "q37"}:
             for party in sorted({r.peer for r in ledger if name == "q37" or r.way == "入"}):
@@ -859,6 +1299,14 @@ def bindings(name, answer, rows, files=None, question=""):
     for target, need in _goals(name, scope, question):
         if not any(target in match and claim.proves(target, need) for claim, match in evidence):
             wrong.append(f"Unverified {name} {need} (rows {','.join(str(r.index + 1) for r in target)})")
+    for extra in follow:
+        if "最大" in extra and "原件" in extra:
+            payees = {people[0][m[0]] for m in people[1].finditer(extra)}
+            choices = [r for r in ledger if r.payee in payees]
+            for currency in _groups(choices, lambda r: r.currency):
+                target = (max(currency, key=lambda r: r.amount),)
+                if not any(target in match and claim.proves(target, "amount file line") for claim, match in evidence):
+                    wrong.append("Unverified original for largest payment to named payee")
     if name in {"reverse", "q36"}:
         pairs = _returns(ledger)
         found = {group[0] for claim, matches in evidence if claim.amount is not None and claim.shows("direction")

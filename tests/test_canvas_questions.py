@@ -347,18 +347,22 @@ def judge(name, answer, wanted, rows):
     wrong = _original_judge(name, answer, wanted, rows)
     # The plain rows handed to the judge lack the file, physical line and serial.
     # Recover these from the public input, never from a model reply or from wanted.
-    if name in {q[0] for q in TWO_QUESTIONS + HOLDER_QUESTIONS + _WHOSE}:
-        question = next(q[1] for q in TWO_QUESTIONS + HOLDER_QUESTIONS + _WHOSE if q[0] == name)
-        # The older two-ledger caller supplies [] for its sentence-only check.
-        return wrong + bindings(name, answer, rows or TWO_ROWS, book("two")[1], question)
-    if name == "p3":
-        return wrong + fee_labels(answer, PAPERS["费用清单.xlsx"])
-    if name == "p7" or name in {q[0] for q in NAMED_QUESTIONS + NONE_QUESTIONS}:
-        return wrong
-    source = next((label for label, questions in (("second", SECOND_QUESTIONS), ("notes", NOTE_QUESTIONS),
-                                                   ("papers", PAPER_QUESTIONS))
-                   if any(q[0] == name for q in questions)), "first")
-    return wrong + bindings(name, answer, rows, book(source)[1])
+    sources = (("first", QUESTIONS, None), ("second", SECOND_QUESTIONS, None),
+               ("mixed", MIXED_QUESTIONS, DOCUMENTS), ("notes", NOTE_QUESTIONS, None),
+               ("two", TWO_QUESTIONS, None), ("holder", HOLDER_QUESTIONS, None), ("whose", _WHOSE, None),
+               ("papers", PAPER_QUESTIONS, PAPERS), ("none", NONE_QUESTIONS, {}), ("named", NAMED_QUESTIONS, NAMED))
+    for source, questions, documents in sources:
+        for key, question, _, *follow in questions:
+            if name != key:
+                continue
+            original, files, _ = book(source)
+            # The older two-ledger caller supplies [] for its sentence-only check.
+            if source in ("two", "holder", "whose") and not rows:
+                rows = original
+            if name == "p3":
+                wrong += fee_labels(answer, PAPERS["费用清单.xlsx"])
+            return wrong + bindings(name, answer, rows, files, question, documents, *follow)
+    return wrong + bindings(name, answer, rows)
 
 
 def _original_judge(name, answer, wanted, rows):

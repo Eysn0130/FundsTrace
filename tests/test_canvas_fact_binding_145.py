@@ -550,3 +550,248 @@ def test_a_changed_literal_changes_the_sum_and_the_winner_without_touching_the_b
     assert not bindings("total", TOTALS, list(reversed(rows)))
     assert not bindings("payer_most", RANK, list(reversed(rows)))
     assert rows == book("first")[0]
+
+
+# Construct reports from inputs, independently of both the formatter and the scorer.
+def caption(source, conditions):
+    rows = [r for records in book(source)[1].values() for r in records]
+    accounts = {r["本方账号"] for r in rows}
+    dates = sorted(r["交易时间"][:10] for r in rows)
+    return f"**{conditions}**（本案本方账户 {len(accounts)} 个，流水 {dates[0]} 至 {dates[-1]}）\n\n"
+
+
+def test_report_context_is_checked_separately_from_payment_fields():
+    title = caption("second", "每天 22:00 至次日 01:00")
+    answer = title + NIGHT.split("\n\n", 1)[1]
+    assert not score("q22", answer, "second")
+    for old, new in (("账户 2 个", "账户 1 个"), ("04-02 至", "04-03 至"), ("06-30）", "06-29）"),
+                     ("次日 01:00", "23:59"), ("22:00", "23:00"), ("2 个对方", "1 个对方")):
+        assert old in answer
+        assert score("q22", answer.replace(old, new), "second"), (old, new)
+    assert score("q22", title + details(103, 108, 114) + "\n" + caption("second", "每天 22:00 至 23:59")
+                 + details(122).replace("23:59:10", "00:12:33"), "second")
+
+
+def test_reverse_totals_are_directional_and_do_not_change_the_primary_listing():
+    from decimal import Decimal
+
+    rows, _, questions = book("second")
+    wanted = next(q[2] for q in questions if q[0] == "q02")
+    own = rows[0]["own"]
+    title = caption("second", "收款方：本方")
+    incoming = [r for r in rows if r["way"] == "入"]
+    cny = [r for r in incoming if r["currency"] == "CNY"]
+    payers = {r["peer"] for r in cny}
+    totals = {payer: sum(Decimal(r["amount"]) for r in cny if r["peer"] == payer) for payer in payers}
+    first, second, *_ = sorted(payers, key=totals.get, reverse=True)
+    leader = f"付给本方钱最多的：{first}，CNY {totals[first]:,.2f}。"
+    sent = [r for r in rows if r["way"] == "出" and r["currency"] == "CNY"]
+    reverse = (f"反过来看，{own}（{len({r['own_account'] for r in sent})} 个账户） 付给 "
+               f"{len({r['peer'] for r in sent})} 个对方 CNY {sum(Decimal(r['amount']) for r in sent):,.2f}（{len(sent)} 笔）。")
+    table = GROUP + f"|{first}|{own}|CNY|3|{totals[first]:,.2f}|"
+    heading = f"共 {len(incoming)} 笔。"
+    primary = title + heading + "\n" + leader + "\n" + table + "\n"
+    assert not judge("q02", primary + reverse, wanted, rows)
+    other_leader = f"收本方钱最多的：{rows[1]['peer']}，CNY 83,000.40。"
+    reports = primary + "反过来看，" + other_leader + "\n" + details(101, 115, 111)
+    footer = f"以上按各币种金额从大到小列出 3 笔，另有 {len(incoming) - 3} 笔未列。"
+    assert not judge("q02", reports + "\n" + footer, wanted, rows)
+    for bad in (
+        primary.replace("收款方：", "付款方："),
+        primary.replace(leader, leader.replace(first, second).replace(f"{totals[first]:,.2f}", f"{totals[second]:,.2f}")),
+        primary + reverse.replace("5 个对方", "4 个对方"),
+        primary + reverse.replace("2 个账户", "1 个账户"),
+        primary + reverse.replace("106,727.70", "214,850.00"),
+        primary + reverse.replace("个账户） 付给 5 个对方", "个账户） 付给 " + first),
+        reports.replace(other_leader, other_leader.replace("收本方", "付给本方")),
+        reports + "\n" + footer.replace("另有 5 笔", "另有 4 笔"),
+        reports.replace("SYN0101", "SYN0115"), reports.replace("A.csv 第 2 行", "B.csv 第 2 行"),
+        reports.replace("CNY|3|", "CNY|2|"),
+    ):
+        assert not missing(bad, wanted)
+        assert judge("q02", bad, wanted, rows), bad
+
+
+def test_named_filters_and_other_results_cannot_lend_evidence():
+    detail = details(2, 6, 11)
+    answer = caption("first", "收款方：合成丙物流；摘要含“运费”") + "共 3 笔。\n" + READBACKS["first"]["freight"]
+    assert not score("freight", answer)
+    for old, new in (("收款方：", "付款方："), ("：合成丙物流", "：合成乙商贸"),
+                     ("“运费”", "“退货款”"), ("共 3 笔", "共 2 笔")):
+        assert score("freight", answer.replace(old, new, 1))
+    assert score("freight", answer.replace(detail, "") + "\n以下是另外查到的，不能当作对问话的回答。\n" + detail)
+    repeated = answer + "\n" + caption("first", "流水号：SYN0002") + details(2)
+    note = "流水 SYN0002 在上面不止一项结果里列出，每笔都还是同一笔流水。"
+    assert not score("freight", repeated + "\n" + note)
+    assert score("freight", repeated + "\n" + note.replace("SYN0002", "SYN0006"))
+
+
+def test_pending_and_internal_amounts_do_not_change_a_named_holders_total():
+    from decimal import Decimal
+
+    rows, files, questions = book("holder")
+    owners = {r[0] for r in rows}
+    who = next(r[0] for r in rows if questions[0][1].startswith(r[0]))
+    paid = [r for r in rows if r[2] == who]
+    internal = [r for r in paid if r[3] in owners]
+    got = [r for r in rows if r[3] == who]
+
+    def amount(group):
+        return f"{sum(Decimal(r[4]) for r in group):,.2f}"
+
+    out = (caption("holder", f"付款方：{who}") + f"{who} 付出共 {len(paid)} 笔，合计 CNY {amount(paid)}，"
+           f"其中 {len(internal)} 笔 CNY {amount(internal)} 是本方账户之间互转。")
+    incoming = (caption("holder", f"收款方：{who}") + f"{who} 收进共 {len(got)} 笔，合计 CNY {amount(got)}。"
+                f"其中 1 组待核，暂按原样分别计。已确认 2 笔 CNY {amount(got[:2])}，待认定 1 笔 CNY {amount(got[2:])}。")
+    record = files[who + ".csv"][0]
+    row = "|".join(record[key] for key in ("交易时间", "付款人名称", "收款人名称", "交易币种", "交易金额"))
+    table = DETAIL + f"|{row}|{record['摘要']}（待核）|{record['交易流水号']}|{who}.csv 第 2 行|"
+    answer = out + "\n" + incoming + "\n" + table
+    assert not score("h1", answer, "holder")
+    for old, new in ((amount(internal), amount(paid)), ("其中 1 笔", "其中 2 笔"), ("1 组待核", "2 组待核"),
+                     (amount(got[:2]), amount(got)), (amount(got[2:]), amount(internal)),
+                     ("往来款（待核）", "还款（待核）"), ("待认定 1 笔", "待认定 2 笔")):
+        assert old in answer
+        assert score("h1", answer.replace(old, new, 1), "holder"), old
+
+
+def test_a_real_smaller_competitor_cannot_claim_first_place_beside_correct_details():
+    rows, _, _ = book("first")
+    pool = [r for r in rows if r["way"] == "出" and r["currency"] == "CNY"]
+    from decimal import Decimal
+    first, second, *_ = sorted(pool, key=lambda r: Decimal(r["amount"]), reverse=True)
+
+    def top(row):
+        return (f"**{row['currency']} 金额最大的一笔**：{row['time']}，{row['own']} 付给 {row['peer']} "
+                f"{row['currency']} {Decimal(row['amount']):,.2f}。\n")
+
+    title = caption("first", "付款方：本方；币种：CNY")
+    table = details(7, 4)
+    assert not score("largest", title + top(first) + table)
+    assert score("largest", title + top(second) + table)
+    assert score("largest", title + top(first).replace("最大", "最小") + table)
+    assert score("largest", title + top(first).replace("CNY 金额", "USD 金额") + table)
+
+
+@pytest.mark.parametrize("source,name,original,other", [
+    ("first", "nobody", "合成己", "合成庚"),
+    ("second", "q24", "测试王五", "测试王六"),
+    ("second", "q25", "测试青石建材", "测试远山物流"),
+    ("second", "q26", "七月", "八月"),
+    ("second", "q27", "欧元", "英镑"),
+    ("second", "q31", "SYN0999", "SYN0998"),
+])
+def test_another_empty_search_does_not_answer_the_question(source, name, original, other):
+    truth = READBACKS[source][name]
+    wrong = truth.replace(original, other)
+    assert truth != wrong
+    assert not score(name, truth, source)
+    assert score(name, wrong, source)
+    assert score(name, wrong + "\n> " + truth, source)
+
+
+def test_duplicate_group_in_place_of_the_opposite_direction_is_wrong_even_at_the_same_amount():
+    rows, _, _ = book("first")
+    outgoing, incoming = rows[2], rows[12]
+    assert outgoing["way"] != incoming["way"] and outgoing["amount"] == incoming["amount"]
+    title = caption("mixed", f"往来涉及：{outgoing['peer']}；金额等于 {outgoing['amount']}")
+    out = f"|{outgoing['own']}|{outgoing['peer']}|CNY|1|{outgoing['amount']}|"
+    back = f"|{incoming['peer']}|{incoming['own']}|CNY|1|{incoming['amount']}|"
+    message = RETURN + "\n" + title + GROUP + out + "\n"
+    assert not score("m5", message + back, "mixed")
+    assert score("m5", message + out, "mixed")
+
+
+def test_a_qualification_about_comparison_cannot_mask_a_false_payment():
+    from test_canvas_questions import DOCUMENTS
+
+    filename = "退款登记表.docx"
+    source = DOCUMENTS[filename][-1]
+    rows, _, _ = book("mixed")
+    payer, payee = rows[12]["peer"], rows[12]["own"]
+    book_value = rows[12]["amount"]
+    text = (f"- 资料《{filename}》写的是 CNY {book_value}。流水里 {payer} 付给 {payee} 全部时间合计 "
+            f"CNY {book_value}（1 笔）、USD {rows[9]['amount']}（1 笔），没有判断是否相等。\n"
+            f"**资料《{filename}》**\n> {source}\n" + details(13))
+    assert not score("m6", text, "mixed")
+    for old, new in (("合计 CNY " + book_value, "合计 CNY 700.00"), ("写的是 CNY " + book_value, "写的是 CNY 700.00"),
+                     (source, source.replace("8,000", "7,000")), ("USD 700.00", "CNY 700.00")):
+        assert old in text
+        assert score("m6", text.replace(old, new, 1), "mixed")
+
+
+def test_contract_difference_and_quotation_cannot_be_replaced_with_true_but_unrelated_figures():
+    from test_canvas_questions import DOCUMENTS
+
+    text = OTHER_READBACKS["mixed"]["m1"]
+    assert not score("m1", text, "mixed")
+    assert score("m1", text.replace("价款少", "价款多"), "mixed")
+    assert score("m1", text.replace("268.75", "20.00") + "\n> 268.75", "mixed")
+    quoted = DOCUMENTS["运输合同.docx"][1].splitlines()[0]
+    excerpt = "**资料《运输合同.docx》**\n> " + quoted + "\n"
+    # The older, paraphrased price line must not pass for a literal excerpt.
+    assert score("m1", excerpt + text, "mixed")
+    evidence = excerpt + text.partition("\n")[2]
+    assert not score("m1", evidence, "mixed")
+    assert score("m1", evidence.replace("5,000.00", "20.00", 1), "mixed")
+
+
+def test_followup_line_must_belong_to_the_largest_payment_to_that_payee():
+    text = READBACKS["second"]["q40"]
+    assert not score("q40", text, "second")
+    for other in (details(102), details(119), details(101), ""):
+        assert score("q40", text.replace(details(107), other), "second")
+
+
+def test_a_casewide_ranking_after_a_filtered_summary_has_its_own_competition():
+    rows, _, _ = book("first")
+    from decimal import Decimal
+    sent = [r for r in rows if r["way"] == "出" and r["currency"] == "CNY"]
+    total = sum(Decimal(r["amount"]) for r in sent)
+    prefix = caption("first", "付款方：本方") + f"本方付出 CNY {total:,.2f}。\n"
+    assert not score("payer_most", prefix + RANK)
+    # The owner is a true payer and leads the filtered result, but loses overall.
+    assert score("payer_most", prefix + RANK.replace("合成乙商贸，CNY 71,000.00", f"{sent[0]['own']}，CNY {total:,.2f}")
+                 + "\n" + RANK)
+
+
+def test_reported_time_coverage_is_independent_of_whether_the_gap_has_a_payment():
+    for start, end in (("22:01", "01:00"), ("22:00", "00:59"), ("21:59", "01:00"), ("22:00", "01:01")):
+        # The same four records fall in all five windows.
+        wrong = NIGHT.replace("22:00 至次日 01:00", f"{start} 至次日 {end}")
+        assert score("q22", wrong, "second")
+    assert not score("q22", NIGHT, "second")
+
+
+def test_a_true_original_for_a_different_payment_cannot_support_the_listed_one():
+    rows, files, _ = book("second")
+
+    def readback(line):
+        record = files["A.csv"][line - 2]
+        cells = "；".join(f"{k} = {record[k]}" for k in ("交易时间", "交易金额", "交易币种"))
+        return f"原件 A.csv 第 {line} 行原格：{cells}"
+
+    title = caption("second", "收款方：" + rows[6]["peer"])
+    shown = READBACKS["second"]["q40"].replace(DETAIL, title + DETAIL)
+    assert not score("q40", shown + "\n" + readback(8), "second")
+    assert score("q40", shown + "\n" + readback(3), "second")
+    assert score("q40", shown + "\n" + readback(8) + "\n" + readback(8), "second")
+    assert score("q40", shown + "\n" + shown.splitlines()[-1], "second")
+
+
+def test_a_result_cannot_both_apply_and_disavow_the_same_named_filter():
+    holder = book("holder")[2][0][1].split("一共")[0]
+    answer = caption("holder", "往来涉及：" + holder) + HOLDERS[0]
+    assert not score("h1", answer, "holder")
+    assert score("h1", answer + f"\n以上没有按“{holder}”筛选。", "holder")
+
+
+def test_false_participant_and_empty_result_captions_cannot_hide_behind_a_correct_statement():
+    row = book("second")[0][21]
+    alias = row["peer"].removeprefix("测试")
+    title = caption("second", "收款方：" + alias).strip()
+    heading = f"{title}（问话里的“{alias}”按本案的“{row['peer']}”查，不是按星期二查）\n"
+    assert not score("q17", heading + details(122), "second")
+    assert score("q17", heading.replace(row["peer"], row["own"]) + details(122), "second")
+    negative = caption("second", "没有查到符合条件的流水：流水号：SYN0998")
+    assert score("q31", negative + READBACKS["second"]["q31"], "second")
