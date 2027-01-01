@@ -160,10 +160,23 @@ class _Task:
 
     def _current(self):
         sources = self.sources | self.inherited if self.facts.earlier else self.sources
+        # A selected link names a particular physical registration even when
+        # no raw cells were requested. Check its bytes once per file outside
+        # the registry lock, then compare the exact locations at publication.
+        links = tuple(self.facts.cited.values())
+        if links:
+            sources = sources | {link.place.source for link in links}
         if not self.active() or not self._originals_current(sources) or not self._sources_current():
             raise HTTPException(409)
         with case_database.committed(self.case_id):
             analysis_snapshot.revision(self.case_id, self.revision)
+            if links:
+                from . import original_table
+                proofs = original_table.citation_evidence(self.case_id, (link.place for link in links))
+                for link in links:
+                    if not link.evidence or proofs.get(link.place) != link.evidence:
+                        link.retired.set()
+                        raise HTTPException(409)
             if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
                     "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):
                 raise HTTPException(409)
