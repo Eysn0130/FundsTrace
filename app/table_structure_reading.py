@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v31).
+"""Ordinary statement structures read by rule (table-structure-reading-v32).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -122,8 +122,8 @@ import re
 import unicodedata
 
 
-VERSION = 31
-POLICY = "table-structure-reading-v31"
+VERSION = 32
+POLICY = "table-structure-reading-v32"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -184,7 +184,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v17", "table-structure-reading-v18", "table-structure-reading-v19",
             "table-structure-reading-v20", "table-structure-reading-v21",
             "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26", "table-structure-reading-v27",
-            "table-structure-reading-v28", "table-structure-reading-v29", "table-structure-reading-v30", POLICY)
+            "table-structure-reading-v28", "table-structure-reading-v29", "table-structure-reading-v30", "table-structure-reading-v31", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -342,6 +342,11 @@ def printed_clocks():
 def named_directions():
     """v31 adds two exact direction labels and the literal bank-card title."""
     return _since(31)
+
+
+def scoped_headings():
+    """v32 separates the balance side and bare annotations from payment facts."""
+    return _since(32)
 
 
 def units_beside():

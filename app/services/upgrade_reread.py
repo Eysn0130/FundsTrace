@@ -401,13 +401,15 @@ from .cases import ServiceError
 #      and rechecks a bank-card title against the entire liability chain.
 # 112  unit-statement-reading-v7 checks a change of amount scale beside a
 #      currency caption before the next transfer in the same region.
-REREAD_GENERATION = 112
+# 113  table-structure-reading-v32 keeps balance-side markers separate from
+#      split payments and respects a row currency beside an unlabelled note.
+REREAD_GENERATION = 113
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {112: "2942654ac1da6cf8c20af9234bec9c69"}
+READINGS_PINNED = {113: "a38131f61cb0dc10860d9c316e1242b2"}
 
 
 def readings_digest():

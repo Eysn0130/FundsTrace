@@ -151,7 +151,7 @@ def test_a_new_direction_mapping_waits_for_an_explicit_review(client, make_case,
     summary = status(client, cid)
     # The automatic path may not add a mapped direction to a past
     # confirmation. See P5 and test_upgrade_reread's changed-map rule.
-    assert (summary["state"], summary["generation"]) == ("none", 112)
+    assert (summary["state"], summary["generation"]) == ("none", 113)
     [request] = summary["needs_review"]
     assert (request["source_id"], request["reason"]) == (source, "reread_needs_review")
     assert _records(cid, source) == stored
@@ -200,7 +200,7 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     expected = sum(Decimal(line[1]) for line in data[2:])
     summary = status(client, cid)
-    assert (summary["state"], summary["generation"]) == ("current", 112), summary
+    assert (summary["state"], summary["generation"]) == ("current", 113), summary
     assert summary["summary"]["by_currency"] == [{"currency": "CNY", "added": 7, "removed": 0, "changed": 0,
                                                  "added_amount": str(expected), "removed_amount": "0.00"}]
     assert receipt(client, cid, source) == saved["result"]
@@ -213,3 +213,47 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 0
     assert _records(cid, source) == stored
     assert receipt(client, cid, source) == saved["result"]
+
+
+def test_a_balance_side_cannot_turn_a_split_journal_into_a_single_direction():
+    # A company cash book has both sides. Every positive closing balance is
+    # a debit balance, including on a line paid out of the account.
+    values = [["银行存款日记账"], ["账号：" + OWN],
+              ["日期", "摘要", "借方", "贷方", "方向", "余额"],
+              ["2026-03-01", "入账", "51.00", "", "借", "1051.00"],
+              ["2026-03-02", "支出", "", "12.00", "借", "1039.00"],
+              ["2026-03-03", "支出", "", "10.00", "借", "1029.00"],
+              ["2026-03-04", "入账", "23.00", "", "借", "1052.00"]]
+    for row in values[:2]:
+        row += [""] * (len(values[2]) - len(row))
+    result = read(values)
+    assert signed(result) == [Decimal(v) for v in ("51", "-12", "-10", "23")]
+    assert not any(r["disposition"] == "unresolved" for r in result["records"])
+
+
+def test_a_labelled_currency_still_contradicts_a_payment_but_a_bare_note_cannot_override_it():
+    def after(note, currency, version=True):
+        data = [["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种"],
+                ["2026-05-01 01:00:00", OWN, OTHER, "付", "0.01", "CNY"],
+                [note, "", "", "", "", ""],
+                ["2026-05-02 01:00:00", OWN, OTHER, "付", "0.02", currency]]
+        return read(data, version)
+    assert signed(after("[USD]", "CNY")) == [Decimal("-0.01"), Decimal("-0.02")]
+    assert signed(after("[USD]", "CNY", 31)) == [Decimal("-0.01")]
+    assert signed(after("币种：USD", "CNY")) == [Decimal("-0.01")]
+    assert not any(r["currency"] == "CNY" and r["amount"] == Decimal("0.02") for r in after("[USD]", "")["rows"])
+
+
+@pytest.mark.parametrize("with_balance", [False, True])
+def test_a_literal_payment_flag_can_still_dispute_the_split(with_balance):
+    lines = [
+        ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "方向"],
+        ["2026-02-02 03:04:05", OWN, OTHER, "100.00", "", "出"],
+        ["2026-02-03 03:04:05", OWN, OTHER, "", "20.00", "进"],
+    ]
+    if with_balance:
+        for row, value in zip(lines, ("余额", "", "")):
+            row.append(value)
+    result = read(lines)
+    assert not signed(result)
+    assert [r["reason_code"] for r in result["records"]] == ["conflicting_direction"] * 2

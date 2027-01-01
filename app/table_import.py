@@ -14229,8 +14229,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             items = candidates.get(field)
             if items and (checks := items[0].get("ordinary_direction_checks", ())):
                 break
+    # On a split ledger, 借/贷 beside the balance under a bare 方向
+    # records its side. Keep ordinary receipt/payment words as checks.
     other_directions = {_ordinary_value("direction", heading, row[index]) for index, heading in checks
-                        if index < len(row)} - {None} if checks else ()
+                        if index < len(row) and not (
+                            heading == "方向" and table_structure_reading.scoped_headings()
+                            and (candidates.get("income_amt") or candidates.get("expense_amt"))
+                            and any(item.get("index") in (index - 1, index + 1) for item in candidates.get("balance", ()))
+                            and owed_tables.side(_text(row[index])))} - {None} if checks else ()
     if len({*direction_values, *other_directions, *([letter] if letter and (direction_values or other_directions) else ())}) > 1:
         issues.append("conflicting_direction")
     direction = direction_values[0] if direction_values else None
@@ -20618,6 +20624,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if written and not blank and (written in codes or "" in codes and written != "CNY"):
                 return None
             if written and not blank and "CNY" not in codes:
+                # A bare parenthesized currency between payments names no
+                # account or currency field. It cannot replace a bound value.
+                # A title before the table, a labelled statement and an
+                # unbound or blank column still require the original checks.
+                if (row_candidates and row_candidates.get("currency")
+                        and line > header_no + 1 and first == line and len(codes) == 1
+                        and table_structure_reading.scoped_headings()):
+                    spoken = [_text(cell) for cell in raw_rows[line - 1] or () if _cell_present(cell)]
+                    if len(spoken) == 1:
+                        note = unicodedata.normalize("NFKC", spoken[0]).strip()
+                        if (len(note) > 2 and _UNIT_BRACKETS.get(note[0]) == note[-1]
+                                and _source_currency(note[1:-1].strip()) in codes):
+                            return None
                 if first not in written_in_region:
                     last = min((region[0] for region in currency_regions if region[0] > first), default=len(raw_rows) + 1)
                     written_in_region[first] = {code for row in raw_rows[max(first - 1, header_no + 1):last - 1] if row for item in candidates.get("currency", ())
