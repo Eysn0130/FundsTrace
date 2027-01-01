@@ -140,3 +140,25 @@ def test_tracked_id_digest_preserves_order_across_batches():
     changed[-1] += 1
     canvas_flows._remember_drawing(facts, 1, 0, changed)
     assert facts.drawing.retired.is_set()
+
+
+def test_first_practice_book_asks_about_a_populated_drawing(client, make_case, desktop):
+    from test_canvas_questions import _question_canvas, accepted, book, csv_rows, judge
+    from test_canvas_management import tracking
+    rows, files, questions = book("first")
+    cid = make_case("First practice canvas")
+    _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    assert result["ok"] == len(rows)
+    drawing = _question_canvas(client, cid, questions, len(rows))
+    key, wording, wanted, *_ = next(q for q in questions if q[0] == "payer_most")
+    assert len(tracking(db, cid, drawing)) == len(rows)
+    assert tracking(db, cid, 0) == []
+    revision = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}
+    try:
+        text = _most(desktop, register(desktop, binding(client, revision, canvas=drawing)), wording)
+        assert not judge(key, text, wanted, rows), text
+        assert "71,000.00" in text
+        empty = _most(desktop, register(desktop, binding(client, revision)), wording)
+        assert "画布" in empty and "71,000.00" not in empty
+    finally:
+        case_database.release(cid)

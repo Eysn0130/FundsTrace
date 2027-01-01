@@ -391,6 +391,19 @@ def test_an_interrupted_question_is_never_complete():
         assert not _finished(reply)
 
 
+def _question_canvas(client, cid, questions, row_count):
+    """The first book asks for a ranking on the drawing. Its fixture draws every payment."""
+    canvas = create_canvas(client, cid, "Synthetic")
+    if any(key == "payer_most" for key, *_ in questions):
+        response = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "size": 500})
+        assert response.status_code == 200, response.text
+        ids = [int(row["id"]) for row in response.json()["items"]]
+        assert len(ids) == len(set(ids)) == row_count
+        tracked = client.post("/api/track", json={"case_id": cid, "canvas_id": canvas, "flow_ids": ids})
+        assert tracked.status_code == 200 and tracked.json()["added"] == row_count, tracked.text
+    return canvas
+
+
 @pytest.mark.skipif(not all(os.environ.get(key) for key in NEEDED), reason="Requires the local model and DSH runtime")
 def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     import uvicorn
@@ -400,7 +413,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     rows, files, questions = book(os.environ.get("FT_QUESTIONS_BOOK", "first"))
     _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
     assert result["ok"] == len(rows)
-    canvas = create_canvas(client, cid, "Synthetic")
+    canvas = _question_canvas(client, cid, questions, len(rows))
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
 
     models = tmp_path / "models"
