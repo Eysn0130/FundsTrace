@@ -7,6 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
+from ..money import money_decimal
 from . import canvas_asked, canvas_free, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_kept, canvas_library, canvas_limits, canvas_named, case_database
 from .canvas_flows import CURRENCIES
 
@@ -14,6 +15,17 @@ ANSWER_TOOL = "case_db_answer"
 _SIGNS = "|".join(sorted(map(re.escape, {*CURRENCIES, *CURRENCIES.values()}), key=len, reverse=True))
 _MONEY = re.compile(rf"(?P<before>{_SIGNS})?\s*(?<![\w.])(?P<number>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d+(?:\.\d+)?)"
                     rf"\s*(?P<unit>万|亿|千)?\s*(?P<after>{_SIGNS})?", re.I)
+# A price needs the entire expression. Neither a search hit nor a number left after
+# stripping dates and identifiers proves the sign, currency or scale of a contract.
+_POWERS = {"十": 1, "百": 2, "千": 3, "万": 4, "十万": 5, "百万": 6, "千万": 7, "亿": 8,
+           "十亿": 9, "百亿": 10, "千亿": 11, "万亿": 12}
+_PRICE_UNIT = re.compile(rf"(?P<scale>{'|'.join(_POWERS)})?\s*+(?P<after>元人民币|人民币元|圆|{_SIGNS})?", re.I)
+_PRICE_MONEY = re.compile(
+    rf"(?P<sign>[+-])?\s*+(?:(?P<before>{_SIGNS})\s*+(?P<inner>[+-])?\s*+)?"
+    rf"(?P<number>(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?|\.\d+)\s*+{_PRICE_UNIT.pattern}整?", re.I)
+_PRICE_MARKS = str.maketrans("＋－−负，．", "+---,.")
+_FIGURE = r"[\d零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]"
+_OTHER_MONEY = re.compile(rf"(?:{_SIGNS})\s*[+-]?\s*{_FIGURE}|{_FIGURE}\s*(?:{_SIGNS}|圆|角)", re.I)
 _DATES = re.compile(r"(?:(\d{4})\s*[-年/.]\s*)?(\d{1,2})\s*[-月/]\s*(\d{1,2})\s*日?(?!\d)")
 _NOISE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月(?:份)?)?|\d{1,2}\s*月份?|\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}\s*[点时分](?:钟)?|第\s*\d+\s*[行列页项笔条]"
                     r"|\d{9,}|[A-Za-z_]+[-_]?\d[\w-]*|\d+\s*(?:天|个月|周|年|行|列|页|项|小时|号)|(?:流水号|编号|序号)\D{0,3}\d+|^\s*\d+[.、)）]\s")
@@ -23,6 +35,31 @@ SHOWN, LARGEST = 3, 100_000
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
 WORDLESS = "这次没有写文字说明。如果做过操作，结果见上面的步骤。以上不是查账结果，要查账请再问一次。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
+
+
+def price_of(expression, declarations=()):
+    """A single currency and an exact signed amount, or no proof. Scale before testing cents."""
+    match = _PRICE_MONEY.fullmatch(expression.strip().translate(_PRICE_MARKS))
+    if not match or match["sign"] and match["inner"]:
+        return None
+    marks = {mark.upper() for mark in (match["before"], match["after"]) if mark}
+    if not marks:
+        return None
+    for kind, unit in declarations:
+        declared = _PRICE_UNIT.fullmatch(unit)
+        if not declared or not declared["after"] or declared["scale"] != (match["scale"] if kind == "单位" else None):
+            return None
+        marks.add(declared["after"].upper())
+    codes = {"CNY" if mark in ("元人民币", "人民币元", "圆") else CURRENCIES.get(mark, mark) for mark in marks}
+    if len(codes) != 1:
+        return None
+    sign = match["sign"] or match["inner"] or ""
+    digits = match["number"].replace(",", "")
+    # Multiplication under Decimal's current precision may erase a nonzero remainder.
+    try:
+        return money_decimal(f"{sign}{digits}e{_POWERS.get(match['scale'], 0)}"), codes.pop()
+    except ValueError:
+        return None
 
 
 def _amounts(text):
@@ -48,6 +85,11 @@ def _amounts(text):
 
 def amounts_of(clause):
     return _amounts(_NOISE.sub(" ", _DATES.sub(" ", clause)))
+
+
+def mentions_money(clause):
+    """Even an unreadable second amount is evidence against a unique price."""
+    return bool(_OTHER_MONEY.search(clause.translate(_PRICE_MARKS)) or amounts_of(clause))
 
 
 _PAID = re.compile(r"实付|(?:转|付|打|汇|收)(?:给|了|到|过|款)|多少钱|流水")
@@ -324,4 +366,10 @@ def _results(facts, cited, held=False):
     if facts.nothing and (not (shown and facts.found()) or any(canvas_free.unanswered(facts, one, shown) for one in facts.lost)):
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [facts.against, canvas_kept.said(words, blocks) if blocks else "", *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING
+    claim = facts.against
+    if (claim.startswith(canvas_claims.TITLE) and facts.agreed and facts.agreed.open
+            and canvas_library.contracts(facts.question) == [facts.agreed.number] and canvas_library._PRICE.search(facts.question)):
+        # A separately reported payment cannot stand in for an unproved numbered
+        # price. Keep the original quotes and the ledger, without that verdict.
+        claim = "资料里另有收付记载，不能用来确定这份合同的价款。请对照下列原文和流水。"
+    return "\n\n".join(filter(None, [claim, canvas_kept.said(words, blocks) if blocks else "", *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING
