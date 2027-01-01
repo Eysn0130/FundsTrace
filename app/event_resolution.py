@@ -191,6 +191,16 @@ def resolve(observations, *, scope_restrictions=()):
     return events, sorted(memberships.values(), key=lambda row: row["flow_id"])
 
 
+# A complete reversal was excluded before import. Its scoped declaration
+# belongs to the event reader only if that exact record has since acquired
+# a verified posting link. An unlinked pair cannot veto another statement.
+_REFERENCE = f"""case when r.disposition='non_transaction' and r.reason_code='reversal_pair' and fs.flow_id is not null
+    then json_extract_string(try_cast(json_extract_string(r.details_json,'$.reversal_endpoints') as json),'$.reference')
+    else json_extract_string(r.details_json,'$.{DETAIL_FIELD}') end"""
+_HAS_REFERENCE = f"""(contains(r.details_json, '"{DETAIL_FIELD}"') or (r.reason_code='reversal_pair'
+    and r.disposition='non_transaction' and contains(r.details_json,'"reversal_endpoints"')))"""
+
+
 def _observations(case_id, source_ids=None):
     if source_ids is not None and not source_ids:
         return []
@@ -206,7 +216,7 @@ def _observations(case_id, source_ids=None):
         join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
         join import_records r on r.case_id=s.case_id and r.source_id=s.source_id
         where s.case_id=? and s.parser_version in ({placeholders}) and r.disposition<>'removed'{selected}
-          and contains(r.details_json, '"{DETAIL_FIELD}"') limit 1""", params)
+          and {_HAS_REFERENCE} limit 1""", params)
     if not present:
         return []
     # Only the two explicit-contract profiles can supply event declarations.
@@ -216,14 +226,14 @@ def _observations(case_id, source_ids=None):
         (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount'))
          from resolved_endpoints ep join resolution_entities entity on entity.case_id=ep.case_id and entity.entity_id=ep.entity_id
          where ep.case_id=fs.case_id and ep.flow_id=fs.flow_id) scoped_accounts,
-        json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence,
+        {_REFERENCE} evidence,
         json_extract_string(r.details_json,'$.resolution_evidence') identity_evidence
         from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join evidence_sources b on b.case_id=r.case_id and b.source_id=r.source_id and b.active
         left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         left join effective_flows f on f.case_id=fs.case_id and f.id=fs.flow_id
         where r.case_id=? and s.parser_version in ({placeholders}) and r.disposition<>'removed'{selected}
-          and json_extract_string(r.details_json,'$.{DETAIL_FIELD}') is not null
+          and {_REFERENCE} is not null
         order by r.source_id,r.record_no"""
     rows = [row for row in db.q_raw(query, params) if _names_event(row["evidence"])]
     for row in rows:
@@ -250,14 +260,14 @@ def declared_references(case_id, flow_ids):
         return found
     profiles = sorted(PROFILES)
     # The journal stands on the left: an import holds the right side of a join in memory (tests/test_import_query_memory.py).
-    rows = db.q_raw(f"""select fs.flow_id,json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence
+    rows = db.q_raw(f"""select fs.flow_id,{_REFERENCE} evidence
         from import_records r
         join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=fs.case_id and b.source_id=fs.source_id and b.active
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
           and s.parser_version in ({",".join("?" for _ in profiles)}) and r.disposition<>'removed'
-          and contains(r.details_json, '"{DETAIL_FIELD}"')""", [case_id, sorted(flow_ids), *profiles])
+          and {_HAS_REFERENCE}""", [case_id, sorted(flow_ids), *profiles])
     for row in rows:
         try:
             evidence = validate_reference(row["evidence"])
@@ -569,11 +579,11 @@ def _source_manifests(case_ids):
     active = {key for group in sources.values() for key, (profile, _, live) in group.items()
               if live and profile in PROFILES}
     if active:
-        for row in db.q_raw("""select case_id,source_id,count(*) n,
-                sum(hash(record_no,member_path,source_row,disposition,details_json)::hugeint) digest
-            from import_records where case_id in (select unnest(?::int[])) and source_id in (select unnest(?::varchar[]))
-              and disposition<>'removed' and contains(details_json,?) group by case_id,source_id""",
-            [ids, sorted(active), '"' + DETAIL_FIELD + '"']):
+        for row in db.q_raw(f"""select case_id,source_id,count(*) n,
+                sum(hash(record_no,member_path,source_row,disposition,reason_code,details_json)::hugeint) digest
+            from import_records r where case_id in (select unnest(?::int[])) and source_id in (select unnest(?::varchar[]))
+              and disposition<>'removed' and {_HAS_REFERENCE} group by case_id,source_id""",
+            [ids, sorted(active)]):
             item = sources[row["case_id"]].get(row["source_id"])
             if item and item[2] and item[0] in PROFILES:
                 item.extend((row["n"], row["digest"]))

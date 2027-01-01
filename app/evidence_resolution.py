@@ -394,7 +394,9 @@ _EVIDENCE_RANGES = f"""select r.source_id,min(r.record_no),max(r.record_no)
         join evidence_sources b on b.case_id=r.case_id and b.source_id=r.source_id and b.active
         where r.case_id=? and s.parser_version in ({_PROFILE_SQL})
         and ({_REPLAY_METADATA_FILTER})
-        and (r.disposition in ('auxiliary','imported','duplicate') or exists(
+        and (r.disposition in ('auxiliary','imported','duplicate')
+            or (r.disposition='non_transaction' and r.reason_code='reversal_pair' and contains(r.details_json,'"reversal_endpoints"'))
+            or exists(
             select 1 from flow_sources fs join source_ledger_index l on l.case_id=fs.case_id and l.flow_id=fs.flow_id
             where fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no))"""
 _EVIDENCE_QUERY = f"""select m.sha256,r.source_row,r.details_json,f.flow_id,r.member_path
@@ -406,7 +408,10 @@ _EVIDENCE_QUERY = f"""select m.sha256,r.source_row,r.details_json,f.flow_id,r.me
             on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
         where r.case_id=$case_id and s.parser_version in (select unnest($profiles))
         and ({_REPLAY_METADATA_FILTER})
-        and (r.disposition in ('auxiliary','imported','duplicate') or exists(
+        and (r.disposition in ('auxiliary','imported','duplicate')
+            or (f.flow_id is not null and r.disposition='non_transaction' and r.reason_code='reversal_pair'
+                and contains(r.details_json,'"reversal_endpoints"'))
+            or exists(
             select 1 from source_ledger_index l where l.case_id=r.case_id and l.flow_id=f.flow_id))
         and r.source_id=$source_id and r.record_no between $first and $last"""
 
