@@ -245,6 +245,7 @@ def json_default(value):
 # engine/cache beside the application's DuckDB connection.
 PLAN_CHUNK = 128
 PLAN_CHUNK_BYTES = 2 * 1024 * 1024
+_SHORT_BINDING = 256
 # Only a small set of case-dependent edits may keep SQLite before-images in memory.
 PREVIEW_EDIT_LIMIT = 8192
 
@@ -300,8 +301,8 @@ def _encode_value(value):
     return json.dumps(_wire(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _decode_value(value):
-    if _native is not None:
+def _decode_value(value, *, tried_native=False):
+    if _native is not None and not tried_native:
         try:
             return _native.decode_value(value)
         except _native.Declined:
@@ -309,8 +310,13 @@ def _decode_value(value):
     return _unwire(json.loads(value))
 
 
-def _pack_value(value):
+def _pack_value(value, writer=None):
     raw = _encode_value(value)
+    if writer is not None:
+        try:
+            return writer.pack(raw)
+        except _native.Declined:
+            pass
     return len(raw).to_bytes(8, "big") + _compress(raw)
 
 
@@ -336,6 +342,20 @@ def _occurrence_fields(kind, fields):
     if not valid:
         raise ValueError("invalid staged occurrence binding")
     return fields
+
+
+def _read_binding(kind, text):
+    # Use the flat string codec without interning unchecked overlay keys.
+    # On a refusal, json.loads must see the original SQLite value and type.
+    if _native is not None and type(text) is str and len(text) <= _SHORT_BINDING:
+        try:
+            raw = text.encode("utf-8")
+            fields = _native.decode_notes(raw, False)
+        except (_native.Declined, UnicodeEncodeError):
+            pass
+        else:
+            return _occurrence_fields(kind, fields), len(raw)
+    return _occurrence_fields(kind, json.loads(text)), len(text.encode("utf-8"))
 
 
 class _TrackedDict(dict):
@@ -573,6 +593,7 @@ class PlanStore:
         self._owner = weakref.ref(self)
         self._scans = set()
         self._reader = None
+        self._record_binding = None
         self._counts = {}
         self._read_bytes = 0
         self._sizes = {}
@@ -728,6 +749,7 @@ class PlanStore:
 
     def _clear_reads(self):
         self._reader = None
+        self._record_binding = None
         self._cache.clear()
         self._sizes.clear()
         self._read_bytes = 0
@@ -746,27 +768,42 @@ class PlanStore:
         decoded = None
         if _native is not None and type(payload) is bytes:
             try:
-                if self._reader is None:
+                # Don't allocate a reader just to discard it for a large item.
+                if self._reader is None and int.from_bytes(payload[:8], "big") <= _native.StagedReader.MAX_SIZE:
                     self._reader = _native.StagedReader()
-                decoded = self._reader.read(payload, MAX_SPOOL_BYTES)
+                if self._reader is not None:
+                    decoded = self._reader.read(payload, MAX_SPOOL_BYTES, kind == "records")
             except _native.Declined:
                 self._reader = None
         if decoded is None:
+            # Recheck the entire envelope on a refusal. For small values the
+            # fused reader already tried the same native tagged-value decoder.
             raw = _unpack_value(payload)
             size = len(raw)
+            attempted = _native is not None and type(payload) is bytes and size <= _native.StagedReader.MAX_SIZE
         else:
             size, value = decoded
         self.decoded_bytes += size
         self.decode_calls += 1
-        result = _TrackedDict(_decode_value(raw) if decoded is None else value)
+        result = _TrackedDict(_decode_value(raw, tried_native=attempted) if decoded is None else value)
         result._identity = identity
         result._staged_store = self._owner
         result._staged_details_version = details_version
         result._staged_binding = None
         result._staged_binding_size = 0
         if binding:
-            result._staged_binding = _occurrence_fields(kind, json.loads(binding))
-            result._staged_binding_size = len(binding.encode("utf-8"))
+            # A journal overlay has exactly one text field. Retain one short
+            # validated spelling and its immutable value, never a mutable alias.
+            journal = kind == "records" and type(binding) is str
+            previous = self._record_binding
+            if journal and previous is not None and binding == previous[0]:
+                result._staged_binding = {"occurrence_scope": previous[1]}
+                result._staged_binding_size = previous[2]
+            else:
+                fields, length = _read_binding(kind, binding)
+                result._staged_binding, result._staged_binding_size = fields, length
+                if journal and length <= _SHORT_BINDING:
+                    self._record_binding = binding, fields["occurrence_scope"], length
         if kind == "records" and details_version < self._details_version:
             self._apply_member_details(result)
             size += self._member_details_sizes[dict.__getitem__(result, "member_path")]
@@ -847,8 +884,9 @@ class PlanStore:
             return
         self._prepare_write()
         values = []
+        writer = _native.StagedWriter() if _native is not None else None
         for (kind, position), item in self._dirty.items():
-            payload = _pack_value(item)
+            payload = _pack_value(item, writer)
             self.update_encoded_bytes += len(payload)
             values.append((payload, item.get("member_path", ""), item.get("disposition", ""),
                            item.get("record_no", item.get("_source_row", position)),
@@ -1173,8 +1211,11 @@ class StagedSequence(Sequence):
             store._edited(self.kind)
             store._counts[self.kind] = store._counts.get(self.kind, 0) + len(pending)
             pending.clear()
+        # Reuse only compression state. A generator can mutate the same object
+        # between yields, so finish its complete snapshot before asking for more.
+        writer = _native.StagedWriter() if _native is not None else None
         for item in values:
-            payload = _pack_value(item)
+            payload = _pack_value(item, writer)
             if pending and (len(pending) >= PLAN_CHUNK or size + len(payload) > PLAN_CHUNK_BYTES):
                 write()
                 size = 0
