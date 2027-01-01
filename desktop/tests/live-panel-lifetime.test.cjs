@@ -109,16 +109,18 @@ function panel() {
   const element = () => ({ style:{}, append() {}, setAttribute() {}, classList:{remove() {}} });
   const document = { documentElement:{toggleAttribute() {}},createElement:element,
     querySelector:selector=>selector==='#transcripts'?element():null };
+  frameElement.contentDocument = document;
   const {connectLive} = vm.runInNewContext(live.replaceAll('export function ', 'function ')+'\n;({connectLive})',
     {window,document,queueMicrotask:f=>queued.push(f),setTimeout,clearTimeout});
   const api=connectLive({state:state=>events.push(state)},()=>events.push('invalidated'),{sessions:new Map()});
   return {api,events,resolve,reject,queued,window,frameElement};
 }
 
-for(const detached of ['removed','self','active'])test('late Harness open rejection with panel '+detached,async()=>{
+for(const detached of ['removed','self','reloaded','active'])test('late Harness open rejection with panel '+detached,async()=>{
   const {api,events,reject,queued,window,frameElement}=panel();
   api.select({harnessId:'SYN-prior'});
-  if(detached!=='active'){
+  if(detached==='reloaded')frameElement.contentDocument={};
+  else if(detached!=='active'){
     frameElement.isConnected=false; window.frameElement=null;
     window.parent=detached==='removed'?null:window;
   }
@@ -127,6 +129,15 @@ for(const detached of ['removed','self','active'])test('late Harness open reject
   for(const callback of queued)callback();
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(events,detached==='active'?['ready','lost','invalidated','failed','annotations']:['ready']);
+});
+
+test('a late Host path cannot navigate the conversation of a replaced panel document', async () => {
+  const {api,events,resolve,frameElement}=panel();
+  Object.defineProperty(api.frame,'src',{set(){assert.fail('retired panel navigated');}});
+  frameElement.contentDocument={};
+  resolve('/synthetic/retired/');
+  await assert.rejects(api.ready,/Superseded/);
+  assert.deepEqual(events,[]);
 });
 
 for (const change of ['removed panel', 'replaced document']) test('a late composer cannot guard focus after a '+change, async () => {

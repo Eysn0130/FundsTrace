@@ -44,10 +44,18 @@
     window.FundsRuntimeState.get().then(state => { if (state?.state === 'ready') wasReady = true; }, () => {});
   }
   function harnessFor(caseId) {
-    // The case is claimed now (a switch away revokes it); the open goes out only once the tree is ready, and not at
-    // all if another case has been claimed meanwhile.
-    if (harnessCase !== caseId) { harnessCase = caseId; const claim = harnessPath = runtimeReady().then(() => { if (harnessPath !== claim) throw Error('Superseded'); return window.FundsAgentWorkbench.open(caseId).then(path => { if (!path) throw Error('Superseded'); if (path.unprotected !== undefined) throw Object.assign(Error('RUNTIME_FAILED'), {reason: 'data_unprotected', advice: path.unprotected}); return path; }); }); claim.catch(() => { if (harnessPath === claim) { harnessCase = null; harnessPath = null; } }); }
-    return harnessPath;
+    if (harnessCase === caseId) return harnessPath;
+    // Both preparation and the Host start can outlive this claim, even on a return to the same case.
+    harnessCase = caseId;
+    const claim = harnessPath = runtimeReady().then(async () => {
+      if (harnessPath !== claim) throw Error('Superseded');
+      const path = await window.FundsAgentWorkbench.open(caseId);
+      if (harnessPath !== claim || !path) throw Error('Superseded');
+      if (path.unprotected !== undefined) throw Object.assign(Error('RUNTIME_FAILED'), {reason: 'data_unprotected', advice: path.unprotected});
+      return path;
+    });
+    claim.catch(() => { if (harnessPath === claim) { harnessCase = null; harnessPath = null; } });
+    return claim;
   }
   const settingsOrigin = document.currentScript.dataset.dshSettingsOrigin;
   const sectionNames={plugins:'插件管理',schedules:'自动化'};
@@ -429,11 +437,19 @@
     const key = frameKey({caseId,canvasId});
     if (current?.dataset.key !== key) {
       if(searchDialog?.open)searchDialog.close();
-      // The window holds one Harness binding; another case's panels lose it on switch.
-      if (live && harnessCase !== null && harnessCase !== caseId) {
-        for (const [k, f] of frames) if (f.dataset.caseId !== caseId) { f.remove(); frames.delete(k); if (current === f) current = null; }
-        harnessCase = null; harnessPath = null;
-        window.FundsAgentWorkbench.revoke();
+      // A panel can still be loading before either it or the files page has claimed a Host.
+      // Retire it before removal can run pagehide. Keep this case's other canvases mounted.
+      if (live) {
+        for (const [k, frame] of frames) {
+          if (frame.dataset.caseId === caseId) continue;
+          frames.delete(k);
+          if (current === frame) current = null;
+          frame.remove();
+        }
+        if (harnessCase !== null && harnessCase !== caseId) {
+          harnessCase = null; harnessPath = null;
+          window.FundsAgentWorkbench.revoke();
+        }
       }
       if (current) {
         panelOf(current)?.setPresented(false);
@@ -471,8 +487,15 @@
   window.agentPreviewDock = {
     botPort: live ? 0 : botPort,
     get storesHistory(){return !live && Boolean(document.querySelector('meta[name=funds-session-history]'))},
-    harness: live ? (sender => {
-      return harnessFor(frameFor(sender).dataset.caseId);
+    harness: live ? (async (sender, page) => {
+      const frame = frameFor(sender);
+      // The WindowProxy can survive a navigation. Only the requesting document may use this claim.
+      const owns = () => page && frame.isConnected && frame.contentDocument === page && frame.dataset.caseId === scope().caseId;
+      if (!owns()) throw Error('Superseded');
+      const claim = harnessFor(frame.dataset.caseId);
+      const path = await claim;
+      if (claim !== harnessPath || !owns()) throw Error('Superseded');
+      return path;
     }) : undefined,
     canvasOf(sender){return frameFor(sender).dataset.canvasId},
     queryGeneration(sender, id) {
