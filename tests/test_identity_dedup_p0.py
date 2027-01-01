@@ -708,8 +708,8 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     request = json.loads(stored["request_json"])
     # F47 (2026-12-04) reads issued numbers by their role: duplicate reading version 5 (was 4).
     # F77 (2026-12-09): a placeholder transaction number states no number: version 7.
-    # v24 checks both boundaries of a repeated moment. Check the new preview before ageing it.
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 24
+    # v26 binds physical account roles and issuer. Check the new preview before ageing it.
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 26
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -1383,6 +1383,17 @@ def test_rows_of_one_issuer_list_numbered_apart_by_the_table_are_each_counted(cl
     assert (edge["cnt"], edge["total"]) == paid
 
 
+def _before_expanded_remarks(former):
+    """Replay the last grammar before v28 began adding 客户备注 to the booked summary."""
+    from app import table_structure_reading as structure
+    from app.services import imports
+
+    reading = structure.reading
+    former.setattr(structure, "reading", lambda enabled, *a, **kw: reading(26 if enabled is True else enabled, *a, **kw))
+    former.setattr(structure, "POLICY", "table-structure-reading-v26")
+    former.setitem(imports._READING_GATES, structure.RECEIPT_KEY, (26, structure.REPREVIEW))
+
+
 @pytest.mark.parametrize("y_first", [False, True])
 def test_a_restored_instruction_keeps_its_own_row_when_another_file_repeats_its_number(client, make_case, monkeypatch, y_first):
     """Review control: before the rule, y.csv repeated PAY000002 with an extra remark and folded into one flow too.
@@ -1396,12 +1407,14 @@ def test_a_restored_instruction_keeps_its_own_row_when_another_file_repeats_its_
     case_id = make_case()
     y_blob = _table([[*FOLDED_HEAD, "客户备注"], ["2026-03-04 09:10:11", "SYN-F-A", "SYN-F-B", "13.51", "CNY", "PAY000002", "synthetic note"]], "csv")
     with monkeypatch.context() as former:
+        _before_expanded_remarks(former)
         former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
         # The former rule read no number at all, in one table or across files.
         former.setattr(import_posting_overlap, "vector_relation", lambda *args, **kwargs: "same")
         former.setattr(import_posting_overlap._Standing, "meeting", lambda self, numbers: range(len(self.classes)))
         files = [("y.csv", y_blob), ("payments.csv", FOLDED_BLOB)] if y_first else [("payments.csv", FOLDED_BLOB), ("y.csv", y_blob)]
         receipts = [_import(client, case_id, name, blob) for name, blob in files]
+    assert {receipt["readings"]["table_structure"] for receipt in receipts} == {"table-structure-reading-v26"}
     assert sum(receipt["ok"] for receipt in receipts) == 1
     [folded] = [item["id"] for item in _flows(client, case_id)]
     view = _send(client, case_id, "payments.csv", FOLDED_BLOB)
