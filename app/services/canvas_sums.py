@@ -30,7 +30,9 @@ TABLES = {
     # Of an account the asked person's name is written with, whose the records of each other name are (`ask`).
     "asked_names": """create table asked_names (asked varchar not null, key varchar not null, written varchar not null, name varchar not null,
         state varchar not null, label varchar not null)""",
-    "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
+    # The endpoint is the case's key. A display group can contain several of those.
+    "party_numbers": "create table party_numbers (party varchar not null, number varchar not null, endpoint varchar not null)",
+    "own_cards": "create table own_cards (endpoint varchar not null, number varchar not null)",
     # Ends without an account in records of no one's ledger, by a name that may be the own side's: the account may be its or not.
     "own_alike": "create table own_alike (key varchar not null)",
     # Records whose original states the day alone; filled when hours are first asked for (canvas_flows).
@@ -97,16 +99,37 @@ def load(connection, insert, registered):
     alike = sorted({key for key, _, name, *_ in seen if key in nameless and name and any(_same(name, one) for one in held)})
     for table, columns, rows in (("parties", ["key", "party", "label", "account", "own", "several"], parties),
                                  ("party_names", ["key", "written", "name", "number", "whole", "known", "records", "own", "other"], names),
-                                 ("party_numbers", ["party", "number"], numbers), ("own_alike", ["key"], alike)):
+                                 ("party_numbers", ["party", "number", "endpoint"], numbers), ("own_alike", ["key"], alike)):
         for start in range(0, len(rows), 8192):
             insert(connection, table, pd.DataFrame(rows[start:start + 8192], columns=columns, dtype=object))
     connection.execute(ROWS)
+    connection.execute("""insert into own_cards
+        select distinct case way when '出' then payer_key when '入' then payee_key end endpoint, own_card
+        from sided_rows where nullif(own_card,'') is not null and endpoint is not null order by all""")
     # Every way a side is written, once.
     for side in ("payer", "payee"):
         connection.execute(f"create table {side}_names as select distinct {side}_name,{side}_party,way,own_name,own_card from sided_rows order by all")
 
 
-# Whether a name as written is the one asked for: all of it where the case has it, else a part.
+# The account as written or a posting's own card. Never infer an endpoint from a display name.
+ENDPOINTS = "select endpoint from party_numbers where number=? union select endpoint from own_cards where number=?"
+
+
+def identifiers(connection, value):
+    """Up to two distinct endpoints. Two suffice to know the number needs a narrower scope."""
+    return connection.execute(ENDPOINTS + " limit 2", [value, value]).fetchall()
+
+
+class AccountNumber(str):
+    """An account or card explicitly identified as such in this question, even if it is short."""
+
+
+def account_number(value):
+    """An explicit role or a whole numeric identifier survives withdrawal of the last supporting original."""
+    return isinstance(value, AccountNumber) or value.isdecimal() and _whole_number(value)
+
+
+# For name searches only: all of it where the case has it, else a part.
 LIKE = ("case when exists(select 1 from party_names where lower(name)=lower(?)) then lower(trim(coalesce({0},'')))=lower(?) "
         "else contains(lower(coalesce({0},'')),lower(?)) end")
 
@@ -153,7 +176,11 @@ def ask(connection, person):
     asked, 'same' where it may be the same person, 'other' where it is plainly another, and 'unsure' where it may be
     either; 'short' is every other name on a number that is short or masked, and so no one's in particular. An own
     account is its holder's: what fits that name is no one else's. A number the case holds for two accounts stays two:
-    what the second has under other names is never the asked person's, and is told of."""
+    what the second has under other names is never the asked person's, and is told of.
+    For an identifier return its endpoints instead, even if a name includes the exact text."""
+    ends = identifiers(connection, person)
+    if ends or account_number(person):
+        return ends
     if connection.execute("select 1 from asked_names where asked=? limit 1", [person]).fetchone():
         return
     accounts = defaultdict(lambda: defaultdict(list))
@@ -278,7 +305,8 @@ def _parties(seen, registered):
             number = whole.get(key) or (None if key.startswith(counterparty.LEAF_PREFIX) else min(numbered[key] - {""}, default=None))
             known += [(key, *pair, number, key in whole, key in whole or only and pair[1] in ("", *names), alone[key][pair], pair[1] in group["own_names"],
                        key in whole and bool(names) and not _same(pair[1], label)) for pair in sorted(pairs)]
-        numbers += [(party, number) for number in sorted(group["numbers"])]
+            if not key.startswith(counterparty.LEAF_PREFIX):
+                numbers += [(party, number, key) for number in sorted(numbered[key] - {""})]
     return parties, known, numbers
 
 

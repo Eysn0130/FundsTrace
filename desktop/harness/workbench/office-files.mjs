@@ -210,7 +210,11 @@ async function flowsBlocks(section, carry, format, last, recent = last, once, ki
     let show = kind ?? given ?? 'both', found = first;
     // The directions are read one after the other: the records of this one are fetched from its beginning.
     if (way && show !== 'sums' && first.more) found = await carry({conditions: one, each: true});
-    if (show !== 'sums' && found.count > limit) throw new OfficeFileError(`符合条件的流水有 ${found.count} 笔，这种文件最多放 ${limit} 笔。请存成 Excel，或加条件，或把 show 写成 sums 只放合计。`);
+    // The transport enumerates original detail rows. A settled exchange
+    // retains both currencies while the program counts one payment.
+    const payments = found.payment_count === undefined ? found.count : found.payment_count;
+    if (!Number.isSafeInteger(payments) || payments < 0) throw Error('invalid payment count');
+    if (show !== 'sums' && found.count > limit) throw new OfficeFileError(`符合条件的流水有 ${found.count} 行，这种文件最多放 ${limit} 行。请存成 Excel，或加条件，或把 show 写成 sums 只放合计。`);
     const rows = [...found.rows], head = found;
     while (found.more && show !== 'sums') { found = await carry({next: true}); rows.push(...found.rows); }
     if (show !== 'sums' && rows.length !== head.count) throw Error('incomplete');
@@ -252,12 +256,21 @@ async function flowsBlocks(section, carry, format, last, recent = last, once, ki
     if (show !== 'rows') put(both ? '合计' : '', head.head, head.head.map(name => name === '合计' ? 'amount' : name === '笔数' ? 'integer' : 'text'), head.sums, KIND, [COUNT, SUM], [...whole.values()].every(Boolean));
     if (show !== 'sums') {
       const marked = rows.filter(row => row[10]).length, width = marked ? 11 : 10;
-      put(both ? '明细' : '', DETAILS.slice(0, width), ['date', 'text', 'text', 'text', 'text', 'text', 'amount', 'text', 'text', 'text', 'text'], rows.map(row => row.slice(0, width)), 5, [6], agree);
+      // Excel's date serial cannot reliably distinguish adjacent microseconds.
+      // Keep this whole ordered column in ISO text when a row needs fractions.
+      const precise = rows.some(([stamp]) => /:\d{2}\.\d{1,6}$/.test(stamp));
+      if (precise) for (const [stamp] of rows) {
+        if (stamp == null || stamp === '') continue;
+        const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2})?)(?:\.\d{1,6})?$/.exec(stamp);
+        if (!match || !date(match[1]) || (match[1].length === 10 && match[1] !== stamp))
+          throw new OfficeFileError('原表中的交易时间无法核对，文件没有生成。');
+      }
+      put(both ? '明细' : '', DETAILS.slice(0, width), [precise ? 'text' : 'date', 'text', 'text', 'text', 'text', 'text', 'amount', 'text', 'text', 'text', 'text'], rows.map(row => row.slice(0, width)), 5, [6], agree);
       if (marked && !blocks.at(-1).table.columns.some(one => one.name === '状态')) notes.push(`其中 ${marked} 笔有冲突或待核。`);
     }
     if (format === 'pptx' && kinds.length > 1) notes.push('合计：' + kinds.map(money => `${money} ${whole.get(money) ? shown({kind: 'decimal', value: whole.get(money)}, 'amount') : '有金额没有读出'}`).join('；') + '。');
     const counted = blocks.slice(before).some(one => one.table.columns.some(column => knownHeading(column.name) === '笔数'));
-    said.push(`${way ? way + '，' : ''}数据范围：${head.title}${countAsked(last) && !counted ? `，共 ${head.count} 笔` : ''}`);
+    said.push(`${way ? way + '，' : ''}数据范围：${head.title}${countAsked(last) && (!counted || payments !== head.count) ? `，共 ${payments} 笔` : ''}`);
     notes.push(...head.notes);
   }
   return {blocks, said: said.join('\n'), notes: [...new Set(notes)], others: parts[0]?.others ?? []};

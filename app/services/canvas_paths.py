@@ -7,8 +7,9 @@ What a file is called is kept beside the question: it still finds the document o
 """
 import re
 
-_KIND = r"\.(?:pdf|docx?|docm|xlsx?|xlsm|xlsb|pptx?|csv|tsv|txt|md|json|xml|html?|rtf|wps|et|ofd|eml|msg|xps|png|jpe?g|bmp|gif|webp|heic|tiff?|mp[34]|m4a|wav|avi|mov|zip|rar|7z|py|ps1|bat|sh|exe|log|db|duckdb|sqlite|bak|fundcase)(?![A-Za-z0-9])"
+_KIND = r"\.(?:pdf|docx?|docm|xlsx?|xlsm|xlsb|pptx?|csv|tsv|txt|dat|md|json|xml|html?|rtf|wps|et|ofd|eml|msg|xps|png|jpe?g|bmp|gif|webp|heic|tiff?|mp[34]|m4a|wav|avi|mov|zip|rar|7z|py|ps1|bat|sh|exe|log|db|duckdb|sqlite|bak|fundcase)(?![A-Za-z0-9])"
 _ENDS = re.compile(_KIND, re.I)
+_DECIMAL_FILE = re.compile(rf"(?<![A-Za-z0-9_.-])\d+{_KIND}", re.I)
 _KNOWN = "(?:home|Users|Volumes|mnt|media|tmp|var|opt|etc|usr|private|data|root|srv|app|Applications|Library)"
 _ROOT = re.compile(
     rf"(?:file:[\\/]*)?(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|file:/+|(?<!\\)\\\\+|%\w+%[\\/]+|(?<![A-Za-z0-9_/:.])~[\\/]+"
@@ -20,9 +21,9 @@ _JOINS = re.compile("[和与跟及并的]|对照|核对|对比|比较|约定|对
 _VERB = re.compile(_ASKING.pattern + "|打开|[查看读并再]")
 _BREAK = re.compile(r"[\s，。？！；、“”‘’「」《》（）()]")
 _NEVER = ':*?"<>|\n\r'
-_SAVED = re.compile(r"(?:(?:保存|另存|命名|取名|导出)[为成到]|存[为成]|(?:做|整理|汇总|写|生|制|输出)成|文件的?名(?:字|称)?(?:用|为|是|叫做?)?)[\s：:“\"《「『‘']*")
+_SAVED = re.compile(r"(?:(?:保存|另存|命名|取名|导出|输出)[为成到至]|存[为成]|(?:做|整理|汇总|写|生|制)成|文件的?名(?:字|称)?(?:用|为|是|叫做?)?)[\s：:“\"《「『‘']*")
 _CODE = r"[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*"
-_A_FILE = rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（][A-Za-z0-9_-]{{1,40}}[)）])?{_KIND}"
+_A_FILE = rf"(?:(?<![A-Za-z0-9_-])(?=[A-Za-z_-]*\d){_CODE}[ ]+)?(?:(?!{_KIND})[^\s\\/:：,;()（），。？！；、“”‘’「」『』《》\"'<>|*?\0]){{1,80}}(?:[ ]?[(（][A-Za-z0-9_-]{{1,40}}[)）])?{_KIND}"
 _FOLDER = re.compile(
     rf"(?<![合同协议])(?:文件夹(?:名?叫|名为|名|是)?|目录|(?<![A-Za-z0-9])[A-Za-z]盘(?:里的?|中的?|上的?|下的?|的)?)\s*[“\"'‘「]?({_CODE})[”\"'’」]?(?!\.?[A-Za-z0-9])"
     rf"|(?<![A-Za-z0-9_.-])({_CODE})[”\"'’」]?\s*(?=(?:这个|的)?子?(?:文件夹|目录))")
@@ -109,6 +110,14 @@ def bare(name):
 def ending(name):
     found = re.search(rf"{_KIND}$", name, re.I)
     return found[0].casefold() if found else ""
+
+
+def ledger_files(words, pieces):
+    """Filename candidates for the ledger reader. The general reader leaves decimal stems
+    in the sentence because they may name an account. A source qualifier can disambiguate them."""
+    names = {part for part in pieces if ending(part)}
+    names.update(one[0].upper() for one in _DECIMAL_FILE.finditer(words))
+    return sorted(names, key=len, reverse=True)
 
 
 def _base(path):

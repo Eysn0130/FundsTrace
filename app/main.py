@@ -42,7 +42,7 @@ from . import license as lic
 from .services import imports as import_service
 from .services import accounts as account_service
 from .services import account_suggestions as account_suggestion_service
-from .services import trace_review
+from .services import canvas_membership, trace_review
 from .services import decisions
 from .services.knowledge import routes as knowledge_routes
 from .services.cases import ServiceError, entity_condition
@@ -755,7 +755,7 @@ def _flow_rows(account="", name="", counter="", kw="", min_amount=None, max_amou
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
 
-def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked):
+def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_digest, tracked, *, answer=None):
     def check():
         require_case(case_id)
         _require_canvas(case_id, canvas_id)
@@ -765,11 +765,22 @@ def _original_access(flow_id, case_id, canvas_id, analysis_revision, membership_
         if tracked and not db.q("select 1 from tracked_flows where case_id=? and canvas_id=? and flow_id=?",
                                 [case_id, canvas_id, flow_id]):
             raise HTTPException(404, "画布上没有该流水")
-        if (analysis_snapshot.revision(case_id) != analysis_revision
-                or trace_review.canvas_membership(case_id, canvas_id) != membership_digest):
+        revision = analysis_snapshot.revision(case_id)
+        membership = trace_review.canvas_membership(case_id, canvas_id)
+        # Retire an answer against the actual drawing, even when an old
+        # request still supplies its old digest. Forged digests retire nothing.
+        owner = answer(membership) if answer else None
+        if revision != analysis_revision or membership != membership_digest:
             raise HTTPException(409, "画布依据已更新，请重新打开")
+        return owner
 
     return check
+
+
+class AnswerCitation(BaseModel, extra="forbid"):
+    session_id: str = Field(min_length=1, max_length=256)
+    generation: int = Field(strict=True, gt=0, le=2**53 - 1)
+    reference: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
 class OriginalTableRequest(BaseModel):
@@ -779,6 +790,7 @@ class OriginalTableRequest(BaseModel):
     membership_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     position: int = Field(1, ge=1)
     tracked: bool
+    citation: AnswerCitation | None = None
     center: int | None = Field(None, ge=0, le=1048575)
     column: int | None = Field(None, ge=0, le=255)
     key: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
@@ -791,8 +803,12 @@ def flow_original_table(flow_id: int, body: OriginalTableRequest, response: Resp
     """Only the requested sheet, in a bounded, read-only window. Keep searches out of URLs."""
     from .services import original_table
     response.headers["Cache-Control"] = "no-store"
+
+    def answer(membership):
+        return original_table.cited(getattr(app.state, "canvas_queries", None), body, flow_id, membership)
+
     check = _original_access(flow_id, body.case_id, body.canvas_id, body.analysis_revision,
-                             body.membership_digest, body.tracked)
+                             body.membership_digest, body.tracked, answer=answer if body.citation else None)
     return original_table.read(flow_id, body, check) | {
         "case_id": body.case_id, "canvas_id": body.canvas_id, "flow_id": str(flow_id), "position": body.position,
         "analysis_revision": body.analysis_revision, "membership_digest": body.membership_digest}
@@ -932,11 +948,55 @@ def _directional_money(rows):
 
 # ---------------- 图谱 / 追踪 ----------------
 
+@contextmanager
+def _canvas_read(case_id, canvas_id, *, kept=False):
+    """Never wait behind a writer to retire a damaged original on snapshot exit."""
+    from . import confirmed_totals, graph_transfer
+    from .services import book_scope, upgrade_reread
+    with analysis_snapshot.case_read_snapshot(case_id, book=not kept, whole_case=not kept):
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id)
+        if kept:
+            yield None
+            return
+        reading = confirmed_totals.Reading(case_id)
+        if (db._lock._is_owned() or reading.state != "settled"
+                or not upgrade_reread.has_pending_payment_review(case_id)):
+            yield reading
+            return
+        # Pin exactly the warm questions we just checked. Looking them up again
+        # could turn into a cold read of a damaged file inside this snapshot.
+        held = graph_transfer.held_questions(case_id, analysis_snapshot.revision(case_id))
+        if held is not None and upgrade_reread.support_is_current(held.carrier_stamps):
+            reading.questions = held
+            yield reading
+            return
+    # A cold or changed witness can require a grant retirement after the read.
+    # Reserve outside read admission and start again in one committed view.
+    reserved = db._lock.acquire(blocking=False)
+    try:
+        with analysis_snapshot.case_read_snapshot(case_id, book=True):
+            if books := book_scope.active:
+                books.require_projection(case_id, canvas_id)
+            reading = confirmed_totals.Reading(case_id)
+            if not reserved and reading.state == "settled":
+                reading.state = "pending"
+            yield reading
+    finally:
+        if reserved:
+            db._lock.release()
+
+
 @pages_beside.served("canvas")
 def whole_graph(case_id, canvas_id):
-    from . import analysis_snapshot
-    with analysis_snapshot.case_read_snapshot(case_id, book=True):
-        return _graph(case_id, canvas_id)
+    from . import graph_transfer
+    drawing = canvas_membership.Drawing(case_id, canvas_id)
+    with _canvas_read(case_id, canvas_id) as reading:
+        support = graph_transfer.Support.of(reading)
+        result = _graph(case_id, canvas_id, reading=reading)
+        answer = graph_transfer.Canvas(result, drawing.selected(result["membership_digest"]), support)
+    answer.check()
+    return answer
 
 
 @app.get("/api/graph", response_model=dict)
@@ -949,39 +1009,50 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     try:
         result, stream = _canvas_drawn(case_id, canvas_id, frame, accept)
     except foreground.KeptWaiting:
-        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept, kept=pages_beside.found("canvas", case_id, canvas_id))
+        result, stream = _canvas_drawn(case_id, canvas_id, frame, accept, kept=True)
     if books is None and decisions.runtime_present(app.state):
         from .services.decisions import queue
         queue.opened(app, case_id, canvas_id, (result.get("analysis_revision"), result.get("membership_digest")))
     headers = {"Cache-Control": "no-store", "Vary": "X-FundsTrace-Graph, Accept"}
+    result.check()
     if stream:
         return StreamingResponse(graph_transfer.stream_rows(result),
                                  media_type=graph_transfer.STREAM_TYPE, headers=headers)
     if response is not None:
         response.headers.update(headers)
-    return result
+    result.publish()
+    return dict(result)
 
 
-def _canvas_drawn(case_id, canvas_id, frame, accept, kept=None):
+def _canvas_drawn(case_id, canvas_id, frame, accept, kept=False):
     """The canvas for a page, and whether it is sent row by row; ``kept``: as read before the case is derived."""
-    from . import analysis_snapshot, graph_transfer
+    from . import graph_transfer
     from .services import book_scope
     stream = False
-    with analysis_snapshot.case_read_snapshot(case_id, book=kept is None, whole_case=kept is None):
-        if books := book_scope.active:
-            books.require_projection(case_id, canvas_id)
-        if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
+    books = book_scope.active
+    framed = books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame)
+    drawing = canvas_membership.Drawing(case_id, canvas_id) if framed and not kept else None
+    with _canvas_read(case_id, canvas_id, kept=kept) as reading:
+        if framed or kept:
             _require_canvas(case_id, canvas_id)
-            token = frame.partition(":")[2]
-            delta = graph_transfer.changes(case_id, canvas_id, token) if token and kept is None else None
-            result = kept or _graph(case_id, canvas_id, delta=delta)
-            result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=kept is None)
+        token = frame.partition(":")[2] if framed else ""
+        delta = None
+        if kept:
+            result = pages_beside.found("canvas", case_id, canvas_id)
+        else:
+            support = graph_transfer.Support.of(reading)
+            if token:
+                delta = graph_transfer.changes(case_id, canvas_id, token, support=support)
+            graph = _graph(case_id, canvas_id, delta=delta, reading=reading)
+            if drawing:
+                drawing.selected(graph["membership_digest"])
+            result = graph_transfer.Canvas(graph, drawing, support)
+            result.check(partial=delta is not None)
+        if framed:
+            if result.support is not None:
+                result = graph_transfer.encode(result, case_id, canvas_id, token, delta=delta, dependencies=not kept)
             stream = (accept == graph_transfer.STREAM_TYPE and len(result["nodes"]) >= graph_transfer._MIN_NODES
                       and not result.get("_frame", {}).get("base"))
-        else:
-            if kept:
-                _require_canvas(case_id, canvas_id)  # It may have been deleted since.
-            result = kept or _graph(case_id, canvas_id)
         if books is None and not canvas_id:
             for row in db.q_raw("select layout from default_canvas_layouts where case_id=?", [case_id]):
                 result["default_layout"] = json.loads(row["layout"])
@@ -1178,7 +1249,7 @@ def _journal_figures(case_id, observations, relations, funds, transactions, *, w
     return ledger, None
 
 
-def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False):
+def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=False, reading=None):
     """The canvas as drawn: the one reading of its nodes, relations and totals, whole, filtered or in a window.
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
@@ -1370,7 +1441,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
                                  | same_side_pairs.waiting_members(case_id, canvas_id))
         _decorate_terminals(case_id, nodes, source, params, dots, traced, waiting)
     _decorate_open_rows(case_id, nodes)
-    confirmed_totals.of_nodes(case_id, source, params, nodes)
+    confirmed_totals.of_nodes(reading or case_id, source, params, nodes)
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
@@ -1402,6 +1473,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         node["identity_basis"] = (readings.get(node["account"], []) + marks.get("basis", []))[:20]
         node["possible_repeats"] = {"accounts": marks.get("accounts", [])[:20], "legs": marks.get("legs", 0)}
     ledgers_unread = account_identity.unread(case_id)
+    if reading is not None and reading.state != "settled" and not ledgers_unread:
+        ledgers_unread = reading.state
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
     result = {"analysis_revision": analysis_snapshot.revision(case_id),
@@ -1666,7 +1739,7 @@ def canvas_rename(body: CanvasRenameIn):
 def canvas_delete(canvas_id: int, case_id: int = 1,
                   expected_revision: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{32}$")] = None,
                   membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
-    with _case_transaction(case_id):
+    with _case_transaction(case_id), canvas_membership.editing(case_id, canvas_id):
         if canvas_id <= 0:
             raise HTTPException(400, "默认画布不可删除")
         _require_canvas(case_id, canvas_id)
@@ -1706,7 +1779,7 @@ def focus_node_set(body: FocusIn):
 @app.post("/api/track")
 @_with_more_memory
 def track(body: TrackIn):
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         from .services import book_scope
         if books := book_scope.active:
@@ -1734,7 +1807,7 @@ def track(body: TrackIn):
 
 @app.delete("/api/track")
 def untrack(body: TrackIn):
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         ids = _require_flows(body.case_id, body.flow_ids)
         if ids:
@@ -1751,7 +1824,7 @@ def untrack(body: TrackIn):
 @_with_more_memory
 def restore_track_state(body: TrackStateIn):
     """按预期集合原子恢复当前画布追踪；过期历史不得覆盖新的追踪操作。"""
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, None if body.review_token else body.canvas_id):
         from .services import book_scope
         if books := book_scope.active:
             books.bind_live(body.case_id,body.canvas_id)
@@ -1798,7 +1871,7 @@ def restore_track_state(body: TrackStateIn):
 @app.delete("/api/graph")
 def clear_graph(case_id: int, canvas_id: int = 0):
     """清空图谱：只清当前画布的追踪（不影响其他画布）"""
-    with _case_transaction(case_id):
+    with _case_transaction(case_id), canvas_membership.editing(case_id, canvas_id):
         _require_canvas(case_id, canvas_id)
         from .services import tracing
         tracing.removed(case_id, canvas_id, [row["flow_id"] for row in db.q(
@@ -1841,7 +1914,7 @@ def track_bulk(body: BulkTrackIn):
 @_with_more_memory
 def _traced(body):
     """(the answer, the questions the models may be asked of it) of ``track_bulk``, once drawn and committed."""
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id, body.canvas_id):
         _require_canvas(body.case_id, body.canvas_id)
         if body.expected_ids is not None:
             current = {row["flow_id"] for row in db.q(
@@ -2037,7 +2110,7 @@ def answer_track(body: TraceAnswerIn):
     from .services import tracing
     if bool(body.flow_ids) != (body.verdict == "chosen"):
         raise HTTPException(422, "请选择要认定的原始记录")
-    with _case_transaction(body.case_id):
+    with _case_transaction(body.case_id), canvas_membership.editing(body.case_id):
         from .services import book_scope
         if books := book_scope.active:
             books.bind_live(body.case_id, body.canvas_id)

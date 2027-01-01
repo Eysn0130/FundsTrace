@@ -155,7 +155,7 @@ def _ordered(rows):
     return sorted(rows, key=lambda row: (transaction_time.clock(row) is None, transaction_time.clock(row)))
 
 
-def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_source=False):
+def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_source=False, cited=False):
     """The registered original row of each flow, most readable source first.
 
     ``every_source`` keeps every registered row of the same flows in that
@@ -171,6 +171,15 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
               "m.sha256 member_sha256,"
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")
+    # A citation may only resolve an active, receipted upload. The ordinary
+    # review still lists historical locations and may try another copy.
+    registration = """join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+        join batches b on b.case_id=s.case_id and b.id=op.batch_id
+        where s.origin='upload' and session.stage='done' and session.source_state='retained'
+            and session.sha256=s.sha256 and session.size_bytes=s.size_bytes
+            and json_extract_string(session.result_json,'$.source_id')=s.source_id
+            and json_extract_string(session.result_json,'$.batch_id')=cast(b.id as varchar)
+            and r.disposition in ('imported','duplicate')""" if cited else ""
     unique_filter = "count(*) over (partition by r.flow_id)=1 and " if unique else ""
     preference = "(session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no"
     # During a multi-batch withdrawal the planner may hash the entire
@@ -182,12 +191,13 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
             where case_id=? and flow_id in (select unnest(?::bigint[]))
         ), originals as materialized (
             select fs.flow_id, r.case_id, r.source_id, r.record_no, r.source_row, r.member_path,
-                   r.disposition, r.reason_code, r.details_json
+                   {"r.record_key," if cited else ""}r.disposition, r.reason_code, r.details_json
               from import_records r join selected fs
                 on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
              where r.case_id=? and r.disposition<>'removed'
         )
         select r.flow_id,s.source_id,s.sha256,s.filename,s.parser_version,r.member_path,r.source_row,
+              {"r.record_key,op.batch_id,session.revoked_revision," if cited else ""}
               r.disposition,{"r.reason_code," if unique else ""}{ledger}
               r.record_no,json_extract_string(r.details_json,'$.sheet') sheet,m.encoding,session.suffix,
               json_extract_string(r.details_json,'$.resolution_evidence') identity_evidence,
@@ -200,6 +210,7 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_so
         join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+        {registration}
         {"" if every_source else f"qualify {unique_filter}row_number() over (partition by r.flow_id order by {preference})=1"}
         order by r.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids), case_id])
 

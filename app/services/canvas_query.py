@@ -19,6 +19,9 @@ from .inference_slot import Scope
 
 
 EXPORT_BYTES = 160_000  # Of one reply, well within what Main takes.
+_GRANT = re.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_TASK_LIMIT = 128
+_REGISTRATION_MS = 20_000  # Main's entire wait, including retries (canvas-query.mjs).
 
 
 _ZONED = re.compile(r"时区|北京时间|协调世界时|(?:UTC|GMT)(?![A-Za-z])|[0-9]{1,2}[:：][0-9]{2}(?:[:：][0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})", re.I)
@@ -47,6 +50,13 @@ class _Read:
     facts: canvas_flows.Facts
     originals: frozenset[str]
     turn: int
+
+
+@dataclass(frozen=True, repr=False)
+class _Reservation:
+    key: tuple
+    turn: int
+    deadline: int
 
 
 class _Task:
@@ -84,10 +94,12 @@ class _Task:
                      generation=owner["generation"], analysis_revision=revision)
         earlier = None
         self.inherited = frozenset()
-        if (previous is not None and case_database.support_current(previous.facts.carrier_stamps)
+        if (previous is not None and previous.facts.drawing_current(cid, canvas)
+                and case_database.support_current(previous.facts.carrier_stamps)
                 and canvas_ahead.library.current(previous.facts, cid) and self._originals_current(previous.originals)):
             earlier, self.inherited = previous.facts, previous.originals
-        self.facts = canvas_flows.Facts(earlier=earlier, carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
+        self.facts = canvas_flows.Facts(earlier=earlier, generation=scope["generation"],
+                                        carrier_stamps=dict(earlier.carrier_stamps) if earlier else {})
         self.tools = {tool.name: tool for tool in case_database_review.for_canvas(
             scope, lambda: self.active() and self.same_case(), self.facts, self.sources.add)}
 
@@ -97,10 +109,22 @@ class _Task:
         return bool(rows) and self.case_key == f"{self.case_id}-{rows[0]['created_at']}"
 
     def active(self):
-        return not self.closed.is_set() and monotonic() < self.expiry
+        # This is also checked at the handoff under the registry lock, after
+        # the last database read. A committed edit can arrive in that gap.
+        drawing, earlier = self.facts.drawing, self.facts.earlier
+        return (not self.closed.is_set() and monotonic() < self.expiry
+                and (drawing is None or not drawing.retired.is_set())
+                and (earlier is None or earlier.drawing is None or not earlier.drawing.retired.is_set())
+                and all(not link.drawing.retired.is_set() and not link.retired.is_set()
+                        for link in self.facts.cited.values()))
 
     def _sources_current(self):
-        return (case_database.support_current(self.facts.carrier_stamps)
+        # An inherited result may be quoted up to the first successful new
+        # read. A fresh book-wide read carries no dependency on a former drawing.
+        earlier = self.facts.earlier
+        return (self.facts.drawing_current(self.case_id, self.canvas, citations=True)
+                and (earlier is None or earlier.drawing_current(self.case_id, self.canvas))
+                and case_database.support_current(self.facts.carrier_stamps)
                 and canvas_ahead.library.current(self.facts, self.case_id))
 
     def _originals_current(self, sources):
@@ -136,10 +160,23 @@ class _Task:
 
     def _current(self):
         sources = self.sources | self.inherited if self.facts.earlier else self.sources
+        # A selected link names a particular physical registration even when
+        # no raw cells were requested. Check its bytes once per file outside
+        # the registry lock, then compare the exact locations at publication.
+        links = tuple(self.facts.cited.values())
+        if links:
+            sources = sources | {link.place.source for link in links}
         if not self.active() or not self._originals_current(sources) or not self._sources_current():
             raise HTTPException(409)
         with case_database.committed(self.case_id):
             analysis_snapshot.revision(self.case_id, self.revision)
+            if links:
+                from . import original_table
+                proofs = original_table.citation_evidence(self.case_id, (link.place for link in links))
+                for link in links:
+                    if not link.evidence or proofs.get(link.place) != link.evidence:
+                        link.retired.set()
+                        raise HTTPException(409)
             if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
                     "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):
                 raise HTTPException(409)
@@ -157,7 +194,13 @@ class _Task:
                 raise HTTPException(400)
             if "question" in params:
                 self.facts.ask(params["question"][:2000])
-            if (issue := _missing_scope(self.facts)) and params["name"] in (
+            drawn, currencies, scope_issue = canvas_kept.requested_range(self.facts)
+            if params["name"] == case_database_review.QUERY_TOOL and (drawn or currencies or scope_issue):
+                # An arbitrary SQL query sees the whole case. It cannot assert
+                # that the statement membership or currency list was applied.
+                return {"content": [{"type": "text", "text": scope_issue or
+                                     "请用 case_db_summary 核对这个范围，程序会按问题指定的画布或币种筛选。"}]}
+            if (issue := _missing_scope(self.facts) or scope_issue) and params["name"] in (
                     case_database_review.EXPORT_TOOL, case_database_review.SUMMARY_TOOL, canvas_answer.ANSWER_TOOL):
                 if params["name"] == case_database_review.EXPORT_TOOL:
                     self.carried = []
@@ -276,7 +319,7 @@ class _Task:
         places = canvas_flows.located(self.case_id, [(one["source_id"], one["record_no"]) for row in found["rows"] for one in row[10]], for_office=True)
         rows = []
         for flow, when, payer, payer_account, payee, payee_account, currency, amount, summary, trade, stands, conflicted, pending in found["rows"]:
-            stamp = "" if when is None else str(when.date() if flow in found["midnight"] else when.replace(microsecond=0))
+            stamp = "" if when is None else str(when.date() if flow in found["midnight"] else when)
             rows.append([stamp, payer or "方向未定", payer_account or "", payee or "方向未定", payee_account or "", currency or "未写",
                          None if amount is None else format(amount, "f"), summary or "", trade or "",
                          "；".join(places.get((one["source_id"], one["record_no"])) or f"{one['sheet'] or ''} 第 {one['src_row']} 行" for one in stands),
@@ -290,7 +333,7 @@ class _Task:
             parts[-1].append(row)
             size += length
         self.carried = [{"rows": part, "more": at < len(parts) - 1} for at, part in enumerate(parts)]
-        return {**{key: found[key] for key in ("title", "head", "sums", "notes")}, "count": len(rows), **self.facts.called, **self.carried.pop(0)}
+        return {**{key: found[key] for key in ("title", "head", "sums", "notes", "payment_count")}, "count": len(rows), **self.facts.called, **self.carried.pop(0)}
 
     def _still_current(self):
         try:
@@ -390,11 +433,79 @@ class CanvasQueries:
     """Owned by one DesktopBoundary. Only Main gets the opaque registration id."""
     def __init__(self):
         self.tasks = {}
+        self.pending = {}
+        self.cancelled = {}  # A revoke may arrive before the request it cancels.
+        self.cancelled_through = 0
         self.prefix = None, None  # One case's questions begin alike: (case, its scope in the model's one sequence).
         self.spoken = {}  # The sessions in which an amount was named: a follow-up may mean it, after an import too.
         self.read = {}  # The last question's facts by session, for a follow-up that reads nothing more.
+        self.published = {}  # Last read's turn while any registration for that key can still publish.
         self.turns = count()  # Registration order, including queued prompts from different windows.
         self.lock = Lock()
+
+    def _prune(self, now):
+        """Under the registry lock. A worker still constructing a task counts as outstanding."""
+        self.tasks = {g: t for g, t in self.tasks.items() if t.active()}
+        self.pending = {g: r for g, r in self.pending.items() if now < r.deadline}
+        self.cancelled = {g: until for g, until in self.cancelled.items() if now < until}
+        if now >= self.cancelled_through:
+            self.cancelled_through = 0
+        outstanding = {t.key for t in self.tasks.values()} | {r.key for r in self.pending.values()}
+        self.published = {key: turn for key, turn in self.published.items() if key in outstanding}
+
+    def _revoke(self, grant):
+        with self.lock:
+            now = int(time() * 1000)
+            if task := self.tasks.pop(grant, None):
+                task.closed.set()  # Never wait for a running query when withdrawing access.
+            elif self.pending.pop(grant, None) is None and _GRANT.fullmatch(grant):
+                self.cancelled[grant] = now + _REGISTRATION_MS
+            self._prune(now)
+            if len(self.cancelled) > _TASK_LIMIT:
+                # Never evict an unexpired cancellation and admit its delayed request.
+                # Only a deadline beyond Main's maximum wait proves a later request.
+                until = self.cancelled.pop(next(iter(self.cancelled)))
+                self.cancelled_through = max(self.cancelled_through, until)
+        return {}
+
+    def _register(self, body):
+        # Bound to the case, the canvas and the revision, not to the session alone.
+        key = tuple(body[name] for name in ("caseKey", "canvasId", "sessionId", "revision"))
+        grant, deadline = body["grant"], body["deadline"]
+        with self.lock:
+            now = int(time() * 1000)
+            self._prune(now)
+            if (deadline <= max(now, self.cancelled_through) or deadline > now + _REGISTRATION_MS
+                    or grant in self.cancelled or grant in self.pending or grant in self.tasks):
+                raise HTTPException(409)
+            if len(self.tasks) + len(self.pending) >= _TASK_LIMIT:
+                raise HTTPException(503)
+            earlier = self.read.get(key)
+            reservation = self.pending[grant] = _Reservation(key, next(self.turns), deadline)
+        try:
+            # Neither database reads nor checks of retained originals may delay a revoke.
+            task = _Task(body, earlier)
+            task.key, task.turn = key, reservation.turn
+            tools = [{"name": t.name, "description": t.description, "inputSchema": t.input_schema}
+                     for t in task.tools.values()]
+            with self.lock:
+                if (self.pending.get(grant) is not reservation or time() * 1000 >= deadline
+                        or not task.active()):
+                    task.closed.set()
+                    raise HTTPException(409)
+                task.facts.spoken = key[:3] in self.spoken
+                if self.prefix[0] != task.case_key:
+                    self.prefix = task.case_key, Scope()
+                task.prefix = self.prefix[1]
+                self.tasks[grant] = task
+                del self.pending[grant]
+            return {"grant": grant, "tools": tools}
+        except BaseException:
+            with self.lock:
+                if self.pending.get(grant) is reservation:
+                    del self.pending[grant]
+                    self._prune(time() * 1000)
+            raise
 
     def consume(self, ticket):
         """One pending local request per task. No case identifiers on the wire."""
@@ -415,45 +526,21 @@ class CanvasQueries:
         method = body.get("method")
         if method == "tools/list":
             if (set(body) != {"method", "caseKey", "canvasId", "sessionId", "generation", "revision", "deadline", "grant"}
-                    or not isinstance(body["grant"], str) or not re.fullmatch(
-                        "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", body["grant"])
+                    or not isinstance(body["grant"], str) or not _GRANT.fullmatch(body["grant"])
                     or type(body["deadline"]) is not int
                     or not isinstance(body["caseKey"], str) or not re.fullmatch(r"[1-9][0-9]{0,9}-.{1,64}", body["caseKey"])
                     or not isinstance(body["canvasId"], str) or not re.fullmatch(r"0|[1-9][0-9]{0,17}", body["canvasId"])
                     or not isinstance(body["sessionId"], str) or not 0 < len(body["sessionId"]) <= 256
-                    or type(body["generation"]) is not int or body["generation"] < 1
+                    or type(body["generation"]) is not int or not 1 <= body["generation"] <= 2**53 - 1
                     or not isinstance(body["revision"], str) or not re.fullmatch("[0-9a-f]{32}", body["revision"])):
                 raise HTTPException(400)
-            # Bound to the case, the canvas and the revision, not to the session alone.
-            key = tuple(body[name] for name in ("caseKey", "canvasId", "sessionId", "revision"))
-            with self.lock:
-                earlier = self.read.get(key)
-                turn = next(self.turns)
-            task = _Task(body, earlier)
-            task.key, task.turn = key, turn
-            grant = body["grant"]
-            with self.lock:
-                # A stalled worker must not publish after Main has stopped waiting.
-                if time() * 1000 >= body["deadline"] or grant in self.tasks:
-                    raise HTTPException(409)
-                self.tasks = {key: t for key, t in self.tasks.items() if t.active()}
-                if len(self.tasks) >= 128:
-                    raise HTTPException(503)
-                task.facts.spoken = key[:3] in self.spoken
-                if self.prefix[0] != task.case_key:
-                    self.prefix = task.case_key, Scope()
-                task.prefix = self.prefix[1]
-                self.tasks[grant] = task
-            return {"grant": grant, "tools": [{"name": t.name, "description": t.description,
-                                               "inputSchema": t.input_schema} for t in task.tools.values()]}
+            return self._register(body)
         if (method not in ("tools/call", "verify", "inference", "revoke") or not isinstance(body.get("grant"), str)
                 or set(body) != ({"method", "grant"} if method != "tools/call" else {"method", "grant", "params"})):
             raise HTTPException(400)
+        if method == "revoke":
+            return self._revoke(body["grant"])
         with self.lock:
-            if method == "revoke":
-                if task := self.tasks.pop(body["grant"], None):
-                    task.closed.set()  # Never wait for a running query when withdrawing access.
-                return {}
             task = self.tasks.get(body["grant"])
         if not task:
             raise HTTPException(409)
@@ -485,14 +572,18 @@ class CanvasQueries:
                 raise HTTPException(409)
             # Another window may still own a live prompt. Let it finish without
             # rolling the session back past an answer to a later prompt.
-            previous = self.read.get(task.key)
-            if previous is not None and previous.turn > task.turn:
+            if self.published.get(task.key, -1) > task.turn:
+                if task.facts.cited:
+                    # No click from this late answer can belong to the newer read.
+                    task.closed.set()
+                    raise HTTPException(409)
                 return
             if spoken:
                 self.spoken[task.key[:3]] = True
                 while len(self.spoken) > 1024:
                     self.spoken.pop(next(iter(self.spoken)))
             if read is not None:
+                self.published[task.key] = read.turn
                 self.read.pop(task.key, None)
                 task.facts.earlier = None
                 self.read[task.key] = read
@@ -515,7 +606,12 @@ class CanvasQueries:
         except (ValueError, RecursionError):
             return await reply(400, {})
         try:
-            response = await asyncio.to_thread(self.dispatch, body)
+            # Revocation takes only the registry lock. Do not queue it behind the
+            # very workers waiting for the database or originals that it cancels.
+            if isinstance(body, dict) and body.get("method") == "revoke":
+                response = self.dispatch(body)
+            else:
+                response = await asyncio.to_thread(self.dispatch, body)
         except HTTPException as error:
             return await reply(error.status_code, {})
         except Exception:

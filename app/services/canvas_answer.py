@@ -7,6 +7,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 from decimal import Decimal
 import re
 
+from ..money import money_decimal
 from . import canvas_asked, canvas_free, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_kept, canvas_library, canvas_limits, canvas_named, case_database
 from .canvas_flows import CURRENCIES
 
@@ -14,6 +15,17 @@ ANSWER_TOOL = "case_db_answer"
 _SIGNS = "|".join(sorted(map(re.escape, {*CURRENCIES, *CURRENCIES.values()}), key=len, reverse=True))
 _MONEY = re.compile(rf"(?P<before>{_SIGNS})?\s*(?<![\w.])(?P<number>\d{{1,3}}(?:,\d{{3}})+(?:\.\d+)?|\d+(?:\.\d+)?)"
                     rf"\s*(?P<unit>万|亿|千)?\s*(?P<after>{_SIGNS})?", re.I)
+# A price needs the entire expression. Neither a search hit nor a number left after
+# stripping dates and identifiers proves the sign, currency or scale of a contract.
+_POWERS = {"十": 1, "百": 2, "千": 3, "万": 4, "十万": 5, "百万": 6, "千万": 7, "亿": 8,
+           "十亿": 9, "百亿": 10, "千亿": 11, "万亿": 12}
+_PRICE_UNIT = re.compile(rf"(?P<scale>{'|'.join(_POWERS)})?\s*+(?P<after>元人民币|人民币元|圆|{_SIGNS})?", re.I)
+_PRICE_MONEY = re.compile(
+    rf"(?P<sign>[+-])?\s*+(?:(?P<before>{_SIGNS})\s*+(?P<inner>[+-])?\s*+)?"
+    rf"(?P<number>(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?|\.\d+)\s*+{_PRICE_UNIT.pattern}整?", re.I)
+_PRICE_MARKS = str.maketrans("＋－−负，．", "+---,.")
+_FIGURE = r"[\d零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]"
+_OTHER_MONEY = re.compile(rf"(?:{_SIGNS})\s*[+-]?\s*{_FIGURE}|{_FIGURE}\s*(?:{_SIGNS}|圆|角)", re.I)
 _DATES = re.compile(r"(?:(\d{4})\s*[-年/.]\s*)?(\d{1,2})\s*[-月/]\s*(\d{1,2})\s*日?(?!\d)")
 _NOISE = re.compile(r"\d{4}\s*年(?:\s*\d{1,2}\s*月(?:份)?)?|\d{1,2}\s*月份?|\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}\s*[点时分](?:钟)?|第\s*\d+\s*[行列页项笔条]"
                     r"|\d{9,}|[A-Za-z_]+[-_]?\d[\w-]*|\d+\s*(?:天|个月|周|年|行|列|页|项|小时|号)|(?:流水号|编号|序号)\D{0,3}\d+|^\s*\d+[.、)）]\s")
@@ -23,6 +35,31 @@ SHOWN, LARGEST = 3, 100_000
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
 WORDLESS = "这次没有写文字说明。如果做过操作，结果见上面的步骤。以上不是查账结果，要查账请再问一次。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
+
+
+def price_of(expression, declarations=()):
+    """A single currency and an exact signed amount, or no proof. Scale before testing cents."""
+    match = _PRICE_MONEY.fullmatch(expression.strip().translate(_PRICE_MARKS))
+    if not match or match["sign"] and match["inner"]:
+        return None
+    marks = {mark.upper() for mark in (match["before"], match["after"]) if mark}
+    if not marks:
+        return None
+    for kind, unit in declarations:
+        declared = _PRICE_UNIT.fullmatch(unit)
+        if not declared or not declared["after"] or declared["scale"] != (match["scale"] if kind == "单位" else None):
+            return None
+        marks.add(declared["after"].upper())
+    codes = {"CNY" if mark in ("元人民币", "人民币元", "圆") else CURRENCIES.get(mark, mark) for mark in marks}
+    if len(codes) != 1:
+        return None
+    sign = match["sign"] or match["inner"] or ""
+    digits = match["number"].replace(",", "")
+    # Multiplication under Decimal's current precision may erase a nonzero remainder.
+    try:
+        return money_decimal(f"{sign}{digits}e{_POWERS.get(match['scale'], 0)}"), codes.pop()
+    except ValueError:
+        return None
 
 
 def _amounts(text):
@@ -48,6 +85,11 @@ def _amounts(text):
 
 def amounts_of(clause):
     return _amounts(_NOISE.sub(" ", _DATES.sub(" ", clause)))
+
+
+def mentions_money(clause):
+    """Even an unreadable second amount is evidence against a unique price."""
+    return bool(_OTHER_MONEY.search(clause.translate(_PRICE_MARKS)) or amounts_of(clause))
 
 
 _PAID = re.compile(r"实付|(?:转|付|打|汇|收)(?:给|了|到|过|款)|多少钱|流水")
@@ -121,12 +163,17 @@ def answer(facts, text, other=False):
     if not canvas_library.current(facts):
         return LIBRARY_CHANGED
     result = _answer(facts, text, other)
-    return result if canvas_library.current(facts) else LIBRARY_CHANGED
+    return canvas_flows.presented(facts, result) if canvas_library.current(facts) else LIBRARY_CHANGED
+
+
+def _words(text, *, markdown=False):
+    # Reference definitions, HTML and auto-links must not turn the model's words into a canvas action.
+    return re.sub("ftrow:", "ftrow：", canvas_flows.unlinked(text, markdown=markdown), flags=re.I)
 
 
 def _answer(facts, text, other):
     """`other`: the person asked for more than the books, or the model did more, such as a file or a reminder."""
-    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    cited, text = {int(number) for number in _CITED.findall(text)}, _words(_CITED.sub("", text)).strip()
     if other and text and canvas_claims.file_work(facts):
         # The books were looked at on the way, for nothing the person asked.
         return text + "\n\n以上不是查账结果。" + ("另外查到的流水和资料没有列出，可以单独再问。" if facts.used else "")
@@ -141,39 +188,67 @@ def _answer(facts, text, other):
     if _CHAT.fullmatch(facts.question) and not facts.pieces:
         return text
     if facts.earlier and not other:
-        return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。\n\n" + _results(facts.earlier, set())
+        # A retained result is history. Its references belong to the answer
+        # that published them, even when this question has the same session.
+        history = _results(facts.earlier, set())
+        shown = _words(history, markdown=True)
+        note = "原件位置仅作历史记录，请重新查账后再打开原件。" if history != shown else ""
+        return "这一问没有重新查账，没有得到新的答复。下面是上一次查到的结果。" + note + "\n\n" + shown
     return text + "\n\n以上内容没有查本案流水，不能当作查账结果。"
 
 
 def beside(facts, holds, text):
     if not canvas_library.current(facts):
         return LIBRARY_CHANGED
-    result = _beside(facts, holds, text)
-    return result if canvas_library.current(facts) else LIBRARY_CHANGED
+    result = _beside(facts, _words(holds), text)
+    return canvas_flows.presented(facts, result) if canvas_library.current(facts) else LIBRARY_CHANGED
 
 
 def _beside(facts, holds, text):
     """The contents of the files that were made, then what else was read, without what was read for a file, then the model's words."""
-    cited, text = {int(number) for number in _CITED.findall(text)}, canvas_flows.unlinked(_CITED.sub("", text)).strip()
+    cited, text = {int(number) for number in _CITED.findall(text)}, _words(_CITED.sub("", text)).strip()
     results = _results(facts, cited, True) if facts.used or facts.unfinished or facts.unread else NOTHING
     return "\n\n".join(filter(None, [holds, results != NOTHING and results, text and f"**其他部分**（不是查账结果）\n\n{text}"]))
 
 
 # People write what they like there. It says neither what was paid nor which way, nor what it was for.
 _REMARK = "摘要、备注多由办理转账的人自行填写，只作线索，不能证明钱的实际用途，也不改变流水登记的金额、币种和收付方向。"
+_BY_SUMMARY = "按摘要查的，摘要没有写这些字的流水不在内。"
 
 
 OTHER = "以下是另外查到的，和问话的条件没有全部对上，不能当作对问话的回答。"
 
 
 def _listed(block):
-    return re.findall(r"\]\(ftrow:(\d+)\)", block)
+    return canvas_flows.listed_flows(block)
 
 
 def _many(block):
     """How many payments a result counts, or None where it does not say."""
     many = re.search(r"共 (\d+) 笔", block)
     return int(many[1]) if many else None
+
+
+def _linked_rows(block):
+    for line in block.splitlines():
+        if line.startswith("| "):
+            for flow in _listed(line):
+                yield flow, [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+
+
+def _memo_result(block, clue):
+    """A substring hit can be part of a larger number or refer to another item."""
+    if block.startswith(canvas_flows.NONE):
+        return block + "\n\n" + _REMARK
+    item = clue["item"] or ""
+    if item in ("款项", "转账", "流水"):
+        item = ""
+    wanted = {item + clue["word"], clue["word"] + item}
+    rows = [cells for _, cells in _linked_rows(block)]
+    unique = (_many(block) == 1 and len(rows) == 1 and len(rows[0]) == len(canvas_flows.LINE)
+              and re.sub(r"\s", "", rows[0][canvas_flows.LINE.index("摘要")]) in wanted)
+    warning = "" if unique else "仅凭摘要不能确定所问的是哪一笔。以下是按字样查到的流水，请核对原件。\n\n"
+    return warning + block + "\n\n" + _REMARK + _BY_SUMMARY
 
 
 def _condition(block):
@@ -186,13 +261,10 @@ def _twice(blocks):
     """The payments listed in more than one result: a reader may take them for several."""
     places, numbers = {}, {}
     for at, block in enumerate(blocks):
-        for line in block.splitlines():
-            if line.startswith("| "):
-                cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
-                for flow in re.findall(r"\]\(ftrow:(\d+)\)", line):
-                    places.setdefault(flow, set()).add(at)
-                    if len(cells) == len(canvas_flows.LINE) and cells[6] != "未写":
-                        numbers[flow] = cells[6]
+        for flow, cells in _linked_rows(block):
+            places.setdefault(flow, set()).add(at)
+            if len(cells) == len(canvas_flows.LINE) and cells[6] != "未写":
+                numbers[flow] = cells[6]
     again = [flow for flow, some in places.items() if len(some) > 1]
     if not again:
         return ""
@@ -204,7 +276,13 @@ def _results(facts, cited, held=False):
     asked what came in and what went out, it may well name one of the two. What is left out is named."""
     numbered = canvas_asked.of_numbers(facts)
     if facts.settled:
-        return "\n\n".join(one for one in facts.blocks if one in facts.settled)
+        settled = [one for one in facts.blocks if one in facts.settled]
+        if clue := canvas_asked.memo(facts):
+            if len(settled) != 1 or not any(one.block == settled[0] and one.given.get("summary") == clue["word"]
+                                            for one in facts.searches):
+                return NOTHING
+            return _memo_result(settled[0], clue)
+        return "\n\n".join(settled)
     if facts.only and numbered:
         # Nothing but this payment was asked for. Whatever else was searched says nothing of it.
         return "\n\n".join(_whole(numbered, facts))
@@ -281,7 +359,7 @@ def _results(facts, cited, held=False):
     listed = any("| 摘要 |" in one for one in blocks)
     if by_word or listed and (any("摘要含“" in one or "| 摘要 | 付款方" in one for one in blocks) or re.search(
             "摘要|备注|附言|借|退", facts.question) or canvas_flows._REPAID.search(facts.question)):
-        said.append(_REMARK + ("按摘要查的，摘要没有写这些字的流水不在内。" if by_word else ""))
+        said.append(_REMARK + (_BY_SUMMARY if by_word else ""))
     said += filter(None, (not whole and canvas_hours.told(facts), not whole and canvas_limits.told(facts), blocks and facts.books and canvas_dates.beyond(facts.question, *facts.books)))
     if unapplied or facts.everything and canvas_free.narrower(facts) and not blocks:
         said.insert(0, f"没有按“{unapplied or canvas_free.narrower(facts)}”筛选，所以没有列出流水。请写成具体日期再问，如 6月1日到6月15日。" if not blocks else f"以上没有按“{unapplied}”筛选。")
@@ -289,6 +367,11 @@ def _results(facts, cited, held=False):
         said.append("模型自己写的一次查询漏掉了首日或末日的流水，那次的结果没有列出。")
     if facts.late:
         said.append("资料里写到的编号、对方和金额没有在流水里全部查完。")
+    if left and canvas_library.selected_items(facts, blocks):
+        # Only an unasked summary is redundant here. A query by the
+        # question's own words, an omitted quote or a free query survives.
+        unrelated = {one.block for one in facts.searches if one.block in aside and canvas_claims.unasked(facts, one.block)}
+        left = [one for one in left if one not in unrelated]
     if left:
         said.append(f"另有 {len(left)} 项查到的结果没有列出：" + "；".join(map(_condition, left)) + "。可以单独再问。")
     if again := _twice(blocks):
@@ -314,4 +397,10 @@ def _results(facts, cited, held=False):
     if facts.nothing and (not (shown and facts.found()) or any(canvas_free.unanswered(facts, one, shown) for one in facts.lost)):
         said.append("另有一次查询没有查到流水，那次的条件可能与问题不符。" if shown else
                     "这次查询没有查到流水，但查询的条件可能与问题不符，不能说明没有这样的流水。请换个说法再问。")
-    return "\n\n".join(filter(None, [facts.against, canvas_kept.said(words, blocks) if blocks else "", *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING
+    claim = facts.against
+    if (claim.startswith(canvas_claims.TITLE) and facts.agreed and facts.agreed.open
+            and canvas_library.contracts(facts.question) == [facts.agreed.number] and canvas_library._PRICE.search(facts.question)):
+        # A separately reported payment cannot stand in for an unproved numbered
+        # price. Keep the original quotes and the ledger, without that verdict.
+        claim = "资料里另有收付记载，不能用来确定这份合同的价款。请对照下列原文和流水。"
+    return "\n\n".join(filter(None, [claim, canvas_kept.said(words, blocks) if blocks else "", *(most.values() if blocks else ()), *blocks, canvas_library.compared(facts), *said])) or NOTHING

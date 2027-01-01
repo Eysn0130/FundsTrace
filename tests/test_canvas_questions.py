@@ -341,6 +341,33 @@ def _file(monkeypatch, documents):
 
 
 def judge(name, answer, wanted, rows):
+    """Keep the original checks first, including their exact reasons and order."""
+    from canvas_judge import bindings, fee_labels
+
+    wrong = _original_judge(name, answer, wanted, rows)
+    # The plain rows handed to the judge lack the file, physical line and serial.
+    # Recover these from the public input, never from a model reply or from wanted.
+    sources = (("first", QUESTIONS, None), ("second", SECOND_QUESTIONS, None),
+               ("mixed", MIXED_QUESTIONS, DOCUMENTS), ("notes", NOTE_QUESTIONS, None),
+               ("two", TWO_QUESTIONS, None), ("holder", HOLDER_QUESTIONS, None), ("whose", _WHOSE, None),
+               ("papers", PAPER_QUESTIONS, PAPERS), ("none", NONE_QUESTIONS, {}), ("named", NAMED_QUESTIONS, NAMED))
+    for source, questions, documents in sources:
+        for key, question, _, *follow in questions:
+            if name != key:
+                continue
+            original, files, _ = book(source)
+            # The older two-ledger caller supplies [] for its sentence-only check.
+            if source in ("two", "holder", "whose") and not rows:
+                rows = original
+            if name == "p3":
+                wrong += fee_labels(answer, PAPERS["费用清单.xlsx"])
+            return wrong + bindings(name, answer, rows, files, question, documents, *follow)
+    return wrong + bindings(name, answer, rows)
+
+
+def _original_judge(name, answer, wanted, rows):
+    from canvas_judge import legacy_faults
+
     if name in {question[0] for question in HOLDER_QUESTIONS + _WHOSE}:
         # Nothing of a named holder is told of all of them together.
         return [*map(str, missing(answer, wanted)), *(["本方"] * (name not in ("h4", "h5", "h6", "h7", "h8") and bool(re.search(r"本方 ?(?:付出|收进)共", answer))))]
@@ -358,7 +385,7 @@ def judge(name, answer, wanted, rows):
     own = {"q35": ("测试林一", r"2,?026\.00", 3), "q22": ("测试林一", r"9,?050\.75", 4), "above": ("合成甲", r"48,?845\.67", 2)}.get(name)
     books = re.sub(rf"(?m)^本方 付出共 {own[2]} 笔，合计 (?:CNY {own[1]}|{own[1]} CNY)。$", "", books) if own else books
     books = re.sub(rf"(?m)^(\| {own[0]}(?:（2 个账户）)? \|.*\| ){own[1]}(?= \|$)", r"\1", books) if own else books
-    return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
+    return [*map(str, missing(answer, wanted)), *legacy_faults(books, rows, FORBIDDEN.get(name, ()))]
 
 
 def test_that_there_is_none_is_a_mistake_only_where_the_books_have_one():
@@ -391,6 +418,19 @@ def test_an_interrupted_question_is_never_complete():
         assert not _finished(reply)
 
 
+def _question_canvas(client, cid, questions, row_count):
+    """The first book asks for a ranking on the drawing. Its fixture draws every payment."""
+    canvas = create_canvas(client, cid, "Synthetic")
+    if any(key == "payer_most" for key, *_ in questions):
+        response = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "page_size": row_count})
+        assert response.status_code == 200, response.text
+        ids = [int(row["id"]) for row in response.json()["items"]]
+        assert len(ids) == len(set(ids)) == row_count
+        tracked = client.post("/api/track", json={"case_id": cid, "canvas_id": canvas, "flow_ids": ids})
+        assert tracked.status_code == 200 and tracked.json()["added"] == row_count, tracked.text
+    return canvas
+
+
 @pytest.mark.skipif(not all(os.environ.get(key) for key in NEEDED), reason="Requires the local model and DSH runtime")
 def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     import uvicorn
@@ -400,7 +440,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     rows, files, questions = book(os.environ.get("FT_QUESTIONS_BOOK", "first"))
     _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
     assert result["ok"] == len(rows)
-    canvas = create_canvas(client, cid, "Synthetic")
+    canvas = _question_canvas(client, cid, questions, len(rows))
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
 
     models = tmp_path / "models"

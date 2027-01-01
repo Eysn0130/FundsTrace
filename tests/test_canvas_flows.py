@@ -798,9 +798,22 @@ def test_who_paid_the_most_of_all_is_told_from_whom_one_side_paid(question, side
 
 
 @pytest.mark.parametrize("money", [{"payer": "本方"}, {"payee": "本方"}, {}])
-def test_who_paid_the_most_is_answered_first_and_over_both_sides(ask, money):
+@pytest.mark.parametrize("on_canvas", [False, True])
+def test_who_paid_the_most_is_answered_first_and_over_both_sides(ask, money, client, on_canvas):
     asked = ask()
-    asked.facts.ask("画布上谁付出的钱最多？")
+    if on_canvas:
+        # The scope is explicit. Verify an empty drawing first, then use
+        # the same real tracking action as the populated practice book.
+        empty = ask()
+        empty.facts.ask("画布上谁付出的钱最多？")
+        empty(**money, by="对方")
+        assert "当前画布上没有流水" in empty.answer("")
+        selected = client.get(f"/api/v1/cases/{asked.case}/flows", params={"page_size": len(ROWS)}).raise_for_status()
+        ids = [int(item["id"]) for item in selected.json()["items"]]
+        assert len(ids) == len(ROWS)
+        assert client.post("/api/track", json={"case_id": asked.case, "flow_ids": ids}).raise_for_status().json()["added"] == len(ROWS)
+        asked = ask()
+    asked.facts.ask("画布上谁付出的钱最多？" if on_canvas else "谁付出的钱最多？")
     asked(**money, by="对方")
     asked(**money, by="对方")
     for peer in ("合成丁", "合成戊咨询", "合成乙商贸"):
@@ -815,7 +828,8 @@ def test_who_paid_the_most_is_answered_first_and_over_both_sides(ask, money):
     assert second == OWN[1] == dollars[0]
     for cited in ("", "[[R3]]"):
         said = asked.answer(cited)
-        assert said.startswith(f"不分本方对方，本案全部流水里付出最多的是 **{first}，CNY {most:,.2f}；{OWN[1]}，USD {dollars[1]:,.2f}**。本方中付出最多的是 {second}，CNY {less:,.2f}；")
+        scope = "当前画布上" if on_canvas else "本案全部流水里"
+        assert said.startswith(f"不分本方对方，{scope}付出最多的是 **{first}，CNY {most:,.2f}；{OWN[1]}，USD {dollars[1]:,.2f}**。本方中付出最多的是 {second}，CNY {less:,.2f}；")
         assert said.count("付出最多的是 **") == 1
     asked = ask()
     asked.facts.ask("谁付给他的钱最多？")

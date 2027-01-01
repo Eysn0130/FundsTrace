@@ -10,7 +10,7 @@ from decimal import Decimal
 import re
 import unicodedata
 
-from . import canvas_dates, canvas_guard, canvas_hours, canvas_limits, canvas_named
+from . import canvas_asked, canvas_dates, canvas_guard, canvas_hours, canvas_limits, canvas_named, canvas_sums
 
 _PERSON, _REMARK = 0xE000, 0xE800  # The names and the summaries of the books, one letter each.
 N, S = "[\ue000-\ue7ff]", "[\ue800-\uefff]"
@@ -93,7 +93,8 @@ _IN = re.compile(r"收(?!款?[方人]|据)|入账|进账|(?<!收)进(?!行|出)|
 _SIDE_NAMES = re.compile("[收付]款?(?:方|人|账[号户]|单位)|对方|支付宝")
 _TO_ME = rf"{_OWN}(?![看查列说找导算统数理排整讲弄拉调核做写发]|过[一目]|汇总)"
 
-_NOT = r"除了|除去|除开|除掉|除|去掉|剔除|排除|扣除|扣掉|刨去|刨掉|撇开|抛开|不算上?|不含|不包括|不包含|不要|不计|不看|别算"
+_NOT = canvas_asked._EXCLUDE
+_IDENTIFIER = re.compile(r"(?<![A-Za-z0-9_-])\d{1,60}(?![A-Za-z0-9_-])")
 _ITEM = rf"(?:{_OWN}?[付转打汇]?[给和跟]?)(?P<items>[^{_STOP}]+?)"
 _EXCEPT = [re.compile(shape) for shape in (
     rf"(?:{_NOT}){_ITEM}(?:以外|之外|(?<![往对])外)(?:的|，|,)?", rf"(?:{_NOT}){_ITEM}(?:的话|(?:的|那[几些]?笔的?)?(?=[{_STOP}]|还|其他|其它|别的|剩|$))",
@@ -123,9 +124,11 @@ class Ask:
         self.held.setdefault(one.kind, []).append(one)
 
 
-def books(facts, names, remarks):
+def books(facts, names, remarks, db):
     """Keeps the names and summaries of the books that the question may mean. `names`: [(name, whether it is the case's own)]"""
-    plain = _even(facts.question)[:300]
+    question = canvas_asked.book_words(facts)
+    claims = list(canvas_asked.accounts(question))
+    plain = _even(canvas_asked.without_accounts(question) if claims else facts.question)[:300]
     parts = {plain[at:at + size] for size in range(2, 21) for at in range(len(plain) - size + 1)}
     own, found = {name for name, mine in names if mine}, {}
     for name, _ in names:
@@ -141,6 +144,20 @@ def books(facts, names, remarks):
                 found.setdefault(one, set()).add(name)
     longest = {word: called for word, called in found.items() if not re.fullmatch("(?:周|星期|礼拜)[一二三四五六日天]", word) and len(called) <= 3 and not any(word != other and word in other and len(more) <= 3 for other, more in found.items())}
     facts.known = {word: sorted(called) for word, called in longest.items()}
+    # An exclusion may name the account itself. Keep the printed digits (including leading
+    # zeros) instead of treating them as an amount or expanding them to a merchant name.
+    if re.search(rf"{_NOT}|以外|之外", plain):
+        for match in _IDENTIFIER.finditer(plain):
+            if canvas_sums.account_number(match[0]) and canvas_sums.identifiers(db, match[0]):
+                facts.known[match[0]] = [match[0]]
+    # With just the explicit accounts, the direction is settled before Office
+    # looks for names. A withdrawn account will not be in that name index.
+    roles, issue = canvas_asked.account_scope(question)
+    if roles and not issue and roles.keys() <= {"payer", "payee"} and not facts.known:
+        facts.ways = {side: [value] for side, value in roles.items()}
+        facts.objected.add("pair")
+    for claim in claims:
+        facts.known[_even(claim.words)] = [claim.value]
     facts.holders = own
     facts.remarks = [one for one in remarks if len(one) > 1]
 
@@ -175,11 +192,19 @@ def _amount(text):
 
 
 def _people(facts, names, value, words):
+    if isinstance(value, canvas_sums.AccountNumber):
+        def exact(one, side=None):
+            return any(one.given.get(key) == value for key in ((side,) if side else ("payer", "payee", "party")))
+        return Condition("people", words, exact, {"party": value})
     others = {*facts.parties, *facts.own} - {value, *names}  # 王五金 is not 王五 where the books have both.
 
     def fits(one, side=None):
         said = [str(one.given[key]) for key in ((side,) if side else ("payer", "payee", "party")) if key in one.given]
-        return any(value in said_one or any(said_one in name or name in said_one for name in names) or re.fullmatch(r"[\d*]{4,}", said_one) for said_one in said if said_one != "本方" and said_one not in others)
+        # A number printed on another live account does not prove this
+        # person's scope. Have the caller resolve it to the requested name
+        # or ask for that name again, even when the number looks complete.
+        return any(value in person or any(person in name or name in person for name in names)
+                   for person in said if person and person != "本方" and person not in others)
     return Condition("people", words, fits, {"party": value})
 
 
@@ -304,7 +329,17 @@ def _clause(facts, clause, first):
         nonlocal text
         text = text[:match.start()] + mark + text[match.end():]
 
-    for number in facts.numbers:
+    # Protect a labelled account even when a printed trade number or a memo has the same text.
+    for word in sorted(facts.known, key=len, reverse=True):
+        names = facts.known[word]
+        if names and isinstance(names[0], canvas_sums.AccountNumber):
+            while match := re.search(re.escape(word), text):
+                take(match, chr(_PERSON + len(people)))
+                people.append((word, names))
+    printed = facts.numbers
+    if not printed and (number := canvas_asked.printed_number(facts, _file(facts))):
+        printed = [number]
+    for number in printed:
         for match in [*re.finditer(rf"(?<![A-Za-z0-9]){re.escape(number)}(?![A-Za-z0-9])", text, re.I)][::-1]:
             take(match)
             ask.numbers = True
@@ -354,7 +389,7 @@ def _clause(facts, clause, first):
             words = shown(match[0]).strip("，,的")
             # 周二以外的本方账户付了多少 leaves out an account that pays, not every payment with 周二 in it.
             # So may 不算周二 where 周二 is the case's own side, unless somebody else is named: 吴三付给周二以外的人多少.
-            mine = any(name in facts.own for _, some in who for name in some) and not re.search(N, text[:match.start()] + text[match.end():])
+            mine = any(name in facts.own and not isinstance(name, canvas_sums.AccountNumber) for _, some in who for name in some) and not re.search(N, text[:match.start()] + text[match.end():])
             if left or mine or not (who or what) or re.match(f"的?(?:{_OWN})?的?(?:账户|账号|户头|卡)", text[match.end():]):
                 ask.unread.append(words)
             else:
@@ -505,8 +540,13 @@ def _clause(facts, clause, first):
     while match := _COIN.search(text):
         coins.append((match[0], _COINS[match[0].upper()]))
         take(match)
+    requested = tuple(sorted({code for _, code in coins}))
     for word, code in coins:
-        ask.add(Condition("currency", word, lambda one, code=code: _COINS.get(str(one.given.get("currency", "")).upper()) == code or len({some for _, some in coins}) > 1 and "currency" not in one.given, {"currency": code}))
+        def fits(one, code=code):
+            if len(requested) > 1:
+                return one.currencies == requested
+            return _COINS.get(str(one.given.get("currency", "")).upper()) == code
+        ask.add(Condition("currency", word, fits, {"currency": code}))
     for by, shape in _BY:
         if match := shape.search(text):
             if by == "对方":
@@ -667,12 +707,24 @@ _REFERS = re.compile("其中|这些|那些|上面|刚才|以上这|呢$|^那|同
 
 # 收据.xlsx 里付了多少 asks of what is in the file. 对照收据.xlsx and 保存为 收据.xlsx do not.
 _OF_FILE = re.compile(r"(?:^|[,，。？！；?!;\s]|在|从|查|看|[按据]|问)文件\s*(?:[里中内上]面?的?|的)?[^,，。？！；?!;]{0,8}?(?:[付收转花]|支出|收入|进出|几笔|多少|第[\d一二三四五六七八九十]+[行条笔])")
+_CONTENTS = re.compile(r"""[”"》」』’']?\s*(?:[里中内上]面?的?|的|[，,:：](?=\s*(?:交易|流水|[收付款]*[账帐][户号])))\s*"""
+                       r"""[^,，。？！；?!;]{0,8}?(?:流水|交易|明细|往来|付|收|转|花|支出|进出|几笔|多少|[账帐][号户]|卡号)""")
+
+
+def explicit_files(facts):
+    """Files expressly limiting a ledger search, including a direct export with no printed number."""
+    files = {name.upper(): name for name, after in canvas_asked.input_files(facts) if _CONTENTS.match(after)}
+    return list(files.values())
 
 
 def _file(facts):
     """The one file of the books a question names, or None."""
-    held = {name.upper(): name for name in facts.sources if name.upper() in facts.pieces}
-    return [*held.values()][0] if len(held) == 1 == len({piece for piece in facts.pieces if re.search(r"\.[A-Z][A-Z0-9]{1,4}$", piece) and not piece.startswith("文件")} | held.keys()) else None
+    files = {name.upper() for name, _ in canvas_asked.input_files(facts)}
+    if len(files) == 1:
+        if not facts.pieces:
+            # The general reader left a possible account spelling in the sentence.
+            return next(iter(explicit_files(facts)), None)
+        return next((name for name in facts.sources if name.upper() in files), None)
 
 
 _ALL_DEALINGS = re.compile(r"(?:本案|全案|本方|全部账户|所有账户)的?(?:所有|全部|全部的)?(?:往来|来往|收支|流水|交易)(?:记录|明细)?")
@@ -696,14 +748,19 @@ def read(facts):
     """[Ask] for each sentence of the question that asks for something, or [] where there is nothing to hold to."""
     from .canvas_answer import of_documents
     file = _file(facts)
-    if not facts.question or facts.only or facts.pieces and not file or not facts.books or not all(facts.books):
+    if not facts.question or facts.only or not facts.books or not all(facts.books):
         return []
+    if facts.pieces and not file:
+        # A destination by itself cannot cancel an exclusion. Other paths or
+        # documents may concern a different question about the books.
+        if facts.documents or not re.search(rf"{_NOT}|以外|之外", facts.question) or not canvas_asked.only_outputs(facts):
+            return []
     papers = any(not one.startswith("**本案知识库里还没有资料**") for one in facts.documents)
     found = []
-    for clause in _clauses(facts):
+    for clause in _clauses(facts, file):
         ask = _clause(facts, clause, True)
         if file:
-            ask.add(Condition("file", file, lambda one: bool(said := str(one.given.get("file", "")).casefold()) and (said in file.casefold() or file.casefold() in said), {"file": file}))
+            ask.add(Condition("file", file, lambda one: str(one.given.get("file", "")).casefold() == file.casefold(), {"file": file}))
         if papers:
             # Of the other words nobody knows whether they speak of the paper.
             when = re.search(f"[^{_STOP}]{{0,10}}?(?:以后|之后|以前|之前|期间|的时候|那天|当天|前后)", clause)
@@ -785,10 +842,11 @@ def _things(facts, clause):
     return [clause]
 
 
-def _clauses(facts):
+def _clauses(facts, file):
     """Its sentences, and the parts of one that each ask of their own time or person: 5月付了多少，6月收了多少."""
     clauses = []
-    for clause in re.split("[?;!。]", unicodedata.normalize("NFKC", facts.question)):
+    question = _ledger_words(facts, file)
+    for clause in re.split("[?;!。]", unicodedata.normalize("NFKC", question)):
         clause = _even(clause).strip(_STOP)
         if clause and clauses and not _ASKS.search(clause):
             clauses[-1] += "," + clause  # 哪一笔？人民币的 only adds to the question before it.
@@ -808,8 +866,75 @@ def _clauses(facts):
             yield clause
 
 
+def _ledger_words(facts, file):
+    """Apply the same mask when reading the conditions and when checking the remaining numbers."""
+    names = [name for name, _, output in canvas_asked._files(facts) if output]
+    if file:
+        names.append(file)
+    return canvas_asked.book_words(facts, names)
+
+
+_DRAWING = re.compile(r"(?:画布|(?<!上)图)(?:上(?!图)|内|中|里)|当前画布|已上图")
+_COIN_LIST = re.compile(rf"(?<![A-Za-z])(?:{_COIN.pattern})(?:(?:以及|或者|[和及与或、,，/])(?:{_COIN.pattern}))+(?![A-Za-z])", re.I)
+
+
+def requested_range(facts):
+    """A drawing and a closed list of currencies apply to the entire sum.
+
+    Read only the user's words. A destination name, a quoted memo and a
+    second clause giving its own directions must not become query filters.
+    """
+    text = re.sub(r"\s+", "", canvas_asked.book_words(facts))
+    text = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"', "", text)
+    drawing = bool(_DRAWING.search(text))
+    if drawing and re.search(r"(?:不在|未在|除去|不限于|排除|之外的|不算)(?:当前)?(?:画布|图)|(?:画布|图)(?:上|中|内|里)?(?:以外|之外|外的)", text):
+        return False, (), "请明确要查询当前画布内的流水，还是整个案件。"
+    lists = list(_COIN_LIST.finditer(text))
+    if not lists:
+        return drawing, (), ""
+    match = lists[0]
+    before, after = text[:match.start()], text[match.end():]
+    if (len(lists) != 1 or _COIN.search(before) or _COIN.search(after)
+            or re.search(r"(?:不要|除了?|非|不看|不含|排除|不算|不是)$", before)
+            or re.match(r"(?:除外|以外|之外|不算|不要)", after)):
+        return drawing, (), "币种和统计范围需要分别核对，请明确要计入的币种。"
+    if re.match(r"的?(?:也|都|一起|一并)?(?:算上|算在内|包括在内|包含在内|在内)", after):
+        return drawing, (), ""
+    return drawing, tuple(sorted({_COINS[word.upper()] for word in _COIN.findall(match[0])})), ""
+
+
+def _explicit_conditions(facts, given):
+    """Bind the selection before recording the conditions used for the answer and Office."""
+    from .canvas_flows import Refused
+    roles, issue = canvas_asked.account_scope(canvas_asked.book_words(facts))
+    issue = issue or canvas_asked.file_issue(facts)
+    if issue:
+        raise Refused(issue)
+    if file := given.get("file"):
+        if canvas_asked.only_outputs(facts) and any(name.casefold() == file.casefold() for name, _, _ in canvas_asked._files(facts)):
+            given = {key: value for key, value in given.items() if key != "file"}
+        elif number := canvas_asked.printed_number(facts, file):
+            given = {**given, "trade_no": number}
+    if not roles:
+        return given
+    given = dict(given)
+    excluded = roles.pop("without", ())
+    for side, value in roles.items():
+        if side == "party":
+            side = next((key for key in ("payer", "payee") if given.get(key) == value), side)
+        if side != "party" and given.get("party") == value:
+            del given["party"]
+        if side in given and given[side] != value:
+            raise Refused(f"查询条件与指定账号“{value}”不符，请按原问题核对收付双方。")
+        given[side] = value
+    if excluded:
+        given["without"] = excluded
+    return given
+
+
 def complete_month(facts, given):
-    """Use the same single calendar month in summaries and files, even if the model omitted it."""
+    """Complete explicit conditions before recording the search for either a summary or a file."""
+    given = _explicit_conditions(facts, given)
     if (not re.search(r"上个?月", facts.question) or facts.pieces
             or {"when", "trade_no", "original", "file"} & given.keys()):
         return given
@@ -829,9 +954,13 @@ def complete_month(facts, given):
 
 def without(facts, given):
     """The conditions, without those whom the question leaves out."""
-    if not facts.question or facts.pieces or {"trade_no", "file", "original"} & given.keys():
+    if not facts.question or {"trade_no", "original"} & given.keys():
         return given
-    if _whole_book(facts, given):
+    # Apply exclusions inside the ledger file actually requested. A reference to
+    # another document or a separate search of a different file is not that request.
+    if (facts.pieces or "file" in given) and (_file(facts) or "").casefold() != given.get("file", "").casefold():
+        return given
+    if not facts.pieces and _whole_book(facts, given):
         return {key: value for key, value in given.items() if key != "party"}
     asks = [ask for ask in read(facts) if ask.held]
     if len(asks) != 1 or not (leaves := asks[0].held.get("without")):
@@ -839,7 +968,7 @@ def without(facts, given):
     if len(leaves) > 1 and (asks[0].unread or not re.search(r"(?:还要|再|同时|并且?)(?:去掉|扣除|排除|不(?:含|算|包括))", facts.question)
                             or re.search("或者?|还是|分别|另(?:一|做|列)", facts.question)):
         return given  # Two different lists may be intended. They must not be combined.
-    names = tuple(dict.fromkeys(name for one in leaves for name in one.names))
+    names = tuple(dict.fromkeys([*given.get("without", ()), *(name for one in leaves for name in one.names)]))
     remarks = tuple(dict.fromkeys(word for one in leaves for word in one.remarks))
     if any(str(given.get(key, "\n")) in name or name in str(given.get(key, "\n")) for key in ("payer", "payee", "party") for name in names):
         return given  # What the one left out was paid may be looked at by itself.
@@ -1069,7 +1198,7 @@ def told(facts):
     if exact and whole:
         # Read once more by something that does not know how it was read.
         said = "".join(map(str, words))
-        words += [word for word in canvas_guard.numbers(facts.question, [*facts.known, *facts.weekdays, *facts.remarks, *facts.own], [one for one in searches if one.block in exact])
+        words += [word for word in canvas_guard.numbers(_ledger_words(facts, _file(facts)), [*facts.known, *facts.weekdays, *facts.remarks, *facts.own], [one for one in searches if one.block in exact])
                   if word not in said and canvas_dates._digits(word) not in canvas_dates._digits(said)]
         # 四位 and 位数 are 四位数.
         words = [next((other + word[1:] for other in words if type(word) is str and type(other) is str and other != word and other[-1:] == word[:1]

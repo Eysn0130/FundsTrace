@@ -67,3 +67,75 @@ def test_a_ledger_question_or_a_missing_original_never_turns_into_a_quotation():
     assert not canvas_library.titled(_known(lines[:1], lines[1:]), "设备款是多少钱？付款总额是多少？")[1]
     known.all[0][0]["unavailable"] = True
     assert not canvas_library.titled(known, "设备款是多少钱？付款总额是多少？")[1]
+
+
+@pytest.mark.parametrize("qualification", [
+    "上述清单作废，调整后的装卸费为40.00元，结算总计为170.00元。",
+    "以上无效。", "原数不再执行。", "本页仅供参考。", "上述报价自下月起施行。",
+    "本表价格均以千元为单位。", "装 卸 费 调整为 38 元。", "减免 10 元", "更正 170 元",
+    "调整后结算总计 170.00 元。", "第二批", "实际执行新标准 40.00 元",
+    "新应付费 40.00 元", "更正价款 170.00 元", "另有装车费 50 元",
+])
+def test_a_price_selection_never_drops_a_qualification_elsewhere_on_the_sheet(qualification):
+    items = ["装卸费 20.00 元。", "结算总计 150.00 元。"]
+    for at in range(3):
+        known = _known([*items[:at], qualification, *items[at:]])
+        assert not canvas_library.titled(known, "装卸费多少钱，结算总计是多少？")[1]
+
+
+@pytest.mark.parametrize("title", ["旧版明细.xlsx", "报价草案.xlsx", "原清单（已作废）.xlsx", "明细-暂定.xlsx"])
+def test_a_superseded_file_cannot_answer_an_unqualified_price_question(title):
+    known = _known(["装卸费 20.00 元", "结算总计 150.00 元"])
+    known.all[0][0]["name"] = title
+    assert not canvas_library.titled(known, "装卸费多少钱，结算总计是多少？")[1]
+
+
+def test_a_second_document_can_deny_the_first_prices_without_repeating_a_line_label():
+    known = _known(["装卸费 20.00 元", "结算总计 150.00 元"], ["通知：本次装卸费调减到 10 元。"])
+    assert not canvas_library.titled(known, "装卸费多少钱，结算总计是多少？")[1]
+
+
+@pytest.mark.parametrize("pieces", [
+    ["费用清单\n设备押金 3,000.00 元。费用合计 9,750.50 元。上述清单作", "废。"],
+    ["费用清单\n设备押金 3,000.00 元\n费用合计 9,750.50 元", "备注。前两项以另页为准。"],
+    ["费用清单\n设备押金 3,000.00 元\n费用合计 9,750.50 元\n设备押金 3,000.00 元\n费用合计 9,750.50 元"],
+])
+def test_implicit_price_answers_recheck_the_original_chunks_before_quoting(told, monkeypatch, pieces):
+    _file(monkeypatch, {"费用清单.xlsx": pieces})
+    _, text = told("设备押金是多少钱？费用合计是多少？", {"summary": "设备押金"})
+    assert "3,000.00" not in text and "9,750.50" not in text, text
+
+
+def test_one_unchanged_price_in_a_second_chunk_is_not_a_second_schedule(told, monkeypatch):
+    shared = "设备押金 3,000.00 元\n运费 6,750.50 元"
+    _file(monkeypatch, {"费用清单.xlsx": ["费用清单\n" + shared, shared + "\n费用合计 9,750.50 元"]})
+    _, text = told("设备押金是多少钱？费用合计是多少？", {"summary": "设备押金"})
+    assert "3,000.00" in text and "9,750.50" in text, text
+
+
+@pytest.mark.parametrize("notice,chunks", [
+    ("撤销通知.docx", ["《费用清单.xlsx》已作废，所有收费项目无效。"]),
+    ("告知书.docx", ["费用清单．XLSX", "不再适用。"]),
+    ("补充协议.docx", ["价格另行确定。详见《费用清单》。"]),
+    ("作废通知.pdf", ["涉及文件", "《费 用 清 单.xlsx》"]),
+    ("修订版.pdf", ["《费用清", "单.xlsx》的收费标准改为另一标准。"]),
+])
+def test_another_published_file_can_qualify_the_schedule_by_name(told, monkeypatch, notice, chunks):
+    _file(monkeypatch, {
+        "费用清单.xlsx": ["费用清单\n设备押金 3,000.00 元\n运费 6,750.50 元\n费用合计 9,750.50 元"],
+        notice: chunks,
+    })
+    _, text = told("设备押金是多少钱？费用合计是多少？", {"summary": "设备押金"})
+    assert "3,000.00" not in text and "9,750.50" not in text, text
+
+
+@pytest.mark.parametrize("name,body", [
+    ("撤销通知.docx", "《旧清单.xlsx》已作废。"),
+    ("通知.pdf", "《费用清单2021.xlsx》已经失效。"),
+    ("资料目录.pdf", "归档文件《费用清单.xlsx》。"),
+])
+def test_unrelated_cancellations_and_a_catalogue_do_not_void_the_prices(name, body):
+    quoted = ["设备押金 3,000.00 元", "费用合计 9,750.50 元"]
+    original = {"id": "1", "name": "费用清单.xlsx"}
+    known = canvas_library.Known(None, [(original, ["费用清单", *quoted]), ({"id": "2", "name": name}, [body])])
+    assert canvas_library.titled(known, "设备押金是多少钱？费用合计是多少？")[1] == [(original, quoted)]

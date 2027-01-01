@@ -894,3 +894,19 @@ describe('what the values of a direction column mean', () => {
     expect(screen.queryByRole('combobox', { name: /的收支含义/ })).toBeNull();
   });
 });
+
+it('retires the displayed column and its confirmation controls when the values endpoint finds a changed preview', async () => {
+  const client = clientFor([{ pending: 0, planned: true, decisions: [decision('model_header_choice')] }]);
+  let retire!: (error: Error) => void;
+  client.columnValues = vi.fn(() => new Promise<never>((_, reject) => { retire = reject; }));
+  show(client);
+  await screen.findByText('建议 · 待确认', {}, { timeout: 3000 });
+  fireEvent.click(within(row(columns[1])).getByRole('checkbox'));
+  expect(screen.getByRole('button', { name: '确认所选（1）' })).toBeTruthy();
+  retire(Object.assign(new Error('SYN'), { code: 'ready_evidence_stale', status: 409 }));
+  await screen.findByText(/原批次或预览已变化/);
+  expect(screen.queryByText('建议 · 待确认')).toBeNull();
+  expect(screen.queryByRole('button', { name: /确认所选|全部确认并预览/ })).toBeNull();
+  expect(client.repreview).not.toHaveBeenCalled();
+  expect(client.commit).not.toHaveBeenCalled();
+});

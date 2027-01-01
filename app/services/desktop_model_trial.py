@@ -2,7 +2,7 @@
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import time
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -68,6 +68,7 @@ _first_grant = ContextVar("first_grant", default=None)
 
 # Where a caller keeps the first answers of a question it may have to ask again (`keeping_first_answers`).
 _kept_first = ContextVar("kept_first", default=None)
+_paired_validation = ContextVar("paired_validation", default=None)
 
 
 def _choice_questions(question, options):
@@ -118,6 +119,10 @@ class _FirstPair:
     receipts: Mapping | None
     request: bytes
     responses: Mapping
+    # The queue's own store is also the ticket identity. A copied dictionary
+    # or a pair moved to a different revision cannot vouch for these answers.
+    owner: dict | None = field(compare=False)
+    key: tuple | None
 
 
 @dataclass(repr=False)
@@ -125,6 +130,8 @@ class _FirstReview:
     """A resumed ticket gets a fresh lease and must complete its own blind turn."""
     pair: _FirstPair
     active: Callable | None
+    ticket: "_FirstTicket | None"
+    original: _FirstPair
     blind: object = None
 
 
@@ -213,7 +220,8 @@ def first_review(provider, decision, request, active, *, after_blind=False):
         # The models answered another question than the review's, so there is no exchange of theirs to match.
         return None
     current = provider._first_review
-    if (current is None or current.active is not active or current.pair.answers is not decision.first
+    if (current is None or current.ticket is not _kept_first.get()
+            or current.active is not active or current.pair.answers is not decision.first
             or current.pair.request != request):
         raise ProviderError("first review mismatch")
     if after_blind:
@@ -229,6 +237,12 @@ def first_review(provider, decision, request, active, *, after_blind=False):
         if (current.pair is not pair or current.active is not active or decision.first is not pair.answers
                 or pair.request != request or getattr(provider, "first_transport", None) is not transport):
             raise ProviderError("first review changed")
+        if current.ticket is not None:
+            current.ticket.lease.check()
+            # A resumed attempt has its own answer mapping. Retirement or
+            # replacement of the underlying pair also retires the grant.
+            if current.ticket.store.get(pair.key) is not current.original:
+                raise ProviderError("first answers retired")
         _check_first_receipts(pair, transport)
         with provider._flight_lock:
             _check_first_lease(provider, deadline)
@@ -244,6 +258,57 @@ def first_review(provider, decision, request, active, *, after_blind=False):
         raise
 
 
+class _FirstLease:
+    """Resetting a ContextVar alone leaves a copy of its old context usable."""
+
+    def __init__(self, paired=None):
+        self.grants = {}
+        self.paired = paired
+        self.owner = None
+
+    def check(self):
+        if self.grants is None:
+            raise ProviderError("model lease ended")
+
+    def close(self):
+        if self.grants is None:
+            return
+        grants, self.grants = self.grants, None
+        self.owner = self.paired = None
+        for provider, grant in grants.items():
+            with provider._flight_lock:
+                if provider._first_review is grant:
+                    provider._first_review = None
+
+
+class _FirstTicket(NamedTuple):
+    # heading_meaning.ask reads the store and revision at indices 0 and 1.
+    store: dict
+    revision: object
+    lease: _FirstLease
+
+
+@contextmanager
+def paired_first_validation(provider):
+    """Source-only comparison for one isolated queue lease, around its `yield provider`.
+
+    Only the queue owner opts in. No setting, client request or model response can
+    select this path. The ordinary first judges and all review stages are unchanged.
+    """
+    from .official_review_gateway import OfficialReviewProvider
+
+    if (_distributed() or not isinstance(provider, OfficialReviewProvider)
+            or _kept_first.get() is not None or _paired_validation.get() is not None):
+        raise ProviderError("paired validation requires an isolated lease")
+    lease = _FirstLease(provider)
+    token = _paired_validation.set(lease)
+    try:
+        yield provider
+    finally:
+        _paired_validation.reset(token)
+        lease.close()
+
+
 @contextmanager
 def keeping_first_answers(store, key):
     """Within this block `first_answers` keeps the two answers of the question it asks in `store`, a dict
@@ -253,12 +318,31 @@ def keeping_first_answers(store, key):
     each lease. Within it, match the exact request and runtime revision. Only a completed pair
     can survive a yield. The right to investigate never survives the lease.
     """
-    with ExitStack() as lease:
-        token = _kept_first.set((store, key, lease))
-        try:
-            yield
-        finally:
-            _kept_first.reset(token)
+    validation = _paired_validation.get()
+    parent = _kept_first.get()
+    if parent is not None:
+        parent.lease.check()
+        if validation is not None and (key is not parent.revision or store):
+            raise ProviderError("paired validation outside its ticket")
+    if validation is not None and parent is None:
+        validation.check()
+        if validation.owner is not None:
+            raise ProviderError("paired validation already in use")
+        lease = validation
+        # Namespace the entire ticket. Heading questions keep both orders of
+        # every place under (revision, digest), including their nested stores.
+        key = (key, _paired_validation)
+    else:
+        lease = _FirstLease()
+    # The temporary stores for the two orders of a heading are published
+    # together to the surrounding ticket only after every place has answered.
+    lease.owner = parent.lease.owner if parent is not None and parent.revision is key else store
+    token = _kept_first.set(_FirstTicket(store, key, lease))
+    try:
+        yield
+    finally:
+        _kept_first.reset(token)
+        lease.close()
 
 
 def first_answers(provider, material, question, options, active, *, overlap=False):
@@ -274,14 +358,25 @@ def first_answers(provider, material, question, options, active, *, overlap=Fals
     finally:
         if result is None and isinstance(provider, _LoopbackProvider):
             # An interrupted pair has no public receipt and no grant to the reviewer.
-            provider._first_review = None
-            transport = getattr(provider, "first_transport", None)
-            if transport is not None:
-                transport.clear()
+            with provider._flight_lock:
+                current = provider._first_review
+                if current is None or current.ticket is _kept_first.get():
+                    provider._first_review = None
+                    transport = getattr(provider, "first_transport", None)
+                    if transport is not None:
+                        transport.clear()
 
 
 def _first_exchange(provider, material, question, options, active, *, overlap):
     kept = _kept_first.get()
+    if kept is not None:
+        kept.lease.check()
+    validation = _paired_validation.get()
+    if validation is not None:
+        validation.check()
+        if kept is None or validation.paired is not provider or not provider.decision:
+            raise ProviderError("paired validation outside its decision")
+        overlap = True
     loopback = isinstance(provider, _LoopbackProvider)
     deadline = provider.deadline if loopback else None
     body = _first_packet(material, question, options)
@@ -294,12 +389,19 @@ def _first_exchange(provider, material, question, options, active, *, overlap):
         transport.clear()  # Repeated questions cannot borrow an earlier request's proof.
 
     if overlap:
-        if not native or not isinstance(transport, dict):
+        if _distributed() or not native or not isinstance(transport, dict):
             raise ProviderError("paired transport requires two leased first models")
         if not options or not all(isinstance(code, str) and isinstance(text, str) for code, text in options.items()):
             raise ValueError("single choice needs a first-answer model and labelled options")
 
-    def bind(pair):
+    def bind(original):
+        pair = original
+        if native and kept is not None:
+            # Keep the verified pair private. Each attempt needs its own mapping
+            # and Stated objects: the scores are read-only but the attribute
+            # holding them can be rebound independently of the two tuple fields.
+            answers = {tag: Stated(*answer, answer.probabilities) for tag, answer in original.answers.items()}
+            pair = replace(original, answers=MappingProxyType(answers))
         if loopback:
             # The last liveness callback can revoke the lease or replace the
             # options. A saved pair needs the same check as a fresh exchange.
@@ -314,25 +416,33 @@ def _first_exchange(provider, material, question, options, active, *, overlap):
             with provider._flight_lock:
                 _check_first_lease(provider, deadline)
                 if native:
-                    provider._first_review = _FirstReview(pair, active)
+                    grant = _FirstReview(pair, active, kept, original)
+                    if kept is not None:
+                        kept.lease.check()
+                        kept.lease.grants[provider] = grant
+                    provider._first_review = grant
         if native:
-            if kept is not None:
-                kept[2].callback(setattr, provider, "_first_review", None)
             return pair.answers
         return dict(pair.answers)
 
+    asked = None
     if kept is not None:
-        asked = (kept[1], digest, "overlap-v1") if overlap else (kept[1], digest)
-        if (saved := kept[0].get(asked)) is not None:
+        asked = (kept.revision, digest)
+        if overlap and validation is None:
+            asked += ("overlap-v1",)
+        if (saved := kept.store.get(asked)) is not None:
+            if not isinstance(saved, _FirstPair) or saved.owner is not kept.store or saved.key != asked:
+                raise ProviderError("first ticket mismatch")
             if active is not None and not active():
                 return None
+            if kept.store.get(asked) is not saved:
+                raise ProviderError("first answers retired")
             receipts = saved.receipts
             if (transport is None) != (receipts is None) or native != bool(saved.responses):
                 raise ProviderError("first transport changed")
             if transport is not None:
                 transport.update(_transport_receipts(receipts, digest, len(body)))
-            # The mapping identity distinguishes two attempts with equal choices.
-            return bind(replace(saved, answers=MappingProxyType(dict(saved.answers))))
+            return bind(saved)
     responses = {}
     codes = frozenset(options)
     first = {}
@@ -354,8 +464,10 @@ def _first_exchange(provider, material, question, options, active, *, overlap):
             finally:
                 _first_grant.reset(token)
             if native:
-                if grant.response is None or first[tag] != grant.choice:
+                if (grant.response is None or first[tag] != grant.choice
+                        or getattr(first[tag], "probabilities", None) != grant.choice.probabilities):
                     raise ProviderError("first answer mismatch")
+                first[tag] = grant.choice
                 responses[tag] = grant.response
     if active is not None and not active():
         return None
@@ -366,11 +478,12 @@ def _first_exchange(provider, material, question, options, active, *, overlap):
         transport.update(proofs)
     else:
         receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
-    pair = _FirstPair(MappingProxyType(first), receipts, body if native else b"", MappingProxyType(responses))
+    pair = _FirstPair(MappingProxyType(first), receipts, body if native else b"", MappingProxyType(responses),
+                      kept.lease.owner if kept is not None else None, asked)
     result = bind(pair)
     if kept is not None:
-        kept[0].clear()
-        kept[0][asked] = pair
+        kept.store.clear()
+        kept.store[asked] = pair
     return result
 
 
