@@ -589,6 +589,76 @@ class Financial:
 _COUNTED_BY_IDS = 20_000  # So few records are counted by their ids; the filter is not asked of the case again.
 
 
+def _plain_page(source_sql, params, page_size, offset, payload, financial):
+    """The two legacy listing shapes in which the listed and counted records can be identical.
+
+    Check the complete selection contract, including the separate records found only by
+    source counterparty, before substituting the stored rows. No other caller opts in.
+    """
+    from . import scoped_flows, transaction_time
+    if not isinstance(financial, Financial) or not financial.params:
+        return None
+    case = financial.params[0]
+    if type(case) is not int or payload != ("select * from visible_flow_rows(?,?::bigint[])", [case]):
+        return None
+    if (source_sql == "select * from source_visible_flows as flows where case_id = ?" and params == [case]
+            and financial == Financial("select * from source_effective_flows as flows where case_id = ?", None,
+                "select * from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case])):
+        ids = None
+        source_sql = "select * from flows where case_id=?"
+    elif (source_sql == f"""select * from flows where case_id={case}
+            and id in (select unnest(?::bigint[]) union all select unnest(?::bigint[]))"""
+            and len(params) == 2 and isinstance(params[0], str) and params[1] == "[]" and financial == Financial(
+                f"""select * from {db.case_source_flows(case)}
+            where id in (select unnest(?::bigint[])) and id not in (select unnest(?::bigint[]))""", None,
+                """select * from case_source_effective_flows(?)
+            where id in (select unnest(?::bigint[])) and id in (select unnest(?::bigint[]))""", [case, params[0]])):
+        ids = params[0]
+    else:
+        return None
+    if not scoped_flows.plain_listing(case, ids=ids):
+        return None
+    # No event, pending reference, fold or receipt can alter any of these observations.
+    # Check even records outside the page and outside the selected counterparty.
+    if db.q_raw("""select 1 from event_members where case_id=$1
+            union all select 1 from event_observation_cache where case_id=$1
+            union all select 1 from mirror_pairs where case_id=$1
+            union all select 1 from same_side_folds where case_id=$1
+            union all select 1 from covered_payments where case_id=$1 limit 1""", [case]):
+        return None
+    # Only a previously counted, small exact-counter block can share a materialized scan.
+    # For an entire case, keep two narrow streaming reads and fetch only the page's payload.
+    bounded = scoped_flows.bounded_counter(ids)
+    source = "_plain_matches" if bounded else f"({source_sql})"
+    totals = f"""with ordinary_facts as (
+            select case_id,amount,currency,1::bigint observation_count,'unresolved' fact_status,
+                false fact_time_pending,false fact_pair_pending,false fact_joined,false fact_rest
+            from {source} selected)
+        {_SUMMARY_TOTALS}"""
+    order = transaction_time.sql_order()
+    columns = "case_id,id,trade_time,trade_time_utc,amount,currency,balance"
+    page = f"""select {columns},
+            null::varchar fact_pending_reference,null::boolean fact_time_pending,false fact_pair_pending,
+            false fact_single_posting,'unresolved' fact_status,null::varchar fact_event_id,
+            1::bigint observation_count,[cast(id as varchar)] observation_ids,
+            amount observation_amount,currency observation_currency,balance observation_balance,
+            null::bigint fact_rep_id,null::varchar mirror_role,null::bigint mirror_peer_id,
+            null::varchar same_side_role,null::bigint same_side_kept_id
+        from (select {columns} from {source} selected order by {order} limit ? offset ?) paged"""
+    if bounded:
+        [result] = db.q_raw(f"""with _plain_matches as materialized (
+                select {columns} from flows where case_id=? and id in (select unnest(?::bigint[])))
+            select (select list(t) from ({totals}) t) totals,
+                (select list(p order by {order}) from ({page}) p) facts""", [case, ids, page_size, offset])
+        ledger, facts = result["totals"], result["facts"] or []
+    else:
+        ledger = db.q_raw(totals, params)
+        facts = db.q_raw(f"{page} order by {order}", [*params, page_size, offset])
+    funds, selected, counts = _decode_summaries(ledger)
+    rows = _page_rows(source_sql, params, facts, False, (scoped_flows.plain_page_sql(), [case]))
+    return LedgerPage(rows, selected["cnt"], funds, selected, len(counts))
+
+
 def ledger_page(source_sql, params, page_size, offset, *, payload=None, observations=False, order=None, financial=None):
     """One page of a one-case selection holding each (case_id,id) once, read in one scan of it.
 
@@ -603,6 +673,10 @@ def ledger_page(source_sql, params, page_size, offset, *, payload=None, observat
     selection: only records that share a fact are ever grouped.
     """
     from . import transaction_time
+    if order is None and not observations and db.in_read_snapshot() and not db.snapshot_tables():
+        page = _plain_page(source_sql, params, page_size, offset, payload, financial)
+        if page is not None:
+            return page
     # Fail closed on order changes. The other ledger owner has its own explicit sorts.
     edge_page = (order is not None and payload is not None and not observations
                  and order == f"(trade_time_utc is not null) desc,{transaction_time.sql_clock()} nulls last,id")
@@ -735,18 +809,25 @@ def summary(source_sql, params=None, *, observations=False, selected=False, uniq
         return (decode_source_summary if observations or selected else decode_summary)(db.q_raw(query, params))
 
 
+_SUMMARY_TOTALS = f"""
+        select grouping(source_currency) is_total,source_currency,{_ONE_CASE},{_LEDGER},{_BOUNDS},
+            count(*) filter(where fact_joined and not fact_rest) exchanged from (
+            select *,coalesce(currency,'') source_currency,case when currency in {_CURRENCIES_SQL} then currency end funds_currency
+            from ordinary_facts) group by grouping sets ((),(source_currency))"""
+
+
 def summaries(source_sql, params=None, *, unique=False):
     """``(funds, selected, currency counts)`` of one selection from a single scan: ``summary`` both ways.
 
     The scan groups by every spelling of a currency, as the ledger keeps them.
     The bounds, which collapse the unknown codes, add those groups up."""
-    query = cte(f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input", unique=unique, totals=True) + f"""
-        select grouping(source_currency) is_total,source_currency,{_ONE_CASE},{_LEDGER},{_BOUNDS},
-            count(*) filter(where fact_joined and not fact_rest) exchanged from (
-            select *,coalesce(currency,'') source_currency,case when currency in {_CURRENCIES_SQL} then currency end funds_currency
-            from ordinary_facts) group by grouping sets ((),(source_currency))"""
+    query = cte(f"select case_id,id,amount,currency,balance from ({source_sql}) _funds_input", unique=unique, totals=True)
     with db.read_lock():
-        ledger = db.q_raw(query, params)
+        ledger = db.q_raw(query + _SUMMARY_TOTALS, params)
+    return _decode_summaries(ledger)
+
+
+def _decode_summaries(ledger):
     bounds = {}
     with localcontext() as context:
         context.prec = 50
