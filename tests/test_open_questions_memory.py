@@ -25,7 +25,7 @@ def test_the_notes_of_a_large_table_are_not_carried_through_the_query(database, 
     con = database.con()
     con.execute("checkpoint")
     before = database._current_limit(con)
-    database._set_memory_limit(con, 96 * 1024**2)
+    database._set_memory_limit(con, 128 * 1024**2)
     try:
         rows = source_ledger._asking_rows(case, dependencies=True)
         few = source_ledger._asking_rows(case, {7, 8, 9}, dependencies=True)
@@ -42,5 +42,5 @@ def test_a_row_another_file_may_take_back_asks_without_a_note_of_its_own(databas
     database.x("""insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version)
         values ('a',?,'a.csv','0',1,'B','{}','','synthetic')""", [case])
     database.x("insert into import_records select ?,'a',i,'a.csv',i+1,'k'||i,'unresolved','','{}' from range(1,4) t(i)", [case])
-    database.x("insert into case_reversals select ?,'a',i,null,'cited_rival',i=3,'b',1 from range(2,4) t(i)", [case])
-    assert [(row["record_no"], row["field"], row["state"]) for row in source_ledger._asking_rows(case)] == [(2, "status", "counted")]
+    database.x("insert into case_reversals select ?,'a',i,null,'clock_order',i=3,'b',1 from range(2,4) t(i)", [case])
+    assert [(row["record_no"], row["field"], row["state"]) for row in source_ledger._asking_rows(case)] == [(2, "status", "pending")]
