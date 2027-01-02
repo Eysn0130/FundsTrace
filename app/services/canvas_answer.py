@@ -6,6 +6,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 """
 from decimal import Decimal
 import re
+import unicodedata
 
 from ..money import money_decimal
 from . import canvas_asked, canvas_free, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_kept, canvas_library, canvas_limits, canvas_named, case_database
@@ -108,7 +109,7 @@ def of_documents(facts):
 
 def again(facts, text, described=False):
     """What to tell the model when it should read on before the person is answered, else None."""
-    if facts.unread == case_database.BUSY:
+    if facts.unread == case_database.BUSY or facts.uncompared:
         return None
     text = _CITED.sub("", text).strip()
     if of_documents(facts) and not facts.documents and (facts.used or described):
@@ -207,13 +208,50 @@ def beside(facts, holds, text):
 _FIGURE = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}|\d+(?=\s*(?:笔|条|元|万元|美元)))(?![\d]|[.,]\d)")
 
 
+_DIGITS = {digit: value for value, digits in enumerate(("零〇", "一壹", "二两贰", "三叁", "四肆", "五伍", "六陆", "七柒", "八捌", "九玖")) for digit in digits}
+# 两笔. 每一笔, 另一笔 and a mere 一笔 count nothing, 待认定一笔 and 共一笔 do.
+_IN_WORDS = re.compile(r"(?<![第每这那某另哪任逐同单几数一二三四五六七八九十百千万])(?!(?<!认定)(?<!确认)(?<!共)(?<!有)一\s*[笔条])([零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+)(?=\s*[笔条])")
+_OPEN = r"(?:待|未|没有?|尚未|不)(?:能|经|曾|予|作)?(?:认定|确认|确定|判定|核实|核对|核|定|决)|存疑|有疑问"
+_SURE = r"(?:已经?|均|都)(?:确认|认定|判定|确定|核实)"
+_NEAR = r"[^\d笔条元，,。；;\n]{0,8}?"
+_STATES = re.compile(rf"(?:(?P<open>{_OPEN})|{_SURE}){_NEAR}(?P<number>\d+)\s*[笔条]|(?P<before>\d+)\s*[笔条]{_NEAR}(?:(?P<after>{_OPEN})|{_SURE})")
+# 待认定 2 笔 CNY 37,300.00, and 待认定 1,200.00 元.
+_STATED_SUMS = re.compile(rf"(?:(?P<open>{_OPEN})|{_SURE}){_NEAR}(?:\d+\s*[笔条]{_NEAR})?(?P<number>\d+(?:\.\d+)?)(?!\s*[笔条\d.])|(?P<before>\d+(?:\.\d+)?)\s*(?:元|[A-Z]{{3}}){_NEAR}(?:(?P<after>{_OPEN})|{_SURE})")
+
+
+def _written_out(match):
+    """两 is 2 and 一百零三 is 103. A count beyond that is no count the program shows."""
+    total = part = 0
+    for sign in match[1]:
+        if sign in _DIGITS:
+            part = part * 10 + _DIGITS[sign]
+        else:
+            total, part = total + (part or 1) * {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000}.get(sign, 10 ** 9), 0
+    return f"{total + part} "
+
+
+def _states(text):
+    """{(open or not, payments or money, how many or how much)}"""
+    text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+    return {(bool(match["open"] or match["after"]), kind, Decimal(match["number"] or match["before"]))
+            for kind, form in (("笔", _STATES), ("元", _STATED_SUMS)) for match in form.finditer(text)}
+
+
+def _unnamed(block):
+    """Whether a table names the confirmed or the open ones beside a count without its unit: whose it is depends on the heading."""
+    return block.lstrip().startswith("|") and re.search(r"确认|认定|待核", block) and re.search(r"\|\s*\d+\s*(?=\|)", block)
+
+
 def _borne_out(text, shown):
-    """The model's words without the lines and tables whose counts or amounts the program does not show."""
+    """The model's words without the lines and tables whose counts or amounts the program does not show,
+    or shows under another name: 待认定 15 笔 where 15 are confirmed."""
+    said = _states(shown)
     known = {one.replace(",", "") for one in re.findall(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?(?![\d]|[.,]\d)", shown)}
     known |= {one.removesuffix(".00") for one in known}
 
     def fits(block):
-        return all(one.replace(",", "") in known for one in _FIGURE.findall(block))
+        block = _IN_WORDS.sub(_written_out, unicodedata.normalize("NFKC", block))
+        return not _unnamed(block) and all(one.replace(",", "") in known for one in _FIGURE.findall(block)) and _states(re.sub(r"[*_`|]", " ", block)) <= said
     kept, table = [], []
     for line in [*text.split("\n"), None]:
         if line is not None and line.lstrip().startswith("|"):
@@ -412,6 +450,8 @@ def _results(facts, cited, held=False):
         said.append("合同等资料这次没有查。")
     if facts.unread == case_database.BUSY:
         said.append("后台正在核对流水，" + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。") + "请稍后再问一次。")
+    elif facts.uncompared:
+        said.append(facts.unread + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。"))
     elif facts.unread or facts.unfinished - {canvas_flows.PAIR}:
         said.append(("另有一次查询涉及的流水太多，超出内存或时间上限，没有算出来，以上不含那次的结果。" if blocks else
                      "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。") + "可以按时间、对方或金额缩小范围再问。")

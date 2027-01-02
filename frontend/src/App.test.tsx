@@ -493,6 +493,7 @@ describe('FundsTrace case workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建案件' }));
     await screen.findByText(/无法确认案件是否已创建/);
     const dialog = screen.getByRole('dialog', { name: '新建案件' });
+    expect(document.activeElement).toBe(screen.getByLabelText('案件名称'));
     fireEvent.submit(dialog.querySelector('form')!);
     expect(api.createCase).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: '核对案件列表' }));
@@ -760,7 +761,7 @@ describe('FundsTrace case workspace', () => {
     await screen.findByText('package.xlsx');
     expect(screen.getByText('工作表「Synthetic sheet」 · 第 6 行')).toBeTruthy();
     expect(screen.getByText('重复记录关联')).toBeTruthy();
-    expect(screen.getByText('案件包携带的来源元数据；包内不含原始上传文件。')).toBeTruthy();
+    expect(screen.getByText('案件包携带的来源元数据；包内不含原始上传文件。再次添加相同的原件后即可查看，不会重复计入。')).toBeTruthy();
     expect(screen.getByText('原始上传文件当前不可用，保留来源元数据。')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /下载原始文件/ })).toBeNull();
     expect(sources).toHaveBeenLastCalledWith('1', '9007199254740993', 2, expect.any(AbortSignal));
@@ -791,6 +792,15 @@ describe('FundsTrace case workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认清理本案到期文件' }));
     await screen.findByText('已清理 1 个 · 已缺失 0 个 · 失败 0 个');
     expect(cleanup).toHaveBeenLastCalledWith('1', false, expect.any(AbortSignal));
+  });
+
+  it('says of a withdrawn import that it no longer counts', async () => {
+    const api = fakeApi(); api.imports = async id => ({ case_id: id, items: [session({ stage: 'done', withdrawn: true }), session({ import_id: 'c'.repeat(32), stage: 'done' })] });
+    render(<App api={api} />);
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    fireEvent.click(within(screen.getByRole('main')).getByRole('button', { name: '导入记录' }));
+    expect(await screen.findAllByText(/已撤回或已被替换，不再计入/)).toHaveLength(1);
+    expect(screen.getAllByText(/ · 已完成/)).toHaveLength(1);
   });
 
   it('routes legacy import records to the same-case G6 surface', async () => {

@@ -496,7 +496,7 @@ test('the real app binding exports a case package through its shared blob downlo
   await h.element('#caseSubmit').onclick();
   assert.equal(h.run('caseWorkspace.status().phase'), 'done');
   assert.equal(h.downloads.length, 1);
-  assert.equal(h.downloads[0].filename, '案件包_2.fundcase');
+  assert.equal(h.downloads[0].filename, 'Synthetic B_案件包.fundcase');
   assert.equal(h.objectUrls[0].blob instanceof Blob, true);
   assert.equal(h.run('state.caseId'), 2);
 });
@@ -1293,6 +1293,20 @@ test('temporal projection exports visible facts but full canvas snapshots retain
   assert.equal(fullSnapshot.view.amount_width.max_amount,'10000000000000000.01');
 });
 
+test('a case package is saved under the name of its case, with characters a file name cannot hold replaced', async () => {
+  const h = harness('app.js'); const asked = [];
+  h.network(path => { asked.push(path); return { ...response({}), blob: async () => new Blob(['package']) }; });
+  const names = await h.run(`(async () => {
+    let options; const create = window.FundsCaseWorkspace;
+    window.FundsCaseWorkspace = { ...create, create: value => { options = value; return { refresh() {} }; } };
+    try { installCaseWorkspace(); } finally { window.FundsCaseWorkspace = create; }
+    state.cases = [{ id: 7, name: '合成/甲案' }];
+    return JSON.stringify([(await options.exportCase(7)).filename, (await options.exportCase(8)).filename]);
+  })()`);
+  assert.deepEqual(JSON.parse(names), ['合成_甲案_案件包.fundcase', '案件8_案件包.fundcase']);
+  assert.deepEqual(asked, ['/api/cases/7/export', '/api/cases/8/export']);
+});
+
 test('PNG and PDF export complete only within their frozen graph binding', async () => {
   const pngBase64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jDioAAAAASUVORK5CYII=';
   for (const format of ['png', 'pdf']) {
@@ -1304,7 +1318,7 @@ test('PNG and PDF export complete only within their frozen graph binding', async
     const imageTimer = h.timers.findLast(timer => timer.delay === 400);
     assert.ok(imageTimer); imageTimer.callback(); await pending;
     assert.equal(h.run('imageReads'), 1);
-    assert.equal(h.downloads.length, 1); assert.equal(h.downloads[0].filename, `资金图谱_案件1.${format}`);
+    assert.equal(h.downloads.length, 1); assert.equal(h.downloads[0].filename, `案件1_资金图谱.${format}`);
     const requests = h.requests.filter(request => request.path === `/api/export/graph.${format}`);
     assert.equal(requests.length, 1);
     assert.match(JSON.parse(requests[0].options.body).description, /FundsTrace.*全部图谱/);
@@ -2356,7 +2370,7 @@ test('tracked Excel export downloads a fetched blob without a popup and retains 
   await h.element('#btnExportXlsx').onclick();
   assert.equal(h.requests.at(-1).path,'/api/export/tracked.xlsx?case_id=1&canvas_id=7');
   assert.equal(h.downloads.length,1);
-  assert.equal(h.downloads[0].filename,'资金追踪流水_案件1_画布7.xlsx');
+  assert.equal(h.downloads[0].filename,'Synthetic A_资金追踪流水_画布7.xlsx');
   assert.equal(h.objectUrls[0].blob instanceof Blob,true);
   assert.equal(h.run('exportWorkspace.status().format'),'xlsx');
   assert.match(h.element('#exportFeedback').textContent,/已开始下载/);

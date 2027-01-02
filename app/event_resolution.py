@@ -14,7 +14,7 @@ import json
 import re
 import unicodedata
 
-from . import counterparty, db, transaction_time
+from . import case_book, counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
@@ -281,6 +281,7 @@ def declared_references(case_id, flow_ids):
     return found
 
 
+@case_book.kept_for_rebuild
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False, _settle=2):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
@@ -663,7 +664,6 @@ def _cache_inputs_stable(case_id):
     # endpoints/types instead, so an unrelated append does not force replay.
     profiles = ",".join("?" for _ in PROFILES)
     changed = db.q_raw(f"""select 1 from event_observation_cache c
-        left join effective_flows f on f.case_id=c.case_id and f.id=c.flow_id
         left join flow_sources fs on fs.case_id=c.case_id and fs.source_id=c.source_id and fs.source_row=c.record_no
         left join import_records r on r.case_id=c.case_id and r.source_id=c.source_id and r.record_no=c.record_no
         left join import_sources s on s.case_id=c.case_id and s.source_id=c.source_id
@@ -672,14 +672,16 @@ def _cache_inputs_stable(case_id):
             r.record_no is null or r.disposition='removed' or s.parser_version not in ({profiles}) or b.active is distinct from true
             or fs.flow_id is distinct from c.flow_id
             or sha256(c.evidence)<>c.reference_key
-            or c.effective is distinct from (f.id is not null)
-            or (c.payer_account,c.payee_account,c.self_account,c.currency,c.amount,c.trade_time,c.trade_time_utc)
-               is distinct from (f.payer_account,f.payee_account,f.self_account,f.currency,f.amount,f.trade_time,f.trade_time_utc)
             or c.typed_accounts is distinct from (c.source_typed and
                 (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount'))
                  from resolved_endpoints ep join resolution_entities entity on entity.case_id=ep.case_id and entity.entity_id=ep.entity_id
                  where ep.case_id=c.case_id and ep.flow_id=c.flow_id))) limit 1""", [case_id, *sorted(PROFILES)])
-    return not changed
+    # An import joins as written and holds the right side: that is what the cache states, not the case's rows.
+    stated = "payer_account,payee_account,self_account,currency,amount,trade_time,trade_time_utc"
+    f, c = (",".join(f"{side}.{name}" for name in stated.split(",")) for side in "fc")
+    return not changed and not db.q_raw(f"""select 1 from (select id,{stated} from effective_flows where case_id=?) f
+        right join (select flow_id,effective,{stated} from event_observation_cache where case_id=?) c on f.id=c.flow_id
+        where c.effective is distinct from (f.id is not null) or ({c}) is distinct from ({f}) limit 1""", [case_id, case_id])
 
 
 def _incremental(case_id, source_ids):
@@ -1039,6 +1041,10 @@ def ledger_metadata(case_id, flow_ids):
     return result
 
 
+# The keys of this many records cost the engine little more than those of a few thousand.
+LINK_PAGE = 131_072
+
+
 def _explicit_metadata(case_id, flow_ids):
     """Return explicit fields only when every retained declaration agrees.
 
@@ -1047,17 +1053,18 @@ def _explicit_metadata(case_id, flow_ids):
     has no meaning. Replays preserve common scopes without adding authority.
     A flow none of whose sources declares anything is marked ``undeclared``.
     """
-    if len(flow_ids) > 4096:
-        result = {}
-        for offset in range(0, len(flow_ids), 4096):
-            result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
+    if len(flow_ids) > LINK_PAGE:
+        # In import order each page reads one stretch of a source's journal, not records from all over it.
+        flow_ids, result = sorted(flow_ids, key=int), {}
+        for offset in range(0, len(flow_ids), LINK_PAGE):
+            result.update(_explicit_metadata(case_id, flow_ids[offset:offset + LINK_PAGE]))
         return result
     profiles, values = sorted(PROFILES), defaultdict(list)
     # Even an empty list of matched registrations can make the planner
     # hash the whole journal, including its JSON. Resolve the keys first,
     # then read just those record numbers within each source.
     from .source_ledger import settled_flows_sql
-    marks = ",".join("?" for _ in flow_ids)
+    marks = "select unnest(?::bigint[])"
     query = f"""
         select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
                coalesce(o.entity_id,f.self_account) own_account,f.currency
@@ -1072,7 +1079,7 @@ def _explicit_metadata(case_id, flow_ids):
         where fs.case_id=? and fs.flow_id in ({marks})
           and s.parser_version in ({','.join('?' for _ in profiles)})"""
     sources = defaultdict(dict)
-    for link in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
+    for link in db.q_raw(query, [case_id, list(map(int, flow_ids))] * 3 + profiles):
         sources[link["source_id"]][link["source_row"]] = link
     for source, links in sources.items():
         # A flow can have several registrations. source_row here is the

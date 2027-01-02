@@ -577,6 +577,9 @@ it('shows a retry for an unavailable runtime without counting model work during 
   const retry = await screen.findByRole('button', { name: '重新判断第 2 列' }, { timeout: 3000 });
   expect(retry.closest('tr')).toBe(row(columns[1]));
   expect(retry.closest('td')?.dataset.reason).toBe('model_not_enabled');
+  // Nothing will finish by itself without the models.
+  expect(retry.closest('td')?.textContent).toContain('判断模型未启用，请改选');
+  expect(screen.queryByText(/尚未查完/)).toBeNull();
   expect(screen.queryByText(/正在识别/)).toBeNull();
 });
 
@@ -774,6 +777,15 @@ it('shows restored locations without using the old withdrawal or confirmation', 
   expect(screen.queryByRole('button', { name: /撤回.*摘要/ })).toBeNull();
   expect(screen.getByRole('button', { name: /继续导入/ })).toBeTruthy();
   expect(client.repreview).not.toHaveBeenCalled();
+});
+
+it('says once for the table which clock is not proved to be the time of its payments', async () => {
+  const base = summary(preview.mapping), client = clientFor([{ pending: 0 }]);
+  client.preview = vi.fn(async () => ({ ...preview, column_questions: 0, table_summary: { ...base, documents: [{ ...base.documents[0],
+    open_clocks: [{ header_row: 1, column: 4, heading: '操作时间', rows: 6 }, { header_row: 1, column: 5, heading: '录入时间', rows: 5 }] }] } } as unknown as ImportPreview));
+  show(client);
+  expect((await screen.findAllByText(/不能证明是交易时刻/)).map(node => node.textContent)).toEqual([
+    '“操作时间”、“录入时间”不能证明是交易时刻，6 笔按交易日期计入，时刻未证。']);
 });
 
 describe('a column that names the other party without a rule', () => {

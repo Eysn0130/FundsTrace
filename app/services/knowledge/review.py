@@ -4,13 +4,14 @@ import hashlib
 import json
 import re
 
+from . import same_line
 from .amount_binding import claims
 from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
 from .materials import SourceUnavailable, current, left_unread, reread, without
 from .person_names import Names, flowing, people
 from .reversals import left_out
-from .wiki_links import rewrite, without_broken
+from .wiki_links import ANY_LINK, rewrite, without_broken
 
 # A narrow review signal for observed errors, not a classifier for legal or financial facts.
 TERMS = ("法律效力", "法律责任", "必须", "须前往", "犯罪", "违法",
@@ -401,10 +402,40 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         """A name in `text` that the originals of this page do not show to be complete, or None."""
         return known.risk(names.pattern.sub(" ", text), tuple(sorted(anchors(p))), called)
 
-    def page_risk(text, original, proof):
+    @cache
+    def lines(cited_parts, chunks):
+        """Every line of the cited originals in order, with whether it may prove an amount: cited, current and read by the model."""
+        found = []
+        for doc_id in sorted({docs[key][0]["id"] for key in cited_parts}):
+            doc, spans = by_id[doc_id], []
+            for part in doc.get("parts") or [doc]:
+                if part["id"] in cited_parts:
+                    used = re.sub(r"\s+", "", "\n".join(c["content"] for c in doc["chunks"] if c["id"] in chunks
+                                                         and c.get("knowledge_id", doc_id) == part["id"])) if chunks else None
+                    if used != "":
+                        spans += [(*span, used) for span in docs[part["id"]][1]]
+            rows = []
+            for i, block in enumerate(doc["locations"]):
+                if not current(block):
+                    continue
+                proves, at = not block.get("aside") and not opened[doc_id][i].get("aside"), 0
+                for line in block["text"].splitlines(keepends=True):
+                    sure = proves and any(
+                        i == place and start <= at and at + len(line.rstrip()) <= end and (used is None or re.sub(r"\s+", "", line) in used)
+                        for place, start, end, used in spans)
+                    rows.append((block["where"].rpartition(" · 第 ")[0], line, sure and not block.get("veiled")))
+                    at += len(line)
+            # A cell that could not be read may be the one that gives the unit.
+            found += same_line.sources(doc["name"], rows, None if doc["unread"] else "\n".join(
+                f"{b['where']}\n{b['text']}" for b in doc["locations"]))
+        return found
+
+    def page_risk(text, original, proof, p=None):
         selected, complete = proof
         plain = names.pattern.sub(" ", text)
-        return (citation_risk(text, selected, names) or record_risk(plain, complete)
+        settle = p and (lambda part: same_line.unsettled(part, p["title"], lines(
+            frozenset(r.partition("|")[0] for r in p.get("source_refs") or []), frozenset(p.get("chunk_refs") or []))))
+        return (citation_risk(text, selected, names, settle=settle) or record_risk(plain, complete, settle=settle)
                 or _language_risk(plain, original))
 
     # An assertion in a generated title or slug can reappear in the graph,
@@ -480,7 +511,17 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if key not in labels:
             return match[0]
         dest, title = labels[key]
+        if key in neutral and dest not in held and alias and "|" not in alias and in_original(match, alias):
+            # 今收到[[林合]]成交来借款 is the original's own sentence. The title of the held page would stand in the middle of it.
+            title = alias
         return f"[[{dest}{bar or '|'}{title}{marked(dest, alias)}]]"
+
+    def in_original(match, alias):
+        """Whether the label stands, with the words on both sides of it, in the originals of the page being written."""
+        line = match.string[match.string.rfind("\n", 0, match.start()) + 1:match.start()], re.split(r"\n", match.string[match.end():], maxsplit=1)[0]
+        before, after = (re.sub(r"\s", "", ANY_LINK.sub(lambda one: one[1].split("|")[-1], side)) for side in line)
+        words = before[-4:] + re.sub(r"\s", "", alias) + after[:4]
+        return len(words) > len(re.sub(r"\s", "", alias)) + 3 and words in re.sub(r"\s", "", origin)
 
     def marked(dest, alias):
         """A label of its own on a link to a withheld page may be an amount. It is not shown, but an edit gives it back."""
@@ -556,7 +597,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         text = rewrite(edit["content"], label, allow_helper=allow_helper)
         if targets != edit["targets"]:
             raise ValueError("修订中的双链目标已改变。")
-        if excerpt_only or mislabeled or page_risk(text, origin, proof):
+        if excerpt_only or mislabeled or page_risk(text, origin, proof, page):
             if not isinstance(edit, StoredRevision):
                 raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
             # A stricter reader can withhold the stored overlay without losing
@@ -603,10 +644,11 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         where = {key:sorted({i for i, _, _ in entries}) for key,entries in spans.items()}
         slices = {key:entries for key, entries in spans.items() if any(
             start or end != len(by_id[key]["locations"][i]["text"]) for i,start,end in entries)}
+        generated = p  # with the part ids of the engine, before they become document ids
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
         ocr = any(by_id[key].get("scans") for key in where)
         unsure = name_risk(raw_titles[p.get("id")], p) if p.get("masked") and not ocr else None
-        reason = "scan" if ocr else "name" if unsure else "title" if p.get("masked") else page_risk(plain, origin, proof)
+        reason = "scan" if ocr else "name" if unsure else "title" if p.get("masked") else page_risk(plain, origin, proof, generated)
         if not reason and (unsure := name_risk(plain, p)):
             reason = "name"
         if reason and not ocr:
@@ -625,7 +667,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                      riskText=unsure or risk_text(reason, plain, origin), pending=not resolved, excerpt=True, reviewed=resolved)
         else:
             p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
-            if p.get("summary") and (page_risk(p["summary"], origin, proof) or name_risk(p["summary"], p)):
+            if p.get("summary") and (page_risk(p["summary"], origin, proof, generated) or name_risk(p["summary"], p)):
                 p["summary"] = ""
             if workspace:
                 p["editable"] = True

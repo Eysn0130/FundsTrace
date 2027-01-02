@@ -262,7 +262,7 @@ DESCRIPTIONS = {
         "flow_no": "被并入的内部观察号", "kept_flow_no": "代表这件事的内部观察号",
         "kind": "两侧账本同笔、两侧账本同组、同侧重复，或清算说明同笔；同笔金额不同是一笔付款对几条收款（或含手续费、换汇），"
                 "两边 fact_key 不同，合计时收款照计，付款行只计收款没有覆盖的部分",
-        "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_name 双方互写而户名不同、mutual_later 双方互写而收款当日晚记、mutual_group 双方互写按笔数、card 按卡号对应账号、number 几本账写的同一号码只有一本账逐笔对上、named 一本账写明另一本账而后者完整且只有这一笔、same_side_number 同侧号码相连等）"
+        "basis": "规则码（serial 同流水号、120s 两分钟内、same_day 同日、three_day 三日内、mutual 双方互写、mutual_name 双方互写而户名不同、mutual_later 双方互写而收款当日晚记、mutual_group 双方互写按笔数、card 按卡号对应账号、number 几本账写的同一号码只有一本账逐笔对上、named 一本账写明另一本账而后者完整且只有这一笔、both_books 一本账写明另一本账而两本账前后 10 分钟余额都连续、same_side_number 同侧号码相连等）"
                  "或决定编号、清算事件编号",
         "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）",
         "group_key": "两侧账本同组的组号，其他为空。同组是几笔付款对几笔收款、笔数相等：只知道共几笔，不知道哪笔对哪笔，"
@@ -602,7 +602,10 @@ def _take(folder, case_id):
     book = source_ledger.settled_flows_sql(case_id, every=True)
     for name, sql in _PARTS.items():
         if name in ("written", "facts"):
-            sql = sql.replace(" from flows where", f" from {counterparty_copies.filled(book) if name == 'written' else book} where", 1)
+            before, found, after = sql.partition(" from flows ")
+            if not found or " from flows " in after:
+                raise RuntimeError(f"case database part {name} does not read the postings once")
+            sql = f"{before} from {counterparty_copies.filled(book) if name == 'written' else book} {after}"
         path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
         reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
         parts[name] = f"read_parquet('{path}')"
@@ -784,13 +787,21 @@ def _lock(connection):
 BUSY = "后台正在核对流水，现在不能查账。请稍后再问一次。"
 
 
+def compared(case_id):
+    """In a read of the case: refuse it while its books are not compared, for the copies of one book would count twice.
+    ``comparing``: asked again shortly it may be read. ``uncompared``: it broke off, and the text says what helps."""
+    from .. import account_identity, case_derivation
+    why = account_identity.unread(case_id)
+    if why is not None:
+        raise SnapshotError("comparing", BUSY) if why == "pending" else SnapshotError("uncompared", case_derivation.message(why))
+
+
 def give_way(case_id):
-    """In a read of the case: a large one leaves the memory to a write that borrowed it (analysis_snapshot.beside_writes says
-    why). A loan never starts during a read, so what this lets through is through."""
-    from .. import case_derivation
+    """In a read of the case: one whose books are not compared is not read (``compared``), and a large one leaves the memory
+    to a write that borrowed it (analysis_snapshot.beside_writes says why). A loan never starts during a read, so what this
+    lets through is through."""
     from .upgrade_reread import large_write
-    if case_derivation.waits(case_id):
-        raise SnapshotError("busy", BUSY)
+    compared(case_id)
     if db._active_headroom is not None and db._headroom_thread != threading.get_ident() and large_write(case_id):
         raise SnapshotError("busy", BUSY)
 
@@ -884,7 +895,9 @@ def snapshot(case_id, *, store=None):
     """The case's snapshot at its current revision: reused within a revision, rebuilt when it or a registered name changes."""
     from .. import analysis_snapshot
     store = store or ("file" if _large(case_id) else "memory")
-    current = _now(case_id)
+    with committed(case_id):
+        compared(case_id)  # also where the books are compared again and the revision is still the same
+        current = _now(case_id)
     key = case_id, store
     with _cache_lock:
         found = _cache.get(key)

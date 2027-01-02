@@ -165,7 +165,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   assert.ok(dialog, 'the real page must expose a valid caseActions dialog');
   document.body.innerHTML = withDialogs ? page.match(/<body\b[^>]*>([\s\S]*)<\/body>/)[1]
     : page.match(/<button\b[^>]*id="btnCaseActions"[\s\S]*?<\/button>/)[0] + dialog[0] + page.match(/<input\b[^>]*id="casePkgFile"[^>]*>/)[0];
-  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify', 'stats'].map(name => [name, []]));
+  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify', 'stats', 'certainty'].map(name => [name, []]));
   const states = [];
   const current = { caseId: 2, canvasId: 7, generation: 1, canvasGeneration: 1 };
   const summary = { name: '合成案件 <乙>', canvasName: '合成画布 & 七', flows: 123, accounts: 45, defaultCase: false };
@@ -175,7 +175,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     summary: () => ({ ...summary }), list: async () => cases.map(item => ({ ...item })), canvasList: async () => [{ id: 7, name: '合成画布七' }],
     create: async name => ({ id: 3, name }), import: async () => ({ case_id: 4, name: '合成导入案件', flows: 17 }),
     delete: async () => ({ deleted_flows: 123 }), export: async () => ({ blob: new Blob(['synthetic package']), filename: '合成案件.fundcase' }),
-    stats: async () => ({ flows: 16 }), save: async () => {}, open: async (id, expected) => { if (!isCurrent(expected)) return false; current.caseId = id; current.canvasId = 0; current.generation += 1; current.canvasGeneration += 1; return true; },
+    stats: async () => ({ flows: 16 }), certainty: async () => null, save: async () => {}, open: async (id, expected) => { if (!isCurrent(expected)) return false; current.caseId = id; current.canvasId = 0; current.generation += 1; current.canvasGeneration += 1; return true; },
     leave: async () => true, download: async () => {}, notify: () => {},
   };
   const window = new Element('#window'); window.appendChild(document.root);
@@ -197,7 +197,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     deleteCase: id => invoke('delete', [id]), exportCase: id => invoke('export', [id]),
     saveCanvas: (binding, name) => invoke('save', [binding, name], [clone(binding), name]),
     openCase: (id, binding, flags) => invoke('open', [id, binding, flags], [id, clone(binding), ...(flags ? [clone(flags)] : [])]),
-    caseStats: id => invoke('stats', [id]),
+    caseStats: id => invoke('stats', [id]), caseCertainty: id => invoke('certainty', [id]),
     canLeave: binding => invoke('leave', [binding], clone(binding)),
     download: (blob, filename) => invoke('download', [blob, filename]),
     notify: (message, type) => invoke('notify', [message, type]),
@@ -228,6 +228,90 @@ test('the home summary shows the captured synthetic case and canvas as plain tex
   assert.match(h.element('caseContext').textContent, /合成案件 <乙>/); assert.match(h.element('caseContext').textContent, /合成画布 & 七/);
   assert.match(h.element('caseCounts').textContent, /123/); assert.match(h.element('caseCounts').textContent, /45/);
   assert.equal(!!h.element('caseContext').querySelector('script'), false); assert.equal(writes(h), 0);
+});
+
+test('the window counts confirmed and open payments apart, as the case list does', async () => {
+  const h = harness(), answer = deferred(); h.io('certainty', () => answer.promise); await h.open();
+  assert.match(h.element('caseCounts').textContent, /^流水 123 笔 · /);
+  answer.resolve({ state: 'settled', confirmed: { cnt: 122, amount_totals: [] }, open: { cnt: 1, amount_totals: [] } }); await flush();
+  assert.match(h.element('caseCounts').textContent, /^流水 122 笔、待认定 1 笔 · /);
+  h.switchBinding(); h.io('certainty', () => new Promise(() => {})); await h.open();
+  assert.doesNotMatch(h.element('caseCounts').textContent, /待认定/);
+});
+
+test('the case dialogs say where a count stands before copied books are compared', async () => {
+  for (const state of ['pending', 'failed']) {
+    const unsettled = { state, confirmed: null, open: null }, h = harness();
+    h.io('summary', () => ({ ...h.summary, certainty: unsettled })); h.io('certainty', () => new Promise(() => {}));
+    await h.open(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔（待重新核对） · /);
+    await h.view('delete'); assert.match(h.element('caseDeleteScope').textContent, /^流水 123 笔（待重新核对）、/);
+  }
+  const unsettled = { state: 'pending', confirmed: null, open: null }, settled = { state: 'settled', confirmed: { cnt: 123 }, open: { cnt: 0 } };
+  for (const [certainty, shown] of [[unsettled, /^流水 123 笔（待重新核对） · /], [settled, /^流水 123 笔 · /]]) {
+    const h = harness(); h.io('certainty', () => Promise.resolve(certainty)); await h.open();
+    assert.match(h.element('caseCounts').textContent, shown);
+  }
+  for (const [certainty, shown] of [[unsettled, /· 9 笔流水（待重新核对）$/], [undefined, /· 9 笔流水$/]]) {
+    const h = harness(); h.io('stats', () => Promise.resolve({ flows: 9, certainty }));
+    await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase')); await h.submit();
+    assert.match(h.element('caseResultText').textContent, shown);
+  }
+});
+
+test('a case dialog opened again shows no count as it stood before the case changed', async () => {
+  const pending = { state: 'pending', confirmed: null, open: null }, none = { state: 'settled', confirmed: { cnt: 123 }, open: { cnt: 0 } };
+  const open = { state: 'settled', confirmed: { cnt: 122 }, open: { cnt: 1 } }, refused = () => Promise.reject(new Error('synthetic'));
+  for (const before of [none, open]) {
+    const h = harness(); let now = { certainty: undefined, revision: 'r1' };
+    h.io('summary', () => ({ ...h.summary, ...now })); h.io('certainty', () => Promise.resolve(before));
+    await h.open(); assert.match(h.element('caseCounts').textContent, before === open ? /^流水 122 笔、待认定 1 笔 · / : /^流水 123 笔 · /);
+    await h.close(); now = { certainty: pending, revision: 'r1' }; h.io('certainty', refused);
+    await h.open(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔（待重新核对） · /);
+    await h.view('delete'); assert.match(h.element('caseDeleteScope').textContent, /^流水 123 笔（待重新核对）、/);
+  }
+  // An answer changes the open part alone: neither the number of rows nor the state tells, the revision does.
+  const h = harness(); let revision = 'r1';
+  h.io('summary', () => ({ ...h.summary, revision })); h.io('certainty', () => Promise.resolve(open));
+  await h.open(); await h.close(); revision = 'r2'; h.io('certainty', refused);
+  await h.open(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔 · /);
+});
+
+test('an open case dialog follows the comparison of copied books, also where an earlier reading arrives late', async () => {
+  const pending = { state: 'pending', confirmed: null, open: null }, open = { state: 'settled', confirmed: { cnt: 122 }, open: { cnt: 1 } };
+  const h = harness(); let certainty = pending;
+  h.io('summary', () => ({ ...h.summary, certainty })); h.io('certainty', () => Promise.resolve(pending));
+  await h.open(); assert.match(h.element('caseCounts').textContent, /待重新核对/);
+  certainty = undefined; h.io('certainty', () => new Promise(() => {}));
+  h.controller.refresh(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔 · /);
+  // The open part is read again for the case as it is now.
+  const late = deferred(), other = harness(); let state = pending;
+  other.io('summary', () => ({ ...other.summary, certainty: state })); other.io('certainty', () => late.promise); await other.open();
+  state = undefined; other.io('certainty', () => Promise.resolve(open)); other.controller.refresh(); await flush();
+  assert.match(other.element('caseCounts').textContent, /^流水 122 笔、待认定 1 笔 · /);
+  late.resolve(pending); await flush();
+  assert.match(other.element('caseCounts').textContent, /^流水 122 笔、待认定 1 笔 · /);
+  // An answer that names no state does not hide the one the case itself has.
+  const silent = harness(); silent.io('summary', () => ({ ...silent.summary, certainty: pending })); silent.io('certainty', () => Promise.resolve(undefined));
+  await silent.open(); assert.match(silent.element('caseCounts').textContent, /待重新核对/);
+});
+
+test('a case dialog takes the number from the answer that gives its state, also after the deletion', async () => {
+  const pending = { state: 'pending', confirmed: null, open: null }, settled = (confirmed, open) => ({ state: 'settled', confirmed: { cnt: confirmed }, open: { cnt: open } });
+  for (const [answer, shown, deleted] of [[settled(62, 0), '流水 62 笔', '62 笔流水'], [settled(60, 2), '流水 60 笔、待认定 2 笔', '62 笔流水'],
+    [settled('60', '2'), '流水 60 笔、待认定 2 笔', '62 笔流水'], [{ ...pending, state: 'failed' }, '流水 123 笔（待重新核对）', '123 笔流水（待重新核对）']]) {
+    const h = harness(); h.io('summary', () => ({ ...h.summary, certainty: pending })); h.io('certainty', () => Promise.resolve(answer));
+    await h.open(); assert.equal(h.element('caseCounts').textContent, `${shown} · 账户 45 个`);
+    await h.view('delete'); assert.ok(h.element('caseDeleteScope').textContent.startsWith(`${shown}、`), h.element('caseDeleteScope').textContent);
+    await h.submit(); assert.equal(h.calls.delete.length, 1);
+    assert.ok(h.element('caseFeedback').textContent.startsWith(`案件已删除 · ${deleted}`), h.element('caseFeedback').textContent);
+  }
+});
+
+test('a package without originals says how its original rows open again', async () => {
+  for (const view of ['import', 'export']) {
+    const h = harness(); await h.open(); await h.view(view);
+    assert.match(h.element('caseDetailHelp').textContent, /再次添加相同的原件/, view);
+  }
 });
 
 test('blank case names fail validation without a POST', async () => {

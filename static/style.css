@@ -1863,6 +1863,9 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .context-matches .sg-pair-amounts { display: block; color: var(--state-warning); }
 .context-matches :is(.sg-pair-actions, .sg-pair-pager) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-start: 4px; }
 .context-matches .sg-pair-pager span { color: var(--muted); font-size: 12px; }
+.context-matches .sg-couple-pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; cursor: pointer; }
+.context-matches .sg-couple-pair input { margin-block-start: 3px; }
+.context-matches .sg-couple-pair .sg-pair-row { display: block; }
 .context-matches .sg-group-actions { margin-block: 0 6px; }
 .context-matches .sg-trace-actions { margin-block: 0; padding: 0 8px 8px 10px; font-size: 12px; }
 .context-matches .sg-evidence { display: block; margin-top: 5px; color: var(--text-primary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -2544,6 +2547,8 @@ dialog.flow-original.sheet-unavailable { width: min(520px, 90vw); height: min(24
 .toolbar-form textarea { width: 100%; min-height: 74px; resize: vertical; font: inherit; font-size: 13px; line-height: 1.5; padding: 8px; border-radius: var(--control-radius); background: var(--surface); color: var(--text-primary); border: 1px solid var(--border, #2d4056); }
 .toolbar-form fieldset { border: 0; padding: 0; margin: 12px 0 0; }
 .toolbar-form legend { color: var(--muted); font-size: 12px; padding: 0; margin-bottom: 6px; }
+#annotationDialog { inset: 0; margin: auto; height: fit-content; width: 380px; }
+.annotation-anchor-field input { width: auto; min-height: 0; }
 .annotation-anchor-field label { display: inline-flex; align-items: center; gap: 6px; margin-right: 16px; color: var(--text-primary); font-size: 13px; }
 .toolbar-form-hint { color: var(--muted); font-size: 12px; line-height: 1.6; margin: 8px 0 0; }
 /* 标注样式：字号 / 字体 / 颜色 */

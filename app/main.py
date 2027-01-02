@@ -265,7 +265,7 @@ def case_totals(case_id):
 
 
 def _stats(case_id):
-    from . import analysis_snapshot, event_resolution, funds_projection
+    from . import analysis_snapshot, confirmed_totals, event_resolution, funds_projection
     from .services import book_scope
     if books := book_scope.active:
         books.require_projection(case_id)
@@ -286,6 +286,8 @@ def _stats(case_id):
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
     result["funds"] = funds
     result["amount_totals"] = fields["amount_totals"]
+    if (state := confirmed_totals.state(case_id)) != "settled":
+        result["certainty"] = confirmed_totals.split(state, fields, {})  # copies of one book may count twice
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)
@@ -1107,11 +1109,14 @@ def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         case_derivation.refuse_report(body.case_id)  # the page saves the paths as a file
+        from . import confirmed_totals
         from .services import tracing
         # Paths run over the drawn payments. While steps wait to be drawn or decided again the answer says so, in the
         # canvas's words, and with it the file the page saves; the other exports are refused then (_check_tracing_current).
-        waiting = {"trace_status": "追踪结果待更新"} if tracing.waits_on(body.case_id, body.canvas_id) else {}
-        return {**canvas_investigation.paths(body), **waiting}
+        # It says as well that copies of one book may still count twice: the file is made all the same.
+        waiting = [text for text in ("追踪结果待更新" if tracing.waits_on(body.case_id, body.canvas_id) else "",
+                                     confirmed_totals.notice(body.case_id)) if text]
+        return {**canvas_investigation.paths(body), **({"trace_status": " · ".join(waiting)} if waiting else {})}
 
 
 def _funds_directional(incoming, outgoing):
@@ -1541,6 +1546,19 @@ def graph_ledgers_unread(case_id: int) -> dict:
         require_case(case_id)
         return {"ledgers_unread": account_identity.unread(case_id),
                 "analysis_revision": analysis_snapshot.revision(case_id)}
+
+
+class LedgersAgainIn(BaseModel):
+    case_id: int
+
+
+@app.post("/api/graph/ledgers-unread")
+def compare_ledgers_again(body: LedgersAgainIn) -> dict:
+    """Compare the case's books again after that broke off. Says how it stands then, as the read above does."""
+    from . import account_identity
+    require_case(body.case_id)
+    account_identity.compare_again(body.case_id)
+    return graph_ledgers_unread(body.case_id)
 
 
 class FocusIn(BaseModel):

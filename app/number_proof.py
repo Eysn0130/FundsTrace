@@ -23,6 +23,9 @@ here is stored but by the caller of ``folds``, and nothing is read as proved bec
 
 What is proved is that these payments and receipts are one transfer each, no more: the number may be a card of several
 accounts, or one money is collected under. No other payment to the number is read, and the number is never tied to the account.
+
+Two books may name each other by such numbers on both rows. Where each of the two numbers is proved by other rows, whose other
+side names the writing book by what the case knows, the pair is one transfer as well (``_joined``). It is evidence for nothing.
 """
 from __future__ import annotations
 
@@ -400,6 +403,18 @@ class Case:
             return tuple(sorted((pair.writer, pair.other) if pair.paying else (pair.other, pair.writer) for pair in pairs))
         return Answer(True, proof, ordered(pairs), ordered(pair for pair, _ in met if pair.open))
 
+    def backed(self):
+        """{number: the books that as many pairs speak for as prove one}, whatever speaks against them: no proof of a book, but
+        enough to keep a row that writes the number from being read as another's."""
+        found = defaultdict(set)
+        for number, met in self.pairs.items():
+            for book in {pair.book for pair, _ in met}:
+                pairs = [pair for pair, _ in met if pair.book == book and pair.free and not pair.in_sum]
+                if (len({pair.own for pair in pairs}) >= BOOKS and len({pair.day for pair in pairs}) >= DAYS
+                        and len({pair.amount for pair in pairs}) >= AMOUNTS):
+                    found[number].add(book)
+        return found
+
     def _own(self):
         if not hasattr(self, "_books"):
             self._books = set().union(*(self.links.books or mirror_cards._books(self.case_id)).values())
@@ -471,24 +486,151 @@ def confirm(case_id, number, book, *, witness=None):
 
 def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset(), written=None):
     """([(payment, receipt)] the open numbers' proofs by payments show to be one transfer each, {(record, role): (account,
-    basis)} of the ends they are read by). What the pairs of the older rules must pass, these must too. ``written``: the ends
-    the case reads already; the caller stores what is returned with them. ``settled``: as ``Case`` takes it. A payment decided
+    basis)} of the ends they are read by, {number: the book it is proved for}, ``Case.backed``). What the pairs of the older rules must pass,
+    these must too. ``written``: the ends the case reads already; the caller stores what is returned with them. ``settled``: as ``Case`` takes it. A payment decided
     already counts for its book, and against another one, but is not returned; one a model decided comes without its
     counterpart (``mirror_pairs.rebuild``), so it does not count, and another book's receipt of it is still heard."""
     reversals, paired = classes.reversals
     case = Case(case_id, links=links, settled=settled, apart=apart, marked=frozenset({*reversals, *paired, *withheld}), classes=classes)
     written = _unmodelled(written or {}, settled, classes)
     less, asked = frozenset(), [(number, book) for number, met in case.pairs.items() for book in {pair.book for pair, _ in met}]
-    while proved := {key: answer.payments for key in asked if (answer := case.answer(*key, less, unasked=True)).proved
-                     and not settled.keys() >= {one for pair in answer.payments for one in pair}}:
+    while proved := {key: answer.payments for key in asked if (answer := case.answer(*key, less, unasked=True)).proved}:
         # What speaks against a pair takes it out of its proof as well; without it the rows around the others may read
         # otherwise: until none fails.
         found, ends = _shown(case, proved)
         against = _against(case, found, classes, serials, {**written, **ends})
         if not against:
-            return found, ends
+            break
         less |= against
-    return [], {}
+    else:
+        return [], {}, {}, case.backed()
+    proved = dict(proved.keys())
+    joined, more = _joined(case, proved, settled.keys() | {row["id"] for pair in found for row in pair}, classes, serials, {**written, **ends})
+    return found + joined, {**ends, **more}, proved, case.backed()
+
+
+def _joined(case, proved, settled, classes, serials, ends):
+    """([(payment, receipt)], their ends) of two books that each write a number ``proved`` ({number: book}) the other's. Each row
+    is the only one the other may be: no second row of its book within _LONE names the other book, nobody, or an end that cannot
+    be told, and no third book's row fits it. A row that writes another whole number, which nothing ties to the other book, is no
+    second one. A number that answers for a third book here, where that book's row has no other to belong to, joins nothing."""
+    if len(set(proved.values())) < 2:
+        return [], {}
+    case_id, tied = case.case_id, case.links.pairs()
+    numbers, near = [list(proved), list(proved.values())], int(mirror_pairs.TOLERANCE.total_seconds())
+    piece = f"cast(floor(epoch({{}})/{near}) as bigint)"
+    told = f"""copies as materialized (select flow_id from same_side_folds where case_id=? and flow_id<>kept_id),
+        proof as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book),
+        ours as materialized (select m.*,p.book toward from moves m join proof p using (number)
+            where not m.inside and m.id not in (select flow_id from copies) and p.book<>m.own)"""
+    met = db.q_raw(f"""with {mirror_cards._MOVES},{told}
+        select p.id payer,r.id payee,p.own paid,r.own got,p.number to_number,r.number from_number,cast(p.amount as varchar) amount,
+            p.toward=r.own to_it,r.toward=p.own from_it
+        from (select *,unnest([-1,0,1])+{piece.format("clock")} piece from ours where paying) p join (select *,{piece.format("clock")} piece from ours where not paying) r
+            using (piece,amount,currency)
+        where p.own<>r.own and (p.toward=r.own or r.toward=p.own) and r.clock between p.clock-{_WITHIN} and p.clock+{_WITHIN}""",
+                   [*mirror_cards._moves_of(case_id), case_id, *numbers])
+    # Only one of two rows names the other's book: the number of the other one seems to be that book's as well.
+    strays = [row for row in met if not (row["to_it"] and row["from_it"]) and settled.isdisjoint((row["payer"], row["payee"]))]
+    met = [row for row in met if row["to_it"] and row["from_it"]]
+    if not met:
+        return [], {}
+    # Every row beside a pair that may take a place in it: of its two books, or of a third one that names one of them.
+    cards = [card for card, _ in tied], [account for _, account in tied]
+    beside = db.q_raw(f"""with {mirror_cards._SOME_MOVES},{told},
+            pairs as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee),
+            places as materialized (select p.id partner,x.* from (select payer id,payee other from pairs union select payee,payer from pairs) p join moves x on x.id=p.other),
+            tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
+            names as materialized (select id,other book from moves where not inside union select m.id,t.account from moves m join tied t on t.card=m.number where not m.inside
+                union select id,toward from ours)
+        select distinct t.partner,t.id place,s.id,s.own,s.number,s.inside,abs(epoch(s.clock)-epoch(x.clock))<=60 as same_minute,
+            trim(case when s.paying then f.payee_name else f.payer_name end) as name,list(distinct n.book) filter (n.book is not null) names
+        from places t join moves x on x.id=t.partner join moves s on s.amount=t.amount and s.currency=t.currency and s.paying=t.paying and s.id<>t.id
+                and {_meets("s.clock", "s.bare", "x.clock", "x.bare", _LONE)}
+            left join names n on n.id=s.id left join flows f on f.id=s.id
+        where s.id not in (select flow_id from copies) group by all""",
+                      [*mirror_cards._moves_of(case_id, sorted({row["amount"] for row in met})), case_id, *numbers,
+                       [row["payer"] for row in met], [row["payee"] for row in met], *cards])
+    wrote = {row[side]: row[number] for row in met for side, number in (("payer", "to_number"), ("payee", "from_number"))}
+    one_book = lambda number: classes.one_book.get(number, number)
+    books = {row[side]: one_book(row[own]) for row in met for side, own in (("payer", "paid"), ("payee", "got"))}
+    partners = defaultdict(set)
+    for row in met:
+        partners[row["payer"]].add(row["payee"])
+        partners[row["payee"]].add(row["payer"])
+    account, holders = {row[side]: row[own] for row in met for side, own in (("payer", "paid"), ("payee", "got"))}, {}
+
+    def holds(name, partner):
+        """Whether this is the name of the holder of the partner's book."""
+        book = account[partner]
+        if book not in holders:
+            holders[book] = {mirror_cards._unmarked(one) for one in mirror_cards._holders(case.links.holders(book))}
+        return bool(name) and mirror_cards._unmarked(name) in holders[book]
+    # {(a row's place, its partner)} another row may take.
+    taken = set()
+    for row in beside:
+        mine, other = books[row["place"]], books[row["partner"]]
+        named, own = {one_book(name) for name in row["names"] or () if name}, one_book(row["own"])
+        if own == mine:
+            # A whole number that is neither the other book's nor one the case cannot place names somebody else.
+            number = _written(row["number"])
+            elsewhere = not row["inside"] and other not in named and number is not None and (
+                bool(named & case._own()) or bool(case.links.declared.get(number)) if number in case.known else
+                all(one_book(pair.book) != other for pair, _ in case.pairs.get(number, ()))) and not holds(row["name"], row["partner"])
+            if not elsewhere:
+                taken.add((row["place"], row["partner"]))
+        elif own == other or row["id"] in settled:
+            continue
+        elif not named and not row["inside"] and not re.search("[0-9]", row["number"] or "") and row["same_minute"]:
+            # A third book's row that names nobody, in the same minute.
+            taken.add((row["place"], row["partner"]))
+        elif other in named:
+            taken.add((row["place"], row["partner"]))
+    # Where the user told two such rows apart, one of their numbers is not what it was taken for.
+    spoilt = {wrote[one] for row in met if frozenset((row["payer"], row["payee"])) in case.apart for one in (row["payer"], row["payee"])}
+    if strays:
+        # A row that names a book where a row writing a proved number fits it shows that number to be its own book's too, unless
+        # the named book has another row for it, which writes another whole number.
+        # (the row that names, the one whose number would be the first one's book's, that number).
+        asked = [(row["payee"], row["payer"], row["to_number"]) if row["from_it"] else (row["payer"], row["payee"], row["from_number"]) for row in strays]
+        other = {row["id"] for row in db.q_raw(f"""with {mirror_cards._SOME_MOVES}
+                select distinct t.id from (select unnest(?::bigint[]) id,unnest(?::bigint[]) partner) a join moves t on t.id=a.id
+                    join moves p on p.id=a.partner join moves s on s.own=p.own and s.amount=t.amount and s.currency=t.currency and s.paying<>t.paying
+                        and {_meets("s.clock", "s.bare", "t.clock", "t.bare", _WITHIN)}
+                where not s.inside and s.number<>p.number and regexp_full_match(s.number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}')""",
+            [*mirror_cards._moves_of(case_id, sorted({row["amount"] for row in strays})), *map(list, zip(*(one[:2] for one in asked)))])}
+        spoilt |= {number for one, _, number in asked if one not in other}
+    evidence = {one for number in proved for pair, _ in case.pairs.get(number, ()) for one in (pair.writer, pair.other)}
+    ids = sorted(partners)
+    records = {row["id"]: row for row in mirror_cards._read_open(case_id, {one: (wrote[one], None, False) for one in ids})}
+    dated, twins = mirror_cards._dated(case_id, list(records.values())), case._twins(ids)
+    from . import event_resolution
+    references, apart, found = event_resolution.declared_references(case_id, ids), mirror_cards._Names(case.links), []
+    for row in met:
+        pair = row["payer"], row["payee"]
+        payer, payee = map(records.get, pair)
+        if (payer is None or payee is None or any(
+                one in settled or one in evidence or one in dated or one in case.marked or wrote[one] in spoilt or len(partners[one]) > 1
+                or twins.get(one, {}).keys() - set(pair) for one in pair)
+                or pair in taken or pair[::-1] in taken
+                or payer["event"] or payee["event"] or payer["basis"] != payee["basis"]
+                or any(case._another(name, other) or apart(name, other) for name, other in ((payer["payee_name"], payee), (payee["payer_name"], payer)))
+                or mirror_pairs._numbers_contradict(references, *pair) or mirror_pairs.posting_order(payer, payee, dated) == mirror_pairs.VIOLATES):
+            continue
+        found.append((payer, payee))
+    more = {}
+    for payer, payee in found:
+        one, two = wrote[payer["id"]], wrote[payee["id"]]
+        for row, role, other in ((payer, "payee", payee), (payee, "payer", payer)):
+            more[row["id"], role] = account[other["id"]], (
+                f"付款一行写 {one}，收款一行写 {two}，两个号码各由别的往来证明属于对方账本，同额、两分钟内一付一收且只有这一对，"
+                f"这一笔读作账号 {other['raw_self_account']}（规则）")
+    # What the rows around, a balance or a serial speaks against is left open; without it the others may read otherwise.
+    while found and (against := _against(case, found, classes, serials, {**ends, **more})):
+        found = [pair for pair in found if against.isdisjoint((pair[0]["id"], pair[1]["id"]))]
+        left = {row["id"] for pair in found for row in pair}
+        more = {end: read for end, read in more.items() if end[0] in left}
+    return found, more
 
 
 def _plain(heading):

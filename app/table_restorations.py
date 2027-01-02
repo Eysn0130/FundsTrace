@@ -22,7 +22,12 @@ moments on both sides of it close without a gap only with it turned. In one seco
 that second must also close in one order and one set of directions only; of one date without a clock, the row must move
 against its flag in every order that closes. Where only the seconds tie the two and the ledger passes receipts on in
 halves, but never received twice the amount between two such payments, the row counts as the balances say and is asked
-about as well (``likely``); so does one with a line between the two in which the bank says that a query failed. A row the balances contradict without this proof counts as marked and is asked about; where a ledger has more than ``ALONE`` of them, one question speaks for all (``contradicted``).
+about as well (``likely``); so does one with a line between the two in which the bank says that a query failed.
+
+A row without this proof whose own balance and those before and after it stand their exact amounts apart only with it
+turned counts as the balances say as well (``stepped``, ruling of 2027-01-02). Every row that gives way is asked about,
+but for the groups below and a row whose own minus says the same. Any other row the balances contradict counts as marked
+and is asked about; where a ledger has more than ``ALONE`` of them, one question speaks for all (``contradicted``).
 
 A book may print one kind of posting with the wrong flag throughout, as fee refunds booked 出. No payment stands before
 most of them. There the number of them is the proof (``_Book.several``): a row whose own balance and the one before it
@@ -35,13 +40,15 @@ cannot be told from a deposit.
 
 Rows that stand together and all deny their word move as the balances say where, beside a chain that closes about them only
 so, a second sign speaks (``_Book.beyond``): their payments right before them, both words exchanged, or several returns.
+They ask too.
 
 出 -20.00 in a ledger that writes its payments 出 20.00 says nothing the balances would have to deny. Where they join on
 both sides of it, no row like it moved as its flag says and ``TORN`` of the ledger at most joins nothing, it is read by
 them: no payment need stand before it, and a payment tried again right after it is no reason to wait.
 
 The balances cannot tell money that came back from twice the amount received just before the row and left out of the
-export: a ledger that misses that one row and no other is still read wrong. That is why the ledger must be whole, and why the wording of a refund proves nothing: a shop pays refunds out.
+export: a ledger that misses that one row and no other is still read wrong. That is why such a row asks, and why the
+wording of a refund proves nothing: a shop pays refunds out.
 A table with a column for income and one for expense is never turned: its headings say how the money moved.
 
 Pure functions over the facts of ``table_amount_sign.decide``; nothing here reads a file or a database.
@@ -69,7 +76,7 @@ WINDOW = 200
 # Steps taken to find the orders and directions in which the rows of one moment close.
 STEPS = 5000
 # Rows of a ledger the balances contradict, each asked about by itself. More of them speak of the ledger, not of rows.
-ALONE = 10
+ALONE = signs.ALONE_AGAINST
 # Readings of a ledger: the rows that do not prove the other way are read as written again in the next.
 ROUNDS = 6
 # Rows a ledger must join as written, how many of them each way, and the share of its rows, the first aside, that may
@@ -476,19 +483,17 @@ class _Book:
         return {}
 
     def beyond(self, found, answers=None):
-        """{(path, row): (the way it moved, whether it asks all the same)} of the rows, beside ``found``, that the balances
-        and a second sign both turn.
+        """{(path, row): the way it moved} of the rows, beside ``found``, that the balances and a second sign both turn.
 
         ``AROUND`` moments on both sides close only with them turned, in one way; but a movement of twice the amount left
         out just before a row leaves the same balances, so that alone turns none. The second sign, for the rows that stand
         together and all deny their word (a run): the payment they return stands right before them (``_came_back``); both
         words are exchanged in ``EXCHANGED`` rows; or ``IN_A_ROW`` rows deny one word, one of them right
-        after its payment or each saying that it is a return. What was left out would have to be exactly twice the next
+        after its payment. What was left out would have to be exactly twice the next
         amount every time. One amount and party that would come back so more than once is a habit of what the export
         leaves out, and stays. A row the user spoke of stays as it was said.
 
-        Two equal payments soon after each other name no party either, as at a cash machine. So a payment that came back
-        asks all the same, unless its row names a return, the payment does not, and ``AROUND`` moments follow. An overdraft
+        An overdraft
         printed without its sign denies every word too, but the rows from and to its zeros prove nothing (``_against``) and
         stand beside the run as a gap."""
         said = {row for path, row in answers or {} if path == self.path}
@@ -510,25 +515,61 @@ class _Book:
             run = self._at(first, last)
             words, shape = {fact["flag"] for fact in run}, (len(run), len({Decimal(fact["amount"]) for fact in run}))
             exchanged = len(words) == 2 and all(map(ge, shape, EXCHANGED))
-            in_a_row = (len(words) == 1 and all(map(ge, shape, IN_A_ROW)) and (
-                all(fact["came_back"] for fact in run) or self._one_paid(first, run)))
+            in_a_row = len(words) == 1 and all(map(ge, shape, IN_A_ROW)) and self._one_paid(first, run)
             before = None if exchanged or in_a_row else self._came_back(first, run)
             if (exchanged or in_a_row or before) and not any(map(self._halved, run)):
-                asks = bool(before) and not (all(fact["came_back"] for fact in run) and not any(fact["refund"] for fact in before)
-                                             and last + AROUND < len(self.times))
-                signed.append((first, last, run, exchanged, asks))
+                signed.append((first, last, run, exchanged))
                 if not (exchanged or in_a_row):
                     came.update({self._payment(fact) for fact in run})
         signed = [entry for entry in signed if all(came[self._payment(fact)] < 2 for fact in entry[2])]
         # Each is read beside the others: what one of them leaves open stays open for those about it.
         for _ in range(ROUNDS):
-            read = turned | {fact["row"]: fact for _, _, run, *_ in signed for fact in run}
+            read = turned | {fact["row"]: fact for _, _, run, _ in signed for fact in run}
             whole = signed and self._whole(sequences.rebuild([self._row(fact, read) for fact in self.rows]), read, BROKEN)
             kept = [entry for entry in signed if (whole or entry[3]) and self._closes_turned(*entry[:3], read)]
             if len(kept) == len(signed):
-                return {(self.path, fact["row"]): (signs._turned(fact["flag"]), asks) for _, _, run, _, asks in kept for fact in run}
+                return {(self.path, fact["row"]): signs._turned(fact["flag"]) for _, _, run, _ in kept for fact in run}
             signed = kept
         return {}
+
+    def stepped(self, found, answers=None):
+        """{(path, row): the way it moved} of the rows, beside ``found``, whose balance and those before and after it stand
+        their exact amounts apart, and only with the row against its flag (ruling of 2027-01-02): each asks.
+
+        A movement of twice the amount left out just before the row leaves the same balances, so none of them is silent.
+        Where rows are seen to be left out there (a gap beside the rows next to it, a line beside it nobody could read,
+        more than ``ALONE`` such rows in the ledger), that is as likely, and the row stays as written and asks
+        (``contradicted``). Gaps elsewhere say nothing: most long books have one. So does a row of a ledger that may be a
+        debt, and one of a ledger with one flag throughout, which has its own question.
+        A row the user spoke of is counted among them and stays as it was said."""
+        said = {row for path, row in answers or {} if path == self.path}
+        if self._owed() or len({fact["flag"] for fact in self.rows if fact["flag"]}) < 2 or not self._held():
+            return {}
+        rows = [fact for fact in self.rows if (self.path, fact["row"]) not in found and self._against(fact)
+                and _own_before(fact) in (None, _number(Decimal(fact["balance"]) - _change(fact, signs._turned(fact["flag"]))))
+                and not self._told(fact) and self._one_way(fact)]
+        if len(rows) > ALONE:
+            return {}
+        before = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in found}
+        while rows:
+            ledger = sequences.rebuild([self._row(fact, before | {fact["row"]: fact for fact in rows}) for fact in self.rows])
+            torn = self._torn(ledger, inner=True)
+            kept = [fact for fact in rows if torn.isdisjoint(self._beside_at(bisect_left(self.times, fact["time"])))]
+            if len(kept) == len(rows):
+                break
+            rows = kept    # A row left as written is a gap beside the next one, as in an overdraft printed without its sign.
+        return {(self.path, fact["row"]): signs._turned(fact["flag"]) for fact in rows if fact["row"] not in said}
+
+    @staticmethod
+    def _beside_at(at):
+        return range(at - 1, at + 2)
+
+    def _torn(self, ledger, *, inner=False):
+        """The moments at which a stretch of the ledger ends at a gap; ``inner``: at a gap between two stretches alone."""
+        return {bisect_left(self.times, end.isoformat(sep=self.times[0][10])) for gap in ledger.gaps
+                if not inner or None not in (gap.left, gap.right)
+                for end in (ledger.stretches[side].end if side == gap.left else ledger.stretches[side].start
+                            for side in (gap.left, gap.right) if side is not None)}
 
     @staticmethod
     def _payment(fact):
@@ -829,14 +870,8 @@ class _Book:
             return {}
         turned = {fact["row"]: fact for fact in self.rows if (self.path, fact["row"]) in found}
         ledger = sequences.rebuild([self._row(fact, turned) for fact in self.rows])
-        torn = [False] * len(self.times)
-        for gap in ledger.gaps:
-            ends = [ledger.stretches[side].end if side == gap.left else ledger.stretches[side].start
-                    for side in (gap.left, gap.right) if side is not None]
-            for end in ends:
-                at = bisect_left(self.times, end.isoformat(sep=self.times[0][10]))
-                for near in range(max(at - 1, 0), min(at + 2, len(torn))):
-                    torn[near] = True
+        near = {at for end in self._torn(ledger) for at in self._beside_at(end)}
+        torn = [at in near for at in range(len(self.times))]
         answered, denied, uneven = {}, {}, self._uneven_days(turned)
         for fact in sorted(rows, key=lambda fact: fact["row"] not in said):
             at = bisect_left(self.times, fact["time"])
@@ -998,15 +1033,17 @@ def _books(facts, majorities, paired=(), fixed=(), unlocated=(), folded=(), refu
 
 
 def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), refused=(), contradicted=None, answers=None,
-         likely=None, no_payment=None):
+         likely=None, no_payment=None, stepped=True):
     """{(path, row): "in" or "out"} of the rows of a table whose money moved against their flag. ``facts``: its rows
     as ``decide`` reads them, without those of ``folded`` (copies); ``paired``: the rows of a reversal; ``fixed``:
     rows that are left as they are written. ``contradicted`` (a dict) receives the rows whose flag stands though the
     balances beside it say the other way (``_Book.contradicted``); ``answers``: what the user said of single rows.
     ``no_payment``: {(path, row): "nothing" or "failed"} of the lines that are the bank's answer to a query
     (``feedback_limits.answer``). A failed one may hide a payment by another card: past it a row turns only as likely.
-    ``likely`` (a dict) receives those of the rows found that ask all the same, with what the balances beside them say
-    (``_Book.likely``)."""
+    ``likely`` (a dict) receives those of the rows found that ask, with what the balances beside them say: all but the
+    groups of ``_Book.several`` and the rows whose own minus says the same as the balances (``_Book.signed``).
+    ``stepped``: False for a session read before amount-sign-reading-v35, which knows neither ``_Book.stepped`` nor these
+    questions."""
     found = {}
     copied = dict(folded)
     # What was said of a row printed again was said of its first print.
@@ -1018,11 +1055,13 @@ def find(facts, majorities, *, paired=(), fixed=(), unlocated=(), folded=(), ref
             settled.update({key: way for key, (way, _) in more.items()})
             likely.update({key: beside for key, (_, beside) in more.items()})
         settled.update(several)
-        more = book.beyond(settled, first_said)
-        settled.update({key: way for key, (way, _) in more.items()})
-        if likely is not None:
-            facts = {fact["row"]: fact for fact in book.rows} if more else {}
-            likely.update({key: book._beside(facts[key[1]]) for key, (_, asks) in more.items() if asks})
+        settled.update(book.beyond(settled, first_said))
+        if stepped:
+            settled.update(book.stepped(settled, first_said))
+        if likely is not None and stepped:
+            rows = {fact["row"]: fact for fact in book.rows} if settled else {}
+            likely.update({key: book._beside(rows[key[1]]) for key in settled.keys() - several.keys() - likely.keys()
+                           if not book.signed(rows[key[1]])})
         found.update(settled)
         if contradicted is not None:
             contradicted.update(book.contradicted(settled, answers))

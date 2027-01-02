@@ -106,21 +106,23 @@ def test_each_ordinary_time_spelling_is_accepted_at_its_wall_clock(client, suffi
     assert [value["raw"] for value in evidence["values"]] == ["2024-01-05 09:05:03.123456789"]
 
 
-def test_an_offset_without_a_colon_reads_as_the_same_instant_as_with_one(client):
+def test_an_offset_without_a_colon_or_minutes_reads_as_the_same_instant_as_with_one(client):
     cid = _case(client, "Synthetic compact offset")
     text = ("交易流水号,交易时间,付款账号,收款账号,交易金额\n"
             "SYN-1,2024-01-05T09:05:03+0800,SYN-A,SYN-B,1.00\n"
             "SYN-2,2024-01-05T09:05:03+08:00,SYN-C,SYN-D,2.00\n"
-            "SYN-3,2024-01-05 09:05:03-0530,SYN-E,SYN-F,3.00\n")
+            "SYN-3,2024-01-05 09:05:03-0530,SYN-E,SYN-F,3.00\n"
+            "SYN-4,2024-01-05 09:05:03+08,SYN-G,SYN-H,4.00\n")
     view = _preview(client, cid, text)
-    assert view["stats"]["reason_counts"] == {"transaction_valid": 3}, view["stats"]
+    assert view["stats"]["reason_counts"] == {"transaction_valid": 4}, view["stats"]
     assert _commit(client, cid, view)["stage"] == "done"
     flows = _flows(client, cid)
     assert [(flows[key]["trade_time_utc"], flows[key]["trade_time_offset"], flows[key]["trade_time_original"])
-            for key in ("SYN-1", "SYN-2", "SYN-3")] == [
+            for key in ("SYN-1", "SYN-2", "SYN-3", "SYN-4")] == [
         ("2024-01-05T01:05:03Z", "+08:00", "2024-01-05T09:05:03+0800"),
         ("2024-01-05T01:05:03Z", "+08:00", "2024-01-05T09:05:03+08:00"),
-        ("2024-01-05T14:35:03Z", "-05:30", "2024-01-05 09:05:03-0530")]
+        ("2024-01-05T14:35:03Z", "-05:30", "2024-01-05 09:05:03-0530"),
+        ("2024-01-05T01:05:03Z", "+08:00", "2024-01-05 09:05:03+08")]
 
 
 @pytest.mark.parametrize("day,clock,wall", [("20240105", "90503", "2024-01-05 09:05:03"),
@@ -162,7 +164,7 @@ def test_a_day_that_reads_counts_where_its_clock_does_not(client, cell):
     assert cell in _records(client, cid, job)[2]["details"]["source_time_evidence"]
 
 
-@pytest.mark.parametrize("cell", ["09.05.03", "90503", "2024-01-05 09:05:03+08", "05/01/24", "2024-13-05 09:05:03", "20241305 09:05:03",
+@pytest.mark.parametrize("cell", ["09.05.03", "90503", "05/01/24", "2024-13-05 09:05:03", "20241305 09:05:03",
                                   "2024年13月05日 09时05分03秒", "2024-1-112时05分", "2024/1/125时05分", "2024-10-112时05分",
                                   "2024-1-112:05:03", "2024/1/112:05", "2024年1月112:05:03", "2024年1-112:05", "2024-1-11.05.03",
                                   "2024年1月5日20240106", "2024年1月5日2024.1.6", "2024-01-05 20240106", "20240105.20240106",

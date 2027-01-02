@@ -9538,7 +9538,8 @@
               "serial",
               "card",
               "number",
-              "named"
+              "named",
+              "both_books"
             ],
             "title": "Rule",
             "type": "string"
@@ -9999,6 +10000,11 @@
           "upgrade_reverted": {
             "default": false,
             "title": "Upgrade Reverted",
+            "type": "boolean"
+          },
+          "withdrawn": {
+            "default": false,
+            "title": "Withdrawn",
             "type": "boolean"
           }
         },
@@ -11172,6 +11178,103 @@
         "title": "MemberMapping",
         "type": "object"
       },
+      "MirrorCoupleDecisionRequest": {
+        "additionalProperties": false,
+        "description": "The user's one answer to several like questions between two books.\n\n``group_key`` is the question whose card was shown, ``pairs`` those of its\nquestions the answer is about. Each is stored as an answer of its own, all\nor none: ``analysis_revision_stale`` or ``mirror_group_changed`` (409)\nwhere anything has changed or a pair is not on that card. An answer is\ntaken back pair by pair (``MirrorDecisionRequest``, \"open\").",
+        "properties": {
+          "analysis_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "group_key": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Group Key",
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorCouplePair"
+            },
+            "maxItems": 2000,
+            "minItems": 1,
+            "title": "Pairs",
+            "type": "array"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_key",
+          "pairs",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "MirrorCoupleDecisionRequest",
+        "type": "object"
+      },
+      "MirrorCoupleDecisionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "decisions": {
+            "title": "Decisions",
+            "type": "integer"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decisions",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "MirrorCoupleDecisionResult",
+        "type": "object"
+      },
+      "MirrorCouplePair": {
+        "additionalProperties": false,
+        "description": "One question of a couple's card: its group, its payment and its receipt.",
+        "properties": {
+          "group_key": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Group Key",
+            "type": "string"
+          },
+          "payee_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Payee Id",
+            "type": "string"
+          },
+          "payer_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Payer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_key",
+          "payer_id",
+          "payee_id"
+        ],
+        "title": "MirrorCouplePair",
+        "type": "object"
+      },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
         "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
@@ -11472,6 +11575,172 @@
           "source_row"
         ],
         "title": "MirrorPairRecord",
+        "type": "object"
+      },
+      "MirrorPossibleBook": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "holder": {
+            "title": "Holder",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "holder"
+        ],
+        "title": "MirrorPossibleBook",
+        "type": "object"
+      },
+      "MirrorPossibleCouple": {
+        "additionalProperties": false,
+        "description": "Two books and the pairs listed between them, ``total`` in all.",
+        "properties": {
+          "books": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorPossibleBook"
+            },
+            "title": "Books",
+            "type": "array"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorPossiblePair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "books",
+          "total",
+          "pairs"
+        ],
+        "title": "MirrorPossibleCouple",
+        "type": "object"
+      },
+      "MirrorPossibleDecisionRequest": {
+        "additionalProperties": false,
+        "description": "The user's answer about pairs of that list, each stored on its own, all or none.",
+        "properties": {
+          "analysis_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorPossiblePairChoice"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Pairs",
+            "type": "array"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pairs",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "MirrorPossibleDecisionRequest",
+        "type": "object"
+      },
+      "MirrorPossibleList": {
+        "additionalProperties": false,
+        "description": "The pairs of a case that may be one transfer and about which nobody is asked: both rows count.",
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "couples": {
+            "title": "Couples",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorPossibleCouple"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "couples",
+          "items",
+          "analysis_revision"
+        ],
+        "title": "MirrorPossibleList",
+        "type": "object"
+      },
+      "MirrorPossiblePair": {
+        "additionalProperties": false,
+        "properties": {
+          "payee": {
+            "$ref": "#/components/schemas/MirrorPairRecord"
+          },
+          "payee_account": {
+            "title": "Payee Account",
+            "type": "string"
+          },
+          "payer": {
+            "$ref": "#/components/schemas/MirrorPairRecord"
+          },
+          "payer_account": {
+            "title": "Payer Account",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payer_account",
+          "payer",
+          "payee_account",
+          "payee"
+        ],
+        "title": "MirrorPossiblePair",
+        "type": "object"
+      },
+      "MirrorPossiblePairChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "payee_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Payee Id",
+            "type": "string"
+          },
+          "payer_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Payer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payer_id",
+          "payee_id"
+        ],
+        "title": "MirrorPossiblePairChoice",
         "type": "object"
       },
       "ModelTrialResult": {
@@ -22199,6 +22468,120 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/mirror-couple-decisions": {
+      "post": {
+        "description": "Answer several like questions between two books at once, each stored on its own.",
+        "operationId": "v1_mirror_couple_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorCoupleDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorCoupleDecisionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Mirror Couple Decision",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/mirror-decisions": {
       "post": {
         "description": "Decide whether a pending group of two-ledger records is one transfer.",
@@ -22463,6 +22846,284 @@
           }
         },
         "summary": "Mirror Group Pairs",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/mirror-possible": {
+      "get": {
+        "description": "The pairs that may be one transfer and about which nobody is asked, by the two books; with ``one`` and ``two``, more of theirs.",
+        "operationId": "v1_mirror_possible",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "one",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "One"
+            }
+          },
+          {
+            "in": "query",
+            "name": "two",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Two"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 10000000,
+              "minimum": 0,
+              "title": "Start",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorPossibleList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Mirror Possible Pairs",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/mirror-possible-decisions": {
+      "post": {
+        "description": "Answer pairs of the list nobody is asked about, each stored on its own.",
+        "operationId": "v1_mirror_possible_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorPossibleDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorCoupleDecisionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Mirror Possible Decision",
         "tags": [
           "v1"
         ]

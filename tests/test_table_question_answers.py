@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import owed_tables, table_amount_sign as sign
+from app import owed_tables, table_amount_sign as sign, table_structure_reading
 from app.services import import_answers, upgrade_reread
 from test_owed_tables import OWN, PLAIN, _names_the_row_that_asks, _read, _rows, _split, _truth
 from test_row_direction_answer import finished, settle, source
@@ -282,3 +282,51 @@ def test_one_answer_settles_every_open_account_of_a_table_and_is_taken_back_in_o
     assert {row: item for row, item in shown().items() if row in asks[1:]} == {row: (truth["500.10"], 3) for row in asks[1:]}
     say(asks[2], None, 3)
     assert _ways(database, case) == before and {row: item for row, item in shown().items() if item[1]} == {row: (None, 3) for row in asks[1:]}
+
+
+def _before_and_after(month=3, start="90000"):
+    """One balance before and one after each payment: they say which way it moved only where money is held."""
+    left, rows = Decimal(start), []
+    for day, (word, money) in enumerate(PLAIN[:6], 1):
+        before, left = left, left + Decimal(money)
+        rows.append([OWN, f"2026-{month:02d}-{day:02d} 10:00:00", word, f"{abs(Decimal(money)):.2f}", f"{before:.2f}", f"{left:.2f}"])
+    return rows
+
+
+@pytest.mark.parametrize("title", ["欠款明细", "贷款账户明细"])
+def test_a_loan_with_the_balances_before_and_after_takes_both_answers(client, database, make_case, title):
+    *_, case = _read(client, make_case, [[title]], ["账号", "交易时间", "摘要", "交易金额", "交易前账面余额", "交易后账面余额"], _before_and_after())
+    case, ways = int(case), lambda of: [item[0] for _, item in sorted(_state(database, of).items())]
+    before = _state(database, case)
+    [asks] = [row for row, item in before.items() if item[2] == sign.DEBT_REASON]
+    settle(client, database, case, before[asks][0], row=asks)
+    assert ways(case) == [item[0] for _, item in sorted(before.items())] and not any(item[2] for item in _state(database, case).values())
+    settle(client, database, case, _other(before[asks][0]), row=asks)
+    assert ways(case) == [_other(item[0]) for _, item in sorted(before.items())] and not any(item[2] for item in _state(database, case).values())
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", client.get(f"/api/cases/{case}/export").content)})
+    assert restored.status_code == 200, restored.text
+    assert _state(database, restored.json()["case_id"]) == _state(database, case)
+    settle(client, database, case, None, row=asks)
+    assert _state(database, case) == before
+
+
+def test_an_answered_loan_with_one_pair_that_does_not_close_is_restored(client, database, make_case):
+    rows = _before_and_after()
+    rows[2][4] = "1.00"
+    *_, case = _read(client, make_case, [["欠款明细"]], ["账号", "交易时间", "摘要", "交易金额", "交易前账面余额", "交易后账面余额"], rows)
+    before = _state(database, int(case))
+    asks = next(row for row, item in sorted(before.items()) if item[2] == sign.DEBT_REASON)
+    settle(client, database, int(case), _other(before[asks][0]), row=asks)
+    restored = client.post("/api/cases/import", files={"file": ("a.fundcase", client.get(f"/api/cases/{case}/export").content)})
+    assert restored.status_code == 200, restored.text
+    assert (after := _state(database, restored.json()["case_id"])) == _state(database, case)
+    assert all(after[row][0] == _other(item[0]) for row, item in before.items() if row != 5), after
+
+
+@pytest.mark.parametrize("cells,kind", [
+    (["对公活期存款明细", "户名：某小额贷款有限公司"], "held"), (["对公活期存款明细", "户名", "某小额贷款有限公司"], "held"), (["账户名称: 某小额贷款有限公司"], None),
+    (["某小额贷款有限公司"], "owed"), (["户名：某小额贷款有限公司", "贷款账户明细"], "owed"), (["户名：某小额贷款有限公司贷款明细"], "owed"),
+    (["对公活期存款明细", "户名：张三", "贷款账户"], "unclear")])
+def test_the_name_of_the_holder_says_nothing_of_the_balance(cells, kind):
+    with table_structure_reading.reading(True):
+        assert sign.balance_kind(cells) == kind

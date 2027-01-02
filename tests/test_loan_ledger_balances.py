@@ -31,10 +31,15 @@ def _table(own=OWN, flags=None, before=None, signs=("", "", "", "")):
     return [",".join(row) for row in [head, *rows]]
 
 
-@pytest.mark.parametrize("above", ("贷款账户明细", "账户类型：贷款账户", "账户用途：贷款", "户名：合成小额贷款有限公司",
+@pytest.mark.parametrize("above", ("贷款账户明细", "账户类型：贷款账户", "账户用途：贷款",
                                    "代扣贷款账户：6222000000000099", "欠款明细", "个人活期账户明细（含贷款入账）"))
 def test_a_balance_beside_words_of_a_debt_reads_as_held_and_asks_once(above):
     assert _parse(above, *_table()) == (HELD, [table_amount_sign.DEBT_REASON])
+
+
+def test_the_name_of_a_holder_speaks_of_no_debt():
+    # A lender has ordinary accounts too: its name says nothing of this one. Nothing else does either, so the table still asks.
+    assert _parse("户名：合成小额贷款有限公司", *_table()) == (HELD, [owed_tables.COUNTED[owed_tables.WAITS["held"]]])
 
 
 def test_a_table_without_a_debt_asks_nothing_where_it_names_a_deposit():

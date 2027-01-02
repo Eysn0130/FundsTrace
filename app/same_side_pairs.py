@@ -103,7 +103,9 @@ from .services.import_posting_overlap import vector_relation
 # v52: a time with an offset is compared with one without (``near_times._one_clock``); a row whose own print stands some
 # seconds away is asked beside that, not beside another counterparty of its second (``_two_named``).
 # v53: of two prints that date one payment a day apart the balances choose the day (``posting_days``), no longer the fuller row.
-POLICY = "same-side-pending-v53"
+# v54: of one own number too, two files that write one payment at one clock exactly a day apart (``near_times._next_day``).
+# v55: that also joins the third of three days where the ledger comparison has joined two (``near_times._day_legs``).
+POLICY = "same-side-pending-v55"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -2217,7 +2219,7 @@ def _numbers_apart(case_id):
                 and id in (select id from {_standing_flows(case_id)} where case_id=?)
               qualify count(*) over (partition by own,moment,utc,amount,currency,paid)>1
             ), filed as materialized (
-              select a.id,list(distinct fs.source_id) sources,bool_or(fs.disposition='duplicate') copied from flow_sources fs
+              select a.id,list_sort(list(distinct fs.source_id)) sources,bool_or(fs.disposition='duplicate') copied from flow_sources fs
               join active a on a.id=fs.flow_id
               join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
               where fs.case_id=? group by a.id
@@ -2761,6 +2763,20 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
     if not found:
         return set(), set(), {}
     beside, joined = defaultdict(set), _Classes()
+    # What the ledger comparison joined belongs together here too: a print it holds may stand in the file of the next.
+    legs = defaultdict(set)
+    for row in db.q_raw("""select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null
+            and leg in (select leg from standing_ledger_leg_folds where case_id=? and flow_id in (select unnest(?::bigint[])))""",
+                        [case_id, case_id, sorted(found)]):
+        legs[row["leg"]] |= {row["flow_id"], row["leg"]}
+    extra = sorted({flow_id for leg in legs.values() for flow_id in leg} - found.keys())
+    # A record of an older import may have no row of a table.
+    held = {**dict.fromkeys(extra, ()), **_rows(case_id, extra), **found} if extra else found
+    for leg in legs.values():
+        first, *others = sorted(leg)
+        for other in others:
+            joined.union(first, other)
+    leg_of = {flow_id: leg for leg, flow_ids in legs.items() for flow_id in flow_ids}
     pairs = {*one_payment, *linked, *((left, right) for group in groups if not found.keys().isdisjoint(group["members"]) for left in group["members"]
                      for right in group["members"] if left != right and (group["signature"][left], group["signature"][right]) in group["relation"])}
     for left, right in pairs:
@@ -2774,8 +2790,8 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
     for pair in sorted(once | asked, key=lambda pair: (pair not in once, sorted((order[flow_id], flow_id) for flow_id in pair))):
         left, right = pair
         if not (beside[left].isdisjoint(_files(found, [right])) and beside[right].isdisjoint(_files(found, [left]))
-                and joined.find(left) != joined.find(right)
-                and _files(found, joined.members(left)).isdisjoint(_files(found, joined.members(right)))):
+                and (left in leg_of and leg_of[left] == leg_of.get(right) or joined.find(left) != joined.find(right)
+                     and _files(held, joined.members(left)).isdisjoint(_files(held, joined.members(right))))):
             continue
         joined.union(left, right)
         (full if pair in once else partial).add(pair)
@@ -3127,7 +3143,7 @@ def _run_alike(case_id, bank, asked):
             )"""
     pair = f"""select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number,b.number number2,a.peer,a.called,b.peer peer2,
                    b.called called2,a.paid,a.amount,a.balance,a.moment,b.moment moment2
-            from shared join legs a using ({{keys}}) join legs b using ({{keys}})
+            from legs b join (select a.* from legs a join shared using ({{keys}})) a using ({{keys}})  -- The few stand right, where an import holds them.
             where a.own<b.own and (a.currency=b.currency or a.currency='' or b.currency='') and {{near}}
             qualify count(distinct {{told}}) over (partition by a.own,b.own)>={{least}}"""
     settled = _settled_books(case_id)
@@ -3136,7 +3152,7 @@ def _run_alike(case_id, bank, asked):
               having count(distinct own) between 2 and {account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
             ) """ + pair.format(keys="paid,utc,amount,balance", near="abs(epoch(a.moment)-epoch(b.moment))<86400", told="a.balance", least=RUN_BALANCES),
                           [case_id, case_id])
-    by_time = db.q_raw(base.replace("with legs", "with clocked").rstrip() + f""", legs as materialized (
+    by_time = db.q_raw(base.replace("with legs as materialized", "with clocked as not materialized").rstrip() + f""", legs as materialized (
               select *,date_trunc('minute',moment) minute_of from clocked where utc or moment<>date_trunc('day',moment)
             ), shared as (
               select paid,utc,amount,minute_of from legs group by all

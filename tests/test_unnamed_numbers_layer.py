@@ -17,6 +17,7 @@ import json
 
 import pytest
 
+from package_formats import uncelled
 from test_identity_dedup_p0 import PAYMENT_HEAD, PAYMENT_ROW, _table
 from test_mirror_pending_groups import export_import, package_meta
 from test_public_csv_support import package_bytes, package_members
@@ -69,7 +70,7 @@ def test_a_later_file_reads_alike_in_the_case_and_after_its_package(client, make
     # The layer only where unnamed cells are stored (B1): numbers alone, or no number, keep format 10.
     # Its format is 12 (11 is the trace_state layer, merged first).
     assert ("unnamed_numbers" in meta.get("layers", ())) == unnamed, meta
-    assert meta["format"] == (12 if unnamed else 10), meta
+    assert uncelled(meta)[0] == (12 if unnamed else 10), meta
     if (kind, text) == ("repeated-heading", "same"):
         # Ruling 2026-12-09, 2: a row B1 would join by its numbers first proves its support cell for
         # cell where a text column could read otherwise (a 备注 read into the summary). The package
