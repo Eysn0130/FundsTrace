@@ -1861,6 +1861,8 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     # is joined. A question of a whole table marks every row, and a million notes are 2 GB, all the database may hold.
     # One expression takes it all out, since each holds a parsed copy of a block of notes on every thread.
     # ``coalesce`` keeps the journal streaming past the chosen records: a bare ``in`` may hold the journal instead.
+    # A return that the other account's statement contests counts and no longer asks (``cited_receipt``), whether its own file
+    # held it beside the payment or printed it alone: the order of the files must not decide what is confirmed.
     extra = "table_question_" if dependencies else "table_question_also_"
     keys = (QUESTION, ALSO_OWNER, OWNER, ALSO_SCALE, SCALE, CURRENCY_FIELD, OPEN_ROW, DIRECTION_ASKED_BY, SUSPECT_REASON_FIELD,
             "reversal_role", "possible_reversal_pair")
@@ -1893,14 +1895,14 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
             select r.*,bears and {_STILL_SUSPECT} suspect from noted r
         ), asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
-                coalesce(beside,false) or not coalesce(uncertain,false) and not asks and suspect marked,
-                case when uncertain then 'status' else coalesce(asked_field,case when suspect then 'status' end) end field,
+                coalesce(beside,false) or not coalesce(uncertain,false) and not asks and suspect and not coalesce(answered,false) marked,
+                case when uncertain then 'status' else coalesce(asked_field,case when suspect and not coalesce(answered,false) then 'status' end) end field,
                 owner_open,scale_open,currency,again,asks_at
             from marks r left join (
-                select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened,
+                select case_id,source_id,record_no,role<>'cited_receipt' uncertain,role='cited_receipt' answered,role in ('cited_rival','reopened_status') reopened,
                     role in ('reversal','reversed','print_beside','other_purpose','mentioned') beside from case_reversals
-                where not paired and role in {_UNPROVED_ROLES}) using(case_id,source_id,record_no)
-            where (uncertain or asks or of_table or suspect) and {_UNPAIRED}
+                where not paired and role in {(*_UNPROVED_ROLES, 'cited_receipt')}) using(case_id,source_id,record_no)
+            where (uncertain or asks or of_table or suspect and not coalesce(answered,false)) and {_UNPAIRED}
         ), twins as (
             select unnest(?::bigint[]) flow_id,unnest(?::bigint[]) kept_id,unnest(?::varchar[]) currency
         ), standing as materialized (

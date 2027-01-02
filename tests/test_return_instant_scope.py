@@ -319,11 +319,12 @@ def test_another_print_of_a_held_original_is_not_an_unspent_rival(client, databa
         assert {(v["trade_no"], v["amount"], v["currency"], v["paid"]) for v in active} == {
             (rows[k][8], Decimal("7.19"), currency, k != "R") for k in live}
 
-    # P and Q have an independent unresolved same-side question. This
-    # holds the live P copy until the two observations are judged apart.
+    # P and Q have an independent unresolved same-side question.
     rival = upload(client, case, rows, "Q")
     base = f"/api/v1/cases/{case}"
-    inspect("SPQR", "28.76")
+    # The live copy of P leaves with its pair, whose return its own file holds: counted alone it would be half a pair
+    # (ruling of 2027-01-02, which ends the older reading that it counts while the question is open).
+    inspect("SRQ", "21.57")
     for decision, prior in (("separate", None), ("open", "separate")):
         [pair] = database.q_raw("""select group_key,left_id,right_id,judged
                                    from same_side_group_pairs where case_id=?""", [case])
@@ -338,7 +339,7 @@ def test_another_print_of_a_held_original_is_not_an_unspent_rival(client, databa
         if decision == "separate":
             inspect("SRQ", "21.57")
         else:
-            inspect("SPQR", "28.76")
+            inspect("SRQ", "21.57")
     assert withdraw(client, case, rival) == 200
     assert funds(client, case) == (0, [])
 

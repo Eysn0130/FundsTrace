@@ -171,14 +171,15 @@ def test_two_headers_in_one_file_speak_each_for_their_own_rows(client, make_case
     assert len(_money_flows(client, cid)) == 2
 
 
-def test_a_payment_that_may_stand_twice_in_an_archive_is_asked_before_it_is_taken(client, make_case):
-    """Two files of one archive print a payment that may be one or two: no reversal takes either until that is said."""
+def test_a_payment_printed_twice_in_an_archive_leaves_whole(client, make_case):
+    """Two files print a payment in one second, one of them without its number: a print, which leaves with the pair however the files
+    come in (ruling of 2027-01-02, fault 34)."""
     plain = lambda row, number="": [*row[:7], "", *row[8:10], number]
     files = {"a": [plain(PAID)], "c": [[*plain(PAID, "77001")[:9], "购货", "77001"]], "b": [plain(BACK)]}
     apart, cid = make_case("分次上传 待核"), make_case("一次上传 待核")
     _load(client, apart, **files)
     _import(client, cid, *_pack("zip", files))
-    assert _counted(client, cid) == _counted(client, apart) and len(_money_flows(client, cid)) == 3
+    assert _counted(client, cid) == _counted(client, apart) == ([], 0, 0)
 
 
 def test_a_pair_within_one_archive_names_its_file_and_ends_with_the_archive(client, make_case):
@@ -365,11 +366,12 @@ def test_the_same_original_in_two_exports_is_taken_back_once(client, make_case):
     assert ("0000SYNB", "0000SYNA", "300.00") not in _money_flows(client, cid) and _dots(client, cid) == 0
 
 
-def test_a_payment_to_another_party_is_the_original_where_the_balance_returns_exactly(client, make_case):
-    """18500 - 300 = 18200, + 300 = 18500, whatever party the 冲正 names (ruling of 2026-12-27)."""
+def test_a_payment_to_another_party_is_never_the_original_though_the_balance_returns_exactly(client, make_case):
+    """18500 - 300 = 18200, + 300 = 18500: an equal amount always restores the balance, so it proves nothing where the two rows name two
+    parties. Both count and the 冲正 asks (ruling of 2027-01-02 on F17, which ends that of 2026-12-27)."""
     cid = make_case("对方不同的原交易")
     _load(client, cid, a=[*BEFORE, _row("01-10 10:00:00", "出", "300.00", "18200.00", C, "转账", "N3")], b=[BACK, *AFTER])
-    assert not [flow for flow in _money_flows(client, cid) if flow[2] == "300.00"] and _dots(client, cid) == 0
+    assert len([flow for flow in _money_flows(client, cid) if flow[2] == "300.00"]) == 2 and _dots(client, cid) == 1
 
 
 @pytest.mark.parametrize("paid", (
@@ -406,14 +408,11 @@ def test_a_reversal_that_names_its_original_finds_it_months_before(client, make_
     assert _money_flows(client, cid) == LEFT[:1] + LEFT[2:]
 
 
-def test_one_half_that_nothing_proves_the_same_counts_with_a_dot(client, make_case):
-    """Neither a balance nor a number: the payment of another export may be the one taken back there."""
+def test_the_bare_print_of_one_half_leaves_with_the_pair(client, make_case):
+    """Neither a balance nor a number, and the other file holds no more such rows: it prints the payment taken back (ruling of 2027-01-02, fault 34)."""
     cid, bare = make_case("证明不了同一笔"), lambda rows: [[*row[:7], "", *row[8:10], ""] for row in rows]
     _load(client, cid, w=bare(WHOLE), a=bare([PAID]))
-    assert _money_flows(client, cid).count(("0000SYNA", "0000SYNB", "300.00")) == 1
-    [edge] = [edge for edge in _edges(client, cid) if edge.get("possible_reversal")]
-    assert edge["possible_reversal"]["count"] == 1 and source_ledger.reversal_counts(int(cid))["possible_reversal"] == 1
-    assert "待判定" in source_ledger.direction_question_note(int(cid), int(edge["possible_reversal"]["ids"][0]))
+    assert ("0000SYNA", "0000SYNB", "300.00") not in _money_flows(client, cid) and _dots(client, cid) == 0
 
 
 @pytest.mark.parametrize("way,amount,balance", (("出", "-300.00", "18500.00"), ("出", "-300.00", ""), ("出", "300.00", "18500.00"),
@@ -458,17 +457,18 @@ def test_a_finding_of_an_earlier_program_is_made_again_at_the_start_without_the_
     assert db.q_raw(found, [restored]) == whole and _money_flows(client, restored) == LEFT and _dots(client, restored) == 0
 
 
-def test_whether_an_original_is_one_or_two_is_asked_before_it_is_taken(client, make_case):
-    """Two exports write the payment, one without its number and balance: both wait for the user, then the one payment goes."""
+def test_a_payment_written_by_two_exports_leaves_whole_until_the_user_calls_it_two(client, make_case):
+    """Two exports write the payment in one second, one without its number and balance: a print, which leaves with the pair (ruling of
+    2027-01-02, fault 34). The user's own answer, two payments, comes before that rule: then the other one counts."""
+    from app import analysis_snapshot
     cid, again = make_case("原交易两份编号不同"), [*PAID]
     again[7] = again[10] = ""
     _load(client, cid, a=[PAID], c=[*BEFORE, again], b=[BACK])
-    pending = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])
-    assert len(pending) == 1 and not db.q_raw("select 1 from case_reversals where case_id=?", [int(cid)])
-    from app import analysis_snapshot, same_side_pairs
-    same_side_pairs.decide(int(cid), pending[0]["group_key"], [pending[0]["left_id"], pending[0]["right_id"]], "same",
-                           analysis_snapshot.revision(int(cid)))
     assert _money_flows(client, cid) == [row for row in LEFT if row[2] != "33.00"]
+    pending = db.q_raw("select left_id,right_id,group_key from same_side_group_pairs where case_id=? and judged is null", [int(cid)])
+    for pair in pending:
+        same_side_pairs.decide(int(cid), pair["group_key"], [pair["left_id"], pair["right_id"]], "separate", analysis_snapshot.revision(int(cid)))
+    assert pending and _money_flows(client, cid).count(STANDS) == 1 and ("0000SYNB", "0000SYNA", "300.00") not in _money_flows(client, cid)
 
 
 def test_the_questions_of_a_long_file_are_read_within_a_small_memory(client, make_case):
@@ -498,10 +498,10 @@ def _bare(rows, day=False):
 
 
 @pytest.mark.parametrize("whole,part,dots", (
-    (_bare(TWICE, True), _bare(TWICE[4:], True), 2), (TWICE, _bare(TWICE[4:], True), 1),
+    (_bare(TWICE, True), _bare(TWICE[4:], True), 1), (TWICE, _bare(TWICE[4:], True), 0),
     (TWICE, [[row[0][:10], *row[1:]] for row in TWICE[4:]], 0)))
 def test_a_reversal_another_file_repeats_takes_no_earlier_payment(client, make_case, whole, part, dots):
-    """The payment of the 7th is genuine; where nothing proves the repeated row the same, it counts with a dot.
+    """The payment of the 7th is genuine. The repeated 冲正 is a print wherever its file holds no more such rows (ruling of 2027-01-02, fault 34).
     Without balance and number the 冲正 may also mean the payment of the 7th, which counts and is asked."""
     cid = make_case("只重复冲正行")
     _load(client, cid, w=whole, part=part)
@@ -557,9 +557,12 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
 @pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
 @pytest.mark.parametrize("strict", [True, False], ids=["strict-pair", "read-pair"])
 @pytest.mark.parametrize("change,counted,dots", [
-    ({}, 0, 0), ({"余额": ""}, 1, 1),  # Alike as far as both write: not proved, asked.
+    ({}, 0, 0), ({"余额": ""}, 0, 0),  # Alike as far as both write, and no more such rows: a print (ruling of 2027-01-02, fault 34).
     ({"交易流水号": ""}, 0, 0),  # One second, balance, way and other party prove the row without its number (fault 20).
-    ({"交易流水号": "N9"}, 1, 0), ({"余额": "8.00"}, 1, 0), ({"交易时间": "2026-01-10 10:06:01"}, 1, 0)])
+    ({"交易流水号": "N9"}, 0, 0),  # In one second one field may differ.
+    ({"余额": "8.00"}, 1, 0),
+    # 10:06:00 is a minute as far as it is printed: with one number and one balance the same row (ruling of 2027-01-02). 10:07 is not.
+    ({"交易时间": "2026-01-10 10:06:01"}, 0, 0), ({"交易时间": "2026-01-10 10:07:01"}, 1, 0)])
 def test_a_reversal_another_file_prints_without_its_wording(client, make_case, order, strict, change, counted, dots):
     """One file says 冲正 and holds the pair; another prints the same two rows, the second with a blank summary.
     With one moment, number, amount and balance it is that very row; the order of import decides nothing."""
@@ -585,8 +588,9 @@ def _dated(rows, **cells):
 
 @pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
 @pytest.mark.parametrize("case,counted,dots", [
-    # A day alone does not say that the rows are one, though all else they write agrees: asked, not passed over.
-    ("days, no number", 1, 1), ("day beside a clock", 1, 1), ("a clock beside the day", 1, 1),
+    # A day, where that is all one of the files prints, with one balance after each row: prints of the pair (ruling of 2027-01-02,
+    # fault 34 a). Before it, such rows were asked about.
+    ("days, no number", 0, 0), ("day beside a clock", 0, 0), ("a clock beside the day", 0, 0),
     # The four that prove it are written alike, and the bank writes the other party in another way.
     ("another account", 0, 0), ("another name", 0, 0), ("payment, another account", 0, 0), ("worded, another account", 0, 0)])
 def test_a_reversal_without_its_wording_beside_a_day_or_another_party(client, make_case, order, case, counted, dots):
@@ -616,7 +620,8 @@ def test_a_payment_taken_back_in_a_file_whose_currency_nobody_can_read(client, m
 @pytest.mark.parametrize("currency", ["CNY", "SYN-UNREAD"])
 @pytest.mark.parametrize("case,counted,dots", [
     ("pair without a balance", 0, 0), ("payment without a balance", 0, 0), ("payment by the day", 0, 0),
-    # Nothing proves these one: asked about, never passed over.
+    # Alike as far as both print: a print where both name one currency (ruling of 2027-01-02, fault 34 b). Where nobody can read one of
+    # the two currencies, nothing proves these one: asked about, never passed over.
     ("pair without a balance or number", 1, 1), ("payment without a balance or number", 1, 1)])
 def test_an_unread_currency_hides_no_reversal_a_named_one_shows(client, make_case, order, currency, case, counted, dots):
     """2026-12-25: a pair whose currency nobody can read met the payment only where both wrote one clock and balance."""
@@ -631,6 +636,8 @@ def test_an_unread_currency_hides_no_reversal_a_named_one_shows(client, make_cas
         whole = [_changed(row, 币种=currency) for row in whole]
     cid, files = make_case(case), {"whole": whole, "part": part}
     _load(client, cid, **{name: files[name] for name in order})
+    if currency == "CNY":
+        counted = dots = 0
     assert [flow[2] for flow in _money_flows(client, cid)].count("300.00") == counted and _dots(client, cid) == dots
 
 
@@ -947,7 +954,7 @@ def test_an_offset_pairs_across_files_as_it_does_in_one(client, make_case, why, 
         assert source_ledger.reversal_counts(int(cid))["possible_reversal"] == dots, (why, *files)
         if dots and len(files) == 2:
             [row] = db.q_raw("select flow_id from case_reversals where case_id=?", [int(cid)])
-            assert ("不能确定是否冲回《a.csv》" if why == "neither" else "可能冲正《a.csv》") in case_reversals.note(int(cid), row["flow_id"])
+            assert "不能确定是否冲回《a.csv》" in case_reversals.note(int(cid), row["flow_id"])
 
 
 @pytest.mark.parametrize("why,number,left,counted", [
@@ -1050,7 +1057,7 @@ def test_only_a_row_that_says_the_reversal_alone_is_no_late_print(client, make_c
 
 
 @pytest.mark.parametrize("order", ["ab", "ba"])
-def test_an_all_zero_statement_cannot_identify_one_of_two_possible_originals(client, make_case, order):
+def test_of_two_originals_under_one_number_the_nearest_leaves(client, make_case, order):
     from app import account_identity
     cid, own, serial = make_case("Synthetic two originals"), "6200990900000000013", "310020260109900001234"
     files = {"a": [_row("01-08 10:00:08", "出", "100.00", "0.00", B, "", serial, own),
@@ -1059,6 +1066,7 @@ def test_an_all_zero_statement_cannot_identify_one_of_two_possible_originals(cli
     _load(client, cid, **{name: files[name] for name in order})
     account_identity.ensure_all()
     assert account_identity.wait_idle(120) and account_identity.unread(int(cid)) is None
-    assert not db.q_raw("select flow_id from case_reversals where case_id=? and paired", [cid])
-    assert db.q_raw("select count(*) n from same_side_group_pairs where case_id=? and judged is null", [cid]) == [{"n": 1}]
-    assert sum(flow[2] == "100.00" for flow in _money_flows(client, cid)) == 3
+    # Both bear the number the return repeats, and its balance says that the money came back: the nearest of them (ruling of
+    # 2027-01-02, F19). Before it, all three counted.
+    left = db.q_raw("select trade_time from effective_flows where case_id=? and amount=100", [cid])
+    assert [str(row["trade_time"])[:10] for row in left] == ["2026-01-08"]
