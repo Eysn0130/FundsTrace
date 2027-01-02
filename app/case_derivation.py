@@ -33,8 +33,8 @@ _deriving = threading.local()  # .case: the case this thread derives
 _ended = threading.Event()  # the program closes
 _running = None  # the background thread that derives a case now
 
-_MESSAGES = {"memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，再在案件概览点“重新核对”。",
-             "failed": "部分流水未能核对完成，相关数字尚未确认。可在案件概览点“重新核对”。"}
+_MESSAGES = {"memory": "内存不足，本案流水未能核对完成。请关闭占用内存的其他应用，再到“案件与导入”页点“重新核对”。",
+             "failed": "部分流水未能核对完成，相关数字尚未确认。可在“案件与导入”页点“重新核对”。"}
 BUSY = "后台正在核对本案流水，请稍后再试。"
 
 

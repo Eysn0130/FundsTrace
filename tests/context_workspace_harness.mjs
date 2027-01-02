@@ -1515,13 +1515,30 @@ test('a dual check rejects a late result for a different anchor, canvas or pair'
 
 test('a card opened while the books are compared says what it waits for, or that it broke off', async () => {
   for (const [state, reason, text] of [['pending', 'ledgers_pending', /同笔待核 · 等待后台核对完本案流水　资金去向待核 · 等待后台核对完本案流水/],
-    ['unresolved', 'ledgers_uncompared', /同笔待核 · 本案流水未能核对完成，可在案件概览点“重新核对”/]]) {
+    ['unresolved', 'ledgers_uncompared', /同笔待核 · 本案流水未能核对完成，可在“案件与导入”页点“重新核对”/]]) {
     const h = harness(), data = result(), held = { state, reason, reason_class: 'unfinished' };
     data.review.model_checks = [{ ...pairCheck, ...held }, { ...traceCheck, ...held }];
     data.review.model_check = data.review.model_checks[0];
     h.network(async path => path === checksPath ? deferred().promise : data);
     await h.open();
     assert.match(h.element('ctxPairCheck').textContent, text);
+  }
+});
+
+test('the wait for the books goes from an open card once they are compared, also where no model is asked', async () => {
+  const books = '/api/graph/ledgers-unread?case_id=1', held = { reason: 'ledgers_pending', reason_class: 'unfinished' };
+  for (const [state, later] of [['pending', /^同笔核对中…$/], ['unresolved', /^同笔待核 · 原件无法确定$/]]) {
+    const h = harness(), data = result(), card = result(), last = deferred();
+    data.review.model_check = { ...pairCheck, state, ...held };
+    card.review.token = 'e'.repeat(32);
+    card.review.model_check = { ...pairCheck, state: 'unresolved', reason_class: 'undecidable' };
+    let asked = 0, cards = 0;
+    h.network(async path => path === books ? { ledgers_unread: ++asked < 40 ? 'pending' : null }
+      : path === checksPath ? (state === 'pending' ? last.promise : checkStatus()) : ++cards === 1 ? data : card);
+    await h.open();
+    for (let i = 0; i < 60; i++) await flush();
+    assert.equal(asked, 40, 'the wait has no limit of reads');
+    assert.match(h.element('ctxPairCheck').textContent, later);
   }
 });
 

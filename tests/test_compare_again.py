@@ -117,7 +117,7 @@ def test_one_group_of_numbers_that_cannot_be_compared_is_tried_again_by_the_user
     with pytest.raises(case_database.SnapshotError) as refused:
         case_database.snapshot(cid)
     # Opening the program again was tried above and did not help: the text does not name it.
-    assert str(refused.value) == "部分流水未能核对完成，相关数字尚未确认。可在案件概览点“重新核对”。"
+    assert str(refused.value) == "部分流水未能核对完成，相关数字尚未确认。可在“案件与导入”页点“重新核对”。"
     monkeypatch.setattr(account_identity, "_copies_unpaired", compare)
     _ask(client, cid)
     assert joined() == {"0", "1"} and account_identity.unread(cid) is None
@@ -145,6 +145,30 @@ def test_a_second_press_and_one_beside_a_running_comparison_change_nothing(clien
     finally:
         go.set()
     assert account_identity.wait_idle(120) and reads == [cid] and account_identity.unread(cid) is None
+
+
+def test_a_press_while_a_start_tries_again_begins_no_second_comparison(client, database, broken, monkeypatch):
+    cid, _ = broken
+    stored, begun, go, reads = _stored(cid), threading.Event(), threading.Event(), []
+
+    def slow(case_id, *given):
+        reads.append(case_id)
+        begun.set()
+        assert go.wait(60)
+        return COMPARED(case_id, *given)
+    monkeypatch.setattr(account_identity, "_joined", slow)
+    monkeypatch.setattr(db, "headroom_offer", lambda: 10**15)
+    cold_reopen(database)
+    try:
+        account_identity.ensure_all()
+        assert begun.wait(60)
+        # The page offers no button while it is tried, and what the last one was allowed stays stored.
+        assert client.get(f"/api/v1/cases/{cid}/stats").json()["certainty"]["state"] == "pending" and _stored(cid) == stored
+        assert _ask(client, cid) == "pending" and _stored(cid) == stored
+    finally:
+        go.set()
+    assert account_identity.wait_idle(120) and reads == [cid] and account_identity.unread(cid) is None
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["certainty"]["state"] != "failed"
 
 
 def test_a_press_leaves_a_derivation_that_waits_alone_and_starts_one_that_broke_off(client, broken, monkeypatch):

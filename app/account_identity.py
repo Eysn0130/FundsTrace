@@ -3449,6 +3449,7 @@ def _print(case_id):
 # ``off`` reads nothing.
 _guard = threading.Lock()
 _pending = {}  # the cases that wait for the worker, in order; guarded by _guard
+_active = None  # the case the worker reads; guarded by _guard
 _allowed = {}  # the memory the last read of a case ran under, in bytes; guarded by _guard
 # Cases read since their last write, or since the start queued them: the writer and the worker both
 # come to read a written case, and whichever comes second does not try a read that failed again.
@@ -3701,10 +3702,13 @@ def _take_up(case_id, former=frozenset(), asked=False):
 def _failed(case_id, error):
     """The read of a case failed and was rolled back whole: record it, and say on the case why
     nothing is joined (``unread``). Each record of the case counts as written."""
+    global _active
     from . import db, diagnostics
     short = isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException))
     with _guard:
         allowed = _allowed.pop(case_id, None)
+        if _active == case_id:
+            _active = None
     diagnostics.record("ledger_identity_failed", error=error, code="memory" if short else "failed")
     try:
         with db.transaction():
@@ -3741,10 +3745,11 @@ def unread(case_id):
         return None
     rows = db.q_raw("select policy,recheck from ledger_identity_state where case_id=?", [case_id])
     policy = rows[0]["policy"] if rows else None
-    if policy == POLICY:
-        return rows[0]["recheck"] and _why(rows[0]["recheck"])
-    if policy is not None and policy.startswith(_UNREAD):
-        return _why(policy[len(_UNREAD):])
+    if policy == POLICY or policy is not None and policy.startswith(_UNREAD):
+        why = _why((rows[0]["recheck"] or "") if policy == POLICY else policy[len(_UNREAD):])
+        with _guard:
+            # One that broke off waits again once a start or the user has it tried: what is stored stands until that ends.
+            return "pending" if why and (case_id in _pending or case_id == _active) else why or None
     return "pending" if db.q_raw("select 1 from flows where case_id=? limit 1", [case_id]) else None
 
 
@@ -3779,9 +3784,10 @@ def compare_again(case_id):
 
 
 def _work():
-    global _worker
+    global _worker, _active
     while True:
         with _guard:
+            _active = None
             if _cancel.is_set() or not _pending:
                 _worker = None
                 _cancel.clear()
@@ -3791,9 +3797,13 @@ def _work():
             if case_id in _tried:
                 # Its writer read it once its write committed (read_now).
                 continue
+            _active = case_id
         try:
             # A write of the case holds the database until it has committed: the read starts after it.
-            if _read(case_id):
+            compared = _read(case_id)
+            with _guard:
+                _active = None
+            if compared:
                 _feed(case_id)
         except _Cancelled:
             with _guard:

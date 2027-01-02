@@ -158,7 +158,7 @@ export const api = {
   answerRowDirections: (id: string, sourceId: string, body: RowDirectionsRequest, signal?: AbortSignal) =>
     request<CommitStarted>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/row-directions`, { ...json(body), signal }),
   compareLedgers: async (id: string, signal?: AbortSignal): Promise<void> => {
-    const response = await fetch('/api/graph/ledgers-unread', { ...json({ case_id: Number(id) }), signal });
+    const response = await fetch('/api/graph/ledgers-unread', { ...json({ case_id: id }), signal });
     if (!response.ok) throw new ApiError('request_failed', '未能重新核对，请重试。', response.status);
   },
   currencyQuestions: (id: string, signal?: AbortSignal) => request<CurrencyQuestionList>(`${casePath(id)}/currency-questions`, { signal }),

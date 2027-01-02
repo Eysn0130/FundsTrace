@@ -9460,10 +9460,12 @@ function confirmedContextPair(previous, card, position) {
 
 // Why a check ended without a result. A review that read the originals to the end and could not tell is finished,
 // whatever class its reason has: it must not read as if it were still to come.
+// That the case's books are not compared says more than how the question ended.
+const contextCheckEnded = (ended, item) => item?.reason?.startsWith('ledgers_') ? item : ended || item;
 function contextCheckWhy(row) {
   return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号',
     pair_reopened: '已撤回认定，由你判定', ledgers_pending: '等待后台核对完本案流水',
-    ledgers_uncompared: '本案流水未能核对完成，可在案件概览点“重新核对”' }[row?.reason]
+    ledgers_uncompared: '本案流水未能核对完成，可在“案件与导入”页点“重新核对”' }[row?.reason]
     || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
 }
 
@@ -9493,7 +9495,7 @@ function watchContextCheck(selection, check, detail = null) {
   const showBoth = (pair, trace, status, stopped) => {
     const describe = (name, item) => {
       const matches = row => row.domain === item.domain && row.position === item.position;
-      const why = contextCheckWhy(status?.ended?.find(matches) || item);
+      const why = contextCheckWhy(contextCheckEnded(status?.ended?.find(matches), item));
       if (item.state !== 'pending') return label(name, item.state, why, item);
       // A queue ending can explain a refusal. Only the card can verify a result.
       if (status?.pending && !status.pending.some(matches)) {
@@ -9511,7 +9513,8 @@ function watchContextCheck(selection, check, detail = null) {
   };
   if (secondary) showBoth(check, secondary);
   else show(check.state, contextCheckWhy(check), check);
-  if (check.state !== 'pending' && secondary?.state !== 'pending') return;
+  const held = () => [check, secondary].filter(item => item?.reason === 'ledgers_pending');
+  if (check.state !== 'pending' && secondary?.state !== 'pending' && !held().length) return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
   const current = () => !signal.aborted && output.isConnected && contextIsCurrent(selection, context)
@@ -9549,6 +9552,15 @@ function watchContextCheck(selection, check, detail = null) {
     if (!current()) return;
     if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
     try {
+      if (held().length) {
+        const books = await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`, { signal });
+        if (!current()) return;
+        // A large case is compared for longer than the reads below allow for: this one does not count.
+        if (books.ledgers_unread === 'pending') { timer = setTimeout(poll, 3000); return; }
+        for (const item of held()) delete item.reason;
+        if (secondary) showBoth(check, secondary);
+        else show(check.state, contextCheckWhy(check), check);
+      }
       const status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, { signal });
       if (!current()) return;
       if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
@@ -9624,7 +9636,7 @@ function watchContextCheck(selection, check, detail = null) {
           return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
         }
         if (next.state === 'pending') return unfinished();
-        show(next.state, contextCheckWhy(ended || next), next);
+        show(next.state, contextCheckWhy(contextCheckEnded(ended, next)), next);
       }
     } catch (error) {
       if (!current()) return;
