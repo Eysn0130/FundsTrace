@@ -17,9 +17,12 @@ BALANCE_LINE_DEFAULT = "像结余行或结转行，不能证明是一笔交易�
 LIKE_BALANCE_REASON = "本行的金额等于余额，余额与更早的一行相同，也没有写对方，可能是结余行，不是一笔交易；原表没有写明，已照常计入"
 LIKE_OPENING_REASON = "本行是这个账户最早的一行，金额等于余额，没有写对方，文字又像结余又像一笔存入；原表没有写明，已照常计入"
 
-# A line that writes a balance and nothing of a payment, where the payments beside it do not prove that it is none.
-BALANCE_ALONE_OPEN = ("本行只写余额，没有金额、收付和对方，相邻交易的余额不能证明它只是余额行。是余额行请选不计入；"
-                      "若这里漏读或漏印了一笔交易，请选计入，本行没有金额，仍会待核，请核对原件")
+# A line that writes a balance and nothing of a payment: what the balances beside it say of it, never a proof.
+BALANCE_ALONE_OPEN = ("本行只写余额，没有金额、收付和对方，{}。是余额行请选不计入；"
+                      "若这里漏读或漏印了交易，请选计入，本行没有金额，仍会待核，请核对原件")
+BALANCE_GOES_ON = "余额与相邻交易的余额接得上，像余额行；漏印的交易恰好相抵时也会这样"
+BALANCE_MOVED = "余额与前一笔交易相差 {:,.2f}，其间可能漏了交易"
+BALANCE_UNTOLD = "相邻交易的余额看不出它是什么"
 BALANCE_ALONE_MISSING = "由用户指定：这里漏读或漏印了一笔交易。本行没有金额，不能计入资金统计，待补齐原件；若它只是余额行，请改选不计入"
 
 _TRADITIONAL = str.maketrans("餘額結轉頁帳過賬終總計貸", "余额结转页账过账终总计贷")

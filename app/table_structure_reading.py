@@ -1764,12 +1764,15 @@ _NOTE_PIECES = (
 # A code beside them (the printer's T0012 in a column of its own) says nothing more, but a code alone is no note.
 _NOTE_LINE = re.compile(r"(?!(?!page)[A-Z]{1,4}\d)[-=*#_.,;:|]*(?:(?:" + "|".join(_NOTE_PIECES) + r"|(?<=;)[A-Z]{1,4}\d{3,14}(?=;|$))[-=*#_.,;:|。!]*)+", re.I)
 _NOTE_CHARS = 200
+# A phone has at most 12 digits, and no second number stands beside it (客服电话 95599 000099998): that may be an account.
+_MORE_THAN_A_PHONE = re.compile(r"(?:热线|电话|致电|拨打)[\s:;]*(?:(?:[(]?\d[\s()-]*){13}|(?!0\d{2,3}\s+\d{7,8}(?!\d))\d+\s+\d{6})")
 
 
 def note_line(cells):
     """Whether the written cells of a line hold nothing but the listed wording of a page mark, a printer's line or a service line."""
     text = ";".join(plain(cell) for cell in cells).replace("、", ",").replace("頁", "页").replace("時間", "时间")
-    return len(text) <= _NOTE_CHARS and bool(_NOTE_LINE.fullmatch(text))
+    return len(text) <= _NOTE_CHARS and bool(_NOTE_LINE.fullmatch(text)) and not any(
+        _MORE_THAN_A_PHONE.search(unicodedata.normalize("NFKC", cell or "")) for cell in cells)
 
 
 _STATED_COUNT = re.compile(r"(?:本表|以上|本次查询|查询结果|明细|交易|记录)?(?:共计?|合计|总计)(?:有|查询到)?(\d{1,7})(?:笔|条)(?:交易|记录|明细|流水|数据)*[.。]?")
@@ -1785,6 +1788,27 @@ def stated_count(cells):
 def plain_unit(cells):
     """Whether a line says nothing but that the amounts are in yuan."""
     return bool(_PLAIN_UNIT.fullmatch(";".join(plain(cell) for cell in cells)))
+
+
+# A line of words closes the table only where it states the end (*** 以上为全部交易 ***, --- 结束 ---) or is nothing but the name
+# of a bank or of a document. Any other words may speak of payments the table lacks, of payments that do not count or of how
+# to take them (漏打一笔, 以上交易均已转回, 以上为对方账户明细, ***英镑***): no list of such words would be complete, so they wait.
+_LISTED_THING = r"(?:交易|明细|记录|流水|数据|内容)"
+_STATED_END = re.compile(
+    rf"(?:以上|至此)?(?:即)?(?:为|是)?(?:本户|本账户|本卡|该账户|该户|本次查询)?的?(?:全部|所有)的?{_LISTED_THING}+"
+    rf"|(?:以上|本页|本表)?(?:{_LISTED_THING}|报表|对账单|账单|清单|查询|打印)*(?:到此|至此|已|全部)?(?:完|完毕|结束|终)"
+    rf"|(?:以上)?{_LISTED_THING}*(?:到此|至此)为止|(?:以下)?(?:无|没有)(?:更多|其他|其它)的?{_LISTED_THING}+")
+_NAME_CHAR = r"(?:(?![存取转入出付收款还为是由自从向给在的对方他其被已均系账户贷借代工资息费汇漏缺错误少多未没无不非补重退冲撤废消失败停另附余尚待疑假伪异条见续下以上])[\u4e00-\u9fff])"
+_BANK_NAME = re.compile(rf"{_NAME_CHAR}{{2,10}}(?:银行|信用社|信用联社|信用合作联社)(?:股份有限公司|有限责任公司|有限公司)?(?:{_NAME_CHAR}{{1,12}}(?:分行|支行|营业部|分理处))*")
+_DOCUMENT_NAME = re.compile(r"(?:个人|单位|企业|对公|活期|账户|客户|银行|历史|交易|存款)*(?:明细|流水|对账单|清单|账单)(?:单|表|清单)?")
+
+
+def closing_line(row):
+    """Whether a line, words in its first cell alone, states the end of the table or is a bare bank or document name."""
+    if not row or not row[0].strip() or any(cell.strip() for cell in row[1:]):
+        return False
+    text = plain(row[0]).strip("-=*#_~—–.。,;:!|")
+    return any(form.fullmatch(text) for form in (_STATED_END, _BANK_NAME, _DOCUMENT_NAME))
 
 
 # What a bank answers to the query itself: that there is nobody, or nothing, to list.

@@ -464,6 +464,10 @@ from .cases import ServiceError
 #      states a balance and no payment; 3月货款余额 there counts and asks.
 #      Structure v39 also closes a line without a payment on listed wording only
 #      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
+#      or a balance for no payment. Words alone below the last payment that
+#      state the end (*** 以上为全部交易 ***) close the table too. A record short
+#      of blank cells at its end is read wherever it stands; any other short
+#      record with a time and an amount asks whether it counts.
 #      or a balance for no payment. It reads known headings in pinyin, whole
 #      (duifangzhanghao) or by initials (DFZH) where the cells bear them out.
 #      A loan or debt table with a balance before and after each payment takes
@@ -476,8 +480,9 @@ from .cases import ServiceError
 #      A long table in an archive is read as a short one: rows already read can
 #      still be looked back at (read_rows.py).
 #      单位：某某公司 above a table names whose book it is, and no unit.
-#      A line that writes only a balance is no payment where the balances of the
-#      payments beside it prove it; any other such line asks.
+#      A line that writes only a balance asks what it is, and both answers work.
+#      A balance headed in pinyin (jiaoyihouyue, YE) or with a joint
+#      (running_balance) proves what one headed 余额 proves.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

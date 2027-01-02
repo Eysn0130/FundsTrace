@@ -1,10 +1,11 @@
-"""A line that writes only a balance is no payment where the payments beside it prove it; any other asks. Synthetic tables."""
+"""A line that writes only a balance asks what it is, and the question says what the balances beside it show. Synthetic tables."""
 import io
+import json
 import random
 
 import pytest
 
-from app import table_import
+from app import table_import, table_row_doubts
 from app.table_amount_sign import QUESTION
 
 OWN, OTHER, PEER = "6222000000000018", "6222000000000117", "6222000000000026"
@@ -24,7 +25,12 @@ def line(balance, word="", day="", own="", at=7):
 def parse(rows, head=HEAD):
     plan = table_import.parse(io.BytesIO(("\n".join(",".join(row) for row in [head, *rows]) + "\n").encode()), suffix=".csv",
                               _structure_reading=True, _amount_sign=True, _source_name="a.csv")
-    return {int(record["source_row"]): (record["disposition"], record["reason_code"], QUESTION in record["details"]) for record in plan["records"]}
+    return {int(record["source_row"]): (record["disposition"], record["reason_code"],
+                                        json.loads(record["details"].get(QUESTION) or '{"reason":""}')["reason"]) for record in plan["records"]}
+
+
+def asks(shown):
+    return "unresolved", "balance_line_pending", table_row_doubts.BALANCE_ALONE_OPEN.format(shown)
 
 
 def put(at, *lines, rows=None):
@@ -32,42 +38,45 @@ def put(at, *lines, rows=None):
     return [*rows[:at], *lines, *rows[at:]]
 
 
-NO_PAYMENT, ASKS = ("non_transaction", "footer_note", False), ("unresolved", "balance_line_pending", True)
+GOES_ON, UNTOLD = asks(table_row_doubts.BALANCE_GOES_ON), asks(table_row_doubts.BALANCE_UNTOLD)
 
 
 @pytest.mark.parametrize("word", ["承前余额", "期初余额", "上页余额", "承前页", "余额结转"])
 @pytest.mark.parametrize("turned", [False, True])
-def test_an_opening_line_closes(word, turned):
+def test_an_opening_line_goes_on(word, turned):
     for day in ("", "2026-03-01"):
         rows = put(0, line("100.00", word, day))
         found = parse(rows[::-1] if turned else rows)
-        assert found.pop(8 if turned else 2) == NO_PAYMENT and {item[0] for item in found.values()} == {"accepted"}
+        assert found.pop(8 if turned else 2) == GOES_ON and {item[0] for item in found.values()} == {"accepted"}
 
 
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("at,balance,word", [(6, "40.00", "期末余额"), (6, "40.00", ""), (3, "70.00", "本页余额"), (3, "70.00", "")])
-def test_a_line_that_repeats_the_balance_of_the_payment_before_closes(at, balance, word, turned):
+def test_a_line_that_repeats_the_balance_of_the_payment_before_goes_on(at, balance, word, turned):
     rows = put(at, line(balance, word))
     found = parse(rows[::-1] if turned else rows)
-    assert sorted(item for item in found.values() if item[0] != "accepted") == [NO_PAYMENT] and len(found) == 7
+    assert sorted(item for item in found.values() if item[0] != "accepted") == [GOES_ON] and len(found) == 7
 
 
 def test_the_word_may_stand_in_another_column_and_two_lines_meet_at_a_page_break():
     for at in (0, 6):
-        assert parse(put(0, line("100.00", "承前余额", at=at)))[2] == NO_PAYMENT
+        assert parse(put(0, line("100.00", "承前余额", at=at)))[2] == GOES_ON
     found = parse(put(3, line("70.00", "过次页"), HEAD, line("70.00", "承前页")))
-    assert found[5] == found[7] == NO_PAYMENT and sum(item[0] == "accepted" for item in found.values()) == 6
+    assert found[5] == found[7] == GOES_ON and sum(item[0] == "accepted" for item in found.values()) == 6
 
 
-@pytest.mark.parametrize("rows", [
-    put(3, line("65.00", "本页余额")), put(0, line("105.00", "承前余额")), put(6, line("45.00", "期末余额")),  # Another balance: a payment may be missing.
-    put(0, line("100.00")),  # The first payment without its amount looks the same.
-    put(6, line("40.00", "漏打一笔")), put(3, line("70.00", "漏打一笔")),  # Other words.
-    put(1, line("90.00", "期末余额"), rows=payments(count=1)),  # One payment does not show how the balances run.
-    [*payments(), line("40.00", "本页余额"), *payments(OTHER, 500)],  # Whose it is cannot be told.
-], ids=["mid", "first", "last", "no word", "words", "words between", "one payment", "two books"])
-def test_any_other_asks(rows):
-    assert [item for item in parse(rows).values() if item[0] != "accepted"] == [ASKS]
+@pytest.mark.parametrize("rows,shown", [
+    (put(3, line("65.00", "本页余额")), "5.00"), (put(6, line("45.00", "期末余额")), "5.00"),  # Another balance: a payment may be missing.
+    (put(0, line("105.00", "承前余额")), None),
+    (put(0, line("100.00")), None),  # The first payment without its amount looks the same.
+    (put(6, line("40.00", "漏打一笔")), None), (put(3, line("70.00", "漏打一笔")), None),  # Other words.
+    (put(1, line("90.00", "期末余额"), rows=payments(count=1)), None),  # One payment does not show how the balances run.
+    ([*payments(), line("40.00", "本页余额"), *payments(OTHER, 500)], None),  # Whose it is cannot be told.
+], ids=["mid", "last", "first", "no word", "words", "words between", "one payment", "two books"])
+def test_any_other_asks_with_what_the_balances_show(rows, shown):
+    for turned in (rows, rows[::-1]):
+        expected = UNTOLD if shown is None else asks(table_row_doubts.BALANCE_MOVED.format(float(shown)))
+        assert [item for item in parse(turned).values() if item[0] != "accepted"] == [expected]
 
 
 @pytest.mark.parametrize("word", ["", "工资"])
@@ -76,23 +85,23 @@ def test_a_timed_row_that_names_no_balance_is_a_payment_without_its_amount(word)
         assert [item[:2] for item in parse(rows).values() if item[0] != "accepted"] == [("unresolved", "missing_amount")]
 
 
-def test_a_line_that_says_whose_it_is_closes_between_two_books():
+def test_a_line_that_says_whose_it_is_goes_on_between_two_books():
     found = parse([*payments(), line("40.00", "期末余额", own=OWN), line("500.00", "期初余额", own=OTHER), *payments(OTHER, 500)])
-    assert found[8] == found[9] == NO_PAYMENT and sum(item[0] == "accepted" for item in found.values()) == 12
+    assert found[8] == found[9] == GOES_ON and sum(item[0] == "accepted" for item in found.values()) == 12
 
 
 def test_a_line_with_an_amount_a_flag_a_party_or_no_neighbour_with_a_balance_is_no_such_line():
     for column, text in ((3, "100.00"), (3, "0.00"), (2, "进"), (5, PEER), (6, "合成甲")):
         cells = line("100.00", "承前余额", "2026-03-01")
         cells[column] = text
-        assert parse(put(0, cells))[2] != NO_PAYMENT, column
+        assert parse(put(0, cells))[2] != GOES_ON, column
     rows = payments()
     for row in rows:
         row[4] = ""
-    assert parse(put(0, line("100.00", "承前余额"), rows=rows))[2] == ASKS
+    assert parse(put(0, line("100.00", "承前余额"), rows=rows))[2] == UNTOLD
 
 
-def test_a_payment_that_lost_its_amount_never_closes():
+def test_a_payment_that_lost_its_amount_never_goes_on():
     for seed in range(150):
         pick, left, rows = random.Random(seed), 100000, []
         split, clock = pick.random() < .5, pick.random() < .5
@@ -111,4 +120,12 @@ def test_a_payment_that_lost_its_amount_never_closes():
             found = parse(rows, [*HEAD[:2], *(("支出金额", "收入金额") if split else HEAD[2:4]), *HEAD[4:]])
         except table_import.TableImportError:
             continue
-        assert found[lost + 2][0] == "unresolved", (seed, rows, lost)
+        assert found[lost + 2][0] == "unresolved" and found[lost + 2] != GOES_ON, (seed, rows, lost)
+
+
+def test_a_lost_payment_and_its_lost_return_never_close():
+    """The balance is as it was before the two: the second line alone would look like one that only repeats it."""
+    rows = payments()
+    rows[2:2] = [line("85.00"), line("80.00")]
+    found = [item for item in parse(rows).values() if item[0] != "accepted"]
+    assert len(found) == 2 and GOES_ON not in found and {item[0] for item in found} == {"unresolved"}

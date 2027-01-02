@@ -94,8 +94,10 @@ def test_a_review_result_names_a_remark_and_never_shows_it(cases):
 
     listed = ask("select flow_no, amount, way, own_account, summary, file from ledger_rows order by flow_no")
     rows = [line.split(" | ") for line in listed.text.splitlines()[1:4]]
-    assert len(rows) == 3 and all(row[-2:] == [shown_text.MARK, shown_text.MARK] for row in rows)
-    assert all(word not in listed.text for word in ("货款", "退款", "工资", "6222000011112222", "syn-first"))
+    assert len(rows) == 3 and all(row[-1] == shown_text.MARK for row in rows)
+    # A remark that is one whole business word is written; 退款 beside a number, or a word not listed, is not.
+    assert [row[-2] for row in rows] == [shown_text.MARK, shown_text.MARK, "工资"]
+    assert all(word not in listed.text for word in ("货款", "退款", "6222000011112222", "syn-first"))
     # What is registered as an amount, a way or an account is read as before.
     assert " | 123.45 | 出 | SYN-A | " in listed.text
     # A filter may still test the text; the result does not show it.
@@ -103,6 +105,8 @@ def test_a_review_result_names_a_remark_and_never_shows_it(cases):
     # Renamed or cut by the statement, a remark is no number of a number column and stays out.
     renamed = ask("select summary as trade_no, substr(summary, 1, 2) part from ledger_rows where summary like '货%'")
     assert renamed.text.splitlines()[1] == f"{shown_text.MARK} | {shown_text.MARK}"
+    # Under another name the remark is not known for one.
+    assert ask("select summary part from ledger_rows where summary='工资'").text.splitlines()[1] == shown_text.MARK
     # Gathered into a list, or quoted by the engine about a cast that failed, it is shown no more.
     listed = ask("select list(summary) texts from ledger_rows")
     assert not listed.numbers.get("refused") and shown_text.MARK in listed.text
