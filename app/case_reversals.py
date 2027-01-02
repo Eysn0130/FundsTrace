@@ -1525,7 +1525,7 @@ def _of_flow(flow, link, keys):
                  midnight=stamp.time().isoformat() == "00:00:00" and not flow["trade_time_utc"],
                  balance=None if flow["balance"] is None else format(flow["balance"], ".2f"), number=flow["trade_no"] or "",
                  counter=keys.get(account, account), counter_name=(name or "").strip(), sub=sign.subaccount(flow["card"]),
-                 refund=sign.refund(flow["summary"] or ""), position=_position(link), record=(link["source_id"], link["record_no"]))
+                 said=flow["summary"] or "", refund=sign.refund(flow["summary"] or ""), position=_position(link), record=(link["source_id"], link["record_no"]))
 
 
 def _held_disputes(printed, copies, settled, other_clocks):
@@ -1775,7 +1775,7 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
                     continue
                 unworded = posting["reversal"] and not fact["reversal"]
                 if unworded:
-                    if not _unworded(posting, originals.get(posting["partner"]), fact) or _printed_whole(posting, fact) != certain:
+                    if not _unworded(posting, originals.get(posting["partner"]), fact) or _certain_print(posting, fact) != certain:
                         continue
                 elif not _alike(posting, fact) or _same_posting(posting, fact) != certain:
                     continue
@@ -1850,8 +1850,9 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
             if mark not in paired and not fact["kept"] and not _answered(fact, other):
+                role = "other_purpose" if fact["reversal"] and sign.other_purpose(fact, other) else "reversal"
                 for row in fact["rows"]:
-                    found[row] = ("reversal", False, *other["record"], _flows(fact) | _flows(other))
+                    found[row] = (role, False, *other["record"], _flows(fact) | _flows(other))
     # Only an unspent payment can dispute the held pair. No local proof
     # propagates to another document before this check has finished.
     if originals:
@@ -1929,7 +1930,7 @@ def _alike(first, second):
 def _unworded(reversal, original, fact):
     """Whether a row that does not say 冲正 may be this reversal, printed by a file without its wording: nothing both
     write differs, and it moves the money back the way the original moved it."""
-    return (_printed_whole(reversal, fact) or original is not None and sign._read(original, {}) != sign._read(fact, {})
+    return (_certain_print(reversal, fact) or original is not None and sign._read(original, {}) != sign._read(fact, {})
             and sign._one_party(reversal, fact)) and all(
         not reversal[key] or not fact[key] or reversal[key] == fact[key] for key in ("number", "balance", "sub"))
 
@@ -1940,6 +1941,16 @@ def _printed_whole(reversal, fact):
     return bool(reversal["time"] == fact["time"] and reversal["number"] and reversal["number"] == fact["number"]
                 and not sign.placeholder_number(reversal["number"])
                 and None not in (reversal["balance"], fact["balance"]) and reversal["balance"] == fact["balance"])
+
+
+def _certain_print(reversal, fact):
+    """Whether a row without the wording is this reversal: one moment, number and balance, or, where a number is missing
+    (a column that runs 1, 2, 3 with its rows is none), one second, balance, direction and account of the other party."""
+    return _printed_whole(reversal, fact) or bool(
+        reversal["time"] == fact["time"] and not reversal["midnight"] and not fact["midnight"]
+        and None not in (reversal["balance"], fact["balance"]) and Decimal(reversal["balance"]) and reversal["balance"] == fact["balance"]
+        and not (reversal["number"] and fact["number"]) and reversal["counter"] and reversal["counter"] == fact["counter"]
+        and sign._read(reversal, {}) == sign._read(fact, {}))
 
 
 def _same_member_row(left, right):
@@ -2102,6 +2113,8 @@ def note(case_id, flow_id):
                 "两条都保留原行，不计入统计和画布。")
     if row["role"] == "possibly_reversed":
         return sign.NAMED_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
+    if row["role"] == "other_purpose":
+        return f"本行可能冲正{file}第 {row['source_row']} 行：{sign.OTHER_PURPOSE}；两行照常计入，待判定。"
     if row["role"] == "equal_beside":
         return sign.EQUAL_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if row["role"] == "print_beside":

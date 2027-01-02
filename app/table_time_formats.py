@@ -85,6 +85,10 @@ def written_offset_minute(raw):
     return isinstance(raw, str) and len(raw) > 16 and raw[16] in "Z+-"
 
 
+# A moment with its offset as exports write it: 2025/3/1 9:00:20 +08:00, 2025-03-01T09:00:20 Z, 2025-03-01 09:00:20+08.
+_ZONED = re.compile(r"(\d{4})([-/])(\d{1,2})\2(\d{1,2})[T ] *(\d{1,2}):(\d{2})(?::(\d{2})(\.\d{1,6})?)? *(Z|[+-]\d{2}(?::?\d{2})?)")
+
+
 def source_time_value(raw, *, compact_offset=None, minute_offset=None):
     """Describe explicit source offsets without projecting into naive ledgers.
 
@@ -95,6 +99,12 @@ def source_time_value(raw, *, compact_offset=None, minute_offset=None):
     result = {"wall_clock": raw, "offset": None, "utc": None, "basis": "source_wall_clock"}
     if compact_offset is None:
         compact_offset = not READINGS_OFF.get()
+    if minute_offset is not False and compact_offset and (spelled := _ZONED.fullmatch(raw)):
+        from . import table_structure_reading
+        if minute_offset or not READINGS_OFF.get() and table_structure_reading.minute_offsets():
+            year, _, month, day, hour, minute, second, fraction, offset = spelled.groups()
+            raw = (f"{year}-{month:0>2}-{day:0>2}{'T' if 'T' in raw else ' '}{hour:0>2}:{minute}{':' + second if second else ''}{fraction or ''}"
+                   f"{offset if len(offset) != 3 else offset + ':00'}")
     offsets = r"Z|[+-]\d{2}:\d{2}|[+-]\d{4}" if compact_offset else r"Z|[+-]\d{2}:\d{2}"
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(" + offsets + ")", raw)
     if match is None and written_offset_minute(raw):

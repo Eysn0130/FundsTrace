@@ -140,3 +140,29 @@ def test_three_files_of_which_one_writes_no_moving_balance_and_one_none(client, 
     found = counted(case)
     # Without a balance that tells, the company's payment and the shop's may be two: whatever counts beside the first is asked.
     assert found.keys() == set(owns.values()) and all(ROWS <= count <= ROWS + asked for count, asked in found.values()), found
+
+
+EXCERPTS = {
+    # An account whose money passes through: its receipts alone show one balance, and it is true. Another file has other ones.
+    "receipts of an account the money passes through": ([(1, "100.00", "100.00"), (3, "100.00", "100.00")], [(1, "100.00", "200.00"), (4, "100.00", "200.00")], 4, 1),
+    "with a third receipt": ([(1, "100.00", "100.00"), (3, "100.00", "100.00"), (5, "100.00", "100.00")], [(1, "100.00", "200.00"), (4, "100.00", "200.00")], 5, 1),
+    "payments that empty the account": ([(1, "-100.00", "0.00"), (3, "-100.00", "0.00")], [(1, "-100.00", "60.00"), (4, "-100.00", "70.00")], 4, 1),
+    # The two files share one day alone: one equal payment on it is no agreement.
+    "one shared day": ([(1, "100.00", "100.00"), (3, "100.00", "100.00")], [(3, "100.00", "200.00"), (4, "100.00", "200.00")], 4, 1),
+    "the same payments": ([(1, "-100.00", "0.00"), (3, "-100.00", "0.00")], [(1, "-100.00", "300.00"), (3, "-100.00", "200.00")], 2, 0),
+}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("together", [False, True], ids=["two imports", "one archive"])
+def test_an_excerpt_that_shows_one_balance_keeps_its_own_payments(client, make_case, order, together):
+    """Review of 2027-01-02: a receipt of 100.00 was dropped without a question."""
+    case, owns = make_case("excerpt"), {name: account(index) for index, name in enumerate(EXCERPTS)}
+    files = [{owns[name]: _lines(owns[name], *form[at]) for name, form in EXCERPTS.items()} for at in (0, 1)[::order]]
+    if together:
+        bring_in(client, case, "all.zip", zipped(**{f"{own}-{turn}.csv": text for turn, texts in enumerate(files) for own, text in texts.items()}))
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(120)
+    else:
+        brought(client, case, *files)
+    assert counted(case) == {owns[name]: form[2:] for name, form in EXCERPTS.items()}
