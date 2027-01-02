@@ -527,11 +527,11 @@ def _facts(rows, headers=HEADERS):
     decide = table_amount_sign.decide
 
     def capture(facts, unlocated, failed, answers, no_payment, beside, *, endpoint_rows, pre_debt,
-                separate_books, interval_evidence, check_offset_steps):
+                separate_books, interval_evidence, check_offset_steps, check_region_signs):
         # These single-account fixtures consult the ordinary balance ledger
         # directly below. Never silently discard a second endpoint ledger.
         assert not endpoint_rows
-        assert pre_debt is False and separate_books is True and check_offset_steps is True
+        assert pre_debt is False and separate_books is True and check_offset_steps is True and check_region_signs is True
         assert isinstance(interval_evidence, return_interval.Evidence)
         assert not failed and not answers and not no_payment and not beside
         taken.extend(facts)

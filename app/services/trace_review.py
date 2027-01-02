@@ -361,7 +361,8 @@ def _booked_direction(row, locator):
     written = {field: row.get("raw_" + field) for field in ("self_account", "payer_account", "payee_account")}
     if direction is None or trace_group_evidence._direction(written, written["self_account"]) != direction:
         return None, None
-    if locator.get("sign_convention") == table_amount_sign.STATED_CONVENTION:
+    if (locator.get("sign_convention") == table_amount_sign.STATED_CONVENTION
+            or basis in (table_amount_sign.ANSWER_BASIS, table_amount_sign.FOLLOWED_BASIS)):
         return direction, "user_word"
     if basis in _TOLD_BY_BALANCES or basis == table_amount_sign.SIGN_BASIS:
         # A row counted while its direction is still asked is not settled by them.
@@ -2014,8 +2015,8 @@ def _original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
             _require(token, case_id, canvas_id, anchor_id=anchor_id)
         located = [{**_original_display(locator), "cells": [], "download_url": None} for locator in locators]
         return {"pair": pair, "originals": located,
-                "message": "原行位置仍可核对，原件字节当前不可用。" if len(located) == 1
-                else f"已登记的 {len(located)} 处原行位置仍可核对，各份原件字节当前均不可用。"}
+                "message": "原行位置仍可核对，原件当前不可用。再次添加相同的原件后即可查看，不会重复计入。" if len(located) == 1
+                else f"已登记的 {len(located)} 处原行位置仍可核对，各份原件当前均不可用。再次添加相同的原件后即可查看，不会重复计入。"}
     locator, evidence, cells = readable
     display = _original_display(locator)
     download_url = None if books else f"/api/v1/cases/{case_id}/sources/{locator['source_id']}/file"

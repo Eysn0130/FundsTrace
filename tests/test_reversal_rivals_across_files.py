@@ -100,6 +100,6 @@ def test_opening_a_v93_case_restores_the_two_excluded_rows_once(client, database
     for _ in range(2):
         observed(client, database, cid, files)
         assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
-            {"policy": "ledger-mirror-pairs-v95"}]
+            {"policy": "ledger-mirror-pairs-v98"}]
         for sid, original in frozen.items():
             assert receipt(client, cid, sid) == original

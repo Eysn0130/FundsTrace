@@ -99,3 +99,29 @@ def test_a_direction_still_asked_is_not_shown_as_settled(basis):
     assert _booked_direction(row, {**locator, "sign_question": '{"field": "currency"}'}) == ("out", "balances")
     assert _booked_direction(row, {**locator, "sign_question": '{"field": "direction"}'}) == (None, None)
     assert _booked_direction({**row, "raw_self_account": "SYN-B"}, locator) == (None, None)
+
+
+def test_a_table_with_only_signs_shows_each_way_and_the_other_account(client, make_case):
+    case = make_case()
+    lines = ["交易时间,本方账号,本方户名,交易金额,账户余额,对方账号,对方户名,摘要",
+             "2026-03-01 10:00:00,6222000000000018,林合成,100.00,100.00,6222000000000026,周测试,货款",
+             "2026-03-02 10:00:00,6222000000000018,林合成,-40.00,60.00,6222000000000034,丙测试商行,货款",
+             "2026-03-03 10:00:00,6222000000000018,林合成,-10.00,50.00,6222000000000042,钱样例,货款"]
+    assert complete(client, case, preview(client, case, "\n".join(lines).encode()), ready=True)["result"]["ok"] == 3
+    client.post("/api/main-accounts", json={"case_id": case, "account": "6222000000000018"}).raise_for_status()
+    [credit] = db.q_raw("select id from flows where case_id=? and amount=100", [case])
+    fields = [row["review_fields"] for row in sorted(review(client, case, credit["id"])["rows"], key=lambda row: row["trade_time"])]
+    assert [(one["book_direction"], one["book_direction_basis"], one["counter_account"], one["counter_column"]) for one in fields][:2] == [
+        ("in", "amount_sign", "6222000000000026", "对方账号"), ("out", "amount_sign", "6222000000000034", "对方账号")]
+
+
+@pytest.mark.parametrize("basis, said", [("source_amount_sign", "amount_sign"), ("user_row_direction", "user_word"),
+                                         ("user_table_direction", "user_word")])
+def test_a_sign_or_an_answer_is_named_as_what_gave_the_direction(basis, said):
+    own = {"self_account": "SYN-A", "payer_account": "SYN-A", "payee_account": "SYN-B"}
+    row = {**own, **{"raw_" + field: value for field, value in own.items()}}
+    locator = {"direction_basis": basis, "disposition": "imported"}
+    assert _booked_direction(row, locator) == ("out", said)
+    assert _booked_direction({**row, "raw_self_account": "SYN-B"}, locator) == (None, None)
+    asked = {**locator, "sign_question": '{"field": "direction"}'}
+    assert _booked_direction(row, asked) == ((None, None) if said == "amount_sign" else ("out", said))

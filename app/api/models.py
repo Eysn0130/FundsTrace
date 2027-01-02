@@ -1327,6 +1327,8 @@ class ImportSession(ContractModel):
     result: ImportResult | None
     # A pending preview will replace this source on commit, including after reopening.
     replaces_source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # This import is done, but was withdrawn or replaced since: none of its rows counts any more.
+    withdrawn: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class RereadFact(ContractModel):

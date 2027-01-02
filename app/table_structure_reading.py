@@ -127,8 +127,10 @@ import unicodedata
 # v37 recognizes equivalent printed reversals without reclassifying
 # charges for a reversal. Fixed bank layouts record the sign reader.
 # v38 preserves bank roles beside remarks and excludes service footers and transaction currencies from titles.
+# v39: a balance word beside a kind of posting in one cell (账户存款余额) opens a book without a payment.
 # v39 accepts a complete numeric offset or Z on a minute without inventing seconds. 交易时间戳 and its kin go before the posting
 # day beside them, a line of dashes or 查询无结果 is no payment, and a list whose quoted cells end in tabs keeps its commas.
+# 单位：某某公司 above a table names whose book it is, and no unit of the amounts.
 VERSION = 39
 POLICY = "table-structure-reading-v39"
 SESSION_KEY = "_table_structure_reading"
@@ -387,12 +389,27 @@ def minute_offsets():
     return VERSION >= 39 and (not _PARSING.get() or _since(39))
 
 
+def names_whose_book():
+    """单位：某某公司 above a table names whose book it is, and no unit of the amounts."""
+    return _since(39)
+
+
 def open_fixed_currencies():
     """A currency nobody knows keeps no payment of a fixed bank layout out either."""
     return _since(39)
 
 
+def balance_beside_posting():
+    """A balance word beside a kind of posting in one cell (账户存款余额, 承前存款) tells a balance line from a payment."""
+    return _since(39)
+
+
 def payment_time_first():
+    return _since(39)
+
+
+def clocks_left_out():
+    """A dash under a column of clocks (业务时刻) is a clock not written, and the column stays one of clocks."""
     return _since(39)
 
 
@@ -1777,6 +1794,11 @@ def kept_remarks():
     """Whether a record keeps the text of the remark columns beside a bank's declared summary (flow_remarks)."""
     fixed = _FIXED.get()  # A dedicated bank profile pauses the rest (bank_remark_extensions).
     return VERSION >= 39 and (_since(39) or fixed is True or type(fixed) is int and fixed >= 39)
+
+
+def pinyin_headings():
+    """Whether a heading written in pinyin is read (table_pinyin_headings)."""
+    return VERSION >= 39 and _since(39)
 
 
 def listed_notes():

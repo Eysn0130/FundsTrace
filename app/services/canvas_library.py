@@ -407,6 +407,13 @@ def look(case, query, facts):
     return "\n\n".join(blocks)
 
 
+def _beside(question, asked):
+    """The questions that stand beside one with a number, in sentences of their own: a search by number leaves them out."""
+    parts = [one.strip() for one in re.split(r"[?？。；;\n]", question)]
+    return [one for one in parts if not numbers(one) and not any(number in one for number in asked) and re.search("合同|协议|借款|资料|笔录|约定", one)
+            and re.search("多少|什么|哪|是否|有没有|吗$|几", one)]
+
+
 def _shared(question, text, run=2):
     """Whether a text has two characters running of the question's own words, or as many as `run`."""
     words = re.sub(r"人民币|多少|什么|怎么|哪里|[^\w]", " ", question)
@@ -626,6 +633,13 @@ def telling(documents, question, asked):
             if set(asked) & set(numbers(one)) or amounts_of(one) or _shared(question, one)]
 
 
+def unread(case):
+    """Why the case's documents cannot be read now, for the person who asked."""
+    if lookup.busy_elsewhere(case):
+        return "**知识库正在整理另一案件的资料，整理完才能查本案的合同、笔录等文字内容**。这次没有查，不等于资料里没有。"
+    return "**本案知识库现在读不了**，合同、笔录等文字内容没有查到。"
+
+
 def documents(case):
     """[(document, its clauses)] of the published edition with the grant they were read under, None where it cannot be read."""
     try:
@@ -695,7 +709,7 @@ def ahead(case, known, facts, whole, short, loose, others):
     asked, short = [*whole, *short, *loose], [*short, *loose]
     if known is None:
         if asked:
-            say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
+            say(unread(case))
         return [], whole
     texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
     named_so = filed(known, called(facts))
@@ -740,6 +754,8 @@ def ahead(case, known, facts, whole, short, loose, others):
         said.append(_absent("、".join(missing), gone) if known else f"**本案知识库里还没有资料**，{'、'.join(missing)} 的内容无从查起。")
     if len(found) > DOCUMENTS:
         said.append(f"另有 {len(found) - DOCUMENTS} 份" + ("资料也写有这个编号" if asked else "同名资料") + "，未列。")
+    if beside := _beside(facts.question, asked) if asked and known else []:
+        said.append(f"资料这次只按编号查，没有去查“{'”“'.join(beside)}”，请单独再问。")
     said += [_unread(gone)] * bool(gone)
     block = "\n\n".join(said)
     if selected and not found[0][0].get("scans"):
