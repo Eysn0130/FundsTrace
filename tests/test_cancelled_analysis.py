@@ -125,7 +125,7 @@ def test_analysis_context_bulk_and_workbook_exclude_cancellation_but_keep_refund
     pending = list(workbook["待调取账号"].values)
     assert len(pending) == 2 and "无待调取账号" in pending[1][1]
     notes = dict(list(workbook["统计口径"].values)[1:])
-    assert notes["已匹配冲正撤销事件数"] == 2
+    assert notes["已匹配冲正撤销记录数"] == 2
     assert notes["保留原始流水中退出分析的笔数"] == 1
     assert "普通退款仍保留" in notes["流水口径"]
 
