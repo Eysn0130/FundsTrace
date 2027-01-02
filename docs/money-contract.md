@@ -125,6 +125,9 @@ XLSX 金额、流水 ID 以文本单元格保存。Excel 只保留 15 位有效�
 | One issued number and no two balances to compare, or one balance and no two numbers, less than a day apart | two | yes |
 | One issued number and two balances, or one balance and two numbers | two | yes |
 | Two numbers that are both the bank's own, or two balances without an issued number in common | two | none |
+| One clock on two days that follow each other, exactly 24 hours apart (ruling of 2027-01-02), with one long number that each file writes once, one balance and one counterparty, where each file covers both days | one; `app/posting_days.py` chooses the day. Two where as much came back between them | none for one; two are asked |
+| The same, where one of these is not written or not proved, or the clock is 00:00:00 or 23:59:59 | two | yes, where number or balance is the same |
+| One clock exactly 24 hours apart with two balances, two long or issued numbers or two counterparties, or both days in one file | two | none |
 | One clock, but only one of the files writes an offset (`10:00:20` beside `10:00:20+08:00`, `02:00:20Z`, or `10:00:20Z` put on local time) | one where the bank's number or the balance proves it, else two | none for one; two are asked |
 | Neither a number nor a balance that tells, at most 15 minutes apart, both within the time the other file covers, the counterparties may be one | two | yes |
 

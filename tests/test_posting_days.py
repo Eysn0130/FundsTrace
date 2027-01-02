@@ -5,8 +5,9 @@ from decimal import Decimal
 
 import pytest
 
-from app import account_identity, db, posting_days, source_ledger
+from app import account_identity, db, posting_days, same_side_pairs, source_ledger
 from test_ordinary_role_headers import _commit, preview
+from test_package_round_trip import _package, _restore
 
 HEAD = "交易卡号,交易账号,交易户名,交易时间,交易金额,交易余额,收付标志,交易对手账卡号,对手户名,交易币种,交易类型,摘要说明,交易流水号,交易是否成功"
 CARD, ACCOUNT = "6222000000000000011,", ",1100000000000000011"
@@ -116,3 +117,75 @@ def test_one_book_that_lists_a_payment_on_two_days_has_two(client, make_case):
     assert account_identity.wait_idle(60)
     assert _count(client, case) == len(rows)
     assert posting_days.questions(case) == [] and not db.q_raw("select 1 from posting_days where case_id=?", [case])
+
+
+LATE = [(_at(3, "23:27:08"), Decimal("107.68"), "出"), (_at(3, "23:41:30"), Decimal("55.10"), "出"), (_at(7, "22:10:00"), Decimal("81.25"), "进")]
+
+
+def _shift(rows, moments):
+    return [(at + DAY if at in moments else at, *rest) for at, *rest in rows]
+
+
+def _state(client, case):
+    """(the payments shown, how many rows wait for an answer)."""
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    shown = db.q_raw("""select trade_time at_,amount from effective_flows f where case_id=? and id not in
+        (select flow_id from same_side_folds where case_id=f.case_id and flow_id<>kept_id) order by all""", [case])
+    assert _count(client, case) == len(shown)
+    return [(row["at_"], row["amount"]) for row in shown], sum(len(group["member_ids"]) for group in same_side_pairs.undecided_groups(case))
+
+
+@pytest.mark.parametrize("files", ["two", "turned", "three"])
+def test_two_files_of_one_number_that_date_a_payment_a_day_apart_count_it_once(client, make_case, files):
+    """Fault 38: exactly 24 hours apart, one number, balance and counterparty, and each file covers both days."""
+    rows = _rows(LATE)
+    moments = {at for at, *_ in LATE}
+    both = [_book(CARD, rows), _book(CARD, _shift(rows, moments))]
+    case, true = make_case("one number"), [(at, amount) for at, amount, *_ in rows]
+    for raw in {"two": both, "turned": both[::-1], "three": [*both[::-1], _book(CARD, _shift(rows, moments) + [(_at(30, "09:00:00"), Decimal("1.00"), rows[-1][2] - 1, "出", "2024S900000001")])]}[files]:
+        _commit(client, case, preview(client, case, raw))
+    expected = true + [(_at(30, "09:00:00"), Decimal("1.00"))] * (files == "three")
+    assert _state(client, case) == (sorted(expected), 0)
+    restored = _restore(client, _package(client, case))
+    assert restored.status_code == 200 and _state(client, int(restored.json()["case_id"])) == (sorted(expected), 0)
+    if files == "two":
+        # Without the second file the first stands as it was.
+        [_, last] = db.q_raw("""select o.source_id,o.batch_id from import_source_operations o join import_sessions s on s.case_id=o.case_id
+            and s.import_id=o.source_id where o.case_id=? order by s.created_at""", [case])
+        client.delete(f"/api/v1/cases/{case}/sources/{last['source_id']}/operation", params={"expected_batch_id": last["batch_id"]}).raise_for_status()
+        assert _state(client, case) == (true, 0)
+
+
+@pytest.mark.parametrize("what", ["no number", "a file that begins later", "no balance"])
+def test_what_does_not_prove_one_payment_a_day_apart_counts_twice_and_asks(client, make_case, what):
+    rows, moments = _rows(LATE[:1]), {LATE[0][0]}
+    if what == "no number":
+        rows = [(*row[:4], "0") if row[0] in moments else row for row in rows]
+    shifted = _shift(rows, moments)
+    if what == "a file that begins later":
+        shifted = [row for row in shifted if row[0].day > 3]
+    if what == "no balance":
+        shifted = [(at, amount, "", way, number) if at == LATE[0][0] + DAY else (at, amount, held, way, number) for at, amount, held, way, number in shifted]
+        shifted.sort(key=lambda row: row[4])
+    for order in (1, -1):
+        case = make_case(f"open {order}")
+        for raw in (_book(CARD, rows), _book(CARD, shifted))[::order]:
+            _commit(client, case, preview(client, case, raw))
+        shown, waiting = _state(client, case)
+        assert len(shown) == len(rows) + 1 and waiting == 2, what
+
+
+def test_a_payment_of_every_night_stays_as_often_as_a_file_lists_it(client, make_case):
+    """One own number: both files list all nights, or the one ends where the other begins. No question either way."""
+    rows = _rows([])
+    at, held, nights = _at(21, "08:00:00"), rows[-1][2], []
+    for day in range(4):
+        nights += [(at + day * DAY, Decimal("500.00"), held + 500, "进", f"2024T{day + 1}0000001"),
+                   (_at(21, "23:10:00") + day * DAY, Decimal("500.00"), held, "出", f"2024T{day + 1}0000002")]
+    for name, files in (("all", (rows + nights, rows + nights)), ("next", (rows + nights[:4], nights[4:])), ("part", (rows + nights, nights[2:]))):
+        case = make_case(name)
+        for listed in files:
+            _commit(client, case, preview(client, case, _book(CARD, listed)))
+        shown, waiting = _state(client, case)
+        assert (len(shown), waiting) == (len(rows) + len(nights), 0), name
