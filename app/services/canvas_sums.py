@@ -425,7 +425,7 @@ def open_parts(snap, chosen, beside, reached=False, *, ending=None):
 
 
 def waiting(snap):
-    """The original rows that count nowhere because their direction is open, as the case's page lists them."""
+    """The original rows that count nowhere because their direction, or whether they count, is open, as the case's page lists them."""
     from .. import source_ledger
     with _questions(snap):
         return source_ledger.open_rows(snap.case_id)

@@ -27,11 +27,11 @@ WAY = ("借贷标志", lambda n: MOVES[n][0])
 SUM = ("交易金额", lambda n: MOVES[n][1])
 
 
-def read(lines):
+def read(lines, known=True):
     out = io.StringIO()
     csv.writer(out).writerows(lines)
     plan = table_import.parse(io.BytesIO(out.getvalue().encode()), suffix=".csv", _structure_reading=True, _amount_sign=True, _source_name="a.csv")
-    for row in plan["rows"]:
+    for row in plan["rows"] if known else ():
         way, amount = MOVES[int(str(row["trade_time"])[8:10]) - 1]
         assert row["amount"] == table_import.Decimal(amount)
     return plan
@@ -105,12 +105,23 @@ def balances(plan):
 
 
 def test_the_present_balance_is_read_where_it_moves():
-    lines = table([DAY, CLOCK, SELF, OTHER, WAY, SUM])
-    lines[0][-1] = "当前余额"
-    plan = read(lines)
-    assert ways(plan) == 6 and len(balances(plan)) == 6
-    same = [lines[0], *([*line[:-1], "1035.15"] for line in lines[1:])]
-    assert balances(read(same)) == {None}
+    # The templates say what it is, not at which moment: 2027-01-02, only twenty closing steps make it the balance after.
+    def lines(count, before=False, wrong=None):
+        held, rows = 1000, [["交易日期", "交易时间", "账号", "对方账号", "借贷标志", "交易金额", "当前余额"]]
+        for n in range(count):
+            left = held - (10 + n) * (1 if n % 3 else -1)
+            rows.append([f"2026-05-{n + 1:02d}", "09:10:07", OWN, OTHER[1](n), "借" if n % 3 else "贷", f"{10 + n}.00",
+                         f"{held if before else left + (n == wrong)}.00"])
+            held = left
+        return rows
+    plan = read(lines(21), False)
+    assert len(plan["rows"]) == 21 and all((row["payer_account"] == OWN) == (row["amount"] % 3 != 1) for row in plan["rows"])
+    assert None not in balances(plan) and len(balances(plan)) > 15
+    newest_first = lines(21)
+    assert balances(read([newest_first[0], *newest_first[:0:-1]], False)) == balances(plan)
+    for rows in (lines(20), lines(25, before=True), lines(25, wrong=12), [*lines(25)[:1], *([*row[:-1], "1035.15"] for row in lines(25)[1:])]):
+        kept = read(rows, False)
+        assert len(kept["rows"]) == len(rows) - 1 and balances(kept) == {None}
 
 
 @pytest.mark.parametrize("heading", ["对方付款人名称", "交易对手标准名称"])

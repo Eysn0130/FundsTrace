@@ -346,7 +346,7 @@ test('time-ordered paths print the compared credit and debit times, their precis
   assert.match(h.element('results').textContent, /入账 2026-01-02 00:00:00（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
   assert.equal(!!h.element('results').querySelector('script'), false);
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'amount', paths: [path] } })},['paths'])`);
-  assert.doesNotMatch(h.element('results').textContent, /入账 2026-01-02/, 'amount order states no timing conclusion to explain');
+  assert.match(h.element('results').textContent, /（时序未确定）[\s\S]*入账 2026-01-02/, 'the order of the list changes no timing conclusion');
   const pair = { account: 'SYN-B', in_flow: { id: '1', amount: '6.17', currency: 'CNY', from: 'SYN-A', time: '2026-01-02 10:00:00', time_source: 'counterparty_ledger' },
     out_flows: [{ id: '2', amount: '6.17', currency: 'CNY', to: 'SYN-C', time_source: 'own_ledger' }, { id: '3', amount: '0.00', currency: 'CNY', to: 'SYN-D', time_source: 'unattributed' }],
     out_total: '6.17', diff: '0.00', currency: 'CNY', max_delay_min: 1 };

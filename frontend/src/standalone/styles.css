@@ -120,6 +120,11 @@ html[data-ft-theme="light"] .cases-workspace .sidebar { background: var(--surfac
 }
 .cases-workspace .flow-table :is(th:last-child,.money-heading) { z-index: 3; }
 .cases-workspace .flow-table :is(td:last-child,.money-cell) { z-index: 1; background: inherit; }
+/* The list of open rows gives its reasons in full; only the answer stays in view, on a ground of its own. */
+.cases-workspace .row-directions-dialog .flow-table .money-cell { position: static; }
+.cases-workspace .row-directions-dialog .flow-table :is(td,th):last-child { width: auto; padding-inline: 8px; background: var(--surface-raised); }
+.cases-workspace .row-directions-dialog .flow-table .row-direction-note { min-width: 220px; white-space: normal; overflow-wrap: anywhere; }
+.cases-workspace .row-directions-dialog .flow-table tbody td { padding-block: 6px; }
 .cases-workspace .ledger-amount { display: inline-block; width: max-content; max-width: max(12ch, 100cqi - 190px); white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
 .cases-workspace .flow-table .money-cell { white-space: nowrap; }
 .cases-workspace .flow-table .money-cell small { display: inline-block; min-width: 4ch; margin: 0 0 0 6px; font-family: var(--font-family-ui); font-weight: 400; text-align: left; vertical-align: middle; }
