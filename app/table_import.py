@@ -5476,14 +5476,25 @@ _NOTHING_FOUND = re.compile(
     r"(?:查询)?(?:数据|记录|结果|交易|流水|明细|信息)+[。.!]?|查询无结果[。.!]?|no (?:data|records?|results?|transactions?)(?: found)?[.!]?", re.I)
 
 
+def _no_word(text):
+    return bool(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)))
+
+
 def _says_nothing(row):
     """Whether a line below a header holds no word of a payment: every filled cell is a dash or says 无, or one says that
     the query found nothing. Masked cells (***) may hide a payment and are not among them."""
     cells = [_text(cell).strip() for cell in row or () if _cell_present(cell)]
-    if cells and all(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)) for text in cells):
+    if cells and all(map(_no_word, cells)):
         return True
     return (0 < len(cells) <= 2 and any(_NOTHING_FOUND.fullmatch(text) for text in cells)
             and not any(_time(text) is not None or re.search(r"\d\.\d", text) for text in cells))
+
+
+def _answered(row, candidates):
+    """Whether the bank's answer in its own column closes the line by itself, and is read beside the payments about it: an
+    answer in words, or whatever stands there where the rest of the line is blank."""
+    answers = [text for item in candidates.get("feedback_reason", ()) if (text := _text(_value(row, item)).strip())]
+    return bool(answers) and (not all(map(_no_word, answers)) or sum(_cell_present(cell) for cell in row) == len(answers))
 
 
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
@@ -5525,9 +5536,7 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
             sys.modules[__name__], row, candidates, previous or bound.get("page_before"))
             or table_unseen_headings.names_the_day_above(sys.modules[__name__], row)):
         return "note"
-    if (table_structure_reading.payment_time_first() and _says_nothing(row)
-            # The bank's answer in its own column closes its row by itself, and is read beside the payments about it.
-            and not any(_text(_value(row, item)).strip() for item in candidates.get("feedback_reason", ()))):
+    if table_structure_reading.payment_time_first() and _says_nothing(row) and not _answered(row, candidates):
         return "note"
     found = _closing_note(row)
     if table_structure_reading.expanded_headings() and table_unseen_headings.english_total(sys.modules[__name__], row):
