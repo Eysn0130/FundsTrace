@@ -604,11 +604,11 @@ test('detail tables have six columns and retain exact amounts, currencies, null 
   assert.match(target.textContent, /<SYN-A>/); assert.match(target.textContent, /00000000000000000001/); assert.equal(target.querySelector('script'), null);
 });
 
-test('detail rows of a payment in question say so beside their amount, without another column', async () => {
-  const h = harness(); await h.ready(); const target = h.document.createElement('div'), row = { payer_account: 'SYN-A', payee_account: 'SYN-B', amount: '10.00', currency: 'CNY' };
-  target.innerHTML = h.run(`detailTable(${JSON.stringify([{ ...row, undecided: true }, row])})`);
-  const amounts = target.querySelectorAll('tr').slice(1).map(item => item.querySelectorAll('td')[3].textContent);
-  assert.match(amounts[0], /^¥10\.00\s*待认定$/); assert.equal(amounts[1], '¥10.00'); assert.equal(target.querySelectorAll('th').length, 6);
+test('detail rows of a payment in question say so in front of their summary, not beside an amount that may be certain', async () => {
+  const h = harness(); await h.ready(); const target = h.document.createElement('div'), row = { payer_account: 'SYN-A', payee_account: 'SYN-B', amount: '10.00', currency: 'CNY', summary: '<货款>' };
+  target.innerHTML = h.run(`detailTable(${JSON.stringify([{ ...row, undecided: true }, row, { ...row, undecided: true, summary: null }])})`);
+  const cells = column => target.querySelectorAll('tr').slice(1).map(item => item.querySelectorAll('td')[column].textContent);
+  assert.deepEqual(cells(3), ['¥10.00', '¥10.00', '¥10.00']); assert.deepEqual(cells(5), ['待认定 <货款>', '<货款>', '待认定 —']); assert.equal(target.querySelectorAll('th').length, 6);
 });
 
 test('detail expansion requests the bounded 500 rows once and its second click collapses', async () => {
@@ -1044,6 +1044,16 @@ test('the analysis header says beside its count that the open part was not read,
   const first = deferred(), answers = [() => first.promise, () => whole(settledSplit([62, []], [1, []]))], h = splitHarness(() => answers.shift()()); await h.ready();
   await h.run('showStats()'); await flush(); first.reject(new Error('synthetic')); await flush();
   assert.match(h.element('caseStats').textContent, /^流水 已确认 62 笔/); assert.equal(h.element('statsRetry').hidden, true);
+});
+
+test('the analysis header says that the open part is being read once that takes a moment, and no longer than that', async () => {
+  const shown = h => h.element('caseStats').textContent, moment = h => { for (const timer of h.timers.filter(item => item.delay === 300)) timer.callback(); };
+  const plain = '流水 63 笔 · ¥90,071,992,547,409,931.10 · 3 个账户', reading = '流水 63 笔 · ¥90,071,992,547,409,931.10 · 待认定部分读取中 · 3 个账户';
+  const slow = deferred(), h = splitHarness(() => slow.promise); await h.ready(); assert.equal(shown(h), plain);
+  moment(h); assert.equal(shown(h), reading);
+  slow.resolve(whole(settledSplit([63, []], [0, []]))); await flush(); assert.equal(shown(h), plain); moment(h); assert.equal(shown(h), plain, 'not again after the answer');
+  const failing = splitHarness(() => { throw new Error('synthetic'); }); await failing.ready(); moment(failing); assert.match(shown(failing), /待认定部分读取未完成/);
+  const left = splitHarness(() => new Promise(() => {})); await left.ready(); await left.run('selectAnalysisCase(null)'); moment(left); assert.equal(shown(left), '暂无案件');
 });
 
 test('the analysis header reads no split before copied books are compared', async () => {
