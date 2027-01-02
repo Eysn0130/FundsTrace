@@ -21426,6 +21426,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     return None
             return line, codes
 
+        def line_of_currency(index):
+            """The line between the payments that says the currency of this row's part of the sheet, or None."""
+            line = next((region[1] for region in reversed(currency_regions) if region[0] <= index), None)
+            return line if line and line > document["header_rows"][-1] else None
+
         def unheaded_currency(row_candidates):
             return any(item.get("index") is not None and (item["index"] >= len(headers) or not _text(headers[item["index"]]))
                        for item in (row_candidates or candidates).get("currency", ()))
@@ -21763,6 +21768,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     or index in printed_again or index in wider_rows or index in trimmed_cells or index in group_parts or index in row_groups
                     or index in fallback_segments or index in stands_beside or index in open_lines or index in merged_units
                     or index in merged_parties or index in merged_own or index in withdrawal_conflicts or index in verified_empty_rows
+                    or currency_regions and line_of_currency(index)
                     or index in payer_row_conflicts or index in direct_endpoint_holds or index in direct_endpoint_notes
                     or any(index in found for found in silent_notes.values()))
                     and not (sheet.get("cut_tail") or opened_books.get((sheet["path"], document["header_rows"][-1]))
@@ -21794,7 +21800,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         identity_rows[sheet["path"], index] = plain.identity
                     balance_items = candidates.get("balance", ())
                     chain_rows[sheet["path"], index] = _KeptCells(row, balance_items), balance_items, headers, None
-                    above, last_payment = None, index
+                    above, last_payment, sign_notes = None, index, []
                     if inherits:
                         lines_since.clear()
                     # What the rows beside it need of this row: the same checks as for a row read in full.

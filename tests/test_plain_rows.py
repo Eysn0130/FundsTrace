@@ -3,13 +3,15 @@ import ast
 import csv
 import io
 import random
+import re
 import symtable
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from app import plain_rows, table_amount_sign, table_archive
+from app import plain_rows, table_amount_sign, table_archive, table_import
 
 HEADERS = ["交易流水号", "交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收支标志", "交易金额", "交易后余额", "币种", "摘要"]
 NUMBER, TIME, OWN, OWN_NAME, OTHER, NAME, FLAG, AMOUNT, BALANCE, CURRENCY, REMARK = range(11)
@@ -63,6 +65,7 @@ def read(monkeypatch):
             other, seen, filled = one(raw, mode)
             assert none == 0 and [name for name in plan.keys() | other.keys() if plan.get(name) != other.get(name)] == [] and seen == found
         return filled
+    both.one = one
     return both
 
 
@@ -82,7 +85,7 @@ def test_every_spelling_of_the_time(read, change):
 @pytest.mark.parametrize("column, text", [
     *((REMARK, text) for text in ("", "合计", "本页合计", "期末余额", "承前页", "冲正", "冲账", "未冲正", "退款", "撤销", "冲正手续费", "归还，冲销借款", "止付", "户名", "美元", "USD",
                                   "1", "-", "货款 ", "交易失败", "余额宝", "原交易流水号SYN0000000012冲正", "长" * 600, 'a"b\\c', "\x00" + "1", "\x001\x00", "😀")),
-    *((NAME, text) for text in ("", "无", "账号", "合计", "12345678", "某某（冲正）", 'a"b\\c', "期末余额")),
+    *((NAME, text) for text in ("合成\u200b公司", "\ufeff合成公司", "合成\u202e公司", "同上", "同前", "如上", "ditto", "（同上）", "同上户", "无", "账号", "合计", "12345678", "某某（冲正）", 'a"b\\c', "期末余额")),
     *((OTHER, text) for text in ("", "0", "0000000000", "****1234", "6.20099E+18", "62E12345678", "XX12345678", "6222-0000-1234", "1234", "6222000000000011")),
     *((NUMBER, text) for text in ("", "0000000000", "合计", "1E12345678", "12-345", "SYN0000000003", "6222000000000011")),
     *((OWN, text) for text in ("", "6222000000000022", "同上")),
@@ -194,15 +197,100 @@ def test_a_reversal_word_in_one_remark_still_finds_its_payment(read):
     assert read(rows, COMMON) > ROWS / 2
 
 
-def test_a_row_below_a_line_whose_cells_moved(read):
-    rows = ledger()
-    for at in (60, 90, 120):
-        rows[at] = ["", *rows[at][:-1]]
-    read(rows)
+@pytest.mark.parametrize("heading", ["交易状态", "状态", "交易结果"])
+@pytest.mark.parametrize("codes", ["00", "01", "AB"])
+def test_codes_beside_rows_whose_balance_moved_or_stood_still(read, heading, codes):
+    rows, still = [[*row, codes[0]] for row in ledger()], 0
+    for at, row in enumerate(rows):
+        if at % 20 == 19:  # The code of a payment that did not happen: the balance stands still.
+            row[BALANCE], row[-1] = rows[at - 1][BALANCE], codes[1]
+    read(rows, [*HEADERS, heading])
+    read(rows, [*HEADERS, heading], above=[["状态说明：0-成功，1-失败"]])
+
+
+def test_a_remark_with_a_clock_beside_a_day_without_one(read):
     rows = common()
-    for at in (60, 90, 120):
-        rows[at] = [*rows[at][1:], ""]
+    for i, row in enumerate(rows):
+        row[3], row[14] = "00:00:00", f"时间 1{i % 9}:11:{i % 50 + 10}" if i > 60 and i % 3 == 0 else f"单{i}"
     read(rows, COMMON)
+
+
+def test_a_voucher_that_repeats_the_number_of_its_row(read):
+    rows = common()
+    for i, row in enumerate(rows):
+        row[0] = str(8_200_000_000 + i)
+        if i in (70, 90, 130):
+            row[1] = row[0]
+        if i in (71, 91, 131):
+            row[7] = row[0]
+    read(rows, COMMON)
+
+
+@pytest.mark.parametrize("line", ["港币流水", "原币：美元", "（美元）", "(USD)", "【日元】", "以上为美元交易", "人民币流水"])
+@pytest.mark.parametrize("column", [0, 5])
+@pytest.mark.parametrize("with_currency", [True, False])
+def test_a_line_that_says_a_currency_between_the_payments(read, line, column, with_currency):
+    """The full reader holds the rows below it or leaves their currency open, by where they stand."""
+    rows = [row if with_currency else row[:CURRENCY] + row[CURRENCY + 1:] for row in ledger(220)]
+    headers = HEADERS if with_currency else HEADERS[:CURRENCY] + HEADERS[CURRENCY + 1:]
+    read([*rows[:80], [""] * column + [line], *rows[80:]], headers)
+
+
+@pytest.mark.parametrize("line", ["营业机构：花呗", "本流水由系统自动生成", "本明细仅供参考", "流水到此结束", "以上为全部明细", "合计"])
+def test_a_footer_before_the_heading_is_printed_again(read, line):
+    rows = ledger(220)
+    read([*rows[:80], [line], *rows[80:150], HEADERS, *rows[150:]])
+
+
+def shown(value, depth=0):
+    """A working value in short: its length and its last parts."""
+    if isinstance(value, dict):
+        return type(value).__name__, len(value), [] if depth > 3 else [(repr(name)[:80], shown(part, depth + 1)) for name, part in list(value.items())[-4:]]
+    if isinstance(value, (list, tuple, set, frozenset)):
+        parts = sorted(value, key=repr) if isinstance(value, (set, frozenset)) else value
+        return type(value).__name__, len(value), [] if depth > 3 else [shown(part, depth + 1) for part in list(parts)[-4:]]
+    if type(value).__module__.startswith("app.") and hasattr(value, "__dict__"):
+        return type(value).__name__, [] if depth > 3 else shown(vars(value), depth + 1)
+    return re.sub(" at 0x[0-9a-f]+", "", repr(value))[:200]
+
+
+# What the row before left that the next row sets again before it reads it, and findings that are worked out when they are missing.
+LEFT_OVER = set((Path(__file__).parent / "fixtures/plain_row_left_over.txt").read_text(encoding="utf-8").split())
+
+
+def working_values(monkeypatch, read, *tables):
+    """The names of the working values of the row loop that differ between a filled row and one read in full, at any row."""
+    real, now, apart = table_import.record_key, {}, {}
+
+    def key(path, digest, index):
+        frame = sys._getframe(1)
+        if frame.f_code.co_name == "_parse" and "named_line" in frame.f_locals:
+            now[path, index] = {name: shown(value) for name, value in frame.f_locals.items() if name != "raw_rows" and not callable(value)}
+        return real(path, digest, index)
+    monkeypatch.setattr(table_import, "record_key", key)
+    for table in tables:
+        seen = []
+        for mode in ("0", "1"):
+            now.clear()
+            read(package(*table), mode)
+            seen.append(dict(now))
+        full, filled = seen
+        assert full.keys() == filled.keys()
+        for at in full:
+            for name in full[at].keys() | filled[at].keys():
+                if full[at].get(name) != filled[at].get(name):
+                    apart.setdefault(name, (at[1], full[at].get(name), filled[at].get(name)))
+    return apart
+
+
+def test_a_filled_row_leaves_everything_the_rows_below_it_need(read, monkeypatch):
+    """Check mode cannot see this: there the full reading leaves it as well."""
+    rows = ledger(200)
+    apart = working_values(
+        monkeypatch, read.one, (rows,), (common(), COMMON), (common(True), COMMON, [["账号：6222000000000022"]]),
+        ([*rows[:80], ["营业机构：花呗"], *rows[80:140], HEADERS, *rows[140:]],),
+        ([*rows[:60], ["合计", "", "", "", "", "", "", "100.00"], *rows[60:], *rows[:30]],))
+    assert {name: value for name, value in apart.items() if name not in LEFT_OVER} == {}
 
 
 @pytest.mark.parametrize("above", [[["账号：6222000000000011", "户名：合成甲"]], [["单位：元"]], [["单位：万元"]], [["币种：美元"]], [["信用卡账单"]], [["合成银行交易明细"], []]])

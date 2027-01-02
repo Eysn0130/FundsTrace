@@ -55,6 +55,8 @@ def enabled():
 
 
 def checking():
+    """Each filled row against its full reading. What a row leaves for the rows below it (``_parse``) only a comparison of 0
+    with 1 proves: here the full reading leaves it too."""
     return os.environ.get("FUNDS_TRACE_PLAIN_ROWS") == "check"
 
 
@@ -76,7 +78,8 @@ class Form:
     """Which cells of a heading may differ within a kind, and how each must be written."""
 
     def __init__(self, table, headers, candidates):
-        self.table, self.width, places = table, len(headers), {}
+        from .evidence_resolution import _text as written  # It imports the row loop itself.
+        self.table, self.width, self.written, places = table, len(headers), written, {}
         for field, items in candidates.items():
             if field not in _FREE | _FIXED or not items or field in _ONE and len(items) > 1:
                 raise ValueError(field)
@@ -114,8 +117,8 @@ class Form:
     def _silent(self, text):
         """Whether the rules that look for a total, a balance line, a note or a heading find nothing in this cell."""
         table = self.table
-        return bool(text) and text == text.strip() and not (
-            structure.footer_word(text) or any(says(text) for says in (
+        return bool(text) and text == text.strip() and self.written(text) == text and not (
+            table_row_doubts.ditto(text) or table_row_doubts.ditto(text, name=True) or structure.footer_word(text) or any(says(text) for says in (
                 structure.total_cell, structure.running_total_cell, structure.kind_total_cell, structure.plain_total_cell))
             or table_row_doubts._HINT.search(text) or table_row_doubts.names_balance(text) or table._no_entry(text)
             or (name := table._norm(text)) in table._REGION_IDENTITY_HEADERS or name in table._ORDINARY_ROLES or table.identity_field(name)
@@ -201,11 +204,9 @@ class Form:
         said = []
         for at in (*self.remarks, *((one["counter_name"],) if "counter_name" in one else ())):
             text = row[at]
-            if not text or not self._kept(self.quiet, text, self._silent):
-                if text and at in self.notes and when[1][1]:
-                    return None  # A note beside a day may hold its clock.
-                continue
-            if at in self.notes and when[1][1] or text in said or any(text == row[name] for name in self.own_names):
+            if not text or at in self.notes and when[1][1] or not self._kept(self.quiet, text, self._silent):
+                continue  # It belongs to the kind as it stands; so does a note beside a day without a clock, which may hold it.
+            if text in said or any(text == row[name] for name in self.own_names):
                 return None
             said.append(text)
             line[at] = True
