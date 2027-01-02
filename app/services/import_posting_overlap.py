@@ -3942,7 +3942,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
     replays_here = set()
-    by_position = import_reprints.by_position(plan, rows)
+    by_position = import_reprints.by_position(case, plan, rows, excluded)
     similar = import_reprints.candidates(case, incoming, history, replays_here, by_position.still, excluded)
 
     def file_of(member):
