@@ -173,6 +173,9 @@ class _Links:
         return sorted((card, account) for card in self.printed.keys() | self.declared.keys() for account in self.of(card))
 
 
+# Two rows of a card that three or more accounts bear stand at most so far apart, and none of its books holds another row of the
+# amount so near them, unless the two stand in one second (_Step._one_second).
+_BESIDE, _ALONE = timedelta(seconds=60), timedelta(minutes=10)
 _COLUMNS = """f.id,f.payer_account,f.payee_account,f.self_account,f.payer_name,f.payee_name,f.self_name,f.amount,f.currency,
     f.trade_time,f.trade_time_utc,f.trade_no,f.balance,f.raw_payer_account,f.raw_payee_account,f.raw_self_account"""
 
@@ -966,25 +969,26 @@ class _Step:
     @lazy_value
     def _one_second(self):
         """{{payment, receipt}: the books of the card but the two's} of one card that more than two accounts bear, where the two can only be
-        each other's: both stand in the same second (a whole minute may be all that was written), every account of the card has a book
-        here, and none of those holds a second such row either way within TOLERANCE. That the others were read there is asked by _booked."""
+        each other's: every account of the card has a book here, and none of those holds a second such row either way within TOLERANCE,
+        where both stand in the same second (a whole minute may be all that was written), or within _ALONE, where they stand up to
+        _BESIDE apart. That the others were read there is asked by _booked."""
         first = self.classes.one_book
         asked = {frozenset((payer["id"], payee["id"])): (payer, payee) for payer, payee, _ in self.edges
-                 if self._one_card(payer, payee) and payer["clock"].second and payer["clock"].replace(microsecond=0) == payee["clock"].replace(microsecond=0)
-                 and len(self._bearing(payer["card"])) > 2 and self._bearing(payer["card"]) <= self.links.own}
+                 if self._one_card(payer, payee) and abs(payer["clock"] - payee["clock"]) <= _BESIDE and len(self._bearing(payer["card"])) > 2 and self._bearing(payer["card"]) <= self.links.own}
         if not asked:
             return {}
         bearing = {(card, number) for card in {payer["card"] for payer, _ in asked.values()} for account in self._bearing(card)
                    for number in {account} | {one for one, book in first.items() if book == first.get(account, account)}}
-        rows = [(payer["id"], payee["id"], payer["card"], payer["amount"], payer["currency"], payer["clock"]) for payer, payee in asked.values()]
-        reach, met = int(mirror_pairs.TOLERANCE.total_seconds()), defaultdict(set)
+        rows = [(payer["id"], payee["id"], payer["card"], payer["amount"], payer["currency"], min(payer["clock"], payee["clock"]), max(payer["clock"], payee["clock"]),
+                 int(self._reach_alone(payer, payee).total_seconds())) for payer, payee in asked.values()]
+        met = defaultdict(set)
         for row in db.q_raw(f"""with asked as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee,unnest(?::varchar[]) card,
-                    unnest(?::decimal(38,8)[]) amount,unnest(?::varchar[]) currency,unnest(?::timestamp[]) clock),
+                    unnest(?::decimal(38,8)[]) amount,unnest(?::varchar[]) currency,unnest(?::timestamp[]) low,unnest(?::timestamp[]) high,unnest(?::bigint[]) reach),
                 bearing as (select unnest(?::varchar[]) card,unnest(?::varchar[]) own),
                 alike as materialized (select id,self_account own,amount,currency,coalesce(trade_time_utc,trade_time) clock from ledger_key_flows
                     where case_id=? and self_account in (select own from bearing) and amount in (select amount from asked))
                 select a.payer,a.payee,f.id from asked a join bearing b using(card) join alike f on f.own=b.own and f.amount=a.amount and f.currency=a.currency
-                where f.clock between a.clock-interval {reach} second and a.clock+interval {reach} second or f.clock=date_trunc('day',a.clock)
+                where f.clock between a.low-to_seconds(a.reach) and a.high+to_seconds(a.reach) or f.clock in (date_trunc('day',a.low),date_trunc('day',a.high))
                 -- Clocks of two time zones are not laid side by side here.
                 union all select a.payer,a.payee,-1 from asked a where a.card in (select b.card from bearing b join ledger_key_flows f on f.self_account=b.own
                     where f.case_id=? and f.trade_time_utc is not null)""",
@@ -992,6 +996,12 @@ class _Step:
             met[frozenset((row["payer"], row["payee"]))].add(self.classes.rep(row["id"]))
         return {pair: {first.get(account, account) for account in self._bearing(payer["card"])} - {first.get(row["self_account"], row["self_account"]) for row in (payer, payee)}
                 for pair, (payer, payee) in asked.items() if met[pair] <= {self.classes.rep(one) for one in pair}}
+
+    @staticmethod
+    def _reach_alone(payer, payee):
+        """How far around the two no other row of the amount may stand in any book of their card."""
+        at, other = (row["clock"].replace(microsecond=0) for row in (payer, payee))
+        return mirror_pairs.TOLERANCE if at == other and at.second else _ALONE
 
     def _booked(self, found, read):
         """The payer record IDs of the pairs of one card (_one_card) whose books do not both show the move: each chains
@@ -1016,7 +1026,8 @@ class _Step:
         others = [({**payer, "self_account": account, "raw_self_account": account}, payee) for payer, payee in asked
                   for book in sorted(self._one_second.get(frozenset((payer["id"], payee["id"])), ())) for account in sorted(
                       account for account in self._bearing(payer["card"]) if first.get(account, account) == book)]
-        windows = list(mirror_pairs._ledger_spans(others, self.dated))[::2]
+        windows = [(row, (mirror_pairs._clamped(low, mirror_pairs.TOLERANCE - reach), mirror_pairs._clamped(high, reach - mirror_pairs.TOLERANCE)))
+                   for (row, (low, high)), reach in zip(list(mirror_pairs._ledger_spans(others, self.dated))[::2], (self._reach_alone(*pair) for pair in others))]
         closed = mirror_pairs._all_read(self.case_id, windows, balance_chain.closed_by_time(
             self.case_id, [(row["self_account"], row["currency"], *span) for row, span in windows],
             account_claims=self.classes.ledger_claims[1], same_side=mirror_pairs.same_side_representatives(self.case_id), owed=self.classes.owed)) if windows else []
@@ -1054,7 +1065,7 @@ class _Step:
         # Cash, a fee or interest is no transfer by the bank's own column; a card taken to be meant is not read.
         if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
             return False
-        # A third account of that card may be the one meant, unless the two stand alone in one second.
+        # A third account of that card may be the one meant, unless the two stand alone beside each other.
         if self._one_card(payer, payee) and (len(self._bearing(payer["card"])) > 2 and frozenset((payer["id"], payee["id"])) not in self._one_second
                                              or not self._turned.isdisjoint((payer["id"], payee["id"]))):
             return False

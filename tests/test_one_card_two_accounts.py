@@ -99,13 +99,16 @@ def test_a_third_book_that_was_not_read_there_may_hold_the_other_half(client, ma
 
 
 @pytest.mark.parametrize("gap, third, balances, rules", [
-    (7, (), True, 1), (8, (), True, 0), (7, (), False, 0),
+    (7, (), True, 1), (7, (), False, 0),
+    # Up to a minute apart no other row of 300 may stand within ten minutes of the two.
+    (30, (), True, 1), (66, (), True, 1), (68, (), True, 0), (30, [("2041-03-02 10:09:00", "进", SHOP, 300)], True, 0), (30, [("2041-03-02 10:12:00", "进", SHOP, 300)], True, 1),
+    (7, [("2041-03-02 10:09:00", "进", SHOP, 300)], True, 1),
     # Another row of 300 in the third book, in that second or near it, or beside one of the two.
     (7, [("2041-03-02 10:00:07", "出", CB, 300)], True, 0), (7, [("2041-03-02 10:01:30", "进", SHOP, 300)], True, 0), (7, [("2041-03-02 10:45:30", "进", SHOP, 300)], True, 1),
-], ids=["one-second", "a-second-later", "no-balances", "a-third-payment", "a-third-receipt", "further-off"])
+], ids=["one-second", "no-balances", "seconds-later", "a-minute-later", "over-a-minute", "another-near-them", "another-further-off", "another-near-one-second", "a-third-payment", "a-third-receipt", "further-off"])
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_a_card_three_books_print_is_the_other_books_where_the_two_stand_alone_in_one_second(client, make_case, layout, gap, third, balances, rules):
-    at = f"2041-03-02 10:00:0{gap}"
+    at = f"2041-03-02 10:{gap // 60:02d}:{gap % 60:02d}"
     cid = _case(client, make_case, layout, (A, _rows(A, 0, closes=True, balances=balances, more=[("2041-03-02 10:00:07", "出", CB, 300)])),
                 (D, _rows(D, 0, closes=True, more=third)), (B, _rows(B, 0, closes=True, balances=balances, more=[(at, "进", CB, 300)])))
     found, count, waiting = _state(client, cid)
