@@ -331,6 +331,13 @@ def runtime_revision(runtime):
     return runtime_revisions(runtime)[0]
 
 
+def reviewed_under(runtime, revision):
+    """Whether every start the review model served the latest lease on is the one `revision` stands for. A split
+    that changed and changed back inside one review leaves the same revision before and after it."""
+    facts = getattr(runtime, "review_facts", None)
+    return facts is None or all(facts_revision(one) == revision for one in facts())
+
+
 def binding_sha256(item, evidence, revision):
     return sha256(json.dumps({"domain": item.domain, "position": item.position, "binding": dict(evidence.binding),
                               "digest": evidence.digest, "runtime": revision},
@@ -1109,7 +1116,7 @@ class DecisionQueue:
         # Startup may have fallen back to CPU during a lazy review load.
         # No answer crosses that boundary under the old calibration.
         actual = runtime_revision(runtime)
-        if actual != revision:
+        if actual != revision or not reviewed_under(runtime, revision):
             # The questions still waiting were bound to the old revision too: list the case again under the new one.
             self.feed(item.case_id)
             return self._record(item, "stale", "evidence_changed", revision=actual)

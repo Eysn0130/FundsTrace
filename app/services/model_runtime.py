@@ -548,6 +548,7 @@ class ModelRuntime:
         self._state = Lock()
         self._processes = {}
         self._lease = None
+        self._review_starts = []  # The device of every start the review model served this lease on, None for the CPU.
         self._idle = None
         self._closed = False
         self._failed_starts = 0
@@ -696,6 +697,19 @@ class ModelRuntime:
         return ({**facts, "unchecked": self._facts(self._review_device(False), False)}
                 if "answers_differ" in facts else facts)
 
+    def _note_start(self, role, lease, process):
+        # Under self._state.
+        if role == RECHECK and lease is not None and lease is self._lease and process is not None:
+            if process.device not in self._review_starts:
+                self._review_starts.append(process.device)
+
+    def review_facts(self):
+        """`facts` for every start the review model served the latest lease on. With little memory the models take
+        turns, so one review can load it more than once, and each load takes the split that fits then."""
+        with self._state:
+            starts = list(self._review_starts)
+        return [self._facts(device) for device in starts]
+
     def _review_device(self, checked=True):
         """The display adapter a review runs on, or None for the CPU. The conversation always has the adapter;
         a review leaves it as soon as a measurement holds on the CPU and not on the adapter's backend."""
@@ -763,6 +777,7 @@ class ModelRuntime:
                         # A mark the last item left unread is not about this one: a conversation that came
                         # after its last model call must not turn this item's own timeout into "gave way".
                         self._lease, self._preempted, self._was_preempted = token, None, False
+                        self._review_starts = []
                         break
                 sleep(0.2)
             try:
@@ -880,6 +895,7 @@ class ModelRuntime:
                 alive = process is not None and process.alive()
                 # Where a review stays on the CPU, Qwen is loaded again when it passes to or from the conversation.
                 if alive and process.device == wanted:
+                    self._note_start(role, lease, process)
                     return process.port
                 # Taken out in the same step, so no conversation gets a port that is about to be stopped.
                 self._processes.pop(role, None)
@@ -947,6 +963,7 @@ class ModelRuntime:
                 raise Unavailable("runtime_failed") from None
             with self._state:
                 self._failed_starts = 0
+                self._note_start(role, lease, self._processes.get(role))
             return port
         finally:
             self._start_lock.release()

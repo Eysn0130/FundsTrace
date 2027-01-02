@@ -85,6 +85,33 @@ def test_only_the_measured_split_writes_a_review_back(lab, client, make_case, mo
     assert runtime._review_device() is None
 
 
+@pytest.mark.parametrize("second_free,outcome", [(7250, "stale"), (None, "adopted")])
+def test_a_split_that_changed_and_came_back_inside_one_review_leaves_no_answer(
+        lab, make_case, make_queue, monkeypatch, second_free, outcome):
+    """Bound at 24 layers, begun at 20, ended at 24: the same revision before and after, and no answer of 24."""
+    runtime, domain = lab.runtime(), Domain(make_case())
+    full, less = (qwen_device.select(ADAPTERS.replace("7250", str(free))) for free in (7250, 5000))
+    runtime._split, runtime._device = True, full
+    found = iter([less, full] if second_free else [full, full])
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: next(found))
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    before, used = runtime_revision(runtime), []
+
+    def review():
+        for role in (model_runtime.RECHECK, model_runtime.FIRST[0], model_runtime.RECHECK):
+            runtime._ensure(role, lease=runtime._lease)
+            if role == model_runtime.RECHECK:
+                used.append(_serving(runtime).device.layers)
+
+    domain.during_answer = review
+    run(make_queue(runtime), domain.item())
+    assert used == ([20, 24] if second_free else [24, 24]) and runtime_revision(runtime) == before
+    assert receipt(domain)["outcome"] == outcome and bool(domain.adopted) is (outcome == "adopted")
+    # The next lease starts with nothing remembered.
+    with runtime.lease([model_runtime.FIRST[0]]):
+        assert runtime.review_facts() == []
+
+
 def test_less_free_memory_at_the_start_takes_what_fits(lab, monkeypatch):
     runtime = lab.runtime()
     runtime._device = qwen_device.select(ADAPTERS)
