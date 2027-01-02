@@ -280,7 +280,7 @@ def test_columns_the_user_chose_for_one_file_are_read_by_a_helper_too(read):
     (usual, _) = read(archive(members), 0)
     assert usual != alone, "the chosen column has to change the plan"
     (beside, _), (alone, _) = both(amount="没有这一列")
-    assert beside == alone and "ModelColumnError" in str(alone)
+    assert beside == alone == "表格映射列不存在或不唯一"
 
 
 def test_an_archive_error_is_the_same(read):
