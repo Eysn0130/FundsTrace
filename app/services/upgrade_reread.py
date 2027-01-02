@@ -454,7 +454,10 @@ from .cases import ServiceError
 #      customer's or a voucher's number. A column no rule knows holds no row
 #      whose own currency column names its currency.
 #      posting-identity-v29: a balance that stays the same while money moves
-#      is no balance beside another file's. It reads like an empty column.
+#      is no balance beside another file's. It reads like an empty column,
+#      where the two files list the same payments on the days both cover.
+#      A written reversal nobody could pair stays open with its payment, and
+#      记账摘要 or Narration is read as the remark of the entry.
 #      Structure v39 also closes a line without a payment on listed wording only
 #      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
 #      or a balance for no payment.

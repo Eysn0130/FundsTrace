@@ -4657,7 +4657,8 @@ def _late_fields(headers, profile, found, fields, near=False):
         # The time of the payment is read beside its posting day (交易时间戳 beside 记账日期), as 交易时间 is.
         beside = (field == "trade_time" and table_structure_reading.payment_time_first() and len(columns) == 1
                   and _LATE_TIME_ROLES.get(columns[0][1]) == "transaction"
-                  and all(item.get("time_role") in {"posting", "receipt", "settlement"} for item in found.get("trade_time", ())))
+                  and (all(item.get("time_role") in {"posting", "receipt", "settlement"} for item in found.get("trade_time", ()))
+                       or [_norm(_text(headers[item["index"]])) for item in found["trade_time"]] == ["交易日期"]))
         if (len(columns) != 1 or not beside and any(found.get(name) for name in _LATE_TAKEN[field])
                 or field == "balance" and not table_structure_reading.fixed_headings()):
             continue
@@ -4674,6 +4675,7 @@ def _late_fields(headers, profile, found, fields, near=False):
                          "basis": table_structure_reading.SYNONYM_BASIS,
                          **({"time_role": _LATE_TIME_ROLES.get(base, "posting"),
                              "zoned_time": profile in ZONED_PROFILES,
+                             **({"beside_day": True} if beside and found.get("trade_time") else {}),
                              "time_corroborates": False,
                              "time_note_indices": tuple(place for place, value in enumerate(headers)
                                                         if _text(value) in {"备注", "说明"})}
@@ -13422,11 +13424,11 @@ def _posted_day(value):
     return None if found is None or table_time_formats.day_is_open(text) or _writes_a_day(text[len(found[1]):]) else _time(found[1])
 
 
-def _posting_days(row, candidates):
+def _posting_days(row, candidates, every=False):
     """The structure reading's day of each written posting-role time (P1), else []."""
     days = []
     for item in candidates.get("trade_time", ()):
-        if item.get("posting_date_only") and (stamp := _posted_day(_value(row, item))) is not None:
+        if (item.get("posting_date_only") or every and item.get("time_role") in _NOT_THE_TRANSACTION) and (stamp := _posted_day(_value(row, item))) is not None:
             days.append({**item, "source_component": stamp.date().isoformat(), "time_format": None})
     return days
 
@@ -14487,12 +14489,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             tier_transaction = any(item.get("region_source_role") == "transaction_time"
                                    for item in candidates.get("trade_time", ()))
             explicit_transaction = _explicit_transaction_time(row, candidates, compact_dated_clock)
-            transaction, posting, explicit_zone = False, False, False
+            transaction, posting, explicit_zone, since_1970 = False, False, False, False
             for field in ("trade_time", "time_part"):
                 selected = []
                 for item in candidates.get(field, []):
                     value = _text(_value(row, item))
                     role = item.get("time_role")
+                    if item.get("beside_day") and re.fullmatch(r"\d{10}(?:\d{3})?(?:\.0+)?", value):
+                        since_1970 = True  # Beside a written day: the day is read, as before.
+                        continue
                     if (role in _NOT_THE_TRANSACTION or tier_transaction and role != "transaction") and (
                             explicit_transaction or not _names_its_day(row, item)):
                         posting |= bool(value)
@@ -14506,7 +14511,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                             continue
                     selected.append(item)
                 time_candidates[field] = selected
-            if posting and not transaction and (days := _posting_days(row, candidates)):
+            if posting and not transaction and (days := _posting_days(row, candidates, every=since_1970)):
                 # Maintainer ruling P1: with no transaction time written, the
                 # posting (acceptance, processing) day is the transaction day.
                 time_candidates.update(trade_time=days, time_part=[])
@@ -16274,7 +16279,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "offset": not opposed and mark != "reversed" and table_amount_sign.offset(text),
         "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
         "numbered": numbered and not mark and not table_amount_sign.reversal(text),
-        "original_number": table_amount_sign.original_number(text),
+        "original_number": table_amount_sign.original_number(text), "said": sys.intern(text) if text and len(text) <= 128 else text,
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,
         "letter": sign.get("letter") if sign else None,

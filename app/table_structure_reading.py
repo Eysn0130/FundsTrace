@@ -548,19 +548,31 @@ def remark_columns():
     return expanded_headings()
 
 
-@functools.lru_cache(4096)
 def remark_heading(name):
     """Whether a heading (_norm) plainly names a remark of the payment."""
+    return _plain_remark(name) or _ledger_remark(name) and _since(39)
+
+
+@functools.lru_cache(4096)
+def _plain_remark(name):
     return bool(_REMARK.fullmatch(re.sub("[/、,，()（）和与及_ -]", "", name)))
 
 
+@functools.lru_cache(4096)
+def _ledger_remark(name):
+    """The remark of the entry in the bank's own ledger (记账摘要, 入账附言, Narration), read since v39."""
+    found = re.fullmatch("(?:[记入]?[账帐]务?|会计)(.+)|(?:transaction|trans|trade|txn|payment|customer|bank)?narration[0-9]?", name)
+    return bool(found) and (found[1] is None or re.match("摘要|附言|附注|备注|用途", found[1]) is not None and bool(_REMARK.fullmatch(found[1])))
+
+
 def _described_since(name):
-    return _DESCRIBED_SINCE.get(name) or (EXPANDED_HEADINGS if remark_heading(name) and not _read_before(name) else None)
+    return _DESCRIBED_SINCE.get(name) or (
+        (39 if _ledger_remark(name) else EXPANDED_HEADINGS) if remark_heading(name) and not _read_before(name) else None)
 
 
 def newly_read_remark(name):
     """Whether the expanded grammar is the first to read this heading, and it is a remark, not the bank's label of a kind (交易名称, 业务类型说明)."""
-    return _described_since(name) == EXPANDED_HEADINGS and not re.search("名称|代?码|类型|类别|种类|^交易(?:描述|内容|说明)", name)
+    return _described_since(name) in (EXPANDED_HEADINGS, 39) and not re.search("名称|代?码|类型|类别|种类|^交易(?:描述|内容|说明)", name)
 
 
 def _read_before(name):
