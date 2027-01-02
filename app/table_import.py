@@ -5447,6 +5447,12 @@ def _states_no_posting(row, candidates):
                for field in (*_FOOTER_MONEY_FIELDS, "balance") for item in candidates.get(field, ()) if "index" in item)
 
 
+def _posted_rows(rows, header_no, index):
+    """How many rows between a header and a line write a day and a figure."""
+    return sum(any(_time(cell) is not None for cell in line) and any(_money_cell(cell) for cell in line)
+               for line in rows[header_no + 1:index] if line)
+
+
 def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=None):
     """The footer kind of a line below a header, else None.
 
@@ -5474,7 +5480,10 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
                               bound.get("order"), lambda: _row_below(rows, index, candidates))
     kind, worded = found
     if worded and kind == "total":
-        return kind
+        said = (table_structure_reading.stated_count([_text(cell) for cell in row if _cell_present(cell)])
+                if table_structure_reading.listed_notes() else None)
+        # 合计4笔 beneath three payments says that one is missing; a page's own count may be smaller.
+        return None if said is not None and said > _posted_rows(rows, header_no, index) else kind
     if worded:
         return None if any(_money_cell(_value(row, item)) for field in _FOOTER_MONEY_FIELDS
                            for item in candidates.get(field, ())) else kind
@@ -5484,9 +5493,7 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
         return None
     if kind == "count":
         # 共3笔 beneath two payments says that one is missing.
-        posted = sum(any(_time(cell) is not None for cell in line) and any(_money_cell(cell) for cell in line)
-                     for line in rows[header_no + 1:index] if line)
-        if table_structure_reading.stated_count([_text(cell) for cell in row if _cell_present(cell)]) != posted:
+        if table_structure_reading.stated_count([_text(cell) for cell in row if _cell_present(cell)]) != _posted_rows(rows, header_no, index):
             return None
     if kind == "unit" and any(item.get("factor", 1) != 1 for field in (*_FOOTER_MONEY_FIELDS, "balance") for item in candidates.get(field, ())):
         return None

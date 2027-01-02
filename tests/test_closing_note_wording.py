@@ -1,7 +1,7 @@
 """A line without a payment closes only on listed wording; any other stays open for the user. Synthetic tables."""
 import pytest
 
-from app import table_structure_reading
+from app import table_structure_reading, table_unseen_headings
 from test_automatic_table_import import preview
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,账户余额,币种,交易流水号,摘要\n"
@@ -35,6 +35,28 @@ def test_any_other_word_in_the_line_keeps_it_open(line):
 def test_a_label_and_its_value_may_stand_in_cells_of_their_own():
     assert table_structure_reading.note_line(["打印时间", "2026-03-04", "打印人", "合成丙"])
     assert not table_structure_reading.note_line(["打印时间", "2026-03-04", "漏打一笔"])
+
+
+NO_LEGEND = ["2024-03-05 10:00:00 冲正 500.00", "2024-03-05 10:00:00 冲正", "01：存入500 02：取出300", "1：漏打一笔、2：见凭证", "1：本页缺两笔；2：另附",
+             "打印时间：2026-03-01、缺三笔", "打印时间：2024-03-05、柜员：001、退回500", "1：成功；2：另附", "复核：两条另附", "受理机构：余下明细另见附表",
+             "经办机构：尚有记录另附", "打印人：见附件"]
+
+
+@pytest.mark.parametrize("line", NO_LEGEND)
+def test_codes_with_any_other_meaning_are_no_legend(line):
+    with table_structure_reading.reading(True):
+        assert not table_unseen_headings.only_legend([line]) and not table_structure_reading.note_line([line])
+
+
+@pytest.mark.parametrize("line", ["0：成功；1：失败", "说明：0=交易成功；1=交易失败", "D：借方；C：贷方", "说明：A=交易成功；D=交易未成功，资金未划转", "01=正常 02=冲正"])
+def test_listed_meanings_are_a_legend(line):
+    assert table_unseen_headings.only_legend([line])
+
+
+@pytest.mark.parametrize("line,open_rows", [("合计4笔", 1), ("合计3笔", 0), ("2024-03-05 10:00:00 冲正 500.00", 1), ("1：漏打一笔、2：见凭证", 1)])
+def test_a_total_of_more_payments_or_a_payment_in_one_cell_stays_open(client, make_case, line, open_rows):
+    counts = preview(client, make_case("SYN closing"), table(line, 3, True))["table_summary"]["reason_counts"]
+    assert counts["transaction_valid"] == 3 and sum(counts.values()) - 3 - counts.get("footer_note", 0) - counts.get("total_line", 0) == open_rows, counts
 
 
 @pytest.mark.parametrize("padded", [True, False])
