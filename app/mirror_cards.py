@@ -1198,7 +1198,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     _write(case_id, written)
     found = alike + found
     peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
-    numbered, ends, proved = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
+    numbered, ends, proved, backed = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
     from . import mirror_named
@@ -1206,6 +1206,18 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     named, told = mirror_named.folds(case_id, step.links, classes, peers, apart, serials, withheld, {**ends, **written})
     _write(case_id, {**told, **ends, **written})
     taken |= {row["id"] for pair in named for row in pair}
+    from . import mirror_whole_stretch
+    peers |= {one["id"]: other["id"] for pair in named for one, other in (pair, pair[::-1])}
+    read = {**told, **ends, **written}
+    whole, more = mirror_whole_stretch.folds(case_id, step.links, classes, peers, apart, withheld, read, proved, backed)
+    if whole:
+        _write(case_id, {**more, **read})
+        joined = {row["id"] for pair in whole for row in pair}
+        taken |= joined
+        # What waited for one of these waits for it no longer, and is asked about anew where something else may be its half.
+        waiting = [pair for pair in waiting if joined.isdisjoint((pair[0]["id"], pair[1]["id"]))]
+        open_again = {asked[flow_id] for flow_id in joined & asked.keys()}
+        asked = {flow_id: group for flow_id, group in asked.items() if group not in open_again}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     released = _released(case_id, step.links, apart)
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked, released)
@@ -1236,7 +1248,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {
         row["id"] for payer, payee in waiting for row in (payer, payee)
         if payee["id"] not in released.get(payer["id"], ()) and payer["id"] not in released.get(payee["id"], ())}, lots, released)
-    if not found and not numbered and not named and not waiting:
+    if not found and not numbered and not named and not whole and not waiting:
         return [], False
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
     partners = defaultdict(set)
@@ -1256,7 +1268,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
                 select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
              [case_id, *map(list, zip(*keys)), [doubts[key][0] for key in keys], [doubts[key][1] for key in keys]])
     return ([(rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
-             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named)) for pair in pairs], bool(doubts))
+             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named), (mirror_whole_stretch.RULE, whole)) for pair in pairs], bool(doubts))
 
 
 def answer(case_id, same):
