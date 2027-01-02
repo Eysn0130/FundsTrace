@@ -112,3 +112,9 @@ def test_a_payment_that_lost_its_amount_never_closes():
         except table_import.TableImportError:
             continue
         assert found[lost + 2][0] == "unresolved", (seed, rows, lost)
+
+
+def test_two_lost_payments_that_cancel_each_other_do_not_close_the_second():
+    rows = payments()
+    rows[2:2] = [line("85.00"), line("80.00")]
+    assert [item[0] for item in parse(rows).values()].count("unresolved") == 2

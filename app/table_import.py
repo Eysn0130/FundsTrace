@@ -6678,7 +6678,12 @@ def _states_a_balance(row, index, candidates, rows, header_row, region_header):
             line = rows[at - 1]
             if passed > 40 or len(found) == several:
                 return found, None
-            if not line or not any(map(_cell_present, line)) or [_text(cell) for cell in line] == region_header or _balance_alone(line, candidates):
+            if not line or not any(map(_cell_present, line)) or [_text(cell) for cell in line] == region_header:
+                continue
+            if other := _balance_alone(line, candidates):
+                if not found and other[0] != balance and not any(
+                        mine and theirs and mine != theirs for mine, theirs in zip(ledger, _own_ledger(line, candidates))):
+                    return found, None  # Another balance stands between: a payment may be missing there, and its return here.
                 continue
             left = _money(_value(line, item), item)[0]
             if _row_time(line, candidates) is None or not _movement(line, candidates)[0] or left is None:
