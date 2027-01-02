@@ -192,6 +192,7 @@ def installed_formats(manifest):
                     restoredFactsAndSources=True, reimportAddsZero=True, replayCount=replay,
                     coverage=dict(scope="source_reported_flows", unresolved_records=pending,
                                   non_monetary_records=0, cancelled_records=cancelled,
+                                  **({"reversed_records": 6} if cancelled else {}),
                                   excluded_flows=3 if cancelled else 0, financial_interpretation_complete=not pending))
 
     return {"schemaVersion": 1, "mode": "installed-frozen-public-imports", "status": "passed",
