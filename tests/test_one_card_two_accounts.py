@@ -79,6 +79,41 @@ def test_what_else_may_be_meant_is_asked_in_either_layout(client, make_case, lay
     assert _state(client, cid) == after
 
 
+def _third(rows, **change):
+    """The third book, whose last balance is ``by`` off, or with a row of 300 whose way nobody can read."""
+    *head, last = rows
+    if "by" in change:
+        return [*head, (*last[:4], f"{float(last[4]) + change['by']:.2f}")]
+    return [*head, ("2041-03-02 10:00:07", "", CB, "300.00", ""), last]
+
+
+@pytest.mark.parametrize("rows", [
+    _rows(D, 0, opens=False, closes=True), _rows(D, 0), _rows(D, 0, closes=True, balances=False), _third(_rows(D, 0, closes=True), by=300),
+    _third(_rows(D, 0, closes=True), by=-300), _third(_rows(D, 0, closes=True)),
+], ids=["begins-later", "ends-earlier", "no-balances", "lacks-a-receipt", "lacks-a-payment", "a-row-without-a-way"])
+@pytest.mark.parametrize("third_first", [False, True], ids=["third-last", "third-first"])
+def test_a_third_book_that_was_not_read_there_may_hold_the_other_half(client, make_case, rows, third_first):
+    books = [(A, _rows(A, 0, closes=True, more=[("2041-03-02 10:00:07", "出", CB, 300)])), (D, rows), (B, _rows(B, 0, closes=True, more=[("2041-03-02 10:00:07", "进", CB, 300)]))]
+    found, _, waiting = _state(client, _case(client, make_case, "fixed", *(books[1:] + books[:1] if third_first else books)))
+    assert found == [] and waiting
+
+
+@pytest.mark.parametrize("gap, third, balances, rules", [
+    (7, (), True, 1), (7, (), False, 0),
+    # Up to a minute apart no other row of 300 may stand within ten minutes of the two.
+    (30, (), True, 1), (66, (), True, 1), (68, (), True, 0), (30, [("2041-03-02 10:09:00", "进", SHOP, 300)], True, 0), (30, [("2041-03-02 10:12:00", "进", SHOP, 300)], True, 1),
+    # Another row of 300 in the third book, in that second or near it, or beside one of the two.
+    (7, [("2041-03-02 10:00:07", "出", CB, 300)], True, 0), (7, [("2041-03-02 10:01:30", "进", SHOP, 300)], True, 0), (7, [("2041-03-02 10:45:30", "进", SHOP, 300)], True, 1),
+], ids=["one-second", "no-balances", "seconds-later", "a-minute-later", "over-a-minute", "another-near-them", "another-further-off", "a-third-payment", "a-third-receipt", "further-off"])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_card_three_books_print_is_the_other_books_where_the_two_stand_alone_in_one_second(client, make_case, layout, gap, third, balances, rules):
+    at = f"2041-03-02 10:{gap // 60:02d}:{gap % 60:02d}"
+    cid = _case(client, make_case, layout, (A, _rows(A, 0, closes=True, balances=balances, more=[("2041-03-02 10:00:07", "出", CB, 300)])),
+                (D, _rows(D, 0, closes=True, more=third)), (B, _rows(B, 0, closes=True, balances=balances, more=[(at, "进", CB, 300)])))
+    found, count, waiting = _state(client, cid)
+    assert found == ["card"] * rules and count == 2 + len(third) - rules and bool(waiting) is not bool(rules)
+
+
 @pytest.mark.parametrize("order", [(A, B), (B, A)], ids=["payer-first", "payee-first"])
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("turned", [(A,), (B,), (A, B)], ids=["payer", "payee", "both"])

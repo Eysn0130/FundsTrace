@@ -89,4 +89,7 @@ def test_questions_that_rest_on_something_else_are_not_on_the_card(client, make_
                                     {"pairs": [{"gap_seconds": 121}]}, {"pairs": [{"gap_seconds": None}]}])
 def test_what_keeps_a_question_off_a_card(change):
     facts = {"neither_named": True, "pairs": [{"gap_seconds": 2}]}
-    assert mirror_couple_card._kind(facts) == ("moment", None, False) and mirror_couple_card._kind({**facts, **change}) is None
+    assert mirror_couple_card._kind(facts) == ("moment", None, False, False) and mirror_couple_card._kind({**facts, **change}) is None
+    # A question about another person's name stands on a card with its like, never with those that say nothing of a name.
+    named = {"other_person": True, "pairs": [{"gap_seconds": 2}]}
+    assert mirror_couple_card._kind(named) not in (None, mirror_couple_card._kind(facts))

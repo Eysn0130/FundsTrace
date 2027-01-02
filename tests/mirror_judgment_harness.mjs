@@ -793,6 +793,7 @@ test('the card of two books lists every question with its originals, leaves out 
   vm.runInContext(app.slice(from, to), context);
   const html = context.mirrorGroupMarkup(selection, new Set(['11', '12']));
   assert.match(html, /同类待认定 3 笔 · 大概率为同一笔 · 同一时刻、同一金额/);
+  assert.match(context.mirrorCoupleMarkup({ ...group, couple: { ...group.couple, other_person: true } }), /同一时刻、同一金额，但户名写的是另一个人，可能由别人代付/);
   assert.deepEqual([...html.matchAll(/type="checkbox"( checked)? data-couple-pick="(\w+)"/g)].map(([, on, key]) => [key, !!on]), [['g1', true], ['g2', false], ['g3', true]]);
   assert.match(html, /已选 2 笔/);
   assert.equal([...html.matchAll(/甲\.csv · 原行 \d/g)].length, 6);

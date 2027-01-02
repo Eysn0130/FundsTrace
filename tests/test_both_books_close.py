@@ -6,8 +6,10 @@ from collections import Counter
 import pytest
 
 from app import db, mirror_pairs, mirror_whole_stretch
+from test_cross_source_support import register
+from test_folder_evidence import accepted
 from test_mirror_cards import A, B, CA, D, SHOP, _case, _holders
-from test_mirror_couples import _waiting
+from test_mirror_couples import _open, _waiting
 from test_mirror_named import _whole
 
 NOTE, OTHER = "6222000011119999", "6222000011118888"  # Nothing in the case explains them.
@@ -80,8 +82,8 @@ GAP = ("10:04:00", "出", SHOP, "11.00", {"skip": True})
     ((_a(PAID), _b(_says(GOT, NOTE), ("10:05:00", "进", SHOP, "7.00", {"skip": True}), ("10:05:00", "出", SHOP, "7.00", {"交易是否成功": "0"}))), "balances"),
     ((_a(PAID), _b(_says(GOT, NOTE)), _c(C_PAID)), "other row"),
     ((_a(PAID), _b(_says(GOT, NOTE)), _c(_says(C_PAID, OTHER))), "other row"),
-    ((_a(PAID), _b(_says(GOT, NOTE, 对手户名="合成丙")), _c(), _holders((D, "", "合成丙"))), "holder of another book"),
-    ((_a(PAID), _b(_says(GOT, NOTE, 对手户名="欧阳戊己")), _holders((A, CA, "合成甲"))), "another name"),
+    ((_a(PAID), _b(_says(GOT, NOTE, 对手户名="合成丙")), _c(), _holders((A, CA, "合成甲"), (D, "", "合成丙"))), "holder of another book"),
+    ((_a(PAID), _b(_says(GOT, NOTE, 对手户名="欧阳戊己")), _holders((A, CA, "合成甲"))), "another person"),
     # B's clock is twenty minutes slow: the receipt beside the first payment is the second one's.
     ((_a(PAID, _at(PAID, "10:20:00")), _b(_says(_at(GOT, "09:40:00"), ""), _says(_at(GOT, "10:00:00"), ""))), "clock off"),
     ((_a(PAID), _b(_says(_at(GOT, "10:02:30"), NOTE))), None),
@@ -110,7 +112,6 @@ def test_rows_that_take_no_place(client, make_case, members, count):
 
 
 def test_a_third_book_takes_the_pair_back_and_gives_it_back(client, make_case):
-    from test_folder_evidence import accepted
     cid = _case(client, make_case, _a(PAID), _b(_says(GOT, NOTE)))
     assert _rules(cid) == ["both_books"]
     known = {row["batch_id"] for row in db.q_raw("select distinct batch_id from flows where case_id=?", [cid])}
@@ -236,3 +237,140 @@ def test_a_row_that_names_the_book_is_the_better_partner(client, make_case, memb
     assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == count, found
     # Nobody's row stays behind in silence: the three are one question.
     assert count or _waiting(cid) == 3
+
+
+SHARED, FEE = ("2041-03-28 10:00:00", "出", SHOP, "21.00"), {"摘要说明": "手续费"}
+
+
+@pytest.mark.parametrize("number, shared, back, joined", [
+    ("SYN7390T41", (), {}, False), ("SYN7390T41", [SHARED], {}, True), ("7390", (), {}, True), ("20410315100000", (), {}, True),
+    # A fee has the number of its payment; words that say it came back need no number of this payment's alone.
+    ("SYN7390T41", [("10:00:00", "出", "", "2.00", FEE)], {}, False), ("SYN7390T41", [("10:00:01", "出", "", "2.00", FEE)], {}, False),
+    ("SYN7390T41", [SHARED], {"摘要说明": "退汇"}, False),
+], ids=["its-own", "a-batch", "too-short", "the-time", "with-its-fee", "a-fee-a-second-later", "written-as-returned"])
+def test_only_a_number_of_this_payments_own_says_that_it_came_back(client, make_case, number, shared, back, joined):
+    serial = {"交易流水号": number}
+    after = [(*row[:4], {**serial, **(row[4] if len(row) > 4 else {})}) for row in shared]
+    member = _whole(A, CA, WEEK, WEEK_IN, FIRST, (*PAID, serial), *[row for row in after if len(row[0]) < 9], LAST, *[row for row in after if len(row[0]) > 9],
+                    _back("2041-04-10 10:00:00", **serial, **back), start="7000.00")
+    assert _rules(_case(client, make_case, member, _b(_says(GOT, NOTE)))) == (["both_books"] if joined else [])
+
+
+FIRM = "合成贸易有限公司"
+
+
+@pytest.mark.parametrize("held, book_says, said, joined, other_person", [
+    ("合成甲", False, FIRM, True, False), (FIRM, False, "合成甲", True, False), ("合成甲", False, "欧阳戊己", False, True), (FIRM, False, "合成运输有限公司", False, False),
+    ("合成甲", False, "合成银行股份有限公司", True, False), ("合成甲", True, FIRM, False, False),
+], ids=["a-firm-for-a-person", "a-person-for-a-firm", "two-persons", "two-firms", "sent-through-a-bank", "the-book-says-it"])
+def test_a_firm_and_its_person_are_no_two_parties_where_only_the_account_table_names_the_holder(client, make_case, held, book_says, said, joined, other_person):
+    rest = _b(_says(GOT, NOTE, 对手户名=said)), _holders((A, CA, held))
+    if book_says:
+        lines, left = ["交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,收付标志,交易金额,余额,币种,交易流水号"], 5000
+        for at, (clock, way, peer, amount) in enumerate((WEEK, WEEK_IN, *((f"2041-03-15 {row[0]}", *row[1:]) for row in (FIRST, PAID, LAST)))):
+            left += float(amount) * (1 if way == "进" else -1)
+            lines.append(f"{clock},{A},{CA},{held},{peer},,{way},{amount},{left:.2f},CNY,SYNA{at}")
+        cid = _case(client, make_case, *rest)
+        register(client, cid, ("own.csv", "\n".join([*lines, ""]).encode()))
+    else:
+        cid = _case(client, make_case, _a(PAID), *rest)
+    assert _rules(cid) == (["both_books"] if joined else []), _why(cid)
+    if joined and "银行" not in said:
+        [pair] = db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])
+        statement = mirror_pairs.rule_pairs(cid, [pair["flow_id"]])[pair["flow_id"]]["statement"]
+        assert said in statement and held in statement
+    elif not joined:
+        # A third person may have paid: such questions of two books stand on one card.
+        [question] = _open(cid)
+        assert question["facts"].get("other_person", False) is other_person
+
+
+@pytest.mark.parametrize("books, joined", [
+    ((_c(),), True), ((_c(_says(_at(PAID, "09:30:00"), "")),), False), ((_c(_says(_at(PAID, "10:00:30"), SHOP)),), False),
+    ((_c(_says(PAID, "", 交易是否成功="失败")),), True), ((_c(), _holders((A, CA, "合成甲"))), False),
+], ids=["nothing-there", "an-equal-row-earlier", "an-equal-row-beside", "a-failed-row", "holder-known"])
+@pytest.mark.parametrize("backwards", [False, True], ids=["in-order", "other-order"])
+def test_the_holder_of_another_book_speaks_against_a_pair_only_where_this_books_is_known(client, make_case, books, joined, backwards):
+    members = _a(PAID), _b(_says(GOT, NOTE, 对手户名="合成丙")), _holders((D, "", "合成丙")), *books
+    cid = _case(client, make_case, *members[::-1 if backwards else 1])
+    assert (_rules(cid) == ["both_books"]) is joined, _why(cid)
+
+
+def _late(ahead, days=None):
+    """Transfers whose receipts B writes so many seconds before A writes the payment: A's book, and B's in two files."""
+    books, days = {True: [WEEK, WEEK_IN], False: [WEEK, WEEK_IN]}, days or range(16, 16 + len(ahead))
+    for at, (day, early) in enumerate(zip(days, ahead)):
+        amount, minute, second = f"{300 + at}.00", *divmod(120 - early, 60)
+        for paying, clock, peer in ((True, "10:02:00", B), (False, f"10:{minute:02d}:{second:02d}", NOTE)):
+            at_ = lambda time: f"2041-03-{day} {time}"
+            books[paying] += [(at_(f"0{8 + at // 8}:{10 + at}:00"), "进", SHOP, "2.00"), (at_(clock), "出" if paying else "进", peer, amount), (at_("19:00:00"), "进", SHOP, "2.00")]
+    *_, one, two, three = books[False]
+    balance = 5000 + sum(float(row[3]) * (1 if row[1] == "进" else -1) for row in books[False][:-3])
+    return _whole(A, CA, *books[True]), _whole(B, "", *books[False][:-3]), _whole(B, "", one, two, three, start=f"{balance:.2f}")
+
+
+@pytest.mark.parametrize("ahead, days, count", [
+    ((60, 65, 75), None, 3), ((60, 65), None, 0), ((60, 65, 85), None, 0), ((60, 65, 70), (16, 16, 17), 0),
+], ids=["three", "two", "too-unlike", "two-days"])
+def test_a_receipt_before_its_payment_is_a_late_clocks_where_three_days_show_it(client, make_case, ahead, days, count):
+    cid = _case(client, make_case, *_late(ahead, days))
+    pairs = db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])
+    assert len(pairs) == count and _waiting(cid) == 2 * (len(ahead) - count), _why(cid)
+    if count:
+        assert "时钟不一致" in mirror_pairs.rule_pairs(cid, [pairs[0]["flow_id"]])[pairs[0]["flow_id"]]["statement"]
+
+
+@pytest.mark.parametrize("peer, got, day, joined", [
+    (NOTE, "14:02:02", 17, 1), (A, "14:02:02", 17, 1), (A, "14:00:55", 17, 4), (A, "14:02:02", 21, 4),
+], ids=["on-time-by-this-rule", "on-time-by-another-rule", "as-late", "on-time-days-later"])
+def test_a_transfer_that_is_on_time_speaks_against_a_late_clock(client, make_case, peer, got, day, joined):
+    """Three receipts stand about a minute before their payments, and a fourth transfer of the two books, this way, stands right."""
+    books = {True: [WEEK, WEEK_IN], False: [WEEK, WEEK_IN]}
+    moves = [(f"2041-03-{16 + at}", "10:02:00", f"10:0{(120 - early) // 60}:{(120 - early) % 60:02d}", NOTE, f"{300 + at}.00") for at, early in enumerate((60, 65, 70))]
+    for date, paid, received, other, amount in sorted([*moves, (f"2041-03-{day}", "14:02:00", got, peer, "400.00")]):
+        for paying, clock, end in ((True, paid, B), (False, received, other)):
+            books[paying] += [(f"{date} {'08' if clock < '12' else '13'}:00:00", "进", SHOP, "2.00"),
+                              (f"{date} {clock}", "出" if paying else "进", end, amount),
+                              (f"{date} {'11' if clock < '12' else '19'}:00:00", "进", SHOP, "2.00")]
+    cid = _case(client, make_case, _whole(A, CA, *books[True]), _whole(B, "", *books[False]))
+    assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == joined, _why(cid)
+
+
+@pytest.mark.parametrize("said, later, joined", [
+    (FIRM, "合成甲", False), (FIRM, "", False), (FIRM, "欧阳戊己", True), (FIRM, FIRM, True), ("合成甲", "合成甲", True),
+], ids=["the-holder", "nobody", "another-person", "the-same-firm", "no-other-name"])
+def test_a_row_under_his_own_name_goes_before_one_under_a_firms(client, make_case, said, later, joined):
+    """B receives as much the next morning as well."""
+    next_day = ("2041-03-16 09:30:00", "进", "", "300.00", {"对手户名": later})
+    receipts = _whole(B, "", WEEK, WEEK_IN, FIRST, _says(GOT, NOTE, 对手户名=said), LAST, next_day, ("2041-03-16 19:00:00", "进", SHOP, "2.00"))
+    cid = _case(client, make_case, _a(PAID), receipts, _holders((A, CA, "合成甲")))
+    assert (_rules(cid) == ["both_books"]) is joined, _why(cid)
+    assert joined or _waiting(cid) == 2
+
+
+def test_late_clocks_are_judged_again_when_a_file_comes_or_goes(client, make_case):
+    one, two, third = _late((60, 65, 75))
+    cid = _case(client, make_case, two, one)
+    joined = lambda: len(db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id<>kept_id", [cid]))
+    assert joined() == 0 and _waiting(cid) == 4
+    known = {row["batch_id"] for row in db.q_raw("select distinct batch_id from flows where case_id=?", [cid])}
+    accepted(client, cid, [third], scope_bank=None)
+    assert joined() == 3 and _waiting(cid) == 0
+    [batch] = {row["batch_id"] for row in db.q_raw("select distinct batch_id from flows where case_id=?", [cid])} - known
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    assert joined() == 0 and _waiting(cid) == 4
+
+
+@pytest.mark.parametrize("calls, holder_of_b, paid_to, said, joined", [
+    ("司马庚辛", "", "", "欧阳戊己", False), ("司马庚辛", "", "", "司马庚辛", True), ("", "", "", "欧阳戊己", True),
+    ("司马庚辛", "", "", "美团", True), ("司马庚辛", "", "", "待清算商户款项", True), ("司马庚辛", "", "", "合成某某便利商店", True),
+    ("", "司马庚辛", "欧阳戊己", "", False), ("", "司马庚辛", "司马庚辛", "", True), ("", "司马庚辛", "合成某某便利商店", "", True),
+], ids=["others-call-him-otherwise", "others-call-him-so", "nobody-knows-him", "a-platform", "a-clearing-name", "a-shop",
+        "paid-to-another-person", "paid-to-him", "paid-to-a-shop"])
+def test_only_a_second_persons_name_on_either_row_keeps_the_pair_open(client, make_case, calls, holder_of_b, paid_to, said, joined):
+    """Who holds A's book stands nowhere but in a third book that paid it; who holds B's, in the account table."""
+    third = _c(("2041-03-18 10:00:00", "出", A, "77.00", {"对手户名": calls}))
+    cid = _case(client, make_case, _a(_says(PAID, B, 对手户名=paid_to)), _b(_says(GOT, NOTE, 对手户名=said)), third,
+                *([_holders((B, "", holder_of_b))] if holder_of_b else []))
+    assert (_rules(cid) == ["both_books"]) is joined, _why(cid)
+    assert joined or _waiting(cid) == 2
