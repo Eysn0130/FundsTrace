@@ -66,6 +66,14 @@ def _string_keys(value, depth=0):
     return True
 
 
+def _reply_limit(raw):
+    """The most bytes the reply to this request may have: what the tokens it allows (reasoning included) can take,
+    never less than an ordinary model reply may have, and never more than the largest allowance there is can take."""
+    request = json.loads(raw)
+    tokens = request["max_tokens"] if "max_tokens" in request else request["max_output_tokens"]
+    return max(models._MAX_BYTES, min(tokens, wire.CONTEXT + wire.REASONING_LIMIT) * _BYTES_PER_TOKEN)
+
+
 class _VersionRejected(ValueError):
     """An MCP request after the handshake that does not name the settled revision."""
 
@@ -85,6 +93,9 @@ _TOKENS_PER_CHARACTER = .5
 # Units of the host's own character count (`estimate`) a result must leave free: room for the gate's own lines
 # (a correction, a repeat, an unavailable tool), each of which must still fit after it.
 _LINE_UNITS = 96
+# Bytes of a streamed reply for each token its request allows. The model server sends every token in a chunk of its
+# own, and each repeats the envelope (id, model, build, finish reason): 200 to 300 bytes around a few of text.
+_BYTES_PER_TOKEN = 512
 # A tool's own failure that may pass by itself: tried again after these pauses (seconds) before it counts. An
 # original that does not parse, or a case too large for the memory it may take, fails the same way again and
 # is not among them; nor is an attempt tried again that itself took longer than `_RETRY_WITHIN`.
@@ -503,8 +514,7 @@ class _ReviewExchange:
             if reasoning:
                 entry["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
         try:
-            body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
-                                          sending=self._sending, expected_port=port, expected_slot=slot)
+            body = self.provider._forward(self.path, forwarded, sending=self._sending, expected_port=port, expected_slot=slot)
         except wire.TerminalFailure as exc:
             self._refuse(exc.stage, "Review HTTP response rejected")
         except (OSError, IncompleteRead) as exc:
@@ -1535,11 +1545,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
             raise wire.TerminalFailure("native_response_over_budget")
         return body
 
-    def _forward(self, path, raw, *, sending, thinking=False, reasoning=0, expected_port=None, expected_slot=None):
-        # The SSE envelope repeats the model and chunk metadata for each
-        # token. Keep the old limit for short replies and a bounded allowance
-        # for the longer private stream.
-        limit = (wire.CONTEXT + reasoning) * 512 if thinking or reasoning else models._MAX_BYTES
+    def _forward(self, path, raw, *, sending, expected_port=None, expected_slot=None):
+        limit = _reply_limit(raw)
         host, port = self.endpoints[models._RECHECK]
         if expected_port is not None and port != expected_port:
             raise models.ProviderError("model lease ended")

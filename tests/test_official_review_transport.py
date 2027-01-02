@@ -263,7 +263,59 @@ def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(
 
 
 _FINAL = gate.says(GOOD)
-_LIMIT = 128 * 1024
+_TOKENS = wire.ANSWER_LIMIT  # What a turn of this short conversation may write.
+_LIMIT = _TOKENS * 512
+
+
+def _packed(pieces, *, call=False):
+    """The stream as llama-server packs it: one chunk for each token, each with the whole envelope."""
+    def chunk(delta, finish=None):
+        return json.dumps({"choices": [{"finish_reason": finish, "index": 0, "delta": delta}], "created": 1767312000,
+                           "id": "chatcmpl-" + "S" * 32, "model": gate.MODEL, "system_fingerprint": "b12548-f8caa5ea3",
+                           "object": "chat.completion.chunk"}, ensure_ascii=False, separators=(",", ":"))
+
+    head = {"role": "assistant", "content": None}
+    if call:
+        head["tool_calls"] = [{"index": 0, "id": "S" * 32, "type": "function",
+                               "function": {"name": "mcp__fundstrace__submit_verdict", "arguments": ""}}]
+    return gate._stream(chunk(head), *[chunk({"tool_calls": [{"index": 0, "function": {"arguments": piece}}]} if call
+                                             else {"content": piece}) for piece in pieces],
+                        chunk({}, "tool_calls" if call else "stop"),
+                        {**gate._USAGE, "id": "chatcmpl-" + "S" * 32}, "[DONE]")
+
+
+def _long(tokens):
+    """One answer written in so many tokens: blanks between the parts of a JSON object carry nothing."""
+    return ["{", *[" "] * (tokens - 2), json.dumps(GOOD)[1:]]
+
+
+@pytest.mark.parametrize("call", [True, False], ids=["tool-turn", "answer-turn"])
+def test_a_reply_within_its_tokens_is_read_whole_without_reasoning(call):
+    reply = _packed(_long(_TOKENS), call=call)
+    assert models._MAX_BYTES < 200 * _TOKENS < len(reply) < _LIMIT
+    replies = [calls(GROUP, "G1"), *([] if call else [_FINAL]), _chunked(reply), *([gate.says(GOOD)] if call else [])]
+    with _model(replies) as (provider, seen):
+        result = _investigate(provider)
+    sent = seen[1 if call else 2]
+    assert sent["max_tokens"] == _TOKENS and ("tools" in sent) is call and "reasoning_budget_tokens" not in sent
+    assert (provider.last_review_stage, result.reason, result.answer) == ("terminal_matched", None, "R1")
+
+
+def test_a_reply_that_goes_on_past_its_tokens_is_cut_before_it_ends():
+    # The stream has no end: only the limit can stop the reading.
+    reply = _chunked(_packed(_long(3 * _TOKENS)), complete=False)
+    with _model([calls(GROUP, "G1"), _FINAL, reply]) as (provider, _):
+        result = _investigate(provider)
+    assert (provider.last_review_stage, result.reason) == ("native_response_over_budget", "input_over_budget")
+    assert result.answer is None and provider.official_review_receipt is None
+
+
+@pytest.mark.parametrize("asked,limit", [
+    ({"max_tokens": 256}, 128 * 1024), ({"max_output_tokens": 1}, 128 * 1024), ({"max_tokens": 1024}, 1024 * 512),
+    ({"max_tokens": 7680 + 2048, "reasoning_budget_tokens": 2048}, 9728 * 512), ({"max_tokens": 10 ** 9}, 32768 * 512),
+])
+def test_the_bytes_a_reply_may_have_follow_the_tokens_its_request_allows(asked, limit):
+    assert gateway._reply_limit(json.dumps(asked).encode()) == limit
 
 
 def _investigate(provider):
