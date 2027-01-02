@@ -636,7 +636,9 @@ def unsupported_result(text, found, question=""):
     return classification
 
 
-def record_risk(text, records, question="", *, named=False):
+def record_risk(text, records, question="", *, named=False, settle=None):
+    """`settle` takes out the lines of a page whose amounts one line of the original already proves."""
+    full = text
     try:
         text, claims = amount_binding.assertions(text, question)
     except ValueError:
@@ -646,7 +648,9 @@ def record_risk(text, records, question="", *, named=False):
     if not claims and question and (unit := amount_binding.currency_answer(_short_answer(text), question)):
         claims = [unit]
     if claims and not amount_binding.supported(claims, records.amounts, question, records.refund_sets):
-        return "amount"
+        left = amount_binding.assertions(settle(full), question)[1] if settle else claims
+        if left and (not settle or not amount_binding.supported(left, records.amounts, question, records.refund_sets)):
+            return "amount"
     # A detached result cannot silently promote an application or contract
     # price to a larger transfer. An explicit result amount is checked above.
     transfers = {"payment": "支付", "arrival": "到账", "refund": "退款"}
@@ -777,7 +781,7 @@ class SourceNames:
         return self.pattern.sub(replace, text), cited
 
 
-def citation_risk(text, sources, names, question="", *, originals=None):
+def citation_risk(text, sources, names, question="", *, originals=None, settle=None):
     """Check each attribution before accepting the combined set of facts."""
     selected = names.select(text, sources.keys())
     if selected is None:
@@ -789,7 +793,7 @@ def citation_risk(text, sources, names, question="", *, originals=None):
         # A complete physical row may veto the reading of a cut unit or
         # qualification. It cannot add any facts to the cited part/chunk.
         complete = Records.combine((sources | originals).values())
-        if reason := record_risk(plain, complete, question):
+        if reason := record_risk(plain, complete, question, settle=settle):
             return reason
         sources = {k: local.common(originals[k]) if k in originals else local
                    for k, local in sources.items()}
@@ -797,9 +801,9 @@ def citation_risk(text, sources, names, question="", *, originals=None):
         keys = names.scopes.get(name.casefold(), frozenset()).intersection(selected)
         if not keys:
             return "identifier"
-        if reason := record_risk(body, Records.combine(sources[key] for key in keys), question, named=True):
+        if reason := record_risk(body, Records.combine(sources[key] for key in keys), question, named=True, settle=settle):
             return reason
-    return record_risk(plain, Records.combine(sources[key] for key in selected), question)
+    return record_risk(plain, Records.combine(sources[key] for key in selected), question, settle=settle)
 
 
 def _verified_records(folder, pairs, names, requested, question, answer):
