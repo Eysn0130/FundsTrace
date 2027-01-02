@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+import time
 import zipfile
 
 import openpyxl
@@ -361,3 +362,56 @@ def test_a_system_without_more_threads_still_reads(read, monkeypatch, started):
 
 def test_a_table_no_reader_will_take_is_left_to_the_importer():
     assert member_readers.Job(b"", b"", 1, lambda: False).result() is None
+
+
+@pytest.fixture
+def stuck(monkeypatch):
+    """Helpers that say nothing, stay alive and refuse to be ended."""
+    kill, started = member_readers.subprocess.Popen.kill, []
+
+    def refused(process):
+        started.append(process)
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(member_readers, "_command", lambda memory: [sys.executable, "-c", "import time; time.sleep(300)"])
+    monkeypatch.setattr(member_readers, "SILENCE", 1)
+    monkeypatch.setattr(member_readers, "GRACE", 1)
+    monkeypatch.setattr(member_readers.subprocess.Popen, "kill", refused)
+    yield started
+    for process in set(started):
+        kill(process)
+
+
+def test_silent_helpers_that_stay_alive_strand_neither_the_tables_nor_the_archive(read, stuck):
+    payload = archive([(f"{number}.csv", table(30, number)) for number in range(1, 7)])
+    alone, _ = read(payload, 0)
+    begun = time.monotonic()
+    beside, taken = read(payload, 2)
+    assert beside == alone and not any(taken) and stuck
+    assert all(process.poll() is None for process in stuck)
+    assert time.monotonic() - begun < 30
+
+
+def test_cancelling_does_not_wait_for_a_helper_that_stays_alive(stuck):
+    cancelled = threading.Event()
+    token = member_readers.pdf_glyphs._cancelled.set(cancelled)
+    try:
+        readers = member_readers.Readers(1, 2**40)
+        job = readers.submit((), b"", 1)
+        cancelled.set()
+        begun = time.monotonic()
+        with pytest.raises(member_readers.Stopped):
+            job.result()
+        readers.close()
+        assert time.monotonic() - begun < 15
+    finally:
+        member_readers.pdf_glyphs._cancelled.reset(token)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_jobs_behind_a_reader_that_dies_are_left_to_the_importer(monkeypatch):
+    monkeypatch.setattr(member_readers, "_Helper", lambda memory: (_ for _ in ()).throw(SystemExit()))
+    readers = member_readers.Readers(1, 2**40)
+    jobs = [readers.submit((), b"", 1) for _ in range(4)]
+    assert [job.result() for job in jobs] == [None] * 4
+    readers.close()

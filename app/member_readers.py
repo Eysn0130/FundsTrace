@@ -39,6 +39,8 @@ HELPER_BYTES = 300 * 1024 * 1024
 LINE_BYTES, TEXT_GROWTH, XML_GROWTH, XLS_GROWTH = 28 * 1024, 8, 48, 160
 # A helper that says nothing for this long is given up. It reports every few seconds while its interpreter runs.
 SILENCE, BEAT = 120, 5
+# After being told to end it has this long. Then nobody waits for it, or for the thread that listens to it.
+GRACE = 10
 # After this many helpers in a row that failed, the importer reads the rest itself.
 FAILURES = 3
 _SIZE = struct.Struct(">BQ")
@@ -121,7 +123,7 @@ class _Helper:
                                         stderr=subprocess.DEVNULL, cwd=paths.ROOT, **options)
 
     def read(self, job):
-        job.heard, job.helper = time.monotonic(), self
+        job.heard = time.monotonic()
         _send(self.process.stdin, _REQUEST, job.request)
         _send(self.process.stdin, _PAYLOAD, job.payload)
         job.request = job.payload = None
@@ -144,7 +146,7 @@ class _Helper:
     def end(self):
         self.kill()
         try:
-            self.process.wait(timeout=10)
+            self.process.wait(timeout=GRACE)
         except subprocess.TimeoutExpired:
             pass  # It ends with its closed input.
         for stream in (self.process.stdin, self.process.stdout):
@@ -159,22 +161,27 @@ class Stopped(table_import.TableImportError):
 
 
 class Job:
-    def __init__(self, request, payload, cost, served=lambda: True):
-        self.served = served
+    def __init__(self, request, payload, cost, served=lambda: True, lost=lambda: None):
+        self.served, self.lost = served, lost
         self.request, self.payload, self.cost = request, payload, cost
         self.progress = self.data = self.heard = self.helper = None
         self.done = threading.Event()
 
     def result(self):
         """The helper's (leaf, marks), or None where the importer has to read the member itself."""
-        shown, cancelled = None, pdf_glyphs._cancelled.get()
+        shown, cancelled, ending = None, pdf_glyphs._cancelled.get(), None
         while not self.done.wait(.2):
             if cancelled is not None and cancelled.is_set():
                 raise Stopped("反馈包读取或完整性校验失败，整包未接纳")
             if self.heard is None and not self.served():
                 return None
             if self.heard is not None and time.monotonic() - self.heard > SILENCE:
-                self.helper.kill()  # Its thread then finds the pipe closed and ends the job without a plan.
+                ending = ending or time.monotonic()
+                if self.helper is not None:
+                    self.helper.kill()  # Its thread then finds the pipe closed and ends the job without a plan.
+                if time.monotonic() - ending > GRACE:
+                    self.lost()  # It cannot be ended, or never started. A late answer finds nobody.
+                    return None
             if self.progress is not None and self.progress != shown:
                 shown = self.progress
                 import_progress.rows_read(shown[0])
@@ -211,7 +218,7 @@ class Readers:
     def __init__(self, count, room):
         self.count, self.room, self.costs = count, room, []
         self._jobs, self._threads, self._helpers = queue.SimpleQueue(), [], set()
-        self._closed, self._failed, self._lock = False, 0, threading.Lock()
+        self._closed, self._failed, self._lost, self._lock = False, 0, False, threading.Lock()
 
     def fits(self, cost):
         """Whether the member may be read now: every open member takes its cost, one plan at a time half of it here."""
@@ -219,7 +226,7 @@ class Readers:
         return sum(costs) + max(costs) // 2 + helpers * HELPER_BYTES <= self.room
 
     def submit(self, arguments, payload, cost):
-        if self._failed >= FAILURES:
+        if self._failed >= FAILURES or self._lost:
             return None
         settings = [(place, _variable(place).get()) for place in SENT]
         try:
@@ -237,10 +244,17 @@ class Readers:
                 self.count = len(self._threads)
             else:
                 self._threads.append(thread)
-        job = Job(request, payload, cost, lambda: any(thread.is_alive() for thread in self._threads))
+        job = Job(request, payload, cost, self._served, self._lose)
         self.costs.append(cost)
         self._jobs.put(job)
         return job
+
+    def _served(self):
+        """Whether a job no helper took yet may still be taken."""
+        return not self._lost and any(thread.is_alive() for thread in self._threads)
+
+    def _lose(self):
+        self._lost = True
 
     def release(self, job):
         self.costs.remove(job.cost)
@@ -250,24 +264,29 @@ class Readers:
         try:
             while (job := self._jobs.get()) is not None:
                 try:
-                    if self._closed or self._failed >= FAILURES:
+                    if self._closed or self._lost or self._failed >= FAILURES:
                         continue
+                    job.heard = time.monotonic()
                     if helper is None:
                         helper = _Helper(self.room)
                         with self._lock:
                             self._helpers.add(helper)
                             if self._closed:
                                 helper.kill()
+                    job.helper = helper
                     job.data = helper.read(job)
-                    self._failed = 0
+                    with self._lock:
+                        self._failed = 0
                     if job.cost > HELPER_BYTES:
                         # Python may keep the memory of a large table: the next one gets a new helper.
                         self._end(helper)
                         helper = None
                 except Exception as error:
                     # No helper, or one that ended: this member is read by the importer, the next by a new helper.
-                    self._failed += 1
-                    if self._failed == FAILURES and not self._closed:
+                    with self._lock:
+                        self._failed += 1
+                        given_up = self._failed == FAILURES and not self._closed
+                    if given_up:
                         diagnostics.record("table_readers_given_up", error=error)
                     if helper is not None:
                         self._end(helper)
@@ -291,8 +310,10 @@ class Readers:
                 helper.kill()
         for _ in self._threads:
             self._jobs.put(None)
+        # A helper that cannot be ended keeps its own thread, a daemon, and nothing else.
+        until = time.monotonic() + GRACE + 5
         for thread in self._threads:
-            thread.join()
+            thread.join(max(0, until - time.monotonic()))
 
 
 def take_marks(marks):
