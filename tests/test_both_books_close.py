@@ -107,8 +107,6 @@ def test_rows_that_take_no_place(client, make_case, members, count):
     cid = _case(client, make_case, *members)
     found = _why(cid)
     assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == count, found
-    # Nobody's row stays behind in silence: the three are one question.
-    assert count or _waiting(cid) == 3
 
 
 def test_a_third_book_takes_the_pair_back_and_gives_it_back(client, make_case):
@@ -198,9 +196,10 @@ AGAIN = ("10:00:40", "进", "", "300.00")
     (AGAIN, ("10:00:30", "出", "", "300.00"), (), True), (AGAIN, ("10:30:30", "出", "", "300.00"), (), False),
     (_says(AGAIN, D), None, (_c(),), True), (_says(_at(AGAIN, "10:00:00"), ""), None, (), False), (_says(_at(AGAIN, "10:00:00"), OTHER), None, (), True),
     (_says(_at(AGAIN, "10:00:00"), B), None, (), False), (("2041-03-18 09:00:00", "进", B, "300.00"), None, (), False),
+    (("2041-03-18 09:00:00", "进", B, "300.00"), ("11:00:00", "出", OTHER, "300.00"), (), False),
     (("2041-03-18 09:00:00", *AGAIN[1:]), None, (), True), (("2041-04-02 09:00:00", "进", B, "300.00"), None, (), True),
     (("2041-03-16", *AGAIN[1:]), None, (), False),
-], ids=["at-once", "from-an-unknown-number", "next-day", "the-other-book-paid-it", "the-other-book-paid-later", "from-a-third-book", "same-second", "same-second-from-a-number", "same-second-from-the-book", "third-day-from-the-book", "third-day-from-nobody", "long-after-from-the-book", "day-alone"])
+], ids=["at-once", "from-an-unknown-number", "next-day", "the-other-book-paid-it", "the-other-book-paid-later", "from-a-third-book", "same-second", "same-second-from-a-number", "same-second-from-the-book", "third-day-from-the-book", "third-day-though-the-book-paid-a-shop", "third-day-from-nobody", "long-after-from-the-book", "day-alone"])
 def test_a_payment_that_may_have_failed_is_not_joined_with_a_strangers_money(client, make_case, back, out, more, joined):
     """A's 300 come back without a word, and B receives 300 from a stranger beside them: both books are whole."""
     first, last = (LAST, back) if len(back[0]) > 8 else (back, LAST)
@@ -234,3 +233,14 @@ def test_a_row_that_names_the_book_is_the_better_partner(client, make_case, memb
     cid = _case(client, make_case, *members[::-1 if backwards else 1])
     found = _why(cid)
     assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == count, found
+    # Nobody's row stays behind in silence: the three are one question.
+    assert count or _waiting(cid) == 3
+
+
+@pytest.mark.parametrize("number, others, joined", [("SYN7390T41", 0, False), ("SYN7390T41", 1, True), ("7390", 0, True), ("20410315100000", 0, True)],
+                         ids=["its-own", "a-batch", "too-short", "the-time"])
+def test_only_a_number_of_this_payments_own_says_that_it_came_back(client, make_case, number, others, joined):
+    serial = {"交易流水号": number}
+    more = [("2041-03-28 10:00:00", "出", SHOP, "21.00", serial)] * others
+    member = _whole(A, CA, WEEK, WEEK_IN, FIRST, (*PAID, serial), LAST, *more, _back("2041-04-10 10:00:00", **serial), start="7000.00")
+    assert _rules(_case(client, make_case, member, _b(_says(GOT, NOTE)))) == (["both_books"] if joined else [])

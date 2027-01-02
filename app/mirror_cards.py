@@ -960,6 +960,31 @@ class _Step:
         """Every account the case gives the card, by its book, by a list of cards or by the account table."""
         return set().union(*(of.get(card, set()) for of in (self.links.printed, self.links.listed, self.links.declared)))
 
+    @lazy_value
+    def _one_second(self):
+        """{payment, receipt} of one card that more than two accounts bear, where the two can only be each other's: both stand in the
+        same second (a whole minute may be all that was written), every account of the card has a book here, and none of those holds a second such row either way within TOLERANCE."""
+        first = self.classes.one_book
+        asked = {frozenset((payer["id"], payee["id"])): (payer, payee) for payer, payee, _ in self.edges
+                 if self._one_card(payer, payee) and payer["clock"].second and payer["clock"].replace(microsecond=0) == payee["clock"].replace(microsecond=0)
+                 and len(self._bearing(payer["card"])) > 2 and self._bearing(payer["card"]) <= self.links.own}
+        if not asked:
+            return set()
+        bearing = {(card, number) for card in {payer["card"] for payer, _ in asked.values()} for account in self._bearing(card)
+                   for number in {account} | {one for one, book in first.items() if book == first.get(account, account)}}
+        rows = [(payer["id"], payee["id"], payer["card"], payer["amount"], payer["currency"], payer["clock"]) for payer, payee in asked.values()]
+        reach, met = int(mirror_pairs.TOLERANCE.total_seconds()), defaultdict(set)
+        for row in db.q_raw(f"""with asked as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee,unnest(?::varchar[]) card,
+                    unnest(?::decimal(38,8)[]) amount,unnest(?::varchar[]) currency,unnest(?::timestamp[]) clock),
+                bearing as (select unnest(?::varchar[]) card,unnest(?::varchar[]) own),
+                alike as materialized (select id,self_account own,amount,currency,coalesce(trade_time_utc,trade_time) clock from ledger_key_flows
+                    where case_id=? and self_account in (select own from bearing) and amount in (select amount from asked))
+                select a.payer,a.payee,f.id from asked a join bearing b using(card) join alike f on f.own=b.own and f.amount=a.amount and f.currency=a.currency
+                where f.clock between a.clock-interval {reach} second and a.clock+interval {reach} second or f.clock=date_trunc('day',a.clock)""",
+                            [*map(list, zip(*rows)), *map(list, zip(*sorted(bearing))), self.case_id]):
+            met[frozenset((row["payer"], row["payee"]))].add(self.classes.rep(row["id"]))
+        return {pair for pair in asked if met[pair] <= {self.classes.rep(one) for one in pair}}
+
     def _booked(self, found, read):
         """The payer record IDs of the pairs of one card (_one_card) whose books do not both show the move: each chains
         by its balances around it, or from it on where the book begins with it, or up to it where the book ends."""
@@ -1007,8 +1032,9 @@ class _Step:
         # Cash, a fee or interest is no transfer by the bank's own column; a card taken to be meant is not read.
         if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
             return False
-        # A third account of that card may be the one meant.
-        if self._one_card(payer, payee) and (len(self._bearing(payer["card"])) > 2 or not self._turned.isdisjoint((payer["id"], payee["id"]))):
+        # A third account of that card may be the one meant, unless the two stand alone in one second.
+        if self._one_card(payer, payee) and (len(self._bearing(payer["card"])) > 2 and frozenset((payer["id"], payee["id"])) not in self._one_second
+                                             or not self._turned.isdisjoint((payer["id"], payee["id"]))):
             return False
         ids = payer["id"], payee["id"]
         tied = self._tied(payer, payee), self._tied(payee, payer)
