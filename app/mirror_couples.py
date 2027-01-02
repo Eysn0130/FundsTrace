@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from . import account_keys, db, mirror_cards, mirror_pairs
+from . import account_keys, counterparty, db, mirror_cards, mirror_pairs, mirror_unequal
 
 DAYS, AMOUNTS, FIT = 3, 3, (8, 10)
 WITHIN = timedelta(minutes=10)
@@ -81,7 +81,7 @@ def _relations(case_id, links):
     return {(row["one"], row["two"]) for row in found if all(len(meets[number]) == 1 for number in (row["one_writes"], row["two_writes"]) if number)}
 
 
-def _rows_that_fit(case_id, links, classes, settled, related):
+def _rows_that_fit(case_id, links, classes, settled, related, told):
     """[(what the two books are to each other, payment row, receipt row)] of opposite rows nothing written on them speaks against."""
     from . import event_resolution
     columns = lambda pairs: [[one for one, _ in pairs], [two for _, two in pairs]]
@@ -94,7 +94,7 @@ def _rows_that_fit(case_id, links, classes, settled, related):
                 where p.own<>r.own and (p.names is null or p.names=r.own) and (r.names is null or r.names=p.own)
                     and (p.clock=date_trunc('day',p.clock) or r.clock=date_trunc('day',r.clock))
                     and p.own in (select own from of_books) and r.own in (select own from of_books))
-        select payer,payee,paid,got,min(gap) gap,bool_or(to_number is null) to_named,bool_or(from_number is null) from_named
+        select payer,payee,paid,got,min(gap) gap,bool_or(to_number is null) to_named,bool_or(from_number is null) from_named,max(to_number) to_number,max(from_number) from_number
             from (select * from near union all select * from wide union all select * from days)
             group by payer,payee,paid,got order by all""",
                        [*_asked_of(case_id, links), *columns(sorted(related))])
@@ -109,15 +109,36 @@ def _rows_that_fit(case_id, links, classes, settled, related):
             if row["id"] not in own and row["id"] not in paired and row["event"] != "confirmed" and classes.rep(row["id"]) == row["id"]}
     dated, references = mirror_cards._dated(case_id, list(rows.values())), event_resolution.declared_references(case_id, list(rows))
     apart, fitting = mirror_cards._Names(links), []
+    # The nearest pairs first. Two rows of two books that those join already stand in one question: of a burst of equal
+    # payments each need not be held against each.
+    couples.sort(key=lambda one: (one["gap"], one["payer"], one["payee"]))
+    joined = defaultdict(lambda: mirror_pairs._Union(()))
+    serials = {flow_id: mirror_pairs._evident_serial(row["trade_no"]) for flow_id, row in rows.items()}
     for one in couples:
         payer, payee = rows.get(one["payer"]), rows.get(one["payee"])
-        if (payer is None or payee is None or payer["basis"] != payee["basis"] or not mirror_pairs._may_meet(payer, payee, dated, WITHIN)
+        if payer is None or payee is None:
+            continue
+        serial = serials[payer["id"]]
+        serial = serial is not None and serial == serials[payee["id"]]
+        books = joined[one["paid"], one["got"]]
+        for flow_id in (payer["id"], payee["id"]):
+            books.parent.setdefault(flow_id, flow_id)
+        if not serial and books.find(payer["id"]) == books.find(payee["id"]):
+            continue
+        if (payer["basis"] != payee["basis"] or not mirror_pairs._may_meet(payer, payee, dated, WITHIN)
                 or mirror_pairs._numbers_contradict(references, payer["id"], payee["id"])):
             continue
         # Another person's name stands for somebody else, unless the other row names this very book.
         if (not one["from_named"] and apart(payer["payee_name"], payee)) or (not one["to_named"] and apart(payee["payer_name"], payer)):
             continue
-        fitting.append(({**one, "books": (min(one["paid"], one["got"]), max(one["paid"], one["got"]))}, payer, payee))
+        # One account on both rows cannot be each side's other party: it is a third's, through whom both were paid.
+        third = payer["payee_account"]
+        if not serial and (one["to_number"] and one["to_number"] == one["from_number"]
+                           or third and third == payee["payer_account"] and not counterparty.is_placeholder(third)):
+            continue
+        if frozenset((payer["id"], payee["id"])) not in told:
+            books.union(payer["id"], payee["id"])
+        fitting.append(({**one, "serial": serial, "books": (min(one["paid"], one["got"]), max(one["paid"], one["got"]))}, payer, payee))
     return fitting
 
 
@@ -139,13 +160,19 @@ def read(case_id, links, classes, settled, asked, apart=frozenset()):
             holders[book] = {mirror_cards._unmarked(one) for one in mirror_cards._holders(links.holders(book))}
         return bool(name) and mirror_cards._unmarked(name) in holders[book]
     related = _named(case_id, links) | _relations(case_id, links)
-    fitting = _rows_that_fit(case_id, links, classes, settled, related)
+    fitting = _rows_that_fit(case_id, links, classes, settled, related, apart)
     more = set()
     for one, payer, payee in fitting:
-        serial = mirror_pairs._evident_serial(payer["trade_no"])
-        if (serial is not None and serial == mirror_pairs._evident_serial(payee["trade_no"])
-                or called(payer["payee_name"], one["got"]) or called(payee["payer_name"], one["paid"])):
+        if one["serial"] or called(payer["payee_name"], one["got"]) or called(payee["payer_name"], one["paid"]):
             more.add(one["books"])
+    # Where a name on such a row is the holder's of several books, the row may belong to any of them: all are asked about together.
+    written = {(own, name) for one, payer, payee in fitting if one["books"] in related | more
+               for own, name in ((one["paid"], payer["payee_name"]), (one["got"], payee["payer_name"])) if name}
+    if written:
+        books = defaultdict(set)
+        for book, name in links.named():
+            books[mirror_cards._unmarked(name)].add(book)
+        more |= {(min(own, book), max(own, book)) for own, name in written for book in books.get(mirror_cards._unmarked(name), ()) if book != own}
     proper = related | more
     # Two such pairs within a minute are no chance any more. A number that also meets a third book is no hindrance: the money may
     # pass through somebody else, so the question leans to neither answer, but it is asked.
@@ -154,7 +181,7 @@ def read(case_id, links, classes, settled, asked, apart=frozenset()):
     if more - related:
         # What is further off between these is read only now.
         related |= more
-        fitting = _rows_that_fit(case_id, links, classes, settled, related)
+        fitting = _rows_that_fit(case_id, links, classes, settled, related, apart)
     alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related) if one["gap"] <= AT_ONCE}
     pairs, waiting = [], set(asked)
     # What stands within two minutes first; what is further off only where neither row has a question by then; last what nothing
@@ -176,4 +203,13 @@ def read(case_id, links, classes, settled, asked, apart=frozenset()):
             added |= both
             pairs.append(({**payer, "other": payer["payee_account"]}, {**payee, "other": payee["payer_account"]}))
         waiting |= added
-    return pairs
+    if not pairs:
+        return pairs
+    # What the rows print may say more of a pair (an order number, each other's holder in the remarks): that question is the
+    # better one, and is asked by mirror_unequal of the rows this leaves alone.
+    led = mirror_unequal.leads(case_id, classes, {*settled, *asked}).keys()
+    ids = lambda pair: (pair[0]["id"], pair[1]["id"])
+    more = {flow_id for pair in pairs if ids(pair) not in led for flow_id in ids(pair)}
+    kept = [pair for pair in pairs if ids(pair) not in led or not more.isdisjoint(ids(pair))]
+    classes.lonely &= {flow_id for pair in kept for flow_id in ids(pair)}
+    return kept

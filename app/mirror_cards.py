@@ -1175,7 +1175,23 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     # And what else two books may have between them, so that none of it is counted twice in silence.
     from . import mirror_couples
     more = mirror_couples.read(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), apart)
-    classes.coupled = {row["id"] for pair in more for row in pair}
+    # A record that may belong to several books is open between all of them, so its one partner's book says nothing of it.
+    books = defaultdict(set)
+    for payer, payee in more:
+        books[payer["id"]].add(payee["self_account"])
+        books[payee["id"]].add(payer["self_account"])
+    # So does a record that another book prints as well: the question shows that print too.
+    printed = defaultdict(set)
+    for flow_id, kept in classes.kept.items():
+        if kept in books and flow_id != kept:
+            printed[kept].add(flow_id)
+    if printed:
+        owners = {row["id"]: row["self_account"] for row in db.q_raw("select id,self_account from flows where case_id=? and id in (select unnest(?::bigint[]))",
+                                                                     [case_id, sorted(set().union(*printed.values()))])}
+        for pair in more:
+            for row, other in (pair, pair[::-1]):
+                books[row["id"]] |= {owners[flow_id] for flow_id in printed[other["id"]]}
+    classes.coupled = {flow_id for flow_id, found in books.items() if len(found) == 1}
     waiting += more
     together = {frozenset((payer["id"], payee["id"])) for payer, payee in waiting}
     waiting += [pair for pair in unsure for ids in [(pair[0]["id"], pair[1]["id"])] if taken.isdisjoint(ids)
