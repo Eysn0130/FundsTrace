@@ -163,7 +163,9 @@ from .table_import import _ISO_CURRENCIES
 # v94: reopen cross-file reversal pairs when a pending posting could be
 # the original. This affects derived flows only, never a registered reading.
 # v95: a row whose original states no currency is compared in the one the other party's book states (``assumed_currency.lend``).
-POLICY = "ledger-mirror-pairs-v95"
+# v96: transfers two books may have between them wait where neither names the other in a way the case can explain
+# (mirror_couples); before, both sides counted without a word.
+POLICY = "ledger-mirror-pairs-v96"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -2970,6 +2972,8 @@ def _pending_candidates(case_id, used, classes=None):
                 -- Its name or its digits say another ledger: it may be either's.
                 union select c.id from carded c join loose l on l.id=c.id join names n on n.own_name=l.counter_name
                     where (n.first_account<>c.account or n.last_account<>c.account) and l.counter not in (select account from own)
+                        -- Which book of that holder it is, the relation of the two books says (mirror_couples).
+                        and c.id not in (select unnest(?::bigint[]))
                 union select c.id from carded c join digits d on d.id=c.id where d.account<>c.account
                 -- Or a record that names nobody may be its other half, or it may be that of a third ledger's (``unnamed``).
                 union select c.id from carded c join unnamed u on u.partner=c.id where u.own<>c.account
@@ -3028,7 +3032,7 @@ def _pending_candidates(case_id, used, classes=None):
               or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
               or b.id in (select id from unnamed) or b.id in (select partner from unnamed)""",
             [*map(list, unnamed), *params, case_id, case_id, case_id, [row["account"] for row in ledgers], [counterparty.unmarked(row["own_name"]) for row in ledgers],
-             case_id, case_id, case_id, [row["card"] for row in beside], [row["account"] for row in beside], case_id])
+             case_id, case_id, case_id, [row["card"] for row in beside], [row["account"] for row in beside], case_id, sorted(classes.coupled if classes else ())])
         found = {row["id"]: row for row in chosen}
         rows = _candidate_rows(case_id, source, params, sorted(found))
     for row in rows:
@@ -4901,6 +4905,8 @@ class _Classes:
     def __init__(self, case_id):
         self.case_id = case_id
         self.retired = set()
+        self.lonely = set()  # the records that wait though only amounts and times bring their two books together (mirror_couples)
+        self.coupled = set()  # the records that wait for what their two books may have between them (mirror_couples)
         self.left_out = set()  # (payment, receipt) of _left_out: no relation ties them, so they are asked about by themselves
         self.kept = same_side_representatives(case_id)
         self.members = defaultdict(set)
@@ -5646,6 +5652,9 @@ def rebuild(case_id):
     _note_serials(case_id, groups, serials)
     _note_unnamed(case_id, groups, classes)
     for group in groups:
+        if group["verdict"] is None and classes.lonely.issuperset(map(classes.rep, group["members"])):
+            # Nothing but amounts and times speaks for it: the question leans to neither answer.
+            group["score"] = 50
         if balance_conflicts.intersection(group["members"]):
             group["facts"]["reciprocal_balance_gaps"] = True
             group["score"] = 50

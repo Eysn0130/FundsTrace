@@ -1172,6 +1172,11 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     released = _released(case_id, step.links, apart)
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked, released)
+    # And what else two books may have between them, so that none of it is counted twice in silence.
+    from . import mirror_couples
+    more = mirror_couples.read(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), apart)
+    classes.coupled = {row["id"] for pair in more for row in pair}
+    waiting += more
     together = {frozenset((payer["id"], payee["id"])) for payer, payee in waiting}
     waiting += [pair for pair in unsure for ids in [(pair[0]["id"], pair[1]["id"])] if taken.isdisjoint(ids)
                 and frozenset(ids) not in together and not (ids[0] in asked and asked[ids[0]] == asked.get(ids[1]))]
