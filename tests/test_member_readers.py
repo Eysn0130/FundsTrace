@@ -234,14 +234,14 @@ def test_open_members_stay_within_the_memory(monkeypatch, read):
     def watched(readers, arguments, payload, cost):
         job = submit(readers, arguments, payload, cost)
         opened.append(arguments["path"])
-        most.append(sum(readers.costs) + max(readers.costs) + readers.count * member_readers.HELPER_BYTES)
+        most.append(sum(readers.costs) + max(readers.costs) // 2 + readers.count * member_readers.HELPER_BYTES)
         assert most[-1] <= readers.room
         return job
 
     monkeypatch.setattr(member_readers.Readers, "submit", watched)
     payload = archive([("a.csv", small), ("b.zip", archive([("c.csv", table(40, 2)), ("large.csv", table(400, 3))])), ("d.csv", table(40, 4))])
     alone, _ = read(payload, 0)
-    monkeypatch.setattr(member_readers, "_room", lambda: 2 * member_readers.HELPER_BYTES + 3 * cost + 1000)
+    monkeypatch.setattr(member_readers, "_room", lambda: 2 * member_readers.HELPER_BYTES + 5 * cost // 2 + 1000)
     beside, taken = read(payload, 2)
     assert beside == alone
     assert opened == ["a.csv", "b.zip/c.csv", "d.csv"] and all(taken)

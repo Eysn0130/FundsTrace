@@ -34,9 +34,9 @@ MOST = 4
 # Starting a helper costs about two seconds of one processor: a small archive is read faster without.
 LEAST_BYTES = 6 * 1024 * 1024
 HELPER_BYTES = 300 * 1024 * 1024
-# What a member may take in a helper, and its plan again on arrival: for each line and each byte of a text, for each
-# byte of a workbook's unpacked parts, for each byte of an XLS file. All four lie above the measured use.
-LINE_BYTES, TEXT_GROWTH, XML_GROWTH, XLS_GROWTH = 12 * 1024, 8, 24, 80
+# What a member may take in a helper: for each line and each byte of a text, for each byte of a workbook's unpacked
+# parts, for each byte of an XLS file. Measured: 17 to 27 KiB a row, and less than half of this again on arrival.
+LINE_BYTES, TEXT_GROWTH, XML_GROWTH, XLS_GROWTH = 28 * 1024, 8, 48, 160
 # A helper that says nothing for this long is given up. It reports every few seconds while its interpreter runs.
 SILENCE, BEAT = 120, 5
 # After this many helpers in a row that failed, the importer reads the rest itself.
@@ -177,7 +177,7 @@ class Job:
 
 
 def member_cost(payload, suffix):
-    """The memory one table may need beside the importer's own, in a helper or as a plan on its way."""
+    """The memory one table may need in a helper, or None where it cannot be told."""
     if suffix == ".xls":
         return len(payload) * XLS_GROWTH
     if suffix == ".xlsx":
@@ -199,9 +199,9 @@ class Readers:
         self._closed, self._failed, self._lock = False, 0, threading.Lock()
 
     def fits(self, cost):
-        """Whether the member may be read now: every open member takes its cost, and one plan at a time arrives."""
+        """Whether the member may be read now: every open member takes its cost, one plan at a time half of it here."""
         costs, helpers = [*self.costs, cost], min(len(self._threads) + 1, self.count)
-        return sum(costs) + max(costs) + helpers * HELPER_BYTES <= self.room
+        return sum(costs) + max(costs) // 2 + helpers * HELPER_BYTES <= self.room
 
     def submit(self, arguments, payload, cost):
         if self._failed >= FAILURES:
@@ -238,6 +238,10 @@ class Readers:
                                 helper.process.kill()
                     job.data = helper.read(job)
                     self._failed = 0
+                    if job.cost > HELPER_BYTES:
+                        # Python may keep the memory of a large table: the next one gets a new helper.
+                        self._end(helper)
+                        helper = None
                 except Exception:
                     # No helper, or one that ended: this member is read by the importer, the next by a new helper.
                     self._failed += 1
