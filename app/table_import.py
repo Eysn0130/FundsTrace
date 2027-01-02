@@ -32,6 +32,7 @@ import zipfile
 from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, EXPANDED_NEAR_SYNONYMS, EXPANDED_PLAIN_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, PLAIN_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import counterparty, direction_legend, direction_totals, import_progress, money, party_sides
+from .read_rows import ReadRows
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, DEPOSIT_WITHDRAWAL, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -44,7 +45,7 @@ from . import original_currency, reversal_spelling, row_readers, table_quotes, t
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement, table_pinyin_headings, table_unseen_headings
+from . import identity_complement, table_other_clocks, table_pinyin_headings, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
     CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, luhn as _luhn, masked as _masked_number, spelling_key as _spelling_key,
@@ -2615,7 +2616,7 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             printed_figures.FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings", flow_remarks.FIELD})
-TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
+TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited", table_other_clocks.BASIS})
 FLOW_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary", "channel")
 STORED_FLOW_FIELDS = (*FLOW_FIELDS, "trade_time_utc", "trade_time_original", "trade_time_offset")
 
@@ -3879,6 +3880,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
+            if table_structure_reading.other_clocks() and found.get("trade_time"):
+                table_other_clocks.adopt(sys.modules[__name__], headers, found, dated)
+                table_other_clocks.beside(sys.modules[__name__], headers, found, dated()[:table_other_clocks.SAMPLE])
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.expanded_headings() and (
@@ -6438,7 +6442,7 @@ def _book_beside(rows, candidates, ledger, region_header):
 def _following_in_book(rows, index, candidates, ledger, region_header, cache):
     """Look past interleaved accounts without rescanning a sheet for each anonymous row."""
     if not any(ledger):
-        return islice(rows, index, None)
+        return map(rows.__getitem__, range(index, len(rows)))
     if cache.get("mapping") is not candidates:
         cache.clear()
         cache.update(mapping=candidates, through=index, positions=defaultdict(list))
@@ -6542,7 +6546,7 @@ def _explained_beside(row, candidates, balance, ledger, rows):
 def _settle_balance_questions(rows, headers, checks, records, start, pool):
     """Only a complete day of usable postings can explain a repeated balance.
 
-    Work by table, ledger and currency. Once a source has released a needed row,
+    Work by table, ledger and currency. Where a source read before structure v39 has released a needed row,
     or the day exceeds the evidence limit, leave the question for review.
     """
     by_line = {records[i]["source_row"]: records[i] for i in range(start, len(records))}
@@ -11059,7 +11063,7 @@ def _prime_window(rows, start, candidates, lines=None):
         return
     slot[:] = {}, {}
     if (module is None or not (batch := getattr(module, "statement_tokens", None))
-            or type(rows) is not list or len(rows) < 64 or type(candidates) is not dict):
+            or type(rows) not in (list, ReadRows) or len(rows) < 64 or type(candidates) is not dict):
         return
     fields = [(item["index"], key == "trade_time") for key in ("trade_time", *_FOOTER_MONEY_FIELDS, "balance")
               for item in candidates.get(key, ()) if type(item) is dict and type(item.get("index")) is int and 0 <= item["index"] < 256]
@@ -15215,7 +15219,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             direction = witness
             split_direction = None
             notes["sign_convention"] = table_amount_sign.OPENED_CONVENTION if opened else table_amount_sign.WITNESS_CONVENTION
-        elif (witness and sign["status"] == table_amount_sign.DECIDED and witness != sign["direction"]):
+        elif (witness and sign["status"] == table_amount_sign.DECIDED and witness != sign["direction"]
+              and sign["basis"] not in {table_amount_sign.ANSWER_BASIS, table_amount_sign.FOLLOWED_BASIS}):
             # D4 item 6: a written, consistent direction stands; the balances
             # only record a breakpoint.
             notes[table_amount_sign.BREAKPOINT] = table_amount_sign.BREAKPOINT_NOTE
@@ -15250,6 +15255,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # The original could not settle the direction. The user decision
             # is recorded separately in sign_convention and row_direction_answer.
             notes["direction_basis"] = "undetermined"
+            if witness:
+                # The pair closes with the amount; the user said which way a balance of this kind counts. No break.
+                notes["balance_basis"] = "same_entry_exact"
         elif sign_decided and not contract_issues and flag_code in table_amount_sign.PINYIN_CODES:
             notes["direction_basis"] = "explicit_direction"
         if sign is not None and witness:
@@ -21335,7 +21343,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         from . import two_ended_reversals
     words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
-    seen_flags, seen_parties, first_headers = {}, {}, {}
+    seen_flags, seen_parties, seen_clocks, first_headers = {}, {}, {}, {}
 
     def first_header(headers):
         """The first header row of this member that reads as this one does: a header printed again heads one column."""
@@ -21872,6 +21880,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
         spent, spent_rows = None, deque()
+        # A long table is read as a short one: a row let go can still be read where a later row asks for it.
+        keeps_rows = releases_rows and table_structure_reading.payment_time_first()
+        if keeps_rows:
+            raw_rows = ReadRows(raw_rows)
+            if not open_lines:
+                sheet["rows"] = raw_rows
         second_parts, second_heads, printed_again, stands_beside = {}, frozenset(), frozenset(), {}
         # The columns that tell whether a payment went through, those of them whose word a later heading lost, and what
         # the counted rows write there.
@@ -21935,7 +21949,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if spent and document["header_rows"][-1:] != [spent]:
                     spent_rows.append(spent)
                     if len(spent_rows) > _PAGE_GAP:
-                        raw_rows[spent_rows.popleft() - 1] = None
+                        if keeps_rows:
+                            raw_rows.let_go(spent_rows.popleft() - 1)
+                        else:
+                            raw_rows[spent_rows.popleft() - 1] = None
                 spent = index
             if header_no is not None and index == header_no + 1:
                 region_header, since_header = [_text(cell) for cell in row], []
@@ -22682,6 +22699,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                     found["suggested"] = {"use": "account", "numbers": suggested[1]}
                             found["rows"] += 1
                             found["waiting"] += any(cell["role"] == "party" and cell["column"] == column + 1 for cell in asked)
+                if disposition == "accepted" and result is not None and not result.get("trade_time_utc"):
+                    table_other_clocks.count(sys.modules[__name__], row, row_money_candidates, result["trade_time"],
+                                             lambda: (sheet["path"], first_header(headers), headers), seen_clocks)
                 if adopted and adopted["direction"]:
                     outcome = (kept.get(("direction", adopted["direction"])) or read_row(money_row, adopted["direction"]))[0]
                     result, disposition, reason, parsed_details = outcome
@@ -23215,7 +23235,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                               _following_in_book(raw_rows, index, candidates, book[-1], region_header,
                                                                  last_entry.setdefault("following", {}))
                                               if not word and table_structure_reading.ask_balance_lookalikes()
-                                              else islice(raw_rows, index, None), region_header, last_entry.get("order"),
+                                              else map(raw_rows.__getitem__, range(index, len(raw_rows))), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
                                               posting_row=result)
                 if balance_alone is False:
@@ -23311,6 +23331,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         ensure_ascii=False, separators=(",", ":"))
                     if limited:
                         details["source_time_evidence_limited"] = "true"
+                    if result is not None and any(item.get("basis") == table_other_clocks.BASIS for item in row_candidates.get("trade_time", ())):
+                        details[table_other_clocks.BASIS] = "true"
                     # Only the original clock can distinguish a timestamp that ends
                     # in :00 from a whole minute. Preserve that one bit for the
                     # interval check without holding a second copy of the cells.
@@ -24133,6 +24155,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         _identity_balance_alert(plan, identity_rows)
     if seen_flags:
         _open_flags(seen_flags, plan)
+    if seen_clocks:
+        table_other_clocks.note(plan, seen_clocks)
     for (path, header_row, column, heading), found in sorted(seen_parties.items()):
         document = next((item for item in plan["documents"] if item["member_path"] == path), None)
         if document is not None and (found["waiting"] or found["use"]):

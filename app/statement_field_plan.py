@@ -13,6 +13,7 @@ from . import (identity_complement, long_number_reading, native, return_interval
                source_ledger, statement_evidence, table_amount_sign, table_contracts,
                table_import as table, table_movement_units, table_status, table_structure_reading as structure,
                unit_captions, unit_statement_reading)
+from .read_rows import ReadRows
 
 _REQUIRED = {"trade_time", "amount", "direction", "self_account", "counter_account"}
 _FIELDS = _REQUIRED | {"currency", "trade_no", "balance", "self_name", "counter_name", "counter_bank",
@@ -190,7 +191,7 @@ def plain_lines(rows, start, candidates, headers, profile):
     A typed cell stands for its text in the columns of the time and of the money, as ``_time`` and ``_money`` read
     it there, and outside the mapped columns. A number in an account, a flag or a name has rules of its own.
     """
-    if native.module is None or type(rows) is not list or not _current(profile) or _layout(headers, candidates) is None:
+    if native.module is None or type(rows) not in (list, ReadRows) or not _current(profile) or _layout(headers, candidates) is None:
         return None  # ``prepare`` takes no row of such a table.
     roles, bound = {}, None
     for field, items in candidates.items():
@@ -234,7 +235,7 @@ def prepare(rows, start, candidates, headers, profile, plain=None):
     slot = table._WINDOW.get()
     if project is None:
         return row_readers.refused("off")
-    if type(rows) is not list or type(start) is not int or not 0 <= start < len(rows):
+    if type(rows) not in (list, ReadRows) or type(start) is not int or not 0 <= start < len(rows):
         return row_readers.refused("chosen_rows")
     if not _current(profile):
         return row_readers.refused("earlier_reading")

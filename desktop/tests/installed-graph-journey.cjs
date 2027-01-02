@@ -534,7 +534,7 @@ function assertAutomaticImportPreview(observation) {
 function assertAutomaticImportCompletion(receipt) {
   assert.equal(receipt.mounted, true); assert.equal(receipt.complete, true);
   assert.equal(receipt.title, '自动处理完成');
-  assert.equal(receipt.summary, '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条');
+  assert.equal(receipt.summary, '已保存 3 条记录 · 新增流水记录 3 条 · 重复 0 条 · 未计入资金流水 0 条 · 导入时已配对冲正/撤销 0 条（双方均不计有效资金） · 无资金变动 0 条 · 非交易记录 0 条 · 辅助资料 0 条');
   assert.equal(receipt.done, true, 'the 完成 button closes it');
 }
 // Inspect the retained preview and visible completion separately; never mutate import state.

@@ -466,6 +466,15 @@ from .cases import ServiceError
 #      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
 #      or a balance for no payment. It reads known headings in pinyin, whole
 #      (duifangzhanghao) or by initials (DFZH) where the cells bear them out.
+#      A loan or debt table with a balance before and after each payment takes
+#      the answer to its question which way it moved, and the name of a company
+#      that holds the account (某小额贷款有限公司) no longer counts as a debt.
+#      Amount sign v35 also counts a row as its balances say, with a question,
+#      where the steps before and after it close only against its flag.
+#      It reads 操作时间 beside 交易日期 where every row proves it, and names the
+#      clocks that stay open.
+#      A long table in an archive is read as a short one: rows already read can
+#      still be looked back at (read_rows.py).
 #      单位：某某公司 above a table names whose book it is, and no unit.
 #      A line that writes only a balance is no payment where the balances of the
 #      payments beside it prove it; any other such line asks.
