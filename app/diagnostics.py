@@ -27,6 +27,8 @@ _FIELDS = {
     "stage": re.compile(r"[a-z][a-z_]{0,23}"),
     # A count, then the first rows it is of.
     "rows": re.compile(r"\d{1,9}(?::\d{1,9}(?:,\d{1,9}){0,19})?"),
+    # Rows by the reader that read them, or by the reason of their reader (row_readers).
+    "rows_read": re.compile(r"[a-z_]{1,32}:\d{1,9}(?:,[a-z_]{1,32}:\d{1,9}){0,39}"),
     "method": re.compile(r"GET|POST|PUT|PATCH|DELETE"),
     # Only route templates under the API prefix, never a request path.
     "route": re.compile(r"/api/[A-Za-z0-9_{}/.\-]{0,123}"),

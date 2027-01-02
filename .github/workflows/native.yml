@@ -12,6 +12,8 @@ on:
       - app/import_staging.py
       - app/importer.py
       - app/statement_field_plan.py
+      - app/row_readers.py
+      - app/diagnostics.py
       - app/statement_currency.py
       - app/table_import.py
       - app/table_archive.py

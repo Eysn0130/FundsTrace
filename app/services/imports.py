@@ -38,7 +38,7 @@ from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import return_interval, statement_evidence, unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat, time_precision, transaction_time
+from app import row_readers, same_ledger_repeat, time_precision, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -518,6 +518,9 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
+_ROWS_READ = "rows_read"  # On a parsed frame: its rows by the reader that read them (row_readers).
+
+
 def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None,
            unit_statement=None, retry_balance=None, explicit_statement=None, member_mappings=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
@@ -538,7 +541,8 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
               table_import.region_readings(**(region_readings or {})),
               unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance),
-              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings)):
+              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings),
+              row_readers.counting() as rows_read):
             identity_version = identity_reading.version()
             parsed = _parse_read(source, mode, mapping, **options)
     except table_import.ModelColumnError as error:
@@ -550,6 +554,8 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         plan[identity_reading.PLAN_FLAG] = identity_version
         if used[0]:
             plan[identity_reading.AFFECTED] = True
+    if rows_read and parsed and hasattr(parsed[0], "attrs"):
+        parsed[0].attrs[_ROWS_READ] = row_readers.told(rows_read)
     return parsed
 
 
@@ -2911,6 +2917,7 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
         if row_directions:
             request[import_column_decision.ROWS] = row_directions
         evidence_resolution.operation_context(parsed, session["sha256"])
+        rows_read = parsed[0].attrs.pop(_ROWS_READ, None) if hasattr(parsed[0], "attrs") else None
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction(), ExitStack() as preview_changes:
             if books:
@@ -2969,6 +2976,8 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
+        if rows_read:
+            diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
         result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis, replacing=bool(replacing),
                                                              reference_choice_conflict=reference_choice_conflict)
         if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):

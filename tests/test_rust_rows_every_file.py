@@ -5,6 +5,7 @@ The counts are part of the test: a change that quietly sends ordinary rows back 
 import csv
 import datetime as dt
 import io
+import json
 import os
 import time
 import zipfile
@@ -12,7 +13,7 @@ import zipfile
 import openpyxl
 import pytest
 
-from app import native, statement_field_plan, table_archive, table_import as table
+from app import diagnostics, native, row_readers, statement_field_plan, table_archive, table_import as table
 
 pytestmark = pytest.mark.skipif(native.module is None, reason="build the enabled module with scripts/build_native.py")
 
@@ -160,6 +161,41 @@ def test_amounts_with_thousands_commas_are_on_the_fast_reader(client, make_case,
     upload(client, make_case(), "one.csv", delimited(rows))
     assert not seen["unlike"]
     assert sum(seen["rust"].values()) == sum(seen["rows"].values()) >= ROWS
+
+
+def rows_read():
+    """The counts each preview left in the diagnostics, by its import."""
+    found = [json.loads(line) for line in diagnostics.path().read_text().splitlines()] if diagnostics.path().exists() else []
+    return {entry["import_id"]: dict((code, int(number)) for code, _, number in (part.partition(":") for part in entry["rows_read"].split(",")))
+            for entry in found if entry["event"] == "import_rows_read"}
+
+
+@pytest.mark.parametrize("readers", ("0", "2"))
+def test_the_diagnostics_say_how_many_rows_went_to_each_reader_and_why(client, make_case, monkeypatch, readers):
+    """Nothing else tells that a change sends ordinary rows back to Python: the results are the same."""
+    monkeypatch.setenv("FUNDS_TRACE_READERS", readers)
+    case, ordinary, refund = make_case(), text(ledger()), text(ledger())
+    refund[7][11] = "退款手续费冲正"
+    unpriced = [row[:10] + row[11:] for row in ordinary]  # No column of the currency.
+    no_currency = "\r\n".join(",".join(row) for row in [HEADERS[:10] + HEADERS[11:], *unpriced]).encode("utf-8-sig")
+    preview = upload(client, case, "三.zip", packed({
+        "a.csv": delimited(ordinary), "b.csv": no_currency, "c.csv": delimited(ordinary[:20])}))
+    assert rows_read()[preview["import_id"]] == {row_readers.RUST: ROWS, "no_currency": ROWS, "few_rows": 20}
+    # A reversal is left to the full reader, and the table is read once more for it.
+    preview = upload(client, case, "one.csv", delimited(refund))
+    counts = rows_read()[preview["import_id"]]
+    assert counts.pop(row_readers.RUST) >= ROWS - 1 and set(counts) <= {"settings", "remark"} and sum(counts.values()) in (1, 2)
+
+
+def test_an_ordinary_table_is_read_by_rust_alone(client, make_case):
+    preview = upload(client, make_case(), "one.xlsx", workbook(ledger()))
+    assert rows_read()[preview["import_id"]] == {row_readers.RUST: ROWS}
+
+
+def test_without_the_fast_reader_the_diagnostics_say_so(client, make_case, monkeypatch):
+    monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", "0")
+    preview = upload(client, make_case(), "one.csv", delimited(text(ledger())))
+    assert rows_read()[preview["import_id"]] == {"off": ROWS}
 
 
 def read(content, suffix, on, monkeypatch):
