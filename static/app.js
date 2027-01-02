@@ -911,7 +911,7 @@ function sourceLedgerHtml(row) {
 function renderFlows(rows) {
   const tracked = new Set([...state.tracked].map(String));
   $('#flowTbody').innerHTML = rows.length ? rows.map(r => `
-    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${r.mirror_role === 'folded' ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTradeTime(r))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
+    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${foldedRow(r) ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTradeTime(r))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
       <td><label class="flow-anchor"><input type="checkbox" class="flow-ck" data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}"></label></td>
       <td title="${esc(fmtTradeTime(r))}">${flowTimeCell(r)}</td>
       <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
@@ -942,8 +942,12 @@ function flowObservationIds(row) {
 function mirrorRowNote(row) {
   // Several that could be exchanged fold as a group: no row of it is any one other's.
   if (row.mirror_role && !row.mirror_peer_id) return '，与对侧账本的几笔整组对应';
-  return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : row.mirror_role === 'kept' ? '，与对侧账本记录为同一笔' : '';
+  if (row.mirror_role) return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : '，与对侧账本记录为同一笔';
+  // Two records of one side judged one payment: only the kept one is counted.
+  return row.same_side_role === 'folded' ? '，与另一行为同一笔' : '';
 }
+
+function foldedRow(row) { return row.mirror_role === 'folded' || row.same_side_role === 'folded'; }
 
 /* ---------------- 追踪上图 ---------------- */
 function syncFlowCkCount() {
@@ -7329,7 +7333,7 @@ function renderEdgeRows(workspace) {
     const names = [workspace.data.source_names?.length > 1 && `付款户名 ${flow.payer_name || '未提供'}`,
       workspace.data.target_names?.length > 1 && `收款户名 ${flow.payee_name || '未提供'}`].filter(Boolean).join(' · ');
     const id = esc(flow.id), count = flow.observation_ids?.length;
-    return `<tr data-flow-id="${id}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}>
+    return `<tr data-flow-id="${id}"${foldedRow(flow) ? ' class="mirror-folded"' : ''}>
       <td class="edge-time"><time>${esc(date || '—')}<span>${esc(clock.join(' '))}</span></time></td>
       <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td>
       <td class="edge-summary">${pending ? '<strong>待核</strong> ' : ''}${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}<span>${esc(flow.summary || '—')}</span>
@@ -10080,7 +10084,7 @@ function renderCtxRows(rows, picked) {
     const checkbox = tracked.has(id) ? '<span class="ctx-on">已上图</span>' :
       `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}"${row.mirror_peer_id ? ` data-mirror-peer="${esc(row.mirror_peer_id)}"` : ''} ${picked.has(id) ? 'checked' : ''}
         aria-label="选择流水 ${esc(fmtTradeTime(row))} ${esc(fields.name || id)}${mirrorRowNote(row)}">`;
-    const rowClass = (anchor ? 'anchor' : '') + (row.mirror_role === 'folded' ? ' mirror-folded' : '');
+    const rowClass = (anchor ? 'anchor' : '') + (foldedRow(row) ? ' mirror-folded' : '');
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
