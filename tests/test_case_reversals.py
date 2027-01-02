@@ -560,7 +560,9 @@ def test_a_half_the_strict_pairing_holds_is_known_in_another_file(client, make_c
     ({}, 0, 0), ({"余额": ""}, 0, 0),  # Alike as far as both write, and no more such rows: a print (ruling of 2027-01-02, fault 34).
     ({"交易流水号": ""}, 0, 0),  # One second, balance, way and other party prove the row without its number (fault 20).
     ({"交易流水号": "N9"}, 0, 0),  # In one second one field may differ.
-    ({"余额": "8.00"}, 1, 0), ({"交易时间": "2026-01-10 10:06:01"}, 1, 0)])
+    ({"余额": "8.00"}, 1, 0),
+    # 10:06:00 is a minute as far as it is printed: with one number and one balance the same row (ruling of 2027-01-02). 10:07 is not.
+    ({"交易时间": "2026-01-10 10:06:01"}, 0, 0), ({"交易时间": "2026-01-10 10:07:01"}, 1, 0)])
 def test_a_reversal_another_file_prints_without_its_wording(client, make_case, order, strict, change, counted, dots):
     """One file says 冲正 and holds the pair; another prints the same two rows, the second with a blank summary.
     With one moment, number, amount and balance it is that very row; the order of import decides nothing."""
@@ -586,8 +588,9 @@ def _dated(rows, **cells):
 
 @pytest.mark.parametrize("order", list(itertools.permutations(("said", "bare"))))
 @pytest.mark.parametrize("case,counted,dots", [
-    # A day alone does not say that the rows are one, though all else they write agrees: asked, not passed over.
-    ("days, no number", 1, 1), ("day beside a clock", 1, 1), ("a clock beside the day", 1, 1),
+    # A day, where that is all one of the files prints, with one balance after each row: prints of the pair (ruling of 2027-01-02,
+    # fault 34 a). Before it, such rows were asked about.
+    ("days, no number", 0, 0), ("day beside a clock", 0, 0), ("a clock beside the day", 0, 0),
     # The four that prove it are written alike, and the bank writes the other party in another way.
     ("another account", 0, 0), ("another name", 0, 0), ("payment, another account", 0, 0), ("worded, another account", 0, 0)])
 def test_a_reversal_without_its_wording_beside_a_day_or_another_party(client, make_case, order, case, counted, dots):
