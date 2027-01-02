@@ -239,7 +239,12 @@ def prepare(rows, start, candidates, headers, profile, plain=None):
     if not _current(profile):
         return row_readers.refused("earlier_reading")
     if not slot or not slot[0] or not slot[1]:
-        return row_readers.refused("few_rows" if len(rows) < 64 else "no_time_or_amount")
+        # Typed cells leave the window empty when the columns already refuse the table: name that reason first.
+        try:
+            other = "no_time_or_amount" if _layout(headers, candidates) is not None else _columns_reason(candidates)
+        except module.Declined:
+            other = "no_time_or_amount"
+        return row_readers.refused("few_rows" if len(rows) < 64 else other)
     try:
         columns = _layout(headers, candidates)
         if columns is None:
@@ -321,18 +326,22 @@ class _Window:
                                 transaction_status_policy=None, amount_sign=reading)
                 return outcome, candidates, None, table._interpret_candidates, settings
         else:
-            reason = self._passed_over(row, number)
+            reason = self._passed_over(row, number, candidates, options)
         row_readers.row(reason)
         return table._interpret_table_row(row, candidates, mode, profile, reference_policy,
                                           source_contract, sign_contract, **options)
 
-    def _passed_over(self, row, number):
+    def _passed_over(self, row, number, candidates, options):
         """Why this row is not one of the window's: its own cells, a reading beside the first, or what its table asks."""
         if type(number) is not int or not 0 <= (pos := number - self.first) < len(self.lines) or self.lines[pos] is None:
             return "read_again"
         if self.lines[pos] is not row:
             return "changed_cells"
-        return "cells" if self.projected[pos] is None else "contract"
+        if self.projected[pos] is None:
+            return "cells"
+        if not options.keys() <= _ROW_OPTIONS:
+            return "unknown_option"
+        return "contract" if candidates is self.candidates else "columns_changed"
 
     def _read(self, row, projection, contract, reading):
         """Finish only decided, positive magnitudes with a literal flag. Else the reason for the full reader.

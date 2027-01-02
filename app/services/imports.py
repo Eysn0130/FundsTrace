@@ -559,6 +559,12 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     return parsed
 
 
+def _tell_rows_read(import_id, parsed):
+    """One line of the diagnostics for a finished preview: how many rows each reader read."""
+    if rows_read := hasattr(parsed[0], "attrs") and parsed[0].attrs.pop(_ROWS_READ, None):
+        diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
+
+
 def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profile=None, table_profile=None,
            reference_policy=None, verified_reference=None, _auto_event_profile=False, manual_mapping_evidence=False, confirmed_layout=None,
            intake_policy=None, pdf_member_observations=False, narrative_decisions=False, trial_members=False,
@@ -3678,6 +3684,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                 result["layout_model_assisted"] = True
             if surface == "v1":
                 import_ready_evidence.remember_preview(import_id, result)
+            _tell_rows_read(import_id, parsed)
             return result
         finally:
             _close_staging(parsed)

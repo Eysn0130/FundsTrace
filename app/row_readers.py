@@ -2,7 +2,8 @@
 
 Both say the same of every row, so nothing in a result tells which one read it: a change that quietly sends ordinary rows
 back to Python would only be noticed by the time it takes. The counts hold codes and numbers alone. A table that is read
-twice, as when a note of another file changes its currency, counts twice."""
+twice, as when a note of another file changes its currency, counts twice. Rows that never reach a row reader (blank
+lines, totals, rows of a wrong width) and trial readings of merged rows or headings are not counted."""
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
