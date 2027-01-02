@@ -24,7 +24,8 @@ EXPORT_TOOL = "case_db_export"
 # v4: a result shows a remark, a name or a file's name as one marker (`_seen`).
 # v5: a remark that is one whole business word is written as that word (`shown_text.business`).
 # v6: only where the statement selects the registered column itself (`_selects_remark`), and thirty words.
-VERSION = "case-tools-v6"
+# v7: the remark a form keeps beside its summary is a column of its own (`remark`), never shown.
+VERSION = "case-tools-v7"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
 SQL_LIMIT = 2000

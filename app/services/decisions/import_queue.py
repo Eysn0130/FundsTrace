@@ -368,14 +368,14 @@ def _layout(case_id, import_id, preview):
     if request.get("_table_overrides"):
         return None
     members = [member["member_path"] for member in summary.get("members", ())]
+    # A file whose columns the user chose asks nothing, as one mapped by hand alone does.
+    chosen = import_column_decision.member_mappings(request) or ()
     regions = {(entry["scope"]["member_path"], entry["scope"]["header_row"]): entry
                for entry in manifest["regions"]
                # Tiered headings are not in the measured material yet.
                if entry["scope"]["header_rows"] == [entry["scope"]["header_row"]]
                and not entry["document"].get("tier_parent_rows")
-               and entry["scope"]["member_path"] in members
-               # A file whose columns the user chose asks nothing, as one mapped by hand alone does.
-               and entry["scope"]["member_path"] not in (import_column_decision.member_mappings(request) or ())}
+               and entry["scope"]["member_path"] in members and entry["scope"]["member_path"] not in chosen}
     # The first preview samples need not reach the next physical table.
     # Use the bound layout, never a header inferred from another member.
     every = {(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]}
@@ -389,7 +389,7 @@ def _layout(case_id, import_id, preview):
     for entry in manifest.get(import_ready_evidence.FURTHER, ()):
         key = entry["scope"]["member_path"], entry["scope"]["header_row"]
         every.add(key)
-        if key[0] in members:
+        if key[0] in members and key[0] not in chosen:
             regions.setdefault(key, entry)
     unique = _unique_fields(summary)
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
