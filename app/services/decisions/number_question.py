@@ -227,6 +227,7 @@ def _looked(provider, case_id, item, heading, table, decision, places, active):
         finding = tool.run(binding, target)
         reads.append((evidence_number.TOOL, sha256(finding.text.encode()).hexdigest(), finding.cited))
         return finding
+    # No verdict is handed in here. One given to this look must bring the bar on corrected answers (evidence_lines.adoptable).
     looked = heading_meaning.look(
         provider, KIND, *heading, decision, {evidence_number.TOOL: tool._replace(run=run)}, {evidence_number.TOOL: tool.target_schema},
         {"case_id": case_id}, active, context=CONTEXT, table=table, trace=review_trace.sink("number", active))
