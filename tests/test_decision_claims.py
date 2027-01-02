@@ -6,7 +6,7 @@ import pytest
 
 from app import db
 from app.services.decisions import (calibration, card_queue, claims, evidence_trace, import_columns,
-                                    queue)
+                                    queue, registry)
 from app.services.decisions.review import REVIEW_VERSION
 from app.services.desktop_model_trial import Choice
 from test_destination_verification import record
@@ -570,6 +570,8 @@ def test_an_answer_first_named_after_a_hand_in_came_back_is_never_adopted_on_a_c
     decision = _ask_split(client, make_case, lambda code: HELD if code == "C7" else "insufficient", .98)
     assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
     assert (decision.payload is not None) is passed
+    # The card says that the evidence falls short, not that the review is unfinished.
+    assert passed or registry.why(reason) == {"reason": reason, "reason_class": "improvable"}
 
 
 @pytest.mark.parametrize("changes,passed,reason", [

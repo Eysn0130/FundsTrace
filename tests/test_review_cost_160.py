@@ -231,7 +231,8 @@ def test_replay(monkeypatch, mixed):
     replay = _Replay(monkeypatch, _script(mixed))
     decision = _question(monkeypatch, replay)
     proof = replay.provider.official_review_receipt
-    assert decision.review_gate.reason == ("review_vote_unmeasured" if mixed else "proof_failed")
+    # The mixed hand-in said NO and was refused: the YES after it was first named late.
+    assert decision.review_gate.reason == ("review_named_late" if mixed else "proof_failed")
     assert not decision.review_gate.passed and decision.payload is None
     assert decision.review == "DEFER" and decision.investigation.choice == ("YES" if mixed else "NO")
     assert replay.runs == _READS[:11 if mixed else 12]
