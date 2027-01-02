@@ -104,7 +104,8 @@ from .services.import_posting_overlap import vector_relation
 # seconds away is asked beside that, not beside another counterparty of its second (``_two_named``).
 # v53: of two prints that date one payment a day apart the balances choose the day (``posting_days``), no longer the fuller row.
 # v54: of one own number too, two files that write one payment at one clock exactly a day apart (``near_times._next_day``).
-POLICY = "same-side-pending-v54"
+# v55: that also joins the third of three days where the ledger comparison has joined two (``near_times._day_legs``).
+POLICY = "same-side-pending-v55"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells

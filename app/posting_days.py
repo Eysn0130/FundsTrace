@@ -13,7 +13,8 @@ with both, any other clock          the earlier one is shown, and asked
 with neither                        the earlier one is shown, and asked
 ==================================  =======================================================================
 
-Only rows whose day both prints write alike are neighbours here, or the one row two files of one own number state. Rows that follow each other with two days each are
+Three files may write three days that follow each other: the earliest day the balances close with goes first, and "both" is
+then two days or more. Only rows whose day both prints write alike are neighbours here, or the one row two files of one own number state. Rows that follow each other with two days each are
 settled together: they all take the one day or the other. 00:00:00 and 23:59:59 are no clock, so they choose no day.
 Both records keep the day their file prints; only which of them stands for the payment is decided."""
 from collections import defaultdict
@@ -101,7 +102,7 @@ def settle(case_id, folds, rank):
         book = find(first["own"]), first["currency"]
         before = first["balance"] + (first["amount"] if first["paid"] else -first["amount"])
         moments = sorted({rows[flow_id]["stamp"] for flow_id in found})
-        if kept in apart and len(moments) == 2 and moments[1] - moments[0] == DAY:
+        if kept in apart and len(moments) > 1 and all(later - one == DAY for one, later in zip(moments, moments[1:])):
             asked[book][kept] = moments, before, first["balance"]
         elif len(found) > 1 and len(moments) == 1:
             agreed[book].append((moments[0], before, first["balance"], kept))
@@ -112,25 +113,24 @@ def settle(case_id, folds, rank):
             first["stamp"], first["balance"] + (first["amount"] if first["paid"] else -first["amount"]), first["balance"], alone[row["id"]]))
     chosen, told = {}, []
     for book, shifted in asked.items():
-        early, late = (_closing([*agreed[book], *((moments[side], before, after, kept) for kept, (moments, before, after) in shifted.items())],
-                                shifted.keys()) for side in (0, 1))
+        closed = [_closing([*agreed[book], *((moments[min(side, len(moments) - 1)], before, after, kept) for kept, (moments, before, after) in shifted.items())],
+                           shifted.keys()) for side in range(max(len(moments) for moments, *_ in shifted.values()))]
         for kept, (moments, _, _) in shifted.items():
-            clock = moments[0].time()
-            evening = clock >= EVENING and clock not in NO_CLOCK
-            side = int(kept in late and kept not in early)
-            if kept in early and kept in late:
-                why = LATE if evening else OPEN
-            elif kept in early or kept in late:
-                why = OPEN if side and evening else CHAIN
-            else:
+            evening = moments[0].time() >= EVENING and moments[0].time() not in NO_CLOCK
+            sides = [side for side in range(len(moments)) if kept in closed[side]]
+            if not sides or evening and sides[0]:
                 why = OPEN
-            chosen[kept] = moments[side], why
+            elif len(sides) > 1:
+                why = LATE if evening else OPEN
+            else:
+                why = CHAIN
+            chosen[kept] = moments[sides[0] if sides else 0], why
     order = rank(sorted({flow_id for kept in chosen for flow_id in classes[kept]}))
     moved = {}
     for kept, (moment, why) in chosen.items():
         here, other = ([flow_id for flow_id in classes[kept] if (rows[flow_id]["stamp"] == moment) is same] for same in (True, False))
         moved[kept] = kept if kept in here else min(here, key=lambda flow_id: (order[flow_id], flow_id))
-        told.append((moved[kept], min(other, key=lambda flow_id: (order[flow_id], flow_id)), why))
+        told.append((moved[kept], min(other, key=lambda flow_id: (abs(rows[flow_id]["stamp"] - moment), order[flow_id], flow_id)), why))
     return sorted({(flow_id, moved.get(kept, kept)) for flow_id, kept in folds} | {(kept, new) for kept, new in moved.items()}), sorted(told)
 
 
@@ -152,8 +152,15 @@ _WHY = {CHAIN: "余额只与这一天前后相接", LATE: "两天的余额都能
 
 
 def note(case_id, flow_id):
-    """Both printed days of a payment and why the one is shown."""
-    row = next(iter(db.q_raw("""select f.trade_time shown,o.trade_time other,a.why from posting_days a
-        join flows f on f.case_id=a.case_id and f.id=a.flow_id join flows o on o.case_id=a.case_id and o.id=a.other_id
-        where a.case_id=? and ? in (a.flow_id,a.other_id) limit 1""", [case_id, int(flow_id)])), None)
-    return row and f"两份流水写的日期相差一天：{row['shown']:%Y-%m-%d} 与 {row['other']:%Y-%m-%d}，时刻、金额和余额相同，是同一笔。现按 {row['shown']:%Y-%m-%d} 计；{_WHY[row['why']]}。"
+    """The printed days of a payment and why the one is shown."""
+    rows = db.q_raw("""with asked as (select a.* from posting_days a where a.case_id=$case and (a.flow_id=$flow or exists (select 1 from same_side_folds s
+            where s.case_id=$case and s.kept_id=a.flow_id and s.flow_id=$flow)) limit 1)
+        select distinct k.trade_time shown,f.trade_time::date as day,a.why from asked a join flows k on k.case_id=$case and k.id=a.flow_id
+        join same_side_folds d on d.case_id=$case and d.kept_id=a.flow_id join flows f on f.case_id=$case and f.id=d.flow_id order by day""",
+                    {"case": case_id, "flow": int(flow_id)})
+    if not rows:
+        return None
+    days, shown = [f"{row['day']:%Y-%m-%d}" for row in rows], f"{rows[0]['shown']:%Y-%m-%d}"
+    lead = "两份流水写的日期相差一天：" if len(days) < 3 else f"几份流水写了 {len(days)} 个相连的日期："
+    others = "、".join(day for day in days if day != shown)
+    return f"{lead}{shown} 与 {others}，时刻、金额和余额相同，是同一笔。现按 {shown} 计；{_WHY[rows[0]['why']]}。"
