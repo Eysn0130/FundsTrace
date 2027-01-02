@@ -266,6 +266,7 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         "ciFreshUser", "syntheticDataSeeded", "installedResourceIntegrity", "reviewTracesKeptOnUpdate",
         "installedBackendWithoutActivation", "installedBackendAuthentication", "syntheticCaseCreatedAndReopened",
         "eofShutdown", "installedImportRecovery", "harnessRuntimeUnpacked", "harnessRuntimeKept", "agentHostCleanup",
+        "runningAppReplacedInOneRun",
         "installedApplicationSingleInstance", "installedGraphJourney", "uninstallRegistrationRemoved",
         "installedExecutableRemoved", "reviewTracesRemoved",
         "upgradeBaseline", "presentationPreferencesSeeded", "installedExecutableIcons", "installedShortcutIcons",
@@ -937,7 +938,8 @@ def current_lifecycle(tmp_path):
 @pytest.mark.parametrize("section,key", [
     ("checks", key) for key in ("priorUiPresentationBaseline", "upgradeFirstStartup", "priorLibraryRetained",
                                 "upgradedPresentationPreferences", "legacyCasePackageCompatible",
-                                "sameVersionReinstalled", "reinstalledPresentationPreferences", "syntheticDataRetained")
+                                "sameVersionReinstalled", "runningAppReplacedInOneRun", "reinstalledPresentationPreferences",
+                                "syntheticDataRetained")
 ] + [("priorUiPresentationBaseline", key) for key in (*PRIOR_UI_FLAGS, "windowStateRendererReadable",
      "originalSha256", "baselineSha256", "expectedDefaultCaseSha256", "priorVersion")]
   + [(section, key) for section in ("upgradedDataChecks", "reinstalledDataChecks") for key in DATA_FLAGS])
