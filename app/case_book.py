@@ -107,10 +107,12 @@ def kept_for_rebuild(rebuild):
 
 @contextmanager
 def kept(case_id):
-    """Within one rebuild of a small case, in the caller's transaction, read its resolved rows once between two writes.
+    """Within one rebuild of a case, in the caller's transaction, read its resolved rows once between two writes.
 
     Preparing a statement over these views takes most of its time, whatever the case holds, and a rebuild asks them
-    hundreds of times. ``Kept`` stands for the shared connection until the block ends, and nothing of it lasts longer."""
+    hundreds of times; of 100,000 records it takes as long again to compute them. ``Kept`` stands for the shared
+    connection until the block ends, and nothing of it lasts longer. A case too large for its room (``_room``) reads
+    the views: of 500,000 records under the 4 GiB a large write may borrow, of 125,000 under the resting 1 GiB."""
     state = db._transaction_state
     if (getattr(state, "kept", None) is not None or db.in_read_snapshot() or not getattr(state, "depth", 0)
             or getattr(state, "as_written", None) is not None):
@@ -118,7 +120,7 @@ def kept(case_id):
         return
     connection = db.con()
     [(records,)] = connection.execute("select count(*) from flows where case_id=?", [case_id]).fetchall()
-    if not 0 < records <= MOST_RECORDS:
+    if not records:
         yield
         return
     rows = state.kept = Kept(connection, case_id, records)

@@ -106,13 +106,17 @@ def test_nothing_outlasts_the_rebuild_or_its_failure():
         assert _total(case_id)["total"] == 20
 
 
-def test_a_large_case_and_a_read_outside_a_transaction_keep_the_views(monkeypatch):
-    case_id = _case()
+def test_a_case_beyond_its_room_and_a_read_outside_a_transaction_keep_the_views(monkeypatch):
+    """The memory the case may take decides, not how many records a page lays out (MOST_RECORDS)."""
+    case_id = _case(400)
     with db._lock, case_book.kept(case_id):
         assert db.con() is db._con
     monkeypatch.setattr(case_book, "MOST_RECORDS", 1)
     with db.transaction(), case_book.kept(case_id):
-        assert db.con() is db._con
+        assert _total(case_id)["n"] == 400 and db.con()._tables
+    monkeypatch.setattr(db, "_limit_text", lambda connection: "3 MiB")  # A sixteenth holds no 400 records.
+    with db.transaction(), case_book.kept(case_id):
+        assert _total(case_id)["n"] == 400 and not db.con()._tables
 
 
 def test_a_write_the_rule_missed_fails_the_tests(monkeypatch):
