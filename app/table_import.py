@@ -6595,9 +6595,10 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                 table_row_doubts.names_posting(said) and not table_row_doubts.mixed_line(said) for said in says)):
             mixed = {table_row_doubts.mixed_line(said): said for said in says}
             opens = before is None and (below is None if newest_first else first)
-            if "balance" in mixed and (opens or before == balance):
-                return f"本行写「{mixed['balance']}」，金额等于余额，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
-            if "unclear" in mixed and opens:
+            # 旧卡余额转入 says that money came: on the first row it may be the first payment onto a new card.
+            if said := mixed.get("balance") if opens else mixed.get("balance") or mixed.get("moved") if before == balance else None:
+                return f"本行写「{said}」，金额等于余额，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+            if opens and ("unclear" in mixed or "moved" in mixed):
                 return table_row_doubts.LIKE_OPENING_REASON
         if when and len(str(when)) == 10 and when in (above_time, below_time):
             # Two indistinguishable anonymous credits leave only the extra one in doubt.
@@ -6630,6 +6631,8 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     "像结余行，不像一笔交易。本行未计入资金统计，待核。")
         if not (below is None if newest_first else first):
             return None
+        if table_structure_reading.balance_beside_posting() and table_row_doubts.moved_in(text):
+            return table_row_doubts.LIKE_OPENING_REASON if before is None else None
         return (f"“{heading}”只写「{text}」，本行是这个账户最早的一行，金额等于余额，也没有写对方，"
                 "可能只是转来的余额，不是一笔交易。本行未计入资金统计，待核。")
     if balance is not None and before is not None and abs(balance - before) == amount:

@@ -97,20 +97,26 @@ def ends_in_balance(text):
 
 _BALANCE_WORD = re.compile("余额(?!宝|不足)|结余|结存|结转|承[前上]|承接|[过转][次下]页?|上日")
 _CARRIED = re.compile("结转|承[前上]|承接|[过转][次下]页?|上日|(?:上[期年月季页]|期初)[^，,；;。]{0,4}(?:余额|结余|结存)")
+_MOVED_IN = re.compile(r"(?:余额|结余|结存).*(?:转[入存]|存入)[\W_\d]*$")
 _KINDS_OF_MONEY = re.compile("账户|账号|存折|活期|定期|存款|取款|转[账存]|转入|人民币|本期|上期|旧[账折卡]|新[账折卡]|前|后|页|的")
+
+
+def moved_in(text):
+    """Whether a text ends by saying that a balance was moved in (旧卡余额转入, 余额转存): on a first row that may be a receipt."""
+    return bool(_MOVED_IN.search(table_structure_reading.plain(text).translate(_TRADITIONAL)))
 
 
 @lru_cache(maxsize=4096)
 def mixed_line(text):
     """What a cell that isn't only a balance word says on a row whose amount is its balance: "balance" where a balance word
-    stands beside nothing but a kind of money (转账余额结转, 承前存款, 账户存款余额), "unclear" where other words stand there
-    or it says 账户存款 alone, else ""."""
+    stands beside nothing but a kind of money (转账余额结转, 承前存款, 账户存款余额), "moved" where such a balance was moved in
+    (旧卡余额转入), "unclear" where other words stand there or it says 账户存款 alone, else ""."""
     if not text or len(text) > 40 or line_kind(text):
         return ""
     said = table_structure_reading.plain(text).translate(_TRADITIONAL)
     if _BALANCE_WORD.search(said):
         if not re.sub(r"[\W_\d]", "", _KINDS_OF_MONEY.sub("", _BALANCE_WORD.sub("", said))):
-            return "balance"
+            return "moved" if moved_in(text) else "balance"
         # 余额 inside a longer remark (a sentence about 理财) is no word of such a line (ruling of 2026-12-30).
         return "unclear" if _CARRIED.search(said) or len(said) <= 12 and ends_in_balance(said) else ""
     return "unclear" if re.fullmatch("账户(?:活期|定期)?存款", said) else ""

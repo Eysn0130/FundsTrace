@@ -580,7 +580,7 @@ def test_every_amount_cut_before_an_account_waits(book):
 
 def test_a_balance_word_beside_a_kind_of_posting_in_one_cell(book):
     """The balance word wins where nothing else stands there; what is unclear counts and asks (ruling of 2026-12-29)."""
-    for word in ("转账余额结转", "承前存款", "账户存款余额", "活期存款余额", "旧账转入余额"):
+    for word in ("转账余额结转", "承前存款", "账户存款余额", "活期存款余额", "旧账转入余额", "旧卡余额结转"):
         counted, waits, _ = book([line(1, "5000.00", "5000.00", word), *ROWS, line(9, "5310.00", "5310.00", word)])
         assert sorted(counted) == [3, 4, 5] and sorted(waits) == [2, 6] and word in waits[2][1], word
         # A real movement stays one, whatever the cell says.
@@ -609,3 +609,14 @@ def test_a_balance_word_beside_a_posting_in_another_column_or_newest_first(book)
     # A long remark that only speaks of a 余额 says nothing of the row.
     counted, waits, records = book([line(1, "5000.00", "5000.00", "客户将理财账户的全部余额转回本人账户使用"), *ROWS])
     assert len(counted) == 4 and not waits and not asked(records)
+
+
+def test_a_balance_moved_in_counts_on_the_first_row_and_asks(book):
+    """The first payment onto a new card is a real receipt; where the balance stood already, the same words move nothing."""
+    for word in ("旧卡余额转入", "旧折余额转存", "旧账余额转入", "余额转入", "余额转存", "账户余额转入", "存款余额转入", "定期余额转入", "旧卡余额转存。"):
+        first = line(1, "5000.00", "5000.00", word)
+        for lines, at in (([first, *ROWS], 2), ([*ROWS[::-1], first], 5)):
+            counted, waits, records = book(lines)
+            assert len(counted) == 4 and not waits and asked(records) == {at: "status"}, word
+        counted, waits, _ = book([*ROWS, line(9, "5310.00", "5310.00", word)])
+        assert sorted(counted) == [2, 3, 4] and sorted(waits) == [5], word
