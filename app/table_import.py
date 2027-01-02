@@ -13198,7 +13198,9 @@ def _open_currency(row, currency_candidates, named):
     A cell that writes a scale too (人民币万元, CNY K) leaves the amount open, not the currency alone, and two
     currencies named on one row contradict each other: both wait."""
     if not table_structure_reading.open_currencies() or len(set(named)) > 1 or any(
-            item.get("required_source_currency") or item.get("opposed") for item in currency_candidates):
+            # A fixed layout asks that its cell is filled, not that its word is known (2027-01-02): GLD counts under GLD there too.
+            item.get("required_source_currency") and not table_structure_reading.open_fixed_currencies() or item.get("opposed")
+            for item in currency_candidates):
         return None
     texts = [text for item in currency_candidates if (text := _text(_value(row, item))) and not _no_entry(text)]
     unread = [unicodedata.normalize("NFKC", text) for item in currency_candidates
