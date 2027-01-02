@@ -270,6 +270,16 @@ async function loadCases() {
     analysisError('案件读取未完成：' + error.message); clearResults('案件读取未完成', '可重试读取案件');
   }
 }
+const showHeader = stats => { $('#caseStats').textContent = `流水 ${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`; };
+// What is confirmed and what is open takes longer to read than the count, which stands until then. The answer is shown
+// whole: count, sums and split are of one reading.
+async function showSplit(context, request) {
+  try {
+    const stats = await getJson(`/api/v1/cases/${encodeURIComponent(context.caseId)}/stats`);
+    if (!stats?.certainty || !isCurrentAnalysis(context) || request !== statsRequest) return;
+    currentStats = stats; showHeader(stats); syncResultScope();
+  } catch (_) { /* The count alone stays. */ }
+}
 async function showStats() {
   if (!caseId) return;
   const context = analysisContext(), request = ++statsRequest;
@@ -278,11 +288,12 @@ async function showStats() {
     const stats = await getJson(`/api/stats?case_id=${context.caseId}`);
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = stats;
-    $('#caseStats').textContent = `流水 ${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`;
+    showHeader(stats);
     const empty = String(stats.flows) === '0';
     if (!lastRun && analysisPhase !== 'running' && (empty || shownEmpty)) clearResults(empty ? '当前案件暂无已导入流水' : '尚未运行分析');
     shownEmpty = empty;
     syncResultScope();
+    if (!stats.certainty && !empty) void showSplit(context, request);
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncResultScope();

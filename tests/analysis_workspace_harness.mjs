@@ -995,6 +995,54 @@ test('the header and the results of a run say while copied books are not compare
   }
 });
 
+const totalsPath = path => path.startsWith('/api/stats?'), splitPath = path => /^\/api\/v1\/cases\/\d+\/stats$/.test(path);
+const whole = (certainty, more = {}) => ({ flows: 63, accounts: 3, analysis_revision: 'r1', amount_totals: [{ currency: 'CNY', amount: '90071992547409931.10' }], certainty, ...more });
+const settledSplit = (confirmed, open) => ({ state: 'settled', confirmed: { cnt: confirmed[0], amount_totals: confirmed[1] }, open: { cnt: open[0], amount_totals: open[1] } });
+const splitHarness = (split, totals = { ...whole(), certainty: undefined }) => harness({ initialNetwork: path => path === '/api/cases' ? cases : totalsPath(path) ? totals : splitPath(path) ? split() : {} });
+
+test('the analysis header sets what is confirmed apart from what is open, by currency, once that is read', async () => {
+  const cny = amount => ({ currency: 'CNY', amount }), none = settledSplit([63, [cny('90071992547409931.10')]], [0, []]);
+  for (const [split, more, text] of [
+    [settledSplit([62, [cny('90071992547409921.00')]], [1, [cny('10.10')]]), {}, '流水 已确认 62 笔 · ¥90,071,992,547,409,921.00 · 待认定 1 笔 · ¥10.10 · 3 个账户'],
+    [settledSplit([63, [cny('90071992547409921.00')]], [0, [cny('10.10')]]), {}, '流水 已确认 63 笔 · ¥90,071,992,547,409,921.00 · 金额待认定 · ¥10.10 · 3 个账户'],
+    [settledSplit([60, [cny('5.00'), { currency: 'USD', amount: '7.00' }, { currency: null, amount: '0.00' }]], [3, [{ currency: 'USD', amount: '2.00' }, { currency: null, amount: null }]]),
+      { amount_totals: [cny('5.00'), { currency: 'USD', amount: '9.00' }, { currency: null, amount: null }] }, null],
+    [none, {}, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 3 个账户'],
+  ]) {
+    const reading = deferred(), h = splitHarness(() => reading.promise); await h.ready();
+    assert.equal(h.element('caseStats').textContent, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 3 个账户', 'the count stands until the split is read');
+    reading.resolve(whole(split, more)); await flush();
+    const shown = h.element('caseStats').textContent;
+    if (text) assert.equal(shown, text);
+    else {
+      assert.match(shown, /^流水 已确认 60 笔 · ¥5\.00 · .*7\.00.* · .*0\.00.* · 待认定 3 笔 · .*2\.00 · 未标注币种 金额待定 · 3 个账户$/);
+      assert.doesNotMatch(shown, /9\.00/);
+    }
+    assert.equal(h.requests.filter(item => splitPath(item.path)).length, 1);
+  }
+});
+
+test('the analysis header keeps its count where the split cannot be read, and reads none before copied books are compared', async () => {
+  const h = splitHarness(() => { throw new Error('synthetic'); }); await h.ready();
+  assert.equal(h.element('caseStats').textContent, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 3 个账户'); assert.equal(h.element('statsRetry').hidden, true);
+  const waiting = splitHarness(() => assert.fail('nothing is split yet'), whole({ state: 'pending', confirmed: null, open: null })); await waiting.ready();
+  assert.equal(waiting.element('caseStats').textContent, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 待重新核对 · 3 个账户');
+  // The books wait again by the time the split is read: its own answer says so.
+  const since = splitHarness(() => whole({ state: 'failed', confirmed: null, open: null })); await since.ready();
+  assert.match(since.element('caseStats').textContent, /待重新核对/);
+});
+
+test('a split that arrives late appears neither over another case, nor after A to B to A, nor over a newer reading', async () => {
+  const late = [], open = settledSplit([1, []], [62, []]), h = splitHarness(() => { const one = deferred(); late.push(one); return one.promise; }); await h.ready();
+  await h.select(2); await h.select(1); await h.run('showStats()').catch?.(() => {}); await flush();
+  assert.equal(late.length, 4);
+  const shown = h.element('caseStats').textContent;
+  for (const one of late.slice(0, 3)) one.resolve(whole(open));
+  await flush(); assert.equal(h.element('caseStats').textContent, shown);
+  late[3].resolve(whole(open)); await flush();
+  assert.match(h.element('caseStats').textContent, /已确认 1 笔 · 待认定 62 笔/);
+});
+
 test('existing algorithm results display one amount as currently decided and name open same-payment groups', async () => {
   const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
   const h = harness(); await h.ready();
