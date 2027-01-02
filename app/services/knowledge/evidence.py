@@ -637,7 +637,8 @@ def unsupported_result(text, found, question=""):
 
 
 def record_risk(text, records, question="", *, named=False, settle=None):
-    """`settle` takes out the lines of a page whose amounts one line of the original already proves."""
+    """`settle` takes out the lines of a page whose amounts one line of the original already proves.
+    It gives None when the page puts a name, a date or a matter beside an amount that belongs elsewhere."""
     full = text
     try:
         text, claims = amount_binding.assertions(text, question)
@@ -647,8 +648,11 @@ def record_risk(text, records, question="", *, named=False, settle=None):
         return "result"
     if not claims and question and (unit := amount_binding.currency_answer(_short_answer(text), question)):
         claims = [unit]
+    rest = settle(full) if settle and claims else text
+    if rest is None:
+        return "amount"
     if claims and not amount_binding.supported(claims, records.amounts, question, records.refund_sets):
-        left = amount_binding.assertions(settle(full), question)[1] if settle else claims
+        left = amount_binding.assertions(rest, question)[1] if settle else claims
         if left and (not settle or not amount_binding.supported(left, records.amounts, question, records.refund_sets)):
             return "amount"
     # A detached result cannot silently promote an application or contract

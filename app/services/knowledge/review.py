@@ -420,11 +420,14 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                     continue
                 proves, at = not block.get("aside") and not opened[doc_id][i].get("aside"), 0
                 for line in block["text"].splitlines(keepends=True):
-                    rows.append((line, proves and any(
+                    sure = proves and any(
                         i == place and start <= at and at + len(line.rstrip()) <= end and (used is None or re.sub(r"\s+", "", line) in used)
-                        for place, start, end, used in spans)))
+                        for place, start, end, used in spans)
+                    rows.append((block["where"].rpartition(" · 第 ")[0], line, sure and not block.get("veiled")))
                     at += len(line)
-            found += same_line.sources(rows)
+            # A cell that could not be read may be the one that gives the unit.
+            found += same_line.sources(doc["name"], rows, None if doc["unread"] else "\n".join(
+                f"{b['where']}\n{b['text']}" for b in doc["locations"]))
         return found
 
     def page_risk(text, original, proof, p=None):
