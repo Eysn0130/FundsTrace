@@ -1,7 +1,7 @@
 """A line without a payment closes only on listed wording; any other stays open for the user. Synthetic tables."""
 import pytest
 
-from app import table_structure_reading, table_unseen_headings
+from app import table_import, table_structure_reading, table_unseen_headings
 from test_automatic_table_import import preview
 
 HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,账户余额,币种,交易流水号,摘要\n"
@@ -102,3 +102,18 @@ def test_a_zero_without_a_time_or_an_account_is_no_payment(client, make_case, ch
     summary = preview(client, make_case(), (HEAD + "".join(rows)).encode(), filename="a.csv")["table_summary"]
     assert (summary["accepted"], summary["unresolved"]) == (3, held), summary["reason_counts"]
     assert summary["reason_counts"].get("zero_amount", 0) == 1 - held
+
+
+@pytest.mark.parametrize("cells,told,closes", [("-", "-", True), ("------", "------", True), ("-", "无", True), ("-", "NULL", True), ("查询无结果", "-", True),
+                                               ("", "-", False), ("", "无", False),
+                                               ("", "账户无交易明细", False)])
+def test_an_answer_in_words_or_alone_closes_its_line_by_itself(cells, told, closes):
+    """Under 查询反馈结果原因 a dash in a line of dashes is no answer. In words, or alone in its line, it closes the line itself."""
+    import io
+    first = [cells] if cells == "查询无结果" else [cells] * 11
+    line = ",".join([*first, *[""] * (11 - len(first)), told]) + "\n"
+    rows = [HEAD.replace("摘要\n", "摘要,查询反馈结果原因\n"), *(row.replace("货款\n", "货款,成功\n") for row in ROWS[:2]), line, ROWS[2].replace("货款\n", "货款,成功\n")]
+    plan = table_import.parse(io.BytesIO("".join(rows).encode()), suffix=".csv", _amount_sign=True, _structure_reading=True)
+    [record] = [record for record in plan["records"] if record["source_row"] == 4]
+    assert len(plan["rows"]) == 3 and record["disposition"] != "unresolved"
+    assert (record["reason_code"] == table_structure_reading.FOOTER_REASON) is closes
