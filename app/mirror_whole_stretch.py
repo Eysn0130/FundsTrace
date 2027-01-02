@@ -317,8 +317,8 @@ def _beside(case_id, links, classes, pairs, cards):
                     or not m.back and r.far not in (select book from books) and r.number not in (select unnest(?::varchar[])) and r.number not in (select card from tied))
                 or r.paying<>m.paying and {near("r", "m_namer", number_proof._WITHIN)} and exists (select 1 from names n where n.id=r.id and n.book=m.naming))
         -- An equal row of the book whose holder the silent row names: near, or as far off as a transfer may be booked, unless it names a third.
-        union select m.namer,m.silent,r.id,false from placed r join met m on r.amount=m.amount and r.currency=m.currency and r.paying=m.paying
-            join whose w on w.namer=m.namer and w.silent=m.silent and w.book=r.book
+        union select m.namer,m.silent,r.id,false from placed r join (select m.*,w.book theirs from met m join whose w using (namer,silent)) m
+                on r.book=m.theirs and r.amount=m.amount and r.currency=m.currency and r.paying=m.paying
             where not r.inside and ({near("r", "m_silent", number_proof._WITHIN)}
                 or (r.far=m.named or r.far not in (select book from books)) and case when r.paying then {_follows("r.clock", "m.silent_clock")} else {_follows("m.silent_clock", "r.clock")} end)
         -- A list of payers and payees that has no book of its own and says of this payment whose it was.
