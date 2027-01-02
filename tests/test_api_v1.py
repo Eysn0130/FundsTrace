@@ -411,7 +411,7 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     # Four operations were added to the 44 of the previous contract, then the
     # same-pair decision (ticket P0-2) and its group's candidate pairs.
     assert {"v1_opening_name_response", "v1_read_recorded_clock", "v1_reported_residence",
-            "v1_subaccount_source_column", "v1_mirror_decision", "v1_mirror_couple_decision", "v1_mirror_group_pairs"} <= {
+            "v1_subaccount_source_column", "v1_mirror_decision", "v1_mirror_couple_decision", "v1_mirror_possible", "v1_mirror_possible_decision", "v1_mirror_group_pairs"} <= {
         operation["operationId"] for operation in operations}
     pairs = schema["paths"]["/api/v1/cases/{case_id}/mirror-groups/{group_key}/pairs"]["get"]
     assert pairs["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/MirrorPairPage"}

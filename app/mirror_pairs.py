@@ -6120,7 +6120,9 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         # A pair the rules folded is answered like a group of these two
         # records (second recheck, item 2), whichever scope names it.
         # So is a pair the user answered before that no stored group holds.
-        rule = next((item for item in (*rule_groups(case_id, named), *fact_groups(case_id, named))
+        # So is one of the list of pairs nobody is asked about (mirror_possible).
+        from . import mirror_possible
+        rule = next((item for item in (*rule_groups(case_id, named), *fact_groups(case_id, named), *mirror_possible.groups(case_id, named))
                      if item["group_key"] == group), None)
         if rule is None or set(map(int, rule["member_ids"])) != named:
             raise changed
@@ -6204,7 +6206,8 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         oriented_all = oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
         # Where the tables tie the card to this account as well, the answer reads this one record (mirror_cards).
         tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw(
-            "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
+            """select flow_id,peer_id from mirror_card_doubts where case_id=?
+               union select payer_id,payee_id from mirror_chances where case_id=?""", [case_id, case_id])}
         # So it does where a later record only asks for the answer again.
         oriented = [] if facts.get("answer_contradicted") else [pair for pair in oriented if not tied & {pair, pair[::-1]}]
         if facts.get("answer_contradicted") and mirror_cards.refused(case_id, oriented_all):

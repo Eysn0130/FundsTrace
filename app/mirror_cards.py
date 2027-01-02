@@ -39,6 +39,7 @@ def clear(case_id):
     """Drop the case's readings: whatever a rebuild reads must not rest on the last one's."""
     db.x("delete from mirror_card_ends where case_id=?", [case_id])
     db.x("delete from mirror_card_doubts where case_id=?", [case_id])
+    db.x("delete from mirror_chances where case_id=?", [case_id])
 
 
 def _whole(number):

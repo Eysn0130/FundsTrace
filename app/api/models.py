@@ -1533,6 +1533,45 @@ class MirrorCoupleDecisionResult(ContractModel):
     analysis_revision: str
 
 
+class MirrorPossibleBook(ContractModel):
+    account: str
+    holder: str
+
+
+class MirrorPossiblePair(ContractModel):
+    payer_account: str
+    payer: MirrorPairRecord
+    payee_account: str
+    payee: MirrorPairRecord
+
+
+class MirrorPossibleCouple(ContractModel):
+    """Two books and the pairs listed between them, ``total`` in all."""
+    books: list[MirrorPossibleBook]
+    total: int
+    pairs: list[MirrorPossiblePair]
+
+
+class MirrorPossibleList(ContractModel):
+    """The pairs of a case that may be one transfer and about which nobody is asked: both rows count."""
+    total: int
+    couples: int
+    items: list[MirrorPossibleCouple]
+    analysis_revision: str
+
+
+class MirrorPossiblePairChoice(ContractModel):
+    payer_id: Identifier
+    payee_id: Identifier
+
+
+class MirrorPossibleDecisionRequest(ContractModel):
+    """The user's answer about pairs of that list, each stored on its own, all or none."""
+    pairs: list[MirrorPossiblePairChoice] = Field(min_length=1, max_length=200)
+    verdict: Literal["same", "separate"]
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 class SameSideDecisionRequest(ContractModel):
     """A user's answer about two flows of one same-side pending group.
 
