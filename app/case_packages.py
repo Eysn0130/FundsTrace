@@ -18,7 +18,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, disk_space, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_other_clocks, table_tiered_headers, table_status
+from . import db, diagnostics, disk_space, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, row_amounts, table_direction_recheck, table_other_clocks, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -2021,6 +2021,8 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
                     _invalid("代为提问的原行无效")
                 if isinstance(details, dict) and sign.USER_ANSWERS in details and not sign.valid_answers(details[sign.USER_ANSWERS]):
                     _invalid("用户对本表的回答无效")
+                if isinstance(details, dict) and not row_amounts.valid(details):
+                    _invalid("原行金额的问题或回答无效")
                 if isinstance(details, dict) and sign.ANSWER in details and not sign.answered(details[sign.ANSWER]):
                     _invalid("用户指定的收付方向无效")
                 if isinstance(details, dict) and sign.OPEN_ROW in details and sign.open_facts(details[sign.OPEN_ROW]) is None:

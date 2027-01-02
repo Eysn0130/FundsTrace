@@ -138,3 +138,13 @@ test('an answer is written, waited for and redrawn; one the server refuses leave
   assert.deepEqual(JSON.parse(JSON.stringify(refused.calls.slice(-2))), [['failed', '原记录未改动'], 'release']);
   assert.deepEqual([refused.choice.value, refused.choice.disabled, refused.status.textContent], ['', false, '暂按收入计入']);
 });
+
+test('a payment whose amount the user gave shows it, and takes it back', async () => {
+  const given = { source_id: 's1', member_path: 'table.csv', source_row: 3, field: 'amount', value: 'out:2500.00', candidates: ['out:2500.00'],
+    counted_as: 'out', covers: 0, currency: null };
+  const done = answering(path => (path.endsWith('/answers') ? { import_id: 'n1' } : { stage: 'done' }));
+  assert.match(done.context.rowQuestionMarkup(given), /原第 3 行交易金额.*<option value="out:2500.00" selected>支出 2500.00<\/option>/s);
+  done.choice.value = '';
+  await done.context.answerRowQuestion({ context: { caseId: 3 } }, given, done.choice);
+  assert.deepEqual(JSON.parse(JSON.stringify(done.calls[0][1])), { answers: [{ member_path: 'table.csv', source_row: 3, field: 'amount', value: null }] });
+});

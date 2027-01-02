@@ -6,7 +6,7 @@ import { feedbackReason, originalPlace } from './ImportDetails';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 import { ImportFullValue } from './ImportFullValue';
-import { RowDirectionSelect, RowStatusSelect, TableAccountSelect, settleAccountsAlike, settleRowDirection, settleRowStatus, settleTableAccount, type RowStatus, type RowWay, type TableAccount } from './RowDirections';
+import { RowAmountEntry, RowDirectionSelect, RowStatusSelect, TableAccountSelect, settleAccountsAlike, settleRowAmount, settleRowDirection, settleRowStatus, settleTableAccount, type RowStatus, type RowWay, type TableAccount } from './RowDirections';
 import { previewCells, previewHeadings, previewWidths } from './ImportDataPreview';
 
 const fields = ['source_row','trade_time','kind','counterparty','payer_name','payer_account','payee_name','payee_account','amount','currency','balance','summary','trade_no','payer_bank','payee_bank','channel','self_account','self_name'];
@@ -142,6 +142,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const settle = (row: ImportReviewRecord, direction: RowWay, accounts?: number) => answered(signal => accounts
     ? settleAccountsAlike(client, sourceId, row, direction, accounts, signal) : settleRowDirection(client, sourceId, row, direction, signal));
   const settleAccount = (row: ImportReviewRecord, value: TableAccount) => answered(signal => settleTableAccount(client, sourceId, row, value, signal));
+  const settleAmount = (row: ImportReviewRecord, value: string | null) => answered(signal => settleRowAmount(client, sourceId, row, value, signal));
   const settleStatus = (row: ImportReviewRecord, value: RowStatus) => answered(signal => settleRowStatus(client, sourceId, row, value, signal));
   async function answered(write: (signal: AbortSignal) => ReturnType<typeof settleRowDirection>) {
     const controller = settlement.current = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
@@ -246,7 +247,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
   const base=sourceOnly?baseColumns.filter(column=>column.index===0||asksWay&&column.field==='direction'||asksAccount&&column.field==='self_account'):[...baseColumns];
   // The number the question is about stands beside the direction, not at the far end of the table.
   if(asksAccount&&!sourceOnly)base.splice(base.findIndex(column=>column.field==='direction')+1,0,...base.splice(base.findIndex(column=>column.field==='self_account'),1));
-  if(!!onReplaced&&!!client.answerImport&&!!data?.items.some(row=>row.row_status))base.splice(1,0,{field:'row_status',heading:'是否计入',width:150,index:-3});
+  if(!!onReplaced&&!!client.answerImport&&!!data?.items.some(row=>row.row_status||row.row_amount))base.splice(1,0,{field:'row_status',heading:'是否计入',width:150,index:-3});
   const moneyColumns=base.flatMap((column,index)=>moneyFields.includes(column.field)?[index]:[]);
   const extras=sourceOnly?knownColumns:knownColumns.filter(cell=>!cell.fields.some(field=>covered.has(field)));
   const columns=[...base,...extras.map(cell=>({field:`original:${cell.column}:${cell.header}`,heading:sourceOnly?cell.header:`原始·${cell.header}`,width:180,index:-2}))];
@@ -364,7 +365,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
                 disabled={!row.original?.length || row.disposition === 'removed' || (!picked && pickedRows.length === 2)}
                 onChange={() => pick(row)} />}{bad&&<button type="button" className="ft-row-issue" aria-label={`${originalPlace(row)}：${reasons(row).map(feedbackReason).join('；')}`} {...explain(row)}><ImportIcon name="import-circle-alert"/></button>}<ImportCellValue>{row.source_row}</ImportCellValue>{row.disposition==='duplicate'&&<span className="ft-row-disposition">重复</span>}{!bad&&!['imported','duplicate'].includes(row.disposition)&&(row.disposition==='removed'?<span className="ft-row-disposition">已移除</span>:<button type="button" className="ft-row-disposition" aria-label={`${originalPlace(row)}未计入：${reasons(row).map(feedbackReason).join('；')}`} {...explain(row)}>未计入</button>)}</td>;
             }
-            if(column.index===-3)return <td key="row_status" className="ft-row-status">{row.row_status?<RowStatusSelect choice={row.row_status} place={originalPlace(row)} disabled={settling} onChange={value=>void settleStatus(row,value)}/>:'—'}</td>;
+            if(column.index===-3)return <td key="row_status" className="ft-row-status">{row.row_amount?<RowAmountEntry key={row.row_amount.value??''} choice={row.row_amount} place={originalPlace(row)} disabled={settling} onChange={value=>void settleAmount(row,value)}/>:row.row_status?<RowStatusSelect choice={row.row_status} place={originalPlace(row)} disabled={settling} onChange={value=>void settleStatus(row,value)}/>:'—'}</td>;
             if(!values&&!row.original)return index===(columns[1]?.index===-3?2:1)?<td key="unavailable" colSpan={columns.length-index}>原始单元格不可用</td>:null;
             const original=column.index===-2?row.original?.find(cell=>cell.column===extras[index-base.length].column&&cell.header===extras[index-base.length].header):undefined;
             const value=column.index===-2?(original?cellText(original):'—'):column.index>=0&&values?values[column.index]:rawValue(row,column.field,column.heading);

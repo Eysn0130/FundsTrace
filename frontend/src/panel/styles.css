@@ -1053,6 +1053,9 @@ to {
   padding: 0 var(--space-8);
   font-size: var(--font-size-body)
 }
+:where(.funds-trace) .ft-row-amount { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center }
+:where(.funds-trace) .ft-row-amount > input { width: 132px; min-height: var(--control-height-compact); padding: 0 var(--space-8); text-align: right }
+:where(.funds-trace) .ft-row-amount > small { flex-basis: 100% }
 :where(.funds-trace) .ft-row-status > small { display: block; padding-block: var(--space-4); white-space: normal }
 :where(.funds-trace) .ft-table-account > span { display: block; padding-block: var(--space-4) }
 :where(.funds-trace) .verification-dialog .source-empty { padding-block: var(--space-8) }

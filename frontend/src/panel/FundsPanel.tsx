@@ -403,7 +403,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
 }
 
 /** The summary, then what the original writes in a remark column of its own (备注：…). */
-const summaryOf = (row: Flow) => [row.summary, row.source_remarks].filter(Boolean).join('；');
+const summaryOf = (row: Flow) => [row.summary, row.source_remarks, row.amount_basis].filter(Boolean).join('；');
 
 function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
   const field = (label: string, value: string | null | undefined, mono = false) =>
@@ -429,6 +429,7 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
       {bookNote(row) && <div className="ledger-context"><dt>来源记账</dt><dd>{bookNote(row)}</dd></div>}
       {field('摘要', row.summary)}
       {row.source_remarks && field('原件备注', row.source_remarks)}
+      {row.amount_basis && field('金额依据', row.amount_basis)}
       {field('渠道', row.channel)}
       {field('所属案件', caseName)}
       {field('交易流水号', row.trade_no, true)}
