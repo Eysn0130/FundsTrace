@@ -44,7 +44,9 @@ from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 # v14: a cell of a column the question is not about is shown only where it cannot carry words (`shown_text`).
 # v15: such a cell that is one whole business word is written as that word (`shown_text.business`).
 # v16: where a column's numbers stand elsewhere in the table (`value_places`) and how they run (`number_run`).
-VERSION = "evidence-import-v16"
+# v17: both go by the rows' own times, a row of the same time apart; they name the columns left out and the hits
+# to expect by chance; a grouping needs a base.
+VERSION = "evidence-import-v17"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
@@ -362,32 +364,64 @@ def compare_columns(region, left, right, *, asked=None):
 _SOUGHT_CHARS, _SOUGHT_DIGITS = 6, 4
 _SOUGHT = re.compile(r"[0-9A-Za-z]+(?:[-_/][0-9A-Za-z]+)*|[0-9]+(?:[ \-][0-9]+)*")
 _WRITTEN_DATE = re.compile(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\D.*)?")
-_ROW_TIME = re.compile(r"(\d{4})\D?(\d\d)\D?(\d\d)(?:\D*(\d\d)\D?(\d\d)(?:\D?(\d\d))?.*)?")
+_ROW_TIME = re.compile(r"(\d{4})(?:\D(\d{1,2})\D(\d{1,2})|(\d\d)(\d\d))"
+                       r"(?:\D+(\d{1,2})\D(\d\d)(?:\D(\d\d))?(?:\D.*)?|\D*(\d\d)(\d\d)(\d\d)?|\D*)")
+_HALF_DAY = re.compile(r"上午|下午|[AaPp]\.?[Mm]")
 _MONEY_USES = frozenset({"amount", "income_amt", "expense_amt", "balance"})
 # A column with one of these uses holds no number of a posting: it is neither asked about nor looked in.
 _NO_NUMBER_USES = _MONEY_USES | {"trade_time", "time_part", "direction", "currency"}
 # Digits that are all a date or a clock, by their length.
 _BARE_TIMES = {6: ("%H%M%S", "%y%m%d"), 8: ("%Y%m%d",), 12: ("%Y%m%d%H%M",), 14: ("%Y%m%d%H%M%S",)}
+_DAY_YEARS = range(2000, 2040)  # A single value that is a day of these years is taken for a date.
 _RUN_DIGITS = 64  # Longer digits are text here, never a number to compare.
 _RUN_GROUPS = 3
+_GROUP_STEPS = 3  # A grouping needs this many steps to a group on average, and half of all steps.
 
 
-def _newest_first(region):
-    """Whether the region's rows go from the newest posting to the oldest: True, False, or None where its times
-    do not say. By the rules' own reading of each row's time, else by the written dates of the one time column."""
-    if region.postings:
-        clocks = [region.postings[row].wall for row in region.rows if row in region.postings]
-    else:
-        columns = [column for column, field in region.decided.items() if field == "trade_time" and column in region.cells]
-        if len(columns) != 1:
-            return None
-        written = [_ROW_TIME.fullmatch(str(text).strip()) for text in region.cells[columns[0]] if not _blank(text)]
-        clocks = ["".join(part or "00" for part in found.groups()) for found in written if found]
-    up = down = 0
-    for before, after in zip(clocks, clocks[1:]):
-        up += after > before
-        down += after < before
-    return True if down and down >= 9 * up else False if up and up >= 9 * down else None
+def _clock(text):
+    """A written time as (its numbers from the year on, how far it is told): 0 to the day, 1 to the minute, 2 to the
+    second; None where it does not read as one. Midnight, and a clock that names a half of the day, tell the day."""
+    found = _ROW_TIME.fullmatch(str(text).strip())
+    if not found:
+        return None
+    year, month, day, close_month, close_day, *clocks = found.groups()
+    hour, minute, second = clocks[:3] if clocks[0] else clocks[3:]
+    date = (int(year), int(month or close_month), int(day or close_day))
+    if hour is None or _HALF_DAY.search(str(text)) or not (int(hour) or int(minute) or int(second or 0)):
+        return date, 0
+    return (*date, int(hour), int(minute), int(second or 0)), 1 if second is None else 2
+
+
+def _moments(region):
+    """(each row's place in time or None, whether the rows go from the newest to the oldest): rows of one time
+    have one place, and only the times say which row is earlier. A time is the rules' own reading of the row, else
+    what the one time column writes, told as far as most rows tell it; a row that tells less has none. The order
+    of the rows decides alone where no row has a time (then the second value is None), and it places the rows
+    without one only where all times run one way without a tie."""
+    columns = [column for column, field in region.decided.items() if field == "trade_time" and column in region.cells]
+    written = region.cells[columns[0]] if len(columns) == 1 else ()
+    clocks = []
+    for index, row in enumerate(region.rows):
+        posting = (region.postings or {}).get(row)
+        if posting is not None:
+            clocks.append((posting.wall.timetuple()[:6], 2 if posting.seconds else 1))
+        else:
+            clocks.append(_clock(written[index]) if written and not _blank(written[index]) else None)
+    told = Counter(clock[1] for clock in clocks if clock)
+    if not told:
+        return list(range(len(clocks))), None
+    level = max(told, key=lambda item: (told[item], -item))
+    cut = (3, 5, 6)[level]
+    clocks = [clock[0][:cut] if clock and clock[1] >= level else None for clock in clocks]
+    timed = [clock for clock in clocks if clock]
+    up = sum(after > before for before, after in zip(timed, timed[1:]))
+    down = sum(after < before for before, after in zip(timed, timed[1:]))
+    newest = down > up
+    if len(timed) > 1 and max(up, down) == len(timed) - 1:
+        places = range(len(clocks))
+        return [len(clocks) - 1 - place for place in places] if newest else list(places), newest
+    ranks = {clock: rank for rank, clock in enumerate(sorted(set(timed)))}
+    return [None if clock is None else ranks[clock] for clock in clocks], newest
 
 
 def _bare_time(length, values):
@@ -402,6 +436,30 @@ def _bare_time(length, values):
         if form != "%H%M%S" or len({value[:2] for value in values}) > 1:
             return True
     return False
+
+
+def _one_day(text):
+    """Whether a value of six or eight digits alone is a day of `_DAY_YEARS`."""
+    try:
+        return datetime.strptime(text, {6: "%y%m%d", 8: "%Y%m%d"}[len(text)]).year in _DAY_YEARS
+    except (KeyError, ValueError):
+        return False
+
+
+def _shape(text):
+    """How many letters and digits a number has, and how many digits."""
+    return sum(char.isalnum() for char in text), len(text) if text.isdigit() else sum(char.isdigit() for char in text)
+
+
+def _by_chance(asked, cells):
+    """How many of the compared values (their count by `_shape`) would stand among `cells` if all numbers of one
+    shape were drawn evenly: the values times the different numbers there, by 10 to the power of the digits."""
+    there = Counter()
+    for text in {text for text in cells if text is not None and len(text) >= _SOUGHT_CHARS}:
+        bare = text if text.isascii() else unicodedata.normalize("NFKC", text)
+        if _SOUGHT.fullmatch(bare.strip()):
+            there[_shape(bare)] += 1
+    return round(sum(count * there[shape] / 10 ** shape[1] for shape, count in asked.items()))
 
 
 def _place_key(text):
@@ -423,7 +481,8 @@ def _sought(region, column):
                 or sum(char.isdigit() for char in bare) < _SOUGHT_DIGITS
                 or sum(char.isalnum() for char in bare) < _SOUGHT_CHARS
                 or len({char for char in bare if char.isalnum()}) == 1
-                or _WRITTEN_DATE.fullmatch(bare) or account_keys.masked(bare)):
+                or _WRITTEN_DATE.fullmatch(bare) or bare.isdigit() and _one_day(bare)
+                or account_keys.masked(bare)):
             continue
         timed = len(bare) if len(bare) in _BARE_TIMES and bare.isdigit() else 0
         if timed:
@@ -434,20 +493,17 @@ def _sought(region, column):
 
 
 def value_places(region, column, *, asked=None, columns=None):
-    """Where else in the table the column's numbers stand: in the same row, an earlier or a later row of each
-    other column of `columns` (all by default), and an earlier row of the column itself. Values are compared as
-    `compare_columns` compares them. Earlier and later go by time where the rows' times say which way they are
-    sorted, else by row. No value is shown."""
+    """Where else in the table the column's numbers stand: in the same row, an earlier or a later row, another row
+    of the same time, of each other column of `columns` (all by default), and in another row of the column itself.
+    Values are compared as `compare_columns` compares them, rows as `_moments` places them. No value is shown."""
     column = _column(region, column)
-    total, newest = len(region.rows), _newest_first(region)
+    total, (moments, newest) = len(region.rows), _moments(region)
     sought, written = _sought(region, column)
     wanted = {key for _index, key, _splits in sought}
 
-    def place(index):
-        return total - 1 - index if newest else index
-
     def stand(cells):
-        """{key: {splits: [first place, last place]}} of the wanted keys, and the rows they stand in."""
+        """{key: {splits: [first place, last place, rows, {place: rows}]}} of the wanted keys, and the rows they
+        stand in. The rows by place are kept from the second row on."""
         places, rows = {}, {}
         for index, text in enumerate(cells):
             if text is None or len(text) < _SOUGHT_CHARS:
@@ -460,130 +516,186 @@ def value_places(region, column, *, asked=None, columns=None):
                 key, splits = _place_key(text)
                 if key not in wanted:
                     continue
-            at, rows[index] = place(index), (key, splits)
-            span = places.setdefault(key, {}).setdefault(splits, [at, at])
-            span[0], span[1] = min(span[0], at), max(span[1], at)
+            at, rows[index] = moments[index], (key, splits)
+            span = places.setdefault(key, {}).get(splits)
+            if span is None:
+                places[key][splits] = [at, at, 1, None]
+                continue
+            if span[3] is None:
+                span[3] = Counter((span[0],))
+            span[2] += 1
+            span[3][at] += 1
+            if at is not None:
+                span[0] = at if span[0] is None else min(span[0], at)
+                span[1] = at if span[1] is None else max(span[1], at)
         return places, rows
 
-    def spans(places, key, splits):
-        return [span for other, span in places.get(key, {}).items() if not splits or not other or splits == other]
+    def found(places, key, splits, at, beside):
+        """Whether the value stands in an earlier row, a later one, another of the same time, and one whose time
+        or the row's own is not known. `beside` is 1 where the row itself is among them."""
+        spans = [span for other, span in places.get(key, {}).items() if not splits or not other or splits == other]
+        if at is None:
+            return False, False, False, sum(span[2] for span in spans) > beside
+        rows = lambda place: sum((span[0] == place) if span[3] is None else span[3][place] for span in spans)
+        timed = [span for span in spans if span[0] is not None]
+        return (any(span[0] < at for span in timed), any(span[1] > at for span in timed), rows(at) > beside,
+                rows(None) > 0)
 
     own, _rows = stand(region.cells[column]) if wanted else ({}, {})
-    elsewhere, repeated = set(), 0
+    elsewhere, repeated, twin = set(), 0, 0
     for index, key, splits in sought:
-        found, at = spans(own, key, splits), place(index)
-        earlier = any(first < at for first, _last in found)
-        repeated += earlier
-        if earlier or any(last > at for _first, last in found):
+        stands = found(own, key, splits, moments[index], 1)
+        repeated, twin = repeated + stands[0], twin + stands[2]
+        if any(stands):
             elsewhere.add(index)
+    others = [other for other in sorted(region.cells) if other != column]
+    searched = [other for other in others if wanted and (columns is None or other in columns)
+                and region.decided.get(other) not in _NO_NUMBER_USES]
     hits = []
-    for other in sorted(region.cells if columns is None else set(columns) & set(region.cells)):
-        if other == column or not wanted or region.decided.get(other) in _NO_NUMBER_USES:
-            continue
+    for other in searched:
         places, rows = stand(region.cells[other])
-        same = earlier = later = cells = 0
-        values, example = set(), None
+        same, counts, cells, values, example = 0, [0, 0, 0, 0], 0, set(), None
         for index, key, splits in sought if places else ():
-            found, at = spans(places, key, splits), place(index)
-            if not found:
+            at = rows.get(index)
+            beside = int(bool(at and at[0] == key and (not splits or not at[1] or splits == at[1])))
+            stands = found(places, key, splits, moments[index], beside)
+            if not beside and not any(stands):
                 continue
-            beside = rows.get(index)
-            same += bool(beside and beside[0] == key and (not splits or not beside[1] or splits == beside[1]))
-            earlier += any(first < at for first, _last in found)
-            later += any(last > at for _first, last in found)
+            same += beside
+            counts = [count + stand for count, stand in zip(counts, stands)]
             cells, example = cells + 1, index if example is None else example
             values.add(key)
             elsewhere.add(index)
         if cells:
-            hits.append((cells, other, same, earlier, later, len(values), example))
+            hits.append((cells, other, same, counts, len(values), example))
     hits.sort(key=lambda hit: (-hit[0], hit[1]))
-    left, alone = written - len(sought), len(sought) - len(elsewhere)
-    order = {True: "先后按时间（本表由新到旧）", False: "先后按时间（本表由旧到新）", None: "先后按行序（时间先后不明）"}[newest]
+    shapes = Counter(_shape(key[1]) for _index, key, _splits in sought)
+    chances = [_by_chance(shapes, region.cells[hit[1]]) for hit in hits[:MAX_ITEMS]]
+    left, alone, skipped = written - len(sought), len(sought) - len(elsewhere), len(others) - len(searched)
     head = (f"{_name(region, column, asked)}共{total}行：有值{written}，空{total - written}。可比号码{len(sought)}格、"
-            f"不同{len(wanted)}个" + (f"，另{left}格为短号、文字、日期、金额或掩码等，不比" if left else "") + f"。{order}")
-    parts = [f"；{_name(region, other, asked)}同行{same}、较早行{earlier}、较晚行{later}（{values}个号码）"
-             for _cells, other, same, earlier, later, values, _example in hits]
-    text, cut, shown = _fit(head, parts, lambda dropped: (f"；另{dropped}列有相同值未列" if dropped else "")
-                            + ("" if hits or not wanted else "；其他列都没有这些号码")
-                            + (f"；本列较早行已有{repeated}，别处都没有{alone}" if wanted else "") + "。", SHORT)
+            f"不同{len(wanted)}个" + (f"，另{left}格为短号、文字、日期、金额或掩码等，不比" if left else "")
+            + ("。先后按行序（时间先后不明）" if newest is None else "。先后按各行时间"))
+    parts = [f"；{_name(region, other, asked)}同行{same}、较早行{earlier}、较晚行{later}"
+             + (f"、同一时刻别行{tied}" if tied else "") + (f"、时间不明{untimed}" if untimed else "")
+             + f"（{values}个号码" + (f"，按位数偶然约{chance}" if chance else "") + "）"
+             for (_cells, other, same, (earlier, later, tied, untimed), values, _example), chance in zip(hits, chances)]
+    dropped_hits = len(hits) - len(parts)
+    none = "" if hits or not wanted else "；可查的列都没有这些号码" if searched else "；没有可查的列"
+    own_text = (f"；本列较早行已有{repeated}" + (f"、同一时刻别行{twin}" if twin else "")
+                + f"，本列别行和可查的列都没有{alone}" + (f"；另{skipped}列未查" if skipped else "")) if wanted else ""
+    text, cut, shown = _fit(head, parts, lambda dropped: (
+        f"；另{dropped + dropped_hits}列有相同值未列" if dropped + dropped_hits else "") + none + own_text + "。", SHORT)
     numbers = {"rows": total, "nonempty": written, "empty": total - written, "compared": len(sought),
-               "distinct": len(wanted), "not_compared": left, "own_earlier": repeated, "nowhere_else": alone,
-               "columns_hit": len(hits), "listed": shown}
-    if newest is not None:
-        numbers["newest_first"] = int(newest)
+               "distinct": len(wanted), "not_compared": left, "own_earlier": repeated, "own_tied": twin,
+               "nowhere_else": alone, "columns_hit": len(hits), "not_searched": skipped if wanted else len(others),
+               "listed": shown}
     cited = [(region.member_path, region.header_row, column)]
-    for number, (_cells, other, same, earlier, later, values, example) in enumerate(hits[:shown], 1):
-        numbers.update({f"hit{number}_column": other, f"hit{number}_same": same, f"hit{number}_earlier": earlier,
-                        f"hit{number}_later": later, f"hit{number}_values": values})
+    for number, (hit, chance) in enumerate(zip(hits[:shown], chances), 1):
+        cells, other, same, (earlier, later, tied, untimed), values, example = hit
+        numbers.update({f"hit{number}_column": other, f"hit{number}_cells": cells, f"hit{number}_same": same,
+                        f"hit{number}_earlier": earlier, f"hit{number}_later": later, f"hit{number}_tied": tied,
+                        f"hit{number}_untimed": untimed, f"hit{number}_values": values,
+                        f"hit{number}_by_chance": chance})
         cited += [(region.member_path, region.header_row, other), (region.member_path, region.rows[example], column)]
-    return Finding(text, numbers, tuple(dict.fromkeys(cited)), cut)
+    return Finding(text, numbers, tuple(dict.fromkeys(cited)), cut or dropped_hits > 0)
 
 
 def number_run(region, column, *, asked=None, columns=None):
-    """How the column's numbers run from row to row, oldest first where the rows' times say which way they are
-    sorted: rising, by exactly one, equal, falling; repeated next to each other or apart; and whether they rise by
-    one within the rows that share a value of another column of `columns`. Whole numbers are compared, whatever
-    their length. No value is shown."""
+    """How the column's numbers run from row to row, oldest first as `_moments` places the rows: rising, by exactly
+    one, equal, falling; repeated next to each other or apart; and whether they rise by one within the rows that
+    share a value of another column of `columns`. A step between rows of one time has no direction: it is counted
+    apart, as the file writes the two rows. Whole numbers are compared, whatever their length. No value is shown."""
     column = _column(region, column)
-    total, newest = len(region.rows), _newest_first(region)
-    run, written = [], 0
+    total, (moments, newest) = len(region.rows), _moments(region)
+    run, written, untimed = [], 0, 0
     for index, text in enumerate(region.cells[column]):
         if _blank(text):
             continue
         written += 1
         bare = unicodedata.normalize("NFKC", str(text)).strip()
         if len(bare) <= _RUN_DIGITS and _DIGITS.fullmatch(bare):
-            run.append((index, int(bare)))
-    if newest:
-        run.reverse()
-    greater = one = equal = smaller = less = apart = 0
+            if moments[index] is None:
+                untimed += 1
+            else:
+                run.append((moments[index], index, int(bare)))
+    digits = len(run) + untimed
+    # Rows of one time stay next to each other as the file has them, read the way the table is sorted.
+    run.sort(key=lambda item: (item[0], -item[1] if newest else item[1]))
+    greater = one = equal = smaller = less = apart = tied = 0
+    beside = Counter()  # The differences of the steps within one time, in the order of the file.
     seen, before = set(), None
-    for _index, value in run:
+    for moment, _index, value in run:
         if before is not None:
-            greater += value > before
-            one += value == before + 1
-            equal += value == before
-            smaller += value < before
-            less += value == before - 1
-        apart += value in seen and value != before
+            step = value - before[1]
+            if before[0] == moment:
+                tied += 1
+                beside[max(-2, min(2, -step if newest else step))] += 1
+            else:
+                greater += step > 0
+                one += step == 1
+                equal += step == 0
+                smaller += step < 0
+                less += step == -1
+        apart += value in seen and value != before[1]
         seen.add(value)
-        before = value
-    steps, groups = max(len(run) - 1, 0), []
-    for other in sorted(region.cells if columns is None else set(columns) & set(region.cells)):
-        if other == column or not steps or region.decided.get(other) in _MONEY_USES:
+        before = moment, value
+    steps = greater + equal + smaller
+    others = [other for other in sorted(region.cells) if other != column]
+    usable, groups = 0, []
+    for other in others if run else ():
+        if columns is not None and other not in columns or region.decided.get(other) in _MONEY_USES:
             continue
-        cells, last, inside, rising = region.cells[other], {}, 0, 0
-        for index, value in run:
+        cells, last, inside, rising, within, up, down = region.cells[other], {}, 0, 0, 0, 0, 0
+        for moment, index, value in run:
             if _blank(cells[index]):
                 continue
             key = cells[index].strip()
             if key in last:
-                inside += 1
-                rising += value == last[key] + 1
-            elif 2 * (len(last) + 1) > len(run):
-                break  # More different values than half the rows: no group.
-            last[key] = value
+                step = value - last[key][1]
+                if last[key][0] == moment:
+                    within += 1
+                    up += step == (-1 if newest else 1)
+                    down += step == (1 if newest else -1)
+                else:
+                    inside += 1
+                    rising += step == 1
+            elif (_GROUP_STEPS + 1) * (len(last) + 1) > len(run):
+                break  # Too many different values for `_GROUP_STEPS` steps to a group.
+            last[key] = moment, value
         else:
+            covered, explained = inside + within, rising + max(up, down)
+            if len(last) < 2 or covered < _GROUP_STEPS * len(last) or 2 * covered < steps + tied:
+                continue
+            usable += 1
             # Only where the groups run closer than the whole table does.
-            if len(last) >= 2 and rising * steps > one * inside:
-                groups.append((rising / inside, inside, other, rising, len(last)))
-    groups.sort(key=lambda group: (-group[0], -group[1], group[2]))
-    order = {True: "按时间由旧到新（本表由新到旧，已倒读）", False: "按时间由旧到新", None: "按行序（时间先后不明）"}[newest]
-    head = (f"{_name(region, column, asked)}共{total}行：纯数字{len(run)}，其他{written - len(run)}，空{total - written}。{order}"
+            if explained * (steps + tied) > (one + max(beside[1], beside[-1])) * covered:
+                groups.append((explained, covered, other, len(last), inside, rising, within, up, down))
+    groups.sort(key=lambda group: (-group[0], group[1], group[2]))
+    skipped = len(others) - usable
+    order = "按行序（时间先后不明）" if newest is None else f"按时间由旧到新{'（本表由新到旧，已倒读）' if newest else ''}"
+    head = (f"{_name(region, column, asked)}共{total}行：纯数字{digits}，其他{written - digits}，空{total - written}。{order}"
             f"相邻{steps}步：变大{greater}（恰大1的{one}），相同{equal}，变小{smaller}" + (f"（恰小1的{less}）" if less else "")
-            + f"；隔开再现{apart}")
+            + (f"；同一时刻内另{tied}步按行序：变大{beside[1] + beside[2]}（恰大1的{beside[1]}），相同{beside[0]}，"
+               f"变小{beside[-1] + beside[-2]}（恰小1的{beside[-1]}）" if tied else "")
+            + (f"；{untimed}格无时间未计" if untimed else "") + f"；隔开再现{apart}")
     parts = [f"；按{_name(region, other, asked)}分{count}组，组内{inside}步恰大1的{rising}"
-             for _share, inside, other, rising, count in groups[:_RUN_GROUPS]]
-    text, cut, shown = _fit(head, parts, lambda dropped: (f"；另{dropped}种分组未列" if dropped else "") + (
-        "；按其他列分组都不更连续" if steps and not groups else "") + "。", SHORT)
-    numbers = {"rows": total, "nonempty": written, "digits_only": len(run), "steps": steps, "greater": greater,
-               "by_one": one, "equal": equal, "smaller": smaller, "down_by_one": less, "apart": apart}
+             + (f"，同一时刻{within}步恰大1的{up}、恰小1的{down}" if within else "")
+             for _explained, _covered, other, count, inside, rising, within, up, down in groups[:_RUN_GROUPS]]
+    none = "" if groups or not steps + tied else "；按可查的列分组都不更连续" if usable else "；没有可用来分组的列"
+    tail = f"；另{skipped}列未用来分组" if skipped and steps + tied else ""
+    text, cut, shown = _fit(head, parts, lambda dropped: (f"；另{dropped}种分组未列" if dropped else "")
+                            + none + tail + "。", SHORT)
+    numbers = {"rows": total, "nonempty": written, "digits_only": digits, "steps": steps, "greater": greater,
+               "by_one": one, "equal": equal, "smaller": smaller, "down_by_one": less, "apart": apart,
+               "tied_steps": tied, "tied_by_one": beside[1], "tied_down_by_one": beside[-1], "untimed": untimed,
+               "not_grouped": skipped}
     if newest is not None:
         numbers["newest_first"] = int(newest)
     cited = [(region.member_path, region.header_row, column)]
-    for number, (_share, inside, other, rising, count) in enumerate(groups[:shown], 1):
+    for number, (_explained, _covered, other, count, inside, rising, within, up, down) in enumerate(groups[:shown], 1):
         numbers.update({f"group{number}_column": other, f"group{number}_groups": count, f"group{number}_steps": inside,
-                        f"group{number}_by_one": rising})
+                        f"group{number}_by_one": rising, f"group{number}_tied": within,
+                        f"group{number}_tied_by_one": up, f"group{number}_tied_down_by_one": down})
         cited.append((region.member_path, region.header_row, other))
     return Finding(text, numbers, tuple(cited), cut)
 

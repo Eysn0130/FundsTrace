@@ -214,7 +214,8 @@ def test_the_reasons_are_registered():
 def test_host_tools_bind_the_question_and_refuse_targets_outside_it(tools):
     found, schemas, reads = tools
     offered = as_review_tools(found, {**schemas, "compare_columns": None}, BINDING)
-    assert [tool.name for tool in offered] == ["column_profile", "declarations", "direction_balance"]
+    assert [tool.name for tool in offered] == ["column_profile", "declarations", "direction_balance", "value_places",
+                                               "number_run"]
     profile = offered[0]
     assert profile.input_schema == schemas["column_profile"] and profile.description
     text, summary = profile.run({"column": 5})

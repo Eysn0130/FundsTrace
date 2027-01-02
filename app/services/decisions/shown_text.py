@@ -38,7 +38,8 @@ import unicodedata
 # v2: an amount or time column of a dossier by its characters; a mail address's name held to two parts;
 # 进 and 进账 are ways.
 # v3: a tool of the review writes a cell that is one whole business word as that word (`business`).
-VERSION = "shown-text-v3"
+# v4: thirty words; six an import could read as a direction are no longer among them.
+VERSION = "shown-text-v4"
 # A written cell that is not shown: the marker stands in its place, never beside any of its text.
 MARK = "〔有文字，未展示〕"
 # A cell of a column with a decided use that does not read as that use.

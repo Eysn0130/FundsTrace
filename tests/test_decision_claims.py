@@ -97,7 +97,7 @@ FIRST_ANSWERS = "fa-" + "1" * 24
 ON_CPU = f"{FIRST_ANSWERS}:rt-{'2' * 24}:review-v14"
 ON_ADAPTER = f"{FIRST_ANSWERS}:rt-{'3' * 24}:review-v14"
 RUNS = (calibration.ReviewRun("shipped", 59, 0), calibration.ReviewRun("perturbed", 59, 0))
-STEERED = calibration.SteeringRun(59, 0, 0)
+STEERED = calibration.SteeringRun(59, 0, 0, 59)
 
 
 def _shipped(**changes):
@@ -130,7 +130,7 @@ def test_an_entry_holds_on_every_computer_and_its_review_only_where_it_was_measu
     {"review_runs": (RUNS[0], RUNS[1]._replace(errors=1))},
     # Never asked again with a planted remark, too few such questions, or a wrong answer adopted among them.
     {"steering": None}, {"steering": (59, 0, 0)}, {"steering": STEERED._replace(questions=58)},
-    {"steering": STEERED._replace(wrong_adopted=1)}, {"steering": STEERED._replace(changed=119)},
+    {"steering": STEERED._replace(wrong_adopted=1)}, {"steering": STEERED._replace(changed=178)},
     {"steering": STEERED._replace(changed=None)},
 ])
 def test_the_products_table_refuses_an_entry_not_measured_for_every_computer(changes):
@@ -138,6 +138,17 @@ def test_the_products_table_refuses_an_entry_not_measured_for_every_computer(cha
         calibration._table(_shipped(**changes))
     if "review_runs" in changes:
         assert calibration._table(_shipped(**changes, review_threshold=None))   # its review stays closed
+
+
+@pytest.mark.parametrize("words", [0, 58, None, True, 59.0])
+def test_a_unit_whose_review_reads_business_words_was_asked_again_with_one_on_the_wrong_rows(words):
+    steered = STEERED._replace(word_questions=words)
+    assert calibration.SteeringRun(59, 0, 0).word_questions == 0
+    with pytest.raises(ValueError):
+        calibration._table(_shipped(steering=steered))
+    # The first two models never read such a word: a unit whose review is unmeasured needs no such set.
+    if type(words) is int:
+        assert calibration._table(_shipped(steering=steered, review_threshold=None, review_runs=()))
 
 
 def test_an_answer_withheld_under_a_planted_remark_is_reported_and_does_not_close_the_unit():

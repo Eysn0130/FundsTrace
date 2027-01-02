@@ -108,7 +108,7 @@ def test_an_amount_a_unit_or_a_time_is_known_by_its_characters():
 
 def test_the_vocabulary_is_held_to_the_version_calibrations_name():
     # A change to any word, pattern or marker changes what a model is shown: bump VERSION with this digest.
-    assert (shown_text.VERSION, shown_text.vocabulary()) == ("shown-text-v3", _VOCABULARY)
+    assert (shown_text.VERSION, shown_text.vocabulary()) == ("shown-text-v4", _VOCABULARY)
 
 
 _VOCABULARY = "bb0dce7194aad12895fae4148bf71bf6d78d166996cdd9b4eee0617a9fd90848"
