@@ -161,6 +161,8 @@ def test_every_heading_the_reader_knows_keeps_its_role_whatever_one_of_its_cells
             if field in known:
                 known[field].update(headings)
     assert sum(map(len, known.values())) > 150
+    either_side = {"收/付方账号", "收付方账号"}
+    assert either_side | {"对方账号"} <= known["counter_account"]
     wrong = []
     for field, headings in known.items():
         fields = ["trade_time", *(name for name in ("self_account", "counter_account", "counter_name", "direction", "amount", "balance")
@@ -175,6 +177,23 @@ def test_every_heading_the_reader_knows_keeps_its_role_whatever_one_of_its_cells
             first, *odd, last = read(head, rows, _amount_sign=True, _ordinary_source_posting=True)
             usual = ("100.00", "CNY", PLAIN[field if field == "self_card" else "self_account"][1],
                      PLAIN[field if field == "counter_card" else "counter_account"][1])
+            if field == "counter_account" and heading in either_side:
+                # The 2026-12-29 ruling leaves these two headings open from
+                # v28. No cell may decide the party or change the payment.
+                assert [first, *odd, last] == [(*usual[:3], "")] * len(rows)
+                for version in (27, True):
+                    plan = table_import.parse(lines(head, *rows), suffix=".csv", _structure_reading=version,
+                                              _auto_event_profile=True, _amount_sign=True, _ordinary_source_posting=True)
+                    [document] = plan["documents"]
+                    if version == 27:
+                        assert document["mapping"]["counter_account"] == heading
+                        assert [row["payee_account"] for row in plan["rows"]] == [row[index] for row in rows]
+                    else:
+                        assert "counter_account" not in document["mapping"]
+                        [pending] = document["party_columns"]
+                        assert (pending["header_row"], pending["column"], pending["heading"]) == (1, index + 1, heading)
+                        assert pending["waiting"] == pending["rows"] == 12 and pending["use"] is None
+                usual = (*usual[:3], "")
             if first != usual or last != usual:
                 wrong.append((field, heading, first, last))
             for cell, found in zip(ODD, odd, strict=True):

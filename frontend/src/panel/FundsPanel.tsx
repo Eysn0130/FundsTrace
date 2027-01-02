@@ -1,12 +1,16 @@
 import { useEffect, useState, useRef, useCallback, type FormEvent, type ReactNode } from 'react';
 import type { CaseStats, Flow, FlowPage, ImportSession } from '../../../contracts/api-v1';
-import { formatMoney, displayTime } from '../lib/format';
+import { formatMoney, displayTime, displayTimeBound, displayTradeTime } from '../lib/format';
+import { certainPart, comparing, nextLook, OpenPart } from '../lib/certainty';
 import { Modal } from '../components/Modal';
 import { ImportDialog } from '../features/ImportDialog';
+import { unreadText } from '../features/ImportDetails';
 import { ImportHistoryDialog } from '../features/ImportHistoryDialog';
+import { RowDirectionsDialog } from '../features/RowDirections';
+import { CurrencyQuestionsDialog } from '../features/CurrencyQuestions';
 import { FlowSources } from '../features/FlowSources';
 import { FUNDS_PANEL_VERSION, type FundsPanelHostV1, type FundsPanelSessionV1 } from './host';
-import { linkAbortSignal, runUnlessAborted } from './cancellation';
+import { linkAbortSignal, runUnlessAborted, waitForNextPoll } from './cancellation';
 import { FeedbackBoundary, type FundsFeedbackPort } from '../feedback/Feedback';
 
 
@@ -20,10 +24,12 @@ const compact = ({ account, kw, page, ...rest }: Filters): Filters => ({ account
 /** The service's own name for records that state no currency. */
 const UNMARKED = '__none__';
 /** Totals a newer service reports with the case; an older one leaves them out and their cells stay away. */
-type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_groups?: ReadonlyArray<{ currency: string; count: number }> | null; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
+type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_groups?: ReadonlyArray<{ currency: string; count: number }> | null; undecided_rows?: ReadonlyArray<{ currency: string; count: number; amount: string | null }>; answered_rows?: number; currency_files?: { waiting: number; answered: number } | null; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
 const emptyFilters: Filters = { account: '', kw: '', page: 1 };
 export type FundsQueryDraft = Readonly<{ filters: Filters; account: string; keyword: string; range?: Range; currencies?: readonly string[] }>;
 type WorkspacePresentation = { initialDraft?: FundsQueryDraft; onDraftChange?: (draft: FundsQueryDraft) => void; caseActions?: ReactNode; retained?: boolean; navigationPending?: boolean; openImportRequest?: { importId: string; sequence: number }; importSettlement?: { importId: string; sequence: number } };
+
+const waits = (stats: DenseStats | CaseStats | null) => !!stats?.ledgers_pending || comparing(stats?.certainty);
 
 export function FundsPanel({ host, workspace, feedback, active = true, revision = 0 }: { host: FundsPanelHostV1; workspace?: WorkspacePresentation; feedback?: FundsFeedbackPort; active?: boolean; revision?: number }) {
   const session = host.session;
@@ -48,6 +54,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const { context, client, actions } = session;
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  const [refused, setRefused] = useState(false);
   const [ledgerRead, setLedgerRead] = useState<{ stats: DenseStats; page: FlowPage; revision: number } | null>(null);
   const { stats, page } = ledgerRead?.revision === revision ? ledgerRead : { stats: null, page: null };
   const [loading, setLoading] = useState(false);
@@ -66,6 +73,19 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const [selectedFlow, setSelectedFlow] = useState<Flow | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [directionsOpen, setDirectionsOpen] = useState(false);
+  const [currenciesOpen, setCurrenciesOpen] = useState(false);
+  const currenciesLink = useRef<HTMLButtonElement>(null), currenciesLeft = useRef(false);
+  const directionsLink = useRef<HTMLButtonElement>(null), directionsLeft = useRef(false);
+  // An answer reads the case again, so the control the dialog was opened from is a new one when it closes.
+  useEffect(() => {
+    if (directionsOpen) directionsLeft.current = true;
+    else if (directionsLeft.current && stats) { directionsLeft.current = false; directionsLink.current?.focus({ preventScroll: true }); }
+  }, [directionsOpen, stats]);
+  useEffect(() => {
+    if (currenciesOpen) currenciesLeft.current = true;
+    else if (currenciesLeft.current && stats) { currenciesLeft.current = false; currenciesLink.current?.focus({ preventScroll: true }); }
+  }, [currenciesOpen, stats]);
   const [historyImportId, setHistoryImportId] = useState<string | undefined>();
   const [resumeSession, setResumeSession] = useState<ImportSession | undefined>();
   const [returnToHistory, setReturnToHistory] = useState(false);
@@ -88,7 +108,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     const controller = new AbortController(); let live = true, correctingPage = false;
     const unlink = linkAbortSignal(session.signal, controller);
     if (controller.signal.aborted) return unlink;
-    setLedgerRead(null); setSelectedFlow(null); setLoading(true); setError('');
+    setLedgerRead(null); setSelectedFlow(null); setLoading(true); setError(''); setRefused(false);
     // The two endpoints can straddle a commit. Retry the submitted pair,
     // never an edited draft or just the response that happened to finish first.
     const read = async () => {
@@ -117,10 +137,36 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       }
       throw new Error('案件汇总与流水修订不一致，请重新加载。');
     };
-    void read().catch(reason => { if (live && !controller.signal.aborted && reason.name !== 'AbortError') setError(reason.message); })
-      .finally(() => { if (live && !controller.signal.aborted && !correctingPage) setLoading(false); });
+    void read().catch(reason => {
+      if (!live || controller.signal.aborted || reason.name === 'AbortError') return;
+      setError(reason.message); setRefused(reason.code === 'case_waits');
+    }).finally(() => { if (live && !controller.signal.aborted && !correctingPage) setLoading(false); });
     return () => { live = false; unlink(); controller.abort(); };
   }, [client, context.caseId, filters, reload, session.signal, active, revision]);
+  // While the service still compares the books, the figures and the files to be checked again change by themselves. Only the
+  // summary is asked for; the page is read again once its figures are others or it has settled, and not under an open
+  // dialog. A page refused meanwhile is read again in the same way.
+  const settling = active && (refused || waits(stats)) && !selectedFlow && !directionsOpen && !currenciesOpen && !importOpen && !historyOpen;
+  useEffect(() => {
+    if (!settling) return;
+    const controller = new AbortController();
+    const unlink = linkAbortSignal(session.signal, controller);
+    const watch = async () => {
+      let shown = stats?.analysis_revision;
+      for (let turn = 0; ; turn++) {
+        await waitForNextPoll(nextLook(turn), controller.signal);
+        try {
+          const next = await runUnlessAborted(controller.signal, () => client.stats(controller.signal));
+          if (controller.signal.aborted) return;
+          if (next.case_id !== context.caseId) continue;
+          shown ??= next.analysis_revision;
+          if (!waits(next) || next.analysis_revision !== shown) { setReload(value => value + 1); return; }
+        } catch { if (controller.signal.aborted) return; /* The next turn asks again. */ }
+      }
+    };
+    void watch().catch(() => { /* The session or the page ended. */ });
+    return () => { unlink(); controller.abort(); };
+  }, [settling, stats?.analysis_revision, client, context.caseId, session.signal]);
   useEffect(() => {
     if (ledger.current) ledger.current.scrollTop = 0;
   }, [filters]);
@@ -170,12 +216,20 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     finally { if (!signal.aborted) setGraphBusy(false); }
   };
   const totals = stats?.amount_totals || [];
+  // The main figures are what is certain; what a question may take away stands beside them.
+  const certain = certainPart(stats?.certainty), listed = certainPart(page?.certainty);
+  const sums = certain?.amount_totals ?? totals;
   const count = (value: number) => value.toLocaleString('zh-CN');
   const currencyCount = (currency: string | null) => stats?.currency_counts?.find(item => item.currency === (currency ?? ''))?.count;
   const cover = stats?.import_coverage;
-  const coverage = cover ? [['未解读', cover.unresolved_records], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
+  const coverage = cover ? [['未解读', cover.unresolved_records - (cover.unread_file_records ?? 0)], ['非资金', cover.non_monetary_records], ['已撤销', (cover.cancelled_records ?? 0) + (cover.reversed_records ?? 0)], ['未成功', cover.failed_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
     .filter((item): item is [string, number] => Number(item[1]) > 0).map(([label, value]) => `${label} ${count(value)}`) : [];
-  const ledgerNotes = !!page?.items.some(row => row.source_ledger);
+  const unread = unreadText(cover?.unread_files, cover?.unread_sheets);
+  // What the list holds beside the payments counted, so that its number follows from theirs.
+  const aside = stats?.source_ledger;
+  const listedAside = ([['已匹配抵销', aside?.paired_count], ['零额', aside?.zero_count], ['资金影响未确定', aside?.unknown_effect_count]] as const)
+    .map(([label, value]) => value ? ` · ${label} ${count(value)} 条` : '').join('');
+  const ledgerNotes = !!page?.items.some(bookNote);
   if (page?.cnt != null) ranged.current = true;
   const appliedRange = rangeOf(filters);
   const edited = filters.account !== accountDraft.trim() || filters.kw !== keywordDraft.trim()
@@ -237,21 +291,27 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setReload(value => value + 1)}>重新加载</button></div>}
       {graphError && <div role="alert" className="error-banner">{graphError}</div>}
       <section className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}>
-        <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(stats.flows)} 笔` : '—'}</strong>
-          {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}</small>}</div>
+        <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(certain?.cnt ?? stats.flows)} 笔` : '—'}</strong>
+          {stats?.flows != null && <OpenPart certainty={stats.certainty} amounts={false} />}
+          {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}{listedAside}</small>}</div>
         <div><span>涉及账户</span><strong>{stats ? count(stats.accounts) : '—'}</strong>
           {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
-          {coverage.length > 0 && <small>{coverage.join(' · ')}</small>}</div>
-        {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong></div>}
-        {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
-        <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
+          {(unread || coverage.length > 0) && <small>{unread && <span className="files-unread">{unread}</span>}{unread && coverage.length > 0 && ' · '}{coverage.join(' · ')}</small>}</div>
+        {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong>
+          {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.counted_rows || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
+            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || (stats.counted_rows ? '' : ' 0')}{!!stats.counted_rows && `${stats.undecided_rows?.length ? '，' : ' '}已计入 ${count(stats.counted_rows)} 条`}</button>}
+          {!!client.currencyQuestions && !!stats.currency_files && <button ref={currenciesLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setCurrenciesOpen(true)}>
+            币种待定 {count(stats.currency_files.waiting)} 组</button>}</div>}
+        {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}
+        {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTimeBound(stats.tmin)} – {displayTimeBound(stats.tmax)}</strong></div>}
+        <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !sums.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : sums.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{(certain ? 'count' in total ? total.count : null : currencyCount(total.currency)) != null && <small className="currency-count">{count((certain ? (total as { count?: number }).count : currencyCount(total.currency))!)} 笔</small>}</span>)}</strong><OpenPart certainty={stats?.certainty} /></div>
       </section>
       {!!stats?.event_summary?.conflict_entries && <p className="source-note">{stats.event_summary.conflict_entries} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在导入记录中核对原行与原值。</p>}
       <section className="transactions" aria-label="流水明细" data-columns={fullColumns ? 'all' : 'compact'}>
         <div className="table-heading">
           <h2>交易明细 <span>{page?.total.toLocaleString('zh-CN') ?? '—'}</span></h2>
-          {applied && page?.cnt != null && <p className="scope-facts" aria-label="筛选范围合计"><span>{count(page.cnt)} 笔</span>{(page.amount_totals ?? []).map(total => <span key={total.currency ?? ''} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}</p>}
+          {applied && page?.cnt != null && <p className="scope-facts" aria-label="筛选范围合计"><span>{count(listed?.cnt ?? page.cnt)} 笔</span>{(listed?.amount_totals ?? page.amount_totals ?? []).map(total => <span key={total.currency ?? ''} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}<OpenPart certainty={page.certainty} /></p>}
           {ranged.current && columnsButton}
           <form className={ranged.current ? "filters ranged" : "filters"} role="search" aria-label="筛选流水" onSubmit={search}>
             <label><span className="sr-only">账号筛选</span><input ref={accountInput} aria-label="账号筛选" placeholder="付款或收款账号" value={accountDraft} onChange={event => setAccountDraft(event.target.value)} /></label>
@@ -283,19 +343,19 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               if ((event.target as Element).closest('button') || event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
               setSelectedFlow(row);
             }}>
-              <td className="mono time-cell">{displayTime(row.trade_time)}</td>
+              <td className="mono time-cell">{displayTradeTime(row)}</td>
               <td className="party-cell" title={row.payer_name}>{row.payer_name || '未标注户名'}</td>
               <td className="mono account-cell" title={row.payer_display_account || row.payer_account}>{row.payer_display_account || row.payer_account}</td>
               <td className="flow-arrow">{row.source_ledger?.direction === 'unknown' ? <span aria-label="方向未提供">—</span> : <span aria-label="付给">→</span>}</td>
               <td className="party-cell" title={row.payee_name}>{row.payee_name || '未标注户名'}</td>
               <td className="mono account-cell" title={row.payee_display_account || row.payee_account}>{row.payee_display_account || row.payee_account}</td>
               <td className="align-right mono balance-cell">{row.balance == null ? '' : formatMoney(row.balance)}</td>
-              <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
+              <td className="summary-cell"><span title={summaryOf(row)}>{summaryOf(row)}</span></td>
               <td className="extra-column">{row.channel}</td>
               <td className="mono extra-column" title={row.trade_no}>{row.trade_no}</td>
               <td className="extra-column">{row.payer_bank}</td><td className="extra-column">{row.payee_bank}</td>
-              {ledgerNotes && <td className="ledger-source" title={sourceLedgerText(row)}>{sourceLedgerText(row)}</td>}
-              <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
+              {ledgerNotes && <td className="ledger-source" title={bookNote(row)}>{bookNote(row)}</td>}
+              <td className="align-right money-cell mono">{row.undecided && <span className="undecided-dot" role="img" aria-label="待认定" title="待认定" />}<span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
               <td><button className="row-action" aria-haspopup="dialog" aria-label={'核对流水 ' + (row.trade_no || row.id)} onClick={() => setSelectedFlow(row)}>核对</button></td>
             </tr>)}</tbody>
           </table>
@@ -306,6 +366,8 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     </section>
     {active && historyOpen && <ImportHistoryDialog key={JSON.stringify([historyImportId, revision])} target={context} client={client} scopeSignal={session.signal} importId={historyImportId} actions={actions} onShowAll={openHistory} onClose={() => { setHistoryOpen(false); setHistoryImportId(undefined); setReload(value => value + 1); }} onOpen={session => { setImportOpen(true); setResumeSession(session); setReturnToHistory(true); setHistoryOpen(false); }} />}
     {importOpen && <ImportDialog key={resumeSession?.import_id ?? 'new'} target={context} client={client} scopeSignal={session.signal} resume={resumeSession} settlementHint={workspace?.importSettlement} actions={actions} active={active} onClose={closeImport} onImported={() => setReload(value => value + 1)} onOpenImport={openOriginalImport} onOpenNewImport={openImport} />}
+    {active && currenciesOpen && <CurrencyQuestionsDialog client={client} scopeSignal={session.signal} onSettled={() => setReload(value => value + 1)} onClose={() => setCurrenciesOpen(false)} />}
+    {active && directionsOpen && <RowDirectionsDialog client={client} scopeSignal={session.signal} onSettled={() => setReload(value => value + 1)} onClose={() => setDirectionsOpen(false)} />}
     {active && page && selectedFlow && <Modal title="流水核对" className="modal verification-dialog" onClose={() => setSelectedFlow(null)}>
       <FlowDetails row={selectedFlow} caseName={context.name} />
       <FlowSources key={`${selectedFlow.case_id}:${selectedFlow.id}`} caseId={selectedFlow.case_id} flowId={selectedFlow.id} client={client} scopeSignal={session.signal} actions={actions} />
@@ -314,6 +376,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   </>;
 }
 
+/** The summary, then what the original writes in a remark column of its own (备注：…). */
+const summaryOf = (row: Flow) => [row.summary, row.source_remarks].filter(Boolean).join('；');
+
 function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
   const field = (label: string, value: string | null | undefined, mono = false) =>
     <div><dt>{label}</dt><dd className={mono ? 'mono' : undefined}>{value || '—'}</dd></div>;
@@ -321,7 +386,7 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
   return <div className="verification-content">
     <dl className="flow-details flow-facts" aria-label="金额与时间">
       {field('交易金额', formatMoney(row.amount) + ' ' + (row.currency || '未标注币种'), true)}
-      {field('交易时间', displayTime(row.trade_time), true)}
+      {field('交易时间', displayTradeTime(row), true)}
       {field('交易后余额', balance, row.balance != null)}
       {row.trade_time_utc ? field('UTC瞬间', displayTime(row.trade_time_utc), true) : field('时间依据', '来源未标明时区')}
       {row.trade_time_utc && field('来源偏移', row.trade_time_offset, true)}
@@ -335,8 +400,9 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
       {field('来源收款标识', row.raw_payee_account || row.payee_account, true)}
     </dl>
     <dl className="flow-details" aria-label="流水与批次">
-      {row.source_ledger && <div className="ledger-context"><dt>来源记账</dt><dd>{sourceLedgerText(row)}</dd></div>}
+      {bookNote(row) && <div className="ledger-context"><dt>来源记账</dt><dd>{bookNote(row)}</dd></div>}
       {field('摘要', row.summary)}
+      {row.source_remarks && field('原件备注', row.source_remarks)}
       {field('渠道', row.channel)}
       {field('所属案件', caseName)}
       {field('交易流水号', row.trade_no, true)}
@@ -344,6 +410,13 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
       {field('批次 ID', row.batch_id, true)}
     </dl>
   </div>;
+}
+
+/** Why a listed row is not counted on its own: the second side of a payment (worded as in static/app.js), or a source
+ *  posting without a counted amount. */
+function bookNote(row: Flow) {
+  if (row.mirror_role === 'folded') return row.mirror_peer_id ? '对侧账本记录，与另一行为同一笔' : '与对侧账本的几笔整组对应';
+  return row.same_side_role === 'folded' ? '与另一行为同一笔' : sourceLedgerText(row);
 }
 
 function sourceLedgerText(row: Flow) {

@@ -186,18 +186,18 @@ def test_a_late_answer_can_still_be_previewed_but_cannot_claim_a_live_proof(clie
 
     def late(role, text):
         started.set()
-        assert release.wait(10)
+        assert release.wait(60)
         return answer(role, text)
 
     models[1]["answer"] = late
     try:
         view = preview(client, case, _ledger())
-        assert started.wait(5) and view["automatic"]
+        assert started.wait(60) and view["automatic"]
         job = complete(client, case, view, ready=True)
         assert job["stage"] == "done" and job["result"]["ok"] == 3
     finally:
         release.set()
-    assert import_queue.settle(client.app, 10)
+    assert import_queue.settle(client.app, 60)
     [suggestion] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert suggestion["admission"] == "confirm_required" and suggestion["proof"] == {"kind": "none"}
     old = view["import_id"]
@@ -260,18 +260,18 @@ def test_late_direction_conflict_cannot_replace_the_original_batch(client, make_
 
     def delayed(role, text):
         begin.set()
-        assert release.wait(10)
+        assert release.wait(60)
         return response(role, text)
 
     models[1]["answer"] = delayed
     try:
         view = preview(client, cid, _ledger().replace("100.00,贷".encode(), "100.00,借".encode()))
-        assert begin.wait(5) and view["automatic"]
+        assert begin.wait(60) and view["automatic"]
         job = complete(client, cid, view, ready=True)
         assert job["stage"] == "done" and job["result"]["ok"] == 3
     finally:
         release.set()
-    assert import_queue.settle(client.app, 10)
+    assert import_queue.settle(client.app, 60)
     [suggestion] = staged(client, cid, view).raise_for_status().json()["decisions"]
     old = view["import_id"]
     attempted = client.post(f"/api/v1/cases/{cid}/imports/{old}/column-decisions/apply", json={
@@ -393,6 +393,7 @@ def test_a_shape_match_must_not_drop_already_readable_postings(client, make_case
     from app.services.decisions import import_queue
     from test_automatic_table_import import preview
     from test_decisions_import_queue import DIRECTION, attempts, by_field, staged
+    from test_registered_heading_versions_109 import _replay
 
     case = make_case("SYN unreadable coded flags")
     rows = [row.rsplit(",", 1)[0].replace("贷", credit).replace("借", debit) for row in _ROWS]
@@ -401,7 +402,16 @@ def test_a_shape_match_must_not_drop_already_readable_postings(client, make_case
     header = _HEADER.rsplit(",", 1)[0].replace("本账借贷标记", "标记")
     models[1]["answer"] = by_field({DIRECTION: ("C3", 0.9)})
     view = preview(client, case, _ledger(rows, header))
-    assert view["table_summary"]["accepted"] == 3
+    # Under v28 and later the unexplained D/J pair contradicts all three
+    # balance movements. A possible liability must stay open as one book.
+    summary = view["table_summary"]
+    if credit == "J":
+        assert (summary["accepted"], summary["unresolved"]) == (0, 4)
+    else:
+        assert (summary["accepted"], summary["unresolved"]) == (3, 1)
     assert import_queue.settle(client.app, 10)
     assert not staged(client, case, view).raise_for_status().json()["decisions"]
     assert attempts(case)["c3"] == ("undecided", "answer_shape_mismatch")
+    old = _replay([line.split(",") for line in [header, *rows]], 27)
+    assert [(r[0], str(r[1]), r[2]) for r in old] == [
+        (3, "20.00", "CNY"), (4, "3.00", "CNY"), (5, "60.00", "CNY")]

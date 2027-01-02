@@ -179,7 +179,7 @@ export function ListPane({book,desk,view,query,setQuery,sort,setSort,select,orig
           className={'item docitem'+(marked?' current':'')} ref={marked?current:null} aria-current={marked?'page':undefined}>
           <span className="entry-title"><DocIcon doc={d} size={19}/><b className="clip"><Mark query={query}>{d.name}</Mark></b></span>
           {!compact&&<span className="snippet"><Mark query={query}>{snippet(plain(d.locations.map(b=>passageText(b,query)).join('\n')),query).slice(0,200)}</Mark></span>}
-          <small>{sourceType(d).toUpperCase()}　·　{d.bytes.toLocaleString()} B　·　{d.index_only?'已索引，未提炼':related+' 个条目'}</small>
+          <small>{sourceType(d).toUpperCase()}　·　{d.bytes.toLocaleString()} B　·　{d.unavailable?<span className="warn">原件损坏或缺失</span>:d.index_only?'已索引，未提炼':related+' 个条目'}</small>
         </button>
       }):filtered.map((p,i)=>{
         const active=selected===p,star=desk.favorites.includes(p.id)

@@ -149,7 +149,8 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
     """Give each fact the time its own ledgers recorded, at the precision they wrote.
 
     A fact joining several observations shows its payer-side time whichever
-    record was imported first, unless ``show_payer_time`` is false; comparisons
+    record was imported first, unless ``show_payer_time`` is false or the fact
+    is one of a group folded by count, which keeps its own; comparisons
     on an account read that account's own entry. A midnight whose source does
     not prove a time of day is a date.
     """
@@ -163,6 +164,9 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
             """select cast(id as varchar) id,self_account,payer_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
             from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
             [case_id, ids[offset:offset + funds_projection.CHUNK]]))
+    # Of a group folded by count, the other ledger's entry of one fact is any of several: it names no time.
+    grouped = {row["id"] for row in db.q_raw("""select cast(flow_id as varchar) id from mirror_fold_groups
+        where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
     for row in joined:
         recorded = [entries[key] for key in members[str(row["id"])] if key in entries]
         if len(recorded) < 2:
@@ -174,7 +178,10 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
         row["_ledger_entries"] = {account: values[0] if len(values) == 1 else None
                                   for account, values in by_account.items() if account}
         row["_entries"] = recorded
-        if show_payer_time:
+        if not grouped.isdisjoint(entry["id"] for entry in recorded):
+            row["_ledger_entries"] = {account: entry if account == entries[str(row["id"])]["self_account"] else None
+                                      for account, entry in row["_ledger_entries"].items()}
+        elif show_payer_time:
             shown = transaction_time.display_record(recorded)
             row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
             row["_shown_entry"] = shown
@@ -327,8 +334,9 @@ def _read_facts(case_id):
     source, decided = "select * from effective_flows where case_id=?", {}
     with db.raw_rows(funds_projection.totals_cte(source) + """
             select id,_funds_rank,fact_status,fact_event_id,observation_count,fact_time_pending,fact_pair_pending,
-                fact_rep_id,fact_amount,fact_currency from _funds_ranked
-            where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending""",
+                coalesce(fact_rep_id,case when fact_status='unresolved' then id end) fact_rep_id,fact_amount,fact_currency,fact_joined,fact_rest from _funds_ranked
+            where _funds_rank>1 or fact_status='confirmed' or observation_count>1 or fact_time_pending or fact_pair_pending
+                or fact_joined or fact_amount is distinct from amount""",
             [case_id]) as facts:
         for fact in facts:
             decided[fact.pop("id")] = fact if fact["_funds_rank"] == 1 else None
@@ -365,9 +373,13 @@ def _fact_row(record, fact, entities, texts):
            "observation_count": fact["observation_count"] if fact else 1}
     if fact:
         row["observation_amount"] = record["amount"]
-        for field in ("fact_event_id", "fact_time_pending", "fact_pair_pending"):
+        for field in ("fact_event_id", "fact_time_pending", "fact_pair_pending", "fact_joined", "fact_rest"):
             if fact[field]:
                 row[field] = fact[field]
+        if fact["fact_rest"]:
+            # What a payment's receipts leave uncovered did not reach the account its row names.
+            record = {**record, "payee_account": None, "payee_name": None, "raw_payee_account": None, "payee_display_account": None}
+            row["payee_account"] = row["payee_name"] = None
         if fact["observation_count"] >= 2 and fact["fact_rep_id"] is not None:
             row["fact_rep_id"] = fact["fact_rep_id"]
     for field in (*transaction_time.FIELDS, "own_transfer"):
@@ -421,7 +433,7 @@ def _project_results(rows, result_key, group):
     if rows and any("fact_status" not in row for row in rows):
         return
     by_id = {str(row["id"]): row for row in rows}
-    counted = []
+    counted, stated = [], []
 
     def project(item, selected, prefix=""):
         item[prefix + "funds"] = funds_projection.summarize_rows(selected)
@@ -443,6 +455,7 @@ def _project_results(rows, result_key, group):
             return
         clock = (selected.get("_ledger_entries") or {}).get(account) or selected
         value.update({key: value for key, value in transaction_time.public(clock).items() if key != "trade_time"})
+        stated.append((value, clock if clock is not selected else selected.get("_shown_entry") or selected))
         value["funds"] = funds_projection.summarize_rows([selected])
         value["granularity"] = "confirmed_event" if selected["fact_status"] == "confirmed" else "unresolved_observation"
         value["observation_count"] = selected["observation_count"]
@@ -481,6 +494,60 @@ def _project_results(rows, result_key, group):
                 item["value"] = None
     for (item, _), undecided in zip(counted, _undecided([selected for _, selected in counted])):
         item["undecided_groups"] = undecided
+    # A finding may stand on a payment whose possible twin is not part of it: it says so too.
+    if counted and rows:
+        from . import confirmed_totals
+        for (item, _), waiting in zip(counted, confirmed_totals.waiting(rows[0]["case_id"], [
+                [flow_id for row in selected for flow_id in (row["id"], *(entry["id"] for entry in row.get("_entries", ())))]
+                for _, selected in counted])):
+            if waiting:
+                item["undecided_payments"] = waiting
+    case_id = rows[0].get("case_id") if rows else None
+    if case_id is None:  # Rows of no stored case have no originals to read.
+        return
+    sequences = {"paths": "path", "cycles": "edges"}
+    _show_midnights(case_id, stated, [(item, item[sequences[result_key]]) for item, _ in counted] if result_key in sequences else [])
+    show_check_midnights(case_id, [check for item, _ in counted for check in item.get("hop_checks") or ()], rows)
+
+
+def show_check_midnights(case_id, checks, flows):
+    """Name each side of ``checks`` whose compared day is a midnight the original writes out, for screens and the
+    report to state it so. The day alone was compared: precision and order stay as they are."""
+    rows, sides = {str(row["id"]): row for row in flows}, []
+    for check in checks:
+        for side in ("credit", "debit"):
+            if check[side + "_time_precision"] == "date":
+                row = rows[str(check[side + "_id"])]
+                entries = row.get("_ledger_entries")
+                # The records _ledger_clock read: the fact itself, the account's own entry, or all that agree.
+                sides.append((check, side, [row] if entries is None else
+                              [entries[check["account"]]] if entries.get(check["account"]) is not None else row["_entries"]))
+    shown = time_precision.written_midnights(case_id, {
+        int(record["id"]): record["trade_time"] for *_, records in sides for record in records}) if sides else set()
+    for check, side, records in sides:
+        if all(int(record["id"]) in shown for record in records):
+            check[side + "_written_midnight"] = True
+
+
+def _show_midnights(case_id, stated, sequences):
+    """Name on each payment a finding states, and on a finding for its first and last, the day whose midnight the
+    record its time is read from writes out (time_precision.written_midnights). Shown alone: nothing here was
+    compared by it."""
+    bare = {int(record["id"]): record["trade_time"] for _value, record in stated
+            if record.get("_day_only") and record.get("trade_time")}
+    shown = time_precision.written_midnights(case_id, bare)
+    if not shown:
+        return
+    unread = set()
+    for value, record in stated:
+        if int(record["id"]) in shown:
+            value["written_midnights"] = [transaction_time.text(record["trade_time"])[:10]]
+        elif record.get("_day_only") and record.get("trade_time"):
+            unread.add((id(value), transaction_time.text(record["trade_time"])[:10]))
+    for item, legs in sequences:
+        days = {day for leg in legs for day in leg.get("written_midnights", ())}
+        if days := sorted(days - {day for leg in legs for key, day in unread if key == id(leg)}):
+            item["written_midnights"] = days
 
 
 def _undecided(selections):
@@ -1102,8 +1169,10 @@ def _account_outliers(flows, sigma, top, subjects):
             if not acct:
                 continue
             x = feats[acct]
-            x["cnt"] += 1
             x["total"] += a
+            if f.get("fact_joined") and f.get("fact_rest"):
+                continue  # A fee inside a payment is money of the account, no payment more.
+            x["cnt"] += 1
             x["amts"].append(a)
             hour = str(f.get("trade_time_wall", f.get("trade_time")) or "")[11:13]
             # A date-only record has no hour; its stored midnight is not a night trade.
@@ -1179,19 +1248,21 @@ def run_all(case_id, params=None):
     # report overview counts. The pure helpers only read these row dictionaries.
     from . import db
     from .import_coverage import import_coverage
+    from . import confirmed_totals
     from .services.cases import undecided_groups
     with db._lock:
         flows = load_flows(case_id)
         coverage = import_coverage(case_id)
         undecided = undecided_groups(case_id)
+        # The case page's own count and money; what confirmed events establish stays in ``funds``.
+        fields = funds_projection.transaction_fields(flows)
+        certainty = confirmed_totals.whole_case(case_id, fields)
     accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
     funds = funds_projection.summarize_rows(flows)
-    # The case page's own count and money; what confirmed events establish stays in ``funds``.
-    fields = funds_projection.transaction_fields(flows)
     out = {"case_id": case_id, "funds": funds, "statistics_policy": funds_projection.SELECTION_POLICY, "subjects": subjects, "algorithms": list(algorithms), "money_contract": MONEY_CONTRACT,
            "source_snapshot": {"flows": fields["cnt"], "accounts": len(accounts), "import_coverage": coverage,
                "funds": funds, "amount_total": fields["total"], "amount_totals": fields["amount_totals"],
-               "undecided_groups": undecided, "statistics_policy": funds_projection.SELECTION_POLICY}}
+               "undecided_groups": undecided, "certainty": certainty, "statistics_policy": funds_projection.SELECTION_POLICY}}
     if "cycles" in algorithms:
         out["cycles"] = find_cycles(case_id, max_len=p.get("cycle_max_len", 4), max_cycles=p.get("cycle_max", 30),
                                     window_days=p.get("cycle_window_days", 7), min_total=p.get("cycle_min_total", 0),

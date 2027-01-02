@@ -337,10 +337,16 @@ test('time-ordered paths print the compared credit and debit times, their precis
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [path] } })},['paths'])`);
   const timed = h.element('results').textContent;
   assert.match(timed, /（时序未确定）/);
+  assert.match(timed, /2026-01-02 → 2026-01-02 00:05:00（时序未确定）/);  // the first clock is unknown: its day alone
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [{ ...path, written_midnights: ['2026-01-02'] }] } })},['paths'])`);
+  assert.match(h.element('results').textContent, /2026-01-02 00:00:00 → 2026-01-02 00:05:00（时序未确定）/);
   assert.match(timed, /SYN-B<卡>：入账 2026-01-02（仅日期）（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
+  // The original writes that midnight out: stated so, though the day alone was compared.
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [{ ...path, hop_checks: [{ ...check, credit_written_midnight: true }] }] } })},['paths'])`);
+  assert.match(h.element('results').textContent, /入账 2026-01-02 00:00:00（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
   assert.equal(!!h.element('results').querySelector('script'), false);
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'amount', paths: [path] } })},['paths'])`);
-  assert.doesNotMatch(h.element('results').textContent, /入账 2026-01-02/, 'amount order states no timing conclusion to explain');
+  assert.match(h.element('results').textContent, /（时序未确定）[\s\S]*入账 2026-01-02/, 'the order of the list changes no timing conclusion');
   const pair = { account: 'SYN-B', in_flow: { id: '1', amount: '6.17', currency: 'CNY', from: 'SYN-A', time: '2026-01-02 10:00:00', time_source: 'counterparty_ledger' },
     out_flows: [{ id: '2', amount: '6.17', currency: 'CNY', to: 'SYN-C', time_source: 'own_ledger' }, { id: '3', amount: '0.00', currency: 'CNY', to: 'SYN-D', time_source: 'unattributed' }],
     out_total: '6.17', diff: '0.00', currency: 'CNY', max_delay_min: 1 };
@@ -540,7 +546,7 @@ test('confirmed report uses frozen parameters and prevents duplicate confirmatio
   const third = h.element('btnReport').click(); await flush(); assert.equal(posts(h, '/api/analysis/report').length, 1);
   assert.deepEqual(paramsOf(posts(h, '/api/analysis/report')[0]), frozen);
   pending.resolve(response({ synthetic: true })); await Promise.all([first, second, third]);
-  assert.equal(h.downloads.length, 1); assert.equal(h.element('cycDays').value, '31'); assert.equal(h.element('btnReport').disabled, false);
+  assert.equal(h.downloads.length, 1); assert.match(h.downloads[0].download || h.downloads[0].filename || '', /_资金分析报告\.html$/); assert.equal(h.element('cycDays').value, '31'); assert.equal(h.element('btnReport').disabled, false);
   for (const timer of [...h.timers]) timer.callback(); assert.deepEqual(h.revokedUrls, h.objectUrls.map(item => item.url));
 });
 
@@ -553,6 +559,15 @@ test('report binds the completed revision and invalidates results on source chan
   assert.equal(h.downloads.length, 0);
   assert.equal(h.element('btnReport').disabled, true);
   assert.match(h.element('reportStatus').textContent, /失效.*重新分析/);
+});
+
+test('a report of a case that waits to be derived says so and keeps the results', async () => {
+  const h = harness(); await h.ready(); await finishedRun(h);
+  h.network(() => ({ ...response({ detail: '后台正在核对本案流水，请稍后再试。' }, 409),
+    headers: { get: name => name === 'X-FundsTrace-Case' ? 'waits' : null } }));
+  const reporting = h.element('btnReport').click(); await flush(); await h.accept(); await reporting;
+  assert.match(h.element('reportStatus').textContent, /后台正在核对本案流水/); assert.doesNotMatch(feedback(h), /重新分析/);
+  assert.equal(h.element('btnReport').disabled, false); assert.equal(h.downloads.length, 0);
 });
 
 test('a report confirmation from an old A binding cannot submit after A to B to A', async () => {
@@ -941,6 +956,13 @@ test('a run on newer data than the header rereads the header instead of calling 
   assert.match(h.element('resultScope').textContent, /历史快照/);
   value.analysis_revision = 'r3'; await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
   assert.equal(h.element('resultScope').textContent, '');
+});
+
+test('a case that gets its first rows no longer says that it has none', async () => {
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 0, accounts: 0, analysis_revision: 'r1' } }); await h.ready();
+  assert.match(h.element('results').textContent, /暂无已导入流水/);
+  h.network(() => ({ flows: 61, accounts: 2, analysis_revision: 'r2' })); await h.run('showStats()');
+  assert.doesNotMatch(h.element('results').textContent, /暂无已导入流水/); assert.match(h.element('results').textContent, /尚未运行分析/);
 });
 
 test('the analysis header shows one count and amount as currently determined, never a range', async () => {

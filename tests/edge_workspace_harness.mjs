@@ -181,10 +181,16 @@ function harness() {
   const window = new Element('#window'); window.innerWidth=1000; window.innerHeight=800; window.appendChild(document.root);
   window.location = { href: 'http://synthetic.invalid/?case_id=1' }; window.history = { replaceState(_state, _title, url) { window.location.href = String(url); } };
   const fetch = async (path, options) => {
-    requests.push({ path, options }); const value = await network(path, options);
+    requests.push({ path, options }); let value = await network(path, options);
+    if (path.startsWith('/api/flows?')) {
+      const params = new URL(path, 'http://synthetic.invalid').searchParams;
+      value = {case_id: Number(params.get('case_id')), canvas_id: Number(params.get('canvas_id')),
+        page: Number(params.get('page')), analysis_revision: state.lastGraph.analysis_revision,
+        membership_digest: state.lastGraph.membership_digest, ...value};
+    }
     return { ok: true, status: 200, json: async () => value, text: async () => JSON.stringify(value) };
   };
-  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, Event, fetch,
+  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, URLSearchParams, Set, Map, Event, fetch,
     MutationObserver: class { observe() {} disconnect() {} }, getComputedStyle: node => ({ display: node.style.display || 'block' }),
     $: selector => document.querySelector(selector), $$: selector => document.querySelectorAll(selector),
     api: async (path, options) => (await fetch(path, options)).json(),
@@ -250,6 +256,20 @@ test('typed edge parties use their source display numbers while requests retain 
   assert.equal(new URL(h.requests[0].path, 'http://synthetic.invalid').searchParams.get('ids'), '17,18');
 });
 
+test('the time span of a relation states an unknown clock by its day alone', async () => {
+  for (const [tmin, tmax, written, shown] of [
+    ['2026-10-16 00:00:00', '2026-10-17 12:34:56', undefined, '2026-10-16 — 2026-10-17 12:34:56'],
+    ['2026-10-16 00:00:00', '2026-10-16 12:34:56', undefined, '2026-10-16 — 2026-10-16 12:34:56'],
+    ['2026-10-16 00:00:00', '2026-10-16 00:00:00', undefined, '2026-10-16'],
+    ['2026-10-16 00:00:00', '2026-10-16 12:34:56', ['2026-10-16'], '2026-10-16 00:00:00 — 12:34:56'],
+    ['2026-10-16 10:00:00', '2026-10-16 12:34:56', undefined, '2026-10-16 10:00:00 — 12:34:56']]) {
+    const h = harness(), model = edge(); Object.assign(model.data, { tmin, tmax, written_midnights: written });
+    await opened(h, model);
+    const text = h.element('drawerBody').textContent;
+    assert.ok(text.includes(shown), text); if (!written) assert.doesNotMatch(text, /00:00:00/);
+  }
+});
+
 test('edge workspace renders four complete columns, exact per-currency totals and returned versus total coverage', async () => {
   const h = harness(), model = edge(), long = 'SYN-' + '1234567890'.repeat(12), hostile = '<img src=x onerror="SYN"> & "合成"';
   model.data.source = long; model.data.target = hostile; model.data.source_name = ''; model.data.target_name = '<b>合成对方</b>';
@@ -272,6 +292,14 @@ test('returned flows display by time then ID (shorter first, then by text) witho
   const before = JSON.stringify(rows); await opened(h, edge('SYN-TIMELINE', [21, 2, 10, 3]), rows, 4);
   assert.deepEqual(h.rows().map(row => row.dataset.flowId), ['3', '2', '10', '21']);
   assert.equal(JSON.stringify(rows), before, 'ordering the view must preserve the response objects and order');
+});
+
+test('a record folded into another of its own side is greyed and said to be the same transfer', async () => {
+  const h = harness();
+  await opened(h, edge(), [flow(17, { same_side_role: 'kept' }), flow(18, { same_side_role: 'folded' })]);
+  const kept = h.row(17), folded = h.row(18);
+  assert.equal(folded.classList.contains('mirror-folded'), true); assert.match(folded.textContent, /与另一行为同一笔/);
+  assert.equal(kept.classList.contains('mirror-folded'), false); assert.doesNotMatch(kept.textContent, /同一笔/);
 });
 
 test('each row opens its own context and the more menu supports Escape focus restoration', async () => {
@@ -501,4 +529,20 @@ test('rows state their own reported name when the relation carries conflicting n
   // One agreed name on both sides: rows carry no name line.
   const plain = harness(); await opened(plain);
   assert.equal(plain.rows().some(row => row.querySelector('.edge-row-names')), false);
+});
+
+test('a replacement filter and bad page envelopes cannot publish outside the drawn selection', async () => {
+  const h = harness(), old = deferred();
+  h.network(() => old.promise);
+  const first = h.open(edge('SYN-FILTER', [17, 18]));
+  await opened(h, edge('SYN-FILTER', [18]), [flow(18)], 1);
+  old.resolve({rows:[flow(17)],total:2}); await first;
+  assert.deepEqual(h.rows().map(row => row.dataset.flowId), ['18']);
+  for (const bad of [{case_id:2}, {canvas_id:1}, {analysis_revision:'stale'}, {membership_digest:'stale'},
+                     {page:2}, {rows:[flow(18,{case_id:2})]}, {rows:[flow(17)]}, {rows:[flow(18,{observation_ids:['17','18']})]}]) {
+    h.network(async () => ({rows:[flow(18)],total:1,...bad}));
+    await h.open(edge('SYN-FILTER',[18]));
+    assert.equal(h.rows().length,0);
+    assert.ok(h.document.querySelector('.edge-retry'));
+  }
 });

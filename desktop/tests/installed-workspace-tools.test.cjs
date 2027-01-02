@@ -345,7 +345,7 @@ test('the actual public React entry requires the host redirect, preserves its ca
     const frame={hidden:false,src:`${origin}/workspace/?embedded=${failure==='unembedded'?'0':'1'}&surface=cases&case_id=2`,contentDocument:childDoc};
     const context=vm.createContext({assert,URL,URLSearchParams,SEED_CASE:'SYN seed',report,page:{origin,sessionId:'body'},
       location:{pathname:'/',search:'?case_id=2'},document:{querySelector:selector=>selector==='#casesFrame'?frame:selected},
-      check:async(_name,action)=>action(),readyCases:async()=>{},startWorkspaceGraphEventObservation:async()=>{},
+      readWorkspaceEntry(){},check:async(_name,action)=>action(),readyCases:async()=>{},startWorkspaceGraphEventObservation:async()=>{},
       clickElement:async(_expression,_target,options)=>{assert.equal(options.frame,true);selected.value='3';selected.selectedOptions=[{textContent:'SYN seed'}];}});
     context.evaluate=async()=>selected.value;
     context.readyDocument=async expression=>assert.equal(vm.runInContext(expression,context),true);

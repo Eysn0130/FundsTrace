@@ -75,6 +75,7 @@ def test_parsed_cells_are_released_before_interpreting_the_next_record(monkeypat
 
     monkeypatch.setattr(table_import, "_csv", observe_read)
     monkeypatch.setattr(table_import, "_interpret_candidates", observe_interpret)
+    monkeypatch.setattr(table_import, "_PAGE_GAP", 0)  # Else the last few rows stay, for a page that goes on numbering.
     with without_cycle_collection():
         plan = table_import.parse(source(round_trip())[0], suffix=".csv", profile=table_import.EVIDENCE_PROFILE)
         assert calls == 3 and len(plan["rows"]) == 2

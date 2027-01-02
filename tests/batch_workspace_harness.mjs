@@ -258,6 +258,15 @@ test('batch rows escape filenames and retain full counts including zero imported
   assert.match(rows[1].textContent, /0/); assert.match(rows[1].textContent, /7/);
 });
 
+test('a file that was not read is told apart from skipped rows, and nothing is said without one', async () => {
+  const h = harness();
+  await listed(h, [batch(17, { rows_skipped: 0, files_unread: 1 }), batch(18, { files_unread: 0, sheets_unread: 0 }), batch(19, { files_unread: 2, sheets_unread: 1 })]);
+  const rows = h.rows();
+  assert.match(rows[0].textContent, /1 个文件未导入/);
+  assert.doesNotMatch(rows[1].textContent, /未导入/);
+  assert.match(rows[2].textContent, /2 个文件、1 个工作表未导入/);
+});
+
 test('read failure offers retry and an empty case retains the import action', async () => {
   const h = harness(); h.network(async () => { throw new Error('合成读取故障'); }); await h.load();
   assert.equal(h.element('batchFeedback').hidden, false); assert.match(h.element('batchMessage').textContent, /失败|故障/);
@@ -387,7 +396,7 @@ test('a list started during deletion cannot restore its deleted row after a refr
   await menuFor(h); const remove = h.click('batchDelete'); await flush();
   assert.equal(writes(h).length, 1);
   h.switchTab('search'); h.switchTab('batches'); await flush();
-  assert.equal(h.requests.filter(request => !request.options?.method).length, 2, 'returning to batches has started a read while deletion is pending');
+  assert.equal(h.requests.filter(request => !request.options?.method && request.path.startsWith('/api/batches?')).length, 2, 'returning to batches has started a read while deletion is pending');
   deletion.resolve({ ok: true }); await remove; await flush();
   assert.equal(h.rows().length, 0);
   const receipt = h.element('batchMessage').textContent;

@@ -9,8 +9,11 @@ export function liveAvailable() {
 
 const RUNTIME_REASONS = {
   tar_missing: '系统缺少解压组件', disk_full: '磁盘空间不足', verify_failed: '组件校验未通过',
-  unpack_failed: '组件解包失败', path_too_long: '用户目录路径过长', harness_start_failed: 'Agent 组件未能启动',
+  unpack_failed: '组件解包失败', path_too_long: '用户目录路径过长', data_unprotected: '案件数据未能设置访问保护', harness_start_failed: 'Agent 组件未能启动',
 };
+
+const unavailable = (error, otherwise) => 'Agent 暂不可用：' + (error?.advice ? error.advice + '，再重新打开应用。'
+  : (RUNTIME_REASONS[error?.reason] || otherwise) + '。重新打开应用会再试一次。');
 
 export function connectLive(avatar, invalidate, {sessions, createSession, onSessions, activate, onReady}) {
   const host = document.querySelector('#transcripts');
@@ -68,7 +71,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   let removedKnown = false;
   const panel = window.frameElement;
   const caseId = panel.dataset.caseId;
-  const connected = () => panel.isConnected && window.frameElement === panel;
+  const connected = () => panel.isConnected && window.frameElement === panel && panel.contentDocument === document;
   const created = dock().caseOf(window).slice(caseId.length + 1);
   const queryChanged = () => { if (connected()) dock().queryChanged?.(window); };
   window.FundsQueryGeneration = (sender, id) => connected() && sender === frame.contentWindow
@@ -106,6 +109,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   }
   let switching = null;
   function apply(next) {
+    if (!connected()) return;
     state = next;
     dock().activity?.(window, next.sessions.filter(item => item.workspaceId === workspaceId)
       .map(item => ({id: item.id, title: item.title || item.displayTitle || '', running: Boolean(item.running), updatedAt: item.updatedAt || 0})));
@@ -201,25 +205,29 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     note.append(label);
     note.className = 'harness-preparing ft-loading-mark'; note.setAttribute('role', 'status');
     // Claim this window's case at once, as before; the open itself waits for the tree (dock.harnessFor).
-    const opening = dock().harness(window);
+    const opening = dock().harness(window, document);
     opening.catch(() => {});
     try {
       await dock().runtimeReady?.(state => {
+        if (!connected()) return;
         // Everything in place (done === total): the tree is being checked or the Harness started, which is starting.
         label.textContent = state.total && state.done >= state.total ? 'Agent 正在启动…'
           : state.total ? 'Agent 组件准备中… ' + Math.min(99, Math.floor(state.done * 100 / state.total)) + '%' : 'Agent 组件准备中…';
         if (!note.isConnected) host.append(note);
       });
     } catch (error) {
+      if (!connected()) throw error;
       note.classList.remove('ft-loading-mark');
-      note.textContent = 'Agent 暂不可用：' + (RUNTIME_REASONS[error?.reason] || '组件未能准备好') + '。重新打开应用会再试一次。';
+      note.textContent = unavailable(error, '组件未能准备好');
       if (!note.isConnected) host.append(note);
       throw error;
     }
     // The tree is ready; the case's Harness still starts (on a first start that can take a minute). Say so until the
     // conversation answers, and why if it does not.
-    label.textContent = 'Agent 正在启动…';
-    if (!note.isConnected) host.append(note);
+    if (connected()) {
+      label.textContent = 'Agent 正在启动…';
+      if (!note.isConnected) host.append(note);
+    }
     try {
     const path = await opening;
     if (!connected()) throw Error('Superseded');
@@ -246,10 +254,13 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     if (!connected() || frame.contentDocument?.defaultView?.FundsHarnessEmbed !== embed) throw Error('Superseded');
     frame.contentWindow.addEventListener('pagehide', () => { window.FundsLiveQuery = null; queryChanged(); }, {once:true});
     guardFocus();
-    // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, only while this panel is
-    // still the frame of its case; the page checks the case again. A frame made inert by guardFocus gets no click.
+    // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, and a place in an original
+    // that record on the canvas, only while this panel is still the frame of its case; the page checks the case
+    // again. A frame made inert by guardFocus gets no click.
     frame.contentWindow.addEventListener('click', event => {
-      if (connected() && visible && frame.style.visibility !== 'hidden') window.parent.FundsKnowledgeLocate?.(caseId, event);
+      if (!connected() || !visible || frame.style.visibility === 'hidden') return;
+      window.parent.FundsKnowledgeLocate?.(caseId, event);
+      window.parent.FundsRecordLocate?.(caseId, event);
     }, true);
     epoch++;
     workspaceId = await embed.workspace();
@@ -259,8 +270,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     embed.subscribe(apply);
     dock().appearanceFor?.(embed);
     } catch (error) {
+      if (!connected()) throw error;
       note.classList.remove('ft-loading-mark');
-      note.textContent = 'Agent 暂不可用：会话未能启动。重新打开应用会再试一次。';
+      note.textContent = unavailable(error, '会话未能启动');
       if (!note.isConnected) host.append(note);
       throw error;
     }

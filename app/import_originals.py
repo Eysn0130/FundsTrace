@@ -19,7 +19,7 @@ import zipfile
 from contextlib import contextmanager
 from itertools import islice, pairwise
 
-from . import feedback_import, rar_archive, source_column_use, table_archive, table_import
+from . import feedback_import, rar_archive, source_column_use, table_archive, table_import, table_quotes
 
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -44,6 +44,8 @@ def fits_physical_review(rows):
 
 def _csv_records(wrapper, delimiter):
     budget = [0]
+
+    wrapper = table_quotes.original(wrapper, delimiter)
 
     def lines():
         while line := wrapper.readline(MAX_PAGE_BYTES + 1):
@@ -142,29 +144,67 @@ def _layout_csv_delimiter(wrapper):
     raise ValueError('原始列结构不能唯一对应')
 
 
-@contextmanager
-def _member(source, path, depth=0):
-    """Follow only the registered exact member, including closed nested archives."""
-    if depth > table_archive.MAX_DEPTH:
-        raise ValueError('归档层级超出来源阅览范围')
-    with rar_archive.open_archive(source) as archive:
+class ArchiveMembers:
+    """The registered exact members of one retained archive, closed nested archives included.
+
+    An archive is opened when its first member is asked for and stays open
+    until the end, so that several members of one file cost one listing (and a
+    7z one decoding) between them. An archive that cannot be opened is not
+    tried again: every member of it raises the same error.
+    """
+
+    def __init__(self, source):
+        self._source, self._open, self._failed = source, {}, {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        while self._open:
+            _, (archive, _, payload) = self._open.popitem()  # The innermost archive first.
+            archive.__exit__(None, None, None)
+            if payload is not None:
+                payload.close()
+
+    def _archive(self, place, source, payload=None):
+        if place in self._failed:
+            raise self._failed[place]
+        if place not in self._open:
+            try:
+                if place.count('\0') > table_archive.MAX_DEPTH:
+                    raise ValueError('归档层级超出来源阅览范围')
+                archive = rar_archive.open_archive(source)
+                try:
+                    archive.__enter__()
+                    found = self._listed(archive)
+                except BaseException:
+                    archive.__exit__(None, None, None)
+                    raise
+            except (ValueError, OSError, RuntimeError, zipfile.BadZipFile) as error:
+                self._failed[place] = error
+                raise
+            self._open[place] = archive, found, payload
+        return self._open[place][:2]
+
+    @staticmethod
+    def _listed(archive):
         infos = archive.infolist()
         if len(infos) > table_archive.EVIDENCE_MAX_MEMBERS:
             raise ValueError('归档成员数超出来源阅览范围')
-        seen, matches = set(), []
+        found = {}
         for info in infos:
             name = table_archive._path(info.orig_filename)
-            if name in seen or info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
+            if name in found or info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
                 raise ValueError('归档来源位置无法唯一核实')
-            seen.add(name)
-            if not info.is_dir() and (path == name or path.startswith(name + '/')):
-                matches.append((name, info))
-        if len(matches) != 1:
-            raise ValueError('无法定位已登记的原始成员')
-        name, info = matches[0]
+            found[name] = info
+        return found
+
+    @staticmethod
+    def _payload(archive, info):
         if not 0 <= info.file_size <= table_archive.MAX_MEMBER_BYTES:
             raise ValueError('归档成员超出来源阅览范围')
-        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode='w+b') as payload:
+        payload = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode='w+b')
+        try:
             size = 0
             with archive.open(info) as stream:
                 while block := stream.read(min(1024 * 1024, table_archive.MAX_MEMBER_BYTES - size + 1)):
@@ -175,13 +215,40 @@ def _member(source, path, depth=0):
             if size != info.file_size:
                 raise ValueError('原始成员大小校验失败')
             payload.seek(0)
-            if path == name:
-                yield payload
-            elif name.lower().endswith(('.zip', '.rar', '.7z')):
-                with _member(payload, path[len(name) + 1:], depth + 1) as nested:
-                    yield nested
-            else:
-                raise ValueError('无法定位已登记的原始成员')
+            return payload
+        except BaseException:
+            payload.close()
+            raise
+
+    def open(self, path, _place='', _source=None, _held=None):
+        """A readable copy of the member registered at ``path``; its caller closes it."""
+        archive, found = self._archive(_place, self._source if _source is None else _source, _held)
+        parts = path.split('/')
+        matches = [name for count in range(1, len(parts) + 1)
+                   if (name := '/'.join(parts[:count])) in found and not found[name].is_dir()]
+        if len(matches) != 1:
+            raise ValueError('无法定位已登记的原始成员')
+        [name] = matches
+        if path == name:
+            return self._payload(archive, found[name])
+        if not name.lower().endswith(tuple(rar_archive.ARCHIVE_SUFFIXES)):
+            raise ValueError('无法定位已登记的原始成员')
+        place, rest = f'{_place}\0{name}', path[len(name) + 1:]
+        if place in self._open or place in self._failed:
+            return self.open(rest, place)
+        nested = self._payload(archive, found[name])
+        try:
+            return self.open(rest, place, nested, nested)
+        finally:
+            if place not in self._open:
+                nested.close()
+
+
+@contextmanager
+def _member(source, path):
+    """Follow only the registered exact member, including closed nested archives."""
+    with ArchiveMembers(source) as members, members.open(path) as payload:
+        yield payload
 
 
 @contextmanager
@@ -306,11 +373,14 @@ def _xlsx_shown_dates(archive, workbook):
     return shown
 
 
-def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES, shown_dates=False):
+def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES, shown_dates=False,
+               blank_shared_formulas=False):
     """Stream original XML scalars; never round-trip floats or execute formulas.
 
     The scalars are always the stored ones. With ``shown_dates`` the returned
-    kinds also carry ``shown``: for each date cell, how the sheet shows it."""
+    kinds also carry ``shown``: for each date cell, how the sheet shows it.
+    A formula whose text stands in another cell can't be read; with ``blank_shared_formulas``
+    it reads as empty instead of failing the row, for a caller that shows other cells."""
     def metadata(archive, name):
         if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
             raise ValueError('工作簿元数据超出来源阅览范围')
@@ -381,9 +451,9 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
                         kind = node.attrib.get('t')
                         kinds[number, column] = 'formula' if formula is not None else {'s': 'text', 'str': 'text', 'inlineStr': 'text', 'd': 'date', 'b': 'boolean', 'e': 'error'}.get(kind, 'number')
                         if formula is not None:
-                            if not formula.text:
+                            if not formula.text and not blank_shared_formulas:
                                 raise ValueError('共享公式原文暂无法读取')
-                            text = '=' + formula.text
+                            text = '=' + formula.text if formula.text else ''
                         elif kind == 'inlineStr':
                             inline = node.find('{*}is')
                             text = ''.join(n.text or '' for n in [*inline.findall('{*}t'), *inline.findall('{*}r/{*}t')]) if inline is not None else ''
@@ -434,7 +504,8 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
         return {number: [shared[value[1]] if isinstance(value, tuple) else value for value in result.get(number, [])] for number in wanted}, kinds
 
 
-def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
+def _xls_rows(source, sheet_index, sheet_name, wanted):
+    limit = max(wanted, default=0)
     import olefile
     import xlrd
     from . import table_xls
@@ -444,7 +515,7 @@ def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
     if not raw.startswith(table_xls.OLE_MAGIC):
         # An HTML table, Excel 2003 XML or OOXML saved under a BIFF name is
         # read back through the same reader that registered it.
-        sheets = table_xls.read_workbook(raw, pdf=pdf)
+        sheets = table_xls.read_workbook(raw, pdf=True)
         if not 1 <= sheet_index <= len(sheets) or sheet_name and sheets[sheet_index - 1]['name'] != sheet_name:
             raise ValueError('工作表与冻结来源不一致')
         result, kinds = {}, {}
@@ -457,7 +528,7 @@ def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
                     item = table_import._raw(value)
                     kinds[number, column] = ('boolean' if isinstance(item, bool) else 'error' if isinstance(value, table_import._WorkbookValue) and value.invalid_type
                                              else 'date' if isinstance(item, (dt.date, dt.time)) else 'number' if isinstance(item, (int, float)) else 'text')
-            if number >= max(wanted):
+            if number >= limit:
                 break
         return result, kinds
     with olefile.OleFileIO(io.BytesIO(raw), write_mode=False, raise_defects=olefile.DEFECT_INCORRECT) as container:
@@ -481,11 +552,66 @@ def _xls_rows(source, sheet_index, sheet_name, wanted, *, pdf=False):
                     kinds[number, column] = ('formula' if isinstance(value, table_import._WorkbookValue) and value.formula
                                              else 'boolean' if isinstance(raw, bool) else 'error' if isinstance(value, table_import._WorkbookValue) and value.invalid_type
                                              else 'date' if isinstance(raw, (dt.date, dt.time)) else 'number' if isinstance(raw, (int, float)) else 'text')
-            if number >= max(wanted):
+            if number >= limit:
                 break
         return result, kinds
     finally:
         book.release_resources()
+
+
+def iter_review_xls(source, sheet_index, sheet_name):
+    """A continuous original view. Some .xls documents are HTML, XML or
+    OOXML. Only OLE workbooks have the BIFF8 row limit. Avoid one dictionary
+    of every cell plus a repeated scan of the entire wanted set per row."""
+    import olefile
+    import xlrd
+    from . import table_xls
+    payload = source.read(table_import.MAX_BYTES + 1)
+    if len(payload) > table_import.MAX_BYTES or sheet_index < 1:
+        raise ValueError("表格原件位置无效")
+    book = None
+    try:
+        if not payload.startswith(table_xls.OLE_MAGIC):
+            sheets = table_xls.read_workbook(payload, pdf=True)
+            if sheet_index > len(sheets):
+                raise ValueError("工作表超出留存范围")
+            sheet = sheets[sheet_index-1]
+            title, records = sheet["name"], sheet["rows"]
+        else:
+            with olefile.OleFileIO(io.BytesIO(payload), write_mode=False, raise_defects=olefile.DEFECT_INCORRECT) as archive:
+                paths = [p for p in archive.listdir() if len(p) == 1 and p[0].casefold() in {"book", "workbook"}]
+                if len(paths) != 1 or archive.get_size(paths[0]) > table_import.MAX_BYTES:
+                    raise ValueError("工作簿流不能唯一核实")
+                metadata = table_xls._metadata(archive.openstream(paths[0]).read())
+            member = [m for m in metadata if m.worksheet][sheet_index-1]
+            title = member.name
+            book = xlrd.open_workbook(file_contents=payload, formatting_info=True, on_demand=True,
+                                      ragged_rows=True, logfile=io.StringIO())
+            records = table_xls._rows(book.sheet_by_name(title), book, member)
+        if sheet_name and sheet_name != title:
+            raise ValueError("工作表与冻结来源不一致")
+        for number, row in enumerate(records, 1):
+            cells = {}
+            for col, cell in enumerate(row, 1):
+                kind = "text"
+                value = _scalar(table_import._raw(cell))
+                if isinstance(cell, table_import._WorkbookValue):
+                    if cell.formula:
+                        if cell.formula_text and cell.formula_text != "=":
+                            kind, value = "formula", cell.formula_text
+                        elif cell.stored is not None:
+                            kind, value = "saved", _scalar(table_import._raw(cell.stored))
+                        else:
+                            kind = "saved" if value and value != "=" else "unavailable"
+                            if kind == "unavailable":
+                                value = ""
+                    elif cell.invalid_type:
+                        kind = "error"
+                cells[col] = kind, value
+            yield number, cells
+    finally:
+        if book is not None:
+            book.release_resources()
 
 
 def _scalar(value):
@@ -499,7 +625,7 @@ def _scalar(value):
 
 
 def read_cells(source, suffix, member, document, evidence, positions, profile, *, for_layout=False,
-               physical_presence=False, shown_dates=False):
+               physical_presence=False, shown_dates=False, blank_shared_formulas=False, review_headers=False):
     if not positions:
         return {}
     # A frozen v185 table may carry a physical scope from the old reference
@@ -525,11 +651,12 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             if match is None:
                 raise ValueError('工作表坐标未登记')
             if member['encoding'] == 'xlsx':
-                return _xlsx_rows(stream, int(match[1]), document.get('sheet', ''), wanted, shown_dates=shown_dates)
-            return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted, pdf=physical == path)
+                return _xlsx_rows(stream, int(match[1]), document.get('sheet', ''), wanted, shown_dates=shown_dates,
+                                  blank_shared_formulas=blank_shared_formulas)
+            return _xls_rows(stream, int(match[1]), document.get('sheet', ''), wanted)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 
-    if suffix in {'.zip', '.rar', '.7z'}:
+    if suffix in rar_archive.ARCHIVE_SUFFIXES:
         with _member(source, physical) as stream:
             rows, kinds = read(stream)
     else:
@@ -610,6 +737,12 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             if index + 1 == raw_direction:
                 header, fields = raw_header[index], ['direction']
             size += len(value.encode('utf-8')) + len(header.encode('utf-8'))
+            # Only the single-row viewer asks for literal headings. Keep positional
+            # fallbacks, field evidence and the existing normalized size check.
+            if review_headers and not raw_position and index < len(raw_header):
+                literal = raw_header[index]
+                size += max(0, len(literal.encode()) - len(header.encode()))
+                header = literal
             if len(value) > MAX_CELL_CHARS or size > MAX_PAGE_BYTES:
                 raise ValueError('原始页内容较大，请另存原件查看')
             position = (number, index + 1)
@@ -660,7 +793,7 @@ def _xlsx_shared_strings(archive, budget):
     return strings
 
 
-def _xlsx_region(source, sheet_index, sheet_name, first, last, budget):
+def _xlsx_region(source, sheet_index, sheet_name, first, last, budget, *, review_dates=False):
     """Stream one worksheet's rows ``first..last`` as {column: (kind, text)}; shared strings read once, bounded."""
     with zipfile.ZipFile(source) as archive:
         infos = archive.infolist()
@@ -672,7 +805,9 @@ def _xlsx_region(source, sheet_index, sheet_name, first, last, budget):
                 raise ValueError('工作簿元数据超出来源阅览范围')
             return ET.fromstring(archive.read(name))
         links = {item.attrib['Id']: item for item in metadata('xl/_rels/workbook.xml.rels')}
-        sheets = [sheet for sheet in metadata('xl/workbook.xml').findall('.//{*}sheet')
+        workbook = metadata('xl/workbook.xml')
+        shown = _xlsx_shown_dates(archive, workbook) if review_dates else None
+        sheets = [sheet for sheet in workbook.findall('.//{*}sheet')
                   if links[next(value for key, value in sheet.attrib.items() if key.endswith('}id'))].attrib.get('Type', '').endswith('/worksheet')]
         sheet = sheets[sheet_index - 1]
         if sheet_name and sheet.attrib['name'] != sheet_name:
@@ -701,6 +836,8 @@ def _xlsx_region(source, sheet_index, sheet_name, first, last, budget):
                 if tag == 'c' and cells is not None:
                     coordinate = re.fullmatch(r'([A-Z]+)([0-9]+)', node.attrib.get('r', ''))
                     column = len(cells) + 1
+                    if review_dates and 'r' in node.attrib and (coordinate is None or int(coordinate[2]) != number):
+                        raise ValueError("原表单元格位置无效")
                     if coordinate is not None:
                         column = 0
                         for char in coordinate[1]:
@@ -718,7 +855,19 @@ def _xlsx_region(source, sheet_index, sheet_name, first, last, budget):
                         text = shared[position]
                     else:
                         text = value.text or '' if value is not None else ''
-                    cells[column] = ('formula' if formula is not None else kinds_of.get(kind, 'number'), text)
+                    if review_dates:
+                        if column in cells:
+                            raise ValueError("原表列位置重复")
+                        if formula is not None and formula.text:
+                            # Inert text. A follower without literal formula text
+                            # retains the stored result and its provenance.
+                            text = "=" + formula.text
+                        elif text and kind in (None, "n"):
+                            text = shown(int(node.attrib.get("s", 0)), text) or text
+                    state = 'formula' if formula is not None else kinds_of.get(kind, 'number')
+                    if review_dates and formula is not None and not formula.text:
+                        state = "saved" if value is not None and value.text is not None else "unavailable"
+                    cells[column] = (state, text)
                     node.clear()
                 elif tag == 'row':
                     if cells is not None:
@@ -731,7 +880,7 @@ def _xlsx_region(source, sheet_index, sheet_name, first, last, budget):
 
 
 def iter_region_rows(source, suffix, member, document, profile, first, last, *,
-                     shared_string_bytes=SHARED_STRING_BYTES):
+                     shared_string_bytes=SHARED_STRING_BYTES, review_dates=False):
     """Yield ``(row number, {column: (kind, text)})`` for every physical row ``first..last`` of one region.
 
     Read-only, in source order, with no interpretation: a CSV cell is
@@ -749,13 +898,16 @@ def iter_region_rows(source, suffix, member, document, profile, first, last, *,
             match = re.search(r'(?:^|/)worksheets/([0-9]{4})$', path)
             if match is None:
                 raise ValueError('工作表坐标未登记')
-            yield from _xlsx_region(stream, int(match[1]), document.get('sheet', ''), first, last, shared_string_bytes)
+            yield from _xlsx_region(stream, int(match[1]), document.get('sheet', ''), first, last, shared_string_bytes,
+                                    review_dates=review_dates)
         elif member['encoding'] == 'xls':
             match = re.search(r'(?:^|/)worksheets/([0-9]{4})$', path)
             if match is None:
                 raise ValueError('工作表坐标未登记')
-            found, kinds = _xls_rows(stream, int(match[1]), document.get('sheet', ''), set(range(first, last + 1)),
-                                     pdf=physical == path)
+            if review_dates:
+                yield from iter_review_xls(stream, int(match[1]), document.get('sheet', ''))
+                return
+            found, kinds = _xls_rows(stream, int(match[1]), document.get('sheet', ''), set(range(first, last + 1)))
             for number in sorted(found):
                 yield number, {column: (kinds.get((number, column), 'text'), value)
                                for column, value in enumerate(found[number], 1)}
@@ -769,7 +921,7 @@ def iter_region_rows(source, suffix, member, document, profile, first, last, *,
                             raise ValueError('原始列数超出来源阅览范围')
                         yield number, {column: ('text', value) for column, value in enumerate(values, 1)}
 
-    if suffix in {'.zip', '.rar', '.7z'}:
+    if suffix in rar_archive.ARCHIVE_SUFFIXES:
         with _member(source, physical) as stream:
             yield from rows(stream)
     else:

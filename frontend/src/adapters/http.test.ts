@@ -26,6 +26,31 @@ describe('case-bound HTTP adapter', () => {
     await selections.forget!(['e'.repeat(32)], true);
     expect(forgotten).toHaveBeenCalledWith('1', ['e'.repeat(32)], true);
   });
+  it.each(['answerImport', 'answerRowDirections'] as const)('checks %s again when the saved action is invoked', async method => {
+    const submit = vi.fn(async (case_id: string) => ({ case_id, import_id: 'synthetic', started: true }));
+    let writable = true;
+    const bound = createHttpFundsSession({
+      context: { caseId: '1', name: 'Synthetic' }, scopeKey: 'answers', generation: 1, canWrite: () => writable,
+      transport: transport({ answerImport: submit, answerRowDirections: submit, imports: async case_id => ({ case_id, items: [] }) }),
+    });
+    const client = bound.session.client;
+    const answer = client[method]!;
+    const row = { member_path: 'statement.csv', source_row: 3 };
+    const dispatch = method === 'answerImport'
+      ? client.answerImport!.bind(null, 'source', { answers: [{ ...row, field: 'direction', value: 'out' }] })
+      : client.answerRowDirections!.bind(null, 'source', { rows: [{ ...row, direction: 'out' }] });
+    writable = false;
+    expect(client[method]).toBeUndefined();
+    await expect(dispatch()).rejects.toMatchObject({ code: 'case_not_editable' });
+    expect(submit).not.toHaveBeenCalled();
+    expect(await client.imports()).toEqual({ case_id: '1', items: [] });
+    writable = true;
+    expect(client[method]).toBe(answer);
+    await expect(dispatch()).resolves.toMatchObject({ case_id: '1', started: true });
+    bound.revoke();
+    await expect(dispatch()).rejects.toMatchObject({ code: 'session_revoked' });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
   it('rechecks captured mutations while keeping receipt and job reads available', async () => {
     const mutate = vi.fn(unused);
     let writable = true;

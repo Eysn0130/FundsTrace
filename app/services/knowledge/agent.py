@@ -20,7 +20,7 @@ from .. import model_runtime, official_review_runtime
 from . import excerpts
 from ..desktop_model_trial import ProviderError
 from .engine import LOOP, clean_env, endpoint, read
-from .evidence import SourceNames, verified_answer, matched_chunks, source_positions
+from .evidence import SourceNames, verified_answer, matched_chunks, source_positions, with_equal_text
 from .review import ungrounded_claim, project
 
 PROFILE = "fundstrace-knowledge"
@@ -190,7 +190,8 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
     answer, refs, guard = verified_answer(store.root, documents, provider.tool_evidence, question, answer,
                                           diagnostics=stats)
     missing = stats.pop("missing", ())   # names an asked number, so it stays out of the recorded statistics
-    matched = matched_chunks(visible["documents"], provider.tool_evidence)
+    read_chunks = matched_chunks(visible["documents"], provider.tool_evidence)
+    matched = with_equal_text(visible["documents"], read_chunks, store.root)
     # Only after the original and its selected part have passed the source
     # check may a registered filename be omitted from the language check.
     labels = SourceNames(documents).pattern
@@ -201,7 +202,7 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         stats["guard_reason"] = "unsupported_qualification"
     if guard and stats.get("guard_reason") in excerpts.REASONS:
         # The model's words stay out. The original's sentences about the asked number are listed instead.
-        hit = [doc["id"] for doc, _ in matched]
+        hit = [doc["id"] for doc, _ in read_chunks]  # equal text elsewhere would only repeat the same sentences
         if listed := (excerpts.collect(store.root, documents, question, hit, statement=stats["guard_reason"] == "statement")
                       or excerpts.nearest(store.root, documents, question, hit)):
             if stats["guard_reason"] == excerpts.UNSEARCHED:

@@ -235,3 +235,66 @@ def test_checked_pair_has_no_investigation_fallback_or_second_use(make_case, sto
             provider.first_transport["d3-nano"]["input_tokens"] -= 1
         assert _inquire(provider, current, live, case).reason == "stale"
         assert len(seen) == 1 and all("probabilities" not in text for text in seen.tokenized)
+
+
+def test_a_review_of_formed_first_answers_names_no_first_request_and_checks_no_first_answer(make_case):
+    """The two first models were asked what a heading names; the first answers of the review's own question were
+    formed by the program. Nobody answered that question before the review, and its opening says so."""
+    from app.services.decisions import heading_meaning
+    from app.services.decisions.evidence import Tool
+
+    schema = {"type": "object", "required": [], "properties": {}, "additionalProperties": False}
+    case = int(make_case())
+
+    def opening(wrap):
+        p = Recording()
+        heading_meaning.ask(p, heading_meaning.PARTY_ACCOUNT, [("往来号码", "several")], lambda: True)
+        assert p.first_transport == {}  # the heading question's exchange is not the review's
+        first = wrap({"d1-2b": trial.Choice("direction", .95), "d3-nano": trial.Choice("status", .73)})
+        vote = gates.first_agreement(first, threshold=.75, abstain=("DEFER",))
+        blind = review.with_review(p, queue.Decision(vote, first, {}, "c" * 64), TEXT, QUESTION, OPTIONS,
+                                   threshold=.75, abstain=("DEFER",))
+        result = investigate.agent(p, blind, TEXT, QUESTION, OPTIONS, {"look": Tool(80, None, "合成", schema)},
+                                   {"look": schema}, {"case_id": case}, lambda: True)
+        assert result.reason == "investigation_unserved"
+        return p.prompts[1]
+
+    formed, plain = opening(heading_meaning.Formed), opening(dict)
+    assert formed.startswith("本题 state 原文\n" + TEXT + "\n本题 questions JSON\n")
+    for word in ("首判请求", "核对首判", "direction（", "0.95", "0.73"):
+        assert word not in formed, word
+    assert "首判候选：[]" in formed and "逐项核对列、对象、尺度或缺位，选项能否覆盖原问。仅用所列工具查证。" in formed
+    # Every other investigation opens as it did.
+    assert plain.startswith("首判请求 state 原文\n" + TEXT + "\n首判请求 questions JSON\n")
+    assert "逐项核对首判是否误读列" in plain and "首判候选：[]" not in plain
+
+
+@pytest.mark.parametrize("mode", ["expired", "changed-first", "changed-second", "changed-final", "withdrawn"])
+def test_no_reusable_partial_receipt_or_past_lease_can_supply_an_answer(mode):
+    options = dict(OPTIONS)
+    store, calls = {}, []
+    one, two = _raw("d1-2b", "direction", .95), _raw("d3-nano", "status", .8)
+
+    def live():
+        calls.append(True)
+        if len(calls) == {"changed-first": 2, "changed-second": 4, "changed-final": 5}.get(mode):
+            options["direction"] = "另一项"
+        return mode != "withdrawn" or len(calls) < 3
+
+    with (gate._model([_response(one)]) as (p, a), gate._model([_response(two)]) as (q, b),
+          _model([], {"d1-2b": ("127.0.0.1", p), "d3-nano": ("127.0.0.1", q)}) as (provider, seen),
+          trial.keeping_first_answers(store, "current")):
+        if mode == "expired":
+            assert trial.first_answers(provider, TEXT, QUESTION, options, live)
+            provider.preempt()
+        if mode == "withdrawn":
+            assert trial.first_answers(provider, TEXT, QUESTION, options, live) is None
+        else:
+            with pytest.raises(trial.ProviderError):
+                trial.first_answers(provider, TEXT, QUESTION, options, live)
+        assert not provider.first_transport and provider._first_review is None
+        assert not seen and not provider._flights
+        if mode == "expired":
+            assert len(a) == len(b) == 1 and store
+        else:
+            assert not store

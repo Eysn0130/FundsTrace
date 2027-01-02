@@ -9,7 +9,7 @@ from decimal import Decimal, localcontext
 from html import escape
 import json
 
-from app import analysis_snapshot, db, funds_projection, table_cancellation_links, transaction_time
+from app import analysis_snapshot, case_derivation, db, funds_projection, table_cancellation_links, transaction_time
 from . import imports
 from .cases import ServiceError
 
@@ -52,13 +52,14 @@ def verify(case_id, source_id, member_path, expected_revision):
         return result
 
 
-def _selection(cid, source_id, member_path):
+def _selection(cid, source_id, member_path, flow_ids=None):
     # Bind record/flow pairs before joining projected observations. Otherwise
     # the planner can join a member's records to every flow in the case first.
     links = '''select r.case_id,r.source_id,r.record_no,r.source_row,json_extract_string(r.details_json,'$.resolution_evidence') resolution_evidence,fs.flow_id
         from import_records r join flow_sources fs
         on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-        where r.case_id=? and r.source_id=? and r.member_path=? and r.disposition in ('imported','duplicate')'''
+        where r.case_id=? and r.source_id=? and r.member_path=? and r.disposition in ('imported','duplicate')''' + (
+        '' if flow_ids is None else ' and fs.flow_id in (select unnest(?::bigint[]))')
     source = '''select f.* from effective_flows f join (
         select distinct case_id,flow_id from _report_member_links
         ) k on k.case_id=f.case_id and k.flow_id=f.id'''
@@ -120,7 +121,28 @@ def _selection(cid, source_id, member_path):
         from _report_candidates
         qualify row_number() over(partition by account,direction,report_fact order by id,record_no)=1
     )'''
-    return prefix, [cid, source_id, member_path, cid, source_id, member_path]
+    return prefix, [cid, source_id, member_path, *([] if flow_ids is None else [flow_ids]), cid, source_id, member_path]
+
+
+def _attach_certainty(cid, source_id, member_path, own, currency, summary, accounts, account):
+    """What of the summary and of each account's sums is certain, and what an open question may take away."""
+    from app import confirmed_totals
+    sides, certain = {}, confirmed_totals.Reading(cid)
+    if certain.state == 'settled' and (known := confirmed_totals.in_question(certain)):
+        prefix, params = _selection(cid, source_id, member_path, known)
+        for row in db.q_raw(prefix + """select account,direction,id from _report_sides
+                where currency=? and exists(select 1 from _report_own)=?""", [*params, currency or '', own]):
+            sides.setdefault(row['account'], []).append((row['direction'], row['id']))
+    chosen = [side for key, found in sides.items() if account is None or key == account for side in found]
+    summary.update(confirmed_totals.of_sides(certain, chosen, {**summary, 'currency': currency}))
+    for row in accounts:
+        row.update(confirmed_totals.of_sides(certain, sides.get(row['account'], ()), row))
+    # A net of raw movements is not the difference of the two supported
+    # floors. Keep both raw sides and the separate exposure. No synthetic net.
+    for row in [summary, *accounts]:
+        if any(side['state'] != 'settled' or side['open']['cnt'] or side['open']['amount_totals']
+               for side in (row['in_certainty'], row['out_certainty'])):
+            row['net_amount'] = None
 
 
 def _amount(value):
@@ -162,6 +184,7 @@ def report(case_id, source_id, member_path, currency=None, account=None, page=1,
     accounts_page = accounts_page if accounts_page is not None else page
     relations_page = relations_page if relations_page is not None else page
     with db._lock:
+        case_derivation.require(case_id)  # the brief is saved as a file, and its text copied
         cid, source, member, revision = _scope(case_id, source_id, member_path, expected_revision)
         prefix, params = _selection(cid, source_id, member_path)
         aggregate_sql = prefix + f""", _report_options as (
@@ -325,6 +348,7 @@ def report(case_id, source_id, member_path, currency=None, account=None, page=1,
         summary = _directional(groups['summary'][0])
         accounts = [_directional({**row,'names':row['names'] or [],'cards':row['cards'] or []}) for row in groups.get('account',[])]
         selected_accounts={row['account']:_directional({**row,'names':row['names'] or [],'cards':row['cards'] or []}) for row in groups.get('selected_account',[])}
+        _attach_certainty(cid,source_id,member_path,meta['own'],currency,summary,[*accounts,*selected_accounts.values()],account)
         overview={**groups['overview'][0],'selected_account':selected_accounts.get(account)}
         account_count,relation_total = meta['account_count'],meta['relation_count']
         tops = {direction:[{k:v for k,v in row.items() if k!='direction'} for row in groups.get('top_'+direction,[])] for direction in ('in','out')}
@@ -398,6 +422,9 @@ def _method_paragraphs(data):
     source += f"本次按{currency}及{scope}归集，纳入当前范围的交易共{data['summary']['transaction_count']:,}笔。"
     if own and quality['unattributed_transactions']:
         source += f"资料中{quality['unattributed_transactions']:,}笔交易未取得本方角色，未计入本方收支。"
+    unsettled = summary_certainty(data['summary'])
+    if unsettled:
+        source += unsettled
     if data['account'] is not None:
         source += '账户收支表仍列示资料中的同币种账户，主要往来章按其独立选定范围列示。'
     elif data['peer_account'] is not None:
@@ -425,6 +452,23 @@ def _method_paragraphs(data):
         verification += '工作表摘要仅用于定位，文件字节核验以所属原件为对象。'
     return [{'title':title,'text':text} for title,text in [
         ('资料范围',source),('归集方法',process),('结果说明',result),('留存复核',verification)]]
+
+
+def summary_certainty(row, money=lambda amount, currency: '金额未明确' if amount is None else f"{amount} {currency or '币种未明确'}"):
+    """One sentence on what of the sums is not certain; nothing where every payment is."""
+    if any(row[way + '_certainty']['state'] != 'settled' for way in ('in', 'out')):
+        return '各份流水的比对没有完成，笔数和金额尚未确认。'
+    said = []
+    for way, label in (('in', '进账'), ('out', '出账')):
+        split = row[way + '_certainty']
+        if split['open']['cnt'] or split['open']['amount_totals']:
+            sure = split['confirmed']['amount_totals'][0]
+            extra = f"待认定{split['open']['cnt']:,}笔" if split['open']['cnt'] else "待认定金额"
+            if split['open']['amount_totals']:
+                waiting = split['open']['amount_totals'][0]
+                extra += ('、' if split['open']['cnt'] else '') + money(waiting['amount'], waiting['currency'])
+            said.append(f"{label}已确认{split['confirmed']['cnt']:,}笔、{money(sure['amount'], sure['currency'])}，{extra}")
+    return '纳入的交易仍有待核对的部分：' + '；'.join(said) + '。主要往来、时间变化和关联明细按纳入的交易列示，含待认定的部分。' if said else ''
 
 
 def account_options(case_id,source_id,member_path,expected_revision,currency,account=None,search='',page=1,page_size=20):
@@ -519,17 +563,35 @@ def records(case_id,source_id,member_path,expected_revision,currency=None,accoun
 
 
 def document(case_id,source_id,member_path,expected_revision,**options):
-    data=report(case_id,source_id,member_path,expected_revision=expected_revision,**options)
+    data=transaction_time.written_times(report(case_id,source_id,member_path,expected_revision=expected_revision,**options))
     # This is an inspectable current-view brief, not a full-source export or a
     # claim that all relationship pages have been rendered.
     e=lambda value:escape('—' if value is None else str(value))
     def table(headers,rows,caption=None):
         return '<table>'+('<caption>'+e(caption)+'</caption>' if caption else '')+'<thead><tr>'+''.join('<th>'+e(h)+'</th>' for h in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+e(c)+'</td>' for c in r)+'</tr>' for r in rows)+'</tbody></table>'
+    def period(start):
+        # The calendar period as the page names it (trendPeriod): its limits are no transaction times.
+        year,month,day=start[:4],int(start[5:7]),int(start[8:10])
+        return f'{year}年'+('' if data['timeline_grain']=='年' else f'{month}月')+(f'{day}日' if data['timeline_grain']=='日' else '')
     currency=data['currency']
     money_unit='元' if currency=='CNY' else currency or '币种未明确'
     money_suffix='元' if currency=='CNY' else f' {currency}' if currency else ''
     def money(value):
         return e('金额未明确' if value is None else f'{value}{money_suffix}')
+    def sided(row,way):
+        # As on the page: what is certain, and beside it what an open question may take away.
+        split=row[way+'_certainty']
+        if split['state']!='settled':
+            return '待核对','待核对'
+        if not split['open']['cnt'] and not split['open']['amount_totals']:
+            return row[way+'_count'],row[way+'_amount']
+        count = str(split['confirmed']['cnt'])
+        if split['open']['cnt']:
+            count += f"（另待认定{split['open']['cnt']}）"
+        amount = split['confirmed']['amount_totals'][0]['amount'] or '金额未明确'
+        if split['open']['amount_totals']:
+            amount += f"（另待认定{split['open']['amount_totals'][0]['amount'] or '金额未明确'}）"
+        return count,amount
     incoming=f'进账金额（{money_unit}）'
     outgoing=f'出账金额（{money_unit}）'
     summary=data['summary']
@@ -545,14 +607,14 @@ def document(case_id,source_id,member_path,expected_revision,**options):
     trend_active=trend['mode']!='all' or bool(trend['search'])
     body+='<p>全局统计范围（'+('总述、关联明细' if trend_active else '总述、时间变化、关联明细')+'）：'+e(global_scope)+'。</p>'
     body+='<p>所选范围共登记户名'+e(overview['name_count'])+'个、账务账户'+e(overview['account_count'])+'个、来源卡/账号标识'+e(overview['number_count'])+'个；未具名账户'+e(overview['unnamed_account_count'])+'个。登记户名不等同已核实自然人或主体。</p>'
-    body+='<p>所选交易'+e(summary['transaction_count'])+'笔；进账'+e(summary['in_count'])+'笔，'+money(summary['in_amount'])+'；出账'+e(summary['out_count'])+'笔，'+money(summary['out_amount'])+'。</p>'
-    body+='<h2>账户收支</h2><p>第'+e(data['accounts']['page'])+'页，共'+e(data['accounts']['total'])+'项</p>'+table(['户名','账号','币种','进账笔数',incoming,'出账笔数',outgoing],[(','.join(r['names']),r['account_number'],r['currency'],r['in_count'],r['in_amount'],r['out_count'],r['out_amount']) for r in data['accounts']['items']],caption='全文件当前币种账户')
+    body+='<p>所选交易'+e(summary['transaction_count'])+'笔；进账'+e(summary['in_count'])+'笔，'+money(summary['in_amount'])+'；出账'+e(summary['out_count'])+'笔，'+money(summary['out_amount'])+'。'+e(summary_certainty(summary))+'</p>'
+    body+='<h2>账户收支</h2><p>第'+e(data['accounts']['page'])+'页，共'+e(data['accounts']['total'])+'项</p>'+table(['户名','账号','币种','进账笔数',incoming,'出账笔数',outgoing],[(','.join(r['names']),r['account_number'],r['currency'],*sided(r,'in'),*sided(r,'out')) for r in data['accounts']['items']],caption='全文件当前币种账户')
     peer_scope=data['peer_selected_account']
     body+='<p>主要往来范围：'+e(peer_scope['account_number'] if peer_scope else '当前文件、币种的全部账户')+'</p>'
     for key,label in [('top_in','进账来源前10'),('top_out','出账去向前10')]:
         body+='<h2>'+label+'</h2>'+table(['对手户名','对手账号','笔数',f'金额（{money_unit}）'],[(','.join(r['names']),r['account_number'],r['count'],r['amount']) for r in data[key]])
     body+='<h2>时间变化</h2><p>本章范围：'+e(trend['account_count'])+'个账户'+('；匹配“'+e(trend['search'])+'”' if trend['search'] else '')+'。进账'+e(trend['summary']['in_count'])+'笔，'+money(trend['summary']['in_amount'])+'；出账'+e(trend['summary']['out_count'])+'笔，'+money(trend['summary']['out_amount'])+'。</p>'
-    body+='<p>粒度：'+e(data['timeline_grain'])+'；第'+e(data['timeline_pagination']['page'])+'页，共'+e(data['timeline_pagination']['total'])+'个日历时段，每页最多120个。无纳入记录的时段留空。</p>'+table(['时间依据','桶起点','桶终点','进账笔数',incoming,'出账笔数',outgoing,f'收支差额（{money_unit}）'],[(r['time_basis'],r['start'],r['end'],r['in_count'],r['in_amount'],r['out_count'],r['out_amount'],r['net_amount']) for r in data['timeline'] if r['has_records']])
+    body+='<p>粒度：'+e(data['timeline_grain'])+'；第'+e(data['timeline_pagination']['page'])+'页，共'+e(data['timeline_pagination']['total'])+'个日历时段，每页最多120个。无纳入记录的时段留空。</p>'+table(['时间依据','期间','进账笔数',incoming,'出账笔数',outgoing,f'收支差额（{money_unit}）'],[(r['time_basis'],period(r['start']),r['in_count'],r['in_amount'],r['out_count'],r['out_amount'],r['net_amount']) for r in data['timeline'] if r['has_records']])
     body+='<h2>关联明细</h2><p>第'+e(data['relations']['page'])+'页，共'+e(data['relations']['total'])+'项</p>'+table(['本方账号','对手账号',incoming,'进账笔数',outgoing,'出账笔数','时间依据','首笔时间','末笔时间'],[(r['account_number'],r['counterparty_number'] or '对手标识未载明',r['in_amount'],r['in_count'],r['out_amount'],r['out_count'],r['time_basis'],r['first_time'],r['last_time']) for r in data['relations']['items']])
     body+='<h2>统计口径与来源</h2>'+''.join('<p><strong>'+e(p['title'])+'。</strong>'+e(p['text'])+'</p>' for p in data['method_paragraphs'])
     machine=json.dumps({'schema':'import-member-funds-report.v1','scope':'current_view',

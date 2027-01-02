@@ -49,6 +49,7 @@ function harness(search = '') {
       matches(selector) { return selector.split(',').some(part => {
         part = part.trim();
         if (part.startsWith('#')) return this.id === part.slice(1);
+        if (part.startsWith('.')) return this.classList.contains(part.slice(1));
         const match = /^([a-z]+)?(?:\[([\w-]+)(?:=["']?([^"'\]]*)["']?)?\])?$/.exec(part);
         if (!match) return false;
         if (match[1] && this.tagName !== match[1].toUpperCase()) return false;
@@ -134,6 +135,13 @@ function harness(search = '') {
   const modeControls = () => ['A', 'B'].map(mode => element(`imp-mode-${mode}`));
   const mappingControls = () => mappingNodes;
   const mainControls = () => mainNodes;
+  // A context or edge query can only match controls mounted in its own
+  // container. In particular an empty card list cannot select import fields.
+  const scopedControls = selector => [...new Set(selector.split(',').flatMap(part => {
+    const scope = /^#(ctxAnchor|ctxSuggest|ctxTbody|edgeTbody) (\S+)$/.exec(part.trim());
+    assert.ok(scope, 'Unsupported workflow selector ' + part);
+    return element(scope[1]).querySelectorAll(scope[2]);
+  }))];
   const contextControls = () => {
     const rows = state.ctx?.data?.rows;
     const ids = Array.isArray(rows) ? rows.filter(row => !state.tracked.has(row.id)).map(row => row.id) : [17];
@@ -174,7 +182,7 @@ function harness(search = '') {
             : selector === '#impMapping select' ? mappingControls()
               : selector === '#impMapping select,input[name=impMode],#impMainSel .mk-acct,#impSelfAccts'
                 ? [...mappingControls(), ...modeControls(), ...mainControls(), element('impSelfAccts')]
-                : [element('mapping-select'), element('impSelfAccts')],
+                : scopedControls(selector),
     caseContext: () => ({ caseId: state.caseId, generation: state.caseGeneration, canvasId: state.canvasId, canvasGeneration: state.canvasGeneration }),
     isCurrentCase: (binding, canvas = true) => binding.caseId === state.caseId && binding.generation === state.caseGeneration
       && (!canvas || binding.canvasId === state.canvasId && binding.canvasGeneration === state.canvasGeneration),
@@ -187,7 +195,7 @@ function harness(search = '') {
     setPbar: (_fraction, message) => { element('impPbar').style.display = 'block'; element('impPtext').textContent = message; },
     setPbarBusy: message => { element('impPbar').style.display = 'block'; element('impPtext').textContent = message; },
     fmtCount: value => String(value), toast: (message, type) => notices.push({ message, type }),
-    fmtTime: String, esc: String, nodePhotoUrl: () => '', totalsHtml: () => '', moneyHtml: String,
+    fmtTime: String, fmtTradeTime: row => String(row?.trade_time), esc: String, nodePhotoUrl: () => '', totalsHtml: () => '', moneyHtml: String,
     drawerSequence: 0, _selItem: null, edgeWorkspace: null, layoutJob: null,
     scheduleGraphLabels() {}, syncGraphEdgeLabel() {},
     selectItem() {}, renderContext: () => { contextRows.push(state.ctx.data); context.syncContextSelection(); },
@@ -307,7 +315,11 @@ test('context window changes publish only the latest response', async () => {
   h.state.ctx = { flowId: 17, mode: 'all', x: 5, phase: 'ready', closed: false };
   h.element('ctxModal').style.display = 'flex';
   h.network(path => path.includes('x=5&') ? old.promise : latest.promise);
+  const mapping = h.element('mapping-select'), own = h.element('impSelfAccts');
+  mapping.disabled = false; own.disabled = true;
   const first = h.run('loadContext()');
+  assert.equal(mapping.disabled, false);
+  assert.equal(own.disabled, true);
   h.state.ctx.x = 9;
   const second = h.run('loadContext()');
   latest.resolve(response(ctxResponse('SYN-LATEST'))); await second;
@@ -315,6 +327,8 @@ test('context window changes publish only the latest response', async () => {
   assert.deepEqual(h.contextRows.map(item => item.account), ['SYN-LATEST']);
   assert.match(h.element('ctxAnchor').innerHTML, /SYN-LATEST/);
   assert.equal(h.state.ctx.x, 9);
+  assert.equal(mapping.disabled, false);
+  assert.equal(own.disabled, true);
 });
 
 test('late node metadata cannot replace a more recently opened account drawer', async () => {

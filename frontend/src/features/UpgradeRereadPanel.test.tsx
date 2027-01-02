@@ -9,7 +9,7 @@ const summary = {
   by_currency: [{ currency: 'CNY', added: 1, removed: 0, changed: 1, added_amount: '20.00', removed_amount: '0.00' }],
   rows: [
     { filename: 'statement.csv', member_path: 'table.csv', original: 'a1b2c3d4e5f6', source_row: 3, change: 'added' as const, before: null,
-      after: { amount: '20.00', currency: 'CNY', payer_account: '000101', payee_account: '000303', trade_time: null, balance: null } },
+      after: { amount: '20.00', currency: 'CNY', payer_account: '000101', payee_account: '000303', trade_time: '2026-01-01 00:00:00', balance: null } },
     { filename: 'statement.csv', member_path: 'table.csv', original: 'a1b2c3d4e5f6', source_row: 4, change: 'changed' as const,
       before: { amount: '100.00', currency: 'CNY', payer_account: '000101', payee_account: '000404', trade_time: null, balance: null },
       after: { amount: '100.10', currency: 'CNY', payer_account: '000101', payee_account: '000404', trade_time: null, balance: null } },
@@ -34,6 +34,7 @@ describe('the case revision an upgrade re-read wrote', () => {
     expect(screen.getByText('CNY（按不同流水计）：新增 1 笔（20.00），移除 0 笔（0.00），内容变化 1 笔')).toBeTruthy();
     // A name or summary read anew is shown apart, without facts it does not change.
     expect(screen.getByText('statement.csv · table.csv 第 5 行 · 显示信息变化')).toBeTruthy();
+    expect(screen.getByText(/000101→000303 2026-01-01$/)).toBeTruthy();  // a day, no 00:00:00
     expect(screen.getByText(/statement\.csv · table\.csv 第 4 行 · 内容变化 · 100\.00 CNY 000101→000404 → 100\.10 CNY 000101→000404/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '退回上一修订' }));
     expect(revertReread).not.toHaveBeenCalled();
@@ -167,6 +168,26 @@ describe('a re-read that waits for the user', () => {
       expect(screen.getByText(/^重读后暂时无法导出案件包：重读保留旧登记的原行记录/)).toBeTruthy();
       await waitFor(() => expect(applyReread).toHaveBeenCalledWith(expect.any(AbortSignal), { forceLarge: true }));
     });
+
+  it('lists the files judged beside a withdrawn one, whether or not the case was re-read', async () => {
+    const beside = [{ source_id: 'a'.repeat(32), filename: '合成 甲.csv', reason: 'judged_beside_withdrawn' },
+      { source_id: 'b'.repeat(32), filename: '合成 乙.csv', reason: 'source_judged_beside_withdrawn' }];
+    const reviewRereadSource = vi.fn(async () => { throw new Error('合成'); });
+    const ports = { reviewRereadSource };
+    const { container, unmount } = render(<UpgradeRereadPanel client={client({ ...ports, reread: async () => status({ state: 'none', summary: null, message: null,
+      revert_available: false, needs_review: beside }) })} caseId="7" scopeSignal={new AbortController().signal} onReview={vi.fn()} />);
+    expect(await screen.findByRole('region', { name: '待重新核对的文件' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '升级后重读' })).toBeNull();
+    expect([...container.querySelectorAll('li')].map(node => node.textContent)).toEqual([
+      '合成 甲.csv · 请重新预览后导入，或撤回后重新导入 重新预览', '合成 乙.csv · 保存的原件无法读取，请撤回后重新导入']);
+    fireEvent.click(screen.getByRole('button', { name: '重新预览' }));
+    await waitFor(() => expect(reviewRereadSource).toHaveBeenCalledWith('a'.repeat(32), expect.any(AbortSignal)));
+    unmount();
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ needs_review: beside }) })} caseId="7" scopeSignal={new AbortController().signal} />);
+    expect(await screen.findByRole('region', { name: '待重新核对的文件' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: '升级后重读' })).toBeTruthy();
+    expect(screen.queryByText(/没有自动重读/)).toBeNull();
+  });
 
   it('finishes a review whose originals were all handled, saying what it reads again', async () => {
     const applyReread = vi.fn(async () => status({ state: 'none', summary: null, message: null }));

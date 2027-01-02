@@ -55,13 +55,21 @@ def test_excel_tracked_rows_follow_absolute_instant(client, make_case):
 
 def test_edge_detail_rows_follow_absolute_instant(client, make_case):
     cid, edge = tracked(client, make_case)
-    # The exact request the edge drawer makes (static/app.js loadEdgeWorkspace).
-    rows = client.get("/api/flows", params={"case_id": cid, "ids": ",".join(map(str, edge["ids"])),
-                                            "size": 500, "granularity": "events"}).json()["rows"]
-    assert sorted(row["amount"] for row in rows) == sorted(BY_INSTANT)
+    # Exercise the drawer's tracked, revision-bound request. This case
+    # has only the default canvas and fits on one page.
+    params = {"case_id": cid, "canvas_id": 0, "ids": ",".join(map(str, edge["ids"])), "size": 500,
+              "page": 1, "tracked": 1, "granularity": "events", "edge_order": True}
+    page = client.get("/api/flows", params=params).raise_for_status().json()
+    rows = page["rows"]
+    assert (page["case_id"], page["canvas_id"], page["page"], page["total"]) == (cid, 0, 1, 3)
+    assert page["analysis_revision"] and page["membership_digest"]
+    assert [row["amount"] for row in rows] == BY_INSTANT
+    # The harness presents a reversed response to check the client sort
+    # independently of the server's pre-pagination order.
+    page["rows"] = rows[::-1]
     result = subprocess.run(
         ["node", "--test", "--test-name-pattern=core trace review 14", str(ROOT / "tests/core_trace_review_14_harness.mjs")],
-        cwd=ROOT, capture_output=True, text=True, timeout=90, env={**os.environ, "FT_REVIEW14_ROWS": json.dumps(rows)})
+        cwd=ROOT, capture_output=True, text=True, timeout=90, env={**os.environ, "FT_REVIEW14_PAGE": json.dumps(page)})
     assert result.returncode == 0, result.stdout + result.stderr
 
 

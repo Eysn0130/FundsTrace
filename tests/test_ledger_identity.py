@@ -1,4 +1,4 @@
-"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v2).
+"""Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v5).
 
 Every case is synthetic. A case is read after each write that changes its records. What the canvas and
 the totals make of the reading is in test_ledger_identity_readers.
@@ -10,7 +10,7 @@ import threading
 import pytest
 
 from app import account_identity, db
-from test_cross_source_support import register, withdraw
+from test_cross_source_support import cold_reopen, register, withdraw
 
 ACCOUNT, CARD = "6230000000000101", "6222000011110001"
 PAYER, THIRD = "6217000000000009", "6230000000000226"
@@ -20,13 +20,14 @@ START = datetime(2026, 1, 2, 10, 0, 7)
 
 
 def _busy(count=60):
-    """A ledger in daily use: ``(time, counterparty, side, amount, balance, serial)``."""
+    """A ledger in daily use, that pays and is paid by each of six: ``(time, counterparty, side, amount, balance, serial)``.
+    What a holder pays to three alone proves no one book (2026-12-29)."""
     rows, balance = [], Decimal(20000)
     for number in range(count):
         movement = Decimal((-1) ** number * (37 + 13 * (number % 53)) + (5 if number % 4 == 0 else 0))
         balance += movement
-        rows.append((START + number * timedelta(hours=5, seconds=7), COUNTERS[number % len(COUNTERS)],
-                     "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{number:03d}"))
+        rows.append((START + number * timedelta(hours=5, seconds=7), COUNTERS[(number + number // 6) % 6],
+                     "贷" if movement > 0 else "借", abs(movement), balance, f"SYN-L-{20301001 + 7919 * number}"))
     return rows
 
 
@@ -115,17 +116,18 @@ def test_a_ledger_that_posts_once_to_each_key_keeps_them_apart(client, make_case
     """Two keys hold one leg alike, under one number. The payer's own ledger posts twice under that number,
     once to each: two receipts on two ledgers. Paying one of them and a stranger tells nothing of the two."""
     cid = make_case("identity posted twice")
+    # The last two imports wait for the comparison of the two long books: 15 s alone, more beside other tests.
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     stamp, _, _, amount, _, number = _busy()[0]
     batch = [(stamp, ACCOUNT, "借", amount, Decimal("900.00"), number),
              (stamp, THIRD, "借", amount, Decimal("900.00") - amount, number)]
-    stranger = register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
+    stranger = register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"), timeout=120)
     joined, held, _ = _read(cid)
     assert len(joined) == 1 and held == {}
     assert withdraw(client, cid, stranger) == 200
     batch[1] = (stamp, CARD, *batch[1][2:])
-    register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
+    register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"), timeout=120)
     joined, held, _ = _read(cid)
     assert joined == {} and held[tuple(sorted((ACCOUNT, CARD)))] == "counter_posts_twice"
 
@@ -216,10 +218,9 @@ def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_
 
 def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_through_it_once(client, make_case):
     """Each number's rows state one posting twice, the counterparty by two of its numbers. The
-    balance before it and the row after it show one posting. At the end of the ledger nothing follows to
-    show it: the two rows count as written, marked as possibly counted twice, and the other number's two are
-    the same two, not two more."""
-    for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 141, "held": 0})):
+    transaction number and the balance after it are one, so it is one posting before any two numbers are compared,
+    at the end of the ledger as well (posting-identity-v14)."""
+    for position, legs in ((70, {"records": 280, "legs": 140, "held": 0}), (139, {"records": 280, "legs": 140, "held": 0})):
         cid = make_case(f"identity printed twice {position}")
         rows = _busy(140)
         stamp, _, *rest = rows[position]
@@ -230,7 +231,7 @@ def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_throu
         joined, held, found = _read(cid)
         assert len(joined) == 1 and held == {} and found == legs
         [ledger] = joined.values()
-        assert account_identity.node_marks(cid, {ledger})[ledger]["legs"] == (0 if position == 70 else 1)
+        assert account_identity.node_marks(cid, {ledger})[ledger]["legs"] == 0
 
 
 def test_two_postings_of_one_instant_that_print_the_balance_after_both_stay_two(client, make_case):
@@ -268,22 +269,22 @@ def test_only_numbers_the_comparison_joined_count_once_without_the_balance_befor
 
 
 def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_case):
-    """P3 of the plan: one ledger exported twice, one export naming the counterparty's account and the
-    other its card. A table that states the leg twice shows two postings instead."""
+    """P3 of the plan: one ledger exported twice, one export naming the counterparty's account and the other its
+    card, or one table stating the leg twice: the number and the balance are one, and the import counts one posting."""
     cid = make_case("identity counter")
     rows = _busy(6)
     other = [(stamp, CARD if counter == PAYER else counter, side, amount, balance, number)
              for stamp, counter, side, amount, balance, number in rows]
     register(client, cid, _book("one.csv", "本方账号", ACCOUNT, rows))
     register(client, cid, _book("two.csv", "本方账号", ACCOUNT, other))
-    assert _read(cid)[2] == {"records": 2, "legs": 1, "held": 0}
+    assert _read(cid)[2] == {"records": 0, "legs": 0, "held": 0}
+    assert db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 6
     stamp, _, _, amount, balance, _ = rows[-1]
     batch = [(stamp + timedelta(days=1), counter, "借", amount, balance - amount, "SYN-B-001")
              for counter in (PAYER, THIRD)]
     register(client, cid, _book("batch.csv", "本方账号", ACCOUNT, batch))
-    assert _read(cid)[2] == {"records": 4, "legs": 2, "held": 2}
-    assert {row["held"] for row in db.q_raw(
-        "select held from ledger_leg_folds where case_id=? and held is not null", [cid])} == {"leg_repeats_in_source"}
+    assert _read(cid)[2] == {"records": 0, "legs": 0, "held": 0}
+    assert db.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 7
 
 
 def test_a_holder_name_written_two_ways_keeps_no_keys_apart(client, make_case):
@@ -314,14 +315,61 @@ def test_reading_the_identities_never_fails_an_import(client, make_case, monkeyp
     cid = make_case("identity failure")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
 
+    read = account_identity._joined
+
     def broken(case_id, *_):
         raise RuntimeError("synthetic failure")
     monkeypatch.setattr(account_identity, "_joined", broken)
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["observation_count"] == 120
     assert _read(cid)[0] == {} and account_identity.unread(cid) == "failed"
-    monkeypatch.undo()
+    # The totals do not look finished: both files wait to be checked again.
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["unjudged_files"] == 2
+    monkeypatch.setattr(account_identity, "_joined", read)
     assert len(_read(cid)[0]) == 1
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["flows"] == 60 and "unjudged_files" not in stats
+
+
+def test_files_wait_to_be_checked_while_their_books_are_compared_and_after_a_restart(client, make_case, database, monkeypatch):
+    """The totals look finished only when the comparison has ended: not while it runs, nor where the program was closed first."""
+    cid, compare = make_case("identity pending"), account_identity._compared
+    waiting = lambda: {name: value for name, value in client.get(f"/api/v1/cases/{cid}/stats").json().items()
+                       if name in ("flows", "unjudged_files", "ledgers_pending")}
+    assert waiting() == {"flows": 0}
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert account_identity.wait_idle(60) and waiting() == {"flows": 60}
+
+    def again():
+        with db.transaction():
+            # As a program with other rules finds the case.
+            db.x("update ledger_identity_state set policy='former' where case_id=?", [cid])
+        account_identity.ensure_all()
+    begun, go = threading.Event(), threading.Event()
+
+    def held(case_id):
+        begun.set()
+        assert go.wait(60)
+        return compare(case_id)
+    monkeypatch.setattr(account_identity, "_compared", held)
+    again()
+    assert begun.wait(60)
+    assert waiting() == {"flows": 60, "unjudged_files": 2, "ledgers_pending": True}
+    go.set()
+    assert account_identity.wait_idle(60) and waiting() == {"flows": 60}
+
+    def closed(_case_id):
+        raise account_identity._Cancelled
+    monkeypatch.setattr(account_identity, "_compared", closed)
+    again()
+    assert account_identity.wait_idle(60)
+    cold_reopen(database)
+    # Opened again, every print counts until the books are compared.
+    assert waiting() == {"flows": 120, "unjudged_files": 2, "ledgers_pending": True}
+    monkeypatch.setattr(account_identity, "_compared", compare)
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(60) and waiting() == {"flows": 60}
 
 
 def test_the_identities_are_not_read_where_switched_off(client, make_case, monkeypatch):
@@ -612,10 +660,14 @@ def _instant(client, cid, before, at, after):
     ("two ins one out", [(PAYER, "贷", 1000, 1000)],
      [(COUNTERS[1], "贷", 100, 1100), (THIRD, "借", 100, 1000), (COUNTERS[2], "贷", 100, 1100)],
      [(COUNTERS[3], "借", 10, 1090)], {"records": 2, "legs": 1, "held": 2}),
-    # One in printed twice and an unrelated payment: one way to take 1000 to 1070, the in once.
+    # One in printed twice, once without its counterparty, and an unrelated payment: not certain to be one.
     ("printed twice beside another", [(PAYER, "贷", 1000, 1000)],
+     [(COUNTERS[1], "贷", 100, 1100), ("", "贷", 100, 1100), (THIRD, "借", 30, 1070)],
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 2}),
+    # The same with two complete counterparties: two payments, whatever the balances say (2026-12-26).
+    ("two counterparties beside another", [(PAYER, "贷", 1000, 1000)],
      [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],
-     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 0}),
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 2}),
     # The instant before leaves no one balance: nothing to account for the instant from.
     ("no one balance before", [(PAYER, "贷", 500, 1000), (COUNTERS[4], "借", 500, 500)],
      [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],

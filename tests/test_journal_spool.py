@@ -15,6 +15,7 @@ import pytest
 
 from app import case_packages, import_preview_cache, import_staging, table_import
 from app.services import imports
+from app.services.decisions import trace_route  # noqa: F401  (its uuid4 at first loading must not fall into a test that counts them)
 from test_folder_evidence import account, complete, preview, table, transaction
 from test_import_chunk_transactions import snapshot
 from test_table_cancellations import round_trip, source
@@ -145,14 +146,14 @@ def test_spool_is_private_replayable_and_released_with_full_provenance(client, d
 def test_spool_io_failure_rolls_back_and_closes_before_explicit_retry(client, database, make_case, monkeypatch, backend, failure):
     cid = make_case("Synthetic failed journal spill")
     previous = complete(client, cid, preview(client, cid, [("old.csv", table("transaction", [
-        transaction(**{"交易流水号": "SYN-OLD"})])), ("acc.csv", table("account", [account()]))]))
+        transaction(**{"交易流水号": "SYN-OLD1"})])), ("acc.csv", table("account", [account()]))]))
     assert previous["stage"] == "done"
     before = snapshot(database, cid)
     if backend == "plan":
         view = request(client, cid, "archive", monkeypatch)
     else:
         view = preview(client, cid, [("new.csv", table("transaction", [
-            transaction(**{"交易流水号": "SYN-NEW"})])), ("acc.csv", table("account", [account()]))])
+            transaction(**{"交易流水号": "SYN-NEW1"})])), ("acc.csv", table("account", [account()]))])
     session = database.q_raw("select * from import_sessions where import_id=?", [view["import_id"]])[0]
     path = imports._path(session["import_id"], session["suffix"])
     source_bytes = path.read_bytes()
@@ -335,7 +336,11 @@ def test_memory_records_and_disk_replay_preserve_all_journals_receipts_and_revis
         # Package import deliberately generates fresh SQL UUID source IDs and
         # flow IDs. Compare its public funds/coverage, while the original full
         # revision, decisions and journals above remain an exact comparison.
-        stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+        # The books are compared beside the withdrawal; until then the answer says that they wait.
+        until = time.monotonic() + 120
+        while (stats := client.get(f"/api/v1/cases/{cid}/stats").json()).get("ledgers_pending") and time.monotonic() < until:
+            time.sleep(.1)
+        assert "ledgers_pending" not in stats
         analysis_revision = stats.pop("analysis_revision")
         assert isinstance(analysis_revision, str) and len(analysis_revision) == 32
         analysis_revisions.append(analysis_revision)
@@ -359,6 +364,7 @@ def test_late_preview_staging_failure_removes_only_new_operation(
     cid = make_case("Synthetic late preview staging failure")
     content = source(round_trip())[0]
     previous = preview(client, cid, [("previous.csv", content)], scope_bank=None)
+    import_preview_cache.discard()  # The kept reading of this one is not the failed preview's scratch.
     sessions_before = database.q_raw("select * from import_sessions where case_id=? order by import_id", [cid])
     facts_before = snapshot(database, cid)
     files_before = {path.name: path.read_bytes() for path in imports._directory().iterdir()}

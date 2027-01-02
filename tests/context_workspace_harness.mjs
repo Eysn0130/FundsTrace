@@ -52,6 +52,8 @@ function harness() {
     }
     get id() { return this.attributes.get('id') || ''; }
     set id(value) { this.attributes.set('id', String(value)); }
+    get open() { return this.attributes.has('open'); }
+    set open(value) { if (value) this.setAttribute('open', ''); else this.removeAttribute('open'); }
     get name() { return this.attributes.get('name') || ''; }
     set name(value) { this.attributes.set('name', String(value)); }
     get className() { return this.attributes.get('class') || ''; }
@@ -148,7 +150,7 @@ function harness() {
   document.root.appendChild(document.body); document.activeElement = document.body;
   const add = (parent, id, tag = 'div') => { const node = new Element(tag); node.id = id; parent.appendChild(node); return node; };
   const modal = add(document.body, 'ctxModal'); modal.style.display = 'none';
-  for (const id of ['ctxCaseName', 'ctxAnchor', 'ctxPos', 'ctxTotal', 'ctxSelected', 'ctxTrackedCount', 'ctxTrackStatus', 'ctxSuggest', 'ctxBody', 'ctxDetail', 'ctxDetailContent']) add(modal, id);
+  for (const id of ['ctxCaseName', 'ctxAnchor', 'ctxPos', 'ctxTotal', 'ctxSelected', 'ctxTrackedCount', 'ctxTrackStatus', 'ctxAnswerStatus', 'ctxSuggest', 'ctxBody', 'ctxDetail', 'ctxDetailContent']) add(modal, id);
   add(modal, 'ctxDetailBack', 'button'); add(modal, 'ctxTraceThis', 'button');
   const tabs = add(modal, 'ctxTabs');
   for (const mode of ['all', 'source', 'target']) { const tab = add(tabs, `ctxMode-${mode}`, 'button'); tab.className = 'stab'; tab.dataset.mode = mode; }
@@ -186,10 +188,12 @@ function harness() {
   vm.runInContext(readFileSync(new URL('../static/principal-analysis.js', import.meta.url), 'utf8'), context);
   window.FundsFacts = context.FundsFacts;
   vm.runInContext(section('function esc(', 'function toast('), context);
+  vm.runInContext(section('function mirrorRowNote(', '/* ---------------- 追踪上图'), context);
   vm.runInContext(section('let pendingCanvasId = 0;', 'async function loadCases()'), context);
   vm.runInContext(section('function caseContext()', '/* ---------------- 初始化'), context);
   vm.runInContext(section('async function reconcileCanvasError(', 'function bindCanvases('), context);
   vm.runInContext(section('let contextTableScroll = null;', 'async function loadBatches()'), context);
+  vm.runInContext(section('function mirrorRowNote(', '/* ---------------- 追踪上图'), context);
   vm.runInContext('bindContextUI()', context);
   vm.runInContext(workflow, context);
   window.fire('DOMContentLoaded');
@@ -262,6 +266,11 @@ test('context rows display proved directions and maintain original order, exact 
   assert.match(cells(rows[2])[4].textContent, /之后/);
   assert.equal(cells(rows[0])[2].textContent, 'SYN-PAYEE');
   assert.equal(cells(rows[0])[5].textContent, '入账据收款方'); assert.equal(cells(rows[2])[5].textContent, '出账');
+  for (const [basis, label] of [['user_word', '据您指定'], ['balances', '据余额'], ['amount_sign', '据金额正负'], ['source_words', '']]) {
+    const again = harness(), shown = result();
+    shown.rows[2].review_fields.book_direction_basis = basis; await opened(again, shown);
+    assert.equal(cells(again.rows()[2])[5].textContent, '出账' + label);
+  }
   assert.match(cells(rows[0])[6].textContent, /9,007,199,254,740,993\.07/);
   assert.equal(cells(rows[0])[7].textContent.trim(), '—'); assert.match(cells(rows[2])[7].textContent, /-10,000,000,000,000\.01/);
   assert.equal(cells(rows[0])[12].textContent, data.rows[0].summary); assert.equal(h.element('ctxTbody').innerHTML.includes('<img src=x'), false);
@@ -294,6 +303,21 @@ test('score click only highlights rows and shows evidence; checking manually con
   assert.equal(h.requests.length, 1);
 });
 
+// Independent answers for result()'s Oct 17/18 rows. No timestamp is
+// interpreted by this DOM fixture. The real server is exercised via pytest.
+function answerWindow(h, ids) {
+  h.network(async (path, options) => {
+    const request = JSON.parse(options.body);
+    if (path === '/api/context/window') {
+      assert.deepEqual(request.flow_ids, ['11', '12', '13', '14']);
+      return { state: 'resolved', flow_ids: ids };
+    }
+    assert.equal(path, '/api/context/summary');
+    assert.deepEqual(request.flow_ids, ids);
+    return h.state.ctx.data.review.directional_funds || {};
+  });
+}
+
 test('a filter that leaves only part of an existing clue hides its complete score and judgment', async () => {
   const h = harness(), data = result();
   data.suggestions.targets[0].ids = ['13', '14'];
@@ -308,7 +332,7 @@ test('a filter that leaves only part of an existing clue hides its complete scor
   assert.match(h.element('ctxSuggest').innerHTML, /部分对应 70 分/);
   assert.match(target().querySelector('.sg-score').textContent, /62/);
   assert.equal(cardJudgment(target()), '');
-  h.network(async () => ({}));
+  answerWindow(h, ['11', '12', '13']);
   await h.change('ctxEnd', '2026-10-17');
   assert.equal(target().querySelector('.sg-allocation'), null);
   assert.doesNotMatch(h.element('ctxSuggest').innerHTML, /部分对应 70 分|0.20–0.60/);
@@ -326,7 +350,7 @@ test('screening out an anchor hides the aggregate judgment while source mode alo
   await opened(h, data);
   await h.mode('source');
   assert.match(sourceCard(h).querySelector('.sg-score').textContent, /88/);
-  h.network(async () => ({}));
+  answerWindow(h, ['11', '12', '13']);
   await h.change('ctxEnd', '2026-10-17');
   const clue = sourceCard(h);
   assert.match(clue.querySelector('.sg-score').textContent, /—/);
@@ -363,7 +387,7 @@ test('same-time unresolved sources never acquire a previous or next relation fro
   assert.equal(h.requests.length,1);
 });
 
-test('direction filters rows locally and datetime only requests a bound monetary projection', async () => {
+test('direction filters locally and time resolves the bound rows before projecting money', async () => {
   const h = harness(); await opened(h); const reads = h.requests.length;
   await h.mode('source');
   assert.equal(h.requests.length, reads); assert.equal(h.rows().length, 1); assert.equal(h.box(13), null);
@@ -372,18 +396,22 @@ test('direction filters rows locally and datetime only requests a bound monetary
   await h.mode('target');
   assert.equal(h.rows().length, 2); assert.equal(h.box(11), null); assert.equal(sourceCard(h), undefined);
   assert.equal(h.element('ctxTrack').disabled, true);
+  answerWindow(h, ['14']);
   await h.change('ctxStart', '2026-10-18');
   await h.change('ctxEnd', '2026-10-18');
   assert.equal(h.rows().length, 1); assert.ok(h.box(14));
   await h.change('ctxEnd', '2026-10-17');
   assert.equal(h.rows().length, 0); assert.match(h.element('ctxPos').textContent, /起始时间不能晚于结束时间/);
   const filtered = h.requests.slice(reads);
-  assert.equal(filtered.length, 2);
+  assert.deepEqual(filtered.map(item => item.path), [
+    '/api/context/window', '/api/context/summary', '/api/context/window', '/api/context/summary',
+  ]);
   for (const item of filtered) {
-    assert.equal(item.path, '/api/context/summary');
     assert.equal(item.options.headers['X-FundsTrace-Review'], h.state.ctx.data.review.token);
-    assert.deepEqual(JSON.parse(item.options.body).flow_ids, ['14']);
+    assert.deepEqual(JSON.parse(item.options.body).flow_ids,
+      item.path.endsWith('/summary') ? ['14'] : ['11', '12', '13', '14']);
   }
+  assert.equal(JSON.parse(filtered[2].options.body).end, '2026-10-18T23:59:59.999999');
   assert.equal(h.trackCalls.length, 0);
 });
 
@@ -519,7 +547,7 @@ test('automatic source assessment uses the existing context read and keeps origi
   await h.mode('source');
   assert.equal(h.requests.length, 1, 'local filtering adds no analysis request');
   assert.equal(cardJudgment(sourceCard(h)), '');
-  h.network(async () => ({}));
+  answerWindow(h, ['11']);
   await h.change('ctxEnd', '2026-10-17T12:34:30');
   assert.equal(h.element('ctxSuggest').querySelector('.context-score-note'), null);
   assert.doesNotMatch(h.element('ctxSuggest').textContent, /FIFO|条件范围/);
@@ -539,6 +567,25 @@ test('relationship summary shows only count and money and keeps actual date prec
   assert.doesNotMatch(line, /待核|记录|未核|–/);
   assert.doesNotMatch(cells(h.rows()[0])[4].textContent, /00:00:00/);
   assert.match(cells(h.rows()[1])[4].textContent, /00:00:00/);
+  data.rows[1].review_fields = { ...data.rows[1].review_fields, trade_time_precision: 'date_or_midnight' };
+  await opened(h, data);
+  assert.match(cells(h.rows()[1])[4].textContent, /2026-10-17\s*时刻未证/);
+  assert.doesNotMatch(cells(h.rows()[1])[4].textContent, /00:00:00/);
+  data.rows[1] = { ...data.rows[1], written_midnights: ['2026-10-17'] };
+  data.rows[1].review_fields = { ...data.rows[1].review_fields, trade_time_source_date: '2026-10-17' };
+  await opened(h, data);
+  assert.match(cells(h.rows()[1])[4].textContent, /2026-10-17\s*00:00:00/);
+  assert.doesNotMatch(cells(h.rows()[1])[4].textContent, /时刻未证/);
+});
+
+test('the times on a line state a written midnight, and the day alone where the clock is unknown', () => {
+  const h = harness(), times = ['2026-10-16 00:00:00', '2026-10-17 00:00:00'];
+  const line = (meta, format = 'long') => h.run(`contextLineTime(${JSON.stringify(meta)}, '${format}')`);
+  assert.equal(line({ times }), '2026年10月16日 – 2026年10月17日');
+  assert.equal(line({ times, written_midnights: ['2026-10-17'] }), '2026年10月16日 – 2026年10月17日 00:00:00');
+  assert.equal(line({ times, written_midnights: ['2026-10-17'] }, 'short'), '2026年10月16日 – 2026年10月17日');
+  assert.equal(line({ times: [times[0], '2026-10-17 09:08:07'] }), '2026年10月16日 – 2026年10月17日 09:08:07');
+  assert.deepEqual([line({ times: [] }), line(undefined)], ['—', '—']);
 });
 
 test('a reviewed relation states each currency of its lines, their sum and their difference', async () => {
@@ -643,7 +690,7 @@ for (const configured of [false, true]) test(`the joint review shows necessary u
       payee_account: incoming ? account : 'SYN-COUNTER' });
   }
   h.run('window.FundsDesktopPreferences = {}');
-  const explainRequests = [], firstExplanation = deferred();
+  const explainRequests = [], firstExplanation = deferred(); let waits = false;
   const sourceId = '3'.repeat(32), file = `/api/v1/cases/1/sources/${sourceId}/file`;
   h.network(async (path, options) => {
     if (path.endsWith('/model-trial/status')) return { enabled: true, configured };
@@ -660,6 +707,7 @@ for (const configured of [false, true]) test(`the joint review shows necessary u
     if (body.explain) explainRequests.push(options.signal);
     const sequence = explainRequests.length;
     if (body.explain && sequence === 1) await firstExplanation.promise;
+    if (body.explain && waits) throw caseWaits();
     return { state: 'pending', reason: 'ledger_evidence_missing',
       ...(body.explain ? { explanation: '已核证的条件上界和限制。', explanation_calls: 1, explanation_model: 'qwen35-9b' } : {}),
       receipt: { status: 'pending', proposition: 'conditional_range' },
@@ -711,8 +759,11 @@ for (const configured of [false, true]) test(`the joint review shows necessary u
     await action.click();
     assert.equal(explainRequests.length, 2);
     assert.equal(actions.querySelector('[aria-label="条件上界说明"]').textContent, '已核证的条件上界和限制。');
+    waits = true; await action.click(); waits = false;
+    assert.equal(actions.querySelector('[aria-label="条件上界说明"]').textContent, caseWaits().message);
+    assert.equal(action.disabled, false);
     await action.click();
-    assert.equal(explainRequests.length, 3);
+    assert.equal(explainRequests.length, 4);
     assert.equal(actions.querySelector('[aria-label="条件上界说明"]'), null);
     assert.match(actions.textContent, /原件或所选流水已更新/);
   }
@@ -807,6 +858,34 @@ for (const mode of ['withdrawn', 'case changed', 'unavailable']) test(`the cited
   await clicked;
   assert.doesNotMatch(h.element('ctxDetailContent').textContent, /合成目标原格/);
   assert.equal(h.element('ctxModal').style.display, 'none');
+});
+
+const caseWaits = () => Object.assign(new Error('后台正在核对本案流水，请稍后再试。'), { status: 409, waits: true });
+
+test('an original refused while the case is recalculated leaves the card open and can be opened again', async () => {
+  const h = harness(); let waits = true;
+  const { actions, button } = await citedUpperBound(h, original => {
+    if (waits) throw caseWaits();
+    return { originals: [original] };
+  });
+  await button.click();
+  assert.notEqual(h.element('ctxModal').style.display, 'none');
+  assert.equal(h.notices.at(-1).message, caseWaits().message);
+  assert.match(actions.textContent, /至多承接 CNY 3\.35/);
+  waits = false; await button.click();
+  assert.match(actions.textContent, /合成目标原格/);
+});
+
+test('a check of a column refused while the case is recalculated says so and can be sent again', async () => {
+  const h = harness(); await opened(h);
+  h.network(async path => {
+    if (path.endsWith('/verify')) throw caseWaits();
+    return { originals: [fieldOriginal] };
+  });
+  await selectField(h, '8'); await h.element('ctxVerifyField').click();
+  assert.equal(h.element('ctxFieldStatus').textContent, caseWaits().message);
+  assert.equal(h.element('ctxFieldColumn').value, '8');
+  assert.equal(h.element('ctxVerifyField').disabled, false);
 });
 
 test('closing the review aborts an in-place model request and discards its late citation', async () => {
@@ -1007,6 +1086,23 @@ test('the same-pair check reads only its own result and keeps the original ticke
   assert.deepEqual(h.requests.filter(call => call.options?.method === 'DELETE')
     .map(call => call.options.headers['X-FundsTrace-Review']), ['c'.repeat(32)]);
   assert.equal(h.trackCalls.length, 0);
+});
+
+test('a check whose card is refused while the case is recalculated is read again', async () => {
+  const h = harness(), data = result();
+  data.review.model_check = pairCheck;
+  let reads = 0;
+  h.network(async path => {
+    if (path === checksPath) return checkStatus([], [{ ...pairCheck, reason_class: 'undecidable' }]);
+    if (++reads === 1) return data;
+    if (reads === 2) throw caseWaits();
+    return { ...data, review: { ...data.review, model_check: { ...pairCheck, state: 'unresolved' } } };
+  });
+  await h.open(); await flush(); await flush(); await flush();
+  assert.equal(reads, 3);
+  assert.match(h.element('ctxAnchor').textContent, /同笔.*待核/);
+  assert.doesNotMatch(h.element('ctxAnchor').textContent, /已更新/);
+  assert.equal(h.box(11).disabled, false);
 });
 
 test('a changed analysis revision preserves the selections and blocks stale writes without inferring a same pair', async () => {
@@ -1257,7 +1353,7 @@ test('extra review hiding a competitor also hides the complete-book expanded ran
   data.suggestions.targets[0].evidence={conditional_group_share:{min:'20.00',max:'70.00'},
     basis:'完整账面区间 20.00–70.00 元，包含原件14。',judgment:'完整账面区间 20.00–70.00 元。'};
   await opened(h,data);
-  h.network(async()=>({}));
+  answerWindow(h, ['11', '12', '13']);
   await h.change('ctxEnd','2026-10-17');
   const target=h.cards().find(card=>card.dataset.key==='target-0');
   assert.equal(target.querySelector('.sg-allocation'),null);
@@ -1319,6 +1415,16 @@ test('one refuted original does not erase an independent contribution to another
   assert.match(texts[1], /0.00–20.00/);
 });
 
+test('a record folded into another of its own side is greyed and said to be the same transfer', async () => {
+  const h = harness(), card = result();
+  card.rows[0].same_side_role = 'kept'; card.rows[3].same_side_role = 'folded';
+  await opened(h, card); await h.mode('all');
+  const drawn = [11, 14].map(id => h.box(id));
+  const [kept, folded] = drawn.map(box => box.closest('tr'));
+  assert.equal(folded.classList.contains('mirror-folded'), true); assert.match(drawn[1].getAttribute('aria-label'), /与另一行为同一笔/);
+  assert.equal(kept.classList.contains('mirror-folded'), false); assert.doesNotMatch(drawn[0].getAttribute('aria-label'), /同一笔/);
+});
+
 test('a mirrored observation needs its own two-sided receipt, matching peers and original group', async () => {
   for (const corrupt of [false, true]) {
     const h = harness(), previous = result(), card = result();
@@ -1355,6 +1461,7 @@ test('a verified interval never claims a unique route and hides allocations outs
   assert.match(h.element('ctxPairCheck').textContent, /区间.*待确认/);
   assert.match(h.element('ctxSuggest').textContent, /原第 18 行.*35.00/);
   assert.equal(h.trackCalls.length, 0);
+  answerWindow(h, ['11', '12', '13']);
   await h.change('ctxEnd', '2026-10-17');
   assert.doesNotMatch(h.element('ctxSuggest').textContent, /原第 18 行/);
 });
@@ -1432,6 +1539,24 @@ test('a dual check shares one polling budget and names the check still running',
   }
 });
 
+test('a check that read the originals to the end says so, never that it is unfinished', async () => {
+  for (const [reason, reason_class, said] of [['review_abstained', 'unfinished', /同笔待核 · 已核对完，原件写的内容不足以判定/],
+    ['pair_nothing_written', 'undecidable', /两行都没写对方是谁，也没有流水号/],
+    ['pair_reopened', 'undecidable', /同笔待核 · 已撤回认定，由你判定$/], ['review_timeout', 'unfinished', /尚未查完/]]) {
+    const h = harness(), data = result(), card = result();
+    data.review.model_check = pairCheck; card.review.model_check = { ...pairCheck, state: 'unresolved' };
+    let reads = 0;
+    h.network(async path => path === checksPath ? checkStatus([], [{ ...pairCheck, reason, reason_class }]) : ++reads === 1 ? data : card);
+    await h.open(); await flush(); await flush();
+    assert.match(h.element('ctxPairCheck').textContent, said);
+    const again = harness(), settled = result();
+    settled.review.model_check = { ...pairCheck, state: 'unresolved', reason, reason_class };
+    again.network(async () => settled);
+    await again.open(); await flush();
+    assert.match(again.element('ctxPairCheck').textContent, said);
+  }
+});
+
 test('the dual card readback supersedes the queue snapshot without verifying a pending result', async () => {
   const h = harness(), data = result(), card = result();
   data.review.model_check = pairCheck;
@@ -1474,4 +1599,303 @@ test('a dual check keeps the known outcome when the other status or card cannot 
     assert.equal(h.state.ctx.data.review.token, 'a'.repeat(32));
     assert.equal(h.trackCalls.length, 0);
   }
+});
+
+test('the user answers an open step at a candidate, sees the answer and takes it back', async () => {
+  const h = harness(), posts = [], answers = [{ open: true, mark: '' }, { open: false, mark: 'active:13', row_ids: ['13'] }, { open: true, mark: '' }];
+  const step = answer => ({ direction: 'target', status: answer.open ? 'pending' : 'judged', rule: 'several_exact_amounts', answer });
+  const data = () => { const value = result(); value.review.trace_steps = [step(answers[Math.min(posts.length, 2)])]; return value; };
+  h.network(async (path, options) => {
+    if (path !== '/api/track/answer') return data();
+    posts.push(JSON.parse(options.body)); return { ok: true };
+  });
+  await h.open();
+  const buttons = () => h.element('ctxSuggest').querySelectorAll('[data-trace-answer]');
+  const labels = () => buttons().map(button => button.textContent);
+  assert.deepEqual(labels(), ['认定为去向', '认定去向不明']);
+  await h.check(11, true);
+  buttons()[0].click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual({ ...posts[0], review_token: '' }, { case_id: 1, canvas_id: 0, anchor_id: '12', direction: 'target',
+    verdict: 'chosen', mark: '', flow_ids: ['13'], review_token: '' });
+  assert.deepEqual(labels(), ['撤回认定']);
+  assert.match(h.element('ctxSuggest').textContent, /已认定 1 笔去向/);
+  assert.equal(h.box(11).checked, true, 'the ticks of the user stay');
+  buttons()[0].click(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([posts[1].verdict, posts[1].mark, posts[1].flow_ids], ['open', 'active:13', []]);
+  assert.deepEqual(labels(), ['认定为去向', '认定去向不明']);
+});
+
+test('a trace answer and its withdrawal keep keyboard focus on the enabled action for that direction', async () => {
+  const h = harness(), posts = [];
+  h.network(async (path, options) => {
+    if (path === '/api/track/answer') { posts.push(JSON.parse(options.body).verdict); return { ok: true }; }
+    const data = result(), judged = posts.at(-1) === 'unknown';
+    data.review.trace_steps = ['source', 'target'].map(direction => ({
+      direction, status: direction === 'target' && judged ? 'judged' : 'pending',
+      answer: direction === 'target' && judged ? { open: false, mark: 'active:12', row_ids: [] } : { open: true },
+    }));
+    return data;
+  });
+  await h.open();
+  const button = verdict => h.element('ctxSuggest').querySelector(`[data-trace-role="target"][data-trace-answer="${verdict}"]`);
+  const first = button('unknown');
+  first.focus();
+  for (const [action, next] of [['unknown', 'open'], ['open', 'unknown']]) {
+    const trigger = button(action);
+    await trigger.click(); await trigger.click(); await flush();
+    assert.ok(button(next) && !button(next).disabled);
+    assert.ok(h.document.activeElement === button(next), `lost focus after ${action}`);
+    assert.ok(button(next).fire('keydown', { key: 'Enter', repeat: true }).defaultPrevented);
+  }
+  await first.click(); await flush();
+  assert.deepEqual(posts, ['unknown', 'open']);
+});
+
+test('a rejected withdrawal returns to its button and a settled source returns to its own list', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{ direction: 'source', status: 'judged', answer: { open: false, row_ids: [] } }];
+  await opened(h, data);
+  const button = h.element('ctxSuggest').querySelector('[data-trace-answer="open"]');
+  button.focus();
+  h.network(async () => { throw new Error('synthetic refusal'); });
+  await button.click(); await flush();
+  assert.ok(h.document.activeElement === button && !button.disabled);
+  h.network(async path => path === '/api/track/answer' ? { ok: true } : result());
+  await button.click(); await flush();
+  assert.equal(h.document.activeElement.getAttribute('aria-label'), '来源列表');
+});
+
+test('a late trace answer cannot move focus after navigation or a competing reload', async () => {
+  for (const move of ['away', 'reload', 'rebind']) {
+    const h = harness(), pending = deferred(), data = result();
+    data.review.trace_steps = [{ direction: 'target', status: 'pending', answer: { open: true } }];
+    await opened(h, data);
+    const trigger = h.element('ctxSuggest').querySelector('[data-trace-answer="unknown"]');
+    const judged = result();
+    judged.review.trace_steps = [{ direction: 'target', status: 'judged', answer: { open: false, row_ids: [] } }];
+    h.network(async path => path === '/api/track/answer' ? { ok: true } : pending.promise);
+    trigger.focus(); await trigger.click(); await flush();
+    assert.equal(h.state.ctx.phase, 'loading');
+    assert.equal(h.element('ctxAnswerStatus').textContent, '正在写入认定并更新图谱…');
+    if (move === 'away') h.element('ctxCancel').focus();
+    if (move === 'reload') { h.network(async () => judged); await h.load(); }
+    if (move === 'rebind') { await h.selectCase(2); await h.selectCase(1); await opened(h, data); }
+    const active = h.document.activeElement;
+    pending.resolve(judged); await flush();
+    assert.ok(h.document.activeElement === active, move);
+    assert.ok(!h.element('ctxSuggest').querySelector('[data-trace-answer]').disabled);
+    assert.equal(h.element('ctxAnswerStatus').textContent, '');
+    assert.equal(h.requests.filter(r => r.path === '/api/track/answer').length, 1);
+  }
+});
+
+test('a filtered panel and a settled step offer no answer', async () => {
+  const h = harness(), data = result();
+  data.review.trace_steps = [{ direction: 'target', status: 'pending', rule: 'several_exact_amounts', answer: { open: true } }];
+  await opened(h, data);
+  const buttons = () => h.element('ctxSuggest').querySelectorAll('[data-trace-answer]').length;
+  assert.equal(buttons(), 2);
+  answerWindow(h, ['11', '12', '13']);
+  await h.change('ctxEnd', '2026-10-17T23:00:00');
+  assert.equal(buttons(), 0);
+  delete data.review.trace_steps[0].answer;
+  await opened(h, data);
+  assert.equal(buttons(), 0);
+});
+
+test('a cut through the printed hour retires money, picks, original links and decisions until a proven range returns', async () => {
+  const h = harness(), data = result(), day = '2025-08-31T';
+  data.rows.forEach(row => { row.trade_time = '2025-08-31 00:00:00'; });
+  data.review.directional_funds = { booked: { forward: { cnt: 1, amount_totals: [{ currency: 'CNY', amount: '12.34' }] } } };
+  data.review.trace_steps = [{direction:'target', status:'pending', answer:{open:true}}];
+  await opened(h, data);
+  const old = h.element('ctxTbody').querySelector('.ctx-record'), answer = h.element('ctxSuggest').querySelector('[data-trace-answer]');
+  await h.check(11, true);
+  const pending = deferred();
+  h.network(async () => pending.promise);
+  const cut = h.change('ctxEnd', day + '10:45');
+  assert.equal(h.rows().length, 0);
+  assert.equal(h.element('ctxTrack').disabled, true);
+  assert.doesNotMatch(h.element('ctxAnchor').textContent, /12\.34/);
+  await old.click(); await answer.click();
+  pending.resolve({ state: 'indeterminate' }); await cut;
+  assert.match(h.element('ctxPos').textContent, /时刻精度不足.*完整小时或整日/);
+  assert.equal(h.element('ctxEnd').getAttribute('aria-describedby'), 'ctxPos');
+  assert.equal(h.element('ctxTotal').textContent, '');
+  assert.equal(h.element('ctxSuggest').textContent, '');
+  assert.equal(h.element('ctxTbody').textContent, '');
+  assert.equal(h.element('ctxTrack').disabled, true);
+  assert.equal(h.element('ctxEnd').disabled, false);
+  assert.equal(h.requests.length, 2);
+  assert.equal(JSON.parse(h.requests[1].options.body).end, day + '10:45:59.999999');
+  await h.run("openContextRecord('11', {})");
+  assert.equal(h.requests.length, 2);
+  answerWindow(h, ['11', '12', '13', '14']);
+  await h.change('ctxEnd', day + '10:59');
+  assert.equal(h.rows().length, 4);
+  assert.equal(h.box(11).checked, false);
+  assert.match(h.element('ctxAnchor').textContent, /12\.34/);
+  assert.equal(h.element('ctxEnd').getAttribute('aria-describedby'), null);
+  answerWindow(h, []);
+  await h.change('ctxEnd', day + '00:59');
+  assert.equal(h.rows().length, 0);
+  assert.equal(h.cards().length, 0);
+  assert.match(h.element('ctxTbody').textContent, /暂无/);
+  await h.change('ctxEnd', '');
+  assert.equal(h.rows().length, 4);
+  assert.equal(h.trackCalls.length, 0);
+});
+
+test('a late window or line amount cannot republish controls across edits, reloads or a second review', async () => {
+  for (const when of ['window', 'summary', 'reload', 'reopen', 'generation', 'revision', 'membership']) {
+    const h = harness(), data = result(), late = deferred();
+    await opened(h, data);
+    h.network(async path => path === '/api/context/window' && when === 'summary'
+      ? {state:'resolved',flow_ids:['11']} : late.promise);
+    const first = h.change('ctxEnd', '2026-10-17T12:34');
+    await flush();
+    if (when === 'reopen') { await h.close(); await opened(h, result('SYN-REOPEN')); }
+    else if (when === 'reload') {
+      const next = result();
+      next.review.token = 'b'.repeat(32);
+      h.network(async path => path.startsWith('/api/context/12?') ? next : {state:'indeterminate'});
+      await h.load();
+      assert.equal(h.requests.at(-1).options.headers['X-FundsTrace-Review'], next.review.token);
+    } else if (when === 'generation') h.state.canvasGeneration += 2;
+    else if (when === 'revision') h.state.lastGraph.analysis_revision = 'c'.repeat(32);
+    else if (when === 'membership') h.state.lastGraph.membership_digest = 'e'.repeat(64);
+    else {
+      h.network(async () => ({ state:'indeterminate' }));
+      await h.change('ctxEnd', '2026-10-17T12:33');
+    }
+    const before = h.requests.length;
+    late.resolve(when === 'summary' ? { stale:true } : {state:'resolved',flow_ids:['11']});
+    await first;
+    assert.equal(h.requests.length, before);
+    assert.equal(h.rows().length, when === 'reopen' ? 4 : 0);
+    assert.ok(!h.state.ctx.lineFunds?.stale);
+    if (['reload','window','summary'].includes(when)) assert.match(h.element('ctxPos').textContent, /时刻精度不足/);
+    assert.equal(h.trackCalls.length, 0);
+  }
+});
+
+test('moving focus outside a review disclosure closes it, but moving within it keeps it open', async () => {
+  const h = harness(), data = result();
+  data.review.cards = { payer: [{ id: '0', account: 'SYN-PAYER' }], payee: [{ id: '0', account: 'SYN-PAYEE' }] };
+  await opened(h, data);
+  const menus = h.element('ctxAnchor').querySelectorAll('details');
+  assert.equal(menus.length, 3);
+  for (const [i, menu] of menus.entries()) {
+    menu.querySelector('summary').focus();
+    menu.open = true;
+    menu.querySelector('input').focus();
+    assert.equal(menu.open, true);
+    (menus[i + 1]?.querySelector('summary') ?? h.element('ctxStart')).focus();
+    assert.equal(menu.open, false);
+  }
+});
+
+test('changing the loaded range restores line settings and the full, mixed or clear account selection', async () => {
+  const h = harness(), data = result();
+  data.review.cards = { payer: ['SYN-41', 'SYN-42'].map((card, id) => ({ id: String(id), account: 'SYN-PAYER', card })) };
+  for (const row of data.rows) row.review_cards = { payer: String(row.id % 2) };
+  await opened(h, data);
+  h.network(async path => path.endsWith('/summary') ? {} : structuredClone(data));
+  const find = selector => h.element('ctxAnchor').querySelector(selector);
+  const option = field => find(`[data-line-option="${field}"]`);
+  const account = () => find('[data-context-account]');
+  for (const key of ['time', 'remark', 'summary']) {
+    option(key).checked = true;
+    await option(key).fire('change').completion;
+  }
+  option('format').value = 'long';
+  await option('format').fire('change').completion;
+  const reload = async (count, checked, mixed, cards, ids) => {
+    const previous = account();
+    await h.change('ctxX', count);
+    assert.equal(previous.isConnected, false);
+    assert.deepEqual([account().checked, account().indeterminate], [checked, mixed]);
+    assert.deepEqual(h.element('ctxAnchor').querySelectorAll('[data-context-card]:checked').map(el => el.dataset.label), cards);
+    assert.deepEqual(h.rows().map(row => row.dataset.flowId), ids);
+    for (const key of ['time', 'remark', 'summary']) assert.equal(option(key).checked, true, key);
+    assert.equal(option('format').disabled, false);
+    assert.equal(option('format').value, 'long');
+  };
+  const all = ['11', '12', '13', '14'];
+  await find('[data-action="all"]').click();
+  await reload('6', true, false, ['SYN-41', 'SYN-42'], all);
+  const first = find('[data-context-card]');
+  first.checked = false;
+  await first.fire('change').completion;
+  await reload('5', false, true, ['SYN-42'], ['11', '13']);
+  await find('[data-action="clear"]').click();
+  await reload('6', false, false, [], all);
+  await h.close();
+  await opened(h, data);
+  assert.deepEqual([option('time').checked, option('format').value, option('format').disabled], [false, 'short', true]);
+});
+
+test('a clock cut uses the selected account cards again after the review renumbers them', async () => {
+  const h = harness();
+  const card = (reverse = false) => {
+    const data = result();
+    const accounts = ['SYN-A','SYN-B'];
+    if (reverse) accounts.reverse();
+    data.review.cards = { payer: accounts.map((account, i) => ({ id: String(i), account })) };
+    data.rows.forEach(row => { row.review_cards = { payer: String(accounts.indexOf(row.id === 11 ? 'SYN-A' : 'SYN-B')) }; });
+    data.review.token = (reverse ? 'b' : 'a').repeat(32);
+    return data;
+  };
+  await opened(h, card());
+  h.network(async path => path.includes('/12?') ? card(true)
+    : path.endsWith('/window') ? {state:'resolved',flow_ids:['11']} : {});
+  const selected = h.element('ctxAnchor').querySelector('[data-context-card]');
+  selected.checked = true;
+  await selected.fire('change').completion; await flush();
+  await h.change('ctxEnd', '2026-10-17T12:33');
+  await h.load();
+  const windows = h.requests.filter(r => r.path.endsWith('/window'));
+  assert.equal(windows.length, 2);
+  assert.deepEqual(windows.map(r=>r.options.headers['X-FundsTrace-Review']), ['a'.repeat(32),'b'.repeat(32)]);
+  for (const r of windows) assert.deepEqual(JSON.parse(r.options.body).flow_ids, ['11']);
+  assert.deepEqual(h.rows().map(row => row.dataset.flowId), ['11']);
+  assert.equal(h.element('ctxAnchor').querySelector('[data-context-card]:checked').value, '1');
+  await h.check(11, true);
+  const box = h.box(11);
+  box.dataset.id = '13';
+  await h.submit();
+  assert.equal(h.trackCalls.length, 0, 'a stale checkbox cannot submit an unselected row');
+  box.dataset.id = '11';
+  await h.submit();
+  assert.deepEqual(h.trackCalls, [['11']]);
+});
+
+test('unauthorized, foreign, duplicated and unavailable clock replies cannot authorize a summary', async () => {
+  for (const reply of [null, ['11','11'], ['11','56'], 401, 403]) {
+    const h = harness();
+    await opened(h);
+    h.network(async () => {
+      if (typeof reply === 'number') throw Object.assign(new Error('denied'), { status:reply });
+      return { state:'resolved', flow_ids:reply };
+    });
+    await h.change('ctxStart', '2026-10-17T12:34');
+    assert.equal(h.rows().length, 0);
+    assert.equal(h.cards().length, 0);
+    assert.equal(h.element('ctxTrack').disabled, true);
+    assert.equal(h.requests.filter(r => r.path.endsWith('/summary')).length, 0);
+    if (typeof reply === 'number') {
+      assert.equal(h.state.ctx.phase,'stale');
+      assert.equal(h.state.ctx.data,null);
+      assert.equal(h.element('ctxEnd').disabled,true);
+    }
+  }
+});
+
+test('the original of a text table is named by its file alone, and a sheet or packed file keeps its own name', () => {
+  const h = harness();
+  const line = original => h.run(`contextOriginalMarkup(${JSON.stringify({ source_row: 5, cells: [], ...original })})`);
+  assert.match(line({ filename: '合成甲.csv', member_path: 'table.csv' }), /<p>合成甲\.csv · 原行 5</);
+  assert.match(line({ filename: '合成包.zip', member_path: 'table.csv' }), /合成包\.zip · table\.csv · 原行 5/);
+  assert.match(line({ filename: '合成乙.xlsx', member_path: 'x', sheet: '明细' }), /合成乙\.xlsx · 明细 · 原行 5/);
+  assert.match(line({ filename: '合成甲.csv', member_path: 'table.csv', download_url: '/synthetic' }), />保存原件副本</);
 });

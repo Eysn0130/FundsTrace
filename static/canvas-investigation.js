@@ -25,6 +25,11 @@
   const startsInsideDay = value => bareBound(value) && !/[ T]00:00(?::00(?:\.0+)?)?$/.test(value);
   const endsInsideDay = value => bareBound(value) && !/[ T]23:59:59\.999999$/.test(value);
   const UNREAD_FRAME = '此帧读数未就绪，暂不能应用此帧';
+  // The downloaded file states a payment whose time of day is not proved by its day alone (transaction_time.written_times).
+  const paymentTimes = new Set(['trade_time', 'trade_time_wall', 'time', 'first_time', 'last_time', 'tmin', 'tmax', 'time_min', 'time_max']);
+  const writtenTimes = value => Array.isArray(value) ? value.map(writtenTimes) : !value || typeof value !== 'object' ? value
+    : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, paymentTimes.has(key) && typeof item === 'string' && !value.trade_time_utc
+      ? root.FundsTime.day(value, key) ?? item : writtenTimes(item)]));
   const pointLabel = value => /^\d{4}-\d{2}-\d{2}[ T]23:59:59\.999999$/.test(value || '') ? `${value.slice(0, 10)} 当日结束` : value;
   const openDay = frame => { const open = frame?.summary?.time_of_day_unknown; return open?.cnt || open?.source_ledger_count ? open : null; };
   // The days of the records of unknown time a frame lists, which a later day's frame needs to name.
@@ -76,6 +81,8 @@
   function effectiveWindow() { return normalizeWindow(preview || state.presentation.timeWindow); }
   function active() { return hasWindow(effectiveWindow()); }
   function projectionReady() { return (!active() || cache.has(windowKey(effectiveWindow()))) && (!activeScopeKey || cache.has(activeScopeKey)); }
+  // Being read: not drawn yet, and no read of it has failed.
+  const projectionPending = () => !projectionReady() && !errors.has(windowKey(effectiveWindow())) && !errors.has(activeScopeKey);
   async function waitForOpeningProjection() {
     const context = caseContext(), source = state.lastGraph, key = windowKey(effectiveWindow());
     const current = () => live(context, source) && key === windowKey(effectiveWindow());
@@ -368,7 +375,7 @@
   }
   function manageGroups(id = groups()[0]?.id) {
     const group = groups().find(g => g.id === id);
-    openDialog('分组管理', 'groups', `${hint('分组随画布保存。删除分组只移除人工分类；取消成员勾选后保存即可移出分组。')}
+    openDialog('分组管理', 'groups', `${hint('分组自动保存在本案件的这张画布中。删除分组只移除人工分类；取消成员勾选后保存即可移出分组。')}
       ${groups().length ? `<label class="investigation-field">当前分组<select id="groupTarget">${groupOptions()}</select></label>` : '<p>尚无分组。先在图上选择账户，再点击“新建分组”。</p>'}
       ${group ? `<div class="investigation-form"><label>名称<input id="groupName" maxlength="60" value="${esc(group.name)}"></label><label>颜色<input id="groupColor" type="color" value="${esc(group.color)}"></label><label class="wide">研判备注<textarea id="groupNotes" rows="3" maxlength="500">${esc(group.notes)}</textarea></label></div>
       ${memberList(group.members,true)}<footer>${button('groupSelect','选中图内成员')}${button('groupOnly','仅看分组账户')}${button('groupDelete','删除分组')}${button('groupSave','保存分组',true)}</footer>` : ''}`);
@@ -460,7 +467,7 @@
     resetPreview(true);
     const token = openDialog(play ? '时间播放' : '时间窗口', 'time', `${hint('按当前画布已追踪流水筛选并按币种汇总。无偏移边界按来源壁钟，带偏移边界按绝对时刻；无区记录不推定时区。空边界不限。')}
       ${windowFields(state.presentation.timeWindow)}<p id="investigationTimeRange" class="muted">正在读取时间范围…</p>
-      <footer>${button('investigationTimePreview','预览范围')}${button('investigationTimeClear','清除时间窗口')}${button('investigationTimeApply','应用窗口',true)}${button('investigationStartPlayback','打开时间播放')}</footer>`);
+      <footer>${button('investigationTimePreview','预览范围')}${button('investigationTimeClear','清除时间窗口')}${button('investigationTimeApply','应用窗口',!play)}${button('investigationStartPlayback','打开时间播放',play)}</footer>`);
     const context = dialogContext, source = dialogSource;
     on('investigationTimePreview', async (_, t) => { const result = await loadProjection(readWindow()); if (currentDialog(t)) { updateTimeRange(result); dialogStatus(summary(result)); } });
     on('investigationTimeClear', async () => { resetPreview(); await edit('清除时间窗口', p => { p.timeWindow = emptyWindow(); }, context, source); });
@@ -527,6 +534,11 @@
   function accountLabel(id) {
     return (state.lastGraph?.nodes || []).find(node => String(node.account) === String(id))?.display_account || id || '';
   }
+  // An account with the name its node shows, so that a path can be read without looking each number up.
+  function namedAccount(id, label = accountLabel(id)) {
+    const name = (state.lastGraph?.nodes || []).find(node => String(node.account) === String(id))?.name;
+    return name && name !== label ? `${name} ${label}` : label;
+  }
   function pathDialog() {
     const ids = selected(), nodes = state.graph.getNodes().map(x => x.getModel());
     const currencies = FundsGraphRelations.currencyChoices(state.lastGraph.edges);
@@ -556,6 +568,7 @@
         if (!currentDialog(t)) return;
         checkBasis(result, dialogContext, dialogSource);
         renderPaths(result, body);
+        el('pathResults').scrollIntoView?.({ block: 'start' });
       } catch (error) {
         if (currentDialog(t) && [404, 409].includes(error.status)) await reconcileCanvasError(error, dialogContext);
         throw error;
@@ -571,7 +584,7 @@
     // time and accounts already passed: an upper bound.
     const leftOut = [unproved ? `${unproved} 处先后未能确定（只有日期、同一时刻没有记账顺序或时间依据不同）` : '',
       reversed ? `${reversed} 处按中转账户的入账、出账时刻比对为出账在前` : ''].filter(Boolean);
-    dialogStatus(`找到 ${paths.length} 条候选路径${complete === false || result.search?.result_limited ? ' · 搜索或展示已达上限，结果并不完整' : ' · 仅限本次范围、跳数和搜索条件'}。零结果不代表全案不存在路径。${leftOut.length ? `按有向关系可在剩余跳数内通向终点的相邻交易中（不考虑时序和已经过的账户，计数为上界），另有 ${leftOut.join('，')}，未列入严格时间路径，可改用“有向关系可达”查看${result.summary?.excluded_order_counts_complete === false ? '；搜索未完成，以上计数只含已检查部分' : ''}。` : ''}`);
+    dialogStatus(`${result.trace_status ? `${result.trace_status} · ` : ''}找到 ${paths.length} 条候选路径${complete === false || result.search?.result_limited ? ' · 搜索或展示已达上限，结果并不完整' : ' · 仅限本次范围、跳数和搜索条件'}。零结果不代表全案不存在路径。${leftOut.length ? `按有向关系可在剩余跳数内通向终点的相邻交易中（不考虑时序和已经过的账户，计数为上界），另有 ${leftOut.join('，')}，未列入严格时间路径，可改用“有向关系可达”查看${result.summary?.excluded_order_counts_complete === false ? '；搜索未完成，以上计数只含已检查部分' : ''}。` : ''}`);
     const timeSources = { counterparty_ledger: '时间取自对方账簿', unattributed: '时间所属账簿未标明' }, hopOrders = { credit_first: '先入后出', debit_first: '先出后入', unknown: '先后未定' };
     const hopChecks = path => (path.hop_checks || []).map(check => {
       // A compared record the canvas or window left out still names its source file and row.
@@ -581,27 +594,28 @@
         const where = source ? ` · ${source.member_path || source.filename || '来源未登记'} 行 ${source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记'}` : '';
         return `（原记录 ${check[`${name}_entry_id`]} 不在当前画布或时间窗内${where}）`;
       };
-      const side = name => `${esc(check[`${name}_time`] || '未确定')}${check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}${timeSources[check[`${name}_time_source`]] ? `（${timeSources[check[`${name}_time_source`]]}）` : ''}${esc(outside(name))}`;
+      const side = name => `${esc(root.FundsTime.compared(check, name))}${timeSources[check[`${name}_time_source`]] ? `（${timeSources[check[`${name}_time_source`]]}）` : ''}${esc(outside(name))}`;
       return `<p class="muted">${esc(check.display_account || accountLabel(check.account))}：入账 ${side('credit')} → 出账 ${side('debit')}（${hopOrders[check.order] || '先后未定'}）</p>`;
     }).join('');
-    // A date-only record shows its date, never the midnight it is stored at.
-    const stamp = (value, precision) => value ? (precision === 'date' ? `${String(value).slice(0, 10)}（仅日期）` : String(value)) : '';
+    // A date-only record shows its date, never the midnight it is stored at; one the original writes out is shown.
+    const stamp = (row, field) => { const value = String(row[field] || ''), day = value.slice(0, 10);
+      return row[`${field}_precision`] !== 'date' ? value : row.written_midnights?.includes(day) ? `${day} 00:00:00` : value && `${day}（仅日期）`; };
     const flowById = new Map((result.flows || []).map(flow => [flow.id, flow]));
     const evidence = hop => {
       const ids = hop.flow_ids || hop.ids || [], rows = ids.slice(0,50).map(id => flowById.get(String(id))).filter(Boolean);
-      return `<details class="investigation-evidence"><summary>核查 ${ids.length} 笔依据${ids.length>50?'（屏幕前 50 笔）':''}</summary>${rows.map(f => `<p><b>流水 ${esc(f.id)}</b> · ${esc(f.amount ?? '金额待定')} ${esc(f.currency || '未标注币种')} · ${esc(stamp(f.trade_time, f.trade_time_precision) || '无时间')}${f.trade_time_entry_id && ((f.original_ids || []).length > 1 || String(f.trade_time_entry_id) !== String(f.id)) ? `（时间取自原记录 ${esc(f.trade_time_entry_id)}）` : ''}<br>${esc(f.summary || '无摘要')}<br>原始记录：${esc((f.original_ids || [f.id]).join('、'))}</p><ul>${(f.provenance || []).flatMap(record => (record.sources || []).map(source => `<li>${esc(source.filename || '来源未登记')} · ${esc(source.member_path || source.sheet || '')} · 行 ${esc(source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记')}${source.member_path ? ` · 包内记录 ${esc(source.source_row ?? '未登记')}` : ''} · 原记录 ${esc(record.flow_id)}<br><small>解析器 ${esc(source.parser_version || '未登记')} · SHA-256 ${esc(source.sha256 || '未登记')}</small></li>`)).join('') || '<li>未登记原始文件来源</li>'}</ul>`).join('')}</details>`;
+      return `<details class="investigation-evidence"><summary>核查 ${ids.length} 笔依据${ids.length>50?'（屏幕前 50 笔）':''}</summary>${rows.map(f => `<p><b>流水 ${esc(f.id)}</b> · ${esc(f.amount ?? '金额待定')} ${esc(f.currency || '未标注币种')} · ${esc(stamp(f, 'trade_time') || '无时间')}${f.trade_time_entry_id && ((f.original_ids || []).length > 1 || String(f.trade_time_entry_id) !== String(f.id)) ? `（时间取自原记录 ${esc(f.trade_time_entry_id)}）` : ''}<br>${esc(f.summary || '无摘要')}<br>原始记录：${esc((f.original_ids || [f.id]).join('、'))}</p><ul>${(f.provenance || []).flatMap(record => (record.sources || []).map(source => `<li>${esc(source.filename || '来源未登记')} · ${esc(source.member_path || source.sheet || '')} · 行 ${esc(source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记')}${source.member_path ? ` · 包内记录 ${esc(source.source_row ?? '未登记')}` : ''} · 原记录 ${esc(record.flow_id)}<br><small>解析器 ${esc(source.parser_version || '未登记')} · SHA-256 ${esc(source.sha256 || '未登记')}</small></li>`)).join('') || '<li>未登记原始文件来源</li>'}</ul>`).join('')}</details>`;
     };
     el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}${parameters.until ? ` · 窗口内累计至 ${esc(pointLabel(parameters.until))}` : ''}${result.summary?.time_of_day_unknown?.cnt ? ` · 另有时刻未知 ${result.summary.time_of_day_unknown.cnt} 笔 · ${esc(amounts(result.summary.time_of_day_unknown.amount_totals))}${esc(days(result.summary.time_of_day_unknown))}，未计入，不作为路径中的一跳` : ''}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
       const hops = path.steps || path.edges || [], accounts = path.accounts || path.nodes || [hops[0]?.source, ...hops.map(h=>h.target)].filter(Boolean);
       return `<section class="investigation-path"><h3>路径 ${index+1} · ${esc(path.currency || '未标注币种')} · ${hops.length} 跳</h3>
-        <p class="investigation-chain">${(path.display_accounts || accounts.map(accountLabel)).map(esc).join(' → ')}</p>${hopChecks(path)}
+        <p class="investigation-chain">${accounts.map((id, at) => esc(namedAccount(id, path.display_accounts?.[at]))).join(' → ')}</p>${hopChecks(path)}
         ${path.principal ? `<details class="investigation-evidence"><summary>核查来源份额与限制</summary><p>${esc(root.FundsFacts?.principal(path.principal) || '本次来源份额尚未确定').replaceAll('\n','<br>')}</p></details>` : ''}
-        <div class="investigation-table-scroll"><table><thead><tr><th>有向交易</th><th>金额 / 币种</th><th>交易时间<br><small class="muted">同一笔优先取本次范围内的付款方原行</small></th><th>流水依据</th></tr></thead><tbody>${hops.map(h => `<tr><td>${esc(h.source_display_account || accountLabel(h.source))} → ${esc(h.target_display_account || accountLabel(h.target))}</td><td>${esc(totalLabel([{ amount: h.amount ?? h.total ?? null, currency: h.currency ?? path.currency ?? '' }]))}${h.undecided_groups ? `<br><small class="muted">待认定 ${esc(h.undecided_groups)} 组</small>` : ''}</td><td>${esc(h.trade_time || h.time || `${stamp(h.first_time || h.tmin, h.first_time_precision) || '—'} — ${stamp(h.last_time || h.tmax, h.last_time_precision) || '—'}`)}</td><td>${evidence(h)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="investigation-table-scroll"><table><thead><tr><th>有向交易</th><th>金额 / 币种</th><th>交易时间<br><small class="muted">同一笔优先取本次范围内的付款方原行</small></th><th>流水依据</th></tr></thead><tbody>${hops.map(h => `<tr><td>${esc(h.source_display_account || accountLabel(h.source))} → ${esc(h.target_display_account || accountLabel(h.target))}</td><td>${esc(totalLabel([{ amount: h.amount ?? h.total ?? null, currency: h.currency ?? path.currency ?? '' }]))}${h.undecided_groups ? `<br><small class="muted">待认定 ${esc(h.undecided_groups)} 组</small>` : ''}</td><td>${esc(h.trade_time || h.time || `${stamp(h, 'first_time') || h.tmin || '—'} — ${stamp(h, 'last_time') || h.tmax || '—'}`)}</td><td>${evidence(h)}</td></tr>`).join('')}</tbody></table></div>
         <footer><button type="button" class="btn small" data-path-focus="${index}">定位并选中路径账户</button><button type="button" class="btn small" data-path-group="${index}">用路径账户新建分组</button></footer></section>`;
     }).join('');
     el('pathDownload').addEventListener('click', () => {
       if (!currentDialog()) return closeDialog();
-      const url = URL.createObjectURL(new Blob([JSON.stringify({ parameters, result },null,2)], { type:'application/json' }));
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ parameters, result: writtenTimes(result) },null,2)], { type:'application/json' }));
       const a = document.createElement('a'); a.href = url; a.download = 'FundsTrace-图内路径与依据.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url),1000);
     });
     const accountsOf = path => path.accounts || path.nodes || [(path.steps || path.edges || [])[0]?.source,...(path.steps || path.edges || []).map(h=>h.target)].filter(Boolean);
@@ -664,7 +678,8 @@
     });
     const scope = document.createElement('button'); scope.id = 'investigationScope'; scope.type = 'button'; scope.className = 'investigation-scope'; scope.hidden = true;
     scope.addEventListener('click', () => { const key = errors.has(activeScopeKey) ? activeScopeKey : windowKey(effectiveWindow()); if (errors.has(key)) { errors.delete(key); renderGraph(); } else void execute('timeWindow'); });
-    el('graphContainer').parentElement.appendChild(scope);
+    // In the canvas's status stack: beside it, this would cover what it says, such as that the tracing is unfinished.
+    (el('graphLedgerSummary')?.parentElement || el('graphContainer').parentElement).appendChild(scope);
     // Keep the transport inside the graph region so window resize/collapsed panes compose.
     el('graphContainer').parentElement.appendChild(el('investigationTransport'));
     const suspendFrame = () => { pause(); frameToken += 1; if (playback) playback.loading = false; updateTransport(); };
@@ -681,6 +696,6 @@
     sync();
   }
   root.FundsInvestigation = Object.freeze({ execute, sync, active, displayGraph, scopeGraph, description, exportWindow, resetPreview,
-    normalizeWindow, hasWindow, windowKey, requestBody, projectionReady, waitForOpeningProjection });
+    normalizeWindow, hasWindow, windowKey, requestBody, projectionReady, projectionPending, waitForOpeningProjection });
   if (document.readyState === 'loading') root.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
 })(window);

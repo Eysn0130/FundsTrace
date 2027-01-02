@@ -92,7 +92,7 @@ def test_numbered_row_relabelled_as_unnumbered_is_rejected(client, database, mak
 
     cid = make_case("Synthetic relabelled reference")
     rows = [*round_trip(), transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00",
-                                          "交易余额": "95.00", "交易流水号": "SYN-NUMBERED"})]
+                                          "交易余额": "95.00", "交易流水号": "SYN-NUMBERED1"})]
     view = preview(client, cid, source(rows)[1], "synthetic.zip")
     assert complete(client, cid, view)["stage"] == "done"
     package, _ = case_packages.export_package(cid)
@@ -107,7 +107,7 @@ def test_numbered_row_relabelled_as_unnumbered_is_rejected(client, database, mak
 def test_placeholder_number_beside_a_voucher_round_trips(client, database, make_case):
     cid = make_case("Synthetic placeholder with voucher")
     rows = [*round_trip(), transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00", "交易余额": "95.00",
-                                          "交易流水号": "-", "凭证号": "SYN-VOUCHER"})]
+                                          "交易流水号": "-", "凭证号": "SYN-VOUCHER1"})]
     view = preview(client, cid, source(rows)[1], "synthetic.zip")
     assert complete(client, cid, view)["stage"] == "done"
     basis = database.q_raw("""select json_extract_string(details_json,'$.trade_no_basis') b from import_records

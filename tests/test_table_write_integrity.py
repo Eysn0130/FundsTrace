@@ -20,7 +20,7 @@ FIELDS = (
 TABLES = ("flows", "batches", "import_sources", "flow_sources", "import_members", "import_records", "main_accounts")
 
 
-def row(number="SYN-NEW", **changes):
+def row(number="SYN-NEW1", **changes):
     result = {
         "trade_no": number, "trade_time": "2026-02-01 12:30:45.123456",
         "payer_name": "Synthetic payer", "payer_account": "000SYN-PAYER", "payer_bank": "Synthetic payer bank",
@@ -103,7 +103,7 @@ def test_wrong_source_link_is_not_a_successful_import(client, database, make_cas
     assert unrelated["stage"] == "done"
     other_flow = database.q_raw("select id from flows where case_id=?", [other])[0]["id"]
     before = persisted(database)
-    view = preview(client, cid, csv_data([row("SYN-FIRST"), row("SYN-SECOND", amount="234.56")]))
+    view = preview(client, cid, csv_data([row("SYN-FIRST1"), row("SYN-SECOND", amount="234.56")]))
     write = database.insert_dataframe
 
     def corrupt(table, frame, columns):
@@ -222,13 +222,13 @@ CHINESE = dict(zip(FIELDS, (
 ])
 def test_equivalent_layouts_and_exact_units_persist_the_same_facts(client, database, make_case, kind, unit, factor):
     cid = make_case("Synthetic layout metamorphism")
-    good = [row("SYN-LAYOUT-A", amount="12345.67", balance="998765.43"),
-            row("SYN-LAYOUT-B", amount="1.23", balance="998764.20", trade_time="2026-02-01 13:30:45.123456")]
+    good = [row("SYN-LAYOUT-1A", amount="12345.67", balance="998765.43"),
+            row("SYN-LAYOUT-1B", amount="1.23", balance="998764.20", trade_time="2026-02-01 13:30:45.123456")]
     expected = []
     for item in good:
         expected.append({**item, "trade_time": dt.datetime.fromisoformat(item["trade_time"]),
                          "amount": Decimal(item["amount"]), "balance": Decimal(item["balance"])})
-    bad = row("SYN-LAYOUT-BAD", amount="not-money")
+    bad = row("SYN-LAYOUT-1BAD", amount="not-money")
     fields = tuple(reversed(FIELDS))
     headers = [CHINESE[field] + (f"({unit})" if field in {"amount", "balance"} else "") for field in fields]
     values = []

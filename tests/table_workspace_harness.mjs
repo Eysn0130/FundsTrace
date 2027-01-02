@@ -170,6 +170,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     }
     click() { this.fire('click'); }
     set innerHTML(value) {
+      this.markup = value;
       for (const child of [...this.children]) child.remove();
       if (this.id !== 'flowTbody') return;
       for (const match of value.matchAll(/<tr data-id="([^"]+)"([^>]*)>([\s\S]*?)<\/tr>/g)) {
@@ -236,10 +237,10 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   const membership = {
     snapshot: () => status,
     subscribe(fn) { membershipListeners.add(fn); fn(status); return () => membershipListeners.delete(fn); },
-    set(ids, included) {
+    set(ids, included, { announce = false } = {}) {
       const gate = deferred(), token = membershipToken, desired = new Set(status.desiredIds);
       for (const id of ids.map(String)) included ? desired.add(id) : desired.delete(id);
-      const call = { ids: Array.from(ids, String), included, token, gate }; membershipCalls.push(call);
+      const call = { ids: Array.from(ids, String), included, token, gate, announce }; membershipCalls.push(call);
       status = { ...status, desiredIds: [...desired], pendingIds: call.ids, busy: true }; publish();
       return gate.promise.then(result => {
         if (token !== membershipToken) return { ok: false, status: 'stale' };
@@ -251,7 +252,8 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   };
   const sandbox = {
     ...(resizeObserver ? { ResizeObserver: class { constructor(callback) { resizeCallbacks.push(callback); } observe() {} } } : {}),
-    window: { addEventListener(name, fn) { if (name === 'DOMContentLoaded') ready.push(fn); else { if(!windowListeners.has(name))windowListeners.set(name,[]);windowListeners.get(name).push(fn); } },
+    window: { removeEventListener(name, fn) { const list=windowListeners.get(name),at=list?list.indexOf(fn):-1; if(at>=0)list.splice(at,1); },
+      addEventListener(name, fn) { if (name === 'DOMContentLoaded') ready.push(fn); else { if(!windowListeners.has(name))windowListeners.set(name,[]);windowListeners.get(name).push(fn); } },
       ...(fontMeasure ? {getComputedStyle:()=>({font:'',fontStyle:'normal',fontWeight:'400',fontSize:'12px',fontFamily:'BodyFont',paddingLeft:'10px',paddingRight:'10px',borderLeftWidth:'0px',borderRightWidth:'0px'})} : {}),
       localStorage: columnStorage,
       FundsCanvasEditor: { membership, history: { status: () => ({ canUndo: false, canRedo: false, busy: false }) } } },
@@ -259,7 +261,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     navigator: { clipboard: { writeText: async value => { clipboardWrites.push(value); } } },
     requestAnimationFrame(callback) { frames.push(callback); return frames.length; },
     $: selector => doc.querySelector(selector), $$: selector => doc.querySelectorAll(selector),
-    fmtCount: String, fmtTime: String, flowTimeCell: String, moneyHtml: String,
+    fmtCount: String, fmtTime: String, fmtTradeTime: row => String(row?.trade_time), flowTimeCell: row => String(row?.trade_time), moneyHtml: String,
     esc: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     syncFlowTableScroll() {}, openContext(value) { contextCalls.push(value); }, trackFlows() {},
     selectCase(value) {
@@ -296,6 +298,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   // Existing listeners must coexist with the new capture handlers, particularly
   // row Space and checkbox click. This is the frozen source, not a restatement.
   vm.runInContext(section("  $('#flowTbody').addEventListener('click'", '  // 批量追踪'), context);
+  vm.runInContext(section('const flowSummary =', 'function fmtTradeTime('), context);
   vm.runInContext(source, context, { filename: 'table-workspace.js' });
   for (const callback of ready) callback();
   return { context, state, doc, element, requests, graphCalls, membershipCalls, contextCalls, writes, pickerOptions, invalidated, heights, widths, clipboardWrites,
@@ -323,6 +326,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
       const traceEnd = editor.indexOf('  window.FundsCanvasEditor =', traceStart);
       assert.ok(traceStart >= 0 && traceEnd > traceStart);
       vm.runInContext(editor.slice(traceStart, traceEnd), context);
+      vm.runInContext(editor.slice(editor.indexOf('  function announceMembership('), editor.indexOf('  async function drainMembership(')), context);
       vm.runInContext(editor.slice(editor.indexOf('  function track(ids, remove, review)'), editor.indexOf('  const neighborhood =')), context);
       const bulkStart = editor.indexOf("    $('#btnBulkTrack').onclick = () => {");
       const bulkEnd = editor.indexOf("    $('#btnClearGraph').onclick =", bulkStart);
@@ -342,6 +346,8 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
       }
     },
     resizeTable(width) { tableViewportWidth = width; for (const callback of resizeCallbacks) callback(); },
+    windowEvent(name, event = {}) { for (const fn of [...windowListeners.get(name) || []]) fn(event); },
+    publishStatus(value) { status = { ...status, ...value }; publish(); },
     windowKey(event) { for(const fn of windowListeners.get('keydown')||[])fn({preventDefault(){},stopImmediatePropagation(){},...event}); },
     rows: () => element('flowTbody').querySelectorAll('tr[data-id]'),
     box: id => element('flowTbody').querySelectorAll('.flow-ck').find(box => box.dataset.id === String(id)),
@@ -354,6 +360,14 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     toggleAnchor(id, checked) { const box = this.box(id); box.checked = checked; box.fire('change'); },
   };
 }
+
+test('a row shows the remark of its original behind the summary, escaped', async () => {
+  const f=harness();
+  f.network(async()=>({page:1,size:50,total:2,rows:[{...flow('1'),source_remarks:'备注：合成<b>尾款'},flow('2')]}));
+  await f.search();const html=f.element('flowTbody').markup;
+  assert.ok(html.includes('Synthetic transaction；备注：合成&lt;b>尾款'));
+  assert.ok(html.includes('>Synthetic transaction<'));
+});
 
 test('single-click selects and locates without tracking; double-click and Enter open exact string IDs', async () => {
   const f=harness(), located=[],options=[], flowId='9007199254740993';
@@ -1475,7 +1489,8 @@ test('row tracking and bulk anchors send all selected observations while source 
   const f = harness(); f.installEditorCommands();
   f.render([eventRow(), flow(20)]);
   f.rows()[0].querySelector('.act-track').click(); await flush();
-  assert.deepEqual(f.writes[0].desired.map(String), ['17','18']);
+  assert.deepEqual(f.membershipCalls.map(({ids, included, announce}) => ({ids, included, announce})), [{ids:['17','18'], included:true, announce:true}]);
+  f.membershipCalls[0].gate.resolve(); await flush();
   f.rows()[0].querySelector('.act-ctx').click();
   assert.deepEqual(f.contextCalls, ['17']);
   f.toggleAnchor(17,true); f.toggleAnchor(20,true);
@@ -1527,6 +1542,79 @@ test('removal compares selected string observation IDs with numeric tracked IDs 
   await f.context.untrackFlows(['17','18']);
   assert.deepEqual(f.writes[0].expected, [17,18,99]);
   assert.deepEqual(f.writes[0].desired, [99]);
+});
+
+test('row buttons queue one after another while the canvas is busy, show waiting and offer a retry after a failure', async () => {
+  const f = harness(); await f.search();
+  const button = index => f.rows()[index].querySelector('.act-track');
+  f.publishStatus({available:true, busy:true});
+  assert.equal(button(0).disabled, false); assert.equal(button(1).disabled, false);
+  button(0).click(); button(1).click(); await flush();
+  assert.deepEqual(f.membershipCalls.map(call => [call.ids, call.included]), [[['1'], true], [['2'], true]]);
+  f.publishStatus({desiredIds:['1','2'], pendingIds:['1','2']});
+  for (const index of [0, 1]) { assert.equal(button(index).textContent, '处理中'); assert.equal(button(index).disabled, true); }
+  button(0).click(); await flush(); assert.equal(f.membershipCalls.length, 2, 'a waiting row is not sent twice');
+  f.publishStatus({confirmedIds:['1'], desiredIds:['1'], pendingIds:[], failures:{2:'Synthetic failure'}, busy:false});
+  f.state.tracked.add(1);
+  assert.equal(button(0).textContent, '移出');
+  assert.equal(button(1).textContent, '失败·重试'); assert.equal(button(1).disabled, false);
+  button(1).click(); await flush();
+  assert.deepEqual([f.membershipCalls[2].ids, f.membershipCalls[2].included], [['2'], true]);
+});
+
+test('a refresh neither moves the rows nor replaces them while a button is pressed', async () => {
+  const f = harness(); await f.search();
+  const gate = deferred(), values = () => f.rows().map(row => row.dataset.id);
+  const before = values(); f.network(async () => { await gate.promise; return { ...pageResult(1, 1), rows: [flow(3)] }; });
+  const refresh = f.search(1, {refresh:true}); await flush();
+  assert.equal(f.element('flowTableScroll').getAttribute('aria-busy'), 'true');
+  assert.equal(f.element('resultInfo').hidden, true, 'a line above the table would move the pressed row');
+  f.element('flowTbody').fire('pointerdown', {button:0});
+  gate.resolve(); await flush();
+  assert.deepEqual(values(), before, 'the pressed row is still there');
+  f.windowEvent('blur', {target:f.rows()[0]}); await flush();
+  assert.deepEqual(values(), before, 'the focus leaving another element does not end the press');
+  f.windowEvent('pointerup'); assert.equal(await refresh, true);
+  assert.deepEqual(values(), ['3']);
+});
+
+for (const [name, press, end] of [['a cancelled pointer', ['pointerdown', {button:0}], ['pointercancel', {}]],
+  ['a window left', ['pointerdown', {button:0}], null], ['Space', ['keydown', {key:' '}], ['keyup', {key:' '}]]]) {
+  test('a held press ends with ' + name, async () => {
+    const f = harness(); await f.search();
+    const before = f.rows().map(row => row.dataset.id); f.network(() => ({ ...pageResult(1, 1), rows: [flow(3)] }));
+    const button = f.rows()[0].querySelector('.act-track'); button.closest = selector => selector.startsWith('button') ? button : null;
+    f.element('flowTbody').fire(press[0], {target:button, ...press[1]});
+    const refresh = f.search(1, {refresh:true}); await flush();
+    assert.deepEqual(f.rows().map(row => row.dataset.id), before);
+    f.windowEvent('keyup', {key:'Shift'}); await flush();
+    assert.deepEqual(f.rows().map(row => row.dataset.id), before, 'another key does not end the press');
+    end ? f.windowEvent(...end) : f.windowEvent('blur', {target:f.context.window});
+    assert.equal(await refresh, true); assert.deepEqual(f.rows().map(row => row.dataset.id), ['3']);
+  });
+}
+
+test('a query replaced during a press does not publish its rows', async () => {
+  const f = harness(); await f.search();
+  f.element('flowTbody').fire('pointerdown', {button:0});
+  f.network(() => ({ ...pageResult(1, 1), rows: [flow(3)] })); const old = f.search(1, {refresh:true}); await flush();
+  f.network(() => ({ ...pageResult(1, 1), rows: [flow(4)] })); const next = f.search(1); await flush();
+  f.windowEvent('pointerup');
+  assert.equal(await old, false); assert.equal(await next, true); assert.deepEqual(f.rows().map(row => row.dataset.id), ['4']);
+});
+
+test('a refresh that takes over an unanswered query, or a retry, still says that it runs', async () => {
+  const f = harness(); await f.search();
+  const gate = deferred(); f.network(() => gate.promise);
+  const query = f.search(1); await flush(); assert.equal(f.element('resultInfo').textContent, '查询中…');
+  const refresh = f.search(1, {refresh:true}); await flush(); assert.equal(f.element('resultInfo').textContent, '查询中…');
+  gate.resolve(pageResult(1, 2)); await Promise.all([query, refresh]); assert.equal(f.element('resultInfo').hidden, true);
+  f.network(() => Promise.reject(new Error('Synthetic refresh failure')));
+  assert.equal(await f.search(1, {refresh:true}), false); assert.match(f.element('resultInfo').textContent, /查询失败/);
+  const again = deferred(); f.network(() => again.promise);
+  f.element('flowTableScroll').fire('keydown', {key:'ArrowUp'}); await flush();
+  assert.equal(f.element('resultInfo').textContent, '查询中…');
+  again.resolve(pageResult(1, 2)); await flush(); assert.equal(f.element('resultInfo').hidden, true);
 });
 
 test('overview page-all and keyboard membership use selected observation sets without expanding a filtered event', async () => {
@@ -2025,6 +2113,20 @@ test('horizontal wheel and Shift scrolling plus native scroll events never fetch
   viewport.scrollLeft = 200; viewport.fire('scroll'); viewport.fire('scroll'); await flush();
   assert.equal(f.requests.length, 2, 'the compensated baseline also ignores later horizontal and programmatic scroll events');
   assert.equal(viewport.scrollTop, compensated); assert.equal(viewport.scrollLeft, 200);
+});
+
+test('a record folded into another of its own side is greyed and said to be the same transfer', async () => {
+  const f = harness();
+  const drawn = (id, role) => {
+    vm.runInContext(`{ const body = $('#flowTbody'), given = []; const real = $;
+      $ = name => name === '#flowTbody' ? { set innerHTML(html) { given.push(html); } } : real(name);
+      try { renderFlows([${JSON.stringify({ ...flow(id), observation_ids: [String(id)], ...role })}]); } finally { $ = real; }
+      globalThis.drawnRow = given[0]; }`, f.context);
+    return f.context.drawnRow;
+  };
+  const counted = drawn(7, { same_side_role: 'kept', same_side_kept_id: '7' }), folded = drawn(9, { same_side_role: 'folded', same_side_kept_id: '7' });
+  assert.match(folded, /mirror-folded/); assert.match(folded, /aria-label="[^"]*与另一行为同一笔/);
+  assert.doesNotMatch(counted, /mirror-folded|同一笔/); assert.doesNotMatch(drawn(8, {}), /mirror-folded|同一笔/);
 });
 
 test('both rows of a two-ledger mirror pair select and clear together and are announced as one transfer', async () => {

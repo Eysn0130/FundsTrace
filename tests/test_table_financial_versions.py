@@ -52,7 +52,7 @@ def test_ready_v6_repreview_and_commit_keep_old_money_after_v11_is_default(clien
 
 
 FACTS = {
-    "trade_no": "SYN-REF", "trade_time": "2026-01-01 10:00:00",
+    "trade_no": "SYN-REF1", "trade_time": "2026-01-01 10:00:00",
     "payer_name": "Synthetic payer", "payer_account": "SYN-A", "payer_bank": "Synthetic payer bank",
     "payee_name": "Synthetic payee", "payee_account": "SYN-B", "payee_bank": "Synthetic payee bank",
     "amount": "1.01", "balance": "100.00", "currency": "CNY", "summary": "Synthetic memo", "channel": "Synthetic channel",
@@ -103,11 +103,18 @@ def test_precreated_v6_v7_ready_sessions_bind_all_thirteen_facts_in_both_commit_
     # compare every fact again, including fields outside the amount tuple.
     second_job = complete(client, cid, second)
     assert second_job["stage"] == "done" and second_job["result"]["ok"] == 0
-    assert second_job["result"]["table_summary"]["unresolved"] == 1
+    # One physical row is one payment under either reading. A name, a bank, a number or a text that the older reading
+    # took from another column leaves it the flow it was booked as (ruling of 2026-12-24); the rest waits.
+    held = 0 if newest_first and field in ("trade_no", "payer_name", "payer_bank", "payee_name", "payee_bank", "summary", "channel") else 1
+    assert second_job["result"]["table_summary"]["unresolved"] == held
     assert database.q_raw(f"select {fields} from flows where case_id=?", [cid]) == before
     assert client.get(f"/api/v1/cases/{cid}/imports/{first['import_id']}").json()["result"] == first_job["result"]
     source = client.get(f"/api/v1/cases/{cid}/sources/{second['import_id']}/report").json()["items"][0]
-    assert source["flow_id"] is None and source["details"]["counterparty_basis"] == table_import.HISTORY_CONFLICT_BASIS
+    assert second_job["result"]["rows_dup"] == 1 - held
+    if held:
+        assert source["flow_id"] is None and source["details"]["counterparty_basis"] == table_import.HISTORY_CONFLICT_BASIS
+    else:
+        assert source["disposition"] == "duplicate" and source["flow_id"] is not None
 
 
 @pytest.mark.parametrize("first", ["archive", "v7"])

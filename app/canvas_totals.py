@@ -12,6 +12,10 @@ from .counterparty import leaf_source
 # Each record beside the payment it was identified as; a record identified as none is absent.
 PAYMENTS = """select flow_id,'event '||event_id::varchar payment from event_members where case_id=? and status='confirmed'
     union all select unnest([flow_id,kept_id]),'record '||kept_id::varchar from fact_fold_members where case_id=?"""
+# The same, and each record of a payment written in unlike amounts beside its receipts: what one counts depends on them.
+COUNTED_TOGETHER = PAYMENTS + """
+    union all select coalesce(s.flow_id,c.flow_id),'unit '||c.unit from covered_payments c
+        left join same_side_folds s on s.case_id=c.case_id and s.kept_id=c.flow_id where c.case_id=?"""
 
 
 def records(case_id, canvas_id=None):
@@ -45,11 +49,11 @@ def relation_totals(case_id, account, counterparty, direction, **selection):
     with db.read_lock():
         source, params, currency = _selected(case_id, **selection)
         # Which record represents a payment depends on all its records inside the selection, and on no others.
-        involved = [row["id"] for row in db.q_raw(f"""with payments as ({PAYMENTS}), named as (
+        involved = [row["id"] for row in db.q_raw(f"""with payments as ({COUNTED_TOGETHER}), named as (
                 select f.id from ({source}) f where f.payer_account in (select unnest(?::varchar[]))
                     and f.payee_account in (select unnest(?::varchar[])))
             select id from named union select q.flow_id from payments p join payments q on q.payment=p.payment
-                where p.flow_id in (select id from named)""", [case_id, case_id, *params, payers, payees])]
+                where p.flow_id in (select id from named)""", [case_id, case_id, case_id, *params, payers, payees])]
         source, params = _among(source, params, involved)
         found = {pair: figures for pair, figures in funds_projection.relation_summaries(source, params, currency=currency).items()
                  if pair[0] in payers and pair[1] in payees}
@@ -135,4 +139,4 @@ def _together(relations):
         amounts = [{"currency": currency, "amount": None if amount is None else f"{amount:.2f}"}
                    for currency, amount in sorted(totals.items())]
     return {"cnt": count, "amount_totals": amounts,
-            "total": "0.00" if not count else amounts[0]["amount"] if len(amounts) == 1 and amounts[0]["currency"] else None}
+            "total": "0.00" if not amounts else amounts[0]["amount"] if len(amounts) == 1 and amounts[0]["currency"] else None}

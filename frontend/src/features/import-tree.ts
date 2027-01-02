@@ -9,6 +9,8 @@ export interface ImportTreeNode {
   attachment?: boolean;
   /** The member could not be read; it was retained and not imported. */
   failure?: string;
+  /** The already imported file whose bytes every table of this one repeats, as shown. */
+  repeats?: string;
   containsAttachments?: boolean;
   /** The receipt is in and holds no row of this file or member at all: only a heading, or nothing. */
   empty?: boolean;
@@ -35,6 +37,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
     const members = summary?.members ?? [];
     const membersByPath = new Map(members.map(member => [member.member_path, member]));
     const failures = new Map((tableSummary?.member_failures ?? []).map(failure => [failure.member_path, failure.reason]));
+    const repeats = new Map((tableSummary?.member_repeats ?? []).map(repeat => [repeat.member_path, `${repeat.archive ? `「${repeat.archive}」里的` : ''}「${repeat.filename}」`]));
     // Display only: an archive member's name as written (a GBK name read as cp437). Paths stay raw.
     const memberNames = tableSummary?.member_names ?? {};
     for (const member of members) {
@@ -51,7 +54,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
         displayPath = displayPath ? `${displayPath}/${shown[index]}` : shown[index];
         let node = lookup.get(path);
         if (!node) {
-          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx|xlsm|et|html?|docx)$/i.test(parts[index]);
+          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx|xlsm|et|html?|docx|pdf)$/i.test(parts[index]);
           const sheet = index === parts.length - 1 && sheetName;
           node = { id: `${item.id}:${path}`, itemId: item.id, name: sheet || shown[index], path, displayPath,
             kind: sheet ? 'sheet' : /\.(zip|rar|7z)$/i.test(parts[index]) ? 'archive' : file ? 'file' : index === parts.length - 1 ? 'sheet' : 'folder',
@@ -72,6 +75,10 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
       }
       const descendants = node.children.reduce((total, child) => total + finish(child), 0);
       node.fileCount = node.kind === 'file' ? 1 : node.children.length ? descendants : node.kind === 'sheet' ? 1 : 0;
+      if (node.kind === 'file' || node.kind === 'sheet') {
+        const names = new Set(node.memberPaths.map(path => repeats.get(path)));
+        node.repeats = names.size === 1 ? [...names][0] : undefined;
+      }
       for (const path of node.memberPaths) {
         const member = membersByPath.get(path);
         if (member?.role === 'attachment') node.containsAttachments = true;

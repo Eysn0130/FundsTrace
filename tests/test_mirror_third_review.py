@@ -73,10 +73,10 @@ def test_another_ledgers_equal_amount_after_the_last_record_leaves_the_step_unpr
     """Item 1: 甲's ledger has no later inflow to close the window; 乙's ledger writes a second 100.00 from
     甲 two days on: the destination is not unique."""
     cid = make_case("SYN third open window")
-    register(client, cid, book("a.csv", [row("09:00:00", A, C, "贷", 100, "", "SYN-IN"),
-                                         row("11:00:00", A, C, "借", 100, "", "SYN-OUT")]))
-    register(client, cid, book("b.csv", [row("2041-03-04 14:00:00", B, A, "贷", 100, "", "SYN-OTHER")]))
-    found = trace_step(client, cid, "SYN-IN", "target")
+    register(client, cid, book("a.csv", [row("09:00:00", A, C, "贷", 100, "", "SYN-IN1"),
+                                         row("11:00:00", A, C, "借", 100, "", "SYN-OUT1")]))
+    register(client, cid, book("b.csv", [row("2041-03-04 14:00:00", B, A, "贷", 100, "", "SYN-OTHER1")]))
+    found = trace_step(client, cid, "SYN-IN1", "target")
     assert found["status"] == "pending" and not found.get("proof")
 
 

@@ -112,6 +112,18 @@ test('actual CLI failure tail emits no passed summary', async () => {
   assert.equal(result.stderr.length, 1); assert.doesNotMatch(result.stderr[0], /status.*passed|installedFormats.*true/);
 });
 
+test('a failed run reports the assertion and its line, and only the kind of any other error', () => {
+  const caught = action => { try { action(); } catch (error) { return error; } throw new Error('Nothing was thrown'); };
+  const money = caught(() => helper.assertMoney([{ ...fourSourcesFixture().pkg.tables.flows[1] }], [helper.SIMPLE[0]]));
+  const detail = helper.failureDetail(money);
+  assert.equal(detail.kind, 'ERR_ASSERTION'); assert.ok(detail.line > 0);
+  assert.match(detail.message, /2\.03/); assert.match(detail.message, /123\.45/);
+  assert.equal(helper.failureDetail(caught(() => assert.fail('x'.repeat(9000)))).message.length, 4000);
+  const other = helper.failureDetail(Object.assign(new Error('open C:\\Users\\SYN-USER\\file'), { code: 'ENOENT' }));
+  assert.equal(other.kind, 'ENOENT'); assert.equal(other.message, null); assert.doesNotMatch(JSON.stringify(other), /SYN-USER/);
+  assert.match(sourceText, /if \(failed\) report\.failure = failureDetail\(failed\);/);
+});
+
 function fourSourcesFixture() {
   const files = ['formats.csv', 'formats.xlsx', 'formats.xls', 'formats.zip'];
   const inputs = new Map(files.map(file => [file, Buffer.from(`SYN fixed input ${file}`)]));

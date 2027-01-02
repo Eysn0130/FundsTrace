@@ -1,19 +1,21 @@
-### 问题
+<!-- Write the title and the text in English. Quoted interface text, source headers and fixtures stay in Chinese. -->
 
-说明触发条件和预期；修缺陷附最小合成复现。
-简单改动无需另建 Issue；较大功能附已确定的方案或讨论。
+### Problem
 
-### 行为变化
+State the trigger and what was expected; for a defect, add a minimal synthetic reproduction.
+A simple change needs no separate issue; for a larger feature, link the agreed design or discussion.
 
-说明最终行为和修改范围。
-注明认领范围，以及其他成员或 Harness 接续需要知道的剩余工作（如有）。
+### What changes
 
-### 验证
+State the final behaviour and the scope of the change.
+Name the area you have claimed and any remaining work that other members or a Harness need to know about.
 
-列出实际执行的命令、结果及未验证边界，按受影响层选择检查。
+### Checks
 
-### 兼容与数据影响
+List the commands that were run, their results and what was not checked. Choose checks by the layers affected.
 
-说明 API、文件格式、案件数据、迁移或恢复的影响；无影响则写明。
+### Compatibility and data
 
-改变已登记原件读法（解析器、profile 或解释规则）时：已升对应的读法版本（只改解析代码不升版本，钉住测试测不出来），已把 `REREAD_GENERATION` 加一，并在其注释写明这一代次改了什么（否则写明“不改变读法”）。
+State the effect on the API, file formats, case data, migration or recovery, or say that there is none.
+
+If the reading of registered originals changes (parser, profile or interpretation rule): the reading version is raised (changing parser code alone does not raise it, and the pinned tests cannot tell), `REREAD_GENERATION` is raised by one, and its comment says what this generation changed. Otherwise write "The reading does not change".

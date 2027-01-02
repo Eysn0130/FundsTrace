@@ -95,7 +95,7 @@ def same_entry_direction(contract, amount, before, after):
 
 
 def resolve_direction(contract, *, mode, amount, direction, signed_direction,
-                      split_direction, party_direction, before, after, written_break=True):
+                      split_direction, party_direction, before, after, written_break=True, liability=False):
     """Validate exact same-entry balances; never derive or repair an amount.
 
     D4 step 6 (F11): an amount and direction the row writes are booked as
@@ -123,7 +123,8 @@ def resolve_direction(contract, *, mode, amount, direction, signed_direction,
         return direction, issues, notes
     with localcontext() as context:
         context.prec = max(context.prec, 50)
-        delta = after - before
+        # A card balance measures debt. A charge increases it.
+        delta = before - after if liability else after - before
     effect_direction = "in" if delta > 0 else "out" if delta < 0 else None
     if delta.copy_abs() != amount.copy_abs():
         issues.append("balance_amount_conflict")

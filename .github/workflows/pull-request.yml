@@ -2,7 +2,7 @@ name: Pull request checks
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     # labeled: adding full-ci reruns with the full Python regressions.
     types: [opened, synchronize, reopened, labeled]
 
@@ -42,20 +42,21 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          # Integration trains (train/...) and PRs labelled full-ci run every Python shard.
-          FULL: ${{ startsWith(github.head_ref, 'train/') || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          # Integration trains (train/...) and PRs labelled full-ci run every Python shard; a PR into
+          # a train branch never does, because its train will.
+          FULL: ${{ github.base_ref == 'main' && (startsWith(github.head_ref, 'train/') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
         run: python scripts/ci.py plan --base "$BASE_SHA" --head "$HEAD_SHA" --full "$FULL"
 
   python:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
         # Keep in step with PYTHON_SHARDS in scripts/test.py and scripts/ci.py.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
     outputs:
       shard_1: ${{ steps.complete.outputs.shard_1 }}
       shard_2: ${{ steps.complete.outputs.shard_2 }}
@@ -89,6 +90,14 @@ jobs:
       shard_30: ${{ steps.complete.outputs.shard_30 }}
       shard_31: ${{ steps.complete.outputs.shard_31 }}
       shard_32: ${{ steps.complete.outputs.shard_32 }}
+      shard_33: ${{ steps.complete.outputs.shard_33 }}
+      shard_34: ${{ steps.complete.outputs.shard_34 }}
+      shard_35: ${{ steps.complete.outputs.shard_35 }}
+      shard_36: ${{ steps.complete.outputs.shard_36 }}
+      shard_37: ${{ steps.complete.outputs.shard_37 }}
+      shard_38: ${{ steps.complete.outputs.shard_38 }}
+      shard_39: ${{ steps.complete.outputs.shard_39 }}
+      shard_40: ${{ steps.complete.outputs.shard_40 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -106,6 +115,13 @@ jobs:
           uv venv --python 3.11
           uv pip sync --python .venv/bin/python --require-hashes requirements-dev.lock
           uv pip install --python .venv/bin/python --no-deps --require-hashes -r requirements-ci.lock
+      - name: Install the faster memory allocator
+        # Speed only: without it the tests run as before.
+        run: |
+          sudo apt-get install -y --no-install-recommends libjemalloc2 \
+            || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libjemalloc2; } || true
+          library=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+          if [ -f "$library" ]; then echo "CI_ALLOCATOR=$library" >> "$GITHUB_ENV"; else echo "::notice::No jemalloc"; fi
       - name: Run synthetic Python and G6 regressions
         # Each synthetic case can create a database. Keep failed cases for diagnosis.
         env:
@@ -131,13 +147,14 @@ jobs:
   affected:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false'
-    # Changes to widely tested modules select over half an hour of tests on one machine.
+    # Changes to widely tested modules select over ten hours of tests in all:
+    # six of ten machines were cut off after 98 minutes (2026-12-26). A part cut off counts as not run.
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -156,6 +173,13 @@ jobs:
           uv venv --python 3.11
           uv pip sync --python .venv/bin/python --require-hashes requirements-dev.lock
           uv pip install --python .venv/bin/python --no-deps --require-hashes -r requirements-ci.lock
+      - name: Install the faster memory allocator
+        # Speed only: without it the tests run as before.
+        run: |
+          sudo apt-get install -y --no-install-recommends libjemalloc2 \
+            || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libjemalloc2; } || true
+          library=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+          if [ -f "$library" ]; then echo "CI_ALLOCATOR=$library" >> "$GITHUB_ENV"; else echo "::notice::No jemalloc"; fi
       - name: Check generated API and pinned G6
         if: matrix.part == 1
         run: |
@@ -170,16 +194,9 @@ jobs:
         run: |
           python scripts/ci.py affected --base "$BASE_SHA" --head "$HEAD_SHA" > "$RUNNER_TEMP/tests"
           cat "$RUNNER_TEMP/tests"
-          mapfile -t tests < <(grep . "$RUNNER_TEMP/tests" || true)
-          if [ "${#tests[@]}" -gt 0 ]; then
-            code=0
-            .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed \
-              --durations=20 --ci-workers 3 --ci-shard "$PART" --ci-shards "$PARTS" "${tests[@]}" || code=$?
-            # 5: fewer tests than machines left this one none. The first machine always has one.
-            if [ "$code" -ne 0 ] && { [ "$code" -ne 5 ] || [ "$PART" -eq 1 ]; }; then exit "$code"; fi
-          else
-            echo "::notice title=未选中用例::没有测试文件按名称对应本次改动，只检查了接口契约和固定 G6。"
-          fi
+          # The files named here run whole, and a few tests of every other file.
+          .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed \
+            --durations=20 --ci-workers 3 --ci-shard "$PART" --ci-shards "$PARTS" --ci-whole "$RUNNER_TEMP/tests"
 
   # A library made by the prior release, opened by this code: every fact must read the same.
   # Needs no installer, so it runs with and without the full regressions.
@@ -269,7 +286,9 @@ jobs:
     # main requires the check "PR required". When Python changed and this run is not the full
     # one, the job reports under the other name: the required check stays absent, GitHub shows
     # it as waiting, and the PR cannot merge. scripts/ci.py rejects a name that does not fit.
-    name: ${{ needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false' && '自身检查（全量待车次）' || 'PR required' }}
+    # A PR into a train branch always reports under the other name: a check belongs to the commit,
+    # and that commit holds the train's changes, which no full run has seen yet.
+    name: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && 'Own checks (full run pending)' || 'PR required' }}
     if: ${{ always() }}
     needs: [plan, python, affected, upgrade, react, desktop]
     runs-on: ubuntu-latest
@@ -284,5 +303,6 @@ jobs:
       - name: Require every selected check to succeed
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CHECK_NAME: ${{ needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false' && '自身检查（全量待车次）' || 'PR required' }}
-        run: python scripts/ci.py gate --check-name "$CHECK_NAME"
+          CHECK_NAME: ${{ (github.base_ref != 'main' || needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false') && 'Own checks (full run pending)' || 'PR required' }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python scripts/ci.py gate --check-name "$CHECK_NAME" --base-ref "$BASE_REF"

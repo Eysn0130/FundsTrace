@@ -33,7 +33,7 @@ OTHER = _row("10:00:20", "贷", "100.00", "1100.00", "SYN-B")
 
 @pytest.mark.parametrize("rows,expected", [
     ([CREDIT, CREDIT, DEBIT], (2, 1, 0)),                       # D3 opening
-    ([CREDIT, DEBIT, DEBIT], (2, 0, 1)),                       # D3 closing
+    ([CREDIT, DEBIT, DEBIT], (2, 1, 0)),                       # D3 closing
     ([OPENING, CREDIT, CREDIT, DEBIT], (3, 1, 0)),              # I7
     ([OTHER, OTHER, DEBIT, CREDIT], (3, 1, 0)),                 # Non-adjacent former competitor
 ])
@@ -54,7 +54,7 @@ def test_v2_preview_requires_confirmation_of_changed_clock_decisions(client, mak
 
 @pytest.mark.parametrize("rows,expected", [
     ([CREDIT, CREDIT, LATER], (2, 1, 0)),                       # D3 already folded
-    ([CREDIT, LATER, LATER], (2, 0, 1)),                        # D3 already held
+    ([CREDIT, LATER, LATER], (2, 1, 0)),                        # Alike in every cell, balance included: one posting
     ([OPENING, CREDIT, CREDIT, LATER], (3, 1, 0)),              # I7 already folded
     ([CREDIT, CREDIT], (2, 0, 0)),                              # Still no witness
 ])
@@ -69,7 +69,8 @@ def test_v2_preview_with_unchanged_clock_decisions_commits(client, make_case, mo
 
 def test_v2_receipt_survives_package_reread_and_revert(client, make_case, monkeypatch):
     cid = make_case("SYN compact clock reread")
-    # The first pair needed the seconds. The second was already proved by v2.
+    # v2 already folded both pairs: a pair alike in every cell, its balance included, is one posting without the seconds
+    # (ruling of 2026-12-24), so the reread finds nothing left to remove.
     compact = ["20260304 100000", *CREDIT[1:]]
     later = _row("11:00:00", "贷", "250.00", "1310.00")
     data = _file(OPENING, compact, compact, DEBIT, _row("10:05:00", "贷", "10.00", "1060.00"),
@@ -80,16 +81,16 @@ def test_v2_receipt_survives_package_reread_and_revert(client, make_case, monkey
     source = view["import_id"]
     before = _records(cid, source)
     assert receipt["readings"][repeat.RECEIPT_KEY] == "same-ledger-repeat-v2"
-    assert (before[4]["disposition"], before[8]["disposition"]) == ("imported", "duplicate")
-    assert _paid(client, cid) == (7, "1550.00", [])
+    assert (before[4]["disposition"], before[8]["disposition"]) == ("duplicate", "duplicate")
+    assert _paid(client, cid) == (6, "1450.00", [])
     _, restored = export_import(client, cid)
     upgrade_reread.run_pending()
     state = client.get(f"/api/v1/cases/{cid}/reread").json()
     assert state["state"] == "current" and state["generation"] == upgrade_reread.REREAD_GENERATION, state
-    assert (state["summary"]["removed"], state["summary"]["by_currency"][0]["removed_amount"]) == (1, "100.00")
+    assert (state["summary"]["removed"], state["summary"]["by_currency"]) == (0, [])
     cold_reopen(db)
     assert _paid(client, cid) == (6, "1450.00", [])
-    assert _paid(client, restored) == (7, "1550.00", [])
+    assert _paid(client, restored) == (6, "1450.00", [])
     [active] = db.q_raw("""select s.source_id,s.readings_json from import_sources s
         join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
     assert json.loads(active["readings_json"])[repeat.RECEIPT_KEY] == "same-ledger-repeat-v3"
@@ -98,7 +99,7 @@ def test_v2_receipt_survives_package_reread_and_revert(client, make_case, monkey
     assert saved_receipt(client, cid, source) == receipt
     reverted = revert_current(client, cid).raise_for_status().json()
     assert reverted["state"] == "reverted"
-    assert _paid(client, cid) == (7, "1550.00", [])
+    assert _paid(client, cid) == (6, "1450.00", [])
     assert _records(cid, source) == before
     assert saved_receipt(client, cid, source) == receipt
 
@@ -109,7 +110,7 @@ def test_upgrade_checks_an_opening_even_without_an_i7_label(client, make_case, m
         _v2(old)
         view, receipt = _upload(client, cid, "SYN.csv", _file(CREDIT, CREDIT, DEBIT))
     assert repeat.RECEIPT_KEY not in receipt["readings"]
-    assert _paid(client, cid) == (3, "250.00", [])
+    assert _paid(client, cid) == (3, "250.00", [1])
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     assert _paid(client, cid) == (2, "150.00", [])
     assert saved_receipt(client, cid, view["import_id"]) == receipt
@@ -146,7 +147,7 @@ def test_cross_generation_copies_rebind_each_physical_row_and_revert(
         copy = _upload(client, cid, "SYN-copy.csv", data)
         assert (copy[1]["ok"], copy[1]["rows_dup"]) == (0, 4 if interior else 3)
     before = _registrations(cid)
-    assert _paid(client, cid) == ((4, "1250.00", []) if interior else (3, "250.00", []))
+    assert _paid(client, cid) == ((4, "1250.00", [1]) if interior else (3, "250.00", [1]))
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     cold_reopen(db)
     state = client.get(f"/api/v1/cases/{cid}/reread").raise_for_status().json()
@@ -169,7 +170,7 @@ def test_cross_generation_copies_rebind_each_physical_row_and_revert(
         assert saved_receipt(client, cid, view["import_id"]) == receipt
     revert_current(client, cid).raise_for_status()
     assert _registrations(cid) == before
-    assert _paid(client, cid) == ((4, "1250.00", []) if interior else (3, "250.00", []))
+    assert _paid(client, cid) == ((4, "1250.00", [1]) if interior else (3, "250.00", [1]))
 
 
 @pytest.mark.parametrize("manual", [False, True])
@@ -194,7 +195,7 @@ def test_other_support_can_keep_both_credits_after_the_copies_are_reread(client,
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     after = _registrations(cid)[name]
     assert after["source_id"] == prior["source_id"] and after["flows"] == prior["flows"]
-    assert _paid(client, cid) == (3, "250.00", [])
+    assert _paid(client, cid) == (3, "250.00", [1])
     status = client.get(f"/api/v1/cases/{cid}/reread").raise_for_status().json()
     assert status["state"] in {"none", "current"}
     assert not status["summary"] or (status["summary"]["total"], status["summary"]["by_currency"]) == (0, [])
@@ -241,7 +242,7 @@ def test_a_copy_outside_the_prepared_set_cannot_pin_the_old_amount(client, make_
             _withdraw(client, cid, (view, receipt))
     if scenario in ("unavailable", "late-missing"):
         away.rename(path)
-    assert _paid(client, cid) == (3, "250.00", [])
+    assert _paid(client, cid) == (3, "250.00", [1])
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     assert _paid(client, cid) == (2, "150.00", [])
 
@@ -282,7 +283,7 @@ def test_replayed_copy_still_needs_reread_after_the_old_owner_is_withdrawn(
     old = _earlier(client, cid, monkeypatch, data)
     if withdrawal != "reverse-batch":
         copy = _upload(client, cid, "SYN-copy.csv", data)
-    assert _paid(client, cid) == (3, "250.00", [])
+    assert _paid(client, cid) == (3, "250.00", [1])
     if withdrawal == "during":
         prepare = upgrade_reread._prepare
 
@@ -323,7 +324,7 @@ def test_an_unlinked_current_interpretation_does_not_inherit_another_reading(
     data = _file([*CREDIT[:-1], "17.00"], [*CREDIT[:-1], "17.00"], [*DEBIT[:-1], "9.00"],
                  head=[*HEAD[:-1], "复核数额"])
     old = _earlier(client, cid, monkeypatch, data)
-    name = "SYN-other.csv"
+    name = "SYN-other1.csv"
     view = _send(client, cid, name, data)
     source = view["import_id"]
     revised = client.post(f"/api/v1/cases/{cid}/imports/{source}/preview", json={

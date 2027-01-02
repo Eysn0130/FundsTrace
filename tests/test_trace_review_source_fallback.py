@@ -109,7 +109,7 @@ def test_two_damaged_originals_leave_only_their_registered_places(client, make_c
     record = _read(client, case_id, flow)
     assert [(item["filename"], item["source_row"], item["cells"], item["download_url"])
             for item in record["originals"]] == [("source-T.csv", 2, [], None), ("source-space.csv", 3, [], None)]
-    assert record["message"] == "已登记的 2 处原行位置仍可核对，各份原件字节当前均不可用。"
+    assert record["message"] == "已登记的 2 处原行位置仍可核对，各份原件当前均不可用。再次添加相同的原件后即可查看，不会重复计入。"
     assert len(_flows(client, case_id)) == 1
 
 

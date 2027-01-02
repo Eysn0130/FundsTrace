@@ -19,7 +19,7 @@ def row(**changes):
             "交易方证件号码": "SYN-SOURCE-DOCUMENT", "交易时间": "2026-01-01 10:00:00.123456",
             "交易金额": "12.34", "交易余额": "9999999999999999.99", "收付标志": "出",
             "交易币种": "CNY", "交易对手账卡号": "SYN-B", "对手开户银行": "Synthetic other bank",
-            "交易是否成功": "1", "交易流水号": "SYN-TRANSACTION", "凭证号": "SYN-VOUCHER", **changes}
+            "交易是否成功": "1", "交易流水号": "SYN-TRANSACTION1", "凭证号": "SYN-VOUCHER1", **changes}
 
 
 def payload(records, headers=COLUMNS, suffix="csv"):
@@ -50,7 +50,7 @@ def test_public_closed31_references_preserve_both_source_columns_and_portable_pr
     view, receipt = accepted(client, cid, members, zipped=zipped, scope_bank=None)
     assert view["stats"]["ok"] == receipt["ok"] == 1
     flow = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]
-    assert flow["trade_no"] == "SYN-TRANSACTION" and flow["amount"] == "12.34"
+    assert flow["trade_no"] == "SYN-TRANSACTION1" and flow["amount"] == "12.34"
     assert flow["balance"] == "9999999999999999.99" and flow["raw_self_account"] == "SYN-A"
     evidence = {item["column"]: item for item in view["table_summary"]["mapping_evidence"] if item["column"] in {"交易流水号", "凭证号"}}
     assert evidence["交易流水号"]["basis"] == "source_transaction_id"
@@ -80,7 +80,7 @@ def test_historical_profiles_keep_closed31_reference_conflict():
 @pytest.mark.parametrize("column,value", [("amount", "19.99"), ("收支方向", "入"), ("transaction time", "2026-01-02 10:00:00")])
 def test_reference_contract_does_not_suppress_same_role_or_financial_conflicts(client, make_case, column, value):
     cid = make_case("Synthetic reference conflict control")
-    raw = payload([row(**{"交易流水号": "SYN-SAME", "凭证号": "SYN-SAME", column: value})], COLUMNS + (column,))
+    raw = payload([row(**{"交易流水号": "SYN-SAME1", "凭证号": "SYN-SAME1", column: value})], COLUMNS + (column,))
     view, receipt = accepted(client, cid, [("rows.csv", raw)], scope_bank=None)
     assert view["stats"]["ok"] == receipt["ok"] == 0
     assert receipt["table_summary"]["unresolved"] == 1
@@ -89,10 +89,10 @@ def test_reference_contract_does_not_suppress_same_role_or_financial_conflicts(c
 def test_a_second_transaction_number_keeps_no_payment_out(client, make_case):
     """Two numbers of one payment change none of its money, and the first column names it (F84, 2026-12-24)."""
     cid = make_case("Synthetic second number")
-    raw = payload([row(**{"交易流水号": "SYN-SAME", "凭证号": "SYN-SAME", "transaction id": "SYN-OTHER"})], COLUMNS + ("transaction id",))
+    raw = payload([row(**{"交易流水号": "SYN-SAME1", "凭证号": "SYN-SAME1", "transaction id": "SYN-OTHER1"})], COLUMNS + ("transaction id",))
     _, receipt = accepted(client, cid, [("rows.csv", raw)], scope_bank=None)
     assert receipt["ok"] == 1
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-SAME"
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-SAME1"
 
 
 @pytest.mark.parametrize("bound", [True, False])
@@ -148,13 +148,13 @@ def test_auxiliary_scope_upgrade_keeps_old_session_receipt_and_package(client, d
     assert client.get(f"/api/v1/cases/{restored_id}/resolution").json()["entities"] == old_entities
     for cid in (old, restored_id):
         flow = client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]
-        assert (flow["amount"], flow["balance"], flow["trade_no"]) == ("12.34", "9999999999999999.99", "SYN-TRANSACTION")
+        assert (flow["amount"], flow["balance"], flow["trade_no"]) == ("12.34", "9999999999999999.99", "SYN-TRANSACTION1")
     current = make_case("Synthetic restored auxiliary scope")
     current_view, current_receipt = accepted(client, current, members, scope_bank=None)
     assert current_view["table_summary"]["profile"] == "funds-trace-table-archive-v67"
     assert current_receipt["ok"] == 1
     flow = client.get(f"/api/v1/cases/{current}/flows").json()["items"][0]
-    assert (flow["amount"], flow["balance"], flow["trade_no"]) == ("12.34", "9999999999999999.99", "SYN-TRANSACTION")
+    assert (flow["amount"], flow["balance"], flow["trade_no"]) == ("12.34", "9999999999999999.99", "SYN-TRANSACTION1")
     own = next(item for item in client.get(f"/api/v1/cases/{current}/resolution").json()["entities"]
                if item["entity_id"] == flow["payer_account"])
     assert own["bank"] == "Synthetic bank" and own["status"] == "name_conflict"
@@ -162,10 +162,10 @@ def test_auxiliary_scope_upgrade_keeps_old_session_receipt_and_package(client, d
 
 
 @pytest.mark.parametrize("primary,voucher,expected,basis", [
-    ("--", "SYN-VOUCHER", "SYN-VOUCHER", "legacy_voucher_fallback"),
-    ("SYN-TRANSACTION", "N/A", "SYN-TRANSACTION", "source_transaction_id"),
+    ("--", "SYN-VOUCHER1", "SYN-VOUCHER1", "legacy_voucher_fallback"),
+    ("SYN-TRANSACTION1", "N/A", "SYN-TRANSACTION1", "source_transaction_id"),
     ("--", "--", "", "none"),
-    ("000000", "SYN-VOUCHER", "000000", "source_transaction_id"),
+    ("000000", "SYN-VOUCHER1", "SYN-VOUCHER1", "legacy_voucher_fallback"),
 ])
 def test_closed31_missing_references_use_their_own_roles_without_editing_source(client, make_case, primary, voucher, expected, basis):
     cid = make_case("Synthetic reference missing values")
@@ -199,11 +199,19 @@ def test_incomplete_unknown_or_duplicate31_headers_do_not_inherit_reference_cont
 @pytest.mark.parametrize("changes,disposition", [({"交易金额": "0"}, "non_monetary"),
     ({"交易金额": "-12.34", "收付标志": "进"}, "unresolved"), ({"交易金额": "12.345"}, "unresolved"),
     ({"收付标志": "unknown"}, "unresolved"),
-    ({"交易币种": "unknown"}, "unresolved"), ({"交易时间": "unknown"}, "unresolved")])
+    ({"交易时间": "unknown"}, "unresolved")])
 def test_reference_roles_never_relax_financial_admission(client, make_case, changes, disposition):
     cid = make_case("Synthetic reference financial controls")
     _, receipt = accepted(client, cid, [("rows.csv", payload([row(**changes)]))], scope_bank=None)
     assert receipt["ok"] == 0 and receipt["table_summary"][disposition] == 1
+
+
+def test_a_currency_that_cannot_be_read_counts_with_it_open(client, make_case):
+    """Ruling of 2026-12-24: how a currency is written keeps no payment out."""
+    cid = make_case("Synthetic unread currency")
+    _, receipt = accepted(client, cid, [("rows.csv", payload([row(**{"交易币种": "unknown"})]))], scope_bank=None)
+    assert receipt["ok"] == 1
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["currency"] == "UNKNOWN"
 
 
 def test_a_status_that_cannot_be_read_counts_and_is_asked_about(client, make_case):

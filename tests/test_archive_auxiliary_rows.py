@@ -15,14 +15,14 @@ from xls_fixtures import workbook
 
 TX_HEADER = ["交易流水号", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种"]
 TX_ROWS = [
-    ["SYN-A", "2026-01-01 10:00:00.123456", "000SYN-A", "000SYN-B", "出", "90071992547409.93", "CNY"],
-    ["SYN-B", "2026-01-02 11:00:00.654321", "000SYN-A", "000SYN-C", "入", "2.03", "USD"],
+    ["SYN-A1", "2026-01-01 10:00:00.123456", "000SYN-A", "000SYN-B", "出", "90071992547409.93", "CNY"],
+    ["SYN-B1", "2026-01-02 11:00:00.654321", "000SYN-A", "000SYN-C", "入", "2.03", "USD"],
 ]
 FREEZE_HEADER = "银行名称 账号 冻结措施类型 冻结措施类型名称 冻结金额 冻结机关 冻结开始日期 冻结截止日期 措施序号 备注 任务流水号 查控主体类别".split()
 MANIFEST_HEADER = "任务流水号 银行名称 主体类别 证账号码 账卡号 发送时间 反馈时间 反馈结果 反馈非明细结果 反馈明细结果 入库时间 入库状态 请求单号 查询结果".split()
 RIGHTS_HEADER = "银行名称 账户人姓名 账号 证件类型代码 账户人证件号 权利类型 权利金额 权利序号 权利人联系方式 权利人通讯地址 权利人姓名 证件号码".split()
 FREEZE_ROW = ["Synthetic bank", "000SYN-A", "SYN-TYPE", "合成措施", "999.99", "合成机关", "2026-01-01", "2026-02-01", "SYN-M", "原值,含逗号;与|及\t分隔符", "SYN-REQUEST", "合成类别"]
-MANIFEST_ROW = ["SYN-TASK", "Synthetic bank", "合成类别", "", "000SYN-A", "", "2026-01-01", "合成结果", "", "", "", "", "SYN-REQUEST", "合成查询结果"]
+MANIFEST_ROW = ["SYN-TASK1", "Synthetic bank", "合成类别", "", "000SYN-A", "", "2026-01-01", "合成结果", "", "", "", "", "SYN-REQUEST", "合成查询结果"]
 PROFILE_PAIRS = [("funds-trace-table-archive-v57", "funds-trace-table-archive-v60"),
                  ("funds-trace-table-archive-v58", "funds-trace-table-archive-v61"),
                  ("funds-trace-table-archive-v59", "funds-trace-table-archive-v62")]
@@ -76,8 +76,8 @@ def test_public_auxiliary_width_dispositions_and_original_cells(client, database
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     facts = database.q_raw("select trade_no,trade_time,payer_account,payee_account,amount,currency from flows where case_id=? order by trade_no", [cid])
     assert [(row["trade_no"], row["trade_time"].microsecond, row["payer_account"], row["payee_account"], row["amount"], row["currency"]) for row in facts] == [
-        ("SYN-A", 123456, "000SYN-A", "000SYN-B", Decimal("90071992547409.93"), "CNY"),
-        ("SYN-B", 654321, "000SYN-C", "000SYN-A", Decimal("2.03"), "USD")]
+        ("SYN-A1", 123456, "000SYN-A", "000SYN-B", Decimal("90071992547409.93"), "CNY"),
+        ("SYN-B1", 654321, "000SYN-C", "000SYN-A", Decimal("2.03"), "USD")]
     records = client.get(base + "/records").json()["items"]
     assert len(records) == 9
     auxiliary = [row for row in records if row["member_path"] in {"freeze.csv", "manifest.csv"}]

@@ -119,6 +119,40 @@ def facts(database, cid):
     return {name: database.q_raw(sql, [cid]) for name, sql in tables.items()}
 
 
+def check_batch_switch(client, database, cid, live, retired, *, returned=False, read=None):
+    """Only the current receipt can withdraw the single imported statement."""
+    def registration():
+        [row] = database.q_raw(
+            """select o.source_id, b.id from import_source_operations o
+               join batches b on b.case_id=o.case_id and b.id=o.batch_id where o.case_id=? and o.active""", [cid])
+        assert (row["source_id"], str(row["id"])) == (live["source_id"], live["batch_id"])
+        for saved in (live, retired):
+            # Stay on the original interface. V1 also serializes optional fields.
+            source = saved["source_id"]
+            result = read(client, cid, source) if read else imports.progress(cid, source)["result"]
+            assert result == saved
+
+    registration()
+    before = facts(database, cid)
+    assert [r["source_id"] for r in before["operations"] if r["active"]] == [live["source_id"]]
+    if not returned:
+        [old] = [r for r in before["operations"] if r["source_id"] == retired["source_id"]]
+        assert str(old["batch_id"]) == retired["batch_id"] and not old["active"]
+        assert all(str(row["batch_id"]) == retired["batch_id"] and not row["active"]
+                   for row in database.q_raw("select batch_id, active from evidence_sources where case_id=? and source_id=?",
+                                             [cid, retired["source_id"]]))
+    assert client.delete(f"/api/batches/{retired['batch_id']}", params={"case_id": cid}).status_code == 404
+    for source in (retired["source_id"], live["source_id"]):
+        response = client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                                 params={"expected_batch_id": retired["batch_id"]})
+        # Return restores the original source table. The later receipt stays in history.
+        expected = ((404, "import_not_found") if returned and source == retired["source_id"]
+                    else (409, "source_operation_changed"))
+        assert (response.status_code, response.json()["error"]["code"]) == expected
+    registration()
+    assert facts(database, cid) == before
+
+
 def status(client, cid):
     response = client.get(f"/api/v1/cases/{cid}/reread")
     assert response.status_code == 200, response.text
@@ -593,10 +627,19 @@ def test_a_stop_inside_the_reread_write_leaves_the_case_as_it_was(tmp_path):
 def test_overlap_with_another_source_is_held_as_a_fresh_upload_would_hold_it(client, database, make_case, monkeypatch):
     import io
     import threading
+    from app.services import import_posting_overlap
     from app.services.import_posting_overlap import HOLD
     from test_cross_source_support import base_rows, csv_carrier, register, workbook_carrier
     rows = base_rows()
-    rows[2]["传票号"] = "PUBLIC-2"  # the number repeated in another column: the row stays pending
+    settle = import_posting_overlap.held_rows
+
+    def undecided(case, plan, *args, **kwargs):
+        # A row whose numbers and balance are those of a registered one is that row (posting-identity-v14). Where the
+        # overlap check leaves one open, it is held: here the first that meets another source.
+        held = settle(case, plan, *args, **kwargs)
+        return held | {1} if plan.get("_card_existing_postings", {}).pop(1, None) is not None else held
+
+    monkeypatch.setattr(import_posting_overlap, "held_rows", undecided)
     cid = make_case("Synthetic case with two carriers")
     register(client, cid, csv_carrier(rows))
     name, blob = workbook_carrier(rows)
@@ -801,6 +844,15 @@ def test_rows_the_write_holds_that_the_preview_did_not_leave_the_case_unwritten(
     assert current["state"] == "review" and current["message"]
     [held] = current["needs_review"]
     assert (held["filename"], held["reason"], held["rows"]) == ("statement.csv", "reread_held_at_write", 1)
+    assert "_affected_records" not in held
+    assert upgrade_reread.has_pending_payment_review(cid)
+    from test_cross_source_support import cold_reopen
+    for again in (False, True):
+        if again:
+            cold_reopen(database)
+        assert len(upgrade_reread.disputed_payments(cid)) == 1
+        assert client.get(f"/api/cases/{cid}/export").status_code == 409
+
 
 
 def test_apply_starts_only_where_a_reread_may_start_and_says_when_it_is_queued(client, database, old_case, monkeypatch):
@@ -1914,7 +1966,7 @@ def test_two_rows_once_taken_for_a_reversal_by_their_number_count_again_and_are_
                                                        ("5.00", "支", "SYN-LONG-8")]))
     cid = make_case("Synthetic number without evidence")
     with monkeypatch.context() as former:
-        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(), doubts=None: {
+        former.setattr(table_amount_sign, "_reversal_pairs", lambda facts, ledgers, taken=(), doubts=None, rivals=None: {
             (fact["path"], fact["row"]): 5 - fact["row"] for fact in facts if fact["number"] == "SYN-LONG-7"})
         former.setattr(table_amount_sign, "READING", "amount-sign-reading-v4")
         load(client, cid, text)
@@ -2047,6 +2099,8 @@ def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receip
             old.setattr(upgrade_reread, "REREAD_GENERATION", generation)
             old.setattr(imports, "SOURCE_CURRENCY_INTERPRETATION_VERSION", 6)
             old.setattr(table_import, "_account_currency_row", lambda *args: False)
+            # Generation 51: a currency in the flag column, here the one of the account block, is asked about too.
+            old.setattr(table_import, "_flags_name_foreign", lambda *args, **kwargs: False)
             gates = dict(imports._READING_GATES)
             if generation < 8:
                 old.setattr(unit_statement_reading, "version", lambda: 0)
@@ -2074,11 +2128,13 @@ def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receip
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
     assert current["state"] == "current" and current["generation"] == upgrade_reread.REREAD_GENERATION, current
-    [held] = current["needs_review"]
-    assert (held["source_id"], held["reason"]) == (originals["SYN-FX.csv"][0], "reread_needs_review")
-    assert (current["summary"]["added"], current["summary"]["by_currency"][0]["added_amount"]) == (2, "5.00")
+    # The rows beside the dollar account block count as before, in no currency until someone says which (F91).
+    assert not current["needs_review"], current
+    assert (current["summary"]["added"], current["summary"]["changed"]) == (2, 2)
+    assert {entry["currency"]: (entry["changed"], entry["added_amount"]) for entry in current["summary"]["by_currency"]} == {
+        "": (2, "0.00"), "CNY": (0, "5.00")}
     cold_reopen(database)
-    assert funds(client, cid) == (9, [{"currency": "CNY", "amount": "1278.08"}])
+    assert funds(client, cid) == (9, [{"currency": "", "amount": "3.08"}, {"currency": "CNY", "amount": "1275.00"}])
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     active = database.q_raw("""select s.filename,s.parser_version,s.readings_json from import_sources s
         join import_source_operations o using(case_id,source_id) where s.case_id=? and o.active""", [cid])
@@ -2181,7 +2237,7 @@ def test_replacement_withdrawals_share_one_rebuild_only_without_canvas_state(
 
     cid = make_case("SYN replacement projections")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     if marked:
         client.post("/api/main-accounts", json={"case_id": cid, "account": "000101"}).raise_for_status()
     before = facts(database, cid)
@@ -2210,7 +2266,7 @@ def test_coalesced_withdrawals_preserve_shared_rows_of_a_retained_third_batch(
     monkeypatch.setattr(upgrade_reread, "serial_write", lambda *a, **kw: serial)
     cid = make_case("SYN partial replacement")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     load(client, cid, other_carrier(HEADER + ROWS), "SYN-carrier.csv", mark_accounts=[])
     left_for_review(database, cid, "SYN-carrier.csv")
     before = facts(database, cid)
@@ -2258,7 +2314,7 @@ def test_serial_replacement_projects_final_events_inside_transaction(
 
     cid = make_case("SYN atomic final projection")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     before = facts(database, cid)
     old_count = counted(client, cid)
     upgrade(monkeypatch)
@@ -2313,7 +2369,7 @@ def test_serial_replacement_keeps_unreplaced_reciprocal_bank_evidence(
     load(client, cid, scoped_pair(numeric_bank_entries()), "SYN-role.zip", mark_accounts=[])
     left_for_review(database, cid, "SYN-role.zip")
     load(client, cid, HEADER + ROWS, mark_accounts=[])
-    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second.csv", mark_accounts=[])
+    load(client, cid, HEADER + ROWS.replace("000101", "000505"), "SYN-second1.csv", mark_accounts=[])
     old = facts(database, cid)
     assert counted(client, cid) == (7, "299.41")
     pair, = bank_posting_pairs.source_role_pairs(cid)

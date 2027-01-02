@@ -219,7 +219,7 @@ export function Transfer({files,choice,batch,model,setModel,close,submit,redo,ap
       let error=''
       if(!file.size)error='文件为空。'
       else if(file.size>12582912)error='超过 12 MiB，请拆分或压缩。'
-      else if(!/\.(pdf|docx|xlsx|txt|md|csv|png|jpe?g)$/i.test(file.name))error='暂不支持这种格式。'
+      else if(!/\.(pdf|docx|xlsx|pptx|txt|md|csv|png|jpe?g)$/i.test(file.name))error='暂不支持这种格式。'
       if(error)problems[i]={index:i,error,name:file.name}
       else{included.push(i);form.append('documents',file)}
     }
@@ -264,7 +264,8 @@ export function Transfer({files,choice,batch,model,setModel,close,submit,redo,ap
         <DocIcon doc={f} size={25}/>
         <span><b title={f.name}>{f.name}</b><small>{f.error||(!plan?'检查中…':
           f.characters.toLocaleString()+' 字　·　'+f.sections+' 处原文'+(f.parts>1?'　·　分 '+f.parts+' 段提炼':'')+
-          (f.recognized?'　·　'+f.recognized+' 页识别稿':''))}</small></span>
+          (f.recognized?'　·　'+f.recognized+' 页识别稿':''))}</small>
+          {f.unread?.length>0&&<small className="warn">未读出：{f.unread.join('、')}</small>}</span>
         {plan&&(f.error?<ReviewPendingIcon size={18} role="img" aria-label="无法导入"/>:<CheckCircle size={18} weight="duotone" role="img" aria-label="通过检查"/>)}
       </label>)}</div>
     {batch&&<div className="pair"><b>处理方式</b><div className="segment method" role="group" aria-label="处理方式">

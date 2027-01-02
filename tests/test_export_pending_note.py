@@ -16,6 +16,8 @@ from test_mirror_pending_groups import decide
 
 A, B = "SYN-A-0001", "SYN-B-0002"
 NOTE = "1 组可能为同一笔的两侧记录尚未认定，暂按原始记录分别计"
+# How much of the picture's sums that is: of the two records of 100.00 one may fall away.
+OPEN = NOTE + "；图中合计含待认定的 1 笔 ¥100.00"
 LINE = "FundsTrace · 全部图谱 2/2 个账户 · 1/1 条关系"
 
 
@@ -184,7 +186,7 @@ def test_png_and_pdf_keep_the_undecided_basis_of_the_exported_records(client, ma
     [edge] = current["edges"]
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
     # Both records are in the picture: its 2 笔 200.00 needs the basis.
-    assert descriptions(client, cid, edge["ids"]) == (LINE + "\n" + NOTE,) * 2
+    assert descriptions(client, cid, edge["ids"]) == (LINE + "\n" + OPEN,) * 2
 
     # A window that leaves only the incoming record: 1 笔 100.00, nothing undecided in it.
     window = client.post("/api/canvas/investigation/time", json={
@@ -206,8 +208,8 @@ def test_an_image_export_without_a_description_still_states_the_basis(client, ma
     body = {"image": image_url(synthetic_image()), "case_id": cid, "canvas_id": 0,
             "expected_revision": current["analysis_revision"], "flow_ids": current["edges"][0]["ids"]}
     with Image.open(io.BytesIO(client.post("/api/export/graph.png", json=body).content)) as exported:
-        assert exported.info["Description"] == NOTE
-    assert read_pdf_info(client.post("/api/export/graph.pdf", json=body).content)["Subject"] == NOTE
+        assert exported.info["Description"] == OPEN
+    assert read_pdf_info(client.post("/api/export/graph.pdf", json=body).content)["Subject"] == OPEN
 
 
 @pytest.mark.parametrize("endpoint", ["html", "raw-html", "png", "pdf"])

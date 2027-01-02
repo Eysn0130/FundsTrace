@@ -444,9 +444,14 @@ def mapping_conflict(session, physical_regions=None):
     if physical_regions is not None:
         areas = [(span["member_path"], span["header_row"], span["mapping"]) for span in physical_regions]
     else:
-        manual = json.loads(session["mapping_json"] or "{}") if stored.get("_table_overrides") else None
+        mapping = json.loads(session["mapping_json"] or "{}")
+        manual = mapping if stored.get("_table_overrides") else None
+        # Two columns may both head the own account (F84): no rule proves one of them, yet the rows are read by the
+        # column mapped, and a note that says otherwise still speaks against it. One region states one mapping.
+        chosen = {"self_account": mapping["self_account"]} if len(manifest["regions"]) == 1 and mapping.get("self_account") else {}
         areas = [(area["scope"]["member_path"], area["scope"]["header_row"],
-                  manual if manual is not None else {field: None for field, proof in area["rules"].items() if proof})
+                  manual if manual is not None else {field: None if proof else chosen[field]
+                                                     for field, proof in area["rules"].items() if proof or field in chosen})
                  for area in manifest["regions"]]
     alias_members = {entry["scope"]["member_path"] for entry in manifest["layout_members"]
                      if any(own_account_alias(label) for label in entry["document"]["columns"])}

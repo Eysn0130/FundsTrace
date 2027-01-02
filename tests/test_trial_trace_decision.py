@@ -24,7 +24,7 @@ def ledger(intermediate="17.20"):
     rows = [
         ("SOURCE", "00", "SYN-EXT", BOOK, "11.15", "14.40"),
         ("OTHER-OUT", "01", BOOK, "SYN-ALT", "1.20", "13.20"),
-        ("OTHER-IN", "02", "SYN-NONSELECTED", BOOK, "4.00", intermediate),
+        ("OTHER-IN", "02", "SYN-NONSELECTED1", BOOK, "4.00", intermediate),
         ("TARGET1", "05", BOOK, "SYN-TO1", "6.10", "11.10"),
         ("TARGET2", "06", BOOK, "SYN-TO2", "9.00", "2.10"),
     ]
@@ -66,7 +66,7 @@ def two_way_ledger():
     header = ("交易流水号,交易时间,付款账号,付款人开户行,收款账号,收款人开户行,本方账号,"
               "本方开户银行,交易金额,余额,交易币种,记账顺序号")
     rows = [("SOURCE", "SYN-EXT", BOOK, "8.25"), ("OTHER-OUT", BOOK, "SYN-ALT", "3.25"),
-            ("OTHER-IN", "SYN-NONSELECTED", BOOK, "8.25"), ("TARGET1", BOOK, "SYN-TO1", "3.25")]
+            ("OTHER-IN", "SYN-NONSELECTED1", BOOK, "8.25"), ("TARGET1", BOOK, "SYN-TO1", "3.25")]
     return (header + "\n" + "\n".join(
         f"{number},{DAY} 09:00:00,{payer},{ISSUER},{payee},{ISSUER},{BOOK},{ISSUER},5.00,{balance},CNY,{rank}"
         for rank, (number, payer, payee, balance) in enumerate(rows, 1)) + "\n").encode()
@@ -516,7 +516,7 @@ def test_native_archive_checks_book_direction_on_the_registered_csv(client, make
     rows = []
     for tag, minute, side, amount, peer in (
         ("IN1", "00", "进", "3.25", ""), ("IN2", "01", "进", "4.50", "SYN-PAYER"),
-        ("OUT", "02", "出", "6.35", "SYN-PAYEE"),
+        ("OUT1", "02", "出", "6.35", "SYN-PAYEE"),
     ):
         rows.append(transaction(**{"交易流水号": f"SYN-{tag}", "交易时间": f"{DAY} 09:{minute}:00",
                                    "收付标志": side, "交易金额": amount, "交易对手账卡号": peer,
@@ -547,8 +547,8 @@ def _selected_order_source(client, case, *, variant="verified", compact=False):
     owner, counter = "00000210001", "00000220001"
     records = []
     for ref, side, amount, minute in (
-        ("LATE-OUT", "出", "50.03", "03"), ("LATE-IN", "进", "10.25", "02"),
-        ("EARLY-IN", "进", "60.75", "00"), ("EARLY-OUT", "出", "63.25", "01"),
+        ("LATE-OUT1", "出", "50.03", "03"), ("LATE-IN1", "进", "10.25", "02"),
+        ("EARLY-IN1", "进", "60.75", "00"), ("EARLY-OUT1", "出", "63.25", "01"),
     ):
         records.append({"交易账号": owner, "交易对手账卡号": counter, "交易时间": f"{DAY} 09:{minute}:00",
                         "交易金额": amount, "交易余额": "120.00", "收付标志": side, "交易币种": "CNY",
@@ -594,8 +594,8 @@ def _selected_order_source(client, case, *, variant="verified", compact=False):
 
 
 def _selected_order_request(client, case, ids, *, reverse=False, reorder=False):
-    source_ids = [ids["EARLY-IN"], ids["LATE-IN"]]
-    target_ids = [ids["EARLY-OUT"], ids["LATE-OUT"]]
+    source_ids = [ids["EARLY-IN1"], ids["LATE-IN1"]]
+    target_ids = [ids["EARLY-OUT1"], ids["LATE-OUT1"]]
     anchor = target_ids[0] if reverse else source_ids[0]
     opened = client.get(f"/api/context/{anchor}", params={"case_id": case, "review": True, "x": 20,
                         "side": "payer" if reverse else "payee"}).raise_for_status().json()
@@ -616,9 +616,9 @@ def test_selected_order_rechecks_explicit_workbook_postings(client, make_case, m
     base = f"/api/v1/cases/{case}"
     owner = "000005230001"
     rows = [
-        {"交易流水号": "SYN-IN", "交易时间": "20320210090000", "交易金额": "8.25", "借贷标志": "进"},
-        {"交易流水号": "SYN-NONSELECTED", "交易时间": "20320210090100", "交易金额": "4.20", "借贷标志": "进"},
-        {"交易流水号": "SYN-OUT", "交易时间": "20320210090200", "交易金额": "9.15", "借贷标志": "出",
+        {"交易流水号": "SYN-IN1", "交易时间": "20320210090000", "交易金额": "8.25", "借贷标志": "进"},
+        {"交易流水号": "SYN-NONSELECTED1", "交易时间": "20320210090100", "交易金额": "4.20", "借贷标志": "进"},
+        {"交易流水号": "SYN-OUT1", "交易时间": "20320210090200", "交易金额": "9.15", "借贷标志": "出",
          "交易对方账号": "000005230002"},
     ]
     for row in rows:
@@ -634,7 +634,7 @@ def test_selected_order_rechecks_explicit_workbook_postings(client, make_case, m
     assert saved["ok"] == 3
     flows = client.get(base + "/flows?granularity=observations").raise_for_status().json()["items"]
     by_reference = {flow["trade_no"]: flow for flow in flows}
-    source, target = by_reference["SYN-IN"], by_reference["SYN-OUT"]
+    source, target = by_reference["SYN-IN1"], by_reference["SYN-OUT1"]
     assert not source["raw_payer_account"] and source["raw_self_account"] == owner
     context = client.get(f"/api/context/{source['id']}", params={"case_id": case, "review": True,
                          "x": 12, "side": "payee"}).raise_for_status().json()
@@ -665,8 +665,8 @@ def test_selected_trace_order_bounds_use_source_clocks_and_do_not_double_count_c
     base, ids, raw, saved = _selected_order_source(client, case, compact=compact)
     original = base + "/sources/" + saved["source_id"]
     expected = {"currency": "CNY", "joint_upper": "71.00", "targets": [
-        {"ref": "F" + ids["EARLY-OUT"], "source_row": 5, "upper": "60.75", "later_source_rows": [3]},
-        {"ref": "F" + ids["LATE-OUT"], "source_row": 2, "upper": "50.03", "later_source_rows": []},
+        {"ref": "F" + ids["EARLY-OUT1"], "source_row": 5, "upper": "60.75", "later_source_rows": [3]},
+        {"ref": "F" + ids["LATE-OUT1"], "source_row": 2, "upper": "50.03", "later_source_rows": []},
     ]}
     for reverse, reorder in ((False, False), (False, True), (True, True)):
         body = _selected_order_request(client, case, ids, reverse=reverse, reorder=reorder)
@@ -694,7 +694,7 @@ def test_ordinary_single_target_can_report_same_order_limit_as_explicit_selectio
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
     base, ids, _, saved = _selected_order_source(client, case, compact=True, variant="different_targets")
-    source, first = ids["EARLY-IN"], ids["EARLY-OUT"]
+    source, first = ids["EARLY-IN1"], ids["EARLY-OUT1"]
     opened = client.get(f"/api/context/{source}", params={"case_id": case, "review": True, "x": 20,
                         "side": "payee"}).raise_for_status().json()
     body = {"kind": "trace_target", "anchor_id": source, "canvas_id": "0",
@@ -749,7 +749,7 @@ def test_selected_order_explanation_is_limited_to_verified_positions_and_upper_b
     assert [item["单独上界"] for item in facts["目标"]] == ["60.75", "50.03"]
     assert facts["合计上界"] == "71.00" and facts["币种"] == "CNY"
     assert calls[2][1]["json_schema"]["properties"]["refs"]["enum"] == [["R1", "R2", "R3", "R4"]]
-    assert not any(identifier in str(facts) for identifier in ("EARLY-IN", "LATE-OUT", "file_url"))
+    assert not any(identifier in str(facts) for identifier in ("EARLY-IN1", "LATE-OUT1", "file_url"))
     assert (result["explanation"], result["explanation_model"]) == (
         (sentence, "qwen35-9b") if change == "none" else (None, None))
     original = base + "/sources/" + saved["source_id"]
@@ -770,7 +770,7 @@ def test_selected_trace_order_bounds_need_active_matching_comparable_originals(
     base, ids, raw, saved = _selected_order_source(client, case, variant=variant)
     if variant == "stored_clock_conflict":
         database.x("update flows set trade_time=? where case_id=? and id=?",
-                   [DAY + " 09:04:00", case, int(ids["LATE-IN"])])
+                   [DAY + " 09:04:00", case, int(ids["LATE-IN1"])])
     body = _selected_order_request(client, case, ids)
     if variant == "changed":
         path = imports._path(saved["source_id"], ".csv")
@@ -795,8 +795,8 @@ def test_selected_trace_order_bounds_order_a_midnight_of_another_day_by_date(cli
     body = _selected_order_request(client, case, ids)
     facts = client.post(base + "/review-model-trial", json=body).raise_for_status().json()["packet"]["facts"]
     assert facts["selected_order_upper_bound"] == {"currency": "CNY", "joint_upper": "71.00", "targets": [
-        {"ref": "F" + ids["EARLY-OUT"], "source_row": 5, "upper": "60.75", "later_source_rows": [3]},
-        {"ref": "F" + ids["LATE-OUT"], "source_row": 2, "upper": "50.03", "later_source_rows": []},
+        {"ref": "F" + ids["EARLY-OUT1"], "source_row": 5, "upper": "60.75", "later_source_rows": [3]},
+        {"ref": "F" + ids["LATE-OUT1"], "source_row": 2, "upper": "50.03", "later_source_rows": []},
     ]}
 
 
@@ -809,10 +809,10 @@ def test_selected_trace_order_bounds_keep_same_direction_ties_as_separate_postin
     base, ids, raw, saved = _selected_order_source(client, case, variant=variant)
     original = base + "/sources/" + saved["source_id"]
     if variant == "tied_credits":
-        tied = (("EARLY-OUT", 5, "63.25"), ("LATE-OUT", 2, "50.03"))
+        tied = (("EARLY-OUT1", 5, "63.25"), ("LATE-OUT1", 2, "50.03"))
         joint, later = "71.00", []
     else:
-        tied = (("LATE-OUT", 2, "50.03"), ("EARLY-OUT", 5, "60.75"))
+        tied = (("LATE-OUT1", 2, "50.03"), ("EARLY-OUT1", 5, "60.75"))
         joint, later = "60.75", [3]
     expected = {"currency": "CNY", "joint_upper": joint, "same_direction_ties": True,
                 "targets": [{"ref": "F" + ids[role], "source_row": position, "upper": upper,
@@ -887,7 +887,7 @@ def test_balance_declaration_checks_both_boundary_minutes(client, database, make
     head, *rows = two_way_ledger().replace(b"09:00:00,", b"09:01:00,").splitlines()
     earlier = extra.startswith("09:00")
     rank = 0 if earlier else 5
-    additional = f"OTHER,{DAY} {extra},SYN-OUTSIDE,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,CNY,{rank}"
+    additional = f"OTHER,{DAY} {extra},SYN-OUTSIDE1,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,CNY,{rank}"
     rows.insert(0 if earlier else len(rows), additional.encode())
     intake(client, case, {LEDGER_PATH: b"\n".join([head, *rows]) + b"\n",
                           NOTE_PATH: declaration(since="09:00:30", until="09:02:30")})
@@ -908,7 +908,10 @@ def test_balance_declaration_checks_both_boundary_minutes(client, database, make
         assert proof is None
 
 
-@pytest.mark.parametrize("clock,currency,accepted", [("09:00", "", False), ("09:00:00", "", True), ("09:00", "EUR", True)])
+@pytest.mark.parametrize("clock,currency,accepted", [
+    # A table that writes no currency counts in CNY (source_ledger.currency_of), so its row is no posting of the USD book.
+    ("09:00", "", True), ("09:00:00", "", True), ("09:00", "EUR", True),
+    ("09:00", "USD", False)])
 def test_minute_before_a_usd_declaration_with_an_unstated_currency(
         client, make_case, monkeypatch, clock, currency, accepted):
     provider(client, monkeypatch, abstain=True)
@@ -917,7 +920,7 @@ def test_minute_before_a_usd_declaration_with_an_unstated_currency(
     header = raw.splitlines()[0]
     if not currency:
         header = header.replace("交易币种,".encode(), b"")
-    extra = f"EXTRA,{DAY} {clock},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,"
+    extra = f"EXTRA1,{DAY} {clock},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,777.00,"
     extra += (currency + "," if currency else "") + "0"
     intake(client, case, {LEDGER_PATH: raw, "other/SYN.csv": header + b"\n" + extra.encode() + b"\n",
                           NOTE_PATH: declaration(currency="USD", since="09:00:30", until="09:02:00")})
@@ -933,8 +936,8 @@ def test_conflict_on_a_declared_posting_outside_the_selected_range(client, make_
     # At 09:00:20 a separate, non-overlapping statement calls the balance
     # available. This withholds the whole connected chain in both controls,
     # without contesting any posting the 09:00:30 declaration must certify.
-    prior = f"PRIOR,{DAY} 09:00:20,SYN-PRIOR,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,3.25,CNY,0"
-    extra = f"EXTRA,{DAY} {clock},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},5.00,8.25,CNY,1"
+    prior = f"PRIOR,{DAY} 09:00:20,SYN-PRIOR1,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},1.00,3.25,CNY,0"
+    extra = f"EXTRA1,{DAY} {clock},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},{BOOK},{ISSUER},5.00,8.25,CNY,1"
     back = f"BACK,{DAY} {clock},{BOOK},{ISSUER},SYN-OTHER,{ISSUER},{BOOK},{ISSUER},5.00,3.25,CNY,2"
     rows = [item.rsplit(b",", 1)[0] + f",{rank}".encode() for rank, item in enumerate(rows, 3)]
     intake(client, case, {LEDGER_PATH: b"\n".join([head, prior.encode(), extra.encode(), back.encode(), *rows]) + b"\n",

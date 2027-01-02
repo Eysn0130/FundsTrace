@@ -6,7 +6,8 @@ import pytest
 
 from app import paths
 from app.services import official_review_wire as wire
-from app.services.decisions import evidence_pair, evidence_trace, procedures
+from app.services import case_database_review
+from app.services.decisions import evidence_number, evidence_pair, evidence_trace, procedures
 
 
 SKILLS = paths.ROOT / procedures.FOLDER
@@ -15,8 +16,14 @@ DOMAINS = {
     "import-column": {
         "tools": {"column_profile", "column_cell", "compare_columns", "direction_balance"},
         "rivals": set(),
+        "answers": {"HEADING"},
+    },
+    "number-link": {
+        "tools": {evidence_number.TOOL, case_database_review.QUERY_TOOL},
+        "rivals": set(),
         "answers": set(),
     },
+    "party-account": {"tools": set(), "rivals": set(), "answers": {"HEADING", "COMPANION"}},
     "pair-correspondence": {
         "tools": set(evidence_pair.REVIEW_TOOLS),
         "rivals": set(),

@@ -80,7 +80,7 @@ def card_sources(database, make_case):
            [('ledger', 'unknown', 'SYN-UNSUPPORTED', 'SYN-CX', 82, source_ledger.UNORIENTED_POLICY),
             ('ledger', 'unknown', 'SYN-UNSUPPORTED2', 'SYN-CX2', 83, source_ledger.SOURCE_OBSERVATION_POLICY)])
     source(5, cid, table_import.PROFILE,
-           [('ledger', 'unknown', 'SYN-NEUTRAL', 'SYN-CN2', 84, source_ledger.SOURCE_OBSERVATION_POLICY)], active=True)
+           [('ledger', 'unknown', 'SYN-NEUTRAL1', 'SYN-CN2', 84, source_ledger.SOURCE_OBSERVATION_POLICY)], active=True)
     source(6, foreign, table_import.PROFILE, [('ledger', 'in', 'SYN-FOREIGN', 'SYN-CF', 85, policy)])
     source(7, cid, table_import.PROFILE, [('ledger', 'out', 'SYN-NO-MEMBER', 'SYN-CM', 86, policy)], member_case=foreign)
     return cid, foreign
@@ -102,7 +102,7 @@ def test_refresh_cards_keeps_exact_old_view_roles_and_support_scope(database, ma
     assert current == {(42, 'payer', 'SYN-A', 'SYN-CA'), (42, 'payer', 'SYN-A', 'SYN-CA2'),
                        (42, 'payer', 'SYN-A', 'SYN-A'), (42, 'payee', 'SYN-B', 'SYN-CB'),
                        (42, 'self', 'SYN-C', 'SYN-CC'), (43, 'self', 'SYN-D', 'SYN-CD'),
-                       (44, 'payer', ' ', ' '), (84, 'self', 'SYN-NEUTRAL', 'SYN-CN2')}
+                       (44, 'payer', ' ', ' '), (84, 'self', 'SYN-NEUTRAL1', 'SYN-CN2')}
     assert any(r['flow_id'] == 9999 for r in expected) is scoped
 
 

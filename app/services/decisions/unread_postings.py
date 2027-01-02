@@ -156,11 +156,13 @@ def _line(texts, reading):
 
 def _own(cells, heading, profile, issues):
     """The numbers written under the columns of the row's own account. None of a row whose cells may stand under
-    other headings."""
+    other headings, nor where two columns read as that account."""
     names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
     if not all(names) or max(cells, default=0) > len(names) or "column_count_mismatch" in issues:
         return ()
     columns = _columns(names, profile)
+    if any(len(columns.get(role, ())) > 1 for role in ("self_account", "self_card")):
+        return ()
     return tuple(text for role in ("self_account", "self_card") for item in columns.get(role, ())
                  if (text := _plain(cells.get(item["index"] + 1, ("", ""))[1])))
 
@@ -292,6 +294,9 @@ def _reread(case_id, source_id, member, rows):
     headers = sorted({n for n in (document.get("header_row"), *document.get("header_rows", ()))
                       if type(n) is int and n > 0})
     wanted, heads, result = {row: rest for row, *rest in rows}, {}, []
+    # Under two rows of headings the lower one alone does not say whose number a column holds: 账号 below 对方信息.
+    two = bool(document.get("upper_header_row") or document.get("tier_parent_rows"))
+    tiered = set(headers) if two else set()
     declared = bool(_UNIT.search(_plain(member["member_path"])))
     if len(wanted) != len(rows) or not wanted.keys().isdisjoint(headers):
         return None
@@ -301,6 +306,8 @@ def _reread(case_id, source_id, member, rows):
                 stream, member["suffix"], member, document, member["parser_version"], 1,
                 max(wanted))) as physical:
             for number, cells in physical:
+                if number + 1 in headers and sum(bool(_plain(text)) for _, text in cells.values()) > 1:
+                    tiered.add(number + 1)
                 if number in headers:
                     heads[number] = cells
                 elif number in wanted:
@@ -310,7 +317,8 @@ def _reread(case_id, source_id, member, rows):
                                     listed=member["role"] == "auxiliary")
                     result.append(reading._replace(
                         dates=_days(cells, written) or reading.dates,
-                        own=_own(cells, heading, member["parser_version"], issues),
+                        own=() if place and headers[place - 1] in tiered else _own(
+                            cells, heading, member["parser_version"], issues),
                         line=" ; ".join(filter(None, (_plain(text) for _, text in cells.values())))))
                     # A unit declared on any line of the file bears on every figure searched in it.
                     declared |= "auxiliary_table" not in issues and reading.scaled
@@ -371,15 +379,15 @@ _COMPACT_DAY = re.compile(r"(?:19|20)\d{6}(?:\d{6})?")
 _TABLES = OrderedDict()
 
 
-def may_list_postings(case_id, source_id, member_path):
+def may_list_postings(case_id, source_id, member_path, *, undated=False):
     """Whether a table the import could not read may list postings: it writes a day or a clock somewhere and
     somewhere a figure that may be money. Only what is known for none is left out, so a note, or a list of
-    accounts, people or log-ins, does not. True where its original cannot be read. The first call reads the
-    original: make it outside db._lock."""
+    accounts, people or log-ins, does not. ``undated``: one that writes such a figure and no day at all may
+    too. True where its original cannot be read. The first call reads the original: make it outside db._lock."""
     found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix,
             (select max(source_row) from import_records r where r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path) as last_row
         from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
-        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
+        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and (t.stage='done' or t.result_json is not null)
         where m.case_id=? and m.source_id=? and m.member_path=?""", [case_id, source_id, member_path])
     if len(found) != 1 or not found[0]["suffix"] or found[0]["size_bytes"] > MAX_BYTES or not 0 < (found[0]["last_row"] or 0) <= MAX_ROWS:
         return True
@@ -392,11 +400,13 @@ def may_list_postings(case_id, source_id, member_path):
         _TABLES[key] = answer
         while len(_TABLES) > MAX_MEMBERS:
             _TABLES.popitem(last=False)
-    return _TABLES[key]
+    lists, money = _TABLES[key]
+    return lists or undated and money
 
 
 def _lists_postings(case_id, source_id, member):
-    """``may_list_postings`` of the original, or None when it cannot be read as registered."""
+    """(whether the original may list postings, whether it writes a figure that may be money), or None when it
+    cannot be read as registered."""
     document, _ = trace_review._original_layout(case_id, {**member, "source_id": source_id})
     headings, dated, money, left, other_days = {}, False, False, False, False
     try:
@@ -426,7 +436,7 @@ def _lists_postings(case_id, source_id, member):
                     else:
                         money |= figure
                 if dated and (money or left and other_days):
-                    return True
+                    return True, money
     except ServiceError as error:
         if error.status in (404, 409):
             return None
@@ -434,7 +444,7 @@ def _lists_postings(case_id, source_id, member):
     except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
             zipfile.BadZipFile, import_originals.ET.ParseError):
         return None
-    return False
+    return False, money
 
 
 def _reads(kind, text, called):

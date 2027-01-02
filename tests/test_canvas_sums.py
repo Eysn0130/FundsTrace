@@ -83,8 +83,12 @@ def test_the_sum_is_the_canvass_own_and_says_what_is_undecided(client, two):
     assert (sum(edge["cnt"] for edge in drawn), sum(Decimal(edge["amount_totals"][0]["amount"]) for edge in drawn)) == (3, 136000)
     assert len(graph["mirror_pending"]) == 1
     text = asker(two)(payer="林合成", payee="周测试")
-    assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。若为同一笔，则为 2 笔 CNY 128,000.00。")
+    assert first(text) == ("林合成 付给 周测试 共 3 笔，合计 CNY 136,000.00。其中 1 组待核，暂按原样分别计。已确认 2 笔 CNY 128,000.00，待认定 1 笔 CNY 8,000.00。")
     assert lines(text) == [("林合成", "周测试", "CNY", 3, 136000)]
+    # Asked both ways, each way has its own certain and open part.
+    assert first(asker(two)(party="林合成")).startswith(
+        "林合成 共 7 笔：付出 5 笔 CNY 184,000.00，收进 2 笔 CNY 3,500.00。付出中 CNY 已确认 4 笔 176,000.00，待认定 1 笔 8,000.00。")
+    assert "本方账户之间互转合计 CNY 139,000.00（4 笔，已确认 3 笔 131,000.00，待认定 1 笔 8,000.00）" in asker(two)()
     assert "反过来看，周测试 付给 林合成 CNY 3,000.00（1 笔）" in text
 
 
@@ -99,7 +103,7 @@ def test_once_judged_the_sum_follows(client, two):
 def test_a_payment_between_own_accounts_is_counted_once(two):
     text = asker(two)()
     assert first(text).startswith("共 8 笔（付出 3 笔，收入 1 笔，本方账户之间互转 4 笔，互转每笔只计一次）。")
-    assert "若为同一笔，就要少计 1 笔 CNY 8,000.00。" in first(text)
+    assert "待认定 1 笔 CNY 8,000.00，其余已确认。" in first(text)
     assert sum(count for *_, count, _ in lines(text)) == 8
     assert first(asker(two)(payer="林合成")).startswith(
         "林合成 付出共 5 笔，合计 CNY 184,000.00，其中 3 笔 CNY 136,000.00 是本方账户之间互转。")
@@ -139,7 +143,9 @@ def test_of_three_people_the_model_says_which(two):
     # Lent the other way: what the model filled in stands.
     ("林合成向周测试一共借了多少钱？", {"payer": "周测试", "payee": "林合成"}, "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
     ("林合成借了周测试多少钱？", {"payer": "周测试", "payee": "林合成"}, "周测试 付给 林合成 共 1 笔，合计 CNY 3,000.00。"),
-    ("林合成付给周测试以外的人多少？", {"payer": "林合成", "by": "对方"}, "林合成 付出共 5 笔"),
+    # 36,000 to 丁测试 and 12,000 to 戊测试. Where nobody else is named, an own person may be left out as an account or as
+    # the other side of each payment: that is named, not guessed.
+    ("林合成付给周测试以外的人多少？", {"payer": "林合成", "by": "对方"}, "林合成 付出共 2 笔，合计 CNY 48,000.00。"),
     ("除了周测试，本方一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("不算周测试，一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
     ("周测试以外的本方账户付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("本案一共付出多少，周测试占多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
     ("周测试的妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"), ("周测试妻子一共付出多少？", {"payer": "本方"}, "本方 付出共 7 笔"),
@@ -238,7 +244,7 @@ def test_what_the_question_is_narrowed_to_comes_first(two, question, more):
     assert first(whole).startswith("林合成 付给 周测试 共 3 笔") and not ask.facts.first
     ask(payer="林合成", **more)
     ask(payer="林合成", by="月份")
-    shown = canvas_answer.answer(ask.facts, "[[R1]] [[R3]]")
+    shown = re.sub("^(?:以下是程序按“|注意：问话里的“一万以下”是按标题写的金额查的，).*\n\n", "", canvas_answer.answer(ask.facts, "[[R1]] [[R3]]"))
     assert first(shown).startswith("林合成 付给 周测试 共 2 笔，合计 CNY 16,000.00。") and "不是所问的" not in shown
 
 
@@ -597,8 +603,8 @@ def test_a_payment_that_is_counted_already_is_not_told_of_as_left_out(client, ma
         case_database.release(cid)
         db.x("delete from event_members where case_id=?", [cid])
         db.x("""insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency)
-            select case_id,'SYN-ONE',payer_account,payee_account,amount,currency from flows where case_id=? and payer_account<>''""", [cid])
-        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select case_id,id,'SYN-ONE','confirmed','synthetic' from flows where case_id=?", [cid])
+            select case_id,'SYN-ONE1',payer_account,payee_account,amount,currency from flows where case_id=? and payer_account<>''""", [cid])
+        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select case_id,id,'SYN-ONE1','confirmed','synthetic' from flows where case_id=?", [cid])
         text = asker(cid)(payer="本方")
         assert "共 1 笔，合计 CNY 100.00" in first(text) and "没有计入" not in text, text
     finally:
@@ -720,14 +726,15 @@ def test_two_own_accounts_that_each_have_only_what_they_paid(client, make_case):
 
 
 def test_the_same_two_payments_in_two_places_are_marked(client, make_case):
-    """Not settled to be one payment each, they stand as written, and that they may be the same is said."""
+    """Only one table writes a number, so nothing settles them to be one payment each: they stand as written, and that
+    they may be the same is said."""
     from test_card_ledger_direction import _csv, _import
     cid = load(client, make_case, [(LIN, "2026-02-05 10:00:00", LIN, B, "500.00", "CNY"), (LIN, "2026-02-09 10:00:00", B, LIN, "500.00", "CNY")])
     try:
         assert "可能重复" not in asker(cid)(by="同额往返")
         case_database.release(cid)
-        _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种"], [
-            ["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY"], ["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY"]]))
+        _import(client, cid, "ends.csv", _csv(["交易时间", "付款账号", "付款人名称", "收款账号", "收款人名称", "交易金额", "币种", "交易流水号"], [
+            ["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY", "SYN-1"], ["2026-02-09 10:00:00", *B, *LIN, "500.00", "CNY", "SYN-2"]]))
         text = asker(cid)(by="同额往返")
         assert "有 4 对。" in text and text.count("可能重复") == 4, text
     finally:
@@ -747,8 +754,8 @@ def test_an_own_ledger_and_a_table_of_payer_and_payee_show_one_pair(client, make
         _import(client, cid, "again.csv", _csv(head, [["2026-02-05 10:00:00", *LIN, *B, "500.00", "CNY", "往来"]]))
         paid = [row["id"] for row in db.q("select id from flows where case_id=? and trade_time<'2026-02-06'", [cid])]
         db.x("delete from event_members where case_id=?", [cid])
-        db.x("insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency) values (?,'SYN-ONE',?,?,500,'CNY')", [cid, LIN[0], B[0]])
-        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select ?,unnest(?::bigint[]),'SYN-ONE','confirmed','synthetic'", [cid, paid])
+        db.x("insert into resolved_events(case_id,event_id,payer_account,payee_account,amount,currency) values (?,'SYN-ONE1',?,?,500,'CNY')", [cid, LIN[0], B[0]])
+        db.x("insert into event_members(case_id,flow_id,event_id,status,reason) select ?,unnest(?::bigint[]),'SYN-ONE1','confirmed','synthetic'", [cid, paid])
         assert len(paid) == 2 and "有 1 对。" in asker(cid)(by="同额往返")
     finally:
         case_database.release(cid)
@@ -826,7 +833,7 @@ def test_no_payment_stands_in_two_rows_under_two_names(four):
         text = _said(ask, **given)
         text = ask(**given) if "核对条件" in text else text
         shown = lines(text)
-        assert (sum(row[3] for row in shown), sum(row[4] for row in shown)) == paid and f"林合成 付出共 {paid[0]} 笔" in first(text), text
+        assert (sum(row[3] for row in shown), sum(row[4] for row in shown)) == paid and f"林合成 付出共 {paid[0]} 笔" in text, text
         assert len({row[:3] for row in shown}) == len(shown)
     assert "| 2026-03-02 10:00:00 | 林合成 | 周测试 | CNY | 120,000.00 |" in asker(four, question)(payer="林合成", order="金额从大到小", limit=1)
 
@@ -834,7 +841,7 @@ def test_no_payment_stands_in_two_rows_under_two_names(four):
 def test_the_currencies_no_undecided_group_is_in_are_said_to_stay(client, make_case):
     cid = load(client, make_case, [*ROWS, (LIN, "2026-03-20 09:00:00", LIN, ZHOU, "9.00", "HKD")])
     try:
-        assert "若为同一笔，则为 2 笔 CNY 128,000.00，其余币种不变。" in asker(cid)(payer="林合成", payee="周测试")
+        assert "已确认 2 笔 CNY 128,000.00、1 笔 HKD 9.00，待认定 1 笔 CNY 8,000.00。" in asker(cid)(payer="林合成", payee="周测试")
     finally:
         case_database.release(cid)
 
@@ -955,7 +962,8 @@ def test_what_the_canvas_in_front_shows_is_told_where_it_is_less(client, two):
     rows = {row["id"]: row for row in reference.rows(db, two)}
     [large] = [flow for flow, row in rows.items() if row["amount"] == "120000.00"]
     db.x("delete from tracked_flows where case_id=? and flow_id=?", [two, large])
-    assert first(asker(two)(**given)).endswith("当前画布上显示 2 笔，合计 CNY 16,000.00。")
+    assert first(asker(two)(**given)).endswith(
+        "当前画布上显示 2 笔，合计 CNY 16,000.00。其中 1 组待核，暂按原样分别计。已确认 1 笔 CNY 8,000.00，待认定 1 笔 CNY 8,000.00。")
     assert first(asker(two)()).endswith("当前画布上显示 7 笔。")
     db.x("delete from tracked_flows where case_id=? and flow_id not in (select id from flows where case_id=? and amount=70000)", [two, two])
     assert first(asker(two)(**given)).endswith("当前画布上没有显示这些流水。")
@@ -1102,7 +1110,7 @@ def test_a_case_too_large_to_be_read_is_said_to_be_and_not_tried_again(two, monk
 @pytest.mark.parametrize("kind", ["InterruptException", "OutOfMemoryException"])
 def test_the_two_the_question_names_are_said_not_to_be_summed_when_looking_them_up_fails(two, client, desktop, monkeypatch, kind):  # noqa: F811
     import duckdb
-    from app.services import canvas_pairs
+    from app.services import canvas_kept, canvas_pairs
     grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
 
     def asked(name, **given):
@@ -1114,7 +1122,13 @@ def test_the_two_the_question_names_are_said_not_to_be_summed_when_looking_them_
     asked("case_db_summary", payer="林合成", payee="丁测试")
     with monkeypatch.context() as patch:
         patch.setattr(canvas_pairs, "plain", short)
-        shown = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+        with monkeypatch.context() as unread:
+            unread.setattr(canvas_kept, "lacking", lambda facts: [])
+            shown = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+        # The program's own search of what was asked still has the sum, and stands first.
+        asked("case_db_summary", payer="林合成", payee="丁测试")
+        found = asked("case_db_answer", text="[[R1]]") or asked("case_db_answer", text="[[R1]]")
+    assert "136,000.00" in found.split(canvas_answer.OTHER)[0] and "没有算出来" not in found
     assert "36,000.00" in shown and "136,000.00" not in shown
     assert "两方之间的合计，这次没有算出来，以上结果不能代替" in shown
     # Looked up after all, the sum is there and nothing is said to be missing.
@@ -1181,3 +1195,220 @@ def test_a_query_of_the_models_own_that_ran_out_of_time_is_told_of(two, client, 
     assert "本案全部往来" in shown and "没有算出来，以上不含那次的结果" in shown
     asked("case_db_query", sql=sql)
     assert "没有算出来" not in asked("case_db_answer", text="[[R1]]")
+
+
+JIA, YI = ("6200000000000201", "合成甲"), ("6200000000000202", "合成乙")
+DING1, DING2, NONAME, LIKE_JIA, JIA2 = ("6200000000000203", "合成丁"), ("6200000000000204", "合成丁"), ("", ""), ("", "合成甲"), ("6200000000000205", "合成甲")
+NOT_SURE = "不能确定谁付出最多，因为"  # and what for
+
+
+@pytest.mark.parametrize("paid, wanted", [
+    ([(JIA, YI, 100), (YI, JIA, 300), (DING1, JIA, 200)], "付出最多的是 **合成乙，CNY 300.00**。本方中付出最多的是 合成甲，CNY 100.00。"),
+    # One name on two accounts may be one person or two.
+    ([(JIA, YI, 100000), (DING1, JIA, 60000), (DING2, JIA, 70000)], NOT_SURE),
+    ([(JIA, YI, 200000), (DING1, JIA, 60000), (DING2, JIA, 70000)], "付出最多的是 **合成甲，CNY 200,000.00**。对方中付出最多的是 合成丁，CNY 70,000.00（同名另有账户，没有合并）。"),
+    ([(JIA, YI, 100000), (DING1, JIA, 150000), (DING2, JIA, 70000)], "付出最多的是 **合成丁，CNY 150,000.00（同名另有账户，没有合并）**。本方中付出最多的是 合成甲，CNY 100,000.00。"),
+    # Whoever has no name may be any of them.
+    ([(JIA, YI, 100000), (NONAME, JIA, 50000), (YI, JIA, 10000)], "付出最多的是 **合成甲，CNY 100,000.00**。"),
+    ([(JIA, YI, 100000), (NONAME, JIA, 95000), (YI, JIA, 10000)], NOT_SURE),
+    # The own name without an account, or on one whose statement is not there, may be the own side or somebody else.
+    ([(JIA, YI, 30000), (LIKE_JIA, JIA, 50000), (YI, JIA, 20000)], NOT_SURE),
+    ([(JIA, YI, 100), (JIA2, YI, 50), (YI, JIA, 120)], NOT_SURE),
+    ([(JIA, YI, 200), (JIA2, YI, 90), (YI, JIA, 80)], "付出最多的是 **合成甲，CNY 200.00（同名另有账户，没有合并）**。"),
+    ([(JIA, JIA2, 500), (JIA, YI, 10), (YI, JIA, 80)], NOT_SURE),
+    # What went to an account of the same name can only add to it.
+    ([(JIA, JIA2, 500), (JIA, YI, 100), (YI, JIA, 80)], "付出最多的是 **合成甲，CNY 100.00（另有 CNY 500.00 是同名账户之间的往来，没有计入）**。对方中付出最多的是 合成乙，CNY 80.00。"),
+    # One name in two ways of writing, or on an account that has another name too.
+    ([(JIA, YI, 100), (DING1, JIA, 60), ((DING1[0], "测试戊"), JIA, 10), (DING2, JIA, 70)], NOT_SURE),
+    ([(JIA, YI, 100), (("6200000000000206", "合成＊"), JIA, 70), (DING1, JIA, 60)], NOT_SURE),
+    ([(JIA, YI, 200), (("6200000000000206", "合成＊"), JIA, 70), (DING1, JIA, 60)], "付出最多的是 **合成甲，CNY 200.00**。"),
+    # Equal sums, and one party alone.
+    ([(JIA, YI, 50), (YI, JIA, 80), (DING1, JIA, 80)], "CNY 80.00**。本方中付出最多的是 合成甲，CNY 50.00。"),
+    ([(JIA, YI, 50)], "付出最多的是 **合成甲，CNY 50.00**。")])
+def test_who_paid_the_most_is_named_only_where_nothing_open_could_change_it(client, make_case, paid, wanted):
+    cid = load(client, make_case, [(JIA, f"2026-03-{day:02} 09:00:00", payer, payee, f"{amount}.00", "CNY") for day, (payer, payee, amount) in enumerate(paid, 1)])
+    try:
+        asked = asker(cid, "谁付出的钱最多？")
+        asked(payer="本方", by="对方")
+        lead = canvas_answer.answer(asked.facts, "").split("\n\n")[0]
+        assert lead.startswith("不分本方对方，本案全部流水里" + wanted) or "80.00" in wanted and lead.endswith(wanted), lead
+        assert wanted == NOT_SURE or lead.endswith(wanted), lead
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("months", [(None, "2026-03"), ("2026-03", None)])
+def test_each_set_of_conditions_has_its_own_answer_to_who_paid_the_most(client, make_case, months):
+    cid = load(client, make_case, [(JIA, "2026-02-01 09:00:00", YI, JIA, "90000.00", "CNY"), (JIA, "2026-03-01 09:00:00", DING1, JIA, "60000.00", "CNY"), (JIA, "2026-03-02 09:00:00", JIA, YI, "10.00", "CNY"),
+                                   (JIA, "2026-03-03 09:00:00", DING1, JIA, "50.00", "USD")])
+    try:
+        asked = asker(cid, "谁付出的钱最多？")
+        for month in months:
+            asked(payer="本方", by="对方", **({"when": month} if month else {}))
+        said = canvas_answer.answer(asked.facts, "").split("\n\n")[:2]
+        whole, march = said if months[0] is None else said[::-1]
+        assert whole.startswith("不分本方对方，本案全部流水里付出最多的是 **合成乙，CNY 90,000.00；合成丁，USD 50.00**。")
+        assert march.startswith("不分本方对方，按“") and "2026-03" in march and "本案流水里付出最多的是 **合成丁，CNY 60,000.00；合成丁，USD 50.00**。" in march
+    finally:
+        case_database.release(cid)
+
+
+def test_a_payment_that_may_be_recorded_twice_makes_nobody_the_largest(client, make_case):
+    twice = [(LIN, "2026-03-05 10:00:00", LIN, ZHOU, "8000.00", "CNY"), (ZHOU, "2026-03-05 10:00:09", LIN, ZHOU, "8000.00", "CNY")]
+    for other, named in (("12000.00", "不能确定谁付出最多，因为待核的流水可能"), ("3000.00", "付出最多的是 **林合成"), ("20000.00", "付出最多的是 **丁测试")):
+        cid = load(client, make_case, [*twice, (LIN, "2026-03-06 11:00:00", DING, LIN, other, "CNY")])
+        try:
+            asked = asker(cid, "谁付出的钱最多？")
+            asked()
+            said = canvas_answer.answer(asked.facts, "")
+            assert "1 组待核" in said and named in said, said[:400]
+        finally:
+            case_database.release(cid)
+
+
+@pytest.mark.parametrize("other, wanted", [("3000.00", "付出最多的是 **林合成，CNY 18,000.00**"), ("11000.00", "不能确定谁付出最多，因为待核的流水可能")])
+def test_what_may_be_recorded_twice_counts_once_however_many_were_paid(client, make_case, other, wanted):
+    cid = load(client, make_case, [
+        (LIN, "2026-03-05 10:00:00", LIN, ZHOU, "8000.00", "CNY"), (ZHOU, "2026-03-05 10:00:09", LIN, ZHOU, "8000.00", "CNY"),
+        (LIN, "2026-03-06 11:00:00", LIN, WU, "1000.00", "CNY"), (LIN, "2026-03-07 11:00:00", LIN, BING, "1000.00", "CNY"), (LIN, "2026-03-08 11:00:00", DING, LIN, other, "CNY")])
+    try:
+        asked = asker(cid, "谁付出的钱最多？")
+        asked()
+        said = canvas_answer.answer(asked.facts, "")
+        assert "1 组待核" in said and wanted in said, said[:300]
+    finally:
+        case_database.release(cid)
+
+
+def test_who_paid_the_most_on_the_canvas_is_told_of_the_canvas(client, make_case):
+    cid = load(client, make_case, [(JIA, "2026-03-01 09:00:00", JIA, YI, "100.00", "CNY"), (JIA, "2026-03-02 09:00:00", DING1, JIA, "60000.00", "CNY"), (JIA, "2026-03-03 09:00:00", YI, JIA, "30.00", "CNY")])
+    try:
+        shown = [row["id"] for row in db.q_raw("select id from effective_flows where case_id=? and amount<1000", [cid])]
+        assert len(shown) == 2
+        track(db, cid, shown)
+        for question, wanted in (("画布上谁付出的钱最多？", "当前画布上付出最多的是 **合成甲，CNY 100.00**"), ("谁付出的钱最多？", "本案全部流水里付出最多的是 **合成丁，CNY 60,000.00**")):
+            asked = asker(cid, question)
+            asked(payer="本方", by="对方")
+            assert wanted in canvas_answer.answer(asked.facts, "")
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("question, given, title", [
+    ("周测试一共付出多少笔？收进多少笔、合计多少？", {"payee": "本方"}, "收款方：周测试"), ("周测试一共付出多少笔？收进多少笔、合计多少？", {"money": "本方收入，别人给了本方钱"}, "收款方：周测试"),
+    ("周测试付出多少？", {"payer": "他"}, "付款方：周测试"), ("周测试付给丙测试商行多少钱？", {"payee": "丙测试商行"}, "付款方：周测试；收款方：丙测试商行"),
+    ("周测试一共多少笔？", {}, "往来涉及：周测试"),
+    # More than the one holder is asked about, or the model has said whom it means.
+    ("周测试一共付给别人多少？收到多少？", {"payee": "本方"}, "收款方：周测试"),
+    ("周测试收到多少？付给别人多少？", {"payer": "本方"}, "付款方：周测试"), ("周测试付出多少？去掉一千以下的。", {"payer": "本方", "at_least": "1000"}, "付款方：周测试"),
+    ("周测试一共付给别人多少？收到多少？", {"party": "周测试", "money": "本方付出，别人收了本方的钱"}, "付款方：周测试"),
+    ("请问周测试一共付出多少？收进多少？", {"party": "周测试", "money": "本方收入，别人给了本方钱"}, "收款方：周测试"),
+    ("周测试收到本方多少钱？", {"payer": "本方", "payee": "周测试"}, "付款方：本方；收款方：周测试"), ("付给周测试多少？付给别人多少？", {"payer": "本方"}, "付款方：本方"),
+    ("一共付出多少？其中周测试付了多少？", {"payer": "本方"}, "付款方：本方"), ("本方一共付出多少？其中周测试付出多少？", {"payer": "本方"}, "付款方：本方"),
+    ("不算周测试，一共收进多少？", {"payee": "本方"}, "收款方：本方"), ("去掉周测试，一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("周测试等人一共付出多少？", {"payer": "本方"}, "付款方：本方"),
+    ("周测试和他老婆一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("周测试付出多少？全案一共付出多少？", {"payer": "本方"}, "付款方：本方"), ("本案有多少笔流水，周测试占几笔？", {}, "本案全部往来"),
+    ("丁测试一共收到多少钱？其中周测试付了多少？", {"payee": "丁测试"}, "收款方：丁测试"),
+    ("除了周测试，本方收进多少？", {"payee": "本方"}, "收款方：本方"), ("周测试和林合成一共收进多少？", {"payee": "本方"}, "收款方：本方"),
+    ("一共收进多少？", {"payee": "本方"}, "收款方：本方"), ("周测试收进多少？", {"payee": "林合成"}, "收款方：林合成")])
+def test_the_holder_named_in_the_question_is_whom_every_part_is_about(client, make_case, question, given, title):
+    cid = load(client, make_case)
+    try:
+        asked = asker(cid, question)
+        said = asked(**given)
+        said = asked(**given) if said.startswith("核对条件") else said  # Asked back once, and the same again.
+        assert said.startswith((f"**{title}**", f"**{title}；金额")), said[:200]
+        if title == "收款方：周测试":
+            assert "周测试 收进共 3 笔，合计 CNY 136,000.00" in said, said[:300]
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("question, wanted", [
+    ("哪个收款方收到的钱最多？", "收到最多的是 **周测试，CNY 136,000.00**。对方中收到最多的是 丙测试商行，CNY 70,000.00。"),
+    ("哪个付款方转出的钱最多？", "付出最多的是 **林合成，CNY 184,000.00**。对方中付出最多的是 戊测试，CNY 500.00。")])
+def test_own_holders_are_named_singly_among_those_who_moved_the_most(client, make_case, question, wanted):
+    cid = load(client, make_case)
+    try:
+        asked = asker(cid, question)
+        asked(payee="本方", by="对方")
+        said = canvas_answer.answer(asked.facts, "")
+        assert said.startswith("不分本方对方，本案全部流水里" + wanted), said[:300]
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("question", ["一共付给周测试多少钱？", "从周测试收到多少钱？", "周测试和林合成一共付出多少？",
+                                      "周测试是谁？一共付给他多少钱？", "周测试，一共从他那里收了多少钱？"])
+@pytest.mark.parametrize("money", ["本方付出，别人收了本方的钱", "本方收入，别人给了本方钱"])
+def test_what_went_both_ways_with_an_own_holder_is_never_one_sum(client, make_case, question, money):
+    cid = load(client, make_case)
+    try:
+        asked = asker(cid, question)
+        for _ in range(3):
+            said = asked(party="周测试", money=money)
+            assert "周测试”是本方的人" in said and "只填 payer" in said, said[:300]
+        # Filled in the wrong way round, the question's own direction is what is shown.
+        assert asked(payer="周测试").startswith("**收款方：周测试" if question in ("一共付给周测试多少钱？", "周测试是谁？一共付给他多少钱？") else ("**付款方：周测试", "核对条件"))
+    finally:
+        case_database.release(cid)
+
+
+@pytest.mark.parametrize("failure", ["InterruptException", "OutOfMemoryException"])
+def test_a_failed_sum_cannot_keep_a_revoked_snapshot(two, client, desktop, monkeypatch, failure):  # noqa: F811
+    import duckdb
+    from app.services import canvas_pairs
+    grant = register(desktop, binding(client, {"case_id": two, "analysis_revision": analysis_snapshot.revision(two)}))
+    question = "林合成付给周测试一共多少钱？"
+    changed = False
+    original = case_database.support_current
+
+    def unavailable(*_):
+        nonlocal changed
+        changed = True
+        raise getattr(duckdb, failure)("synthetic")
+
+    def request(name, args):
+        return {"method": "tools/call", "grant": grant,
+                "params": {"name": name, "question": question, "arguments": args}}
+
+    send(desktop, request("case_db_summary", {"payer": "林合成", "payee": "丁测试"}))
+    monkeypatch.setattr(case_database, "support_current", lambda value: not changed and original(value))
+    monkeypatch.setattr(canvas_pairs, "plain", unavailable)
+    send(desktop, request("case_db_answer", {"text": "[[R1]]"}), 409)
+    assert changed
+    changed = False
+    # Reappearing files cannot revive the request that lost its authority.
+    send(desktop, request("case_db_answer", {"text": "[[R1]]", "late": True}), 409)
+
+
+def test_by_payer_and_payee_every_one_is_named(two):
+    """Nobody can read a name from 2 个对方, least of all in the file made of it. The sums stay the same."""
+    plain = asker(two)()
+    assert "个对方" in plain
+    for question in ("请把本案全部往来按付款方、收款方汇总，写成一份 Excel 文件，要有笔数和金额合计。", "第二页按付款方和收款方列表"):
+        for given in ({}, {"by": "对方"}):
+            text = asker(two, question)(**given)
+            assert lines(text) and not any(re.search(r"\d+ 个(?:对方|账户)", side) for payer, payee, *_ in lines(text) for side in (payer, payee))
+            assert sum(count for *_, count, _ in lines(text)) == 8
+            assert sum(one[-1] for one in lines(text)) == sum(one[-1] for one in lines(plain))
+    # Whom the most went to is told of each party as a whole, as before.
+    most = re.search("收本方钱最多的：[^。；]*", asker(two)(by="对方"))
+    assert most and most[0] in asker(two, "按付款方、收款方汇总")(by="对方")
+
+
+def test_the_words_beside_a_file_keep_only_what_the_program_shows(two):
+    holds = "文件已存好：往来.xlsx。\n\n| 付款方 | 收款方 | 笔数 | 金额 |\n| --- | --- | --- | --- |\n| 合计 |  | 17 | 637,300.00 |"
+    words = "已按要求做好。\n\n| 工作表 | 数据行 | 合计 |\n| --- | --- | --- |\n| CNY | 12 笔 | 637,300.00 |\n\n共 17 笔，合计 637,300.00。\n其中 11 笔已确认。"
+    said = canvas_answer.beside(asker(two).facts, holds, words)
+    assert "已按要求做好。" in said and "共 17 笔，合计 637,300.00。" in said
+    assert "12 笔" not in said and "数据行" not in said and "11 笔" not in said
+
+
+@pytest.mark.parametrize("words, kept", [
+    ("待认定 15 笔。", False), ("其中 15 笔待认定。", False), ("待认定两笔。", True), ("待认定三笔。", False), ("已确认两笔。", False),
+    ("| 状态 | 笔数 |\n| --- | --- |\n| 待认定 | 15 笔 |", False),
+    ("| 已确认笔数 | 待认定笔数 |\n| --- | --- |\n| 2 | 15 |", False), ("| 状态 | 笔数 |\n| --- | --- |\n| 待认定 | 2 笔 |", True), ("一共十七笔。", True), ("一共十八笔。", False),
+    ("已确认 15 笔，待认定 2 笔。", True), ("**待认定** 15 笔。", False), ("每一笔都写了原件位置。", True), ("最后一笔在五月。", True), ("待认定一笔。", False)])
+def test_a_right_number_under_the_wrong_name_is_dropped_as_well(words, kept):
+    holds = "文件已存好：往来.xlsx。\n\n共 17 笔，已确认 15 笔 CNY 600,000.00，待认定 2 笔 CNY 37,300.00。"
+    assert bool(canvas_answer._borne_out(words, holds)) is kept

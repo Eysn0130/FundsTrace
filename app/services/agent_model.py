@@ -131,6 +131,10 @@ class _Flight:
         self.sock, self.cut, self.role = None, False, role
 
 
+class _WaitCancelled(Exception):
+    """Leave the slot before replying to a cancelled request."""
+
+
 def _unavailable(runtime, kind="chat", role=None):
     reason = runtime.front_reason(kind=kind, role=role or MODEL)
     if reason is None:
@@ -285,8 +289,19 @@ def _handler(gateway):
             slot = lookup(port) if lookup else None
             if not slot:
                 return self._forward(port, body, flight, path, task=task)
+            watch = self._watch_disconnect(task)
+
+            def check_waiter():
+                # Also called at handoff, before the previous owner's prefix is consumed.
+                # Keep the full source check on the connected socket, out of the polling loop.
+                disconnected = watch and _disconnected(self.connection)
+                if flight.cut:
+                    raise model_runtime.FrontBusy()
+                if disconnected or (task is not None and not task.active()):
+                    raise _WaitCancelled()
+
             try:
-                with slot.turn(task.prefix if task else None, UPSTREAM_TIMEOUT) as turn:
+                with slot.turn(task.prefix if task else None, UPSTREAM_TIMEOUT, check_waiter=check_waiter) as turn:
                     if lookup(port) is not slot or flight.cut:
                         raise model_runtime.FrontBusy()
                     if turn.reuse:
@@ -296,8 +311,26 @@ def _handler(gateway):
                     # An answer the person or the time limit stopped once it had begun leaves the case's prompt in the
                     # sequence like a whole one. Another case has another scope and never reads on from it.
                     turn.complete = bool(task and (ok == "stopped" or ok and task.active()))
+            except _WaitCancelled:
+                if task is not None and not task.active():
+                    task.closed.set()
+                    return self._error(403, "forbidden", "Canvas request no longer available")
+                self.close_connection = True
+                self._interrupted(flight)
             except TimeoutError:
                 self._error(504, "timeout", "The local model was busy")
+
+        def _watch_disconnect(self, task):
+            return task is not None or self.headers.get("X-FundsTrace-Cancel-On-Disconnect") == "1"
+
+        def _interrupted(self, flight):
+            try:
+                if gateway.kind == "batch" and not flight.cut:
+                    self._error(502, "model_failed", "The local model process ended during the request")
+                else:
+                    self._error(503, "interrupted", "The local model request was interrupted", BUSY_RETRY_SECONDS)
+            except OSError:
+                pass
 
         def _forward(self, port, body, flight, path, *, task=None, internal=None):
             upstream = HTTPConnection("127.0.0.1", port, timeout=UPSTREAM_TIMEOUT)
@@ -317,7 +350,7 @@ def _handler(gateway):
                     except Exception:
                         task.closed.set()
                         return self._error(403, "forbidden", "Canvas request no longer available")
-                if task or self.headers.get("X-FundsTrace-Cancel-On-Disconnect") == "1":
+                if self._watch_disconnect(task):
                     if _disconnected(self.connection):  # cancelled during a cold start
                         raise ConnectionAbortedError("client disconnected")
                     finished = Event()
@@ -367,17 +400,8 @@ def _handler(gateway):
                 # Cut for the background, or the model went away: end the client's connection with no
                 # normal end of the stream, so the client sees an interrupted response and retries.
                 self.close_connection = True
-                if not started and gateway.kind == "batch" and not flight.cut:
-                    try:
-                        self._error(502, "model_failed", "The local model process ended during the request")
-                    except OSError:
-                        pass
-                elif not started:
-                    try:
-                        self._error(503, "interrupted", "The local model request was interrupted",
-                                    BUSY_RETRY_SECONDS)
-                    except OSError:
-                        pass
+                if not started:
+                    self._interrupted(flight)
                 else:
                     # The model has read the prompt whole and was only stopped from writing on. The end of the
                     # client may show in a failed write before the watcher sees it.

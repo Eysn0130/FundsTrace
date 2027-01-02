@@ -2,12 +2,15 @@
 
 Opt-in: FT_HARNESS_STAGE, FT_HARNESS_NODE, FT_LLAMA_SERVER and FT_QWEN_GGUF name local files. The expected
 values are computed here from the rows with Decimal, not read back from the product. FT_QUESTIONS_REPORT
-names a file for the full record (synthetic data only)."""
+names a new JSONL file. Its .startup and .scope siblings keep Host timing and the expected scope separately.
+All files are synthetic only. The visible text and receipts of each turn
+are scored separately by canvas_replay. An old aggregate reply can still be checked for content."""
 from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 from threading import Thread
@@ -15,6 +18,7 @@ from time import sleep
 
 import pytest
 
+from canvas_harness_env import harness_env
 from canvas_judge import faults
 from desktop_backend import DesktopBoundary
 from test_canvas_management import create_canvas
@@ -62,6 +66,8 @@ QUESTIONS = [
     ("original", "帮我找一下最大那笔支出的原件，在哪个文件第几行，原来写的金额是多少？", ["二月.csv", re.compile(r"第\s*3\s*行|行号?[^0-9]{0,8}3(?![0-9])"), "36500"]),
     ("month", "三月份一共花了多少？", [str(total(way="出", time="2026-03"))]),
     ("most", "收他钱最多的是谁？", ["合成戊", str(total(way="出", peer="戊"))]),
+    ("payer_most", "画布上谁付出的钱最多", ["付出最多的是**合成乙", str(total(way="入", peer="乙"))]),
+    ("payee_most", "谁收到的钱最多？", ["收到最多的是**合成甲", str(total(way="入"))]),
     ("dollar", "美元进出各是多少？", ["3000", "700"]),
     ("summary", "摘要写着运费的有几笔，加起来多少？", ["3", str(total(way="出", summary="运费"))]),
     ("follow", "谁给他打过钱？", ["合成乙", "合成丁", "合成戊", "二月.csv"], ["其中最近的一笔美元，原件在哪？"]),
@@ -230,7 +236,7 @@ def between(payer, payee, less=None):
     """The first sentence of an answer on two people as `missing` reads it, and what is left where the undecided two are one payment."""
     count, amount = paid(payer, payee)
     return [re.compile(rf"^[^\n]*\n\n{payer}付给{payee}共{count}笔合计CNY {amount}。" + (
-        rf"其中1组待核暂按原样分别计。若为同一笔则为{count - 1}笔CNY {Decimal(amount) - Decimal(less):.2f}。" if less else ""))]
+        rf"其中1组待核暂按原样分别计。已确认{count - 1}笔CNY {Decimal(amount) - Decimal(less):.2f}待认定1笔CNY {Decimal(less):.2f}。" if less else ""))]
 
 
 def of_one(name):
@@ -246,23 +252,66 @@ TWO_QUESTIONS = [
     ("t5", "林合成一共有几笔流水，付出几笔，收入几笔？", of_one("林合成")),
     ("t6", "高示例一共有几笔流水，付出几笔，收入几笔？", of_one("高示例")),
     ("t7", "周测试付给林合成多少钱？", between("周测试", "林合成"))]
+PEOPLE_ASKED = ("周测试", "林合成", "高示例", "罗样本")
+# One of several own holders, asked about in two halves, and who of everyone moved the most.
+_HOLDER = [re.compile(r"付出共?2笔(?:合计)?CNY 73000\.00"), re.compile(r"收进共?3笔(?:合计)?CNY 136000\.00")]
+_TOP_IN, _TOP_OUT = ["收到最多的是**周测试CNY 136000.00**。对方中收到最多的是丙测试商行CNY 70000.00"], ["付出最多的是**林合成CNY 172000.00**。对方中付出最多的是青样本建材CNY 2600.00"]
+# The same three wordings of each of the four, for the model to say of whom.
+_WHOSE = [(f"s{turn}{way}", said.format(name), [re.compile(rf"付出共?{paid(name)[0]}笔(?:合计)?CNY {paid(name)[1]}"), re.compile(rf"收进共?{paid(None, name)[0]}笔(?:合计)?CNY {paid(None, name)[1]}")])
+          for turn, name in enumerate(PEOPLE_ASKED) for way, said in enumerate((
+              "{}一共付给别人多少笔、合计多少？收到多少笔、合计多少？", "{}一共付出多少笔、合计多少金额？收进多少笔、合计多少？", "{}一共转出多少笔、合计多少金额？转入多少笔、合计多少？"))]
+HOLDER_QUESTIONS = [
+    ("h1", "周测试一共付出多少笔、合计多少金额？收进多少笔、合计多少？", _HOLDER), ("h2", "周测试一共转出多少笔、合计多少金额？转入多少笔、合计多少？", _HOLDER),
+    ("h3", "周测试一共付给别人多少笔、合计多少？收到多少笔、合计多少？", _HOLDER),
+    ("h4", "哪个收款方收到的钱最多？", _TOP_IN), ("h5", "哪个收款方转入的钱最多？", _TOP_IN), ("h6", "谁收到的钱最多？", _TOP_IN),
+    ("h7", "哪个付款方转出的钱最多？", _TOP_OUT), ("h8", "哪个付款方付出的钱最多？", _TOP_OUT)]
+# What was said and signed, at odds with the books, borne out by them, or missing from one of the two.
+PAPER_ROWS = [
+    ("林合成", "2026-03-02 09:10:00", "林合成", "周测试", "120000.00"), ("林合成", "2026-03-05 10:00:00", "林合成", "周测试", "8000.00"),
+    ("林合成", "2026-03-08 13:00:00", "青样本建材", "林合成", "500.00"), ("林合成", "2026-03-12 11:00:00", "丁测试", "林合成", "36000.00"),
+    ("林合成", "2026-03-15 11:00:00", "林合成", "青样本建材", "2600.00"), ("周测试", "2026-03-09 14:00:00", "周测试", "丙测试商行", "70000.00")]
+PAPERS = {
+    "借款合同.docx": ["借款合同\n合同编号：SYN-A-001\n出借人（甲方）：林合成　　借款人（乙方）：周测试", "第一条 借款金额\n甲方向乙方出借人民币 120,000.00 元。\n第二条 年利率 4.35%，到期日 2026-09-01。",
+                  "第三条 逾期还款的，每逾期一日按未还金额的万分之五支付违约金。"],
+    "询问笔录.txt": ["询问笔录\n编号：SYN-A-008\n问：丁测试是否退回过款项？\n答：退过一次，金额是 36,000.00 元，日期为 2026-03-12。\n问：青样本建材退给林合成多少钱？\n答：青样本建材说退了 600.00 元。\n"
+                 "问：丙测试商行退给周测试多少钱？\n答：丙测试商行说退了 5,000.00 元。\n问：周测试付给丙测试商行多少钱？\n答：周测试说记不清了。"],
+    "费用清单.xlsx": ["费用清单\n设备押金 3,000.00 元\n运费 6,750.50 元\n费用合计 9,750.50 元"]}
+PAPER_QUESTIONS = [
+    ("p1", "青样本建材说退给林合成多少钱？流水里实际是多少？", ["询问笔录", "600.00", "500.00", "数字不同", "2026-03-08"]),
+    ("p2", "询问笔录里说丁测试退回多少钱？流水里能查到吗？", ["答：退过一次", "36000.00", "数字相同", "2026-03-12 11:00:00"]),
+    ("p3", "设备押金是多少钱？费用合计是多少？", ["费用清单", "3000.00", "9750.50"]),
+    ("p4", "借款合同约定借款多少？林合成实际付给周测试多少钱？", ["借款合同", "120000.00", "128000.00", "数字不同"]),
+    ("p5", "丙测试商行说退给周测试多少钱？流水里实际退了多少？", ["5000.00", "没有查到丙测试商行付给周测试的流水"]),
+    ("p6", "周测试说付给丙测试商行多少钱？流水里实际付了多少？", ["没有找到写明", "70000.00"]),
+    ("p7", "借款合同约定的年利率是多少？", ["4.35%"])]
+NAMED = {**PAPERS, "X1隐藏.xlsx": ["隐藏工作表：保底数 12345", "隐藏行：调整数 678", "隐藏列：系数 0.35"],
+         "W1页眉文本框.docx": ["页眉 YM-7788", "正文：合成说明，仅供测试。", "文本框 9,876.00"]}
+NAMED_QUESTIONS = [
+    ("x1", "《X1隐藏》里有哪些数字", ["X1隐藏", "12345", "678", "0.35"]),
+    ("x2", "《W1页眉文本框》里有哪些数字？", ["W1页眉文本框", "YM-7788", "9876.00"]),
+    ("x3", "《W1页眉文本框》的页眉和文本框里写了什么？", ["YM-7788", "9876.00"]),
+    ("x4", "X1隐藏.xlsx 里有哪些数字？", ["12345", "678", "0.35"])]
+NONE_QUESTIONS = [("e1", "收据编号是多少？见证人是谁？", ["本案知识库里还没有资料"])]
 MIXED = {question[0] for question in MIXED_QUESTIONS}
-FORBIDDEN = {"m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+FORBIDDEN = {**dict.fromkeys(["x1", "x2", "x3", "x4"], ["目录", "文件夹", "创建", "付款方", "没有查到"]), "p1": ["两数相等"], "p2": ["两数相等", "数字不同", r"\*\*日期不同"], "p3": ["付款方", "流水"], "p4": ["两数相等"], "p5": ["数字相同", "数字不同"], "p6": ["数字相同", "数字不同"], "p7": ["付款方", "流水"],
+             "e1": ["付款方"], "m10": ["这次没有得到", "付款方"], "m11": ["没有出现"], "m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
              "n1": ["30,?000"], "n2": [r"合成丁\s*\|\s*合成甲", "已经还清", "已还清"], "n3": ["30,?000", "450,?0000"],
              "q41": [str(Decimal(second(way="出")) + 5000)]}
 
 
 def book(name):
     """(rows as the judge reads them, files to import, questions)"""
-    if name == "two":
-        files = {}
-        for number, (own, when, payer, payee, amount) in enumerate(TWO_ROWS, 201):
+    if name not in {"first", "second", "mixed", "notes", "two", "holder", "whose", "papers", "none", "named"}:
+        raise ValueError("Unknown question book")
+    if name in ("two", "holder", "whose", "papers", "none", "named"):
+        files, rows = {}, TWO_ROWS if name in ("two", "holder", "whose") else PAPER_ROWS
+        for number, (own, when, payer, payee, amount) in enumerate(rows, 201):
             mine, payer, payee = PEOPLE[own], PEOPLE[payer], PEOPLE[payee]
             files.setdefault(own + ".csv", []).append({
                 "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
                 "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
                 "交易金额": amount, "交易币种": "CNY", "摘要": "往来款"})
-        return TWO_ROWS, files, TWO_QUESTIONS
+        return rows, files, {"two": TWO_QUESTIONS, "holder": HOLDER_QUESTIONS, "whose": _WHOSE, "papers": PAPER_QUESTIONS, "none": NONE_QUESTIONS, "named": NAMED_QUESTIONS}[name]
     first = name != "second"
     rows, files = [], {}
     source = [(f, "A", *rest) for f, *rest in (NOTE_ROWS if name == "notes" else ROWS)] if first else SECOND_ROWS
@@ -278,33 +327,81 @@ def book(name):
     return rows, files, {"first": QUESTIONS, "mixed": MIXED_QUESTIONS, "notes": NOTE_QUESTIONS}.get(name, SECOND_QUESTIONS)
 
 
-def _file(monkeypatch):
+def _file(monkeypatch, documents):
     """The published documents as the reader hands them over. Publishing them is the library's own tests' matter."""
     from types import SimpleNamespace
-    from app.services.knowledge import library, lookup
+    from pathlib import Path
+    from app.services.knowledge import library, lookup, materials
 
     view = {"pages": [], "documents": [{"id": name, "name": name, "scans": {}, "chunks": [
-        {"id": f"{name}{n}", "chunk_index": n, "content": text} for n, text in enumerate(texts)]} for name, texts in DOCUMENTS.items()]}
-    grant = SimpleNamespace(root="synthetic", head="edition")
+        {"id": f"{name}{n}", "chunk_index": n, "content": text} for n, text in enumerate(texts)]} for name, texts in documents.items()]}
+    grant = SimpleNamespace(root=Path("synthetic"), head="edition")
     monkeypatch.setattr(lookup, "bind", lambda case: grant)
     monkeypatch.setattr(library, "snapshot", lambda root, head: view)
+    monkeypatch.setattr(materials, "lost", lambda folder, documents: set())
     monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
         {"document": doc["id"], "text": chunk["content"]} for doc in view["documents"] for chunk in doc["chunks"]
         if any(word in chunk["content"] for word in query.split())][:limit])
 
 
-def judge(name, answer, wanted, rows):
+def judge(name, answer, wanted, rows, *, source_files=None):
+    """Keep the original checks first, including their exact reasons and order."""
+    from canvas_judge import bindings, fee_labels
+
+    wrong = _original_judge(name, answer, wanted, rows)
+    # The plain rows handed to the judge lack the file, physical line and serial.
+    # Recover these from the public input, never from a model reply or from wanted.
+    sources = (("first", QUESTIONS, None), ("second", SECOND_QUESTIONS, None),
+               ("mixed", MIXED_QUESTIONS, DOCUMENTS), ("notes", NOTE_QUESTIONS, None),
+               ("two", TWO_QUESTIONS, None), ("holder", HOLDER_QUESTIONS, None), ("whose", _WHOSE, None),
+               ("papers", PAPER_QUESTIONS, PAPERS), ("none", NONE_QUESTIONS, {}), ("named", NAMED_QUESTIONS, NAMED))
+    for source, questions, documents in sources:
+        for key, question, _, *follow in questions:
+            if name != key:
+                continue
+            original, files, _ = book(source)
+            # The older two-ledger caller supplies [] for its sentence-only check.
+            if source in ("two", "holder", "whose") and not rows:
+                rows = original
+            if name == "p3":
+                wrong += fee_labels(answer, PAPERS["费用清单.xlsx"])
+            if source_files is not None:
+                return wrong + bindings(name, answer, rows, source_files, question, documents, *follow,
+                                        require_original=True)
+            issues = bindings(name, answer, rows, files, question, documents, *follow)
+            if issues and name == "q22":
+                # The row-only test_canvas_hours caller uses a distinct book
+                # numbered from 1. A declared source above is never renumbered.
+                numbers = iter(range(1, len(original) + 1))
+                hours = {f: [dict(r, 交易流水号=f"SYN{next(numbers):04}") for r in records]
+                         for f, records in files.items()}
+                if not bindings(name, answer, rows, hours, question, documents, *follow):
+                    return wrong
+            return wrong + issues
+    return wrong + bindings(name, answer, rows)
+
+
+def _original_judge(name, answer, wanted, rows):
+    from canvas_judge import legacy_faults
+
+    if name in {question[0] for question in HOLDER_QUESTIONS + _WHOSE}:
+        # Nothing of a named holder is told of all of them together.
+        return [*map(str, missing(answer, wanted)), *(["本方"] * (name not in ("h4", "h5", "h6", "h7", "h8") and bool(re.search(r"本方 ?(?:付出|收进)共", answer))))]
     if name in {question[0] for question in TWO_QUESTIONS}:
         # Its first sentence is held to the word: who, whom, how many and how much.
         return [*map(str, missing(answer, wanted))]
+    if name in {question[0] for question in PAPER_QUESTIONS + NONE_QUESTIONS + NAMED_QUESTIONS}:
+        return [*map(str, missing(answer, wanted)), *(one for one in FORBIDDEN[name] if re.search(one, answer))]
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
-    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
+    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN", "- 资料《")))))
     books = re.sub(r"金额(?:等于|不低于|不高于) [\d,.]+", "", books)  # What was looked for, not what was found.
     # Sums over an amount or an hour of the day, which no plain grouping of the books gives.
-    # Each only as the case's own side paying it, as in the books.
-    own = {"q35": ("测试林一", r"2,?026\.00"), "q22": ("测试林一", r"9,?050\.75"), "above": ("合成甲", r"48,?845\.67")}.get(name)
+    # Each only as the case's own side paying it, as in the books: in the table, and in the sentence before it, which stands
+    # there when what went out was asked for by itself.
+    own = {"q35": ("测试林一", r"2,?026\.00", 3), "q22": ("测试林一", r"9,?050\.75", 4), "above": ("合成甲", r"48,?845\.67", 2)}.get(name)
+    books = re.sub(rf"(?m)^本方 付出共 {own[2]} 笔，合计 (?:CNY {own[1]}|{own[1]} CNY)。$", "", books) if own else books
     books = re.sub(rf"(?m)^(\| {own[0]}(?:（2 个账户）)? \|.*\| ){own[1]}(?= \|$)", r"\1", books) if own else books
-    return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]
+    return [*map(str, missing(answer, wanted)), *legacy_faults(books, rows, FORBIDDEN.get(name, ()))]
 
 
 def test_that_there_is_none_is_a_mistake_only_where_the_books_have_one():
@@ -321,8 +418,68 @@ def test_the_judge_finds_the_known_mistakes():
     assert {"peer", "most", "nobody", "follow", "total", "number", "loan"} <= {name for name, wrong in found.items() if wrong}
 
 
+def _selected(questions, requested):
+    """Never turn an unknown, duplicated or empty selection into a pass."""
+    available = {q[0] for q in questions}
+    names = [q[0] for q in questions] if requested is None else requested.split(",")
+    if (not names or len(available) != len(questions) or len(set(names)) != len(names)
+            or not all(k and k in available for k in names)):
+        raise ValueError("Incomplete or invalid question selection")
+    return [q for q in questions if q[0] in names]
+
+
+def _finished(reply, expected=None):
+    """Terminal and text accounting only. Qualification also requires the delivery trace."""
+    if not isinstance(reply, dict) or reply.get("wait") != "idle":
+        return False
+    groups = (QUESTIONS, SECOND_QUESTIONS, MIXED_QUESTIONS, NOTE_QUESTIONS, TWO_QUESTIONS,
+              HOLDER_QUESTIONS, _WHOSE, PAPER_QUESTIONS, NONE_QUESTIONS, NAMED_QUESTIONS)
+    question = next((q for group in groups for q in group if q[0] == reply.get("id")), None)
+    if not question:
+        return False
+    count = 1 + (len(question[3]) if len(question) > 3 else 0)
+    if expected is not None and (type(expected) is not int or expected != count):
+        return False
+    turns, answers = reply.get("turns"), reply.get("answerTurns")
+    if (not isinstance(turns, list) or len(turns) != count or reply.get("waits") != ["idle"] * count
+            or answers != list(range(1, count + 1)) or any(type(n) is not int for n in answers)):
+        return False
+    for n, turn in enumerate(turns, 1):
+        if (not isinstance(turn, dict) or type(turn.get("turn")) is not int or turn["turn"] != n
+                or not isinstance(turn.get("end"), dict) or turn["end"] != {"kind": "completed"}
+                or not isinstance(turn.get("answer"), str) or not turn["answer"].strip()):
+            return False
+    return (reply.get("end") == turns[-1]["end"]
+            and reply.get("answer") == "\n\n".join(t["answer"] for t in turns))
+
+
+def test_an_interrupted_question_is_never_complete():
+    end = {"kind": "completed"}
+    assert not _finished({"wait": "idle", "end": end})
+    assert _finished(dict(id="m10", wait="idle", end=end, answer="您好！", waits=["idle"],
+                          turns=[dict(turn=1, end=end, answer="您好！")], answerTurns=[1]))
+    for reply in (None, {}, {"wait": "idle"}, {"wait": "input-required"},
+                  {"wait": "idle", "end": {"kind": "aborted"}},
+                  {"wait": "timeout", "end": {"kind": "completed"}}):
+        assert not _finished(reply)
+
+
+def _question_canvas(client, cid, questions, row_count):
+    """The first book asks for a ranking on the drawing. Its fixture draws every payment."""
+    canvas = create_canvas(client, cid, "Synthetic")
+    if any(key == "payer_most" for key, *_ in questions):
+        response = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations", "page_size": row_count})
+        assert response.status_code == 200, response.text
+        ids = [int(row["id"]) for row in response.json()["items"]]
+        assert len(ids) == len(set(ids)) == row_count
+        tracked = client.post("/api/track", json={"case_id": cid, "canvas_id": canvas, "flow_ids": ids})
+        assert tracked.status_code == 200 and tracked.json()["added"] == row_count, tracked.text
+    return canvas
+
+
 @pytest.mark.skipif(not all(os.environ.get(key) for key in NEEDED), reason="Requires the local model and DSH runtime")
 def test_plain_questions(client, make_case, tmp_path, monkeypatch):
+    from hashlib import sha256
     import uvicorn
     from app.services import agent_model, model_runtime
 
@@ -330,7 +487,7 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
     rows, files, questions = book(os.environ.get("FT_QUESTIONS_BOOK", "first"))
     _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
     assert result["ok"] == len(rows)
-    canvas = create_canvas(client, cid, "Synthetic")
+    canvas = _question_canvas(client, cid, questions, len(rows))
     revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
 
     models = tmp_path / "models"
@@ -343,7 +500,12 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
         if role != model_runtime.RECHECK:
             source.write_bytes(b"unused")
         target = models / source.name
-        target.symlink_to(source)
+        if os.name == "nt":
+            # An ordinary Windows desktop does not grant symlink privileges.
+            # Use an isolated copy so no test action can affect the original.
+            shutil.copyfile(source, target)
+        else:
+            target.symlink_to(source)
         info = target.stat()
         entry = {"bytes": info.st_size, "sha256": pins[role]["sha256"]}
         record[source.name] = {**entry, "mtimeMs": info.st_mtime_ns / 1e6}
@@ -354,12 +516,12 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
         settings[settings.index("--device") + 1] = device
         settings[settings.index("--gpu-layers") + 1] = "99"
         monkeypatch.setattr(model_runtime, "PARAMETERS", {**model_runtime.PARAMETERS, "recheck": tuple(settings)})
-    if os.environ.get("FT_QUESTIONS_BOOK") == "mixed":
-        _file(monkeypatch)
+    papers = {"mixed": DOCUMENTS, "papers": PAPERS, "named": NAMED, "none": {}}.get(os.environ.get("FT_QUESTIONS_BOOK"))
+    if papers is not None:
+        _file(monkeypatch, papers)
     runtime = model_runtime.ModelRuntime({"server": os.environ["FT_LLAMA_SERVER"], "lowMemory": False, "weights": weights})
     client.app.state.model_runtime = runtime
-    only = set(filter(None, os.environ.get("FT_QUESTIONS", "").split(",")))
-    asked = [q for q in questions if not only or q[0] in only]
+    asked = _selected(questions, os.environ.get("FT_QUESTIONS"))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -374,23 +536,23 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
                        "timeoutMs": 900000, "questions": [
                            {"id": q[0], "text": q[1], "follow": q[3] if len(q) > 3 else []} for q in asked]}
             report = Path(os.environ.get("FT_QUESTIONS_REPORT") or tmp_path / "answers.jsonl")
-            with report.open("w") as written:
+            payload["report"] = str(report.absolute())
+            scope = json.dumps([str(cid), str(canvas), revision], separators=(",", ":")).encode()
+            expected = sha256(scope).hexdigest()
+            with report.with_suffix(".scope").open("x", encoding="ascii") as stamp:
+                stamp.write(expected + "\n")
+            with report.with_suffix(".startup").open("x", encoding="utf-8") as written:
                 done = subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/canvas-questions.mjs"],
                                   input=json.dumps(payload), text=True, stdout=written, timeout=14400,
-                                  env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "TMPDIR": os.environ["TMPDIR"],
-                                       "FT_HARNESS_STAGE": os.environ["FT_HARNESS_STAGE"]})
+                                  env=harness_env(tmp_path))
         finally:
             server.should_exit = True
             thread.join(5)
             agent_model.close(client.app)
             runtime.close()
             del client.app.state.model_runtime
-    replies = {item["id"]: item for item in (json.loads(line) for line in report.read_text().splitlines() if line.startswith("{"))}
-    wrong = {}
-    for name, _, wanted, *_ in asked:
-        reply = replies.get(name)
-        if not reply or (reply["end"] or {}).get("kind") != "completed":
-            wrong[name] = "unfinished"
-        elif lacking := judge(name, reply["answer"], wanted, rows):
-            wrong[name] = lacking
+    from canvas_replay import score_book
+
+    scores = score_book(report, asked, rows, files, expected_scope=expected)["scores"]
+    wrong = [s for s in scores if not s["qualified"]]
     assert done.returncode == 0 and not wrong, wrong

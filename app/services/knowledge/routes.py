@@ -12,7 +12,8 @@ def mount_entry(app):
     (knowledge.ENTRY_OPEN), else an empty script.
     Always mounted, so a page never asks for a missing resource (web mode, an installation without the engine)."""
     @app.get(PREFIX + "/rail.js", include_in_schema=False)
-    def rail():
+    async def rail():
+        # Every page waits for this script, so it does not queue behind requests that keep the worker threads busy.
         service = getattr(app.state, "knowledge", None)
         page = ""
         if knowledge.ENTRY_OPEN and service is not None and service.engine_installed():
@@ -38,6 +39,10 @@ def attach(app, service):
     @app.post(PREFIX + "/plan")
     def plan(case: str = Form(), session: str = Form(), seq: int = Form(), documents: list[UploadFile] = File()):
         return service.plan(case, session, seq, documents)
+
+    @app.post(PREFIX + "/supply")
+    def supply(case: str = Form(), session: str = Form(), seq: int = Form(), id: str = Form(), document: UploadFile = File()):
+        return service.supply(case, session, seq, id, document)
 
     @app.post(PREFIX + "/home", include_in_schema=False)
     def home(request: Request, body: dict):

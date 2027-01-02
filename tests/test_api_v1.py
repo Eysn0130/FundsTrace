@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -13,7 +14,7 @@ import pandas as pd
 import pytest
 
 from app import main
-from app import license as licensing
+from app import account_identity, license as licensing
 from app.services import cases, imports
 from funds_assertions import unresolved_funds
 
@@ -109,11 +110,14 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
     database.x("insert into batches(id,case_id,filename) values (?,?,?)", [high, cid, "synthetic.csv"])
     values = [
         (high, cid, high, "SYN-first", "2026-01-01 10:00:00", "000A", "000B", Decimal("9999999999999999.99"), Decimal("8888888888888888.88"), "Needle"),
-        (high + 1, cid, high, "SYN-second", "2026-01-01 10:00:00", "000A", "000C", Decimal("0.01"), None, "Second"),
+        (high + 1, cid, high, "SYN-second1", "2026-01-01 10:00:00", "000A", "000C", Decimal("0.01"), None, "Second"),
         (high + 2, cid, None, "SYN-null-time", None, "000Z", "000Y", Decimal("1.00"), None, None),
-        (high + 3, other, None, "SYN-other", "2026-02-01", "000A", "000B", Decimal("50.00"), None, "Needle"),
+        (high + 3, other, None, "SYN-other1", "2026-02-01", "000A", "000B", Decimal("50.00"), None, "Needle"),
     ]
     database.executemany("insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,amount,balance,summary) values (?,?,?,?,?,?,?,?,?,?)", values)
+    with database.transaction():  # As a write does: nothing is confirmed before the accounts are compared.
+        account_identity.read_later(cid)
+    assert account_identity.wait_idle(60)
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert len(stats.pop("analysis_revision")) == 32
     assert stats.pop("event_summary") is None
@@ -122,6 +126,8 @@ def test_precise_identifiers_amounts_stats_filters_and_stable_pagination(client,
                      "amount_total": "10000000000000001.00", "currency": "CNY",
                      "amount_totals": [{"currency": "CNY", "amount": "10000000000000001.00"}],
                      "currency_counts": [{"currency": "CNY", "count": 3}], "undecided_groups": [],
+                     "certainty": {"state": "settled", "open": {"cnt": 0, "amount_totals": []}, "confirmed": {
+                         "cnt": 3, "amount_totals": [{"currency": "CNY", "amount": "10000000000000001.00", "count": 3}]}},
                      "tmin": "2026-01-01 10:00:00", "tmax": "2026-01-01 10:00:00", "time_basis": "unqualified",
                      "funds": unresolved_funds(3, ("CNY", "10000000000000001.00")),
                      "statistics_policy": "selected-transactions-v1",
@@ -377,14 +383,19 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     root = Path(__file__).resolve().parents[1]
     forbidden_data = tmp_path / "inherited-runtime-must-stay-absent"
     env = {**os.environ, "FUND_DATA_DIR": str(forbidden_data)}
-    result = subprocess.run([str(root / ".venv/bin/python"), str(root / "scripts/export_api_contract.py"), "--check"],
+    result = subprocess.run([sys.executable, str(root / "scripts/export_api_contract.py"), "--check"],
                             cwd=root, env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not forbidden_data.exists()
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 70
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 75
+    answer = schema["paths"]["/api/v1/cases/{case_id}/imports/{source_id}/answers"]["post"]
+    assert answer["operationId"] == "v1_answer_import"
+    assert answer["requestBody"] == {
+        "required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ImportAnswersRequest"}}}}
+    assert answer["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/CommitStarted"}
     review = schema["paths"]["/api/v1/cases/{case_id}/reread/sources/{source_id}/preview"]["post"]
     assert review["operationId"] == "v1_reread_review_preview"
     assert review["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ImportPreview"}

@@ -385,8 +385,10 @@ def test_xls_formula_cache_which_looks_like_a_header_cannot_create_a_schema(
     data = formula_workbook(raw, cache_kind="string", cached=header)
     view, job, records = committed_xls(client, cid, data)
     assert view["mapping"] == {} and view["table_summary"]["documents"][0]["header_rows"] == []
-    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (0, 2)
-    assert [record["reason_code"] for record in records] == ["unknown_table", "unknown_table"]
+    # A heading that names time and accounts and no money is the table's heading, and none of its unread rows.
+    unread = 1 if header == "amount" else 2
+    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (0, unread)
+    assert [record["reason_code"] for record in records] == ["unknown_table"] * unread
     assert facts(database, cid) == []
 
 

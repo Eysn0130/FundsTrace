@@ -233,8 +233,8 @@ def test_serials_identify_overlapping_transfers_in_reverse_import_order(client, 
 
 def test_one_open_pair_without_a_shared_serial_counts_both_observations(client, database, make_case):
     graph, candidates = seed_graph(client, database, make_case, [
-        {"self_account": "SYN-A", "trade_no": "SYN-LOCAL-A"},
-        {"self_account": "SYN-B", "trade_no": "SYN-LOCAL-B"},
+        {"self_account": "SYN-A", "trade_no": "SYN-LOCAL-A1"},
+        {"self_account": "SYN-B", "trade_no": "SYN-LOCAL-B1"},
     ])
     assert len(candidates) == 2 and len(graph["mirror_pending"]) == 1
     assert graph["funds"] == unresolved_funds(2, ("CNY", "200.00"))
@@ -282,7 +282,7 @@ def test_two_whole_minutes_without_a_source_clock_or_balances_keep_both_original
     cid = make_case("SYN unrecorded seconds")
     for owner, seconds in (("SYN-A", 0), ("SYN-B", offset)):
         database.x("""insert into flows(case_id,trade_time,payer_account,payee_account,
-            amount,currency,self_account,trade_no) values (?,?,'SYN-A','SYN-B',100,'CNY',?,'SYN-ONE')""",
+            amount,currency,self_account,trade_no) values (?,?,'SYN-A','SYN-B',100,'CNY',?,'SYN-ONE1')""",
                    [cid, datetime(2026, 1, 1, 10) + timedelta(seconds=seconds), owner])
     rebuild(database, cid)
     ids = [item["id"] for item in database.q_raw("select id from flows where case_id=?", [cid])]

@@ -9,7 +9,7 @@ from test_automatic_table_import import preview
 from test_decisions_import_queue import DIRECTION, asked_column, by_field, models, staged  # noqa: F401
 from test_decisions_review import Answers, runtime  # noqa: F401
 from test_formula_results import _workbook
-from test_official_review_tools import agent_review, calls, gate
+from test_official_review_tools import agent_review, calls, gate, hands_in
 
 
 _HOLDER_ONLY = "收款人（单位或个人，不含产品）法定全称"
@@ -64,13 +64,15 @@ def test_physical_gaps_and_blanks_survive_filtering_before_both_requests(client,
     case = make_case()
     view = preview(client, case, _workbook([headers, rows[0], [], *rows[1:]]), "SYN-gaps.xlsx")
     assert import_queue.settle(client.app, 10)
-    assert {asked_column(text) for _, text in seen} == {"C3", "C8", "C9"}
+    # Neither 00017 nor 尾格 can be a direction, the only use still open.
+    assert {asked_column(text) for _, text in seen} == {"C3"}
     assert len({port for port, _ in seen}) == 2
     for _, text in seen:
         state = json.loads(text)["state"]
         assert all(token not in state for token in ("SYN-", "R1C4", "R1C5", "R1C6", "未命名列"))
         assert 'R1C2表头="交易金额（分）" 样值 R2C2="00125"' in state
-        assert 'R1C7表头="摘要" 样值 R2C7="普通摘要"' in state
+        # A remark is no evidence of another column's use: it is named, never shown.
+        assert 'R1C7表头="摘要" 样值 R2C7=〔有文字，未展示〕' in state and "普通摘要" not in state
         assert 'R1C8表头=null 样值 R2C8=null R4C8="" R5C8=" 00017 "' in state
     result = staged(client, case, view).raise_for_status().json()
     assert [(d["field"], d["column"]) for d in result["decisions"]] == [("direction", 3)]
@@ -124,9 +126,10 @@ def _wide(private="对手单位名称"):
     headers = ["交易时间", "交易金额", "标记", "账号", "对端名称", "摘要",
                *(f"附项{n}" for n in range(7, 42)), " 原参照 ", private]
     lines = [",".join(headers)]
+    # Figures of sixty digits: a cell with words would be one short marker and fill no budget.
     for i, flag in enumerate(("J", "D", "J"), 1):
         lines.append(",".join([f"2026-01-01 10:0{i}:00", f"{i}.00", flag, "SYN-A", "SYN-X", "普通摘要",
-                               *[str(i) * 80] * 35, f" 000{i}-" + "参" * 90 + " ", "SYN-Y"]))
+                               *[str(i) * 60] * 35, f" 000{i}-" + "9" * 40 + " ", "SYN-Y"]))
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -140,7 +143,7 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
                 return {"choice": "NONE"}
             self.bound = binding
             self.tools = {tool.name: tool for tool in kwargs["tools"]}
-            return agent_review(self, [calls("column_samples", {"column": 42}), gate.says({"answer": "NONE"})],
+            return agent_review(self, [calls("column_samples", {"column": 42}), hands_in("NONE")],
                                 prompt, offers, read, fresh, binding, **kwargs)
 
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
@@ -161,9 +164,11 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
     assert "原参照" not in provider.blind and "原参照" not in repr(provider.turns[0])
     assert all(value not in provider.blind + repr(provider.turns) for value in ("SYN-A", "SYN-X", "SYN-Y"))
     [reply] = [message for message in provider.turns[1]["messages"] if message["role"] == "tool"]
+    # The omitted column is read back as written: leading zeros and the blanks around a value stay.
     assert reply["content"] == '参照 R1C42表头=" 原参照 " 样值 ' + " ".join(
-        f'R{i+1}C42=" 000{i}-' + "参" * 90 + ' "' for i in range(1, 4))
-    [receipt] = provider.official_review_receipt["tool_calls"]
+        f'R{i+1}C42=" 000{i}-' + "9" * 40 + ' "' for i in range(1, 4))
+    receipt, handed = provider.official_review_receipt["tool_calls"]
+    assert handed["tool"] == "submit_verdict"
     assert receipt["target"] == {"column": 42} and receipt["mcp_method"] == "tools/call"
     assert [place[1:] for place in receipt["summary"]["cited"]] == [[i, 42] for i in range(1, 5)]
     assert "原参照" not in repr(receipt) and "0001-" not in repr(receipt)
@@ -212,7 +217,7 @@ def test_same_visible_question_retries_after_a_grant_or_version_change(client, m
 def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(client, make_case, models):
     seen, _ = models
     data = ("交易时间,交易金额,标记,账号,对端名称\n"
-            ",,,,SYN-FIRST\n"
+            ",,,,SYN-FIRST1\n"
             "2026-01-01 10:00:00,1.00,J,SYN-A,SYN-X\n"
             "2026-01-01 10:01:00,2.00,J,SYN-A,SYN-X\n"
             "2026-01-01 10:02:00,3.00,D,SYN-A,SYN-X\n").encode()
@@ -222,7 +227,7 @@ def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(
     for _, text in seen:
         state = json.loads(text)["state"]
         assert "SYN-" not in state and "对端名称" not in state
-        assert 'R2C3="" R3C3="J" R4C3="J"' in state and "R5C3" not in state
+        assert 'R2C3="" R3C3="J" R4C3="J"' in state and 'R5C3="D"' in state
 
 
 @pytest.mark.parametrize("extra", [False, True])
@@ -295,17 +300,38 @@ def test_business_context_is_not_filtered_as_identity(heading):
 
 @pytest.mark.parametrize("heading,role", [("交易摘要信息", "summary"), ("辅助通道信息", "channel")])
 @pytest.mark.parametrize("posted,with_balance,accepted", [(False, False, 0), (True, False, 1)])
-@pytest.mark.usefixtures("former_amount_sign_reading")  # It held a row whose status it could not read.
+@pytest.mark.usefixtures("former_amount_sign_reading", "remark_headings_left_open")  # Replay both former readings.
 def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_blocked(
         client, make_case, models, posted, with_balance, accepted, heading, role):
     _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted, with_balance, accepted, heading, role)
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("heading,role", [("交易摘要信息", "summary"), ("辅助通道信息", "channel")])
 @pytest.mark.parametrize("posted", [False, True])
 @pytest.mark.parametrize("with_balance", [False, True])
 def test_a_status_nobody_can_read_blocks_no_row_and_no_question_of_a_note(client, make_case, models, posted, with_balance, heading, role):
     _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted, with_balance, 4, heading, role)
+
+
+def test_a_recognized_summary_needs_no_model_even_beside_an_opaque_status(client, make_case, models):
+    from test_import_summary_agreement import _ledger
+    from test_folder_evidence import complete
+
+    seen, _ = models
+    texts = ["货款", "代发工资", "水电费", "交通费"]
+    rows = _ledger("交易摘要信息", texts).decode().splitlines()
+    raw = ("\n".join(row + (",交易状态" if not pos else ",尚未判明")
+                     for pos, row in enumerate(rows)) + "\n").encode()
+    cid = make_case()
+    view = preview(client, cid, raw)
+    assert view["mapping"]["summary"] == "交易摘要信息"
+    assert import_queue.settle(client.app, 20) and not seen
+    job = complete(client, cid, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == len(texts)
+    assert [row["summary"] for row in db.q_raw(
+        "select summary from flows where case_id=? order by trade_time", [cid])] == texts
+    assert not seen
 
 
 def _ask_of_a_note_beside_an_unreadable_status(client, make_case, models, posted, with_balance, accepted, heading, role):
@@ -347,7 +373,7 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
             self.inquiry = prompt
             self.bound = binding
             self.tools = {tool.name: tool for tool in kwargs["tools"]}
-            return agent_review(self, [calls("column_cell", {"column": 3, "row": 6}), gate.says({"answer": "NONE"})],
+            return agent_review(self, [calls("column_cell", {"column": 3, "row": 6}), hands_in("NONE")],
                                 prompt, offers, read, fresh, binding, **kwargs)
 
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
@@ -368,11 +394,13 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
     assert procedures.block("trace-counterparty") not in provider.inquiry
     tool = provider.tools["column_cell"]
     assert tool.input_schema["properties"]["row"] == {"type": "integer", "minimum": 6, "maximum": 6}
-    assert "000X" not in provider.blind and "000X" not in repr(provider.turns[0])
+    # The one cell of the whole column that is no direction is stated with its place, to every model alike.
+    assert '第3列有值4格，其中1格读不成direction，如 R6C3=" 000X "' in provider.blind
     assert "SYN-" not in repr(provider.turns)
     [reply] = [m for m in provider.turns[1]["messages"] if m["role"] == "tool"]
     assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
-    [receipt] = provider.official_review_receipt["tool_calls"]
+    receipt, handed = provider.official_review_receipt["tool_calls"]
+    assert handed["tool"] == "submit_verdict"
     assert receipt["mcp_method"] == "tools/call"
     assert "000X" not in repr(receipt)
     assert [place[1:] for place in receipt["summary"]["cited"]] == [[1, 3], [6, 3]]
@@ -430,7 +458,7 @@ def test_compound_names_are_absent_from_both_native_packets_and_review_turns(cli
 
     data = f"交易时间,交易金额,标记,账号,{cn},{en}\n" + "".join(
         f"2026-01-01 10:0{i}:00,{i}.00,J,SYN-A,SYN-CN-{i},SYN-EN-{i}\n" for i in range(1, 9))
-    replies = [gate.says({"choice": "NONE"}), calls("column_profile", {"column": 3}), gate.says({"answer": "NONE"})]
+    replies = [gate.says({"choice": "NONE"}), calls("column_profile", {"column": 3}), hands_in("NONE")]
     with (gate._model([vote("direction")]) as (one, first), gate._model([vote("NEW")]) as (two, second),
           _model(replies, {"d1-2b": ("127.0.0.1", one), "d3-nano": ("127.0.0.1", two)}) as (provider, seen)):
         runtime(provider)
@@ -515,7 +543,7 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
             self.grant = {t.name: t for t in kwargs["tools"]}
             started.set()
             assert resume.wait(15)
-            return agent_review(self, [calls(tool, target), gate.says({"answer": "NONE"})],
+            return agent_review(self, [calls(tool, target), hands_in("NONE")],
                                 prompt, offers, read, fresh, binding, **kwargs)
 
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
@@ -559,7 +587,8 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
         assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
     if tool == "column_samples":
         assert 'R1C42表头=" 原参照 "' in reply["content"] and 'R4C42=" 0003-' in reply["content"]
-    [receipt] = provider.official_review_receipt["tool_calls"]
+    receipt, handed = provider.official_review_receipt["tool_calls"]
+    assert handed["tool"] == "submit_verdict"
     assert receipt["mcp_method"] == "tools/call"
     if target.get("row") == 5:
         assert [place[1:] for place in receipt["summary"]["cited"]] == [[1, 3], [5, 3]]
