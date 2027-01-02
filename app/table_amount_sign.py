@@ -189,6 +189,7 @@ OPEN_ROW = "row_direction_open"
 ANSWER = "row_direction_answer"
 USER_ANSWERS = "user_answers"     # on the row that asks: what the user said of its table beside a direction (services.import_answers)
 DIRECTION_ASKED_BY = "direction_asked_by"     # on a row that counts: the source row whose open question decides its direction or its account too
+ANSWER_AGAINST = "user_answer_against"     # beside the user's word on whether a row counts: what the original, as it is read now, says otherwise
 ANSWER_POLICY = "row-direction-answer-v1"
 ANSWER_BASIS = "user_row_direction"
 FOLLOWED_BASIS = "user_table_direction"    # a row an answer about another one of its table speaks for (``unreached``)
@@ -373,7 +374,7 @@ TAKEN_BACK = "负数没有余额可核"
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD, CARD_ACTION_SIDE,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
-                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY, USER_ANSWERS))
+                            POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY, USER_ANSWERS, ANSWER_AGAINST))
 COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, CARD_ACTION_SIDE, PARTY_FIELD, ANSWER,
                               ENDS_FIELD))
 FACT = "_amount_sign_fact"
@@ -1882,7 +1883,8 @@ def question(candidates, cells, reason, field="direction", table=None):
     table is a statement of the account above it or lists dealings with its holder
     (``table``: its header row); "party" which column's number is the other party's own;
     "unit" what the amounts of a sheet are counted in where another sheet of its workbook
-    names a unit, or a line names one beside words nobody here can read."""
+    names a unit, or a line names one beside words nobody here can read;
+    "status" whether the row counts."""
     return json.dumps({"policy": QUESTION_POLICY, **({"table": table} if table else {}), "field": field, "candidates": sorted(candidates),
                        "cells": cells, "reason": reason,
                        "rules": ["column", "flag_and_sign", "balance_chain"]},
@@ -1978,19 +1980,23 @@ def valid_question(value):
 
 def open_facts(value):
     """The stored facts of a row whose direction is open (``OPEN_ROW``), or None when they are not such facts.
-    ``again``, where the table prints the row a second time: the original row of its first print."""
+    ``again``, where the table prints the row a second time: the original row of its first print. ``party``, where it
+    names another party: the number and the name as written."""
     try:
         item = json.loads(value)
     except (RecursionError, TypeError, ValueError):
         return None
     if not isinstance(item, dict) or type(item.pop("again", 1)) is not int:
         return None
+    party = item.pop("party", ["", ""])
+    if not isinstance(party, list) or len(party) != 2 or any(not isinstance(text, str) or len(text) > 256 for text in party):
+        return None
     if (set(item) != {"account", "currency", "amount", "balance"}
             or any(not (fact is None or isinstance(fact, str)) for fact in item.values())
             or any(item[key] is not None and not re.fullmatch(sign + r"\d{1,30}(\.\d{1,10})?", item[key], re.ASCII)
                    for key, sign in (("amount", ""), ("balance", "-?")))):
         return None
-    return item
+    return {**item, "party": party}
 
 
 def _clock(fact):

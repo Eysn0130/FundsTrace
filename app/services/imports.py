@@ -143,6 +143,8 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
            "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
            "row_direction_settled": "这张表里提同一问题的账号已有变化，请刷新后核对",
+           "answer_unread": "这一行另有内容读不出，按所选答案仍不能计入，原记录未改动",
+           "answer_still_counted": "按所选答案仍会计入这一行，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -4563,8 +4565,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
-                from . import import_row_direction_answer
+                from . import import_answers, import_row_direction_answer
                 import_row_direction_answer.require_counted(session["case_id"], import_id, request)
+                import_answers.require_status(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
@@ -6072,6 +6075,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                     item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
                 if (whose := import_answers.account_choice(item['details'])) is not None:
                     item['table_account'] = whose
+                if (counted := import_answers.status_choice(item['details'], item['disposition'])) is not None:
+                    item['row_status'] = counted
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}
