@@ -1782,7 +1782,7 @@ def _currency_twins(case_id):
 
 def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
-    from .table_amount_sign import CURRENCY_FIELD, DIRECTION_ASKED_BY, OPEN_ROW, QUESTION
+    from .table_amount_sign import CURRENCY_FIELD, DIRECTION_ASKED_BY, OPEN_ROW, QUESTION, SUSPECT_FIELD
     from .table_cancellation_links import active_support_sql
     from .table_question_scope import ALSO_OWNER, ALSO_SCALE, OWNER, SCALE
     # What one print of a posting asks is asked of the print that is kept, whichever was read first.
@@ -1796,9 +1796,16 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
                 where case_id=? and flow_id in (select unnest(?::bigint[])))"""
     # An unresolved cross-file return can change whether each payment counts. Ask it in this
     # revision only, without putting a later file's question in the original import journal.
-    # The journal is read once, here; everything after starts from the few rows found.
+    # The journal is read once, here; everything after starts from the few rows found. They are picked before anything is
+    # joined: the joins below would otherwise carry the notes of every row, 2 GB for a million rows.
     extra = "table_question_" if dependencies else "table_question_also_"
-    return db.q_raw(f"""with asked as materialized (
+    return db.q_raw(f"""with picked as materialized (
+            select case_id,source_id,record_no,member_path,source_row,disposition,details_json from import_records
+            where case_id=? and disposition in ('unresolved','imported','duplicate','non_transaction')
+                and (contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or contains(details_json,'"{SUSPECT_FIELD}"')
+                    or (source_id,record_no) in (select (source_id,record_no) from case_reversals
+                        where case_id=? and not paired and role in {_UNPROVED_ROLES})) {scope}
+        ), asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
                 coalesce(beside,false) or not coalesce(uncertain,false) and not contains(details_json,'"{QUESTION}"') and {_marked_sql()} marked,
                 case when uncertain then 'status'
@@ -1811,13 +1818,12 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
                     try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again,
                 case when disposition='unresolved' then
                     try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at
-            from import_records r left join (
+            from picked r left join (
                 select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened,
                     role in ('reversal','reversed','print_beside','other_purpose') beside from case_reversals
                 where not paired and role in {_UNPROVED_ROLES}) using(case_id,source_id,record_no)
-            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {_marked_sql()})
-                and disposition in ('unresolved','imported','duplicate','non_transaction')
-                and {_UNPAIRED} {scope}
+            where (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {_marked_sql()})
+                and {_UNPAIRED}
         ), twins as (
             select unnest(?::bigint[]) flow_id,unnest(?::bigint[]) kept_id,unnest(?::varchar[]) currency
         ), standing as materialized (
@@ -1838,7 +1844,7 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
         where s.disposition not in ('imported','duplicate') and not s.reopened or s.flow_id in (select id from counted)
         order by s.source_id,s.record_no,s.flow_id""",
-        [case_id, *chosen, *([row[key] for row in twins] for key in ("flow_id", "kept_id", "currency")), *[case_id] * 3])
+        [case_id, case_id, *chosen, *([row[key] for row in twins] for key in ("flow_id", "kept_id", "currency")), *[case_id] * 3])
 
 
 def _payments_of(case_id, flow_ids):
