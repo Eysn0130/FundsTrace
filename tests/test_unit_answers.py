@@ -8,7 +8,7 @@ from app import event_resolution, evidence_resolution, source_ledger
 from test_confirmed_totals import read
 from test_cross_source_support import withdraw
 from test_mirror_pending_groups import export_import
-from test_ownership_scope_207 import cold, receipt, respond, sheet_bytes
+from test_ownership_scope_207 import all_surfaces, cold, receipt, respond, sheet_bytes
 from test_signed_amount_direction import _import
 from test_unit_written_beside_the_table import HEAD, OWN, _rows
 
@@ -182,3 +182,27 @@ def test_yuan_answered_leaves_a_row_that_writes_yuan_counted(client, database, m
     [asked] = _listed(client, case)
     respond(client, database, case, asked["source_id"], asked["member_path"], asked["source_row"], "元", field="unit")
     assert _booked(database, case) == _booked(database, stated) and len(_booked(database, case)) == 3
+
+
+def test_every_total_says_which_part_waits_for_the_unit_until_it_is_given(client, database, make_case):
+    case, _ = _case(client, database, make_case, "SYN beside", SILENT["another sheet"])
+    waits = (3, "375000.00", 3, "37.50")
+    all_surfaces(client, case, OWN, waits, waits, None)
+    [asked] = _listed(client, case)
+    respond(client, database, case, asked["source_id"], asked["member_path"], asked["source_row"], "万元", field="unit")
+    said = read(client, f"/api/v1/cases/{case}/stats")["certainty"]
+    assert said["state"] == "settled" and not (said["open"] or {}).get("cnt")
+    assert read(client, f"/api/v1/cases/{case}/stats")["amount_totals"] == [{"currency": "CNY", "amount": "750000.00"}]
+
+
+def test_another_file_that_comes_and_goes_leaves_the_answer(client, database, make_case):
+    case, _ = _case(client, database, make_case, "SYN beside another", SILENT["another sheet"])
+    [asked] = _listed(client, case)
+    respond(client, database, case, asked["source_id"], asked["member_path"], asked["source_row"], "万元", field="unit")
+    counted = _booked(database, case)
+    _, job = _import(client, case, "other.xlsx", sheet_bytes([("丙", [["单位：元"], HEAD, *_rows(6)])]))
+    cold(database, case)
+    assert len(_booked(database, case)) == 9 and [item["value"] for item in _listed(client, case)] == ["万元"]
+    assert withdraw(client, case, job["result"]) == 200
+    cold(database, case)
+    assert _booked(database, case) == counted and [item["value"] for item in _listed(client, case)] == ["万元"] and not source_ledger.open_questions(case)
