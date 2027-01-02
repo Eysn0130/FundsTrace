@@ -28,11 +28,13 @@ def ways(case):
 def asking(case):
     return sorted((row["source_row"], row["by"], row["asks"]) for row in db.q_raw("""select r.source_row,
         json_extract_string(r.details_json,'$.direction_asked_by') "by",contains(r.details_json,'"amount_sign_question"') asks
-        from import_records r where r.case_id=? and r.disposition='imported'""", [case]))
+        from import_records r join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id and op.active
+        where r.case_id=? and r.disposition='imported'""", [case]))
 
 
 def answer(client, case, source_row, value):
-    [source] = db.q_raw("select distinct source_id,member_path from import_records where case_id=?", [case])
+    [source] = db.q_raw("""select distinct r.source_id,r.member_path from import_records r join import_source_operations op
+        on op.case_id=r.case_id and op.source_id=r.source_id and op.active where r.case_id=? and r.source_row=?""", [case, source_row])
     response = client.post(f"/api/v1/cases/{case}/imports/{source['source_id']}/answers", json={"answers": [
         {"member_path": source["member_path"], "source_row": source_row, "field": "direction", "value": value}]})
     assert response.status_code == 200, response.text
@@ -53,6 +55,38 @@ def test_an_answer_about_one_currency_leaves_the_proven_rows_of_another(client, 
     assert asking(case) == [(2, None, False), (3, None, False), (4, None, False), (5, None, True), (6, None, True)]
     answer(client, case, 5, "out")
     assert ways(case) == {**proven, ("SYN-A", "USD", "30.00"): "out", ("SYN-E", "EUR", "40.00"): "in"}
+
+
+def test_two_currencies_without_any_proof_ask_apart(client, make_case):
+    case = make_case("apart")
+    booked(client, case, [line(1, "SYN-A", "30.00", "USD"), line(2, "SYN-B", "-5.00"), line(3, "SYN-B", "7.00")])
+    assert asking(case) == [(2, None, True), (3, None, True), (4, "3", False)]
+    answer(client, case, 2, "out")
+    assert ways(case) == {("SYN-A", "USD", "30.00"): "out", ("SYN-B", "CNY", "5.00"): "out", ("SYN-B", "CNY", "7.00"): "in"}
+    answer(client, case, 3, "in")
+    assert ways(case) == {("SYN-A", "USD", "30.00"): "out", ("SYN-B", "CNY", "5.00"): "in", ("SYN-B", "CNY", "7.00"): "out"}
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_equal_amounts_of_one_account_stay_apart_by_row_and_currency(client, make_case, newest):
+    """Five equal payments of one account: each keeps its own source row, currency and direction. What the balances prove in
+    CNY proves nothing of the equal USD rows."""
+    rows = [line(1, "SYN-A", "100.00", balance="1000.00"), line(2, "SYN-A", "-30.00", balance="970.00"), line(3, "SYN-A", "-30.00", balance="940.00"),
+            line(4, "SYN-A", "-30.00", "USD"), line(5, "SYN-A", "30.00", "USD"), line(6, "SYN-A", "30.00", "USD")]
+    case = make_case("equal")
+    booked(client, case, rows[::-1] if newest else rows)
+    found = db.q_raw("""select s.source_row place,f.currency,f.amount,f.payer_account=f.self_account paid from flows f
+        join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id where f.case_id=?""", [case])
+    assert {(row["currency"], str(row["amount"]), "out" if row["paid"] else "in") for row in found} == {
+        ("CNY", "100.00", "in"), ("CNY", "30.00", "out"), ("USD", "30.00", "out"), ("USD", "30.00", "in")}
+    assert len(found) == 6 and len({row["place"] for row in found}) == 6
+    assert db.q_raw("select count(*) n from fact_fold_members where case_id=?", [case]) == [{"n": 0}]
+    records = {row["source_row"]: row for row in db.q_raw("""select r.source_row,contains(r.details_json,'"amount_sign_question"') asks,
+        json_extract_string(r.details_json,'$.direction_asked_by') "by" from import_records r where r.case_id=? and r.disposition='imported'""", [case])}
+    dollars = sorted(at for at in records if at in ({2, 3, 4} if newest else {5, 6, 7}))
+    asks = [at for at in dollars if records[at]["asks"]]
+    assert len(asks) >= 1 and all(records[at]["asks"] or records[at]["by"] == str(asks[0]) for at in dollars)
+    assert not any(records[at]["by"] for at in records if at not in dollars)
 
 
 def test_the_classes_of_one_currency_do_not_silence_another(client, make_case):

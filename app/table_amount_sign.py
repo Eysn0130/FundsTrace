@@ -5539,7 +5539,7 @@ def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=frozenset(), b
     balance the earliest of an account for all. Where they read none, one question stands for the table.
     ``disputed``: the currencies whose balances deny the convention: there each account asks for itself.
     ``borrowed``: the currencies that take the convention from another one's minus, which vouches for none of them.
-    Where a minus is vouched for in one currency, each other one asks for itself: no answer passes on to what is proved.
+    Each currency asks for itself (ruling of 2027-01-02): no answer passes from one to another.
     ``linked``: returns ``[(rows, how their question begins, bases)]``, the rows that wait for one answer (``_asked_by``)."""
     signs, vouched, placed, owed, classed = shown
     waiting = []
@@ -5575,12 +5575,15 @@ def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=frozenset(), b
             fact.get("balance") is not None or fact["row"] in first)]
         groups += [([at(fact) for fact in rows], (UNSEEN_REASON,), {SIGN_BASIS, KIND_BASIS}) for rows in blank.values() if len(rows) > 1]
     if shared:
-        whole = any(asked.get((fact["path"], fact["row"])) in {APART_REASON, REPAID_REASON} and fact.get("countable")
-                    for fact in members if fact["currency"] not in disputed)
+        # A question that stands on a row already speaks for its currency; before the reading of each currency by itself, for the table.
+        spoken = {fact["currency"] if linked else None for fact in members if fact["currency"] not in disputed
+                  and asked.get((fact["path"], fact["row"])) in {APART_REASON, REPAID_REASON} and fact.get("countable")}
         parts = defaultdict(list)
         for fact, _ in shared:
-            parts[fact["currency"] if linked and vouched else None].append(fact)
-        for rows in () if whole else parts.values():
+            parts[fact["currency"] if linked else None].append(fact)
+        for currency, rows in parts.items():
+            if currency in spoken:
+                continue
             first = _earliest(rows, members)
             chosen += [(first, UNPROVED_REASON)] if first else []
             groups.append(([at(fact) for fact in rows], (UNPROVED_REASON,), {SIGN_BASIS, KIND_BASIS}))
@@ -5591,11 +5594,11 @@ def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=frozenset(), b
     return groups if linked else []
 
 
-def _undisputed_apart(rows, contrary):
-    """The rows one answer for the table may reach: a currency whose balances deny the convention stands by itself."""
+def _by_currency(rows, apart):
+    """The rows one answer for the table may reach: those of one currency, or where not ``apart`` (earlier readings) all."""
     parts = defaultdict(list)
     for fact in rows:
-        parts[fact["currency"] if (_region_of(fact), fact["currency"]) in contrary else None].append(fact)
+        parts[fact["currency"] if apart else None].append(fact)
     return parts.values()
 
 
@@ -7134,7 +7137,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                    tuple(reason for reason in TABLE_REASONS if reason != UNPROVED_REASON) if separate_books and check_region_signs
                    else TABLE_REASONS, {SIGN_BASIS, CARD_BASIS}) for group in sign_groups
                   if not separate_books or not _card_region(group)
-                  for rows in _undisputed_apart(group, contrary_signs)]
+                  for rows in _by_currency(group, separate_books and check_region_signs)]
     asked_for += card_questions + unproved
     answered_debts = _answered_as_asked(answers, by_key, lambda key: fallback if watched(by_key[key]) else final, asked, folded, marked,
                                         [group for group in asked_for if not any(map(_doubted, group[1]))], {*paired, *folded},
