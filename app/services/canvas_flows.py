@@ -197,6 +197,7 @@ class Facts:
     lost: list = field(default_factory=list)  # Those queries, as DuckDB reads them.
     unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
     unread: str = ""  # Why the case could not be read for questions at all.
+    uncompared: bool = False  # That is a comparison of its books that broke off: asking again does not help.
     unfinished: set = field(default_factory=set)  # What ran out of memory or time and was not asked again with success.
     empties: int = 0
     most: dict = field(default_factory=dict)  # Who of everyone paid or received the most, by the conditions. Told before all results.

@@ -254,6 +254,11 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
       write(signal, combined => answerRowDirections(caseId, sourceId, body, combined));
     Object.defineProperty(client, 'answerRowDirections', { enumerable: true, get: () => !canWrite || canWrite() ? answer : undefined });
   }
+  const { compareLedgers } = transport;
+  if (compareLedgers) {
+    const again = (signal?: AbortSignal) => write(signal, combined => compareLedgers(caseId, combined));
+    Object.defineProperty(client, 'compareLedgers', { enumerable: true, get: () => !canWrite || canWrite() ? again : undefined });
+  }
   const { currencyQuestions, dateQuestions, answerImport } = transport;
   if (dateQuestions) client.dateQuestions = signal => run(signal, combined => dateQuestions(caseId, combined));
   if (currencyQuestions) client.currencyQuestions = signal => run(signal, combined => currencyQuestions(caseId, combined));

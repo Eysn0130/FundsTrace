@@ -498,7 +498,7 @@ _ACT = "承担|负责|担保|担任|交付|交给|居住|入住|出生|完成|�
 
 
 def _persons(text, records):
-    return {word for whole in {r.whole for r in records} for word in re.split(rf"[^{_HAN}]+|[向给由从被替对与和说称在退付借还收转欠签]|{_ACT}|{_ROLE}", whole)
+    return {word for whole in {r.whole for r in records} for word in re.split(rf"[^{_HAN}]+|[向给由从被替对与和说称在退付借还收转欠签为未没参以于将因有]|[承否]认|{_ACT}|{_ROLE}", whole)
             if len(word) > 1 and word in text and people(word) and len(word) <= _longest(word) and not _QUALIFY.search(word)}
 
 
@@ -518,8 +518,9 @@ def _regrouped(text, records):
     if not names:
         return False
     # 王强担保, where the original lets 李敏 stand surety.
-    everyone = {name for r in records for name in _persons(r.whole, records)}
-    acts = {(name, match[1]) for r in records for name in everyone for match in re.finditer(rf"{re.escape(name)}([{_HAN}]{{2}})", r.whole)}
+    wholes = {r.whole for r in records}
+    everyone = {name for whole in wholes for name in _persons(whole, records)}
+    acts = {(name, match[1]) for whole in wholes for name in everyone for match in re.finditer(rf"{re.escape(name)}([{_HAN}]{{2}})", whole)}
     for name, act in {(name, match[1]) for name in names for match in re.finditer(rf"{re.escape(name)}([{_HAN}]{{2}})", _plain(text))}:
         if (name, act) not in acts and any(act == other for _, other in acts):
             return True
@@ -591,6 +592,66 @@ def _misnamed(text, records):
                     return True
             elif value in names and re.fullmatch(_ROLE, label) and not _NEUTRAL.search(label) and label not in labels and not (
                     (side := re.fullmatch(r"(?:实际)?([付收])款[人方]", label)) and (side[1], value) in paid):
+                return True
+    return False
+
+
+# 未参与 and 没有参与 say the same, 不排除 and 排除 do not.
+_NEGATION = re.compile(r"否认|排除|拒绝|(?:并|尚|从|均|都)?(?:没有|未曾?|没|不能?|非|无)")
+_SPAN = re.compile(r"(自|从|起|至|到|止)\s*(?=(\d{4}-\d\d-\d\d))")
+
+
+def _clauses(line, subjects):
+    """[(its words, whom it speaks of, its negations)] of each clause. One that names nobody speaks of those its sentence names."""
+    found = []
+    for sentence in re.split(r"[。；;！!？?\n]", line):
+        parts = re.split(r"[，,、|()]", sentence)  # 合同 A(已签署)尚未付款 denies the payment alone.
+        whom = [{one for one in subjects if one in part} for part in parts]
+        for part, named in zip(parts, whom):
+            rest = re.sub("|".join(map(re.escape, sorted(subjects, key=len, reverse=True))) or "$^", " ", part)
+            denied = tuple(word if word in ("否认", "排除", "拒绝") else "不" for word in _NEGATION.findall(rest))
+            rest = re.sub(r"经查|确实|能够?|可以|曾经?|已经?|有(?=[^关])", " ", _NEGATION.sub(lambda match: " " if match[0] in ("否认", "排除", "拒绝") else "", rest))
+            words = _terms(_without_amounts(rest)) | {re.sub(r"\s", "", one) for one in re.findall(rf"(?<![\d.,-])\d+\s*[{_HAN}]|^\s*[男女]\s*$", _DATE.sub(" ", rest))}
+            of = {re.sub(r"\s", "", one) for one in re.findall(r"(?:合同|协议|凭证|发票|订单|单据|流水)\s*[A-Za-z0-9]+", rest)}
+            # 合同 A before a bracket says nothing of it yet.
+            words = words | of if words - {one[:2] for one in of} else set()
+            found.append((frozenset(words), frozenset(named or set().union(*whom)), denied))
+    return found
+
+
+def _contrary(text, records):
+    """Whether a clause says of one person what the originals say of another, or denies what they state, or the other way round:
+    周敏参与作案 of 周敏未参与作案, and 水电费由甲方承担 where 乙方 bears it."""
+    wholes = {r.whole for r in records}
+    persons = {name for whole in wholes for name in _persons(whole, records)}
+    # 出租方(甲方):陈立 gives one person three names.
+    same = {}
+    for whole in wholes:
+        for match in re.finditer(rf"{_FIELD}[ \t]*([^\s,;。|]+)", whole, re.M):
+            if match[3] in persons:
+                group = {word for word in (match[1], match[2], match[3]) if word and (word == match[3] or re.fullmatch(rf"{_ROLE}|[甲乙丙丁]方", word))}
+                for word in group:
+                    same.setdefault(word, set()).update(group)
+    subjects = persons | same.keys() | {side for whole in wholes for side in re.findall(r"[甲乙丙丁]方", whole)}
+    told = [clause for line in {"|".join(value for _, value in r.grid) if r.grid else _plain(r.line) for r in records if r.sure}
+            for clause in _clauses(line, subjects)]
+    spans = {match.groups() for r in records if r.sure for match in _SPAN.finditer(_plain(r.line))}
+    header = ""
+    for line in text.splitlines():
+        header = (header or line) if "|" in line else ""
+        if _HEADING.fullmatch(line) or header == line != "" or re.search(r"是否|[?？]\s*$", line):
+            continue
+        plain = _plain(line)
+        for word, day in (match.groups() for match in _SPAN.finditer(plain)):
+            if (word, day) not in spans and any(day == other and (word in "自从起") != (at in "自从起") for at, other in spans):
+                return True
+        for words, whom, denied in _clauses(plain, subjects):
+            # 投资收益 alone names a thing and states nothing of it.
+            if not whom and not denied and plain.strip("。 ") == re.sub(r"[，,、|()已了是为有]", "", plain).strip("。 ") and len(plain) < 8:
+                continue
+            near = [(others, no) for theirs, others, no in told if words and words <= theirs]
+            if near and not any(no == denied and (not others or all(any(same.get(one, {one}) & same.get(other, {other}) for other in others) for one in whom))
+                                for others, no in near):
                 return True
     return False
 
@@ -796,7 +857,7 @@ def _other_section(line, sentence, records):
 
 def unsettled(text, title, records):
     """None when the draft puts something beside an amount that the originals put elsewhere. Otherwise The draft without the lines whose every amount is settled. All other words stay with the strict comparison."""
-    if _misplaced(text, title, records) or _misnamed(text, records) or _regrouped(text, records) or _unnumbered(text, title, records):
+    if _misplaced(text, title, records) or _misnamed(text, records) or _regrouped(text, records) or _contrary(text, records) or _unnumbered(text, title, records):
         return None
     # An original that corrects an amount, or says that one is missing, is left to the strict comparison as a whole.
     # 币种 as the title of a column corrects nothing.

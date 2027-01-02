@@ -293,7 +293,7 @@ def test_a_ready_preview_cannot_silently_change_a_scaled_payment(client, databas
     key = view["import_id"]
     request = json.loads(database.q("select request_json from import_sessions where import_id=?", [key])[0]["request_json"])
     # Confirm the current version before exercising the frozen v4 comparison.
-    assert request["_readings"][units.RECEIPT_KEY] == units.VERSION == 10
+    assert request["_readings"][units.RECEIPT_KEY] == units.VERSION == 11
     request["_readings"][units.RECEIPT_KEY] = 4
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), key])
 

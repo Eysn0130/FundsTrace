@@ -53,6 +53,8 @@ export interface FundsCaseClientV1 {
   compareImportRows?(sourceId: string, body: ImportRowCompareRequest, signal?: AbortSignal): Promise<ImportRowComparison>;
   /** Original rows whose direction their source leaves open, and the ones the user answered. */
   rowDirections?(page: number, signal?: AbortSignal): Promise<RowDirectionPage>;
+  /** Starts the comparison of the case's books again where it broke off; changes nothing where it waits or runs. */
+  compareLedgers?(signal?: AbortSignal): Promise<void>;
   /** Files whose rows state no currency though others of the file are proven in a foreign one, the answered ones included. */
   currencyQuestions?(signal?: AbortSignal): Promise<CurrencyQuestionList>;
   dateQuestions?(signal?: AbortSignal): Promise<DateQuestionList>;

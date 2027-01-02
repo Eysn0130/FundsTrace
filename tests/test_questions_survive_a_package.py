@@ -17,9 +17,9 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 import pytest
 
-from app import account_identity, confirmed_totals, db, mirror_pairs, mirror_unequal, source_ledger, table_amount_sign, table_import
+from app import account_identity, confirmed_totals, db, mirror_pairs, mirror_unequal, source_ledger, table_amount_sign, table_import, table_structure_reading
 from app.main import app
-from app.services import upgrade_reread
+from app.services import imports, upgrade_reread
 import test_loan_ledger_balances as loans
 import test_mirror_unequal as unequal
 import test_original_currency as originals
@@ -28,6 +28,7 @@ from test_cross_source_support import posting, two_sheets
 from test_identity_complement import HEAD as GROUPED_HEAD, interleaved
 from test_near_times import bring_in, zipped
 from test_package_round_trip import _facts, _package, _restore
+from test_row_direction_answer import waited
 
 APP = Path(__file__).resolve().parents[1] / "app"
 OWN, PEER, OTHER = "6222000000000018", "6222000000000026", "6222000000000034"
@@ -144,6 +145,9 @@ CASES = {
                                    ("2026-01-05 10:02:00", OWN, "", "出", "17.18", "CNY", "", "本页合计"))],
     "a row like a balance": [_like_a_balance()],
     "two clocks": [_two_clocks()],
+    "status, an hour that cannot order a return": [_lines(
+        ("日期", "时间", "本方账号", "对方账号", "收付标志", "交易金额", "摘要"),
+        ("2025-08-31", "上午10时", OWN, PEER, "出", "12.34", "转账"), ("2025-08-31", "上午10时", OWN, PEER, "进", "12.34", "冲正"))],
     "a last row cut short": [_lines(("交易日期", "本方账号", "支出", "账户余额", "收入"), ("2024-01-03", OWN, "", "1000.00", "1000.00"),
                                     ("2024-01-04", OWN, "50.00", "950.00", ""), ("2024-01-05", OWN, "50.00", "900.00"))],
     "status, another table without a heading": [_lines(*_units(between=[("万元",)]))],
@@ -169,6 +173,19 @@ CASES = {
 
 # Asked by comparing rows with what is registered, not by reading the table.
 ASKED_AT_THE_IMPORT = {"two sheets with one row": {"shared_number_question"}}
+
+# The reading before v36 put these questions at another place. A case keeps the files that it read so.
+BEFORE_SCOPES = ("unit, of another sheet", "unit, unread words beside it", "unit, a total in another", "account, a column nobody names the owner of")
+
+
+@pytest.fixture
+def read_before_scopes(monkeypatch):
+    """Files are read and recorded as the program did before it bound an account or unit question to its rows (v36)."""
+    of = table_structure_reading
+    monkeypatch.setattr(of, "_since", lambda version: (35 if of._ACTIVE.get() is True else of._ACTIVE.get()) >= version)
+    monkeypatch.setattr(of, "VERSION", 35)
+    monkeypatch.setattr(of, "POLICY", "table-structure-reading-v35")
+    monkeypatch.setitem(imports._READING_GATES, of.RECEIPT_KEY, (of.VERSION, of.REPREVIEW))
 
 
 def _kinds(form):
@@ -296,16 +313,58 @@ def test_what_is_asked_of_a_row_restores_with_its_case(client, make_case, name):
     assert asked and ASKED_AT_THE_IMPORT.get(name, asked) <= asked
 
 
-def test_every_kind_of_question_has_an_example(written):
-    kept = set().union(*ASKED_AT_THE_IMPORT.values())
-    for name in CASES.keys() - ASKED_AT_THE_IMPORT.keys():
-        for text in CASES[name]:
-            raw, suffix = (text.encode(), ".csv") if isinstance(text, str) else (text, ".xlsx")
-            plan = table_import.parse(io.BytesIO(raw), suffix=suffix, _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True,
-                                      _structure_reading=True, _amount_sign=True, _source_name="流水" + suffix)
-            kept |= {key for record in plan["records"] for key in record["details"] if key.endswith("_question")}
-    assert _writing_places() - written == set(), "add a case to CASES that is asked at each of these lines"
+@pytest.mark.parametrize("name", BEFORE_SCOPES)
+def test_what_an_earlier_reading_asked_restores_with_its_case(client, make_case, read_before_scopes, written, name):
+    case = make_case(f"earlier question {name}")
+    _bring(client, case, CASES[name])
+    assert {file for file, _ in written} == {"table_import.py"}
+    asked = {key for *_, notes in _round_trip(client, case)["rows"] for key in notes}
+    assert asked == {table_amount_sign.QUESTION}
+
+
+def _told(case):
+    return [(row["source_row"], json.loads(row["details_json"])[table_amount_sign.USER_ANSWERS]) for row in db.q_raw(
+        "select source_row,details_json from import_records where case_id=? and contains(details_json,?) order by 1", [case, f'"{table_amount_sign.USER_ANSWERS}"'])]
+
+
+@pytest.mark.parametrize("value", ["statement", "dealings"])
+def test_the_answer_whose_account_it_is_restores_with_its_case(client, make_case, value):
+    case = make_case(f"answered account {value}")
+    _bring(client, case, CASES["account, a column nobody names the owner of"])
+    [asking] = db.q_raw("select source_id,member_path,source_row from import_records where case_id=? and contains(details_json,?)",
+                        [case, f'"{table_amount_sign.QUESTION}"'])
+    said = client.post(f"/api/v1/cases/{case}/imports/{asking['source_id']}/answers", json={"answers": [
+        {"member_path": asking["member_path"], "source_row": asking["source_row"], "field": "account", "value": value}]})
+    assert said.status_code == 200, said.text
+    job = waited(db, said.json()["import_id"])
+    assert (job["stage"], job["error_code"]) == ("done", None)
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    told = _told(case)
+    assert [row for row, _ in told] == [asking["source_row"]] and value in told[0][1]
+    asked = _round_trip(client, case)
+    assert not [item for item in asked["open"] if item[0] == "account"]   # The row keeps the question beside its answer, which can be taken back.
+    assert _told(db.q_raw("select max(id) id from cases")[0]["id"]) == told
+
+
+def _read(name):
+    """The names under which the rows of a case keep their questions."""
+    kept = set()
+    for text in CASES[name]:
+        raw, suffix = (text.encode(), ".csv") if isinstance(text, str) else (text, ".xlsx")
+        plan = table_import.parse(io.BytesIO(raw), suffix=suffix, _auto_event_profile=True, _retain_physical_csv=True, _ordinary_source_posting=True,
+                                  _structure_reading=True, _amount_sign=True, _source_name="流水" + suffix)
+        kept |= {key for record in plan["records"] for key in record["details"] if key.endswith("_question")}
+    return kept
+
+
+def test_every_kind_of_question_has_an_example(written, request):
+    kept = set().union(*ASKED_AT_THE_IMPORT.values(), *map(_read, CASES.keys() - ASKED_AT_THE_IMPORT.keys()))
     assert _kept_fields() - kept == set(), "add a case to CASES whose row keeps each of these"
+    request.getfixturevalue("read_before_scopes")
+    for name in BEFORE_SCOPES:
+        _read(name)
+    assert _writing_places() - written == set(), "add a case to CASES that is asked at each of these lines"
 
 
 def test_every_kind_of_question_between_two_books_restores_with_its_case(client, make_case):

@@ -615,7 +615,9 @@ def _fuller(one, other):
 
 def _pair_up(only, slot, alike):
     """Take the legs of either side of ``only`` that are ``alike``, one to one, out of both: the pairs.
-    ``slot`` is what two such legs have in common."""
+    ``slot`` is what two such legs have in common. In the order of time: of prints a day apart each has the nearest, whichever was imported first."""
+    for side in only:
+        side.sort(key=lambda leg: leg.clock[1])
     waiting, gone, rest, pairs = {}, set(), [], []
     for index, leg in enumerate(only[1]):
         waiting.setdefault(slot(leg), []).append(index)
@@ -3449,7 +3451,8 @@ def _print(case_id):
 # ``off`` reads nothing.
 _guard = threading.Lock()
 _pending = {}  # the cases that wait for the worker, in order; guarded by _guard
-_retried = set()  # cases a start tries again after a read that ran short of memory; guarded by _guard
+_active = None  # the case the worker reads; guarded by _guard
+_allowed = {}  # the memory the last read of a case ran under, in bytes; guarded by _guard
 # Cases read since their last write, or since the start queued them: the writer and the worker both
 # come to read a written case, and whichever comes second does not try a read that failed again.
 _tried = set()  # guarded by _guard
@@ -3459,8 +3462,11 @@ _cancel = threading.Event()
 _UNREAD = "unread:"
 # After the policy of a case whose identities are stored and wait to be taken up by its readers.
 _TAKING_UP = "+taking-up"
-# After "memory" once a start has tried the case again and run short again: only a write tries it next.
-_AGAIN = "+again"
+# Between "memory" and the bytes the read that ran short was allowed. A start tries the case again where it can allow
+# ``_MORE`` of that: the same budget runs short again, at the cost of most of a read. Without the bytes (an earlier
+# version wrote "memory" or "memory+again") a start tries it once, and the bytes are known then.
+_UNDER = "@"
+_MORE = Decimal("1.25")
 
 
 class _Cancelled(Exception):
@@ -3513,7 +3519,12 @@ def _read(case_id):
         "ledger_identity", relieve=upgrade_reread.models_give_way(case_id))
     # An import compares within its own loan and is not background work (``read_now``).
     pages = pages_beside.prepared(case_id, whole=False) if not getattr(db._transaction_state, "depth", 0) and due() else nullcontext()
-    with pages, budget:
+    with _guard:
+        _allowed[case_id] = db.headroom_offer()
+    with pages, budget as allowed:
+        if allowed is not None:
+            with _guard:
+                _allowed[case_id] = allowed
         with db.transaction():
             _step()
             if case_derivation.waits(case_id):
@@ -3566,6 +3577,7 @@ def _read(case_id):
                     _take_up(case_id, cleared)
     if tracing.needs_refresh(case_id):
         tracing.refresh_later(case_id)
+    return True
 
 
 def _written(case_id):
@@ -3692,15 +3704,17 @@ def _take_up(case_id, former=frozenset(), asked=False):
 def _failed(case_id, error):
     """The read of a case failed and was rolled back whole: record it, and say on the case why
     nothing is joined (``unread``). Each record of the case counts as written."""
+    global _active
     from . import db, diagnostics
     short = isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException))
     with _guard:
-        again = case_id in _retried
-        _retried.discard(case_id)
+        allowed = _allowed.pop(case_id, None)
+        if _active == case_id:
+            _active = None
     diagnostics.record("ledger_identity_failed", error=error, code="memory" if short else "failed")
     try:
         with db.transaction():
-            reason = ("memory" + (_AGAIN if again else "")) if short else "failed"
+            reason = ("memory" + (f"{_UNDER}{allowed}" if allowed else "")) if short else "failed"
             if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
                 # Identities that stood through the write stand on; the records since are not joined.
                 db.x("update ledger_identity_state set recheck=? where case_id=?", [reason, case_id])
@@ -3710,13 +3724,27 @@ def _failed(case_id, error):
                      [case_id, _UNREAD + reason])
     except Exception as marking:  # noqa: BLE001 - without the mark the case is unread all the same
         diagnostics.record("ledger_identity_mark_failed", error=marking)
+    _feed(case_id)  # the question of an open card ends, rather than wait on
+
+
+def _feed(case_id):
+    """The comparison of the case ended. The 2+1 asked nothing about it meanwhile, whether or not anything changed: its
+    questions are listed anew. None of them runs, and one about a column of a new file goes on. An error here is not the
+    comparison's: it is recorded under its own name, and the worker goes on."""
+    from . import diagnostics
+    try:
+        from .services.decisions import queue as decision_queue
+        decision_queue.feed(case_id)
+    except Exception as error:  # noqa: BLE001 - the comparison has ended as it has
+        diagnostics.record("ledger_identity_notice_failed", error=error)
 
 
 def unread(case_id):
     """Why no identity of the case stands, else None: ``"pending"`` while the case waits to be read
     (or its identities wait to be taken up), ``"memory"`` or ``"failed"`` after a read that did not
     complete. The canvas says that exports of one ledger are not joined and may count twice; the
-    revision moves once they are. The next write or start reads a failed case again."""
+    revision moves once they are. The next write, the user (``compare_again``) or a start (``ensure_all``) reads a
+    failed case again."""
     from . import case_derivation, db
     if (why := case_derivation.reason(case_id)) is not None:
         return why  # its rows are those of an earlier version of the program
@@ -3724,17 +3752,51 @@ def unread(case_id):
         return None
     rows = db.q_raw("select policy,recheck from ledger_identity_state where case_id=?", [case_id])
     policy = rows[0]["policy"] if rows else None
-    if policy == POLICY:
-        return rows[0]["recheck"] and rows[0]["recheck"].removesuffix(_AGAIN)
-    if policy is not None and policy.startswith(_UNREAD):
-        return policy[len(_UNREAD):].removesuffix(_AGAIN)
+    if policy == POLICY or policy is not None and policy.startswith(_UNREAD):
+        why = _why((rows[0]["recheck"] or "") if policy == POLICY else policy[len(_UNREAD):])
+        with _guard:
+            # One that broke off waits again once a start or the user has it tried: what is stored stands until that ends.
+            # A queued one that its writer has tried meanwhile is not tried again (``_work``).
+            waits = case_id == _active or case_id in _pending and case_id not in _tried
+            return "pending" if why and waits else why or None
     return "pending" if db.q_raw("select 1 from flows where case_id=? limit 1", [case_id]) else None
 
 
+def _why(stored):
+    """The reason in what ``_failed`` stored, without the memory; an earlier version wrote "memory+again"."""
+    return re.split("[@+]", stored, maxsplit=1)[0]
+
+
+def _offers_more(stored):
+    """Whether a read that ran short may pass now: clearly more memory can be allowed than it had, or nobody knows."""
+    from . import db
+    under = stored.partition(_UNDER)[2]
+    return not under.isdecimal() or db.headroom_offer() >= int(under) * _MORE
+
+
+def compare_again(case_id):
+    """The user asks for the comparison that broke off: the case waits for it once more, whatever memory it ran short
+    of. Nothing where none broke off, so a second press, or one beside a comparison that waits or runs, changes nothing.
+    Returns what ``unread`` says then."""
+    from . import case_derivation, db
+    with db.transaction():
+        if case_derivation.derive_again(case_id) or unread(case_id) not in ("memory", "failed"):
+            return unread(case_id)
+        if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
+            db.x("update ledger_identity_state set recheck='pending' where case_id=?", [case_id])
+        else:
+            db.x("delete from ledger_identity_state where case_id=?", [case_id])
+        with _guard:
+            _tried.discard(case_id)
+        _queue([case_id])
+        return unread(case_id)
+
+
 def _work():
-    global _worker
+    global _worker, _active
     while True:
         with _guard:
+            _active = None
             if _cancel.is_set() or not _pending:
                 _worker = None
                 _cancel.clear()
@@ -3744,9 +3806,14 @@ def _work():
             if case_id in _tried:
                 # Its writer read it once its write committed (read_now).
                 continue
+            _active = case_id
         try:
             # A write of the case holds the database until it has committed: the read starts after it.
-            _read(case_id)
+            compared = _read(case_id)
+            with _guard:
+                _active = None
+            if compared:
+                _feed(case_id)
         except _Cancelled:
             with _guard:
                 _tried.discard(case_id)
@@ -3848,21 +3915,21 @@ def ensure_all():
     """After start: queue each case not read under this policy.
 
     A case whose read failed counts each record as written, says why, and is
-    tried again at the next start. One that ran out of memory is tried at the
-    next start once (models load on demand, so a start is when most memory is
-    free); short again, only its next write tries it, so that a machine short
-    of memory does not spend each start on a read that fails again."""
+    tried again at the next start. One that ran out of memory is tried where
+    clearly more can be allowed than it had (models load on demand, so a start
+    is when most memory is free), so that a machine short of memory does not
+    spend each start on a read that fails again; its next write and the user
+    (``compare_again``) try it whatever is free."""
     from . import db
     if enabled():
         rows = db.q_raw(
-            """select c.id, s.policy=? or s.recheck='memory' short
+            """select c.id, coalesce(s.policy,'') policy, coalesce(s.recheck,'') recheck
                from cases c left join ledger_identity_state s on s.case_id=c.id
                where (coalesce(s.policy,'')<>? or coalesce(s.recheck,'')<>'')
-                 and coalesce(s.policy,'')<>? and coalesce(s.recheck,'')<>?
-                 and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
-            [_UNREAD + "memory", _reading(), _UNREAD + "memory" + _AGAIN, "memory" + _AGAIN])
+                 and exists(select 1 from flows f where f.case_id=c.id) order by c.id""", [_reading()])
+        rows = [row for row in rows if not any(stored.startswith("memory") and not _offers_more(stored)
+                                               for stored in (row["policy"].removeprefix(_UNREAD), row["recheck"]))]
         with _guard:
-            _retried.update(row["id"] for row in rows if row["short"])
             _tried.difference_update(row["id"] for row in rows)
         _queue([row["id"] for row in rows])
 
@@ -3982,7 +4049,7 @@ def node_marks(case_id, accounts):
     return found
 
 
-def read_now(case_id):
+def read_now(case_id, *, tell=True):
     """Read the case in the writer's own thread once its write has committed, so that what the
     writer does and reports next counts under the identities.
 
@@ -3991,13 +4058,15 @@ def read_now(case_id):
     order in which threads reach the database. Whichever comes second finds
     the case read. Inside a transaction nothing is read: it would join the
     write. A failure is recorded and leaves each record counted as written,
-    for the next write or start to try again.
+    for the next write or start to try again. ``tell`` False: the writer itself
+    tells the 2+1 once the rest of its work has ended.
     """
     from . import db
     if not enabled() or getattr(db._transaction_state, "depth", 0):
         return
     try:
-        _read(case_id)
+        if _read(case_id) and tell:
+            _feed(case_id)
     except Exception as error:  # noqa: BLE001 - the write stands
         _failed(case_id, error)
 
@@ -4026,7 +4095,7 @@ def stop(timeout=None):
     with _guard:
         _pending.clear()
         _tried.clear()
-        _retried.clear()
+        _allowed.clear()
         if _worker is not None:
             _cancel.set()
     # A statement of a large case can run for minutes: while the worker holds the writers' lock the

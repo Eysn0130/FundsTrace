@@ -806,3 +806,36 @@ def test_as_shipped_a_settlement_statement_card_asks_no_model(client, make_case,
     row = _settled(client, cid, "pair")
     assert row["outcome"] == "undecided" and json.loads(row["counts_json"]) == {"no_model_path": 1}
     assert registry.reason_class(row["reason"]) == "improvable"
+
+
+@pytest.mark.parametrize("ends", ["compared", "failed"])
+def test_a_card_opened_while_the_books_are_compared_says_so_and_is_asked_afterwards(client, make_case, local, monkeypatch, ends):
+    from app import account_identity
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    with monkeypatch.context() as patch:
+        patch.setattr(account_identity, "_read", lambda case_id: None)
+        with db.transaction():
+            account_identity.read_again(cid)
+        assert account_identity.wait_idle(60) and account_identity.unread(cid) == "pending"
+        check, token, _ = _test_card(client, cid, anchor, target)
+        assert (check["state"], check["reason"]) == ("pending", "ledgers_pending")
+        service = queue.for_app(client.app)
+        assert service.wait_idle(60) and not runtime.seen
+        # The open card reads on, and finds its question still to come.
+        assert service.state(cid)["pending"] == [{"domain": "trace", "position": check["position"]}]
+        again, _, _ = _test_card(client, cid, anchor, target, token, check_only=True)
+        assert (again["state"], again["reason"]) == ("pending", "ledgers_pending")
+    if ends == "compared":
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(60) and account_identity.unread(cid) is None
+        assert _settled(client, cid, "trace")["outcome"] == "adopted"
+        final, _, _ = _test_card(client, cid, anchor, target, token, check_only=True)
+        assert final["state"] == "verified" and "reason" not in final
+        return
+    account_identity._failed(cid, RuntimeError("synthetic"))
+    assert service.wait_idle(60) and not runtime.seen and not service.state(cid)["pending"]
+    for given in (token, None):
+        final, _, _ = _test_card(client, cid, anchor, target, given, check_only=given is not None)
+        assert (final["state"], final["reason"]) == ("unresolved", "ledgers_uncompared")
+    assert not runtime.seen
