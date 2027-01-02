@@ -141,11 +141,11 @@ def test_of_books_with_a_relation_what_fits_within_ten_minutes_waits(client, mak
 
 @pytest.mark.parametrize("change,rows", [
     # Below the limits a name or one bank number still speaks for the two, and so do two pairs within a minute; one does not.
-    ({"days": 2}, 4), ({"days": 2, "names": ("", ""), "serials": ("7390T41", "7390T41")}, 4), ({"days": 2, "names": ("", "")}, 4),
-    ({"amounts": [50] * 6, "names": ("", "")}, 12), ({"days": 1, "names": ("", ""), "later": "09"}, 0),
+    ({"days": 2}, 4), ({"days": 2, "names": ("", ""), "serials": ("7390T41", "7390T41")}, 4), ({"days": 2, "names": ("", "")}, 0),
+    ({"days": 2, "names": ("", ""), "later": "00"}, 4), ({"amounts": [50] * 6, "names": ("", "")}, 0), ({"days": 1, "names": ("", ""), "later": "09"}, 0),
     # Another person's name beside a number, the other side naming nobody here.
     ({"names": ("欧阳戊己", NAMES[A])}, 0),
-], ids=["two-days", "one-bank-number", "two-days-no-name", "one-amount", "one-day-nine-seconds", "another-name"])
+], ids=["two-days", "one-bank-number", "two-days-no-name", "two-days-same-second", "one-amount", "one-day-nine-seconds", "another-name"])
 def test_what_makes_a_couple(client, make_case, change, rows):
     cid = _case(client, make_case, *_books(**change))
     assert _rules(cid) == [] and _waiting(cid) == rows
@@ -173,12 +173,12 @@ def _strangers(*gaps, ours=X, theirs=Y, names=("", ""), clock="10:00:00"):
 
 
 @pytest.mark.parametrize("gaps,more,rows", [
-    ((0,), {}, 2), ((3,), {}, 2), ((3,), {"ours": "", "theirs": ""}, 2), ((-2,), {}, 2),
+    ((0,), {}, 2), ((3,), {}, 0), ((3,), {"ours": "", "theirs": ""}, 2), ((3,), {"ours": ""}, 2), ((-2,), {}, 0),
     # A single pair further apart most often only happens to look alike, and is not asked about.
     ((4,), {}, 0), ((61,), {}, 0),
-    # Two within a minute are a relation, and what is further off is asked with them.
-    ((40, 50), {}, 4), ((40, 50, 500), {}, 6), ((40, 500), {}, 0), ((3,), {"names": ("欧阳戊己", "")}, 0),
-], ids=["same-second", "three-seconds", "nobody-named", "receipt-first", "four-seconds", "over-a-minute", "two", "two-and-one-further-off", "two-too-far", "somebody-else"])
+    # Two within a minute are a relation where neither writes a number; two numbers nobody knows meet so by chance.
+    ((40, 50), {}, 0), ((40, 50), {"ours": "", "theirs": ""}, 4), ((40, 50, 500), {"ours": "", "theirs": ""}, 4), ((40, 500), {}, 0), ((3,), {"names": ("欧阳戊己", "")}, 0),
+], ids=["same-second", "three-seconds", "nobody-named", "one-number", "receipt-first", "four-seconds", "over-a-minute", "two-numbers", "two", "two-and-one-further-off", "two-too-far", "somebody-else"])
 def test_books_with_nothing_but_an_amount_and_a_time_in_common(client, make_case, gaps, more, rows):
     cid = _case(client, make_case, *_strangers(*gaps, **more))
     assert _rules(cid) == [] and _waiting(cid) == rows and {group["score_same"] for group in _open(cid)} <= {50}

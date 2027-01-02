@@ -138,3 +138,71 @@ def test_two_rows_that_name_each_other_beside_equal_ones_of_the_day(client, make
     cid = _case(client, make_case, *members[::-1 if backwards else 1])
     assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == 2
     assert db.q_raw("select 1 from mirror_groups where case_id=? and verdict is null", [cid]) == []
+
+
+@pytest.mark.parametrize("day", ["2041-03-03", "2041-03-02"], ids=["proved", "two-days-only"])
+def test_a_number_other_transfers_prove_names_the_book(client, make_case, day):
+    """Three payments of two books prove the number B's: a payment of A to it is joined with the receipt that writes an unknown one."""
+    number, c, d = "9100000000000000001", "8000000001", "8000000002"
+    of = [(c, "2041-03-01 09:00:00", "110.00"), (d, "2041-03-02 09:00:00", "120.00"), (c, f"{day} 12:00:00", "130.00")]
+    books = [_whole(own, "", *((clock, "出", number, amount) for book, clock, amount in of if book == own)) for own in (c, d)]
+    cid = _case(client, make_case, _a(_says(PAID, number)), _b(_says(_at(GOT, "10:00:40"), NOTE)), *books,
+                _whole(B, "", *((clock, "进", book, amount) for book, clock, amount in of)))
+    assert _rules(cid) == (["both_books", "number"] if day.endswith("3") else [])
+    if day.endswith("3"):
+        [end] = db.q_raw("""select e.basis from mirror_card_ends e join mirror_pairs p using (case_id,flow_id) join flows f on f.id=e.flow_id
+            where e.case_id=? and p.rule='both_books' and f.self_account=? and e.role='payee'""", [cid, A])
+        assert f"号码 {number} 由别的往来证明属于账号 {B} 的账本" in end["basis"]
+
+
+def test_a_number_proved_to_be_a_third_books_keeps_the_pair_open(client, make_case):
+    """This very pair is what keeps the number from being proved."""
+    number, c, d, third = "9100000000000000001", "8000000001", "8000000002", "8000000003"
+    of = [(c, "2041-03-01 09:00:00", "110.00"), (d, "2041-03-02 09:00:00", "120.00"), (c, "2041-03-03 12:00:00", "130.00")]
+    books = [_whole(own, "", *((clock, "出", number, amount) for book, clock, amount in of if book == own)) for own in (c, d)]
+    cid = _case(client, make_case, _a(PAID), _b(_says(GOT, number)), *books, _whole(third, "", *((clock, "进", book, amount) for book, clock, amount in of)))
+    found = _why(cid)
+    assert _rules(cid) == [] and found.get("number of another book") == 1, found
+
+
+def _back(when, number="", **more):
+    return (when, "进", number, "300.00", more)
+
+
+@pytest.mark.parametrize("back, joined", [
+    (_back("2041-03-17 10:00:00"), True), (_back("2041-03-17 10:00:00", OTHER), True),
+    (_back("2041-03-17 10:00:00", 摘要说明="汇款退回"), False), (_back("2041-03-17 10:00:00", OTHER, 摘要说明="退款"), False),
+    (_back("2041-03-17 10:00:00", 摘要说明="退款申请"), True), (_back("2041-03-14 10:00:00", 摘要说明="汇款退回"), True),
+    (_back("2041-04-10 10:00:00", 摘要说明="汇款退回"), True), (_back("2041-04-10 10:00:00", 交易流水号="SYN7390T41"), False),
+], ids=["no-words", "unknown-number", "sent-back", "refund", "asked-for-only", "before-the-payment", "long-after", "its-number-long-after"])
+def test_money_that_comes_back_undoes_the_pair_only_where_it_is_written(client, make_case, back, joined):
+    before = [back] if back[0] < "2041-03-15" else []
+    after = [] if before else [back]
+    member = _whole(A, CA, WEEK, WEEK_IN, *before, FIRST, (*PAID, {"交易流水号": "SYN7390T41"}), LAST, *after, start="7000.00")
+    cid = _case(client, make_case, member, _b(_says(GOT, NOTE)))
+    found = _why(cid)
+    assert _rules(cid) == (["both_books"] if joined else []) and (joined or found.get("returned") == 1), found
+
+
+AGAIN = ("10:00:40", "进", "", "300.00")
+
+
+@pytest.mark.parametrize("back, out, more, joined", [
+    (AGAIN, None, (), False), (_says(AGAIN, OTHER), None, (), False), (("2041-03-16 23:00:00", *AGAIN[1:]), None, (), False),
+    (AGAIN, ("10:00:30", "出", "", "300.00"), (), True), (AGAIN, ("10:30:30", "出", "", "300.00"), (), False),
+    (_says(AGAIN, D), None, (_c(),), True), (_says(_at(AGAIN, "10:00:00"), ""), None, (), False), (_says(_at(AGAIN, "10:00:00"), OTHER), None, (), True),
+    (("2041-03-16", *AGAIN[1:]), None, (), False),
+], ids=["at-once", "from-an-unknown-number", "next-day", "the-other-book-paid-it", "the-other-book-paid-later", "from-a-third-book", "same-second", "same-second-from-a-number", "day-alone"])
+def test_a_payment_that_may_have_failed_is_not_joined_with_a_strangers_money(client, make_case, back, out, more, joined):
+    """A's 300 come back without a word, and B receives 300 from a stranger beside them: both books are whole."""
+    first, last = (LAST, back) if len(back[0]) > 8 else (back, LAST)
+    cid = _case(client, make_case, _whole(A, CA, FIRST, PAID, first, last, start="7000.00"), _b(_says(GOT, NOTE), *([out] if out else [])), *more)
+    found = _why(cid)
+    pairs = db.q_raw("""select 1 from mirror_pairs m join flows f on f.id=m.flow_id and f.case_id=m.case_id where m.case_id=? and m.flow_id<>m.peer_id
+        and f.self_account=? and f.payer_account=? and f.trade_time='2041-03-15 10:00:00'""", [cid, A, A])
+    assert bool(pairs) is joined and (joined or found.get("returned") == 1), found
+
+
+def test_a_receipt_that_names_its_payer_is_joined_though_as_much_comes_later(client, make_case):
+    cid = _case(client, make_case, _whole(A, CA, WEEK, FIRST, _says(PAID, NOTE), AGAIN, LAST, start="7000.00"), _b(GOT))
+    assert _rules(cid) == ["both_books"]

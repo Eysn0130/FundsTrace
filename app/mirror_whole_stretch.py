@@ -6,14 +6,20 @@ its other end: A, nobody, or a number the case does not know. The same the other
 
 What must hold:
 
-- One row names the other book by its account or by a card that book alone prints (``mirror_named._cards``). The other names no
-  third party the case knows, by number or as the holder of another book. Both write a time, at most TOLERANCE apart, and the
+- One row names the other book by its account, by a card that book alone prints (``mirror_named._cards``), or by a number that
+  other transfers prove to be that book's (``number_proof``). The other names no
+  third party the case knows, by number or as the holder of another book, nor a number that as many transfers as prove one
+  show to be a third book's, were it not for this pair (``number_proof.Case.backed``). Both write a time, at most TOLERANCE apart, and the
   receipt is not booked before its payment (``mirror_pairs.posting_order``).
 - The book that is named holds no second row of that amount and way within REACH, unless it names another book and is joined
   there. The book that names holds no second one within REACH that names the other book.
 - Both books chain by their balances from the nearest row before the stretch to the nearest after it, the stretch reaching REACH
   before the earlier and after the later of the two (``_closed``). A blank balance, a row that failed or could not be read, and
   a way told by the balances themselves prove nothing.
+- The payment did not come back (``_returned``): no equal receipt of the payer's book after it says so, by its words within
+  RETURNED or by this payment's number. Where only the payment names the other book, none of its day or the next stands there
+  either that names nobody else the case knows, unless the other book paid as much out meanwhile: the payment may have failed,
+  and the receipt beside it be a stranger's. Both books look whole then.
 - No open row of a third book may be the other half of either, and each has this one partner.
 
 It runs after every rule that reads an end by what the two rows say, on records none decided, and only adds pairs. A row joined
@@ -22,13 +28,17 @@ read anew with each rebuild.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from datetime import timedelta
 
-from . import account_keys, balance_chain, db, foreground, mirror_cards, mirror_named, mirror_pairs, mirror_same_number, number_proof, scoped_flows
+from . import (account_keys, balance_chain, db, foreground, ledger_navigation, mirror_cards, mirror_named, mirror_pairs, mirror_same_number, number_proof,
+               reversal_spelling, scoped_flows, table_amount_sign)
 
 RULE = "both_books"
 REACH = timedelta(minutes=10)
+# A return that does not write the number of its payment is looked for so long after it.
+RETURNED = mirror_named.REACH
 _REACH_SQL = f"interval {int(REACH.total_seconds())} second"
 # Rows read beyond the nearest one on each side: outer rows of one second that come back to where they began are passed over.
 _BEYOND = 8
@@ -36,16 +46,17 @@ _BEYOND = 8
 _PART = 2000
 
 
-def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=None, census=None):
+def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=None, proved=None, backed=None, census=None):
     """([(payment, receipt)], {(record, role): (account, basis)} of the ends they are read by), as mirror_named.folds takes and
-    gives them."""
+    gives them. ``proved``: {number: the book other transfers prove it to be} (number_proof);
+    ``backed``: {number: the books as many transfers speak for, though others speak against them}."""
     census = Counter() if census is None else census
-    cards = mirror_named._cards(links)
+    cards = {**(proved or {}), **mirror_named._cards(links)}
     met = _met(case_id, links, classes, peers, cards)
     if not met:
         return [], {}
     done = {classes.rep(flow_id) for flow_id, peer in peers.items() if peer is not None}
-    pairs = _records(case_id, links, classes, met, apart, withheld, census)
+    pairs = _records(case_id, links, classes, met, apart, withheld, census, backed or {})
     for key, (always, unless) in _beside(case_id, links, classes, [pair for pair in pairs.values()], cards).items():
         if always or unless - done - {flow_id for other in pairs for flow_id in other}:
             # No pair of this rule can take these rows out of the way.
@@ -59,12 +70,17 @@ def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=N
         for flow_id, other in (ids, ids[::-1]):
             partners[flow_id].add(other)
     closed = _closed(case_id, classes, [pair["rows"] for pair in pairs.values()], withheld)
-    kept = {}
+    kept, whole_ones = {}, {}
     for (key, pair), whole in zip(pairs.items(), closed):
         if not whole:
             census["balances"] += 1
             continue
         pair["unless"] = pair["unless"] | set().union(*(partners[flow_id] - set(key) for flow_id in key))
+        whole_ones[key] = pair
+    for key in _returned(case_id, links, classes, whole_ones, cards, done):
+        census["returned"] += 1
+        del whole_ones[key]
+    for key, pair in whole_ones.items():
         kept[frozenset(key)] = pair if frozenset(key) not in kept or len(pair["unless"]) < len(kept[frozenset(key)]["unless"]) else kept[frozenset(key)]
     found, free = [], done
     while ready := [key for key, pair in kept.items() if pair["unless"] <= free]:
@@ -72,7 +88,7 @@ def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=N
         free = free | set().union(*ready)
     census["other row"] += len(kept)
     census["folded"] += len(found)
-    return [pair["rows"] for pair in found], _ends(found, written or {})
+    return [pair["rows"] for pair in found], _ends(found, written or {}, proved or {})
 
 
 def _placed(links, classes, cards):
@@ -113,7 +129,7 @@ def _met(case_id, links, classes, peers, cards):
                     [*mirror_cards._moves_of(case_id), *params, sorted(peers), sorted(links.known)])
 
 
-def _records(case_id, links, classes, met, apart, withheld, census):
+def _records(case_id, links, classes, met, apart, withheld, census, backed):
     """{(namer, silent): the pair, read whole} that nothing written on the two rows speaks against."""
     from . import event_resolution
     rows = {row["id"]: row for row in mirror_cards._read_open(case_id, {one[side]: (None, None, False) for one in met for side in ("namer", "silent")})}
@@ -136,6 +152,8 @@ def _records(case_id, links, classes, met, apart, withheld, census):
             why = "told apart"
         elif mirror_same_number.sent_back(payer, payee, classes.owed):
             why = "sent back"
+        elif not one["back"] and {classes.one_book.get(book, book) for book in backed.get(one["number"], ())} - {one["naming"]}:
+            why = "number of another book"
         elif not one["back"] and (said := (silent["payer_name" if one["paying"] else "payee_name"] or "").strip()) and (
                 whose := holders.get(mirror_cards._unmarked(said))) and one["naming"] not in whose:
             why = "holder of another book"
@@ -185,6 +203,60 @@ def _beside(case_id, links, classes, pairs, cards):
         always, unless = found[row["namer"], row["silent"]]
         found[row["namer"], row["silent"]] = always or row["always"], unless | {row["id"]}
     return found
+
+
+def _returned(case_id, links, classes, pairs, cards, done):
+    """Those of ``pairs`` whose payment may have come back to the payer's book, by an equal receipt after it that names nobody else
+    the case knows: one that is written to return it, or, where only the payment names the other book, one of its day or the next
+    that no payment of the other book answers. Then that book's receipt may be a stranger's."""
+    if not pairs:
+        return []
+    placed, params = _placed(links, classes, cards)
+    paid = {key: pair["rows"][0] for key, pair in pairs.items()}
+    amounts, known = sorted({pair["amount"] for pair in pairs.values()}), sorted(links.known)
+    near = int(mirror_pairs.TOLERANCE.total_seconds())
+    met = defaultdict(list)
+    for row in db.q_raw(f"""with {mirror_cards._SOME_MOVES},{placed}, asked as (select unnest(?::bigint[]) payment,unnest(?::varchar[]) got),
+            -- Every book of the case, one without a row of these amounts too.
+            held as (select unnest(?::varchar[]) book),
+            back as materialized (select a.payment,a.got,p.book,p.clock paid_at,r.* exclude(book) from asked a join placed p on p.id=a.payment
+                join placed r on r.book=p.book and r.amount=p.amount and r.currency=p.currency and not r.paying and not r.inside
+                    and (r.clock>=p.clock or r.clock=date_trunc('day',p.clock)) and r.id not in (select unnest(?::bigint[]))
+                where r.far in ('',a.got,p.book) or r.far not in (select book from held)),
+            -- What the other book paid out meanwhile, to the payer or to nobody the case knows.
+            sent as (select b.payment,b.id,count(distinct o.id) outs from back b join placed o on o.book=b.got and o.amount=b.amount and o.currency=b.currency
+                    and o.paying and not o.inside and (o.clock>=b.paid_at or o.clock=date_trunc('day',b.paid_at)) and o.id not in (select unnest(?::bigint[]))
+                    and (o.clock<=b.clock+interval {near} second or b.clock=date_trunc('day',b.clock) and o.clock::date<=b.clock::date)
+                    and (o.far in ('',b.book) or o.far not in (select book from held))
+                group by all)
+        select b.payment,epoch(b.clock)-epoch(b.paid_at) later,b.clock<date_trunc('day',b.paid_at)+interval 2 day
+                -- In the payment's own second, what writes a number only passes through the book.
+                and (b.number='' and b.far='' or date_trunc('second',b.clock)<>date_trunc('second',b.paid_at) or b.clock=date_trunc('day',b.clock)) as soon,coalesce(s.outs,0) outs,
+            b.number in (select unnest(?::varchar[])) and b.far not in (b.got,b.book) as elsewhere,trim(coalesce(f.summary,'')) summary,trim(coalesce(f.trade_no,'')) trade_no
+        from back b join ledger_key_flows f on f.case_id=? and f.id=b.id left join sent s on s.payment=b.payment and s.id=b.id order by b.payment,b.clock,b.id""",
+                       [*mirror_cards._moves_of(case_id, amounts), *params, [row["id"] for row in paid.values()],
+                        [pair["named"] if pair["at"] else pair["naming"] for pair in pairs.values()],
+                        sorted({classes.one_book.get(book, book) for book in links.own}), sorted(done), sorted(done), known, case_id]):
+        met[row["payment"]].append(row)
+    found = []
+    for key, payment in paid.items():
+        number = (payment["trade_no"] or "").strip()
+        number = "" if table_amount_sign.placeholder_number(number) else number
+        # Each that came back in time needs a payment of its own in the other book.
+        soon = [row for row in met[payment["id"]] if row["soon"] and not row["elsewhere"]]
+        if (pairs[key]["at"] and any(row["outs"] < at for at, row in enumerate(soon, 1))
+                or any(number and (row["trade_no"] == number or number in row["summary"])
+                       or row["later"] <= RETURNED.total_seconds() and _says_returned(row["summary"]) for row in met[payment["id"]])):
+            found.append(key)
+    return found
+
+
+def _says_returned(summary):
+    """Whether the text of a receipt says that it is money coming back (the words ``ledger_navigation`` reads in a trace)."""
+    memo = ledger_navigation._NOT_PAYMENT_RETURN.sub(" ", summary)
+    text = ledger_navigation._NOT_GIVEN_BACK.sub(" ", reversal_spelling.words(memo))
+    return bool(re.search(f"{ledger_navigation._BANK_SENT_BACK}|{ledger_navigation._GIVEN_BACK}", text)
+                or table_amount_sign.reversal(memo) or table_amount_sign.came_back(memo))
 
 
 def _closed(case_id, classes, pairs, withheld):
@@ -244,7 +316,7 @@ def _chained(case_id, classes, pairs, untold, unread):
     return [one and other for one, other in zip(closed[::2], closed[1::2])]
 
 
-def _ends(pairs, written):
+def _ends(pairs, written, proved):
     """{(record, role): (account, basis)} of the ends these pairs read."""
     ends = {}
     minutes = int(REACH.total_seconds() // 60)
@@ -254,7 +326,8 @@ def _ends(pairs, written):
         proof = f"两本账前后 {minutes} 分钟的余额都连续、没有缺行，同额只有这一对可能对上"
         if pair["card"]:
             ends[namer["id"], other] = silent["self_account"], (
-                f"只有账号 {silent['raw_self_account']} 的账本印有卡号 {pair['card']}，{proof}，这一笔读作该账号（规则）")
+                (f"号码 {pair['card']} 由别的往来证明属于账号 {silent['raw_self_account']} 的账本" if pair["card"] in proved else
+                 f"只有账号 {silent['raw_self_account']} 的账本印有卡号 {pair['card']}") + f"，{proof}，这一笔读作该账号（规则）")
         if not pair["back"]:
             said = f"写的号码 {pair['number']} 本案没有别的资料说明" if any(map(str.isdigit, pair["number"])) else "没写对方账号"
             ends[silent["id"], role] = namer["self_account"], (
