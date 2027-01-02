@@ -2358,13 +2358,19 @@ IDENTITY_COLUMNS = ["case_id", "source_id", "record_no", "side", "account_column
 
 def _write_feedback_journal(cid, source_id, plan):
     """Persist disposition metadata; original cells stay in the uploaded file."""
-    refs = plan["_plan_store"].mapping() if plan.get("_plan_store") is not None else {}
+    # One byte for each record, by its number: what its link says, or nothing. A journal is up to millions of records.
+    dispositions = None, "imported", "duplicate"
+    refs, linked = bytearray(len(plan["records"]) + 1), 0
     cursor = db.con().execute("select source_row,disposition from flow_sources where case_id=? and source_id=?", [cid, source_id])
     while batch := cursor.fetchmany(4096):
         for position, disposition in batch:
             if disposition not in {"imported", "duplicate"}:
                 raise importer.ImportError("反馈包来源关联处置无效")
-            refs[position] = "imported" if disposition == "imported" else "duplicate"
+            if not 0 < position < len(refs):
+                linked += 1  # A link to no record of this journal: the count below never agrees.
+                continue
+            linked += not refs[position]
+            refs[position] = dispositions.index(disposition)
     columns = ["case_id", "source_id", "member_path", "role", "sha256", "size_bytes", "encoding", "row_count"]
     members = [[cid, source_id, *[member[key] for key in columns[2:]]] for member in plan["members"]]
     if members:
@@ -2374,7 +2380,6 @@ def _write_feedback_journal(cid, source_id, plan):
     values, encoded_bytes = [], 0
     identity_rows = []
     from .. import counterparty_copies
-    disposition_of = lambda record: refs.get(record["record_no"], record["disposition"])
 
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
@@ -2394,16 +2399,17 @@ def _write_feedback_journal(cid, source_id, plan):
         if record["record_no"] != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
         if record["disposition"] == "accepted":
-            if record["record_no"] not in refs:
+            if not refs[number]:
                 raise importer.ImportError("反馈包来源关联不完整")
             accepted_count += 1
+        disposition = dispositions[refs[number]] or record["disposition"]
         # A staged record hands out copies: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
             found = table_import.identity_cell_rows(cells)
             identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
             # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
-            if disposition_of(record) in ("imported", "duplicate"):
+            if disposition in ("imported", "duplicate"):
                 record_details.update(counterparty_copies.card_of(found))
         details = _json(record_details)
         size = len(details.encode("utf-8"))
@@ -2413,9 +2419,9 @@ def _write_feedback_journal(cid, source_id, plan):
             write_batch()
             encoded_bytes = 0
         values.append([cid, source_id, record["record_no"], record["member_path"], record["source_row"], record["record_key"],
-                       refs.get(record["record_no"], record["disposition"]), record["reason_code"], details])
+                       disposition, record["reason_code"], details])
         encoded_bytes += size
-    if accepted_count != len(refs):
+    if accepted_count != linked:
         raise importer.ImportError("反馈包来源关联不完整")
     if values:
         write_batch()

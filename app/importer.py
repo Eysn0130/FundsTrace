@@ -1111,20 +1111,22 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     if source["parser_version"] in table_import.PHYSICAL_CSV_SOURCE_PROFILES and (
             rows or mode != "B" or mapping or suffix not in (".csv", ".tsv", ".txt")):
         raise ImportError("列数不同的原表仅可保存物理来源")
-    from .import_staging import StagedSequence
-    positions = rows.store.mapping() if isinstance(rows, StagedSequence) else set()
-    for row in rows:
+    # Rows come in the order of their source: only from the first that does not are the numbers met kept one by one.
+    last, positions = 0, None
+    for number, row in enumerate(rows):
         position = row.get("_source_row")
-        if (type(position) is not int or position <= 0 or position in positions
+        if positions is None and type(position) is int and 0 < position <= last:
+            positions = {earlier.get("_source_row") for earlier in itertools.islice(rows, number)}
+        if (type(position) is not int or position <= 0 or positions is not None and position in positions
                 or row.get("_source_sheet") != source["sheet"]
                 or row.get("_source_row_kind") != source["row_kind"]):
             raise ImportError("来源行号或工作表无效")
         if source["row_kind"] in ("archive_record", "table_record") and not re.fullmatch(r"[0-9a-f]{64}", row.get("_record_key", "")):
             raise ImportError("反馈包记录身份无效")
-        if isinstance(positions, set):
-            positions.add(position)
+        if positions is None:
+            last = position
         else:
-            positions[position] = True
+            positions.add(position)
         if _row_refs is not None:
             _row_refs.append(row)
     return source
@@ -1233,10 +1235,12 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
     posting_links = posting_links or {}
     validated_rows = None
     if (type(rows) is StagedSequence and type(provenance) is dict
-            and type(standalone_csv_keys) is dict
             and type(provenance.get("row_kind")) is str and provenance["row_kind"] == table_import.ROW_KIND
             and type(provenance.get("parser_version")) is str
-            and provenance["parser_version"] in table_archive.SUPPORTED_PROFILES
+            and (type(standalone_csv_keys) is dict and provenance["parser_version"] in table_archive.SUPPORTED_PROFILES
+                 # A single table is held whole for the insertion anyway (``final``): held from here on, each of its
+                 # rows is unpacked once.
+                 or standalone_csv_keys is None and provenance["parser_version"] in table_import.SUPPORTED_PROFILES)
             and provenance["parser_version"] not in evidence_resolution.OCCURRENCE_PROFILES):
         validated_rows = []
     if provenance is None:
@@ -1491,8 +1495,10 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                         existing.setdefault(("verified_reference_row", occurrence), flow_id)
 
         seen, final, references, dup = {}, [], [], 0
-        batch_accts = set()
+        batch_accts, self_map = set(), {}
         for r in rows:
+            if account := (r.get("self_account") or "").strip():
+                self_map.setdefault(account, (r.get("self_name") or "").strip())
             # Match the value insertion will persist, without reinterpreting
             # genuinely unknown currency values in an existing database.
             k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _posting_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
@@ -1534,6 +1540,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                 final.append(r)
             if source:
                 references.append((r["_source_row"], k, "imported"))
+        validated_rows = None
         if rows:
             del r, k
 
@@ -1608,11 +1615,6 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
         # 导入预览界面会列出清单供勾选确认，可取消非主账号。
         # 注意：本方账号声明是"文件级"属性——即使全部行因去重被跳过，
         # 文件声明的本方账号仍应标记（重复导入时标记保持/确认，不丢失）
-        self_map = {}
-        for r in rows:
-            sa = (r.get("self_account") or "").strip()
-            if sa:
-                self_map.setdefault(sa, (r.get("self_name") or "").strip())
         st["self_accounts"] = [{"account": a, "name": n} for a, n in self_map.items()]
         st["self_accounts_count"] = len(self_map)
         # 主账号匹配：本批次中出现、且已被标记为主账号的账号数（标记跟随账号，自动保持）

@@ -4,6 +4,7 @@ This does not infer bank semantics. The ephemeral manifest binds accepted
 parser facts to their actual stored links; no source cells or second ledger
 are persisted. Its encoding deliberately does not use the deduplication key.
 """
+from collections.abc import MutableMapping
 import datetime as dt
 from decimal import Decimal, localcontext
 import hashlib
@@ -197,13 +198,53 @@ def table_manifest(plan, rows, *, verify_archive_csv=False, standalone_csv_keys=
     return manifest
 
 
+class _Manifest(MutableMapping):
+    """The three digests of a staged plan's rows by source row, 1 to ``count``, 96 bytes each: read back once for every link
+    written, a disk index took longer than the comparison itself. Proofs of pairs stand under negative numbers."""
+    def __init__(self, count):
+        self._held, self._digests, self._proofs, self._count = bytearray(count + 1), bytearray(96 * (count + 1)), {}, 0
+
+    def _has(self, key):
+        return type(key) is int and 0 < key < len(self._held) and self._held[key]
+
+    def __getitem__(self, key):
+        if not self._has(key):
+            return self._proofs[key]
+        at = 96 * key
+        return tuple(bytes(self._digests[at + part:at + part + 32]) for part in (0, 32, 64))
+
+    def __setitem__(self, key, value):
+        if type(key) is not int or key >= len(self._held) or key == 0:
+            raise IntegrityError("invalid source position")
+        if key < 0:
+            self._proofs[key] = value
+            return
+        self._digests[96 * key:96 * (key + 1)] = b"".join(value)
+        self._count += not self._held[key]
+        self._held[key] = 1
+
+    def __delitem__(self, key):
+        if self._has(key):
+            self._held[key] = 0
+            self._count -= 1
+        else:
+            del self._proofs[key]
+
+    def __iter__(self):
+        yield from (key for key, held in enumerate(self._held) if held)
+        yield from self._proofs
+
+    def __len__(self):
+        return self._count + len(self._proofs)
+
+
 def _staged_manifest(plan, rows, members, standalone_csv_keys):
     from . import reversal_support
     from .import_staging import StagedSequence, record_map
     from itertools import groupby
     records = plan["records"]
     joined = isinstance(rows, StagedSequence) and isinstance(records, StagedSequence)
-    manifest = plan["_plan_store"].mapping()
+    manifest = _Manifest(len(records)) if joined else plan["_plan_store"].mapping()
     paired = 0
 
     def keep(row, record):
