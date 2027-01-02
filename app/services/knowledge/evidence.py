@@ -648,7 +648,7 @@ def record_risk(text, records, question="", *, named=False, settle=None):
         return "result"
     if not claims and question and (unit := amount_binding.currency_answer(_short_answer(text), question)):
         claims = [unit]
-    rest = settle(full) if settle and claims else text
+    rest = settle(full) if settle else text
     if rest is None:
         return "amount"
     if claims and not amount_binding.supported(claims, records.amounts, question, records.refund_sets):

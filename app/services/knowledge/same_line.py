@@ -18,6 +18,7 @@ The draft line is settled only when
 Anything else is left to the strict comparison. Nothing is ever settled by its value alone.
 """
 import csv
+import functools
 import re
 import unicodedata
 from decimal import Decimal
@@ -29,7 +30,7 @@ from .person_names import _longest, people
 _HAN = r"\u4e00-\u9fff"
 _MARKS = re.compile(r"^[\s>]*(?:[-*+•]\s+|\d{1,2}[.)、]\s+|#{1,6}\s+)*|\*\*|__|`|\[\[(?:[^\[\]|]*\|)?|\]\]")
 _HEADING = re.compile(r"\s*#{1,6}\s+(.+)")
-_DATE = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?")
+_DATE = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?:\s*日)?")
 _NUMBER = re.compile(r"[A-Za-z0-9][A-Za-z0-9,._%/#-]*")
 _MONEY = re.compile(r"(?:人民币|[¥￥$€])?\s*(?:(?<![\dA-Za-z.,-])[+-]?\d[\d,]*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]+)"
                     r"\s*(?:[万亿]\s*)?(?:元|美元|港元|欧元|日元|英镑|[A-Z]{3}(?![A-Za-z]))(?:[零一二三四五六七八九壹贰叁肆伍陆柒捌玖]角)?(?:零?[一二三四五六七八九壹贰叁肆伍陆柒捌玖]分)?整?")
@@ -65,6 +66,9 @@ class Source(NamedTuple):
     headings: tuple = ()   # every heading of the document
     table: bool = False    # one amount of a table row, each cell as "heading:value"
     part: bool = False     # one item of a line that lists several: 设计费 200 元，监理费 300 元
+    sure: bool = False     # cited and current, whatever it says about an amount
+    grid: tuple = ()       # a table row as (heading, value) of each cell
+    units: tuple = ()      # every unit or currency of the document that is not yuan, or "?" where a part could not be read
 
 
 def _plain(text):
@@ -112,25 +116,32 @@ def sources(name, lines, everything):
     lines = list(lines)
     sections, headings = _sections(name, lines)
     number, question, found = "", "", []
-    whole = _plain("\n".join(line for _, line, usable in lines if usable and line.strip()))
+    whole = "\n".join(_plain(line).strip() for _, line, usable in lines if usable and line.strip())
     rivals = tuple(amount_binding.assertions("\n".join(line.rstrip("\r\n") for _, line, _ in lines if line.strip()), carrier=True)[1])
     title = next((_plain(line) for _, line, _ in lines if line.strip()), "")
     title = "" if amount_binding.assertions(title, carrier=True)[1] else title
-    for (_, line, usable), section in zip(lines, sections):
+    sheet, heads, units = None, {}, _units(name, everything)
+    for (place, line, usable), section in zip(lines, sections):
+        cells = _cells(line.rstrip("\r\n"), name) if line.strip() else None
+        if cells is None or place != sheet:
+            sheet, heads = place, {}
         if not line.strip():
             continue
         if codes := _IDENTIFIER.findall(line):
             number = " ".join(codes)
-        if _cells(line.rstrip("\r\n"), name) is not None:
+        if cells is not None:
             # What a table states is read under its headings, below.
-            found.append(Source(line, _plain(line), frozenset(), title, whole, (), rivals, False, section, headings))
+            row = {key: _bare(value) for key, value in cells}
+            grid = tuple((heads.get(key, ""), value) for key, value in row.items() if value) if heads else ()
+            heads = heads or row
+            found.append(Source(line, _plain(line), frozenset(), title, whole, (), rivals, False, section, headings, sure=usable, grid=grid))
             question = ""
             continue
         facts = amount_binding.assertions(line, carrier=True)[1]
         asked = question if re.match(r"\s*答\s*[:：]", line) else ""
         sure = usable and not any(f.uncertain or f.revision or f.allocation for f in facts if f.value is not None)
         found.append(Source(line, _plain("\n".join(part for part in (number, asked, line) if part)),
-                            _amounts(facts), title, whole, tuple(facts), rivals, sure, section, headings))
+                            _amounts(facts), title, whole, tuple(facts), rivals, sure, section, headings, sure=usable))
         question = line if re.match(r"\s*问\s*[:：]", line) else ""
         items = re.split(r"[，;；]|,(?!\d)", line.strip().rstrip("。"))
         if len(items) > 1 and sure and all(_ITEM.fullmatch(_plain(item).strip()) for item in items):
@@ -138,7 +149,7 @@ def sources(name, lines, everything):
                 facts = amount_binding.assertions(item, carrier=True)[1]
                 found.append(Source(item.strip(), _plain("\n".join(part for part in (number, item.strip()) if part)),
                                     _amounts(facts), title, whole, tuple(facts), rivals, sure, section, headings, part=True))
-    return found + _rows(name, lines, sections, headings, whole, rivals, everything)
+    return [one._replace(units=units) for one in found + _rows(name, lines, sections, headings, whole, rivals, everything)]
 
 
 _ITEM = re.compile(rf"[{_HAN}]{{2,10}}(?:[为是:]\s*)?\s*{_MONEY.pattern}")
@@ -166,19 +177,19 @@ def _cells(line, name):
     return list(enumerate(amount_binding._cells(line))) if line.lstrip().startswith("|") else None
 
 
-def _only_yuan(name, everything):
-    """Whether an amount without a unit means yuan here, as everywhere in this product.
-    Any other unit, or a currency that is not clear, anywhere in the document says no."""
+def _units(name, everything):
+    """Every unit or currency anywhere in the document that is not yuan or is not clear. With none of them
+    an amount without a unit means yuan, as everywhere in this product."""
     if everything is None:
-        return False
+        return ("?",)
     stated = re.sub(r"(单位|币种|币别|货币)\s*[:为是]\s*(?:人民币元?|元|CNY|RMB)(?![A-Z])", " ",
                     _plain("\n".join((name, everything))).replace("_", " "), flags=re.I)
-    return not _OTHER_UNIT.search(stated.upper())
+    return tuple(dict.fromkeys(re.sub(r"[\s(:/)]", "", match[0]) for match in _OTHER_UNIT.finditer(stated.upper())))
 
 
 def _rows(name, lines, sections, headings, whole, rivals, everything):
     """Each amount of a table under the headings of its own columns, with the other cells of its row."""
-    found, sheet, titles, known, yuan = [], None, {}, False, _only_yuan(name, everything)
+    found, sheet, titles, known, yuan = [], None, {}, False, not _units(name, everything)
     for (place, line, usable), section in zip(lines, sections):
         cells = _cells(line.rstrip("\r\n"), name)
         if place != sheet or cells is None:
@@ -257,12 +268,26 @@ def _covered(sentence, record, *, within=False):
     return True
 
 
+def _sum(money):
+    """An amount as one word, the same for 3 万元 and 30,000.00 元. One in Chinese numerals stays as it is written."""
+    digits = re.search(r"\d[\d,]*(?:\.\d+)?", money)
+    if not digits:
+        return "M" + "".join(f"{ord(c):x}" for c in re.sub(r"\s|人民币|整", "", money))
+    value = Decimal(digits[0].replace(",", "")) * (10000 if "万" in money else 100000000 if "亿" in money else 1)
+    return f"M{'N' if '-' in money else ''}{value.normalize():f}".replace(".", "P") + "".join(re.findall(r"[A-Z]{3}|[美港欧日]元|英镑|[$€]", money)).encode().hex()
+
+
 def _ordered(sentence, record, parties=()):
     """Whether what the sentence says comes in the order of the record, so that no name, date or number changes its place.
     The names of `parties` are left out: who pays and who receives is compared by itself."""
-    rest = _without_amounts(_plain(sentence))
-    for name in sorted(parties, key=len, reverse=True):
-        rest, record = rest.replace(name, " "), record.replace(name, " ")
+    rest, several = _plain(sentence), len(_MONEY.findall(_plain(sentence))) > 1
+    if several:
+        # 首付 30,000 元，尾款 70,000 元: each amount is a word of the run and keeps its place as well.
+        rest, record = (_MONEY.sub(lambda m: f" {_sum(m[0])} ", part) for part in (rest, _plain(record)))
+    else:
+        rest = _without_amounts(rest)
+        for name in sorted(parties, key=len, reverse=True):
+            rest, record = rest.replace(name, " "), record.replace(name, " ")
     for word, stem in _SAME.items():
         if word not in record:
             rest = rest.replace(word, " ")
@@ -315,6 +340,10 @@ def _states(sentence, context, claims, source, only):
         return True
     # Another wording is compared with a line that holds this one amount, under the same record and role.
     if source.amounts != wanted:
+        return False
+    # Several amounts are one run: the same ones, in the order of the original.
+    run = [_sum(m[0]) for m in _MONEY.finditer(_plain(sentence))]
+    if len(run) > 1 and run != [_sum(m[0]) for m in _MONEY.finditer(_plain(source.line))]:
         return False
     record = source.record
     if source.table:
@@ -447,21 +476,212 @@ def _misplaced(text, title, records):
     return False
 
 
-_FIELD = r"([^\s:,。;()]{2,14})(?:\(([^()\n]*)\))?:"
+_ROLE = rf"[{_HAN}]{{0,6}}(?:人|方)|原告|被告|第三人|业主|房东|租客|开户名|户名"
+_FIELD = rf"(?:^|(?<=[\s,;。|]))([^\s:,。;()|]{{2,14}})(?:\(([^()\n]*)\))?:"
+# Fields of the page itself: 涉及人员 gives nobody a role.
+_NEUTRAL = re.compile(r"涉及|相关|有关|参与|当事|人员|名单|双方|各方|来源|依据|引用|资料|文件|主题|标题|摘要|说明|备注|待核|要点")
 
 
-def _contradicts(text, records):
-    """Whether a field of the draft ("日期：…") has a value that no such field of the original has."""
-    fields = {}
-    for whole in {source.whole for source in records}:
-        for label, side, value in re.findall(rf"(?:^|(?<=\s))(?={_FIELD}[ \t]*(\S[^\n]*))", whole):
-            fields.setdefault(label, []).append((side, _bare(value)))
+def _roles(text, names):
+    """Who stands for what: 甲方(出借人):陈立, 被告周敏, 付款人为陈立."""
+    found = set()
+    for match in re.finditer(rf"{_FIELD}[ \t]*([^\s,;。|]+)", text, re.M):
+        found |= {(label, match[3]) for label in (match[1], match[2]) if label}
+    for name in names:
+        for match in re.finditer(rf"({_ROLE})[)\s]*(?:是|为|系)?\s*{re.escape(name)}|{re.escape(name)}\s*(?:\(|是|为|系|作为)\s*({_ROLE})(?![{_HAN}])", text):
+            found.add((match[1] or match[2], name))
+    return found
+
+
+# What a person did, straight after the name.
+_ACT = "承担|负责|担保|担任|交付|交给|居住|入住|出生|完成|确认|提交|提供|领取|验收|办理|审批|批准|经手|保管|保证|支付|代[签付收办]|持有|享有|分得|出资|认购|占|任|住|购买|出售|出席|离职|入职|到[场账期]"
+
+
+def _persons(text, records):
+    return {word for whole in {r.whole for r in records} for word in re.split(rf"[^{_HAN}]+|[向给由从被替对与和说称在退付借还收转欠签]|{_ACT}|{_ROLE}", whole)
+            if len(word) > 1 and word in text and people(word) and len(word) <= _longest(word) and not _QUALIFY.search(word)}
+
+
+def _marks(text, names):
+    """The persons, dates and numbers of records or accounts, in the order of the text."""
+    found = [(match.start(), match[0]) for match in re.finditer(rf"{_IDENTIFIER.pattern}|\d{{4}}-\d\d-\d\d|(?<![\d.,-])\d{{8,}}(?![\d.,-])", text)]
+    found += [(match.start(), match[0]) for match in re.finditer(r"(?<![A-Za-z\d.,-])\d+(?![\d.,]*\d|-)", text)
+              if len(match[0]) < 8 and (_RECORD.search(text[:match.start()].rstrip()) or _NUMBERED.match(text, match.end()))]
+    found += [(match.start(), match[0]) for name in names for match in re.finditer(re.escape(name), text)]
+    return [mark for _, mark in sorted(found)]
+
+
+def _regrouped(text, records):
+    """Whether a sentence puts a person beside a date or a record that no one line of an original puts together:
+    001号合同由周敏签署, where 周敏 signed 002."""
+    names = _persons(text, records)
+    if not names:
+        return False
+    # 王强担保, where the original lets 李敏 stand surety.
+    everyone = {name for r in records for name in _persons(r.whole, records)}
+    acts = {(name, match[1]) for r in records for name in everyone for match in re.finditer(rf"{re.escape(name)}([{_HAN}]{{2}})", r.whole)}
+    for name, act in {(name, match[1]) for name in names for match in re.finditer(rf"{re.escape(name)}([{_HAN}]{{2}})", _plain(text))}:
+        if (name, act) not in acts and any(act == other for _, other in acts):
+            return True
     for line in text.splitlines():
-        if match := re.fullmatch(rf"{_FIELD}\s*(\S.*)", _plain(line).strip()):
-            values = fields.get(match[1])
-            if values and not any((not match[2] or match[2] == side) and value.startswith(_bare(match[3])) for side, value in values):
+        for sentence in [line.replace("|", " ")] if "|" in line else re.split(r"(?<=[。；;！!？?])", line):
+            said = _marks(_plain(sentence), names)
+            if len(set(said)) < 2 or not names & set(said):
+                continue
+            if names >= set(said):
+                # Persons alone: who did it to whom stands within one clause.
+                clauses = [_marks(part, names) for part in re.split(r"[，,]", _plain(sentence)) if re.search(r"[向给由从替将把对]|被(?!告)", part)]
+                if any(len(set(part)) > 1 and not any(r.sure and _together(part, r, names) for r in records) for part in clauses):
+                    return True
+                continue
+            if not any(r.sure and _together(said, r, names) for r in records):
                 return True
     return False
+
+
+def _together(said, source, names):
+    if source.grid:
+        row = [mark for _, value in source.grid for mark in _marks(value, names) or [value]]
+        return set(said) <= set(row)
+    for place in (source.line, source.record, f"{source.section}\n{source.record}", f"{source.title}\n{source.section}\n{source.record}"):
+        here = _marks(place, names)
+        if not set(said) <= set(here):
+            continue
+        # One person and one record: nothing can be confused. Otherwise they stand in one clause, or are all of them.
+        if len(set(here) & names) == 1 == len(set(here) - names) or said == here:
+            return True
+        for clause in re.split(r"[，,；;。！!？?\n]", place):
+            part = _marks(clause, names)
+            if any(part[i:i + len(said)] == said for i in range(len(part))):
+                return True
+        return False
+    return False
+
+
+def _misnamed(text, records):
+    """Whether the draft gives a role or a field to somebody, or a value, that no such role or field of an original has."""
+    wholes, names = {r.whole for r in records}, _persons(text, records)
+    known = {pair for whole in wholes for pair in _roles(whole, names)}
+    known |= {(title, value) for r in records for title, value in r.grid if re.fullmatch(_ROLE, title)}
+    labels = {label for label, _ in known}
+    # 出借人(甲方): who a side is stands beside its field.
+    sides = [{match[1], match[2]} for whole in wholes for match in re.finditer(_FIELD, whole, re.M) if match[2]]
+    # 张三向李四支付 makes 张三 the payer, without the word 付款人.
+    paid = {side for r in records if r.sure for f in r.facts for side in _names(f.parties)}
+    lines, header = [], ""
+    for line in text.splitlines():
+        header = (header or line) if "|" in line else ""
+        if header and header != line:
+            # A table names a role in its heading, or in the first of two cells.
+            titles, row = ([_plain(cell).strip() for cell in amount_binding._cells(part)] for part in (header, line))
+            lines += [f"{title}:{value}" for title, value in zip(titles, row) if re.fullmatch(_ROLE, title) and value]
+            lines += [":".join(row)] * (len(row) == 2 and bool(re.fullmatch(_ROLE, row[0])))
+        else:
+            lines.append(line)
+    for line in map(_plain, lines):
+        for match in re.finditer(_FIELD, line):
+            if match[2] and {match[1], match[2]} not in sides and any({match[1], match[2]} & pair for pair in sides):
+                return True
+        for label, value in _roles(line, names):
+            values = {held for other, held in known if other == label}
+            if values:
+                # A longer value of the original may be quoted in part, but 陈立 is not 陈立新.
+                if not any(held == value or held.startswith(value) and not re.match(rf"[{_HAN}\w]", held[len(value):])
+                           or value.startswith(held) and not re.match(rf"[{_HAN}\w]", value[len(held):]) for held in values):
+                    return True
+            elif value in names and re.fullmatch(_ROLE, label) and not _NEUTRAL.search(label) and label not in labels and not (
+                    (side := re.fullmatch(r"(?:实际)?([付收])款[人方]", label)) and (side[1], value) in paid):
+                return True
+    return False
+
+
+# A number that is neither an amount with its unit, nor a date, nor a number of a document or an account.
+_LOOSE = re.compile(r"(?<![A-Za-z0-9.,/-])([+-]?\d[\d,]*(?:\.\d+)?)(?![\d.,]*\d)\s*(%|(?:个月|个|年|月|天|日|周|期|次|笔|份|人|户|套|台|件|张|倍|成|小时|分钟|平方|吨|公斤|千克|米|条|项|名|折)|)(?![A-Za-z-])")
+# 合同001, 001号合同: the number of a record. Whose amount it is, the strict reader compares.
+_RECORD = re.compile(r"(?:合同|协议|收据|凭证|发票|订单|单据|流水|案|编|单|票)号?$|字第$")
+_NUMBERED = re.compile(r"\s*号?的?\s*(?:合同|协议|收据|凭证|发票|订单|单据|流水)")
+_UNIT_TITLE = re.compile(r"元|[A-Z]{3}|[$€£¥￥]")
+_PAGE = re.compile(r"第\s*\d+\s*(?:页|行|张幻灯片)|\[\d+\]|(?<=\()\d+(?=\))")
+
+
+@functools.lru_cache(maxsize=4096)
+def _loose(text):
+    """[(number, its measure, the word beside it)]"""
+    # What the strict reader takes for an amount, 金额(元)=12 included, is compared there.
+    held = {f.value for f in amount_binding.assertions(text)[1] if f.value is not None and f.currency}
+    text, found = _DATE.sub(" ", _PAGE.sub(" ", _without_amounts(_IDENTIFIER.sub(" ", re.sub(r"[*_]+", "", text))))), []
+    for match in _LOOSE.finditer(text):
+        if held and Decimal(match[1].replace(",", "")) in held:
+            continue
+        before = re.search(rf"([{_HAN}]*)[^{_HAN}\w]*$", re.sub(r"(?:[为是共达约计]|合计)*[\s:|]*$", "", text[:match.start()]))[1]
+        if not match[2] and (_RECORD.search(before) or _NUMBERED.match(text, match.end())):
+            continue
+        found.append((match[1].replace(",", "").lstrip("+"), match[2], re.sub(r"^(?:合同|协议|约定|规定|其中|以及|另有|并且?|[本该其])+(?=.)", "", before)))
+    return found
+
+
+def _unnumbered(text, title, records):
+    """Whether a number without a unit, or with a measure such as 个月 or %, is not in the original under the same words."""
+    header = ""
+    for line in text.splitlines():
+        header = (header or line) if "|" in line else ""
+        if header and header != line:
+            if _loose_cells(header, line, title + "\n" + text, records):
+                return True
+        elif any(_loose_words(_plain(part).strip(), title + "\n" + text, records) for part in re.split(r"(?<=[。；;！!？?])", line)):
+            return True
+    return False
+
+
+def _loose_words(sentence, text, records):
+    if not (mine := _loose(sentence)) or any(r.sure and _bare(sentence) in _own(r) for r in records):
+        return False
+    # 001在甲地签署。 is what the original says of 合同001.
+    if any(r.sure and own.endswith(_bare(sentence)) and _RECORD.fullmatch(own.removesuffix(_bare(sentence))) for r in records for own in _own(r)):
+        return False
+    wanted = frozenset(amount for amount in _amounts(amount_binding.assertions(sentence)[1]) if amount[0])
+    for r in records:
+        if not r.sure or not wanted <= r.amounts:
+            continue
+        if r.grid:
+            # One value stands for the whole row only where the row has no second one.
+            values = [value for _, value in r.grid if re.fullmatch(r"[+-]?\d[\d,]*(?:\.\d+)?%?", value)]
+            told = (len(values) == 1 == len(mine) and values[0].replace(",", "").rstrip("%") == mine[0][0]
+                    and _covered(sentence, r.record + "\n" + "\n".join(title for title, _ in r.grid)))
+        else:
+            here, record = set(_loose(r.record)), r.title + "\n" + r.record
+            told = here.issuperset(mine) and (bool(wanted) or _covered(sentence, record) and _ordered(sentence, record))
+        if told and _unit_told(mine, r, text):
+            return False
+    return True
+
+
+def _unit_told(mine, source, text):
+    """A bare number passes without a unit only where the original has none."""
+    return all(measure for _, measure, _ in mine) or all(unit in _plain(text).upper().replace(" ", "") for unit in source.units)
+
+
+def _loose_cells(header, line, text, records):
+    # Without a border, a row whose first cell is empty begins with the bar that ends it.
+    if line.lstrip().startswith("|") and not header.lstrip().startswith("|"):
+        line = "|" + line
+    cells = [(_bare(a), _bare(b)) for a, b in zip(amount_binding._cells(header), amount_binding._cells(line))]
+    # Under 价款(元), or beside a currency column, it is an amount with its unit.
+    held = {f.value for f in amount_binding.assertions(f"{header}\n{re.sub('[^|]+', '---', header.strip())}\n{line}")[1] if f.value is not None and f.currency}
+    cells = [(a, b) for a, b in cells if not (re.fullmatch(r"[+-]?\d[\d,]*(?:\.\d+)?", b) and Decimal(b.replace(",", "")) in held)]
+    numbers = [(a, b) for a, b in cells if not _UNIT_TITLE.search(a) and not _RECORD.search(a) and re.fullmatch(r"[+-]?\d[\d,]*(?:\.\d+)?%?", b)]
+    if not numbers:
+        return len(cells) == 2 and any(measure for _, measure, _ in _loose(cells[1][1])) and not any(r.grid and set(cells) <= set(r.grid) for r in records) and _loose_words(":".join(b for _, b in cells), text, records)
+    for r in records:
+        if not r.sure:
+            continue
+        if r.grid and all(not b or (a, b) in r.grid or not _LAYOUT.sub("", a) and b in {value for _, value in r.grid} for a, b in cells):
+            plain = [(b, "", "") for _, b in numbers if not b.endswith("%")]
+            if not plain or _unit_told(plain, r, text):
+                return False
+        elif not r.grid and len(cells) == 2 and re.sub(r"\s|:", "", r.line).strip("。") == "".join(b for _, b in cells):
+            return not _unit_told([(numbers[0][1], "", "")], r, text)
+    return True
 
 
 def _general(line, title, records):
@@ -576,14 +796,14 @@ def _other_section(line, sentence, records):
 
 def unsettled(text, title, records):
     """None when the draft puts something beside an amount that the originals put elsewhere. Otherwise The draft without the lines whose every amount is settled. All other words stay with the strict comparison."""
-    if _misplaced(text, title, records):
+    if _misplaced(text, title, records) or _misnamed(text, records) or _regrouped(text, records) or _unnumbered(text, title, records):
         return None
     # An original that corrects an amount, or says that one is missing, is left to the strict comparison as a whole.
     # 币种 as the title of a column corrects nothing.
     if any(_CHANGED.search(re.sub(r"币种(?=\s*(?:[|,]|$))", "", _without_amounts(_plain(source.line)).strip())) or amount_binding._NO_VALUE.search(_plain(source.line))
            or any(f.revision for f in source.facts) for source in records):
         return text
-    if not records or _contradicts(text, records) or _CHANGED.search(_without_amounts(_plain(text))):
+    if not records or _CHANGED.search(_without_amounts(_plain(text))):
         return text
     kept, above, before, header, asked = [], [], [], None, ""
     for line in text.splitlines():
