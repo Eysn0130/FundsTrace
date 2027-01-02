@@ -131,7 +131,7 @@ def test_v87_rebuild_keeps_every_support_and_the_same_lower_bound(client, databa
     mirror_pairs.ensure(cid)
     assert not mirror_pairs.stale(cid)
     assert db.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
-        {"policy": "ledger-mirror-pairs-v99"}]
+        {"policy": "ledger-mirror-pairs-v100"}]
     _check(client, cid, "500.00", positions, 1, 3)
     _, restored = export_import(client, cid)
     account_identity.ensure_all()

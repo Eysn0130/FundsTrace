@@ -113,6 +113,10 @@
     } else if(message.type==='cases-changed') void loadCases();
     else if(message.type==='algorithm')applyShortcut(message);
   });
+  // An answer given here changes the sums of every page.
+  root.addEventListener('funds:possible-pairs-answered',event=>{
+    if(binding && event.detail?.caseId===binding.caseId) void request('data-changed').catch(()=>showStats());
+  });
   const originalLoad=loadCases;
   loadCases=async function(){
     capture();const before=analysisContext();
