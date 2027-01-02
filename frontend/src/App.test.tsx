@@ -793,6 +793,15 @@ describe('FundsTrace case workspace', () => {
     expect(cleanup).toHaveBeenLastCalledWith('1', false, expect.any(AbortSignal));
   });
 
+  it('says of a withdrawn import that it no longer counts', async () => {
+    const api = fakeApi(); api.imports = async id => ({ case_id: id, items: [session({ stage: 'done', withdrawn: true }), session({ import_id: 'c'.repeat(32), stage: 'done' })] });
+    render(<App api={api} />);
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    fireEvent.click(within(screen.getByRole('main')).getByRole('button', { name: '导入记录' }));
+    expect(await screen.findAllByText(/已撤回或已被替换，不再计入/)).toHaveLength(1);
+    expect(screen.getAllByText(/ · 已完成/)).toHaveLength(1);
+  });
+
   it('routes legacy import records to the same-case G6 surface', async () => {
     const api = fakeApi(); api.imports = async id => ({ case_id: id, items: [session({ surface: 'legacy' })] });
     const repreview = vi.spyOn(api, 'repreview'); const commit = vi.spyOn(api, 'commit'); const navigate = vi.fn();

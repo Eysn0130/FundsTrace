@@ -307,7 +307,8 @@ else {
           const options = { type: state === 'cancelled' ? 'info' : 'warning', title: 'FundsTrace 下载', message: state === 'cancelled' ? '下载已取消，文件未保存。' : '下载未完成，请重新导出并选择保存位置。' };
           void (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
         });
-        // Do not setSavePath: Electron presents the normal Save dialog.
+        // Do not setSavePath: Electron presents the normal Save dialog. Without a title it shows the internal address.
+        item.setSaveDialogOptions({ title: '保存文件', defaultPath: item.getFilename() });
       });
       let menuReady = false;
       const windowContents = win => shells.get(win)?.contents;

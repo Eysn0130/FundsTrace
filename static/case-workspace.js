@@ -11,7 +11,22 @@
     const count = value => new Intl.NumberFormat('zh-CN').format(value || 0);
     const active = binding => !!binding && options.isCurrent(binding);
     const deletionLocked = () => pending?.view === 'delete' && !pending.committed;
-    const capture = () => { context = { ...options.context() }; summary = { ...options.readSummary() }; };
+    const capture = () => {
+      const shown = context; context = { ...options.context() };
+      const waiting = shown && shown.caseId === context.caseId && shown.generation === context.generation ? summary.waiting : null;
+      summary = { ...options.readSummary(), waiting };
+    };
+    // The same split of confirmed and open payments as the case list shows. The count stands until it is read.
+    function readWaiting() {
+      if (!options.caseCertainty || !context?.caseId) return;
+      const read = context;
+      Promise.resolve(options.caseCertainty(read.caseId)).then(certainty => {
+        if (context?.caseId !== read.caseId || context.generation !== read.generation) return;
+        const { confirmed, open } = certainty || {};
+        summary.waiting = confirmed && open?.cnt ? { confirmed: confirmed.cnt, open: open.cnt } : null;
+        refresh();
+      }).catch(() => { /* The count alone stays. */ });
+    }
     // A large package can take tens of minutes in one request. Show the time spent so it never reads as stalled.
     const now = options.now || (() => Date.now());
     let elapsedTimer = null;
@@ -33,7 +48,8 @@
       else dialog.removeAttribute('data-capture-locked');
       $('caseClose').disabled = $('caseCloseFooter').disabled = deletionLocked();
       $('caseContext').textContent = `当前案件：${summary.name || '未选择案件'} · 画布：${summary.canvasName || '默认画布'}`;
-      const flows = summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔`;
+      const flows = summary.waiting ? `流水 ${count(summary.waiting.confirmed)} 笔、待认定 ${count(summary.waiting.open)} 笔`
+        : summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔`;
       $('caseCounts').textContent = `${flows} · 账户 ${count(summary.accounts)} 个`;
       $('caseHome').hidden = view !== 'home';
       $('caseHomeFooter').hidden = view !== 'home';
@@ -93,7 +109,7 @@
       trigger = button || trigger;
       if (!pending && phase === 'done' && !result) home();
       if (!context || view === 'home') capture();
-      refresh();
+      refresh(); readWaiting();
       if (!dialog.open) dialog.showModal();
     }
     function close() { if (!deletionLocked() && dialog.open) dialog.close(); }

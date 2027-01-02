@@ -36,6 +36,7 @@ const analysisMethods = {
 const resultOrder = Object.keys(analysisMethods);
 let caseId = null, lastResults = null, lastRun = null;
 let caseGeneration = 0, analysisRequest = 0, caseLoadRequest = 0, statsRequest = 0, resultRevision = 0;
+let shownEmpty = false; // The case had no rows when its figures were last read.
 let analysisPhase = 'loading', casesLoading = false, reportPending = false, confirmation = null;
 const narrowAnalysis = window.matchMedia?.('(max-width: 820px)');
 let configOpen = null, invalidField = null;
@@ -276,7 +277,9 @@ async function showStats() {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = stats;
     $('#caseStats').textContent = `流水 ${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`;
-    if (!lastRun && analysisPhase !== 'running' && String(stats.flows) === '0') clearResults('当前案件暂无已导入流水');
+    const empty = String(stats.flows) === '0';
+    if (!lastRun && analysisPhase !== 'running' && (empty || shownEmpty)) clearResults(empty ? '当前案件暂无已导入流水' : '尚未运行分析');
+    shownEmpty = empty;
     syncResultScope();
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
@@ -556,7 +559,7 @@ async function generateAnalysisReport() {
     if (!response.ok) throw new Error(await responseError(response));
     const blob = await response.blob(); if (!current()) return;
     const link = document.createElement('a'), url = URL.createObjectURL(blob);
-    link.href = url; link.download = `资金分析报告_案件${run.caseId}.html`; link.click();
+    link.href = url; link.download = `${caseName.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').slice(0, 60)}_资金分析报告.html`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     $('#reportStatus').textContent = '';
     publishAnalysisFeedback(feedback, 'success', '报告已生成，已发起 HTML 文件下载。');

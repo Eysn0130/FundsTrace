@@ -9067,7 +9067,7 @@ function renderSuggestions(rows) {
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
       : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
-        ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
+        ? `本案没有${role === 'source' ? '付款方' : '收款方'}的本方账簿，或其中没有可核实的本笔记录。` : '当前范围没有相应流水。';
     const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'
       ? review.recorded_destination_absence : null;
     const scoped = absence && anchorScope.has(String(selection.data.anchor.id)) ? `<section>
@@ -10813,6 +10813,13 @@ function installExportWorkspace(options) {
     context: context ? { ...context } : null, dialogOpen: dialog.open }) };
 }
 
+// A saved file carries the name of its case, and of its canvas where that is not the default one.
+function exportFileName(kind, context, suffix = '') {
+  const plain = value => String(value || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/[. ]+$/, '').slice(0, 60);
+  const name = plain(state.cases?.find(item => String(item.id) === String(context.caseId))?.name) || `案件${context.caseId}`;
+  const canvas = context.canvasId ? `_${plain(state.canvasName) || `画布${context.canvasId}`}` : '';
+  return `${name}_${kind}${canvas}${suffix}`;
+}
 function downloadBlob(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -10922,6 +10929,7 @@ function installCaseWorkspace() {
     importCase: file => { const data = new FormData(); data.append('file', file);
       return caseRequest('/api/cases/import', { method: 'POST', body: data }); },
     caseStats: id => caseRequest(`/api/stats?case_id=${id}`),
+    caseCertainty: id => caseRequest(`/api/v1/cases/${id}/stats`).then(stats => stats?.certainty),
     deleteCase: async id => {
       if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite({caseId:id})) throw new Error('流水导入尚未结束，请先核对');
       if (window.FundsAccountActions?.blocked({caseId:id})) throw new Error('账户操作尚未确认，请先核对后再删除案件');
@@ -11741,7 +11749,7 @@ function bindUI() {
       if (!task.isCurrent()) return;
       const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}${membership?`&membership_digest=${encodeURIComponent(membership)}`:''}`);
       const blob = await exportResponse(response, task.isCurrent, context);
-      if (blob && task.isCurrent()) downloadBlob(blob, `资金追踪流水_案件${context.caseId}_画布${context.canvasId || 0}.xlsx`);
+      if (blob && task.isCurrent()) downloadBlob(blob, `${exportFileName('资金追踪流水', context)}.xlsx`);
       return;
     }
     const graph = state.graph, view = state.graphView, revision = view.revision, layoutRevision = layoutSequence;
@@ -11749,7 +11757,7 @@ function bindUI() {
       && revision === view.revision && layoutRevision === layoutSequence;
     const assertGraph = () => { if (task.isCurrent() && !current()) throw new Error('图谱已变化，请重新导出'); return current(); };
     const suffix = view.visibleIds ? `_邻域${graph.getNodes().length}-${state.lastGraph.nodes.length}` : '';
-    const filename = `资金图谱_案件${context.caseId}${suffix}`;
+    const filename = exportFileName('资金图谱', context, suffix);
     if (format === 'html') {
       task.setPhase('generating');
       const snapshot = await window.__collectSnapshot();

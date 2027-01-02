@@ -577,6 +577,9 @@ it('shows a retry for an unavailable runtime without counting model work during 
   const retry = await screen.findByRole('button', { name: '重新判断第 2 列' }, { timeout: 3000 });
   expect(retry.closest('tr')).toBe(row(columns[1]));
   expect(retry.closest('td')?.dataset.reason).toBe('model_not_enabled');
+  // Nothing will finish by itself without the models.
+  expect(retry.closest('td')?.textContent).toContain('判断模型未启用，请改选');
+  expect(screen.queryByText(/尚未查完/)).toBeNull();
   expect(screen.queryByText(/正在识别/)).toBeNull();
 });
 
