@@ -462,6 +462,8 @@ from .cases import ServiceError
 #      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
 #      or a balance for no payment. It reads known headings in pinyin, whole
 #      (duifangzhanghao) or by initials (DFZH) where the cells bear them out.
+#      It reads 操作时间 beside 交易日期 where every row proves it, and names the
+#      clocks that stay open.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

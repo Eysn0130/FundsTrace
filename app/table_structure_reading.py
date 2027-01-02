@@ -1779,6 +1779,11 @@ def pinyin_headings():
     return VERSION >= 39 and _since(39)
 
 
+def other_clocks():
+    """Whether a full time beside a payment's day is read where the table proves it, and named where not (table_other_clocks)."""
+    return VERSION >= 39 and _since(39)
+
+
 def listed_notes():
     """Whether a line without a payment closes on listed wording only, and then anywhere in the table."""
     return VERSION >= 39 and _since(39)

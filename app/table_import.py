@@ -44,7 +44,7 @@ from . import original_currency, reversal_spelling, table_quotes, table_row_doub
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement, table_pinyin_headings, table_unseen_headings
+from . import identity_complement, table_other_clocks, table_pinyin_headings, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
     CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, luhn as _luhn, masked as _masked_number, spelling_key as _spelling_key,
@@ -3818,6 +3818,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             table_unseen_headings.leave_untold_sides(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.leave_numbers_of_others(headers, sys.modules[__name__], found, region_rows, dated)
             table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
+            if table_structure_reading.other_clocks() and found.get("trade_time"):
+                table_other_clocks.adopt(sys.modules[__name__], headers, found, dated)
+                table_other_clocks.beside(sys.modules[__name__], headers, found, dated()[:200])
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.expanded_headings() and (
@@ -21092,7 +21095,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         from . import two_ended_reversals
     words_beside = {} if amount_sign_overrides is None and table_structure_reading.words_beside() else None
     # {(member, header row, column, heading): {a flag no rule reads: (as first written, the user's word for it, its rows)}}
-    seen_flags, seen_parties, first_headers = {}, {}, {}
+    seen_flags, seen_parties, seen_clocks, first_headers = {}, {}, {}, {}
 
     def first_header(headers):
         """The first header row of this member that reads as this one does: a header printed again heads one column."""
@@ -22431,6 +22434,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                     found["suggested"] = {"use": "account", "numbers": suggested[1]}
                             found["rows"] += 1
                             found["waiting"] += any(cell["role"] == "party" and cell["column"] == column + 1 for cell in asked)
+                if disposition == "accepted" and result is not None and not result.get("trade_time_utc"):
+                    table_other_clocks.count(sys.modules[__name__], row, row_money_candidates, result["trade_time"],
+                                             lambda: (sheet["path"], first_header(headers), headers), seen_clocks)
                 if adopted and adopted["direction"]:
                     outcome = (kept.get(("direction", adopted["direction"])) or read_row(money_row, adopted["direction"]))[0]
                     result, disposition, reason, parsed_details = outcome
@@ -23837,6 +23843,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         _identity_balance_alert(plan, identity_rows)
     if seen_flags:
         _open_flags(seen_flags, plan)
+    if seen_clocks:
+        table_other_clocks.note(plan, seen_clocks)
     for (path, header_row, column, heading), found in sorted(seen_parties.items()):
         document = next((item for item in plan["documents"] if item["member_path"] == path), None)
         if document is not None and (found["waiting"] or found["use"]):
