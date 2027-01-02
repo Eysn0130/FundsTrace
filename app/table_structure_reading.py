@@ -127,8 +127,10 @@ import unicodedata
 # v37 recognizes equivalent printed reversals without reclassifying
 # charges for a reversal. Fixed bank layouts record the sign reader.
 # v38 preserves bank roles beside remarks and excludes service footers and transaction currencies from titles.
+# v39: a balance word beside a kind of posting in one cell (账户存款余额) opens a book without a payment.
 # v39 accepts a complete numeric offset or Z on a minute without inventing seconds. 交易时间戳 and its kin go before the posting
 # day beside them, a line of dashes or 查询无结果 is no payment, and a list whose quoted cells end in tabs keeps its commas.
+# 单位：某某公司 above a table names whose book it is, and no unit of the amounts.
 VERSION = 39
 POLICY = "table-structure-reading-v39"
 SESSION_KEY = "_table_structure_reading"
@@ -387,12 +389,27 @@ def minute_offsets():
     return VERSION >= 39 and (not _PARSING.get() or _since(39))
 
 
+def names_whose_book():
+    """单位：某某公司 above a table names whose book it is, and no unit of the amounts."""
+    return _since(39)
+
+
 def open_fixed_currencies():
     """A currency nobody knows keeps no payment of a fixed bank layout out either."""
     return _since(39)
 
 
+def balance_beside_posting():
+    """A balance word beside a kind of posting in one cell (账户存款余额, 承前存款) tells a balance line from a payment."""
+    return _since(39)
+
+
 def payment_time_first():
+    return _since(39)
+
+
+def clocks_left_out():
+    """A dash under a column of clocks (业务时刻) is a clock not written, and the column stays one of clocks."""
     return _since(39)
 
 
@@ -748,8 +765,11 @@ def detail(notes):
                       separators=(",", ":"), default=str)
 
 
+_GAPS = re.compile(r"\s+")
+
+
 def plain(text):
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+    return _GAPS.sub("", unicodedata.normalize("NFKC", text or ""))
 
 
 # F3 own account above the header ----------------------------------------
@@ -1599,10 +1619,20 @@ def _leaf_kinds(leaves):
     return {number for number, kind in enumerate(_LEAF_KINDS) if kind.intersection(leaves)}
 
 
+@functools.lru_cache(4096)
+def _party_words(text, _expanded):
+    """Whether a cell's text names a party, and whether it is a plain party label."""
+    return _names_party(label := plain(text)), label in _PARTY_LEAVES
+
+
 def party_upper_row(row, lower, text):
     """Whether a row holds a cell naming a party and the next row plain party labels."""
-    return (any(_names_party(plain(text(cell))) for cell in row or ())
-            and any(plain(text(cell)) in _PARTY_LEAVES for cell in lower or ()))
+    def words(cells, which):
+        # No such label is written in ASCII, and long words are judged without being kept.
+        return any((_party_words if len(said) <= 64 else _party_words.__wrapped__)(said, expanded)[which]
+                   for cell in cells or () if not (said := text(cell)).isascii())
+    expanded = expanded_headings()
+    return words(row, 0) and words(lower, 1)
 
 
 def party_header(upper, lower, upper_row, merges, text):

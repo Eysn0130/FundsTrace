@@ -49,6 +49,16 @@ def state(case_id):
     return "settled" if why is None else "pending" if why == "pending" else "failed"
 
 
+# What a path search says beside its amounts, in the words of the report: no comparison stands behind them, whether it
+# still runs or broke off.
+UNSETTLED = "各份流水的比对没有完成，笔数和金额尚未确认"
+
+
+def notice(case_id):
+    """``UNSETTLED`` while the case's figures are not final (the exports of one book may count twice), else ""."""
+    return "" if state(case_id) == "settled" else UNSETTLED
+
+
 class _OpenAmounts(dict):
     """Open currency exposures. Two booked currencies can share one global payment."""
 

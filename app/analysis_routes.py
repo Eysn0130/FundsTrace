@@ -8,7 +8,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from . import (
-    analytics, case_derivation, db, evidence_resolution, analysis_snapshot, event_resolution, funds_projection, transaction_time)
+    analytics, case_derivation, confirmed_totals, db, evidence_resolution, analysis_snapshot, event_resolution, funds_projection, transaction_time)
 from .money import money_decimal, wire_money
 
 router = APIRouter(prefix="/api/analysis", tags=["analysis"])
@@ -109,6 +109,8 @@ def trace_paths(body: PathsIn):
         result = evidence_resolution.decorate_analysis(body.case_id, analytics.trace_paths(body.case_id, body.src, body.dst,
                                                 max_hops=body.max_hops, max_paths=body.max_paths,
                                                 order=body.order))
+        if unsettled := confirmed_totals.notice(body.case_id):
+            result["notice"] = unsettled
         result["statistics_policy"] = funds_projection.SELECTION_POLICY
         return wire_money({**result, "analysis_revision": revision, "case_event_summary": event_resolution.summary(body.case_id)})
 

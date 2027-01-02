@@ -17,6 +17,7 @@ import pytest
 from openpyxl import Workbook
 
 from app import db, table_import, table_structure_reading
+from package_formats import uncelled
 
 HEAD = ["交易流水号", "交易时间", "付款账号", "收款账号", "交易金额", "交易余额"]
 
@@ -184,7 +185,7 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
     assert package.status_code == 200, package.text
     with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
         meta = json.loads(archive.read("meta.json"))
-        assert (meta["format"], meta["layers"]) == (10, ["readings"])
+        assert uncelled(meta) == (10, ["readings"])
     restored = client.post("/api/cases/import", files={"file": ("reading.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     [source] = db.q_raw("select source_id, readings_json from import_sources where case_id=?", [restored.json()["case_id"]])
