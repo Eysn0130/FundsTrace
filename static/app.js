@@ -10184,7 +10184,8 @@ async function openContextRecord(id, button) {
 
 /* The answer a counted row takes: which way it moved, or whether it counts. It is given at the row that asks, which
  * may be another one of the same table, and holds for every row that goes by it, in that row's currency alone. */
-const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' } };
+const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' },
+  date: { title: '交易日期' } };
 
 function rowQuestionMarkup(question) {
   const names = ROW_ANSWERS[question?.field];
@@ -10192,10 +10193,12 @@ function rowQuestionMarkup(question) {
   const unit = question.currency ? `${question.currency} 记录` : '', name = `原第 ${question.source_row} 行${unit ? ` · ${unit}` : ''}${names.title}`;
   const covers = question.covers ? `，同表另有 ${fmtCount(question.covers)} 行${unit ? ` ${unit}` : ''}随本行认定` : '';
   const standing = question.value == null && names[question.counted_as] ? `暂按${names[question.counted_as]}计入` : '';
+  // Each day a file prints is offered with the row that prints it.
+  const printed = question.days?.map(row => `${row.day}：${row.filename} 原第 ${row.source_row} 行`).join('；') || '';
   return `<section class="context-compare" aria-label="${esc(names.title)}认定">
     <label>${esc(name)} <select id="ctxRowAnswer"><option value="">待定</option>
-      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value])}</option>`).join('')}</select></label>
-    <p id="ctxRowAnswerStatus" role="status">${esc((standing + covers).replace(/^，/, ''))}</p></section>`;
+      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value] ?? value)}</option>`).join('')}</select></label>
+    <p id="ctxRowAnswerStatus" role="status">${esc((standing + covers).replace(/^，/, '') || printed)}</p></section>`;
 }
 
 function bindRowQuestion(selection, question, current) {
@@ -10214,7 +10217,8 @@ async function answerRowQuestion(selection, question, choice) {
   try {
     const started = await api(`${imports}${question.source_id}/answers`, { method: 'POST', ...jsonOpts({ answers: [
       { member_path: question.member_path, source_row: question.source_row, field: question.field, value: choice.value || null }] }) });
-    for (let delay = 150; ; delay = Math.min(delay * 1.5, 2000)) {
+    // An answer that no original has to be read again for stands already.
+    for (let delay = 150; started.started !== false; delay = Math.min(delay * 1.5, 2000)) {
       const job = await api(imports + started.import_id);
       if (job.stage === 'done') break;
       if (job.stage === 'error') throw Object.assign(new Error(job.error || '认定未能写入，原记录未改动'), { status: 409 });

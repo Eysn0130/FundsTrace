@@ -1,0 +1,172 @@
+"""The day of a payment that two files of one account print a day apart, where the balances prove neither: the user chooses it.
+Synthetic rows only."""
+from decimal import Decimal
+
+import pytest
+
+from app import account_identity, db, event_resolution, evidence_resolution, posting_days, source_ledger
+from test_mirror_pending_groups import export_import
+from test_ordinary_role_headers import _commit, preview
+from test_posting_days import ACCOUNT, CARD, DAY, _at, _book, _count, _rows
+
+EARLY, LATE = "2024-03-22", "2024-03-23"
+
+
+def _both(extra=()):
+    """The two prints of one book, with a payment of the 22nd that the second dates on the 23rd."""
+    asked = _at(22, "23:59:59")
+    rows = _rows([(asked, Decimal("44.40"), "出"), *extra, (_at(25, "10:00:00"), Decimal("12.00"), "出"), (_at(29, "10:00:00"), Decimal("13.00"), "出")])
+    return _book(CARD, rows), _book(ACCOUNT, [(at + DAY if at == asked else at, *rest) for at, *rest in rows]), len(rows)
+
+
+def _settled():
+    assert account_identity.wait_idle(60)
+
+
+def _bring(client, case, raw):
+    found = _commit(client, case, preview(client, case, raw))
+    _settled()
+    return found
+
+
+def _shown(client, case, amount="44.40"):
+    """The days on which a payment of this amount counts in the list; its other print stays listed as folded."""
+    rows = [row for row in client.get(f"/api/v1/cases/{case}/flows", params={"page_size": 200}).raise_for_status().json()["items"] if row["amount"] == amount]
+    assert len(rows) == db.q_raw("select count(*) n from effective_flows where case_id=? and amount=?", [case, amount])[0]["n"]
+    return [row["trade_time"][:10] for row in rows if row["same_side_role"] != "folded"]
+
+
+def _listed(client, case):
+    return client.get(f"/api/v1/cases/{case}/date-questions").raise_for_status().json()["items"]
+
+
+def _say(client, case, item, value, place=None):
+    row = place or item
+    return client.post(f"/api/v1/cases/{case}/imports/{row['source_id']}/answers", json={"answers": [
+        {"member_path": row["member_path"], "source_row": row["source_row"], "field": "date", "value": value}]})
+
+
+def _open(case):
+    return [item["field"] for item in source_ledger.open_questions(case)]
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["as made", "turned"])
+def test_the_user_chooses_the_day_and_takes_it_back(client, make_case, order):
+    early, late, count = _both()
+    case = make_case("the day")
+    for raw in (early, late)[::order]:
+        _bring(client, case, raw)
+    [item] = _listed(client, case)
+    assert (item["value"], item["counted_as"], item["amount"], item["clock"]) == (None, EARLY, "44.40", "23:59:59")
+    assert [(row["day"], row["answerable"]) for row in item["days"]] == [(EARLY, True), (LATE, True)]
+    assert len({row["source_id"] for row in item["days"]}) == 2
+    assert "交易日期待判定" in source_ledger.question_export_note(case)
+    stats = lambda: client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()
+    before = stats()
+    assert before["date_rows"] == {"waiting": 1, "answered": 0}
+    for value, day in ((LATE, LATE), (EARLY, EARLY), (LATE, LATE), (None, EARLY)):
+        _say(client, case, item, value).raise_for_status()
+        [item] = _listed(client, case)
+        assert (item["value"], item["counted_as"]) == (value, day)
+        assert _shown(client, case) == [day] and _count(client, case) == count
+        assert _open(case) == ([] if value else ["date"])
+        now = stats()
+        assert now["date_rows"] == {"waiting": int(value is None), "answered": int(value is not None)}
+        assert now["amount_totals"] == before["amount_totals"] and now["funds"] == before["funds"]
+        # One answer is kept, at the row that prints its day.
+        assert [told["value"] for found in posting_days.answers(case).values() for told in found] == ([value] if value else [])
+    assert _say(client, case, item, "2024-03-24").status_code == 409
+    assert _say(client, case, item, "23 March").status_code == 422
+
+
+def _withdraw(client, case, found):
+    client.delete(f"/api/v1/cases/{case}/sources/{found['import_id']}/operation", params={"expected_batch_id": str(found["batch_id"])}).raise_for_status()
+    _settled()
+
+
+def _asked(client, make_case, name, extra=()):
+    early, late, count = _both(extra)
+    case = make_case(name)
+    first, second = (_bring(client, case, raw) for raw in (early, late))
+    [item] = _listed(client, case)
+    return case, first, second, item, count, (early, late)
+
+
+def test_the_answer_survives_a_clean_rebuild_and_a_package_and_can_be_changed_there(client, make_case):
+    case, _, _, item, count, _ = _asked(client, make_case, "kept")
+    _say(client, case, item, LATE).raise_for_status()
+    with db.case_transaction(case):
+        evidence_resolution.rebuild(case)
+        event_resolution.rebuild(case, force_full=True)
+    _settled()
+    assert _shown(client, case) == [LATE] and not _open(case)
+    _, restored = export_import(client, case)
+    _settled()
+    restored = int(restored)
+    for value, day in ((None, EARLY), (LATE, LATE), (EARLY, EARLY)):
+        [item] = _listed(client, restored)
+        assert (item["value"], item["counted_as"]) == ((LATE, LATE) if value is None else (None, EARLY) if value == LATE else (LATE, LATE))
+        assert _shown(client, restored) == [item["counted_as"]] and _count(client, restored) == count
+        _say(client, restored, item, value).raise_for_status()
+        assert _shown(client, restored) == [day]
+    assert _shown(client, case) == [LATE]
+
+
+def test_the_question_is_open_again_once_the_file_of_the_day_chosen_is_gone(client, make_case):
+    case, _, second, item, count, (_, late) = _asked(client, make_case, "withdrawn")
+    _say(client, case, item, LATE).raise_for_status()
+    _withdraw(client, case, second)
+    assert _shown(client, case) == [EARLY] and _count(client, case) == count and not _listed(client, case) and not _open(case)
+    _bring(client, case, late)   # The same file once more states the day, not what was said of the former one.
+    [item] = _listed(client, case)
+    assert item["value"] is None and _open(case) == ["date"] and _count(client, case) == count
+
+
+def test_the_answer_stands_when_the_other_file_is_withdrawn_and_comes_back(client, make_case):
+    case, first, _, item, count, (early, _) = _asked(client, make_case, "other withdrawn")
+    _say(client, case, item, LATE).raise_for_status()
+    _withdraw(client, case, first)
+    assert _shown(client, case) == [LATE] and _count(client, case) == count
+    _bring(client, case, early)
+    [item] = _listed(client, case)
+    assert (item["value"], item["counted_as"]) == (LATE, LATE) and _count(client, case) == count
+
+
+def test_the_card_of_the_record_and_the_canvas_ask_and_follow_the_answer(client, make_case):
+    case, _, _, item, _, _ = _asked(client, make_case, "card")
+    db.x("insert into tracked_flows(case_id,canvas_id,flow_id) select case_id,0,id from flows where case_id=? on conflict do nothing", [case])
+
+    def dots():
+        return [edge["direction_question"]["count"] for edge in client.get("/api/graph", params={"case_id": case}).json()["edges"] if edge.get("direction_question")]
+
+    def card(flow):
+        review = client.get(f"/api/context/{flow}", params={"case_id": case, "review": True}).raise_for_status().json()["review"]["token"]
+        return client.get(f"/api/context/{flow}/record/{flow}", params={"case_id": case}, headers={"X-FundsTrace-Review": review}).raise_for_status().json()
+
+    flows = [row["id"] for row in db.q_raw("select id from flows where case_id=? and amount=44.40 order by trade_time", [case])]
+    assert dots() == [1]
+    for flow in flows:   # Either print of the payment opens the question, with both original rows.
+        shown = card(flow)
+        assert EARLY in shown["message"] and LATE in shown["message"]
+        asked = shown["question"]
+        assert (asked["field"], asked["value"], asked["candidates"]) == ("date", None, [EARLY, LATE])
+        assert [(row["day"], row["source_row"]) for row in asked["days"]] == [(row["day"], row["source_row"]) for row in item["days"]]
+    _say(client, case, asked, LATE).raise_for_status()
+    assert not dots()
+    shown = card(flows[1])
+    assert shown["question"]["value"] == LATE and "按你的认定" in shown["message"]
+    _say(client, case, shown["question"], None).raise_for_status()
+    assert dots() == [1]
+
+
+def test_balances_that_come_to_prove_a_day_go_before_what_was_said(client, make_case):
+    """A third print of the book lists a payment of the 23rd that closes with the later day alone."""
+    early, late, count = _both()
+    between = [(_at(23, "08:00:00"), Decimal("5.00"), "出")]
+    full_early, full_late, more = _both(between)
+    case = make_case("proven later")
+    for raw in (full_early, full_late):
+        _bring(client, case, raw)
+    assert not _listed(client, case) and not _open(case)
+    shown = _shown(client, case)
+    assert shown == [EARLY] and _count(client, case) == more

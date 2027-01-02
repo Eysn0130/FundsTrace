@@ -254,7 +254,8 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
       write(signal, combined => answerRowDirections(caseId, sourceId, body, combined));
     Object.defineProperty(client, 'answerRowDirections', { enumerable: true, get: () => !canWrite || canWrite() ? answer : undefined });
   }
-  const { currencyQuestions, answerImport } = transport;
+  const { currencyQuestions, dateQuestions, answerImport } = transport;
+  if (dateQuestions) client.dateQuestions = signal => run(signal, combined => dateQuestions(caseId, combined));
   if (currencyQuestions) client.currencyQuestions = signal => run(signal, combined => currencyQuestions(caseId, combined));
   if (answerImport) {
     const answer: FundsPanelSessionV1['client']['answerImport'] = (sourceId, body, signal) =>

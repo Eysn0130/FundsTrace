@@ -232,6 +232,8 @@ class CaseStats(ContractModel):
     counted_rows: int = Field(default=0, exclude_if=lambda count: not count)
     # The accounts of files that ask for the currency of their rows, and those the user answered for.
     currency_files: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The payments two prints date a day apart whose day is asked, and those the user gave one.
+    date_rows: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
     # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
     # file with payments while their books are being compared or could not be.
     unjudged_files: int = Field(default=0, exclude_if=lambda count: not count)
@@ -1127,6 +1129,35 @@ class CurrencyQuestionList(ContractModel):
     case_id: Identifier
     currencies: list[str]
     items: list[CurrencyQuestion]
+
+
+class DatedRow(ContractModel):
+    """A row that prints one of the days of a payment."""
+    day: str
+    filename: str
+    source_id: str
+    member_path: str
+    source_row: int
+    answerable: bool
+
+
+class DateQuestion(ContractModel):
+    """A payment two prints of its account date a day apart: the row an answer names, the day it counts on and the one given."""
+    source_id: str
+    member_path: str
+    source_row: int
+    account: str
+    amount: Amount | None
+    currency: str
+    clock: str
+    counted_as: str
+    value: str | None
+    days: list[DatedRow]
+
+
+class DateQuestionList(ContractModel):
+    case_id: Identifier
+    items: list[DateQuestion]
 
 
 class ImportAnswer(ContractModel):

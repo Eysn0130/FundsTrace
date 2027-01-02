@@ -5247,27 +5247,34 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         if idle := [each for each, *_ in answers if each in notes]:
             for table in ("same_side_decision_members", "same_side_decisions"):
                 db.x(f"delete from {table} where case_id=? and decision_id in (select unnest(?::varchar[]))", [case_id, idle])
-        from . import account_identity, account_keys, case_reversals, counterparty_copies, evidence_resolution
+        from . import account_identity
         # Which records of a ledger state one leg goes by the answers too: that is read again, and what was read stands until then.
         told = db.q_raw("""select 1 from ledger_leg_folds
             where case_id=? and flow_id in (select unnest(?::bigint[])) limit 1""", [case_id, sorted(members)])
         if told:
             account_identity.read_again(case_id)
-        if typed := counterparty_copies.typed(case_id):
-            # The end that typed evidence names was set aside for the party the copies name: read again.
-            evidence_resolution.rebuild(case_id)
-        if typed or case_reversals.concerned(case_id):
-            # Which records are one payment decides which original a reversal of another file takes back.
-            from . import event_resolution
-            event_resolution.rebuild(case_id, force_full=typed)
-        else:
-            rebuild(case_id)
-            if counterparty_copies.follow_folds(case_id):
-                account_keys.refresh(case_id)
-            mirror_pairs.rebuild(case_id)
+        after_answer(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group_key, "verdict": verdict, "analysis_revision": revision}
+
+
+def after_answer(case_id):
+    """Inside the write of an answer that changes which record of a payment stands for it, or which records are one: derive
+    what follows from it."""
+    from . import account_keys, case_reversals, counterparty_copies, evidence_resolution, mirror_pairs
+    if typed := counterparty_copies.typed(case_id):
+        # The end that typed evidence names was set aside for the party the copies name: read again.
+        evidence_resolution.rebuild(case_id)
+    if typed or case_reversals.concerned(case_id):
+        # Which records are one payment decides which original a reversal of another file takes back.
+        from . import event_resolution
+        event_resolution.rebuild(case_id, force_full=typed)
+    else:
+        rebuild(case_id)
+        if counterparty_copies.follow_folds(case_id):
+            account_keys.refresh(case_id)
+        mirror_pairs.rebuild(case_id)
 
 
 def _sides(rows, left, right):

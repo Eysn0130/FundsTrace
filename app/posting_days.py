@@ -13,18 +13,23 @@ with both, any other clock          the earlier one is shown, and asked
 with neither                        the earlier one is shown, and asked
 ==================================  =======================================================================
 
+What the user says (``services.import_answers``) chooses the day where the balances leave both, never against them. It is
+kept at the row that prints the day chosen: once that file is withdrawn the question is open again.
+
 Only rows whose day both prints write alike are neighbours here. Rows that follow each other with two days each are
 settled together: they all take the one day or the other. 00:00:00 and 23:59:59 are no clock, so they choose no day.
 Both records keep the day their file prints; only which of them stands for the payment is decided."""
 from collections import defaultdict
-from datetime import time, timedelta
+from datetime import date, time, timedelta
 from itertools import groupby
 
 from . import db
 
+FIELD = "date"
+
 DAY = timedelta(days=1)
 NO_CLOCK, EVENING = (time(0), time(23, 59, 59)), time(21)
-CHAIN, LATE, OPEN = "chain", "evening", "open"
+CHAIN, LATE, OPEN, SAID = "chain", "evening", "open", "said"
 
 
 def _in_chain(rows):
@@ -98,7 +103,7 @@ def settle(case_id, folds, rank):
             asked[book][kept] = moments, before, first["balance"]
         elif len(found) > 1 and len(moments) == 1:
             agreed[book].append((moments[0], before, first["balance"], kept))
-    chosen, told = {}, []
+    chosen, told, said = {}, [], answers(case_id)
     for book, shifted in asked.items():
         early, late = (_closing([*agreed[book], *((moments[side], before, after, kept) for kept, (moments, before, after) in shifted.items())],
                                 shifted.keys()) for side in (0, 1))
@@ -112,6 +117,11 @@ def settle(case_id, folds, rank):
                 why = OPEN if side and evening else CHAIN
             else:
                 why = OPEN
+            if why in (OPEN, LATE) and (told_day := [item for flow_id in classes[kept] for item in said.get(flow_id, ())]):
+                day = max(told_day, key=lambda item: item["at"])["value"]
+                if found := [moment for moment in moments if f"{moment:%Y-%m-%d}" == day]:
+                    chosen[kept] = found[0], SAID
+                    continue
             chosen[kept] = moments[side], why
     order = rank(sorted({flow_id for kept in chosen for flow_id in classes[kept]}))
     moved = {}
@@ -136,7 +146,115 @@ def questions(case_id, flow_ids=None):
         order by l.source_id,i.record_no""", [case_id, *[None if flow_ids is None else sorted(flow_ids)] * 2, case_id])
 
 
-_WHY = {CHAIN: "余额只与这一天前后相接", LATE: "两天的余额都能相接，深夜的交易由银行次日入账，按较早的一天", OPEN: "余额不能定出是哪一天，待核对"}
+def valid_answer(value):
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def answers(case_id):
+    """``{flow: [the days the user said its payment has]}``, at the records whose rows print them, as ``import_answers.told`` lists them."""
+    from .services import import_answers
+    told = {(row["source_id"], row["record_no"]): row for row in import_answers.told(case_id, FIELD)}
+    found = defaultdict(list)
+    for row in db.q_raw("""select source_id,source_row,flow_id from flow_sources where case_id=? and (source_id,source_row) in
+            (select (unnest(?::varchar[]),unnest(?::bigint[])))""", [case_id, *map(list, zip(*told))]) if told else ():
+        found[row["flow_id"]].append(told[row["source_id"], row["source_row"]])
+    return found
+
+
+def _prints(case_id, whys, flow_ids=None):
+    """``{the record shown: its payment's active rows}`` of those told ``whys``: first the rows of the record shown, each with
+    its ``day``, file and whether an answer can be kept there (``open``: not in one whose original is gone)."""
+    found = defaultdict(list)
+    for row in db.q_raw("""with asked as (select * from posting_days where case_id=$case and list_contains($whys,why)),
+            members as (select flow_id shown,flow_id,why from asked union select flow_id,other_id,why from asked
+                union select a.flow_id,d.flow_id,a.why from asked a join same_side_folds d on d.case_id=$case and d.kept_id=a.flow_id)
+        select m.shown,m.why,m.flow_id,l.source_id,i.record_no,i.member_path,i.source_row,p.filename,strftime(f.trade_time,'%Y-%m-%d') as day,
+            f.trade_time as stamp,f.amount,f.currency,f.self_account own,(s.import_id is null or s.stage='done' and s.source_state='retained') as open
+        from members m join flows f on f.case_id=$case and f.id=m.flow_id join flow_sources l on l.case_id=$case and l.flow_id=m.flow_id
+        join import_source_operations op on op.case_id=l.case_id and op.source_id=l.source_id and op.active
+        join import_sources p on p.case_id=l.case_id and p.source_id=l.source_id
+        join import_records i on i.case_id=l.case_id and i.source_id=l.source_id and i.record_no=l.source_row
+        left join import_sessions s on s.case_id=l.case_id and s.import_id=l.source_id
+        where $flows is null or m.shown in (select shown from members where list_contains($flows::bigint[],flow_id))
+        order by m.shown,m.flow_id<>m.shown,l.source_id,i.record_no""",
+                        {"case": case_id, "whys": list(whys), "flows": None if flow_ids is None else sorted(map(int, flow_ids))}):
+        found[row["shown"]].append(row)
+    return found
+
+
+def _said_at(rows, told):
+    """The rows of one payment that hold an answer, the newest first."""
+    held = {(item["source_id"], item["record_no"]): item["at"] for row in rows for item in told.get(row["flow_id"], ())}
+    return sorted((row for row in rows if (row["source_id"], row["record_no"]) in held),
+                  key=lambda row: held[row["source_id"], row["record_no"]], reverse=True)
+
+
+def _asked(rows, told):
+    """The question of one payment, or its answer: the row that stands for it, and the rows that print either day."""
+    days = {}
+    for row in rows:   # A row at which an answer can be kept goes before one of a restored package.
+        if row["day"] not in days or row["open"] and not days[row["day"]]["open"]:
+            days[row["day"]] = row
+    lead = next(iter(_said_at(rows, told)), None) if rows[0]["why"] == SAID else None
+    lead = lead or next((row for row in rows if row["open"]), rows[0])
+    place = ("source_id", "member_path", "source_row")
+    return {**{key: lead[key] for key in place}, "value": rows[0]["day"] if rows[0]["why"] == SAID else None, "counted_as": rows[0]["day"],
+            "days": [{"day": day, "filename": row["filename"], "answerable": row["open"], **{key: row[key] for key in place}} for day, row in sorted(days.items())]}
+
+
+def question_of(case_id, flow_id):
+    """What the card of this record asks or was told of its day, as ``import_answers.question_of`` states a question."""
+    for rows in _prints(case_id, (OPEN, SAID), [flow_id]).values():
+        found = _asked(rows, answers(case_id))
+        return {**found, "field": FIELD, "candidates": [item["day"] for item in found["days"] if item["answerable"]], "covers": 0, "currency": None}
+    return None
+
+
+def listed(case_id):
+    """The payments that ask for their day, then those the user gave one."""
+    told = answers(case_id)
+    found = [{**_asked(rows, told), "amount": rows[0]["amount"], "currency": rows[0]["currency"], "account": rows[0]["own"],
+              "clock": f"{rows[0]['stamp']:%H:%M:%S}"} for rows in _prints(case_id, (OPEN, SAID)).values()]
+    return sorted(found, key=lambda item: (item["value"] is not None, item["counted_as"], item["clock"]))
+
+
+def counts(case_id):
+    """``{waiting, answered}`` of ``listed``, None where there is neither."""
+    [row] = db.q_raw("""select count(*) filter (where why=?) waiting,count(*) filter (where why=?) answered from posting_days
+        where case_id=?""", [OPEN, SAID, case_id])
+    return row if row["waiting"] or row["answered"] else None
+
+
+def kept_at(case_id, source_id, member_path, source_row, value):
+    """``{source: {(member, row): day or None}}``: where an answer given at this row is kept, and what it takes back there; None
+    where nothing is asked. It stands at a row that prints the day chosen, and the payment holds no other."""
+    asked = [row["flow_id"] for row in db.q_raw("""select l.flow_id from flow_sources l join import_records i on i.case_id=l.case_id and i.source_id=l.source_id
+        and i.record_no=l.source_row where i.case_id=? and i.source_id=? and i.member_path=? and i.source_row=?""", [case_id, source_id, member_path, source_row])]
+    here, told = (source_id, member_path, source_row), answers(case_id)
+    for rows in _prints(case_id, (OPEN, LATE, SAID), asked).values() if asked else ():
+        changed = defaultdict(dict)
+        for row in _said_at(rows, told):
+            changed[row["source_id"]][row["member_path"], row["source_row"]] = None
+        if value is not None:
+            found = [row for row in rows if row["day"] == value and row["open"]]
+            if not found:
+                return None
+            row = min(found, key=lambda row: (row["source_id"], row["member_path"], row["source_row"]) != here)
+            changed[row["source_id"]][row["member_path"], row["source_row"]] = value
+        return dict(changed)
+    return None
+
+
+def answered(case_id):
+    """Choose the days anew after an answer given or taken back."""
+    from . import same_side_pairs
+    same_side_pairs.after_answer(case_id)
+
+
+_WHY = {SAID: "按你的认定", CHAIN: "余额只与这一天前后相接", LATE: "两天的余额都能相接，深夜的交易由银行次日入账，按较早的一天", OPEN: "余额不能定出是哪一天，待核对"}
 
 
 def note(case_id, flow_id):

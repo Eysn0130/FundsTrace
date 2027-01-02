@@ -10,6 +10,7 @@ nothing in the import, is kept and is read by ``told``. All stand in one list of
 details of the row it was given at (``FIELD``), so that a case package holds it.
 """
 from contextlib import contextmanager
+import importlib
 import json
 from typing import Callable, NamedTuple
 
@@ -29,20 +30,23 @@ class Field(NamedTuple):
     valid: Callable        # (value) -> bool, never asked about None
     may_answer: Callable   # (case_id, source_id, member_path, source_row) -> bool, asked before an answer is stored
     derive: Callable = None  # (case_id), in the same write once an answer is stored or taken back: what follows from it
+    # (case_id, source_id, member_path, source_row, value) -> {source_id: {(member_path, source_row): value or None}}, where
+    # the answer is kept if not at the row it is given at, and what it takes back; None where this row takes none.
+    kept_at: Callable = None
 
 
 FIELDS = {}   # {field: Field} beside those of READ_AGAIN
 
 
-def _currency(name):
-    """The field of ``assumed_currency``, which itself reads the answers of this module."""
+def _of(module, name):
+    """A function of a module that itself reads the answers of this one."""
     def call(*args):
-        from app import assumed_currency
-        return getattr(assumed_currency, name)(*args)
+        return getattr(importlib.import_module(f"app.{module}"), name)(*args)
     return call
 
 
-FIELDS["currency"] = Field(_currency("valid_answer"), _currency("may_answer"), _currency("answered"))
+FIELDS["currency"] = Field(*(_of("assumed_currency", name) for name in ("valid_answer", "may_answer", "answered")))
+FIELDS["date"] = Field(_of("posting_days", "valid_answer"), None, _of("posting_days", "answered"), _of("posting_days", "kept_at"))
 
 
 @contextmanager
@@ -76,25 +80,47 @@ def answer(case_id, source_id, items, accounts=None):
     if field == STATUS:
         return _answer_status(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     with _write_of(case_id, FIELDS[field]):
-        _, request = import_row_direction_answer.original(case_id, source_id)
-        given = {(item["member_path"], item["source_row"]): item["value"] for item in items}
-        kept = [item for item in request.get(import_column_decision.ROWS, ())
-                if item.get("field", DIRECTION) != field or (item["member_path"], item["source_row"]) not in given]
-        if any(value is not None and not FIELDS[field].may_answer(case_id, source_id, *place) for place, value in given.items()):
-            raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
-        kept += [{"member_path": path, "source_row": row, "field": field, "value": value, "at": import_row_direction_answer.now()}
-                 for (path, row), value in sorted(given.items()) if value is not None]
-        request.pop(import_column_decision.ROWS, None)
-        if kept:
-            request[import_column_decision.ROWS] = kept
-        db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
-             [json.dumps(request, ensure_ascii=False, separators=(",", ":")), case_id, source_id])
-        write(case_id, source_id, request, given)
+        given, stored = {(item["member_path"], item["source_row"]): item["value"] for item in items}, {}
+        if FIELDS[field].kept_at is None:
+            stored[source_id] = given
+        for place, value in given.items():
+            changed = None if FIELDS[field].kept_at is None else FIELDS[field].kept_at(case_id, source_id, *place, value)
+            if changed is None and (FIELDS[field].kept_at or value is not None and not FIELDS[field].may_answer(case_id, source_id, *place)):
+                raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            for source, rows in (changed or {}).items():
+                stored.setdefault(source, {}).update(rows)
+        for source, rows in sorted(stored.items()):
+            _store(case_id, source, field, rows)
         if FIELDS[field].derive is not None:
             FIELDS[field].derive(case_id)
         from app import analysis_snapshot
         analysis_snapshot.invalidate(case_id)
     return {"case_id": str(case_id), "import_id": source_id, "started": False}
+
+
+def _store(case_id, source_id, field, given):
+    """Keep these answers of a field with their import and at their rows; None takes one back. A source that came with a case
+    package has no import: its rows alone hold them."""
+    from app.table_cancellation_links import active_support_sql
+    if db.q_raw(f"""select 1 from import_sources p where p.case_id=? and p.source_id=? and {active_support_sql('p')}
+            and not exists(select 1 from import_sessions s where s.case_id=p.case_id and s.import_id=p.source_id)""", [case_id, source_id]):
+        said = {place: [item for item in json.loads(details.get(FIELD) or "[]") if item["field"] != field]
+                for place, (_, details) in _status_rows(case_id, source_id, given.keys()).items()}
+        for place, value in given.items():
+            if value is not None:
+                said[place].append({"field": field, "value": value, "at": import_row_direction_answer.now()})
+        return _note(case_id, source_id, said)
+    _, request = import_row_direction_answer.original(case_id, source_id)
+    kept = [item for item in request.get(import_column_decision.ROWS, ())
+            if item.get("field", DIRECTION) != field or (item["member_path"], item["source_row"]) not in given]
+    kept += [{"member_path": path, "source_row": row, "field": field, "value": value, "at": import_row_direction_answer.now()}
+             for (path, row), value in sorted(given.items()) if value is not None]
+    request.pop(import_column_decision.ROWS, None)
+    if kept:
+        request[import_column_decision.ROWS] = kept
+    db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
+         [json.dumps(request, ensure_ascii=False, separators=(",", ":")), case_id, source_id])
+    write(case_id, source_id, request, given)
 
 
 def account_choice(details):
@@ -188,7 +214,8 @@ def question_of(case_id, flow_id):
         return {"source_id": row["source_id"], "member_path": place[0], "source_row": place[1], **found,
                 "counted_as": lead.get("way"), "covers": max(0, len(booked) - bool(lead)) if found["field"] == DIRECTION else 0,
                 "currency": lead["currency"] if lead.get("currencies", 1) > 1 else None}
-    return None
+    from app import posting_days
+    return posting_days.question_of(case_id, flow_id)
 
 
 def _asks(disposition, details):
@@ -305,6 +332,11 @@ def write(case_id, source_id, request, places=()):
     for item in request.get(import_column_decision.ROWS, ()):
         if item.get("field", DIRECTION) != DIRECTION:
             stated.setdefault((item["member_path"], item["source_row"]), []).append({key: item[key] for key in ("field", "value", "at")})
+    _note(case_id, source_id, stated)
+
+
+def _note(case_id, source_id, stated):
+    """Put ``{place: its answers}`` into the details of the rows."""
     for (path, row), items in stated.items():
         for record in db.q_raw("""select record_no,details_json from import_records where case_id=? and source_id=? and member_path=?
                 and source_row=?""", [case_id, source_id, path, row]):
