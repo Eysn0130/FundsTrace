@@ -1,0 +1,104 @@
+"""Checks that hardly any row meets answer early: each early answer equals the whole check, written out again here."""
+import datetime as dt
+import random
+import re
+import unicodedata
+import unittest
+from contextlib import nullcontext
+
+from app import table_import as ti
+from app import table_structure_reading as sr
+from app import unit_captions, unit_statement_reading
+
+WORDS = ["", " ", "合计", "本页合计", " 小計：", "总计", "累计金额", "转账合计", "7月份货款合计", "计算机", "会计费", "对方信息", "對方", "对手方", "交易对方 账户",
+         "客户", "本人", "户名", "账号", "帐号", " 帐 户 ", "卡号/账号", "行号", "开户行", "对方-帐户_号", "ＡＢＣ 帐号", "Amount (CNY)", "万元", "人民币元",
+         "（万元）", "单位：万元", "USD 000s", "'000", "BOB000", "SYN-000000012", "千元", "K", "百万", "￥", "1,234.50", "-5.00", "2026-01-02",
+         "2026-01-02 03:04:05", "2026-02-30 03:04:05", "2026年1月2日", "20260102", "合成对手", "x" * 70, "对方" + "户" * 70, "\u3000户名\u3000", "⾔计", "計"]
+
+
+def words(seed=0, count=4000):
+    chance = random.Random(seed)
+    letters = "合计計小总累对方手端账帐户号名行单位万千元人民币 　-_:：()（）0123456789.,aUSDk"
+    yield from WORDS
+    for _ in range(count):
+        yield "".join(chance.choice(letters) for _ in range(chance.randint(0, 9)))
+
+
+def rows(seed=1, count=3000):
+    chance, texts = random.Random(seed), list(words(seed, 400))
+    odd = [None, 5, 1.5, True, dt.datetime(2026, 1, 2), ti._WorkbookValue("合计"), ti._WorkbookValue("户名", formula=True, stored="1"),
+           ti._WorkbookValue("", invalid_type=True)]
+    for _ in range(count):
+        yield [chance.choice(odd) if chance.random() < .05 else chance.choice(texts) for _ in range(chance.randint(0, 6))]
+
+
+class EarlyAnswers(unittest.TestCase):
+    def versions(self):
+        yield sr.reading(True)
+        yield sr.reading(5)
+        yield nullcontext()
+
+    def test_headings_are_compared_as_before(self):
+        def whole(value):
+            value = re.sub(r"[\s_\-]+", "", unicodedata.normalize("NFKC", str(value)).strip().lower())
+            return value.replace("帐", "账") if "帐" in value and sr.exported_codes() else value
+        class Other(str):
+            def __str__(self):
+                return "another"
+        for version in self.versions():
+            with version:
+                for text in [*words(), None, 5, 5.0, True, Other("户名")]:
+                    self.assertEqual(ti._norm(text), whole(text))
+
+    def test_total_words_are_found_as_before(self):
+        fields = {"trade_time": [{"index": 0}], "amount": [{"index": 2}]}
+        def whole(row, says):
+            return next((ti._text(cell) for index, cell in enumerate(row) if index not in {0, 2} and says(ti._text(cell))), None)
+        for version in self.versions():
+            with version:
+                for row in rows():
+                    for says in (sr.total_cell, sr.running_total_cell, sr.kind_total_cell, sr.plain_total_cell):
+                        self.assertEqual(ti._total_word_cell(row, fields, says), whole(row, says), row)
+
+    def test_party_headings_are_found_as_before(self):
+        self.assertFalse([label for label in (*sr._KNOWN_GROUPS, *sr._PARTY_LEAVES) if label.isascii()])
+        for version in self.versions():
+            with version:
+                lines = list(rows())
+                for row, lower in zip(lines, lines[1:]):
+                    self.assertIs(sr.party_upper_row(row, lower, ti._text), any(
+                        sr._names_party(sr.plain(ti._text(cell))) for cell in row) and any(sr.plain(ti._text(cell)) in sr._PARTY_LEAVES for cell in lower), row)
+
+    def test_units_are_read_as_before(self):
+        whole = unit_captions._word.__wrapped__
+        for version in (unit_statement_reading.VERSION, 2, 8):
+            token = unit_statement_reading._VERSION.set(version)
+            try:
+                for off in (False, True):
+                    with ti.historical_cell_reading(off):
+                        for text in words():
+                            for stated in (False, True):
+                                self.assertEqual(unit_captions.word(text, stated), whole(text, stated, None, None), text)
+            finally:
+                unit_statement_reading._VERSION.reset(token)
+
+    def test_present_cells_are_told_as_before(self):
+        for row in rows():
+            for cell in row:
+                typed = isinstance(cell, ti._WorkbookValue) and (cell.formula or cell.invalid_type)
+                self.assertEqual(bool(ti._cell_present(cell)), bool(typed or ti._text(cell)))
+
+    def test_a_clock_of_the_window_is_the_clock_of_the_cell(self):
+        texts = [text for text in words() if text]
+        lines = [[text] for text in texts[:200]]
+        alone = [ti._time(text) for text, in lines]
+        token = ti._WINDOW.set([{}, {}])
+        try:
+            ti._prime_window(lines, 0, {"trade_time": [{"index": 0}]})
+            self.assertEqual([ti._time(text) for text, in lines], alone)
+        finally:
+            ti._WINDOW.reset(token)
+
+
+if __name__ == "__main__":
+    unittest.main()
