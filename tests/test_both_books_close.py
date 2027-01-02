@@ -151,7 +151,8 @@ def test_a_number_other_transfers_prove_names_the_book(client, make_case, day):
     of = [(c, "2041-03-01 09:00:00", "110.00"), (d, "2041-03-02 09:00:00", "120.00"), (c, f"{day} 12:00:00", "130.00")]
     books = [_whole(own, "", *((clock, "出", number, amount) for book, clock, amount in of if book == own)) for own in (c, d)]
     cid = _case(client, make_case, _a(_says(PAID, number)), _b(_says(_at(GOT, "10:00:40"), NOTE)), *books,
-                _whole(B, "", *((clock, "进", book, amount) for book, clock, amount in of)))
+                # B's two files carry one balance on: 360.00 came in before the second begins with 5000.00.
+                _whole(B, "", *((clock, "进", book, amount) for book, clock, amount in of), start="4640.00"))
     assert _rules(cid) == (["both_books", "number"] if day.endswith("3") else [])
     if day.endswith("3"):
         [end] = db.q_raw("""select e.basis from mirror_card_ends e join mirror_pairs p using (case_id,flow_id) join flows f on f.id=e.flow_id
