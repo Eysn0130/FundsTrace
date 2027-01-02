@@ -81,7 +81,8 @@ def assert_stats(client, cid, **arguments):
     revision = value.pop("analysis_revision")
     assert len(revision) == 32
     assert value.pop("event_summary") is None
-    assert_split(value.pop("certainty"), value)
+    certainty = value.pop("certainty")
+    assert_split(certainty, value)
     if expected['resolution'] is None and value.get('resolution') is not None:
         # New source-observation profiles register identity replay even when
         # this fixture supplies no typed facts. Check that registry separately;
@@ -98,6 +99,7 @@ def assert_stats(client, cid, **arguments):
     assert legacy.json() == {**{key: expected[key] for key in (
         "flows", "accounts", "batches", "funds", "amount_totals", "statistics_policy", "import_coverage", "source_ledger")},
         **({key: expected[key] for key in ('resolution', 'resolution_revision')} if expected['resolution'] is not None else {}),
+        **({"certainty": certainty} if certainty["state"] != "settled" else {}),
         "analysis_revision": revision, "event_summary": None}
     return expected
 
