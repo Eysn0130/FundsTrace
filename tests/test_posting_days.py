@@ -2,7 +2,7 @@
 two. Which day is shown follows from the balances, in either order of import. Synthetic rows only."""
 from datetime import datetime, timedelta
 from decimal import Decimal
-from itertools import permutations
+from itertools import chain, permutations, repeat
 
 import pytest
 
@@ -81,7 +81,7 @@ def _settled(monkeypatch, stamps, agreed):
     for copy, stamp in enumerate(stamps):
         rows.append({"id": 1 + copy, "own": "AB"[copy], "stamp": stamp, "amount": 10, "balance": 90, "currency": "CNY", "paid": True})
         folds.append((1 + copy, 2))
-    answers = iter(([{"kept": 2}], [{"own": "A"}, {"own": "B"}], rows, []))
+    answers = chain(([{"kept": 2}], [{"own": "A"}, {"own": "B"}], rows), repeat([]))
     monkeypatch.setattr(posting_days.db, "q_raw", lambda *_: next(answers))
     kept, [(shown, other, why)] = posting_days.settle(1, folds, lambda ids: {flow: 0 for flow in ids})
     assert dict(kept)[1] == dict(kept)[2] == shown and {shown, other} == {1, 2} and len(kept) == len(folds)

@@ -619,6 +619,16 @@
               }
             ]
           },
+          "date_rows": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrencyFiles"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "event_summary": {
             "anyOf": [
               {
@@ -2056,6 +2066,147 @@
           "items"
         ],
         "title": "CurrencyQuestionList",
+        "type": "object"
+      },
+      "DateQuestion": {
+        "additionalProperties": false,
+        "description": "A payment two prints of its account date a day apart: the row an answer names, the day it counts on and the one given.",
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "clock": {
+            "title": "Clock",
+            "type": "string"
+          },
+          "counted_as": {
+            "title": "Counted As",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DatedRow"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "source_id",
+          "member_path",
+          "source_row",
+          "account",
+          "amount",
+          "currency",
+          "clock",
+          "counted_as",
+          "value",
+          "days"
+        ],
+        "title": "DateQuestion",
+        "type": "object"
+      },
+      "DateQuestionList": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DateQuestion"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "items"
+        ],
+        "title": "DateQuestionList",
+        "type": "object"
+      },
+      "DatedRow": {
+        "additionalProperties": false,
+        "description": "A row that prints one of the days of a payment.",
+        "properties": {
+          "answerable": {
+            "title": "Answerable",
+            "type": "boolean"
+          },
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "filename",
+          "source_id",
+          "member_path",
+          "source_row",
+          "answerable"
+        ],
+        "title": "DatedRow",
         "type": "object"
       },
       "DecisionEnded": {
@@ -15470,6 +15621,110 @@
           }
         },
         "summary": "Currency Questions",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/date-questions": {
+      "get": {
+        "description": "The payments two prints of one account date a day apart, whose day nothing proves, the answered among them.",
+        "operationId": "v1_date_questions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DateQuestionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Date Questions",
         "tags": [
           "v1"
         ]

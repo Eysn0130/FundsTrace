@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
 from . import canvas_investigation, canvas_totals, counterparty, db, evidence_resolution, event_resolution
-from . import funds_projection, source_ledger, time_precision, transaction_time
+from . import funds_projection, posting_days, source_ledger, time_precision, transaction_time
 
 log = logging.getLogger(__name__)
 
@@ -212,7 +212,7 @@ class _Playback:
             from _funds_ranked left join (select id,_terminal_own,_terminal_direction,_terminal_kind
                 from ({counterparty.terminal_records("select * from _funds_ranked")}) t) using(id) order by id""", [*bounds, *params, *bounds, sorted(possible)])
         self.undrawn = funds_projection.undrawn_records(
-            body.case_id, body.canvas_id, f"select f.* from effective_visible_flows f where true{condition}", bounds)
+            body.case_id, body.canvas_id, f"select f.* from {posting_days.dated(body.case_id, 'effective_visible_flows')} f where true{condition}", bounds)
         inside = {row["id"] for row in self.records if row["_in_window"]}
         observed = [row for row in rows if row["id"] in inside]
         # The clocks a point is compared with; it is refused where they are several.

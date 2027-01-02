@@ -127,6 +127,18 @@ test('the question takes an answer that names its row, its currency and the rows
   assert.equal(context.rowQuestionMarkup(undefined), '');
 });
 
+test('two files that date a payment a day apart leave the day to be chosen, which waits for no import', async () => {
+  const date = { source_id: 's1', member_path: 'table.csv', source_row: 4, field: 'date', value: null, candidates: ['2024-03-22', '2024-03-23'],
+    counted_as: '2024-03-22', covers: 0, currency: null, days: [{ day: '2024-03-22', filename: '甲.csv', source_row: 4 }, { day: '2024-03-23', filename: '乙.csv', source_row: 9 }] };
+  const done = answering(path => (path.endsWith('/answers') ? { import_id: 's1', started: false } : { stage: 'gone' }));
+  const markup = done.context.rowQuestionMarkup(date);
+  for (const words of ['原第 4 行交易日期', '>2024-03-22<', '>2024-03-23<', '2024-03-22：甲.csv 原第 4 行；2024-03-23：乙.csv 原第 9 行']) assert.ok(markup.includes(words), markup);
+  done.choice.value = '2024-03-23';
+  await done.context.answerRowQuestion({ context: { caseId: 3 } }, date, done.choice);
+  assert.deepEqual(JSON.parse(JSON.stringify(done.calls)), [['/api/v1/cases/3/imports/s1/answers', { answers: [
+    { member_path: 'table.csv', source_row: 4, field: 'date', value: '2024-03-23' }] }], 'close', 'graph', 'rows', 'release']);
+});
+
 test('an answer is written, waited for and redrawn; one the server refuses leaves the question as it stood', async () => {
   const done = answering(path => (path.endsWith('/answers') ? { import_id: 'n1' } : { stage: 'done' }));
   await done.context.answerRowQuestion({ context: { caseId: 3 } }, asks, done.choice);

@@ -220,8 +220,9 @@ def _load(body, *, drawing=False):
     also those with one end only. Path research walks relations and reads two-ended ones."""
     # A bounded full canvas is necessary before mirror matching: filtering first
     # could turn a later ledger mirror into a second transaction.
-    rows = db.q_raw("""
-        select f.* from effective_flows f
+    from . import posting_days
+    rows = db.q_raw(f"""
+        select f.* from {posting_days.dated(body.case_id, "effective_flows")} f
         join tracked_flows t on t.flow_id=f.id and t.case_id=f.case_id
         where f.case_id=? and t.canvas_id=? order by f.trade_time, f.id limit ?
     """, [body.case_id, body.canvas_id, MAX_FLOWS + 1])

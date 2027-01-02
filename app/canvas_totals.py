@@ -6,7 +6,7 @@ chooses the records and ``funds_projection`` adds them up, by the same facts for
 from collections import defaultdict
 from decimal import Decimal, localcontext
 
-from . import db, funds_projection, transaction_time
+from . import db, funds_projection, posting_days, transaction_time
 from .counterparty import leaf_source
 
 # Each record beside the payment it was identified as; a record identified as none is absent.
@@ -22,9 +22,10 @@ def records(case_id, canvas_id=None):
     """``(sql, params)``: the records counted on a canvas, or in the whole case where ``canvas_id`` is None.
 
     A counterparty known by name only is keyed by its leaf under the own account (F37)."""
+    flows = posting_days.dated(case_id, "effective_flows")
     if canvas_id is None:
-        return leaf_source("select f.* from effective_flows f where f.case_id=?"), [case_id]
-    return leaf_source("""select f.* from effective_flows f join tracked_flows t
+        return leaf_source(f"select f.* from {flows} f where f.case_id=?"), [case_id]
+    return leaf_source(f"""select f.* from {flows} f join tracked_flows t
         on t.case_id=f.case_id and t.flow_id=f.id
         where f.case_id=? and t.canvas_id=?"""), [case_id, canvas_id]
 

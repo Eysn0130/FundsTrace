@@ -1,7 +1,12 @@
 """Every question about a row that counts, or is held, can be answered where its dot is and in the list of open rows."""
+import ast
+from pathlib import Path
+import re
+
 import pytest
 
 from app import source_ledger
+from app.services import import_answers
 from test_cross_source_support import register
 from test_row_direction_answer import source, waited
 
@@ -136,3 +141,41 @@ def test_a_row_held_as_a_balance_line_is_listed_and_settled(client, database, ma
     _answer(client, database, case, {**row, "field": "status"}, "counted")
     after = _ways(database, case)
     assert {amount: way for amount, way in after.items() if amount != "500.00"} == before and "500.00" in after
+
+
+ROOT = Path(__file__).resolve().parents[1]
+# Asked, named and counted among the open ones, but settled by no answer yet: a further original or a corrected table does.
+# "currency" has an answer for the rows of a whole file (assumed_currency), none for the one row whose own cell is unread.
+WITHOUT_AN_ANSWER = {"orientation", "party", "unit"}
+
+
+def _asked_fields():
+    """The ``field`` of every question the program can register: of a row's own, and of a module that lists its questions."""
+    found = {"account", "unit"}   # open_questions reads these two from the scope of a table as well
+    for path in (ROOT / "app").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"^def questions\(case_id", text, re.M):
+            found |= set(re.findall(r"'(\w+)' field\b", text))
+        if "table_amount_sign" not in text and path.name != "table_amount_sign.py":
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Call) and (isinstance(node.func, ast.Attribute) and node.func.attr == "question" and ast.unparse(node.func.value).endswith("table_amount_sign")
+                                               or path.name == "table_amount_sign.py" and isinstance(node.func, ast.Name) and node.func.id == "question"):
+                given = next((word.value for word in node.keywords if word.arg == "field"), ast.Constant("direction"))
+                # Of "status" if doubt else "direction" both are fields, and the condition is not.
+                ways = [given.body, given.orelse] if isinstance(given, ast.IfExp) else [given]
+                assert all(isinstance(way, ast.Constant) for way in ways), f"{path.name}:{node.lineno} names its field at run time"
+                found |= {way.value for way in ways}
+    return found
+
+
+def test_every_kind_of_question_has_a_name_and_an_answer_the_pages_offer():
+    asked = _asked_fields()
+    assert {"direction", "status", "currency", "account", "date"} <= asked
+    assert asked <= source_ledger._QUESTION_SUBJECTS.keys(), "name it, or the exports call it 原行内容"
+    answered = {*import_answers.READ_AGAIN, *import_answers.FIELDS}
+    assert asked - answered == WITHOUT_AN_ANSWER, "a question nobody can answer keeps its dot for ever"
+    offered = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "frontend/src/features").glob("*.tsx") if ".test." not in path.name)
+    assert {field for field in answered if f"field: '{field}'" not in offered} == set()
+    card = re.search(r"const ROW_ANSWERS = \{(.*?)\n?\};\n", (ROOT / "static/app.js").read_text(encoding="utf-8"), re.S).group(1)
+    assert set(re.findall(r"(\w+): \{ title:", card)) == {"direction", "status", "date"}   # What the dot of one record opens.

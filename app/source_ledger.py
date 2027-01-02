@@ -1433,7 +1433,7 @@ def _clock_window(case_id, where, params):
     """Both listings append transaction_time.window last. Adjust only that exact typed, unzoned clause."""
     if not params or not isinstance(params[-1], datetime):
         return where, params
-    from . import time_precision
+    from . import posting_days, time_precision
 
     one = params[-1]
     limits = [(one, None), (None, one)]
@@ -1446,6 +1446,7 @@ def _clock_window(case_id, where, params):
     else:
         return where, params
     inside, outside, partial = time_precision.window_adjustments(case_id, start, end)
+    posting_days.adjust_window(case_id, start, end, inside, outside, partial)
     prefix = where.removesuffix(" and " + clause)
     if partial:
         # A single total for a cut through a printed hour would assert a minute. Check the rest of the
@@ -1642,11 +1643,12 @@ def frame_rows(case_id, canvas_id, view, rows=None):
     unsettled = []
     if view is None or not rows:
         return rows, unsettled
-    from . import transaction_time, time_precision
+    from . import posting_days, transaction_time, time_precision
     clause, params, _ = transaction_time.window(view.start, view.end, "f")
+    records = posting_days.dated(case_id, "effective_visible_flows")
     if getattr(view, "until", None) is not None:
         # A playback frame holds the window's postings up to its point, as for money edges.
-        scope = "select f.* from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))"
+        scope = f"select f.* from {records} f where f.case_id=? and f.id in (select unnest(?::bigint[]))"
         unsettled = time_precision.unsettled(case_id, view.until, scope + (f" and ({clause})" if clause else ""),
                                              [case_id, [int(row["id"]) for row in rows], *params], end=view.end)
         point, point_params = transaction_time.sql_not_after(view.until, "f")
@@ -1655,7 +1657,7 @@ def frame_rows(case_id, canvas_id, view, rows=None):
     unsettled = [row for row in rows if str(row["id"]) in left_out]
     if clause:
         permitted = {str(row["id"]) for row in db.q_raw(
-            "select f.id from effective_visible_flows f where f.case_id=? and ((" + clause + ")" +
+            f"select f.id from {records} f where f.case_id=? and ((" + clause + ")" +
             (" or f.trade_time is null)" if view.include_undated else ")"), [case_id, *params])} - left_out
         rows = [row for row in rows if str(row["id"]) in permitted]
     shown = _shown(view)
@@ -1951,7 +1953,8 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
                   and (row["source_id"], row["member_path"], row["asks_at"]) in waiting)
         if row["state"] == "counted":
             fact, others = payments[row["flow_id"]]
-            if others - asking and not row.get("book"):  # a file's question leaves out what another book settles
+            # A file's question leaves out what another book settles; the day one book prints no other book tells.
+            if others - asking and not row.get("book") and row["field"] != posting_days.FIELD:
                 continue
             fact = ("currency", row["book"]) if row.get("book") else fact
         elif row["flow_id"] is not None:
@@ -2342,7 +2345,7 @@ def reversal_counts(case_id):
 
 
 _QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号",
-                      "party": "对方账号", "unit": "金额单位"}
+                      "party": "对方账号", "unit": "金额单位", "date": "交易日期"}
 
 
 def _subject(field):

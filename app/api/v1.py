@@ -19,7 +19,7 @@ from app.services import assistance, cases, imports, import_intake_queue, import
 from app import diagnostics, disk_space, evidence_resolution, foreground, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
-                     CommitStarted, CurrencyQuestionList, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
+                     CommitStarted, CurrencyQuestionList, DateQuestionList, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
@@ -803,6 +803,16 @@ def currency_questions(case_id: CaseId):
     cases.require_case(case_id)
     with db.read_lock():
         return assumed_currency.listed(int(case_id))
+
+
+@router.get("/cases/{case_id}/date-questions", response_model=DateQuestionList, operation_id="v1_date_questions")
+def date_questions(case_id: CaseId):
+    """The payments two prints of one account date a day apart, whose day nothing proves, the answered among them."""
+    from app import db, posting_days
+
+    cases.require_case(case_id)
+    with db.read_lock():
+        return {"case_id": str(case_id), "items": [{**item, "amount": cases.amount(item["amount"])} for item in posting_days.listed(int(case_id))]}
 
 
 @router.post("/cases/{case_id}/imports/{source_id}/answers", response_model=CommitStarted, operation_id="v1_answer_import")

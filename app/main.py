@@ -1256,7 +1256,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
 
     ``figures_only`` leaves out what a time window and its frames do not redraw: source postings, which
     they show none of, and the pending marks, which stay the whole canvas's."""
-    from . import canvas_totals, case_book, funds_projection, event_resolution, analysis_snapshot
+    from . import canvas_totals, posting_days, case_book, funds_projection, event_resolution, analysis_snapshot
     # A counterparty known by name only ends at a grey leaf under its own
     # account (F37): the leaf key stands for the empty side in the drawing and
     # in a view's relation filter, never in the facts.
@@ -1511,7 +1511,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     source_ledger.attach_reversal_suspects(case_id, result)
     # Tracked payments with nothing to draw are counted, never silently lost (B1); a window counts its own.
     undrawn = funds_projection.undrawn_records(
-        case_id, canvas_id, f"select f.* from effective_visible_flows f where true{windowed_sql}", windowed_params)
+        case_id, canvas_id, f"select f.* from {posting_days.dated(case_id, 'effective_visible_flows')} f where true{windowed_sql}", windowed_params)
     # Of a payment whose standing record a filter leaves out, another record may stand in the filtered view.
     result["undrawn"] = funds_projection.undrawn_summary(undrawn, [] if not undrawn or view is None or view.scope != "visible" else [
         row["id"] for row in db.q_raw(f"select f.id from ({source}) f where f.id in (select unnest(?::bigint[]))",
