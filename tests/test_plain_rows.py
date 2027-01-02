@@ -269,6 +269,29 @@ def test_a_line_that_says_a_currency_between_the_payments(read, line, column, wi
     read([*rows[:80], [""] * column + [line], *rows[80:]], headers)
 
 
+@pytest.mark.parametrize("line", ["港币流水", "（美元）", "(USD)", "[港币]", "【日元】", "币种：美元"])
+@pytest.mark.parametrize("make, headers", [(ledger, HEADERS), (common, COMMON)])
+@pytest.mark.parametrize("more", [1, 20, 51])
+def test_a_line_that_says_a_currency_and_the_heading_printed_again(read, line, make, headers, more):
+    """The heading below the line does not end what the line says of the rows after it."""
+    rows = make()
+    read([*rows[:80], [line], *rows[80:80 + more], headers, *rows[80 + more:]], headers)
+    read([*rows[:40], headers, *rows[40:80], [line], *rows[80:80 + more], headers, *rows[80 + more:]], headers)
+
+
+@pytest.mark.parametrize("second", ["备注", "用途", "附言"])
+@pytest.mark.parametrize("word", ["冲正", "撤销", "冲红", "退款", "手续费"])
+@pytest.mark.parametrize("turned", [False, True])
+def test_remarks_that_read_the_same_only_when_joined(read, second, word, turned):
+    """甲 beside 冲正；乙 and 甲；冲正 beside 乙: each cell is judged by its own heading."""
+    headers = [second if name == "备注" else name for name in COMMON]
+    at, beside, rows = headers.index("摘要"), headers.index(second), common()
+    pairs = [("甲", f"{word}；乙"), (f"甲；{word}", "乙")][::-1 if turned else 1]
+    for number, row in enumerate(rows):
+        row[at], row[beside] = (f"甲{number}款", f"乙{number}款") if number < 40 else pairs[number >= 90]
+    read(rows, headers)
+
+
 @pytest.mark.parametrize("line", ["营业机构：花呗", "本流水由系统自动生成", "本明细仅供参考", "流水到此结束", "以上为全部明细", "合计"])
 def test_a_footer_before_the_heading_is_printed_again(read, line):
     rows = ledger(220)

@@ -23,6 +23,7 @@ from . import table_structure_reading as structure
 LIMIT = 4096  # More kinds than this cost more than they save.
 TRIAL = 256   # So many rows read in full before the kinds must have paid.
 SAMPLES = 2   # So many rows of a kind are read in full before one is filled in,
+WORDS = 65536  # Answers about words remembered for one heading.
 TRIES = 8     # and after so many that taught nothing the kind is left to the full reader.
 
 # Any letters, digits and hyphens up to the last letter or hyphen belong to the kind as they stand; the digits behind are free.
@@ -106,6 +107,7 @@ class Form:
         self.notes = {index for item in candidates["trade_time"] for index in item.get("time_note_indices", ())}
         self.own = [index for field in ("self_account", "self_card") for index in places.get(field, ())]
         self.own_names = places.get("self_name", [])
+        self.words = [*self.remarks, *places.get("counter_name", [])]
         self.quiet, self.forms, self.leaves = {}, {}, {}
 
     def _kept(self, cache, text, make):
@@ -336,8 +338,9 @@ class _Text:
 
 
 class _Kind:
-    def __init__(self, identity, fact, result, details):
-        self.identity, self.fact, self.seen, self.words = identity, fact, 0, {}
+    def __init__(self, identity, fact, result, details, told, words):
+        self.identity, self.fact, self.seen = identity, fact, 0
+        self.told, self.words = told, words  # The columns of words, and the answers of ``worded`` all kinds share.
         self.names, self.labels = tuple(result), tuple(details)
         self.texts = {}
 
@@ -412,9 +415,10 @@ class _Kind:
         free = {"trade_time": stamp, "amount": amount, "balance": balance}
         result = {name: free[name] if name in free else written["row", name] for name in self.names if name not in _PRIVATE}
         details = {name: written.get(("details", name)) for name in self.labels}
-        words = result["summary"], result["payer_name"], result["payee_name"]
+        # Cell by cell: 甲 beside 冲正；乙 and 甲；冲正 beside 乙 join to one summary, and the rules judge each cell by its heading.
+        words = self, *(table._text(row[at]) for at in self.told)
         if words not in self.words:
-            if len(self.words) >= 1024:
+            if len(self.words) >= WORDS:
                 self.words.clear()
             self.words[words] = self.worded(table, row, result, candidates, options, details, self.fact)
         if (like := self.words[words]) is None:
@@ -432,7 +436,7 @@ class Kinds:
             self.form = Form(table, headers, candidates) if ordinary(table, candidates) else None
         except (ValueError, KeyError, TypeError):
             self.form = None  # A form of table this does not know: each row is read in full.
-        self.kinds, self.failed, self.filled, self.missed, self.expected = {}, {}, 0, 0, None
+        self.kinds, self.failed, self.words, self.filled, self.missed, self.expected = {}, {}, {}, 0, 0, None
 
     def of(self, scope):
         """Whether these kinds were read under the same heading, mapping, book and stated currency."""
@@ -469,7 +473,7 @@ class Kinds:
                     or any(name.startswith("_") for name in fact)):
                 raise ValueError("row")
             if kind is None:
-                kind = _Kind(identity, fact, result, details)
+                kind = _Kind(identity, fact, result, details, self.form.words, self.words)
                 kind.options = options
             kind.learn(table, read, candidates, options, row, index, result, details, fact, identity)
             self.kinds[key] = kind

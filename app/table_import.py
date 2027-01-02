@@ -21572,7 +21572,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         def line_of_currency(index):
             """The line between the payments that says the currency of this row's part of the sheet, or None."""
             line = next((region[1] for region in reversed(currency_regions) if region[0] <= index), None)
-            return line if line and line > document["header_rows"][-1] else None
+            # Of the first heading, not the last: a heading printed again below the line does not end what it says.
+            return line if line and line > document["header_rows"][0] else None
 
         def unheaded_currency(row_candidates):
             return any(item.get("index") is not None and (item["index"] >= len(headers) or not _text(headers[item["index"]]))
