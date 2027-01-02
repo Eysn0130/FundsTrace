@@ -1506,6 +1506,72 @@ class MirrorDecisionResult(ContractModel):
     analysis_revision: str
 
 
+class MirrorCouplePair(ContractModel):
+    """One question of a couple's card: its group, its payment and its receipt."""
+    group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    payer_id: Identifier
+    payee_id: Identifier
+
+
+class MirrorCoupleDecisionRequest(ContractModel):
+    """The user's one answer to several like questions between two books.
+
+    ``group_key`` is the question whose card was shown, ``pairs`` those of its
+    questions the answer is about. Each is stored as an answer of its own, all
+    or none: ``analysis_revision_stale`` or ``mirror_group_changed`` (409)
+    where anything has changed or a pair is not on that card. An answer is
+    taken back pair by pair (``MirrorDecisionRequest``, "open")."""
+    group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    pairs: list[MirrorCouplePair] = Field(min_length=1, max_length=2000)
+    verdict: Literal["same", "separate"]
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class MirrorCoupleDecisionResult(ContractModel):
+    decisions: int
+    verdict: Literal["same", "separate"]
+    analysis_revision: str
+
+
+class MirrorPossibleBook(ContractModel):
+    account: str
+    holder: str
+
+
+class MirrorPossiblePair(ContractModel):
+    payer_account: str
+    payer: MirrorPairRecord
+    payee_account: str
+    payee: MirrorPairRecord
+
+
+class MirrorPossibleCouple(ContractModel):
+    """Two books and the pairs listed between them, ``total`` in all."""
+    books: list[MirrorPossibleBook]
+    total: int
+    pairs: list[MirrorPossiblePair]
+
+
+class MirrorPossibleList(ContractModel):
+    """The pairs of a case that may be one transfer and about which nobody is asked: both rows count."""
+    total: int
+    couples: int
+    items: list[MirrorPossibleCouple]
+    analysis_revision: str
+
+
+class MirrorPossiblePairChoice(ContractModel):
+    payer_id: Identifier
+    payee_id: Identifier
+
+
+class MirrorPossibleDecisionRequest(ContractModel):
+    """The user's answer about pairs of that list, each stored on its own, all or none."""
+    pairs: list[MirrorPossiblePairChoice] = Field(min_length=1, max_length=200)
+    verdict: Literal["same", "separate"]
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 class SameSideDecisionRequest(ContractModel):
     """A user's answer about two flows of one same-side pending group.
 
@@ -2184,7 +2250,7 @@ class ImportRowAccountPairLead(ContractModel):
 
 class ImportRowTwoLedgerRule(ContractModel):
     """The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments."""
-    rule: Literal["120s", "same_day", "three_day", "mutual", "mutual_name", "mutual_later", "serial", "card", "number", "named"]
+    rule: Literal["120s", "same_day", "three_day", "mutual", "mutual_name", "mutual_later", "serial", "card", "number", "named", "both_books"]
     same_serial: bool
     statement: str
 

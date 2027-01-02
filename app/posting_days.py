@@ -13,7 +13,7 @@ with both, any other clock          the earlier one is shown, and asked
 with neither                        the earlier one is shown, and asked
 ==================================  =======================================================================
 
-Only rows whose day both prints write alike are neighbours here. Rows that follow each other with two days each are
+Only rows whose day both prints write alike are neighbours here, or the one row two files of one own number state. Rows that follow each other with two days each are
 settled together: they all take the one day or the other. 00:00:00 and 23:59:59 are no clock, so they choose no day.
 Both records keep the day their file prints; only which of them stands for the payment is decided."""
 from collections import defaultdict
@@ -51,6 +51,13 @@ def _closing(rows, asked):
                 closed |= {row[3] for row in ordered[start:end]}
         start = end
     return closed
+
+
+def _stated_twice(case_id, flow_ids):
+    """Of these records those that two files state: equal rows of one own number are kept once."""
+    from .near_times import _FILES
+    return db.q_raw(f"""with wanted as (select unnest(?::bigint[]) id), filed as ({_FILES})
+        select id from filed group by id having count(distinct file)>1""", [flow_ids, case_id]) if flow_ids else []
 
 
 def settle(case_id, folds, rank):
@@ -98,6 +105,11 @@ def settle(case_id, folds, rank):
             asked[book][kept] = moments, before, first["balance"]
         elif len(found) > 1 and len(moments) == 1:
             agreed[book].append((moments[0], before, first["balance"], kept))
+    alone = {found[0]: kept for kept, found in classes.items() if len(found) == 1}
+    for row in _stated_twice(case_id, sorted(alone)):
+        first = rows[row["id"]]
+        agreed[find(first["own"]), first["currency"]].append((
+            first["stamp"], first["balance"] + (first["amount"] if first["paid"] else -first["amount"]), first["balance"], alone[row["id"]]))
     chosen, told = {}, []
     for book, shifted in asked.items():
         early, late = (_closing([*agreed[book], *((moments[side], before, after, kept) for kept, (moments, before, after) in shifted.items())],

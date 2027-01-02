@@ -18,7 +18,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, disk_space, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, disk_space, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_other_clocks, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -530,6 +530,14 @@ def _content_digest(meta, digests):
 
 def _invalid(message):
     raise HTTPException(400, f"案件包无效：{message}")
+
+
+def _proves_clock(details, stamp):
+    """Whether a record's own table proves this clock of its flow (table_other_clocks)."""
+    try:
+        return table_other_clocks.proved(json.loads(details)) == stamp
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 def _package_layers(meta, names, mirror_members, same_side_members, trace_members=frozenset()):
@@ -1555,6 +1563,10 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
         "select flow_id from flow_sources group by flow_id having bool_and(disposition='duplicate')").fetchall()}
     flow_fields = tuple(field.strip() for field in ZONED_FLOW_COLS.split(",")
                         if field.strip() not in ("id", "batch_id"))
+    # The flows whose clock a linked table proves: a record may hold such a flow at its day.
+    clocked = {flow: stamp for flow, stamp, details in check.execute("""select f.flow_id,v.trade_time,r.details_json from import_records r
+            join flow_sources f on f.source_id=r.source_id and f.source_row=r.record_no join flows v on v.id=f.flow_id
+            where contains(r.details_json,?)""", [table_other_clocks.BASIS]).fetchall() if _proves_clock(details, stamp)}
     batches = _ordered_records(check, """select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,
             r.disposition,r.reason_code,r.details_json,f.disposition,f.flow_id,"""
             + ",".join(f"v.{field}" for field in flow_fields) + """
@@ -1654,6 +1666,11 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
             if not isinstance(details_json, str) or len(details_json.encode("utf-8")) > (source_ledger.MAX_BYTES + 8192 if ledger_rule else 8192):
                 _invalid("自动表格语义元数据过大或无效")
             details = json.loads(details_json)
+            if flow_id in clocked and isinstance(details, dict):
+                # The record joined the payment, or wrote it, while it stood at its day alone.
+                dated = {**dict(zip(flow_fields, facts)), "trade_time": datetime.datetime.combine(clocked[flow_id].date(), datetime.time.min)}
+                if import_validation.duplicate_digest_matches(details.get("flow_sha256"), dated, import_validation.stated_trade_numbers(details)):
+                    facts[flow_fields.index("trade_time")] = dated["trade_time"]
             replay = None
             # Withdrawing a reopened observation retires its link just
             # like any other. Check the unchanged historical pair below.
@@ -3573,7 +3590,7 @@ def delete_package_case(case_id):
                         shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("assumed_currencies", "posting_days", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "restored_without_cells", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "canvas_drafts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_projection_versions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("assumed_currencies", "posting_days", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "restored_without_cells", "mirror_chances", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "canvas_drafts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_projection_versions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
