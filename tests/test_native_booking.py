@@ -234,9 +234,9 @@ def test_evidence_written_otherwise_is_left_to_python(change):
 
 @pytest.mark.parametrize("changes", [
     {"amount": "-79.33", "signed_amount": "--79.33"}, {"amount": "-0.00", "signed_amount": "--0.00"}, {"signed_amount": "--79.33"},
-    {"amount": "-79.33", "signed_amount": "-79.33"}, {"amount": "--79.33"}, {"balance": "--1.00"}, {"balance_before": "--1.00"},
+    {"amount": "-79.33", "signed_amount": "-79.33"}, {"amount": "--79.33"}, {"amount": "079.33"}, {"balance": "00.10"}, {"balance": "--1.00"}, {"balance_before": "--1.00"},
 ], ids=str)
-def test_a_second_sign_is_never_ordinary(changes):
+def test_money_written_otherwise_is_never_ordinary(changes):
     assert not source_ledger._ordinary(_evidence(**changes))
 
 
@@ -300,3 +300,15 @@ def test_an_item_that_is_no_packed_text_is_refused_alike(kind, payload, monkeypa
             store._clear_reads()
             assert found == _python(monkeypatch, action)
             assert isinstance(found, tuple) or (kind == "rows" and isinstance(found, list))
+
+
+def test_an_amount_with_a_leading_zero_is_read_by_python(monkeypatch):
+    records, rows = _plain(3)
+    with _staged(records, rows) as (store, plan, staged):
+        _written(store, "rows", 2, lambda text: text.replace('["m","79.33"]', '["m","079.33"]'))
+        monkeypatch.setattr(store, "_counted", lambda size, calls: read.append(calls))
+        read = []
+        found = _outcome(lambda: _manifest(plan, staged))
+        store._clear_reads()
+        assert found == _python(monkeypatch, lambda: _manifest(plan, staged))
+        assert len(read) == 2  # The altered row is the one Python reads.

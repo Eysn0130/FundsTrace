@@ -923,7 +923,7 @@ pub(super) fn cents(text: &str) -> PyResult<String> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
     let figures = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
-    if whole.is_empty() || whole.len() > 20 || part.len() > 2 || digits.ends_with('.') || !figures(whole) || !figures(part) {
+    if whole.is_empty() || whole.len() > 1 && whole.starts_with('0') || whole.len() > 20 || part.len() > 2 || digits.ends_with('.') || !figures(whole) || !figures(part) {
         return declined();
     }
     Ok(format!("{}.{part:0<2}", &text[..text.len() - digits.len() + whole.len()]))
