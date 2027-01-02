@@ -10,7 +10,8 @@ from test_confirmed_totals import read
 from test_cross_source_support import withdraw
 from test_mirror_pending_groups import export_import
 from test_order_answers import _booked, _case, _listed
-from test_ownership_scope_207 import respond
+from test_ownership_scope_207 import cold, respond
+from test_signed_amount_direction import _import
 
 OWN, PEER = "6217000000001110001", "6217000000002220002"
 HEAD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "余额"]
@@ -109,3 +110,24 @@ def test_the_amount_in_the_original_currency_can_be_kept(client, database, make_
     assert _booked(database, case) == before and not source_ledger.open_questions(case)
     [said] = _listed(client, case)
     assert (said["value"], said["count"]) == ("as_original", 3)
+
+
+@pytest.mark.parametrize("kind", ["cell", "line"])
+def test_totals_name_what_waits_and_another_file_leaves_the_answer(client, database, make_case, kind):
+    raw, value, _, rows = KINDS[kind]
+    case, _ = _case(client, database, make_case, "SYN totals", raw)
+    counted = len(_booked(database, case))
+    certainty = lambda: read(client, f"/api/v1/cases/{case}/stats")["certainty"]
+    if counted:   # Rows that count under a currency nobody can read are named beside the total; the others wait outside it.
+        assert certainty()["open"]["cnt"] == rows
+    [asked] = _listed(client, case)
+    respond(client, database, case, asked["source_id"], asked["member_path"], asked["source_row"], value, field="written_currency")
+    after = _booked(database, case)
+    assert certainty()["state"] == "settled" and len(after) == 3
+    other = _file([["2041-05-01 09:01:30", OWN, "合成甲", PEER, "合成乙", "收", "70.00", "", "XYZ"]], "币种")
+    _, job = _import(client, case, "other.csv", other)
+    cold(database, case)
+    assert len(_booked(database, case)) == 4 and [item["value"] for item in _listed(client, case)] == [None, value]
+    assert withdraw(client, case, job["result"]) == 200
+    cold(database, case)
+    assert _booked(database, case) == after and [item["value"] for item in _listed(client, case)] == [value]
