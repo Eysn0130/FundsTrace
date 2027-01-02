@@ -44,10 +44,9 @@ try {
             if ([string]::IsNullOrWhiteSpace($_.ExecutablePath)) {
                 # A name is never authority to close a process. It can only
                 # establish that missing path access makes an idle check unsafe.
-                if ($_.Name -in @('FundsTrace.exe', 'funds-trace-backend.exe', 'funds-trace-llama-server.exe')) {
-                    throw 'A possible FundsTrace process path could not be checked.'
-                }
-                return $false
+                # Windows also lists a process without its path while it ends, so
+                # it counts as running until it is gone or the time is up.
+                return $_.Name -in @('FundsTrace.exe', 'funds-trace-backend.exe', 'funds-trace-llama-server.exe')
             }
             $executable = [System.IO.Path]::GetFullPath($_.ExecutablePath)
             $executable.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
@@ -108,7 +107,11 @@ try {
     } while ($true)
 
     # Recheck after the final close request before deciding that files are busy.
-    if (@(Get-InstalledProcesses).Count -eq 0) { Wait-BinariesReleased; exit 0 }
+    $running = @(Get-InstalledProcesses)
+    if ($running.Count -eq 0) { Wait-BinariesReleased; exit 0 }
+    if (@($running | Where-Object { [string]::IsNullOrWhiteSpace($_.ExecutablePath) }).Count) {
+        throw 'A possible FundsTrace process path could not be checked.'
+    }
     Write-Output 'FundsTrace is still running. Close the application and retry.'
     exit 2
 } catch {

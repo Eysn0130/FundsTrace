@@ -297,6 +297,7 @@ def _validate_installed_runtime(installer, app, recovery, private_update):
         "ciFreshUser", "syntheticDataSeeded", "installedResourceIntegrity", "reviewTracesKeptOnUpdate",
         "installedBackendWithoutActivation", "installedBackendAuthentication", "syntheticCaseCreatedAndReopened",
         "eofShutdown", "installedImportRecovery", "harnessRuntimeUnpacked", "harnessRuntimeKept", "agentHostCleanup",
+        "runningAppReplacedInOneRun",
         "installedApplicationStarted", "installedApplicationSingleInstance", "installedApplicationNormalClose",
         "installedGraphJourney", "uninstallRegistrationRemoved", "installedExecutableRemoved", "reviewTracesRemoved",
         "syntheticDataRetained", "cleanup",

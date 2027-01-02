@@ -1247,7 +1247,7 @@ public static class FundsTraceUpdateWindowState {
         $Watch = [Diagnostics.Stopwatch]::StartNew()
         # Fully started, as a user's open app is: the window and its Agent Host up.
         while (-not $RunningApp.HasExited -and $Watch.Elapsed.TotalSeconds -lt 120 -and
-            -not @(Get-InstalledAgentNodes | Where-Object { $_.ParentProcessId -eq $RunningApp.Id }).Count) { Start-Sleep -Milliseconds 500 }
+            -not @(Get-LiveAgentHosts $RunningApp.Id).Count) { Start-Sleep -Milliseconds 500 }
         Start-Sleep -Seconds 5
         if ($RunningApp.HasExited) { throw 'The installed app ended before it was replaced while running.' }
         $RunningMarker = Join-Path $InstallRoot 'resources/running-replacement-marker.txt'
