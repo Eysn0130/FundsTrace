@@ -1,5 +1,5 @@
 """Synthetic independent controls for the v35 sign and v39 clock readings."""
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
 import io
@@ -137,7 +137,9 @@ def test_a_source_minute_remains_a_minute_across_utc_rollover(spelling):
         assert seen["utc"] == "2026-08-11T16:00:00.000000Z"
         assert seen["wall_clock"] == spelling[:16] and len(seen["wall_clock"]) == 16
         assert table_time_formats.source_time_value(spelling[:16] + "-00:00")["utc"] is None
-        assert table_time_formats.source_time_value(spelling[:16] + "+08")["utc"] is None
+        # Hours alone are a whole offset too (ISO 8601): the same moment as with the minutes written.
+        beijing = datetime.fromisoformat(spelling[:16] + "+08:00").astimezone(timezone.utc)
+        assert table_time_formats.source_time_value(spelling[:16] + "+08")["utc"] == f"{beijing:%Y-%m-%dT%H:%M:%S}.000000Z"
         assert table_time_formats.source_time_value(spelling[:16] + "+08:60")["utc"] is None
 
 

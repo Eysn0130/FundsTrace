@@ -321,11 +321,12 @@ def test_a_return_between_two_rows_of_one_balance_proves_neither(client, databas
     assert (len(payments(database, client, case)), asked(client, case)) == (len(texts), questions)
 
 
-def test_zeros_beside_another_party_ask_nothing(client, database, make_case):
+def test_zeros_beside_another_party_count_and_are_asked(client, database, make_case):
+    """One second and amount beside two named counterparties: one file may name the payment company, the other the shop."""
     case = make_case("SYN zeros, another party")
     load(client, case, ("real.csv", _second(("", 100, 900))))
     load(client, case, ("zeros.csv", _second(("", 100, 0, "6222000000000042"), credit=False)))
-    assert (len(payments(database, client, case)), asked(client, case)) == (3, 0)
+    assert (len(payments(database, client, case)), asked(client, case)) == (3, 1)
 
 
 @pytest.mark.parametrize("masked", [OTHER[:4] + "*" * (len(OTHER) - 8) + OTHER[-4:], "0" * len(OTHER)], ids=["masked", "zeros"])

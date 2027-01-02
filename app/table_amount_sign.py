@@ -1052,6 +1052,7 @@ _CARD_ACCOUNT = re.compile(
     _CARD_NAME + r"(?:[账帐]户|还款明细表?|还款记录)?"
     r"|(?:本方)?(?:[账帐]户类型|卡种|卡片类型):?(?:信用卡|贷记卡)"
     r"|准贷记卡(?:对[账帐]单|[账帐]单|交易明细)")
+_PAYING_CARD = re.compile(r"(?:储蓄卡|借记卡)(?:卡号|账号|号码|号):[^,，。；;、)）]*")
 _BILL_FIELD = re.compile(r"(?:账单日|到期还款日|本期应还|最低还款)(?:金额|额)?(?=$|[:\d])")
 _BILL_SUFFIX = re.compile(r"(?:查询结果|第\d+页|\d{4}年(?:\d{1,2}月)?|币种:?[A-Za-z元人民币]+)")
 
@@ -1085,8 +1086,8 @@ def statement_titles(cells):
         elif any(marker in compact for marker in CARD_MARKERS):
             # Preserve deposit and loan evidence without calling a payment
             # from that account an action on a credit statement.
-            # What follows 还款 or 代扣 names the account that pays, not this one.
-            if held := _HELD_TABLE.search(_PAID_BY.sub("", title)):
+            # Beside a loan, a savings card that only labels a number is the one that pays.
+            if held := _HELD_TABLE.search(_PAYING_CARD.sub("", title) if "贷款" in title else title):
                 found.append(held[0])
             elif "贷款" in title:
                 found.append("贷款")

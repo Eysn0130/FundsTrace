@@ -161,7 +161,7 @@ def test_only_a_person_takes_another_books_receipt_out_of_the_way(client, make_c
 def test_only_a_persons_answer_counts_for_the_others(client, make_case, monkeypatch, actor):
     """Three payments are just enough for the rule. One of them was answered before the rule looked at them."""
     with monkeypatch.context() as before:
-        before.setattr(number_proof, "folds", lambda *_args: ([], {}))
+        before.setattr(number_proof, "folds", lambda *_args: ([], {}, {}))
         cid = _case(client, make_case, *_members(PAYMENTS[:3]))
         pair = _ids(cid, PAYMENTS[0][2], A, B)
         _say(cid, pair, "same", **(_by_model(cid, pair) if actor == "model" else {}))

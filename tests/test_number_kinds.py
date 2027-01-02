@@ -68,7 +68,8 @@ def test_numbers_of_unlike_kinds_are_no_two_payments(client, make_case):
 
 
 def test_what_else_tells_two_payments_asks_nothing(client, make_case):
-    """Another counterparty, balances that moved twice, or two payments one file states under one kind of number."""
+    """Balances that moved twice, or two payments one file states under one kind of number. Two counterparties beside one second
+    both count and are asked about: one file may have the payment company, the other the shop (091401305)."""
     case, first, second, couples = make_case("near"), {}, {}, {}
     for index, form in enumerate(("another counterparty", "other balances", "one file")):
         own, rows, balance = account(index), paid(index), "moving" if form == "other balances" else "none"
@@ -81,7 +82,7 @@ def test_what_else_tells_two_payments_asks_nothing(client, make_case):
         if form != "one file":
             second[own] = printed(own, again, VOUCHER, balance)
     brought(client, case, first, second)
-    assert told(client, case, couples) == dict.fromkeys(couples, (12, 0))
+    assert told(client, case, couples) == {**dict.fromkeys(couples, (12, 0)), "another counterparty": (12, 6)}
 
 
 def test_a_file_with_both_kinds_is_compared_kind_by_kind(client, make_case):

@@ -233,9 +233,10 @@ def test_first_own_card_and_mixed_ledger_projection(client, database, make_case,
     card_case = make_case("card")
     for i, bank in enumerate([BANK, ANOTHER]):
         _load(client, card_case, f"card{i}.csv", _file(["本方开户银行", "本方卡号"], [bank, PAYER]))
-    _check(client, card_case, 2, [1, 1])
+    # Whose statement printed the row is no second payment where both write one payer and one payee (ca3eadf72).
+    _check(client, card_case, 1, [2])
     case = make_case("mixed")
-    data = [_file(["本方开户银行"], [BANK]), _file(["本方开户银行", "本方账号", "收付标志"], [ANOTHER, "SYN-PAY-A", "付"])]
+    data = [_file(["发卡行"], [BANK]), _file(["发卡行", "本方账号", "收付标志"], [ANOTHER, "SYN-PAY-A", "付"])]
     receipts = [_load(client, case, f"{i}.csv", raw) for i, raw in enumerate(data[::-1] if reverse else data)]
     _check(client, case, 2, [1, 1])
     # Simulate only the obsolete derived state. The current originals, source
@@ -274,7 +275,7 @@ def test_ordinary_remarks_keep_the_payment_and_both_originals(client, database, 
 
 def test_a_previous_owned_instruction_is_reread_and_can_be_returned(client, database, make_case, monkeypatch):
     case = make_case()
-    raw = _file(["本方开户银行", "本方账号", "收付标志"], [BANK, "SYN-PAY-A", "付"], [ANOTHER, "SYN-PAY-A", "付"])
+    raw = _file(["发卡行", "本方账号", "收付标志"], [BANK, "SYN-PAY-A", "付"], [ANOTHER, "SYN-PAY-A", "付"])
     # Stand in for v27's omission of own-account instructions. Run the
     # normal import, writing its actual prior version, operations and receipt.
     old = "posting-identity-v27+unmapped-source-reference-v5"

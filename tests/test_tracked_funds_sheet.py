@@ -79,4 +79,5 @@ def test_only_the_currency_of_an_undecided_group_says_so(client, make_case):
     count, totals, pending = _canvas(client, cid)
     assert {line["币种"]: (line["交易笔数"], line["待认定组数"]) for line in lines} == {
         "CNY": (count - 1, pending), "USD": (1, 0)}
-    assert pending == 1 and listed == count == sum(line["交易笔数"] for line in lines)
+    # The transfer, and the two postings of 1.00 in the second before it (PR 973).
+    assert pending == 2 and listed == count == sum(line["交易笔数"] for line in lines)
