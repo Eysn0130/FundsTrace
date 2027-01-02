@@ -99,6 +99,7 @@
     else if(message.type==='context' && typeof message.caseId==='string' && Number.isSafeInteger(message.generation)){
       if (pendingAlgorithm && !ownsShortcut(pendingAlgorithm, message)) pendingAlgorithm = null;
       applyContext(message);
+      setPageShown(message.active === true);
     }
     else if(message.type==='result'){
       const item=pending.get(message.requestId);if(!item)return;pending.delete(message.requestId);
