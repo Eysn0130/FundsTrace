@@ -82,6 +82,20 @@ class EarlyAnswers(unittest.TestCase):
             finally:
                 unit_statement_reading._VERSION.reset(token)
 
+    def test_currencies_are_read_as_before(self):
+        cells = [*words(3, 1500), "CNY", "cny", "RMB", "人民币", "人民幣", "￥", "156", "840", "036", "本币", "CNH", "USD", "usd", "美元现汇", "港纸", "瑞郎",
+                 "CNY钞", "156-人民币", "USDT", "外币", "多币种", "01", "001", "", "x" * 40]
+        for version in (True, 5, 12, 16):
+            for units in (unit_statement_reading.VERSION, 7):
+                for off in (False, True):
+                    token = unit_statement_reading._VERSION.set(units)
+                    try:
+                        with sr.reading(version), ti.historical_cell_reading(off):
+                            for text in cells:
+                                self.assertEqual(ti._source_currency(text), ti._read_currency(text), text)
+                    finally:
+                        unit_statement_reading._VERSION.reset(token)
+
     def test_present_cells_are_told_as_before(self):
         for row in rows():
             for cell in row:

@@ -882,6 +882,19 @@ def _worded_cny(value):
 
 def _source_currency(value):
     """The currency code a bound currency cell names: ¥, ￥, 人民幣 or a CNY spelling is CNY, else the parsed name or the value itself."""
+    if type(value) is not str or len(value) > 32:
+        return _read_currency(value)
+    # Asked several times for every row of a table that writes one or two. Everything its reading depends on is in the key.
+    return _kept_currency(value, _read_spelling(2), table_structure_reading.fixed_headings(), table_structure_reading.exported_codes(),
+                          table_structure_reading.expanded_headings(), unit_statement_reading.version())
+
+
+@lru_cache(maxsize=512)
+def _kept_currency(value, *_readings):
+    return _read_currency(value)
+
+
+def _read_currency(value):
     if _aliased_cny(value) and _read_spelling(2) or _worded_cny(value):
         return "CNY"
     if table_structure_reading.exported_codes() and (code := _worded_currency(value)):
