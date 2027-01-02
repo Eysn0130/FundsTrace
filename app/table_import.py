@@ -41,7 +41,7 @@ from .table_mapping import (
 from . import balance_chain, flow_remarks, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import original_currency, reversal_spelling, row_readers, table_quotes, table_row_doubts, table_structure_reading
+from . import original_currency, plain_rows, reversal_spelling, row_readers, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
@@ -21246,6 +21246,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     separate_books = sign_reading and table_amount_sign.separate_books(amount_sign)
     project_rows = amount_sign is True and sign_reading and statement_field_plan.enabled()
     project_csv = project_rows and suffix in {".csv", ".tsv", ".txt"}  # A single sheet of plain texts.
+    # Rows filled in from an earlier row of their kind: only this reading, whose every rule is asked of that row.
+    project_plain = (amount_sign is True and sign_reading and plain_rows.enabled() and statement_field_plan._current(profile)
+                     and table_structure_reading.party_accounts() and table_structure_reading.both_sides()
+                     and table_structure_reading.clocks_and_parties() and table_structure_reading.expanded_headings())
     collect_units = statement_field_plan.movement_units if project_csv else table_movement_units.collect
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
@@ -21573,6 +21577,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     return None
             return line, codes
 
+        def line_of_currency(index):
+            """The line between the payments that says the currency of this row's part of the sheet, or None."""
+            line = next((region[1] for region in reversed(currency_regions) if region[0] <= index), None)
+            # Of the first heading, not the last: a heading printed again below the line does not end what it says.
+            return line if line and line > document["header_rows"][0] else None
+
         def unheaded_currency(row_candidates):
             return any(item.get("index") is not None and (item["index"] >= len(headers) or not _text(headers[item["index"]]))
                        for item in (row_candidates or candidates).get("currency", ()))
@@ -21844,6 +21854,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         unit_boundaries = defaultdict(dict)
         scales = statement_evidence.Scales() if statement_evidence.active() and header_no is not None else None
         # Never read ahead in a selection restricted to granted rows.
+        plain_kinds, plain_check = None, plain_rows.checking()
         for index, row in enumerate(raw_rows, start=1):
             if not (index - 1) % _TOKEN_LIMIT:
                 selected_rows = raw_rows if included is None else ()
@@ -21895,6 +21906,85 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if initial_tier and initial_tier["status"] == "verified":
                         tier_binding = table_tiered_headers.binding(sheet["sha256"], initial_tier)
                 continue
+            plain_read = None
+            if plain_kinds is not None and plain_kinds.expected is not None:
+                plain_kinds.compare(index - 1, {"details": {}}, None, None)  # That row was filled in, but not read to its end.
+            if (project_plain and actual_mode == "B" and not header_no == index - 1 and document["header_rows"]
+                    and (0 if header_no is None else header_no + 1) < document["header_rows"][-1] + 1 <= index
+                    and sign_book is not None and sign_book["header"] == document["header_rows"][-1:] and sign_book["kind"] is None
+                    and index < len(raw_rows) and not (
+                    active_reference_policy or adapted or ambiguous_layouts or amount_sign_overrides is not None or ask_account or balance_rows
+                    or block_lines or chain_amounts or chain_readings or clock_bounds or cn_cells or cny_codes or code_proved or code_refuted
+                    or codes_turned or combined_column or confirmed_layout or covered_units or currency_deselected or day_month_orders
+                    or day_month_proofs or day_watch or declarations or deposit_column or direction_error_cells or discover_compact_clock
+                    or doubtful_block or endpoint_note_columns or endpoint_notes or feedback_header_names or figure_columns or first_tiers
+                    or fixed_layout or foreign_flags or included or initial_tier or kept_readings or late_own_yields
+                    or letters_turned or lost_states or manual_mapping_evidence or movement_units or named_only or orphans or own_account
+                    or own_fills or payer_table_conflict or pending_leaf or pinyin_doubts or pinyin_file or posting_selection or preamble_withhold
+                    or precision_candidates or recheck_enabled or region_error or report_flags or sections or sign_card or sign_contracts
+                    or sign_off or sign_receipt or stated_days or stated_headers or statement_own or text_columns or tier_binding
+                    or tiers or titles or totals_apart or transaction_status_policy or two_ended or unit_boundaries or unit_issue or unit_rows
+                    or unread_units or upper_row or use_tiers or verified_reference or voucher_reference or workbook_money_issues
+                    or index in misaligned_rows or index in own_segments or index in second_parts or index in second_heads
+                    or index in printed_again or index in wider_rows or index in trimmed_cells or index in group_parts or index in row_groups
+                    or index in fallback_segments or index in stands_beside or index in open_lines or index in merged_units
+                    or index in merged_parties or index in merged_own or index in withdrawal_conflicts or index in verified_empty_rows
+                    or currency_regions and line_of_currency(index)
+                    or index in payer_row_conflicts or index in direct_endpoint_holds or index in direct_endpoint_notes
+                    or any(index in found for found in silent_notes.values()))
+                    and not (sheet.get("cut_tail") or opened_books.get((sheet["path"], document["header_rows"][-1]))
+                             or scales is not None and (scales.claim or scales.checking) or scopes and (scopes.names or scopes.expected or scopes.given)
+                             or any(pair is not None for pair in original_pairs.values()) or page_sums.block or page_sums.open_rows
+                             or scoped_legends is not None and index - 1 in scoped_legends.moved(sheet["path"], document["header_rows"][-1]))):
+                plain_scope = (candidates, headers, sign_book, source_contract, layout, document["header_rows"][-1],
+                               (block_currency, block_numbers, preamble_blank_row, preamble_foreign_row, declared_account_currency,
+                                codes_stated, first_foreign_row, identity_fallback))
+                if plain_kinds is None or not plain_kinds.of(plain_scope):
+                    plain_kinds = plain_rows.Kinds(sys.modules[__name__], plain_scope, headers, candidates)
+                if ((plain_read := plain_kinds.read(row)) is not None
+                        and (plain := plain_kinds.fill(plain_read, row, index, raw_rows[index])) is not None):
+                    # Every rule of this row was asked of earlier rows of its kind; only its values are its own.
+                    plain, result, details, fact = plain
+                    number, key = len(plan["records"]) + 1, record_key(sheet["path"], sheet["sha256"], index)
+                    record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": "accepted",
+                              "reason_code": "transaction_valid", "details": details_pool.pack(details) if details_pool is not None else details}
+                    if plain_check:
+                        plain_kinds.expect(index, record, fact, result)
+                else:
+                    plain = None
+                if plain is not None and not plain_check:
+                    row_readers.row(row_readers.RUST)
+                    plain_kinds.filled += 1
+                    plan["records"].append(record)
+                    sign_facts.append(fact)
+                    if plain.identity is not None:
+                        identity_rows[sheet["path"], index] = plain.identity
+                    balance_items = candidates.get("balance", ())
+                    chain_rows[sheet["path"], index] = _KeptCells(row, balance_items), balance_items, headers, None
+                    above, last_payment, sign_notes = None, index, []
+                    if inherits:
+                        lines_since.clear()
+                    # What the rows beside it need of this row: the same checks as for a row read in full.
+                    if table_structure_reading.stated_totals_and_parties():
+                        _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
+                    previous_entry = _entry_cells(row, candidates)
+                    last_entry.setdefault("book_rows", {})[_book_key(own_account, region_header, row, candidates)] = previous_entry
+                    _watch_moves(last_entry.setdefault("moves", {}), record, row, candidates, headers)
+                    _settle_zero(last_entry.setdefault("zero", {}), record, _balance_entry(row, candidates, headers))
+                    _add_to_sums(page_sums, row, candidates, result["currency"], index, True, booked=_booked_money(result))
+                    if identity_complement.CONFLICT_FIELD in details:
+                        counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
+                        counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
+                    if unsaid:
+                        unsaid.counted(record, result, row, unsaid.region(
+                            sheet["path"], document["header_rows"][-1], headers, candidates, raw_rows), candidates)
+                    result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
+                    plan["rows"].append(result)
+                    sheet_transactions.add(index)
+                    member_count += 1
+                    if posting_evidence is not None:  # What the bank's own columns say of the posting: an accepted row is a payment.
+                        posting_evidence.observe(sheet["path"], document["header_rows"][-1], headers, row, index, line=PAYMENT, typed={})
+                    continue
             if fixed_layout:
                 row = _without_stored_results(row, candidates)
             number = len(plan["records"]) + 1
@@ -23743,6 +23833,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # dollars below), over blank lines and lines of its account and period.
                     titles[index] = list(row)
             member_count += index != named_only
+            if plain_read is not None and plain_kinds is not None:
+                if plain_kinds.expected is not None:
+                    plain_kinds.compare(index, record, sign_facts[-1] if sign_facts else None, result)
+                elif result is not None and disposition == "accepted" and owner_scope is None and sign_facts and sign_facts[-1]["row"] == index:
+                    plain_kinds.learn(plain_read, row, index, result, details, sign_facts[-1], record, sign_options,
+                                      identity_rows.get((sheet["path"], index)))
         settle_titles()
         if wrapped_lines is None and wrapped_currency and any(line in wrapped_currency for _, line, _ in currency_regions):
             resolved_wraps[sheet["path"]] = frozenset(wrapped_currency)

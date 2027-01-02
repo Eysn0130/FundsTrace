@@ -115,29 +115,40 @@ def verify_first_page(page, rows, seed):
                 and row["event_id"] is None, "First page invented a confirmed event")
 
 
-def prepare_inputs(directory, rows, seed):
+def prepare_inputs(directory, rows, seed, *, varied=False, common=False):
+    """``varied``: as in most real statements, many names of the other party and another remark in every row. Without it
+    one name and seven remarks repeat, which flatters whatever remembers a text it has seen.
+    ``common``: the form most bank templates have: the day and the clock in two columns, the card beside the account, and a
+    second column of remarks. Its clock has no fraction, so this file is for timing the reading and not for ``main``."""
     directory.mkdir()
     files = []
     for member_index, member in enumerate(MEMBERS):
         path = directory / Path(member).name
         with path.open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.writer(stream)
-            writer.writerow(PLATFORM_HEADERS if member_index else BANK_HEADERS)
+            heading = PLATFORM_HEADERS if member_index else BANK_HEADERS
+            at = heading.index("交易时间")
+            require(heading[at:at + 2] == ["交易时间", "本方账号"], "The heading changed")
+            writer.writerow([*heading[:at], "交易日期", "交易时间", "本方账号", "本方卡号", *heading[at + 2:], "备注"] if common else heading)
             for index in range(rows // 2 * member_index, rows if member_index else rows // 2):
                 fact = fixture_fact(index, rows, seed)
                 own = fact["self_account"]
                 counter = fact["payee_account"] if fact["outgoing"] else fact["payer_account"]
-                common = [fact["trade_no"], fact["trade_time"], own, "合成主体",
-                          counter, "合成对手"]
+                first = [fact["trade_no"], fact["trade_time"], own, "合成主体",
+                          counter, f"合成对手{index * 7919 % 20011}" if varied else "合成对手"]
+                if common:
+                    first[1:3] = [*fact["trade_time"].partition(".")[0].split(" "), own, f"621700000000000{member_index:04d}"]
+                remark = f"{index % 7}号合同第{index}笔货款" if varied else index % 7
+                note = [f"单{index}" if index % 3 else ""] if common else []
                 if member_index:
-                    writer.writerow([*common, "支出" if fact["outgoing"] else "收入", fact["amount"],
+                    writer.writerow([*first, "支出" if fact["outgoing"] else "收入", fact["amount"],
                         fact["balance"] or "", fact["currency"], "交易成功", "合成平台支付",
-                        f"合成平台用途{index % 7}", "SyntheticPay"])
+                        f"合成平台用途{remark}", "SyntheticPay", *note])
                 else:
-                    writer.writerow([*common, "合成银行", "支出" if fact["outgoing"] else "收入",
+                    writer.writerow([*first, "合成银行", "支出" if fact["outgoing"] else "收入",
                         fact["amount"], fact["balance"] or "", fact["currency"],
-                        f"合成银行用途{index % 7}", "合成银行渠道",
-                        *[f"合成扩展{column}-{'x' * 24}" for column in range(8)]])
+                        f"合成银行用途{remark}", "合成银行渠道",
+                        *[f"合成扩展{column}-{'x' * 24}" for column in range(8)], *note])
         files.append({"member_path": member, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                       "bytes": path.stat().st_size, "rows": rows // 2})
     archive_path = directory / "synthetic-upload.zip"

@@ -1082,6 +1082,10 @@ class ScopedLegends:
                 found = {i: name for i, name in found.items() if i not in answers}
         return {"legend": ({}, found, possible, codes, bare, index - 1 in moved), "status_unexplained": not explained}
 
+    def moved(self, path, first):
+        """The lines of this region whose cells moved, as far as the region was read."""
+        return region[4] if (region := self.regions.get((path, first))) else ()
+
     def _columns(self, path, first, headers, candidates, rows):
         from . import table_ledger_evidence as ledger
 
