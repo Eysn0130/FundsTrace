@@ -65,7 +65,7 @@ def capture(mark, cells, read_direction):
     text, question = mark["retained"]
     source = json.loads(text)
     posting = sign.read_posting(mark["posting"])
-    if not posting or not posting["flag"] or posting["offset"] or posting["owed"]:
+    if not posting or not posting["flag"] or posting["offset"] and not posting.get("by_number") or posting["owed"]:
         return
     movement = mark.get("movement")
     way = movement or sign._read(dict(posting, column=None), {})
@@ -104,7 +104,7 @@ def _decode(details, position, data):
         raise ValueError("invalid retained evidence")
     ledger = source_ledger.validate(_json(data["ledger"]))
     posting = sign.read_posting(details[sign.POSTING_FIELD])
-    if (not posting or posting["flag"] not in ("in", "out") or posting["offset"] or posting["owed"]
+    if (not posting or posting["flag"] not in ("in", "out") or posting["offset"] and not posting.get("by_number") or posting["owed"]
             or details.get("source_row") != str(position) or details.get("financial_effect") != "not_a_flow"
             or sign.ENDS_FIELD in details or "source_field_evidence_limited" in details or "source_time_evidence_limited" in details
             or ledger["header_scope"] >= position or ledger["direction"] != posting["flag"]

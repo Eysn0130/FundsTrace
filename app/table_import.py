@@ -11534,7 +11534,8 @@ def _sign_words(row, candidates):
 def _sign_reading(row, candidates):
     """The summary and type cells the amount-sign reading takes its words from."""
     cells = [(_norm(item.get("source_name", "")), text) for field in ("summary", "channel") for item in candidates.get(field, ())
-             if _told_by_remark(item, text := _text(_value(row, item)))]
+             if _told_by_remark(item, text := table_amount_sign.wording(_text(_value(row, item))))]
+    written = cells
     if table_structure_reading.expanded_headings():  # 归还，冲销借款: what a payer writes takes no payment back.
         cells = [cell for cell in cells if not table_amount_sign.customers_sentence(*cell)]
     uncertain = ""
@@ -11546,7 +11547,8 @@ def _sign_reading(row, candidates):
                 and not (fixed and table_structure_reading.newly_read_remark(cell[0])
                          and table_amount_sign.customers_sentence(*cell))]
         # The words themselves: the row's number and balance may still prove what they leave open.
-        uncertain, cells = "；".join(cell for heading, cell in cells if (heading, cell) not in kept), kept
+        # A payer's own sentence says nothing certain either, and is asked about like the rest.
+        uncertain, cells = "；".join(cell for heading, cell in written if (heading, cell) not in kept), kept
     if _remarks_disagree(row, candidates):
         cells = [cell for cell in cells if not (table_amount_sign.reversal(cell[1])
                  or table_structure_reading.reversal_words() and table_amount_sign.offset(cell[1]))]

@@ -216,12 +216,14 @@ def test_a_printed_hour_is_not_a_day_and_a_zero_second_is_not_a_minute(clock, po
     assert set(booked) == ({2, 3, 4} if possible else {3})
 
 
-def test_an_exact_return_stays_distinct_when_its_rows_arrive_separately(client, database, make_case):
+@pytest.mark.parametrize("numbers", ((), ("K20260812000101", "K20260812000102", "K20260812000103"),
+                                     ("20260812091001K7731904", "20260812091501Q4028816", "20260812092001X9913057")), ids=["counters", "running", "spread"])
+def test_an_exact_return_stays_distinct_when_its_rows_arrive_separately(client, database, make_case, numbers):
     from test_reversal_active_support import upload
 
     rows = dict(zip("SPR", _different_clocks(True)))
-    # Numbers a bank issues: short counters leave open whether two rows minutes apart are one payment.
-    for row, number in zip(rows.values(), ("20260812091001K7731904", "20260812091501Q4028816", "20260812092001X9913057")):
+    # The rows' own short counters, numbers that run on, and numbers a bank spreads.
+    for row, number in zip(rows.values(), numbers):
         row[8] = number
     rows["T"] = posted("09:16:01", "", flag="进", mark="冲正", number=rows["P"][8])
     case = make_case()
