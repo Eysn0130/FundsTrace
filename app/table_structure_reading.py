@@ -1773,6 +1773,12 @@ def query_answer(cells):
     return bool(cells) and all(len(text := plain(cell).replace("，", ",")) <= 40 and _QUERY_ANSWER.fullmatch(text) for cell in cells)
 
 
+def kept_remarks():
+    """Whether a record keeps the text of the remark columns beside a bank's declared summary (flow_remarks)."""
+    fixed = _FIXED.get()  # A dedicated bank profile pauses the rest (bank_remark_extensions).
+    return VERSION >= 39 and (_since(39) or fixed is True or type(fixed) is int and fixed >= 39)
+
+
 def listed_notes():
     """Whether a line without a payment closes on listed wording only, and then anywhere in the table."""
     return VERSION >= 39 and _since(39)

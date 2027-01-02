@@ -3045,6 +3045,11 @@
             ],
             "title": "Source Record No"
           },
+          "source_remarks": {
+            "default": "",
+            "title": "Source Remarks",
+            "type": "string"
+          },
           "source_row": {
             "anyOf": [
               {

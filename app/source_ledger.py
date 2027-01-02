@@ -12,7 +12,7 @@ import tempfile
 
 import duckdb
 
-from . import code_identity, db, table_direction_recheck, table_time_formats, transaction_time
+from . import code_identity, db, flow_remarks, table_direction_recheck, table_time_formats, transaction_time
 from .money import money_decimal
 
 POLICY = "source-ledger-observations-v1"
@@ -314,6 +314,7 @@ def install_source_views(connection):
           on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
         join flows w on w.case_id=f.case_id and w.id=f.flow_id
         where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
+    connection.execute(flow_remarks.VIEW_SQL)
     connection.execute("""create table if not exists source_index_marks (
         case_id bigint primary key,program varchar not null,inputs varchar not null,outputs varchar not null)""")
     _refresh_stale(connection)
