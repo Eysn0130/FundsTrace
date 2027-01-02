@@ -1195,7 +1195,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     _write(case_id, written)
     found = alike + found
     peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
-    numbered, ends, proved = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
+    numbered, ends, proved, backed = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
     from . import mirror_named
@@ -1206,7 +1206,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     from . import mirror_whole_stretch
     peers |= {one["id"]: other["id"] for pair in named for one, other in (pair, pair[::-1])}
     read = {**told, **ends, **written}
-    whole, more = mirror_whole_stretch.folds(case_id, step.links, classes, peers, apart, withheld, read)
+    whole, more = mirror_whole_stretch.folds(case_id, step.links, classes, peers, apart, withheld, read, proved, backed)
     if whole:
         _write(case_id, {**more, **read})
         joined = {row["id"] for pair in whole for row in pair}
