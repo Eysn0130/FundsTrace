@@ -197,3 +197,12 @@ def test_one_pair_within_a_minute_is_asked_where_anything_links_the_books(client
 def test_one_pair_of_books_nothing_links_stays_silent(client, make_case, gap):
     cid = _case(client, make_case, *_strangers(gap))
     assert _rules(cid) == [] and _waiting(cid) == 0
+
+
+def test_one_pair_that_writes_the_day_alone_stays_silent_where_nothing_links_the_books(client, make_case):
+    """Two days written without a clock are no two rows at one second."""
+    one, two = _strangers(0)
+    for rows in (one, two):
+        rows[-2][0] = rows[-2][0][:10]
+    cid = _case(client, make_case, one, two)
+    assert _rules(cid) == [] and _waiting(cid) == 0

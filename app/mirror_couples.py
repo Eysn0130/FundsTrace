@@ -111,7 +111,9 @@ def _rows_that_fit(case_id, links, classes, settled, related, told):
     apart, fitting = mirror_cards._Names(links), []
     # The nearest pairs first. Two rows of two books that those join already stand in one question: of a burst of equal
     # payments each need not be held against each.
-    couples.sort(key=lambda one: (one["gap"], one["payer"], one["payee"]))
+    # A day alone says nothing of seconds: two such rows are not at once.
+    couples = [{**one, "seconds": 86400.0 if one["payer"] in dated or one["payee"] in dated else one["gap"]} for one in couples]
+    couples.sort(key=lambda one: (one["seconds"], one["payer"], one["payee"]))
     joined = defaultdict(lambda: mirror_pairs._Union(()))
     serials = {flow_id: mirror_pairs._evident_serial(row["trade_no"]) for flow_id, row in rows.items()}
     for one in couples:
@@ -144,7 +146,7 @@ def _rows_that_fit(case_id, links, classes, settled, related, told):
 
 def _alone(fitting, related):
     """The pairs of two books without a relation, within a minute, of which each row is the only one the other may be."""
-    near = [one for one, *_ in fitting if one["gap"] <= ALONE]
+    near = [one for one, *_ in fitting if one["seconds"] <= ALONE]
     count = Counter(one[side] for one in near for side in ("payer", "payee"))
     return [one for one in near if one["books"] not in related and count[one["payer"]] == count[one["payee"]] == 1]
 
@@ -182,7 +184,7 @@ def read(case_id, links, classes, settled, asked, apart=frozenset()):
         # What is further off between these is read only now.
         related |= more
         fitting = _rows_that_fit(case_id, links, classes, settled, related, apart)
-    alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related) if one["gap"] <= AT_ONCE}
+    alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related) if one["seconds"] <= AT_ONCE}
     pairs, waiting = [], set(asked)
     # What stands within two minutes first; what is further off only where neither row has a question by then; last what nothing
     # but amount and time brings together.
