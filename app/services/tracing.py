@@ -14,6 +14,7 @@ record the user removed from a canvas is kept in ``untracked_flows`` and never
 put back by an automatic step. Callers own the case transaction.
 """
 import contextlib
+from decimal import Decimal
 import json
 import threading
 from datetime import datetime, time, timedelta
@@ -77,7 +78,7 @@ BATCH_STEP_LIMIT = 10
 # record of a retained unsupported attachment is not a possible posting.
 # v48: a booked return may contradict an otherwise fully funded destination.
 # Preserve the open question when only an earlier copy of its anchor survives withdrawal.
-TRACE_POLICY = "trace-window-v48"
+TRACE_POLICY = "trace-window-v49"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -2154,6 +2155,24 @@ def number_ties(case_id, batch_id):
     return [tie for tie in ties if len(tie) > 1]
 
 
+def _told_by_payments(case_id, requests, changed):
+    """{(canvas, anchor)} of the destination steps that a return disputes, or would but for another payment of the account."""
+    own = {item.get("own") for item in changed} - {None, ""}
+    steps = [(request, account, set(json.loads(request["drawn_ids"]))) for request, _, account in requests
+             if request["direction"] == "target" and account in own]
+    if not steps:
+        return set()
+    waiting = {(row["canvas_id"], row["anchor_id"]) for row in db.q_raw(
+        "select canvas_id,anchor_id from trace_pending where case_id=? and direction='target' and reason=?",
+        [case_id, ledger_navigation.PAYMENT_RETURNED])}
+    drawn = {row["id"]: (row["currency"], Decimal(row["amount"])) for row in db.q_raw(
+        "select id,currency,amount from flows where case_id=? and amount is not null and id in (select unnest(?::bigint[]))",
+        [case_id, sorted(set().union(*(ids for _, _, ids in steps)))])}
+    returns = {account: ledger_navigation.returns_told_by_payments(case_id, account) for account in {account for _, account, ids in steps if ids}}
+    return {key for request, account, ids in steps if (key := (request["canvas_id"], request["anchor_id"])) in waiting
+            or any(drawn.get(flow) in returns[account] for flow in ids)}
+
+
 def _reachable(case_id, requests, changed, gone):
     """The traced steps a change can reach (L5, Mid 1 ruling A), and those only the whole ledger lets it reach.
 
@@ -2164,7 +2183,8 @@ def _reachable(case_id, requests, changed, gone):
     in whole days. Only a changed record of the account inside that, a drawn
     or judged record that is gone, or a record with no time, can change it,
     unless a file of the case states a time zone nobody read: then any changed record of the account can.
-    A potential return also reaches earlier destination steps beyond their windows.
+    A potential return also reaches earlier destination steps beyond their windows, and so does any record of the
+    account where another payment may explain such a return (``_told_by_payments``).
     A destination whose window has records at one time at either end reads the
     whole ledger: its balances place them.
     A step that the account's whole ledger answers, or may (``_routed``), any record of the account can change."""
@@ -2180,6 +2200,7 @@ def _reachable(case_id, requests, changed, gone):
     # Where a file states a zone nobody read, no clock says how far a change is from a step.
     from .trace_group_evidence import zoned_members
     unread = bool(requests and zoned_members(case_id))
+    told = _told_by_payments(case_id, requests, changed)
     # The other records of the anchor's own payment bound no window (ledger_navigation._NOT_THE_ANCHOR).
     own_payment, ids = {}, [case_id, case_id, sorted({request["anchor_id"] for request, _, _ in requests})]
     for row in db.q(f"""select a.flow_id anchor_id,m.flow_id from {ledger_navigation.SAME_PAYMENT} a join {ledger_navigation.SAME_PAYMENT} m
@@ -2307,7 +2328,8 @@ def _reachable(case_id, requests, changed, gone):
 
         def reaches(item):
             # A return can name an earlier payment even beyond the next credit.
-            if request["direction"] == "target" and item.get("return_credit") and item["own"] == account:
+            if request["direction"] == "target" and item["own"] == account and (
+                    item.get("return_credit") or (request["canvas_id"], request["anchor_id"]) in told):
                 return True
             # Another ledger's clock, or one of another basis, may be up to a day away from this ledger's.
             slack = item.get("slack") or timedelta(days=not (item["own"] == account and item["zoned"] == zoned))

@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision, DirectionValues, PartyColumn } from '../../../contracts/api-v1';
 import { fieldNames, headingWithoutMoney, missingItems, openField } from './import-fields';
-import { adoptedColumn, amountUnread, namesAmount, canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
+import { adoptedColumn, amountUnread, namesAmount, canWithdrawColumn, isPacked, packedMapping, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 
@@ -138,6 +138,9 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
   const editable = !disabled && !item.dirty && item.phase === 'ready';
   const multiple = documents.length > 1 || documents.some(d => Array.isArray(d.header_rows) && d.header_rows.length > 1);
   const canEditFile = editable && !multiple && !item.directory;
+  // A file inside an archive has columns of its own.
+  const packed = isPacked(item.preview) && documents.length === 1 ? packedMapping(item, String(documents[0].member_path)) : undefined;
+  const mode = packed?.mode ?? item.mode, mapping = packed?.mapping ?? item.mapping;
   // Meanings said for words and confirmed suggestions start the review again; a column chosen by hand is not taken over.
   const confirmed = [...item.job?.result?.model_mapping ?? [],
     ...(item.columnDecisions ?? []).filter(row => row.status === 'frozen').map(row => ({ ...row.scope, field: row.field, column: row.column }))];
@@ -158,8 +161,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
   const summary = item.preview?.table_summary;
   const lacking = (editable || canReopen) && !suggestions.length && !item.columnsPending && !accountIssues.length
     && summary?.documents?.length === 1 && regions.length === 1 && documents[0]?.header_row != null && summary.accepted === 0
-    ? missingItems(item.mode, new Set([...fields.flatMap(row => row.entries.map(entry => entry.field)),
-      ...Object.keys(item.mapping).filter(field => item.mapping[field])]), summary.reason_counts) : [];
+    ? missingItems(mode, new Set([...fields.flatMap(row => row.entries.map(entry => entry.field)),
+      ...Object.keys(mapping).filter(field => mapping[field])]), summary.reason_counts) : [];
   // The list sent is the whole word of the user: it holds every sheet, not only the one shown.
   const stated: DirectionValues[] = item.directionValues ?? (item.preview?.table_summary?.documents as Document[] | undefined ?? documents).flatMap(document => openFlags(document).map(flags => ({
     member_path: String(document.member_path), header_row: flags.header_row, column: flags.column,
@@ -195,7 +198,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     return <span className="ft-status-cell ft-column-choice ft-column-pending">
       {name}待核{detail && ` · ${detail}`}
       {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${field}`} onClick={() => onEdit(/^C\d+$/.test(cell.field)
-        ? openField(item.mode, item.mapping, { ...item.preview?.table_summary?.reason_counts, ...(cell.reason ? { [cell.reason]: 1 } : {}) }) : cell.field)}>改选</button>}
+        ? openField(mode, mapping, { ...item.preview?.table_summary?.reason_counts, ...(cell.reason ? { [cell.reason]: 1 } : {}) }) : cell.field)}>改选</button>}
       {editable && canAsk && cell.reason_class === 'unfinished' && cell.reason !== 'question_limit' &&
         <button type="button" className="ft-text-button" aria-label={`重新判断${field}`} onClick={() => void flow?.askColumn(item.id, cell.position)}>重新判断</button>}
     </span>;
@@ -244,7 +247,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       headings={['原始表头','识别字段','状态']} widths={[234,234,228]}><tbody>
       {fields.map(({ column, index, document, entries, suggestions, frozen }, idx) => {
         const cell = !entries.length ? pending.find(q => q.column === index && inRegion(document, q)) : undefined;
-        const manual = entries.find(entry => entry.basis === 'manual_override' && item.mapping[entry.field] === column);
+        const manual = entries.find(entry => entry.basis === 'manual_override' && mapping[entry.field] === column);
         const name = entries.map(row => fieldNames[row.field] || row.field).join('、');
         const location = `表头第 ${String(document.header_row)} 行第 ${index} 列`;
         const query = !entries.length && !suggestions.length && queryNames.find(cell => cell.document.member_path === document.member_path
@@ -255,7 +258,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           && item.preview.columns[index - 1] === column;
         const deciding = cell?.state === 'deciding';
         // The preview still shows the confirmation the user has just taken back.
-        const revoked = item.dirty && entries.length > 0 && entries.every(entry => entry.basis === 'manual_override' && item.mapping[entry.field] !== column);
+        const revoked = item.dirty && entries.length > 0 && entries.every(entry => entry.basis === 'manual_override' && mapping[entry.field] !== column);
         const flags = !revoked && entries.some(row => row.field === 'direction') ? regions.flatMap(other =>
           other.member_path === document.member_path && other.header_row === document.header_row
             ? openFlags(other).filter(row => row.header_row === document.header_row && row.column === index) : [])[0] : undefined;
@@ -313,9 +316,10 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               <span>{revoked ? '已撤销 · 待重新预览' : unsaid ? '收支含义待指定' : party ? !use ? '对方信息待指定' : use === party.use && party.waiting > 0 ? `已确认 · ${party.waiting} 行待核` : '已确认' : entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
                 aria-label={`撤销确认，${name}，${location}`} onClick={() => {
-                  const mapping = { ...item.mapping };
-                  delete mapping[manual.field];
-                  flow?.edit(item.id, { mapping });
+                  const rest = { ...mapping };
+                  delete rest[manual.field];
+                  flow?.edit(item.id, packed ? { memberMappings: [...(item.memberMappings ?? []).filter(row => row.member_path !== packed.member_path),
+                    { member_path: packed.member_path, mode: packed.mode, mapping: rest }] } : { mapping: rest });
                 }}>撤销确认</button>}
               {editable && frozen && <button type="button" className="ft-text-button" aria-label={`撤回这项，${name}，${location}`}
                 onClick={() => void flow?.rejectColumn(item.id, frozen.position)}>撤回这项</button>}

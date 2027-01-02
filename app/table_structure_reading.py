@@ -387,6 +387,11 @@ def minute_offsets():
     return VERSION >= 39 and (not _PARSING.get() or _since(39))
 
 
+def open_fixed_currencies():
+    """A currency nobody knows keeps no payment of a fixed bank layout out either."""
+    return _since(39)
+
+
 def payment_time_first():
     return _since(39)
 

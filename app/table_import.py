@@ -3546,12 +3546,46 @@ def _as_defined(headers, region_rows, profile):
                        for other in names) and all(_enum(cell) in _CLEAR_WAYS for cell in cells):
                 give(index, "收支标志")
         elif name == "当前余额":  # One figure on every row is the balance of the day of the printing, no row's own.
-            if not any(place != index and "余额" in other and not _OTHER_PARTY_WORD.search(other) for place, other in enumerate(names)) and len(set(cells)) > 1:
+            if not any(place != index and "余额" in other and not _OTHER_PARTY_WORD.search(other) for place, other in enumerate(names)) and len(set(cells)) > 1 and _stands_after(names, index, paid):
                 give(index, "账户余额")
         elif any(place != index and re.fullmatch(r"(?:本方|交易|客户)?(?:账号|卡号|账/?卡号)", other) for place, other in enumerate(names)) and not any(
                 other in _ALIASES["self_name"] for other in names) and not any(re.search(r"\d", cell) for cell in cells):
             give(index, "户名")  # 账户 beside 账号, with names in it and no other column for the holder's.
     return [meant.get(index, header) for index, header in enumerate(headers)]
+
+
+def _stands_after(names, index, paid):
+    """Whether the cells of a balance stand after their payments. The administrator's templates say what 当前余额 is, not at
+    which moment: 1000, 990 beside payments of 10 and 11 is the balance before each. A step between two rows of one account
+    that moves by the later amount alone says after, by the earlier alone before; two equal amounts say neither. Twenty steps
+    have to close, and a single one that does not leaves the column to its question."""
+    at = lambda words, *fields: [place for place, name in enumerate(names) if place != index and (
+        any(name in _ALIASES[field] or _READING_FIELDS.get(name) == field for field in fields) or words and re.search(words, name) and "余额" not in name)]
+    amounts, times = at("金额|发生额", "amount", "income_amt", "expense_amt"), at("日期|时间", "trade_time")
+    own = at("", "self_account", "self_card")
+    last, listed = {}, []
+    for row in paid:
+        moved, held = {abs(value) for place in amounts if (value := _shop_figure(row[place]))}, _shop_figure(row[index])
+        key = tuple(re.sub(r"[\s\-]", "", _text(row[place])) for place in own)
+        if held is None or not moved:
+            last.pop(key, None)  # What a blank cell or an unread amount hides, no step reaches across.
+            continue
+        when = tuple(_text(row[place]) for place in times)
+        if key in last:
+            listed.append((last[key], (held, moved, when)))
+        last[key] = held, moved, when
+    clock = lambda when: next((stamp for text in when if (stamp := _time(text)) is not None), None)
+    ways = [(one > other) - (one < other) for (_, _, left), (_, _, right) in listed if (one := clock(right)) and (other := clock(left))]
+    newest_first = sum(ways) < 0
+    after = closing = 0
+    for earlier, later in ((right, left) if newest_first else (left, right) for left, right in listed):
+        if not (step := abs(later[0] - earlier[0])):
+            continue  # A payment that failed moves nothing.
+        if step not in later[1]:
+            return False
+        closing += 1
+        after += step not in earlier[1]
+    return closing >= 20 and after >= 2
 
 
 def _converted_sums(headers, found):
@@ -9575,8 +9609,14 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
         # An unknown schema still gets a complete disposition, not a guessed map.
         try:
             delimiter = csv.Sniffer().sniff(text[:65536], delimiters=",\t;|").delimiter
+            if len(whole) == 1 and delimiter != whole[0]:
+                # Under any reading: where the sniffer's choice cannot divide the quoted cells, the one that does stands.
+                next(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True), None)
         except csv.Error:
-            delimiter = "\t" if suffix == ".tsv" else ","
+            if len(whole) == 1:
+                delimiter = whole[0]
+            else:
+                delimiter = "\t" if suffix == ".tsv" else ","
     try:
         with io.StringIO(text, newline="") as stream:
             rows = _collect_rows(csv.reader(stream, delimiter=delimiter, strict=True))
@@ -11522,7 +11562,7 @@ def _sign_reading(row, candidates):
              if _told_by_remark(item, text := _text(_value(row, item)))]
     if table_structure_reading.expanded_headings():  # 归还，冲销借款: what a payer writes takes no payment back.
         cells = [cell for cell in cells if not table_amount_sign.customers_sentence(*cell)]
-    uncertain = False
+    uncertain = ""
     if table_structure_reading.reversal_words():
         # A bank's fixed profile keeps its own summary. On additional
         # customer remarks the mixed-sentence rule still applies.
@@ -11530,7 +11570,8 @@ def _sign_reading(row, candidates):
         kept = [cell for cell in cells if not table_amount_sign.uncertain_word(*cell)
                 and not (fixed and table_structure_reading.newly_read_remark(cell[0])
                          and table_amount_sign.customers_sentence(*cell))]
-        uncertain, cells = len(kept) != len(cells), kept
+        # The words themselves: the row's number and balance may still prove what they leave open.
+        uncertain, cells = "；".join(cell for heading, cell in cells if (heading, cell) not in kept), kept
     if _remarks_disagree(row, candidates):
         cells = [cell for cell in cells if not (table_amount_sign.reversal(cell[1])
                  or table_structure_reading.reversal_words() and table_amount_sign.offset(cell[1]))]
@@ -13234,7 +13275,9 @@ def _open_currency(row, currency_candidates, named):
     A cell that writes a scale too (人民币万元, CNY K) leaves the amount open, not the currency alone, and two
     currencies named on one row contradict each other: both wait."""
     if not table_structure_reading.open_currencies() or len(set(named)) > 1 or any(
-            item.get("required_source_currency") or item.get("opposed") for item in currency_candidates):
+            # A fixed layout asks that its cell is filled, not that its word is known (2027-01-02): GLD counts under GLD there too.
+            item.get("required_source_currency") and not table_structure_reading.open_fixed_currencies() or item.get("opposed")
+            for item in currency_candidates):
         return None
     texts = [text for item in currency_candidates if (text := _text(_value(row, item))) and not _no_entry(text)]
     unread = [unicodedata.normalize("NFKC", text) for item in currency_candidates
@@ -16277,7 +16320,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
                       if "row_count" in item and not fields.get("trade_no")), "")
     opposed = _opposed_reversal(mark, text, notes)
     notes[table_amount_sign.FACT] = {
-        **({"uncertain_word": True} if uncertain and not opposed and not mark else {}),
+        **({"uncertain_word": uncertain[:200]} if uncertain and not opposed and not mark else {}),
         "status": status, "direction": sign["direction"] if sign else None, "basis": sign["basis"] if sign else None,
         "candidates": sorted(sign["candidates"]) if sign else [], "flag": sign["flag"] if sign else None,
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
@@ -21085,7 +21128,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # profile pauses structural changes, retaining the fixed field roles.
     # v31 already recorded both endpoints. Its saved integer selector
     # must keep them when a newer reading becomes current.
-    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign in (31, 32, 33, 34)
+    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign >= 31
     fixed = table_structure_reading._FIXED.get()
     event_ends = (profile == VOUCHER_REFERENCE_EVIDENCE_PROFILE and
                   (fixed is True or type(fixed) is int and 33 <= fixed < table_structure_reading.VERSION))
