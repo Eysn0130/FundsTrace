@@ -2765,6 +2765,11 @@
             ],
             "title": "Amount"
           },
+          "amount_basis": {
+            "default": "",
+            "title": "Amount Basis",
+            "type": "string"
+          },
           "analysis_revision": {
             "anyOf": [
               {
@@ -8697,6 +8702,16 @@
             "title": "Record No",
             "type": "integer"
           },
+          "row_amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowAmountChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "row_direction": {
             "anyOf": [
               {
@@ -13315,6 +13330,64 @@
         "title": "ReviewAssistanceRequest",
         "type": "object"
       },
+      "RowAmountChoice": {
+        "additionalProperties": false,
+        "description": "What a row moved whose original writes no amount, as the user says: \"in:25000.50\", \"out:25000.50\", or the amount alone\nwhere the row says itself which way (``ways`` \"stated\"); ``value`` null where the row asks. ``proved``: the answer the\nprinted balances prove. ``note``: why the row asks, or what the answer rests on.",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "proved": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proved"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "ways": {
+            "items": {
+              "enum": [
+                "in",
+                "out",
+                "stated"
+              ],
+              "type": "string"
+            },
+            "title": "Ways",
+            "type": "array"
+          }
+        },
+        "required": [
+          "value",
+          "ways",
+          "proved"
+        ],
+        "title": "RowAmountChoice",
+        "type": "object"
+      },
       "RowCell": {
         "additionalProperties": false,
         "properties": {
@@ -13495,6 +13568,16 @@
           "record_no": {
             "title": "Record No",
             "type": "integer"
+          },
+          "row_amount": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowAmountChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "row_status": {
             "anyOf": [

@@ -7,7 +7,7 @@ from functools import wraps
 
 import duckdb
 
-from app import analysis_snapshot, assumed_currency, db, flow_remarks, foreground, time_precision, transaction_time
+from app import analysis_snapshot, assumed_currency, db, flow_remarks, foreground, row_amounts, time_precision, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -381,9 +381,10 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
         waiting = {row["id"] for row in rows if confirmed_totals.is_open(certain, row["id"])}
         time_precision.show_midnights(cid, rows)
         flow_remarks.add(cid, rows)
+        row_amounts.add(cid, rows)
     return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
             "cnt": selected["cnt"], "amount_totals": selected["amount_totals"], **_with_support(certain, certainty, rows=bool(rows)),
-            "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "source_remarks": row.get("source_remarks", ""), "id": str(row["id"]), "case_id": str(row["case_id"]),
+            "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "source_remarks": row.get("source_remarks", ""), "amount_basis": row.get("amount_basis", ""), "id": str(row["id"]), "case_id": str(row["case_id"]),
                        "analysis_revision": revision, "observation_count": row.get("observation_count", 1),
                        "observation_ids": row.get("observation_ids", [str(row["id"])]),
                        "source_ledger": row.get("source_ledger"),
@@ -416,6 +417,7 @@ def _reading_notes(row):
     notes = []
     read = json.loads(details.get("table_structure_basis") or "{}")
     notes += [read[kind] for kind in ("clock", "ditto") if read.get(kind)]
+    notes += [details[row_amounts.TOLD]] if row_amounts.TOLD in details else []
     marks = json.loads(details.get(identity_complement.CONFLICT_FIELD) or "[]")
     others = dict.fromkeys(mark["heading"] for mark in marks if mark.get("kind") == "differs" and mark.get("heading")
                            and not re.search("对方|对手|对端|付款|收款|转出|转入", mark["heading"]))

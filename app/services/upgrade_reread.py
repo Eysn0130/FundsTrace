@@ -480,6 +480,8 @@ from .cases import ServiceError
 #      A long table in an archive is read as a short one: rows already read can
 #      still be looked back at (read_rows.py).
 #      单位：某某公司 above a table names whose book it is, and no unit.
+#      A row that prints 0 or nothing while the balance moves asks for its
+#      amount (row_amounts).
 #      A balance headed in pinyin (jiaoyihouyue, YE) or with a joint
 #      (running_balance) proves what one headed 余额 proves.
 REREAD_GENERATION = 128

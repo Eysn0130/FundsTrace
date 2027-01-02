@@ -115,7 +115,7 @@ function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留
 // 一笔的交易时间。没有时区的零点只证明到日（FundsTime.day，与 time_precision.day_only 同一口径）。
 const CLOCK_UNPROVED = '时刻未证';
 // The summary, then what the original writes in a remark column of its own (备注：…).
-const flowSummary = row => [row.summary, row.source_remarks].filter(Boolean).join('；');
+const flowSummary = row => [row.summary, row.source_remarks, row.amount_basis].filter(Boolean).join('；');
 function fmtTradeTime(row) { const day = FundsTime.day(row); return day ? `${day} ${CLOCK_UNPROVED}` : fmtTime(row?.trade_time); }
 // 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
 function fmtLocalStamp(utc, seconds = true) {
@@ -10244,7 +10244,8 @@ async function openContextRecord(id, button) {
 
 /* The answer a counted row takes: which way it moved, or whether it counts. It is given at the row that asks, which
  * may be another one of the same table, and holds for every row that goes by it, in that row's currency alone. */
-const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' } };
+const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' },
+  amount: { title: '交易金额' } };
 
 function rowQuestionMarkup(question) {
   const names = ROW_ANSWERS[question?.field];
@@ -10254,7 +10255,7 @@ function rowQuestionMarkup(question) {
   const standing = question.value == null && names[question.counted_as] ? `暂按${names[question.counted_as]}计入` : '';
   return `<section class="context-compare" aria-label="${esc(names.title)}认定">
     <label>${esc(name)} <select id="ctxRowAnswer"><option value="">待定</option>
-      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value])}</option>`).join('')}</select></label>
+      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value] ?? value.replace(/^(in|out):/, (_, way) => `${ROW_ANSWERS.direction[way]} `))}</option>`).join('')}</select></label>
     <p id="ctxRowAnswerStatus" role="status">${esc((standing + covers).replace(/^，/, ''))}</p></section>`;
 }
 

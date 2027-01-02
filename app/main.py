@@ -5,7 +5,7 @@
 """
 import base64
 import datetime
-from . import flow_remarks, transaction_time
+from . import flow_remarks, row_amounts, transaction_time
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial, wraps
@@ -754,6 +754,7 @@ def _flow_rows(account="", name="", counter="", kw="", min_amount=None, max_amou
         source_ledger.decorate(case_id, rows)
         time_precision.show_midnights(case_id, rows)
         flow_remarks.add(case_id, rows)
+        row_amounts.add(case_id, rows)
         return {**canvas, "total": listing.total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
@@ -3749,6 +3750,7 @@ def _tracked_export_data(case_id, canvas_id):
     if not rows:
         raise HTTPException(400, "当前画布没有已追踪的流水")
     flow_remarks.add(case_id, rows)
+    row_amounts.add(case_id, rows)
     return rows, _pending_accounts(case_id, canvas_id)
 
 
@@ -3760,6 +3762,8 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             "amount": "交易金额", "currency": "币种", "summary": "摘要", "channel": "渠道", "id": "流水ID"}
     if any(row.get("source_remarks") for row in rows):
         cols["source_remarks"] = "原件备注"
+    if any(row.get("amount_basis") for row in rows):
+        cols["amount_basis"] = "金额依据"
     if any(row.get("source_ledger") for row in rows):
         rows = [dict(row) for row in rows]
         for row in rows:

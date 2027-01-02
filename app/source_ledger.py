@@ -2169,7 +2169,7 @@ def _counted_rows(case_id):
 def open_rows(case_id):
     """The original rows that count nowhere because their direction, or whether they count, is open, with what each would
     move: ``{source_id, record_no, member_path, source_row, filename, field ("direction" or "status"), currency, amount,
-    account, trade_time, note, summary, cells, party}``.
+    account, trade_time, note, summary, cells, party}``, and ``asked`` of one whose amount is open (row_amounts).
     ``amount`` is None where the row writes none that can be read; ``account`` is the case's account of the row's own
     number, None where nothing else of the case names it. In the order of their files and rows."""
     return [dict(row) for row in _row_directions(case_id)[0]]
@@ -2177,7 +2177,7 @@ def open_rows(case_id):
 
 def answered_rows(case_id):
     """The original rows the user gave a direction, as ``open_rows`` lists the others, with their ``direction``, and those
-    the user said count or not (``field`` "status"), with their ``value``."""
+    the user said count or not (``field`` "status") or gave an amount ("amount"), with their ``value``."""
     return [dict(row) for row in _row_directions(case_id)[1]]
 
 
@@ -2214,7 +2214,8 @@ def _answered_rows(case_id):
 def _settled_rows(case_id):
     """The rows the user said count or not. One that counts shows what was booked, one left out what its original writes."""
     from .services import import_answers
-    told = {(row["source_id"], row["record_no"]): row["value"] for row in import_answers.told(case_id, import_answers.STATUS)}
+    told = {(row["source_id"], row["record_no"]): (field, row["value"]) for field in (import_answers.STATUS, import_answers.AMOUNT)
+            for row in import_answers.told(case_id, field)}
     booked = {(row["source_id"], row["record_no"]): row for row in db.q_raw("""select l.source_id,l.source_row record_no,f.amount,
             f.currency,f.summary,f.trade_time,case when f.self_account=f.payer_account then f.payee_account else f.payer_account end account,
             case when f.self_account=f.payer_account then f.payee_name else f.payer_name end as name
@@ -2224,7 +2225,8 @@ def _settled_rows(case_id):
     items = _stated_rows(case_id, [{"source_id": source, "record_no": record, "currency": ""} for source, record in told])
     for item in items:
         place = item["source_id"], item["record_no"]
-        item.update({"field": "status", "value": told[place], "note": "由用户指定", "direction": None})
+        field, value = told[place]
+        item.update({"field": field, "value": value, "note": item["asked"]["note"] if item.get("asked") else "由用户指定", "direction": None})
         if row := booked.get(place):
             item.update({"amount": format(row["amount"], ".2f"), "currency": row["currency"] or "", "summary": row["summary"] or "",
                          "trade_time": None if row["trade_time"] is None else row["trade_time"].isoformat(sep=" "),
@@ -2235,14 +2237,14 @@ def _settled_rows(case_id):
 def _open_rows(case_id):
     # A payment the table prints twice waits once, at its first print.
     asked = list({(item["source_id"], item["fact"]): item for item in reversed(open_questions(case_id))
-                  if item["field"] in ("direction", "status") and item["state"] == "pending"}.values())
+                  if item["field"] in ("direction", "status", "amount") and item["state"] == "pending"}.values())
     # What only a reversal in another file leaves open asks nothing in its own original, and takes no answer there.
     return [item for item in _stated_rows(case_id, asked) if item["field"]]
 
 
 def _stated_rows(case_id, asked):
     """What the originals of these rows write, as ``open_rows`` lists them."""
-    from . import table_import, table_structure_reading, time_precision
+    from . import row_amounts, table_import, table_structure_reading, time_precision
     from .table_amount_sign import OPEN_ROW, QUESTION, open_facts
     if not asked:
         return []
@@ -2253,7 +2255,8 @@ def _stated_rows(case_id, asked):
                 json_extract_string(r.details_json,'$.source_time_evidence') clocks,
                 json_extract_string(r.details_json,'$.source_time_evidence_limited') clocks_limited,
                 json_extract_string(r.details_json,'$.sheet') sheet,
-                json_extract_string(r.details_json,'$.{OPEN_ROW}') facts
+                json_extract_string(r.details_json,'$.{OPEN_ROW}') facts,
+                case when contains(r.details_json,'"{row_amounts.ASKED}"') then r.details_json end figure
             from asked a join import_records r on r.case_id=? and r.source_id=a.source_id and r.record_no=a.record_no
             join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         )
@@ -2282,6 +2285,7 @@ def _stated_rows(case_id, asked):
                           time, stamp, next((clock["utc"] for clock in clocks if clock.get("utc")), None))),
                       "note": question["reason"], "field": question["field"], "cells": question["cells"],
                       "party": dict(zip(("account", "name"), stated["party"])),
+                      **({"asked": figure} if row["figure"] and (figure := row_amounts.choice(json.loads(row["figure"]))) else {}),
                       "summary": next((cell["raw"] for cell in question["cells"] if cell["role"] == "summary" and cell["raw"]), "")})
     return items
 
@@ -2424,7 +2428,7 @@ def reversal_counts(case_id):
 
 
 _QUESTION_SUBJECTS = {"direction": "收付方向", "orientation": "付收方向", "status": "是否动账", "currency": "币种", "account": "本方账号",
-                      "party": "对方账号", "unit": "金额单位"}
+                      "party": "对方账号", "unit": "金额单位", "amount": "交易金额"}
 
 
 def _subject(field):
@@ -2452,7 +2456,7 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
     apart += [f"本案 {count} 条{'两端式记录' if field == 'orientation' else '原行'}{_subject(field)}未能认定"
               for field, count in counted([item for item in questions if item["flow_id"] is None])]
     waiting = open_rows(case_id)
-    for field, what in (("direction", "收付方向"), ("status", "是否动账")):
+    for field, what in (("direction", "收付方向"), ("status", "是否动账"), ("amount", "交易金额")):
         if amounts := open_row_totals([row for row in waiting if row["field"] == field]):
             apart.append(f"其中{what}未定的原行金额 " + "、".join(
                 f"{item['amount'] or '待定'} {item['currency'] or '币种待定'}（{item['count']} 条）" for item in amounts))
@@ -2491,8 +2495,10 @@ def direction_question_note(case_id, flow_id):
             return "两份原表的时刻不能证明原交易在冲正之前，两条分别计入，待核对。"
         return across
     named = counterparty_copies.note(case_id, flow_id)
-    from . import posting_days
-    return " ".join(filter(None, (_question_note(case_id, flow_id), named, posting_days.note(case_id, flow_id)))) or None
+    from . import posting_days, row_amounts
+    [told] = row_amounts.add(case_id, [{"id": flow_id}])
+    return " ".join(filter(None, (_question_note(case_id, flow_id), named, posting_days.note(case_id, flow_id),
+                                  "amount_basis" in told and told["amount_basis"] + "。"))) or None
 
 
 def _question_note(case_id, flow_id):
