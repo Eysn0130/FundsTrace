@@ -207,6 +207,9 @@ def test_default_graph_table_stats_profile_and_export_share_one_hundred(client, 
     book = load_workbook(io.BytesIO(response.content), read_only=True)
     assert book["追踪流水"].max_row == 2 and book["原始账簿观察"].max_row == 3
     snapshot = dict(book["分析修订"].values)
-    assert json.loads(snapshot["统一资金投影"]) == live["funds"]
+    total = live["funds"]["totals"][0]
+    assert snapshot["已确认与待认定"] == "CNY：已确认 1 笔 100.00，待认定 0 笔 0.00"
+    assert (live["funds"]["confirmed_event_count"], total["lower"], total["upper"]) == (1, "100.00", "100.00")
+    assert snapshot["两侧互证范围"].startswith("原始记录能互相证明为同一事件的有 1 笔，其余 0 条只凭来源记录计入。金额下限只含互证的事件，上限把其余记录各当作一笔：CNY 100.00。")
     originals = list(book["原始账簿观察"].values)
     assert [row[3] for row in originals[1:]] == ["100.00", "100.00"]

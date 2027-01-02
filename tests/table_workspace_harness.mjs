@@ -2115,6 +2115,20 @@ test('horizontal wheel and Shift scrolling plus native scroll events never fetch
   assert.equal(viewport.scrollTop, compensated); assert.equal(viewport.scrollLeft, 200);
 });
 
+test('a record folded into another of its own side is greyed and said to be the same transfer', async () => {
+  const f = harness();
+  const drawn = (id, role) => {
+    vm.runInContext(`{ const body = $('#flowTbody'), given = []; const real = $;
+      $ = name => name === '#flowTbody' ? { set innerHTML(html) { given.push(html); } } : real(name);
+      try { renderFlows([${JSON.stringify({ ...flow(id), observation_ids: [String(id)], ...role })}]); } finally { $ = real; }
+      globalThis.drawnRow = given[0]; }`, f.context);
+    return f.context.drawnRow;
+  };
+  const counted = drawn(7, { same_side_role: 'kept', same_side_kept_id: '7' }), folded = drawn(9, { same_side_role: 'folded', same_side_kept_id: '7' });
+  assert.match(folded, /mirror-folded/); assert.match(folded, /aria-label="[^"]*与另一行为同一笔/);
+  assert.doesNotMatch(counted, /mirror-folded|同一笔/); assert.doesNotMatch(drawn(8, {}), /mirror-folded|同一笔/);
+});
+
 test('both rows of a two-ledger mirror pair select and clear together and are announced as one transfer', async () => {
   const f = harness();
   const kept = { ...flow(7), observation_ids: ['7'], mirror_role: 'kept', mirror_peer_id: '9', granularity: 'unresolved_observation' };

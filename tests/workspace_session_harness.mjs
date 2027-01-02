@@ -19,7 +19,7 @@ function deferred() {
 
 // Run the shipped switch/query/session adapters. DOM, G6 and in-memory services
 // are simulated; no copy of the capture, restore or switching implementation.
-function harness({ legacyRevision = false, accountOperations = false } = {}) {
+function harness({ legacyRevision = false, accountOperations = false, canvasDrafts = false } = {}) {
   const elements = new Map(), callbacks = new Map(), requests = [], timers = [], notices = [], posts = [];
   let boxes = [], tableRows = [], matrix = [1, 0, 0, 0, 1, 0, 40, 60, 1], intent = 0, fitCalls = 0;
   let renderedRows = [], beforeRequest;
@@ -121,7 +121,8 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
       requests.push({ path: `/api/graph?case_id=${binding.caseId}&canvas_id=${binding.canvasId}`, method: 'GET' });
       if (!context.isCurrentCase(binding)) return;
       state.lastGraph = plain(authorities.get(`${state.caseId}:${state.canvasId}`) || { nodes: [], edges: [], tracked_ids: [] });
-      state.tracked = new Set(state.lastGraph.tracked_ids); state.graphLoading = false; sandbox.renderGraph();
+      state.tracked = new Set(state.lastGraph.tracked_ids); state.graphLoading = false;
+      sandbox.window.FundsCanvasDrafts?.apply(state.lastGraph); sandbox.renderGraph();
     },
     async api(path, options = {}) {
       const method = options.method || 'GET', request = { path, method };
@@ -206,6 +207,15 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
     }};
   }
   vm.runInContext(source('workspace-session'), context);
+  if (canvasDrafts) {
+    Object.assign(sandbox, { crypto, TextEncoder, edgeKey: edge => edge.source + '=>' + edge.target,
+      async fetch(_path, { body }) {
+        const sent = JSON.parse(body), key = `${sent.case_id}:${sent.canvas_id}`;
+        authorities.set(key, { ...authorities.get(key), canvas_draft: { draft: sent.draft, revision: sent.revision } });
+        return { ok: true, status: 200 };
+      } });
+    vm.runInContext(source('canvas-drafts'), context);
+  }
   for (const callback of callbacks.get('DOMContentLoaded') || []) callback();
   sandbox.window.FundsCanvasWorkspace = {
     createView: () => ({ onState() {}, attach() {} }),
@@ -1003,4 +1013,21 @@ test('an in-flight submitted search survives a case switch without adopting a la
   assert.equal(h.element('fKw').value,'not-submitted');
   const fresh = rowIds(h); gate.resolve(); assert.equal(await reading,false);
   assert.deepEqual(rowIds(h),fresh); assert.equal(h.element('queryState').textContent,'待查询');
+});
+
+test('work made since the session draft was captured is neither hidden nor written over by it', async () => {
+  const h = harness({ canvasDrafts: true }); h.authorities.set('1:0', data()); h.authorities.set('2:0', data(['flow-b'])); await h.load();
+  const notes = () => plain(h.state.presentation.annotations.map(item => item.text));
+  const kept = () => h.authorities.get('1:0').canvas_draft.draft;
+  h.state.positions = { 'node-a': { x: 1, y: 2 }, 'node-b': { x: 3, y: 4 } };
+  h.state.presentation = h.context.newGraphPresentation({ hiddenAccounts: ['node-b'] });
+  await h.openCase(2); await h.openCase(1);
+  h.state.presentation = h.context.newGraphPresentation({ ...h.state.presentation, annotations: [{ id: 'node-a', text: 'SYN later' }] });
+  h.state.positions['node-a'] = { x: 50, y: 2 };
+  h.context.window.FundsCanvasDrafts.save();
+  // The screen is being read again when the case is left: nothing is captured for the session.
+  h.state.graphLoading = true; await h.openCase(2); await h.openCase(1); await flush();
+  assert.deepEqual([notes(), plain(h.state.presentation.hiddenAccounts), h.state.positions['node-a'].x], [['SYN later'], ['node-b'], 50]);
+  h.context.window.FundsCanvasDrafts.save(); await flush();
+  assert.deepEqual([kept().work.annotations.length, kept().positions['node-a'][0]], [1, 50]);
 });

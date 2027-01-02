@@ -746,7 +746,19 @@ async function refreshStats() {
     return true;
   }
   state.stats = stats;
+  noteDataRevision(stats.analysis_revision);
   updateHeader();
+}
+// Every other page keeps what it read until the case changes. An answer on the canvas, a withdrawal or a decision made
+// in the background all show as a later revision here. An import has announced itself already, but not at which
+// revision the pages read after it: they are told again.
+function noteDataRevision(revision) {
+  if (!revision) return;
+  const seen = state.dataRevision;
+  state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision };
+  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration && seen.revision !== revision) {
+    window.FundsAppNavigation?.invalidateCaseData?.();
+  }
 }
 function updateHeader() {
   const s = state.stats || {};
@@ -756,13 +768,13 @@ function updateHeader() {
   $('#statLine').innerHTML =
     `${countLabel}${s.source_ledger?.count ? ` · 来源记账 <b>${fmtCount(s.source_ledger.count)} 条</b>` : ""} · 账户 <b>${fmtCount(s.accounts || 0)}</b> 个 · 已上图 <b>${esc(trackedLabel)}</b>${state.lastGraph?.source_ledger?.count ? ` · 来源记账已上图 ${fmtCount(state.lastGraph.source_ledger.count)} 条` : ""}`;
   const coverage = s.import_coverage, coverageNote = $('#importCoverageNote');
-  const hasCoverageGaps = coverage?.scope === 'source_reported_flows' && [coverage?.unresolved_records, coverage?.cancelled_records, coverage?.excluded_flows, coverage?.non_monetary_records].some(value => value > 0);
+  const hasCoverageGaps = coverage?.scope === 'source_reported_flows' && [coverage?.unresolved_records, coverage?.cancelled_records, coverage?.reversed_records, coverage?.failed_records, coverage?.excluded_flows, coverage?.non_monetary_records].some(value => value > 0);
   if (coverageNote) {
     coverageNote.hidden = true;
     $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。原始来源行见案件与导入。' : '';
     const transactionScope = s.flows == null ? `当前有效交易笔数未确定${s.funds?.observation_count != null ? `；来源观察 ${fmtCount(s.funds.observation_count)} 条` : ''}。` : `当前流水 ${fundsCount(s.funds, s.flows)}（已确认同笔、两侧账本同一笔各只计一次）。`;
     const amountScope = s.flows == null ? '同笔关系未确定，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留，不代表结算净额。';
-    coverageNote.textContent = !hasCoverageGaps ? '' : `${transactionScope}来源审计保留 ${fmtCount(coverage?.unresolved_records ?? 0)} 条资金含义未确定的条目、${fmtCount(coverage?.cancelled_records ?? 0)} 条已配对冲正/撤销记录及 ${fmtCount(coverage?.non_monetary_records ?? 0)} 条无资金变动记录；审计包含历史处理，撤回后仍保留，不表示当前仍有对应流水或历史问题已解决。${amountScope}${(coverage?.excluded_flows ?? 0) > 0 ? `本案有 ${fmtCount(coverage.excluded_flows)} 条留存来源流水未计入有效统计。` : ''}`;
+    coverageNote.textContent = !hasCoverageGaps ? '' : `${transactionScope}来源审计保留 ${fmtCount(coverage?.unresolved_records ?? 0)} 条资金含义未确定的条目、${fmtCount((coverage?.cancelled_records ?? 0) + (coverage?.reversed_records ?? 0))} 条已配对冲正/撤销记录、${fmtCount(coverage?.failed_records ?? 0)} 条来源标记未成功的记录及 ${fmtCount(coverage?.non_monetary_records ?? 0)} 条无资金变动记录；除自动配对的冲正和来源标记未成功的记录随文件撤回外，审计包含历史处理，撤回后仍保留，不表示当前仍有对应流水或历史问题已解决。${amountScope}${(coverage?.excluded_flows ?? 0) > 0 ? `本案有 ${fmtCount(coverage.excluded_flows)} 条留存来源流水未计入有效统计。` : ''}`;
     if (s.resolution?.conflicts) coverageNote.textContent += ` 账户资料有 ${fmtCount(s.resolution.conflicts)} 处冲突，原始记录已保留，可在账户详情中核对。`;
     if (s.event_summary?.conflict_entries) coverageNote.textContent += ` ${fmtCount(s.event_summary.conflict_entries)} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在“案件与导入”的导入记录中核对原行与原值。`;
   }
@@ -901,7 +913,7 @@ function sourceLedgerHtml(row) {
 function renderFlows(rows) {
   const tracked = new Set([...state.tracked].map(String));
   $('#flowTbody').innerHTML = rows.length ? rows.map(r => `
-    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${r.mirror_role === 'folded' ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTradeTime(r))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
+    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${foldedRow(r) ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTradeTime(r))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
       <td><label class="flow-anchor"><input type="checkbox" class="flow-ck" data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}"></label></td>
       <td title="${esc(fmtTradeTime(r))}">${flowTimeCell(r)}</td>
       <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
@@ -932,8 +944,12 @@ function flowObservationIds(row) {
 function mirrorRowNote(row) {
   // Several that could be exchanged fold as a group: no row of it is any one other's.
   if (row.mirror_role && !row.mirror_peer_id) return '，与对侧账本的几笔整组对应';
-  return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : row.mirror_role === 'kept' ? '，与对侧账本记录为同一笔' : '';
+  if (row.mirror_role) return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : '，与对侧账本记录为同一笔';
+  // Two records of one side judged one payment: only the kept one is counted.
+  return row.same_side_role === 'folded' ? '，与另一行为同一笔' : '';
 }
+
+function foldedRow(row) { return row.mirror_role === 'folded' || row.same_side_role === 'folded'; }
 
 /* ---------------- 追踪上图 ---------------- */
 function syncFlowCkCount() {
@@ -4153,6 +4169,8 @@ function applyCanvasSnapshot(snap) {
       if (['line', 'polyline', 'quadratic', 'loop'].includes(e.type)) state.edgeTypes[k] = e.type;
     }
   }
+  // What was made since this save comes over it.
+  window.FundsCanvasDrafts?.apply(state.lastGraph);
   state.forceRebuild = true;
   state.forceFit = false;
   window.FundsCanvasEditor?.syncControls?.();
@@ -4302,6 +4320,7 @@ async function readCanvasSnapshot(context) {
   if (String(saved.id) !== String(context.canvasId)) throw new Error('返回的画布与请求不一致');
   if (!saved.snapshot || typeof saved.snapshot !== 'object' || Array.isArray(saved.snapshot)) throw new Error('画布快照无效');
   state.canvasName = saved.name ?? state.canvasName;
+  window.FundsCanvasDrafts?.receive(context, saved.canvas_draft);
   return saved.snapshot;
 }
 
@@ -4338,12 +4357,13 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false, can
     activateCanvas(r.id, { openingCase });
     activated = caseContext();
     state.canvasName = r.name;
+    window.FundsCanvasDrafts?.receive(activated, r.canvas_draft);
     const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
     await openBoundCanvas(activated, () => snapshot);
   }
   if (!isCurrentCase(activated)) return;
   // Reopening where the case was left is not a retrieval the user asked for.
-  if (!quiet) toast(`已调阅画布「${state.canvasName}」（如需继续编辑，记得点「保存」）`);
+  if (!quiet) toast(`已调阅画布「${state.canvasName}」`);
   return activated;
 }
 
@@ -4420,7 +4440,7 @@ function bindCanvases() {
     context: caseContext, isCurrent: isCurrentCase, readName: () => state.canvasName,
     deleteBasis: () => ({ revision: state.lastGraph.analysis_revision, membership: state.lastGraph.membership_digest }),
     ready, canLeave: async context => isCurrentCase(context) && (!hasNodeDrafts() || await leaveNodeDrafts()) && isCurrentCase(context),
-    ask: view.ask, collect: () => window.__collectSnapshot({ scope: 'all', embedPhotos: false }),
+    ask: view.ask, collect: () => window.__collectSnapshot({ scope: 'all', embedPhotos: false }), holdDraft: () => window.FundsCanvasDrafts?.hold(),
     request: caseRequest, notify: toast, onState: sync, rejected: reconcileCanvasError,
     dismiss: view.dismiss, complete: view.complete, failure: view.failure, showStatus: view.showStatus,
     reconciled: async (rows, context) => {
@@ -4945,7 +4965,7 @@ async function loadGraph(retry = true, context = caseContext()) {
       opening.error = error;
       renderGraph();
     }
-  } else if (window.FundsDefaultCanvasLayout?.apply(g)) {
+  } else if (window.FundsCanvasDrafts?.apply(g)) {
     // Reopening the default canvas shows the picture it was left with.
     state.forceRebuild = true; state.forceFit = false;
     renderGraph(null, false, { restoringCanvas: true });
@@ -7319,7 +7339,7 @@ function renderEdgeRows(workspace) {
     const names = [workspace.data.source_names?.length > 1 && `付款户名 ${flow.payer_name || '未提供'}`,
       workspace.data.target_names?.length > 1 && `收款户名 ${flow.payee_name || '未提供'}`].filter(Boolean).join(' · ');
     const id = esc(flow.id), count = flow.observation_ids?.length;
-    return `<tr data-flow-id="${id}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}>
+    return `<tr data-flow-id="${id}"${foldedRow(flow) ? ' class="mirror-folded"' : ''}>
       <td class="edge-time"><time>${esc(date || '—')}<span>${esc(clock.join(' '))}</span></time></td>
       <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td>
       <td class="edge-summary">${pending ? '<strong>待核</strong> ' : ''}${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}<span>${esc(flowSummary(flow) || '—')}</span>
@@ -7698,7 +7718,7 @@ function sameSideDotEdgeHits(edges, pending, nodes) {
 /* Relations holding a row whose registered question (which way it moved, whether
  * it moved at all) neither the rules nor the decision channel (2+1) answered,
  * counted or not: the yellow dot opens that row's detail, whose note names the
- * original cells and why. No user direction choice is offered (ruling of 2026-12-04). */
+ * original cells and why, and takes the user's answer (``rowQuestionMarkup``). */
 function directionQuestionDotHits(edges) {
   const hits = new Map();
   for (const edge of edges || []) {
@@ -10061,8 +10081,9 @@ function renderCtxRows(rows, picked) {
     const uncertainTime = day ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
     const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
-      user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
-    const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
+      user_word: '据您指定', balances: '据余额', amount_sign: '据金额正负' }[fields.book_direction_basis];
+    const provisional = direction ? '' : { in: '入账', out: '出账' }[fields.provisional_direction];
+    const directionBasis = direction && basis || provisional ? `<span class="context-ownership">${provisional ? '待认定' : basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
@@ -10070,11 +10091,11 @@ function renderCtxRows(rows, picked) {
     const checkbox = tracked.has(id) ? '<span class="ctx-on">已上图</span>' :
       `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}"${row.mirror_peer_id ? ` data-mirror-peer="${esc(row.mirror_peer_id)}"` : ''} ${picked.has(id) ? 'checked' : ''}
         aria-label="选择流水 ${esc(fmtTradeTime(row))} ${esc(fields.name || id)}${mirrorRowNote(row)}">`;
-    const rowClass = (anchor ? 'anchor' : '') + (row.mirror_role === 'folded' ? ' mirror-folded' : '');
+    const rowClass = (anchor ? 'anchor' : '') + (foldedRow(row) ? ' mirror-folded' : '');
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
-      <td>${text(direction)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
+      <td>${text(direction || provisional)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
@@ -10142,7 +10163,8 @@ async function openContextRecord(id, button) {
     const check = record.model_check?.domain === 'trace' ? record.model_check : null;
     $('#ctxDetailContent').innerHTML = rowDescription
       + (check ? '<p class="context-check" id="ctxRecordCheck" role="status"></p>' : '') + fieldReview + raw
-      + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
+      + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + rowQuestionMarkup(record.question) + candidates;
+    bindRowQuestion(selection, record.question, current);
     if (check) watchContextCheck(selection, check, detail);
     if (fieldOriginal && !written) bindContextFieldReview(selection, detail, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
@@ -10151,6 +10173,58 @@ async function openContextRecord(id, button) {
     });
   } catch (error) {
     if (current()) $('#ctxDetailContent').textContent = error.message || '原始记录暂不可用';
+  }
+}
+
+/* The answer a counted row takes: which way it moved, or whether it counts. It is given at the row that asks, which
+ * may be another one of the same table, and holds for every row that goes by it, in that row's currency alone. */
+const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' } };
+
+function rowQuestionMarkup(question) {
+  const names = ROW_ANSWERS[question?.field];
+  if (!names) return '';
+  const unit = question.currency ? `${question.currency} 记录` : '', name = `原第 ${question.source_row} 行${unit ? ` · ${unit}` : ''}${names.title}`;
+  const covers = question.covers ? `，同表另有 ${fmtCount(question.covers)} 行${unit ? ` ${unit}` : ''}随本行认定` : '';
+  const standing = question.value == null && names[question.counted_as] ? `暂按${names[question.counted_as]}计入` : '';
+  return `<section class="context-compare" aria-label="${esc(names.title)}认定">
+    <label>${esc(name)} <select id="ctxRowAnswer"><option value="">待定</option>
+      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value])}</option>`).join('')}</select></label>
+    <p id="ctxRowAnswerStatus" role="status">${esc((standing + covers).replace(/^，/, ''))}</p></section>`;
+}
+
+function bindRowQuestion(selection, question, current) {
+  const choice = $('#ctxRowAnswer');
+  if (!choice) return;
+  choice.onchange = () => { if (current()) void answerRowQuestion(selection, question, choice); };
+}
+
+async function answerRowQuestion(selection, question, choice) {
+  const context = selection.context, operation = beginMirrorSubmission(selection, context);
+  if (!operation) { choice.value = question.value ?? ''; return; }
+  const imports = `/api/v1/cases/${encodeURIComponent(context.caseId)}/imports/`, status = $('#ctxRowAnswerStatus'), before = status.textContent;
+  let answered = false;
+  choice.disabled = true;
+  status.textContent = '正在按所选认定重新入账…';
+  try {
+    const started = await api(`${imports}${question.source_id}/answers`, { method: 'POST', ...jsonOpts({ answers: [
+      { member_path: question.member_path, source_row: question.source_row, field: question.field, value: choice.value || null }] }) });
+    for (let delay = 150; ; delay = Math.min(delay * 1.5, 2000)) {
+      const job = await api(imports + started.import_id);
+      if (job.stage === 'done') break;
+      if (job.stage === 'error') throw Object.assign(new Error(job.error || '认定未能写入，原记录未改动'), { status: 409 });
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    answered = true;
+    if (!operation.canRefresh()) return;
+    // The record may have turned round: the picture and its lists are read anew, and this card belongs to the old one.
+    if (operation.current()) closeContext();
+    await loadGraph(true, context);
+    await refreshMirrorRows(context);
+  } catch (error) {
+    if (operation.current() && choice.isConnected) { choice.disabled = false; choice.value = question.value ?? ''; status.textContent = before; }
+    failedMirrorAnswer(operation, error, answered);
+  } finally {
+    operation.release();
   }
 }
 
@@ -10933,20 +11007,24 @@ function installCaseWorkspace() {
       if (window.FundsAccountActions?.blocked({caseId:id})) throw new Error('账户操作尚未确认，请先核对后再导出');
       if (window.FundsDataToolsActions?.blocked({ caseId: id })) throw new Error('本案件资料正在更新，请稍后导出');
       if (window.FundsMainAccountsActions?.blocked({ caseId: id })) throw new Error('主账号标记正在更新，请稍后导出');
+      if (await window.FundsCanvasDrafts?.flush(id) === false) throw new Error('画布上的最新改动还没有保存，请稍后再导出');
       return { blob: await caseRequest(`/api/cases/${id}/export`, {}, true), filename: `案件包_${id}.fundcase` };
     },
     saveCanvas: async (context, name) => window.FundsCanvasActions.withWrite(context, async () => {
       if (!isCurrentCase(context)) throw new Error('案件或画布已变化，请重新保存');
       if (layoutJob || state.graphLoading || cancelAnnotationDrag || window.FundsCanvasEditor?.history?.status?.().busy) throw new Error('画布正在处理，请稍后保存');
-      const snapshot = await window.__collectSnapshot({ scope: 'all', embedPhotos: false });
-      if (!isCurrentCase(context) || !snapshot || state.screenFailed || state.firstScreen || state.graphLoading
-          || window.FundsInvestigation?.projectionReady?.() === false) throw new Error('图谱已变化，请重新保存');
+      const draft = await window.FundsCanvasDrafts?.hold();
       let result;
       try {
-        result = await caseRequest(context.canvasId ? '/api/canvases/save' : '/api/canvases/clone', {
-          method: 'POST', ...jsonOpts({ case_id: context.caseId, name, snapshot,
-            ...(context.canvasId ? { canvas_id: context.canvasId } : { from_canvas: 0 }) }) });
-      } catch (error) { error.writeSent = true; throw error; }
+        const snapshot = await window.__collectSnapshot({ scope: 'all', embedPhotos: false });
+        if (!isCurrentCase(context) || !snapshot || state.screenFailed || state.firstScreen || state.graphLoading
+            || window.FundsInvestigation?.projectionReady?.() === false) throw new Error('图谱已变化，请重新保存');
+        try {
+          result = await caseRequest(context.canvasId ? '/api/canvases/save' : '/api/canvases/clone', {
+            method: 'POST', ...jsonOpts({ case_id: context.caseId, name, snapshot,
+              ...(context.canvasId ? { canvas_id: context.canvasId, ...draft?.fields } : { from_canvas: 0 }) }) });
+        } catch (error) { error.writeSent = true; throw error; }
+      } finally { draft?.release(!!result); }
       if (isCurrentCase(context)) {
         if (context.canvasId) state.canvasName = result.name;
         await refreshCanvasList(context.canvasId).catch(() => {

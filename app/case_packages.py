@@ -106,9 +106,15 @@ TRACE_OPTIONAL = {"trace_status", "trace_unfinished", "trace_party_refusals"}
 # after the readings layer.
 TRACE_FORMAT = 11
 PACKAGE_LAYERS = {**PACKAGE_LAYERS, "trace_state": TRACE_FORMAT}
+# The notes, groups and arrangement of each canvas (0: the default one) since it was last saved under a name: the
+# "canvas_drafts" layer. A package without it restores the canvases as they were saved.
+DRAFT_PKG_COLS = {"canvas_drafts": "canvas_id, draft, updated_at"}
+DRAFT_FORMAT = 13
+MAX_DRAFT_CHARACTERS = 4 * 1024 ** 2
+PACKAGE_LAYERS = {**PACKAGE_LAYERS, "canvas_drafts": DRAFT_FORMAT}
 LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
-                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS, **TRACE_PKG_COLS}
+                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS, **TRACE_PKG_COLS, **DRAFT_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
     "id": "bigint", "flow_id": "bigint", "anchor_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
@@ -292,6 +298,7 @@ def export_package(case_id):
                     union all select 1 from source_number_unnamed where case_id=?
                       and source_id not in (select unnest(?::varchar[])) limit 1""",
                                                          [case_id, case_id, readers]).fetchone())
+            has_drafts = bool(con.execute("select 1 from canvas_drafts where case_id=? and draft is not null limit 1", [case_id]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
                 "format": 9 if same_side or has_cells else 8 if decisions else base_format,
@@ -302,8 +309,8 @@ def export_package(case_id):
             # Each layer the case has is declared; the number is the highest layer's.
             layers = [*(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
                       *(("readings",) if has_readings else ()), *(("unnamed_numbers",) if has_unnamed else ()),
-                      *(("trace_state",) if verifications else ())]
-            if has_readings or has_unnamed or verifications:
+                      *(("trace_state",) if verifications else ()), *(("canvas_drafts",) if has_drafts else ())]
+            if has_readings or has_unnamed or verifications or has_drafts:
                 metadata.update(format=max(PACKAGE_LAYERS[layer] for layer in layers), base_format=base_format, layers=layers)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
@@ -367,8 +374,13 @@ def export_package(case_id):
                     continue
                 if table in TRACE_PKG_COLS and (not verifications or table not in traced):
                     continue
+                if table in DRAFT_PKG_COLS and not has_drafts:
+                    continue
                 path = Path(tmp) / f"{table}.parquet"
-                if table in TRACE_PKG_COLS:
+                if table in DRAFT_PKG_COLS:
+                    relation("select canvas_id,draft,updated_at from canvas_drafts where case_id=? and draft is not null order by canvas_id",
+                             params=[case_id]).write_parquet(str(path), compression="zstd")
+                elif table in TRACE_PKG_COLS:
                     columns = [column.strip() for column in TRACE_PKG_COLS[table].split(",")]
                     relation("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
                             params=[[item[column] for item in traced[table]] for column in columns]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
@@ -540,6 +552,8 @@ def _package_layers(meta, names, mirror_members, same_side_members, trace_member
     core = {f"{table}.parquet" for table in TRACE_PKG_COLS if table not in TRACE_OPTIONAL}
     if not (core <= set(trace_members) if "trace_state" in layers else not trace_members):
         _invalid("追踪状态层的各表须随声明全部提供，未声明时不得提供")
+    if ("canvas_drafts" in layers) != ("canvas_drafts.parquet" in names):
+        _invalid("画布内容层须随声明提供")
     return frozenset(layers)
 
 
@@ -2301,7 +2315,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
                     or disposition == "non_transaction" and reason not in (
                         "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
                         table_import.table_amount_sign.PAIRED, table_import.table_status.LIMIT_CHANGE,
-                        table_import.table_status.INSTRUCTION,
+                        table_import.table_status.INSTRUCTION, table_import.table_status.LEFT_OUT,
                         table_import.table_structure_reading.FOOTER_REASON,
                         table_import.table_structure_reading.TOTAL_REASON,
                         table_import.table_structure_reading.SUMMARY_ROW_REASON,
@@ -2747,6 +2761,8 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
                 _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9，追踪状态须声明为层")
             if layers is None and {f"{table}.parquet" for table in UNNAMED_PKG_COLS} & set(names):
                 _invalid("无列名原格层须随声明提供")
+            if layers is None and "canvas_drafts.parquet" in names:
+                _invalid("画布内容层须随声明提供")
             source_members = {f"{table}.parquet" for table in PROVENANCE_PKG_COLS} & set(names)
             if source_members and (meta["format"] not in (2, 3, 4, 5, 6, 7) or len(source_members) != 2):
                 _invalid("来源追溯表必须在格式 2、3、4 中成对提供")
@@ -2841,7 +2857,7 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
                        if table == "same_side_decision_members" else "flow_id" if table == "trace_verifications"
                        else "canvas_id,anchor_id,direction" if table == "trace_pending"
-                       else "canvas_id,flow_id" if table == "untracked_flows"
+                       else "canvas_id,flow_id" if table == "untracked_flows" else "canvas_id" if table == "canvas_drafts"
                        else "anchor_id,direction,chosen_id" if table == "trace_judgments"
                        else "canvas_id,anchor_id,direction" if table == "trace_requests"
                        else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished"
@@ -2888,6 +2904,9 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
                     or drawn_ids is null or not json_valid(drawn_ids) or json_type(drawn_ids) <> 'ARRAY'
                     or anchor_id not in (select id from flows) or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
             }
+            trace_checks["canvas_drafts"] = f"""select 1 from canvas_drafts where draft is null or not json_valid(draft)
+                or json_type(draft) <> 'OBJECT' or length(draft) > {MAX_DRAFT_CHARACTERS}
+                or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1"""
             for table, query in trace_checks.items():
                 if table in paths and check.execute(query).fetchone():
                     _invalid(f"{table} 内容无效")
@@ -3404,6 +3423,10 @@ def _import_package(content, progress):
                     # original rows; a dot that does not match is decided again.
                     # A restore never puts a record on a canvas.
                     from .services import trace_review, tracing
+                    if "canvas_drafts" in paths:
+                        con.execute(f"""insert into canvas_drafts(case_id,canvas_id,draft,revision,updated_at)
+                            select ?,case when p.canvas_id=0 then 0 else c.new_id end,p.draft,replace(cast(uuid() as varchar),'-',''),p.updated_at
+                            from read_parquet(?) p left join {mappings['canvases']} c on c.old_id=p.canvas_id""", [new_cid, str(paths["canvas_drafts"])])
                     if "untracked_flows" in paths:
                         tracing.restore_removals(con, new_cid, paths["untracked_flows"], mappings["flows"], mappings["canvases"])
                     if "trace_verifications" in paths:
@@ -3471,7 +3494,7 @@ def delete_package_case(case_id):
                         shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("assumed_currencies", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "default_canvas_layouts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("assumed_currencies", "posting_days", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "canvas_drafts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

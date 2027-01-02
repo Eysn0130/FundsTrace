@@ -48,10 +48,10 @@ def test_coverage_is_case_scoped_and_counts_physical_occurrences_once(database, 
 
     monkeypatch.setattr(database, "q_raw", count_query)
     assert import_coverage(cid) == expected(3)
-    # Source-pair metadata, source-ledger count, set-based coverage, and one
-    # case event-conflict query. The
+    # Source-pair metadata, source-ledger count, set-based coverage, one
+    # case event-conflict query and the count of rows left out. The
     # resolver must never issue a query for every physical transaction row.
-    assert len(queries) == 4
+    assert len(queries) == 5
 
 
 def test_supported_version_precedes_time_and_latest_same_version_includes_removal(database, make_case):

@@ -222,7 +222,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const count = (value: number) => value.toLocaleString('zh-CN');
   const currencyCount = (currency: string | null) => stats?.currency_counts?.find(item => item.currency === (currency ?? ''))?.count;
   const cover = stats?.import_coverage;
-  const coverage = cover ? [['未解读', cover.unresolved_records - (cover.unread_file_records ?? 0)], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
+  const coverage = cover ? [['未解读', cover.unresolved_records - (cover.unread_file_records ?? 0)], ['非资金', cover.non_monetary_records], ['已撤销', (cover.cancelled_records ?? 0) + (cover.reversed_records ?? 0)], ['未成功', cover.failed_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
     .filter((item): item is [string, number] => Number(item[1]) > 0).map(([label, value]) => `${label} ${count(value)}`) : [];
   const unread = unreadText(cover?.unread_files, cover?.unread_sheets);
   // What the list holds beside the payments counted, so that its number follows from theirs.
@@ -299,8 +299,8 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
           {(unread || coverage.length > 0) && <small>{unread && <span className="files-unread">{unread}</span>}{unread && coverage.length > 0 && ' · '}{coverage.join(' · ')}</small>}</div>
         {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong>
-          {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
-            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}
+          {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.counted_rows || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
+            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || (stats.counted_rows ? '' : ' 0')}{!!stats.counted_rows && `${stats.undecided_rows?.length ? '，' : ' '}已计入 ${count(stats.counted_rows)} 条`}</button>}
           {!!client.currencyQuestions && !!stats.currency_files && <button ref={currenciesLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setCurrenciesOpen(true)}>
             币种待定 {count(stats.currency_files.waiting)} 组</button>}</div>}
         {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}

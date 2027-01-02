@@ -1159,7 +1159,7 @@ test('late compensation completion cannot restore old facts or geometry into a n
 
 test('the first graph of the default canvas is drawn as it was left, and a later read is an ordinary one', async () => {
   const f = editor(), drawn = [], draw = f.env.renderGraph; let kept = true, fits = 0;
-  f.env.window.FundsDefaultCanvasLayout = { apply: graph => { assert.ok(graph.nodes.length); const was = kept; kept = false; return was; } };
+  f.env.window.FundsCanvasDrafts = { schedule() {}, apply: graph => { assert.ok(graph.nodes.length); const was = kept; kept = false; return was; } };
   f.env.renderGraph = (...args) => { drawn.push(!!args[2]?.restoringCanvas); return draw(...args); };
   f.env.scheduleCanvasOpeningFit = () => { fits++; };
   await f.h.run('loadGraph(false)'); await f.h.run('loadGraph(false)');
