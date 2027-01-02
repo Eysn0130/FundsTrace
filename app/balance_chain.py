@@ -1345,19 +1345,26 @@ def broken_by_time(spans, index, unread, *, owed):
     not enter, may fill (``unread(number, low, high)``: whether span ``number`` has one between two times). ``index``:
     the ``_movement_index`` of these ledgers. ``owed``: the ``owed_ledgers``, whose balances a payment out raises."""
     timelines, intervals, undated, withheld, reach = index
-    answers = []
-    for number, (account, currency, start, end) in enumerate(foreground.steps(spans)):
+    answers, windows, read = [], [], Counter()
+    for account, currency, start, end in foreground.steps(spans):
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         outer, first, last, beyond = _around((clocks, ordered, reach, intervals.get((key, "own"), ())), start, end)
-        if key in undated or first == last:
+        windows.append(None if key in undated or first == last else (key, outer, beyond))
+        if windows[-1]:
+            read[key] += beyond - outer
+    # A ledger that its windows would read more than once is followed once from end to end first.
+    followed = {key: _Followed(timelines[key][1], withheld, reach, -1 if key in owed else 1)
+                for key, rows in read.items() if rows > len(timelines[key][1])}
+    for number, window in enumerate(foreground.steps(windows)):
+        if window is None or window[0] in followed and followed[window[0]].whole(*window[1:]):
             answers.append(False)
             continue
+        key, outer, beyond = window
+        ordered = timelines[key][1]
         stretches, before = [[]], None
         for run in _runs(ordered[outer:beyond], reach):
-            plain = (len(run) <= TIE_ORDERS and not any(
-                         row["id"] in withheld or row["balance"] is None or len(_moves(row)) > 1 for row in run)
-                     and len({(_moves(row), row["balance"]) for row in run}) == len(run))
+            plain = _plain(run, withheld)
             if not plain or before is not None and unread(number, before, run[-1]["trade_time"]):
                 stretches.append([])
             if plain:
@@ -1369,6 +1376,59 @@ def broken_by_time(spans, index, unread, *, owed):
         answers.append(any({old for run in runs for old, _ in run} & {new for run in runs for _, new in run} for runs in steps)
                        and not all(map(_one_path, steps)))
     return answers
+
+
+def _plain(run, withheld):
+    """Whether the balances of these records of one undecided time may be followed (``broken_by_time``)."""
+    return (len(run) <= TIE_ORDERS and not any(
+                row["id"] in withheld or row["balance"] is None or len(_moves(row)) > 1 for row in run)
+            and len({(_moves(row), row["balance"]) for row in run}) == len(run))
+
+
+class _Followed:
+    """One ledger's records followed once in one order that carries its balances on, as far as there is one.
+
+    Every stretch of a window whose records all follow each other in that order has an unbroken way (``_one_path``),
+    wherever ``unread`` divides it, so that nothing is proven to be missing there. Of any other window this says nothing."""
+    def __init__(self, ordered, withheld, reach, way):
+        # By the run that begins at each place: how many runs have no order of their own, and how many do not follow
+        # the plain run before them, up to it.
+        self.runs, self.orderless, self.apart = {}, [0], [0]
+        place, at = 0, None
+        for run in _runs(ordered, reach):
+            self.runs[place] = len(self.runs)
+            place += len(run)
+            orderless = apart = False
+            if _plain(run, withheld):
+                steps = [(row["balance"] - way * _moves(row)[0], row["balance"]) for row in run]
+                end = _walked(steps, at)
+                if end is None and at is not None:
+                    apart, end = True, _walked(steps, None)
+                orderless, at = end is None, end
+            else:
+                at = None
+            self.orderless.append(self.orderless[-1] + orderless)
+            self.apart.append(self.apart[-1] + apart)
+        self.runs[place] = len(self.runs)
+
+    def whole(self, outer, beyond):
+        """Whether the records from ``outer`` to ``beyond`` are whole runs that follow each other."""
+        first, last = self.runs.get(outer), self.runs.get(beyond)
+        return (first is not None and last is not None and first < last and self.orderless[first] == self.orderless[last]
+                and self.apart[first + 1] == self.apart[last])
+
+
+def _walked(steps, at):
+    """The balance at which an order of all the steps (balance before, balance after) ends that starts from ``at``, or
+    from anywhere when that is None; None when there is no such order."""
+    if not steps:
+        return at
+    for number, (old, new) in enumerate(steps):
+        if at is None or old == at:
+            end = _walked(steps[:number] + steps[number + 1:], new)
+            if end is not None:
+                return end
+    return None
 
 
 def _one_path(runs):
