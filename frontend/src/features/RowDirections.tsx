@@ -4,6 +4,7 @@ import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 import { Modal } from '../components/Modal';
 import { displayTradeTime, formatMoney } from '../lib/format';
+import { finished } from './import-answers';
 
 export type RowWay = 'in' | 'out' | null;
 type Place = Readonly<{ member_path: string; source_row: number }>;
@@ -34,17 +35,6 @@ export type RowStatus = RowStatusChoice['value'];
 export async function settleRowStatus(client: FundsCaseClientV1, sourceId: string, { member_path, source_row }: Place, value: RowStatus, signal: AbortSignal): Promise<ImportJob> {
   if (!client.answerImport) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
   return finished(client, (await client.answerImport(sourceId, { answers: [{ member_path, source_row, field: 'status', value }] }, signal)).import_id, '是否计入', signal);
-}
-
-async function finished(client: FundsCaseClientV1, importId: string, what: string, signal: AbortSignal): Promise<ImportJob> {
-  for (let delay = 150; ; delay = Math.min(delay * 1.5, 2000)) {
-    const job = await client.job(importId, signal);
-    if (job.case_id !== client.binding.caseId || job.import_id !== importId) throw new Error('导入进度与当前案件不一致。');
-    if (job.stage === 'done') return job;
-    if (job.stage === 'error') throw new Error(job.error || `${what}未能写入，原记录未改动。`);
-    await new Promise(resolve => setTimeout(resolve, delay));
-    if (signal.aborted) throw new DOMException('操作已中止。', 'AbortError');
-  }
 }
 
 /** ``settled``: the direction shown comes from the whole column or from a rule, so that there is no answer of the row to

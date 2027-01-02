@@ -4,6 +4,7 @@ One collector belongs to one parse of a single file, including a workbook in
 an archive. Only a number supplied by the file name crosses sheet boundaries.
 A choice at a heading never applies to another declaration below that heading.
 """
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
@@ -31,6 +32,25 @@ def account_question(details):
         if (asked["field"] == "account" and type(asked.get("table")) is int and asked["table"] > 0
                 and set(asked["candidates"]) == {"statement", "dealings"}):
             return asked
+    return None
+
+
+# What a table may count in besides 元. Of the larger ones no reading of a source converts the last three.
+UNITS = {"元": Decimal(1), "千元": Decimal(1000), "万元": Decimal(10000), "百万元": Decimal(10) ** 6, "千万元": Decimal(10) ** 7,
+         "亿元": Decimal(10) ** 8}
+_SPELLED = str.maketrans("圆圓萬億", "元元万亿")
+
+
+def unit_question(details):
+    """The question of a table for its unit at the row that asks it, with the units to choose from as ``choices``, or None.
+    Where the line names a unit nobody here converts, every one of ``UNITS`` may be meant."""
+    for key in (ALSO_SCALE, sign.QUESTION):
+        raw = details.get(key)
+        if raw and sign.valid_question(raw):
+            asked = json.loads(raw)
+            if asked["field"] == "unit" and type(asked.get("table")) is int and asked["table"] > 0:
+                named = {word.translate(_SPELLED) for word in asked["candidates"]}
+                return {**asked, "choices": [word for word in UNITS if word in named] if named <= UNITS.keys() and len(named) > 1 else list(UNITS)}
     return None
 
 
@@ -328,6 +348,17 @@ class _Question:
         details[key] = text
 
 
+def _amounts(row, candidates):
+    from . import table_import as source
+    return [source._text(source._value(row, item)) for field in ("amount", "income_amt", "expense_amt")
+            for item in candidates.get(field, ()) if item.get("index") is not None]
+
+
+def _in_yuan(row, candidates):
+    """Whether an amount of the row writes its own unit, which no question of the table is about."""
+    return any(re.search(r"[元圆圓]\s*$", value) for value in _amounts(row, candidates))
+
+
 class Questions:
     """Keep membership on the plan's own records. Never hold a second list of rows or their texts."""
 
@@ -339,6 +370,7 @@ class Questions:
         self.totals = {}
         self.targets = targets
         self.given, self.unbound = {}, {}
+        self.given_units = {}   # {(member, header): the statements on units with the user's in them}
         self.readings, self.expected = readings, {}
         if readings and readings.table_accounts:
             from .table_import import ModelColumnError
@@ -418,8 +450,26 @@ class Questions:
             record["_other_named"] = True
         ask.consider(record, row, candidates, self.targets)
 
+    def stated_unit(self, declarations, path, header, number, row, candidates, issue):
+        """What ``declarations`` is for a row whose table the user gave a unit, or None. The answer holds while the table asks."""
+        from . import table_import as source
+        from .table_movement_units import stated
+        if not (self.readings and self.readings.table_units):
+            return None
+        key = source._member_path(path), header
+        if (told := self.readings.table_units.get(key)) is None:
+            return None
+        self.readings.met.add(("scale", key))
+        word, others = told
+        if (not issue or source._names_a_unit(candidates) or _in_yuan(row, candidates)
+                or (at := bisect_right(others, number, key=lambda rows: rows[0])) and number <= others[at - 1][1]):
+            return None
+        if (path, header) not in self.given_units:
+            self.given_units[path, header] = stated(declarations, header, issue[0], word, UNITS[word])
+        return self.given_units[path, header]
+
     def unit(self, record, header, row, candidates, result, issue, scales, declarations):
-        if not issue:
+        if not issue or (record["member_path"], header) in self.given_units:
             return
         from . import table_import as source
         kind, unit, reason = issue
@@ -443,10 +493,9 @@ class Questions:
             return
         # An original cell can state its own unit. A balance, summary or
         # another money column is not an unlabelled transaction amount.
-        values = [source._text(source._value(row, item)) for field in ("amount", "income_amt", "expense_amt")
-                  for item in candidates.get(field, ()) if item.get("index") is not None]
-        if any(re.search(r"[元圆圓]\s*$", value) for value in values):
+        if _in_yuan(row, candidates):
             return
+        values = _amounts(row, candidates)
         if kind == "total" and not any(re.fullmatch(r"[-+]?\d+(?:\.\d+)?", raw := value.replace(",", "").lstrip("¥￥"))
                                        and Decimal(raw).copy_abs() == result["amount"] for value in values):
             return

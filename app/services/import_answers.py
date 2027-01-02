@@ -4,7 +4,8 @@ One kind of thing with several fields: ``{member_path, source_row, field, value}
 ``direction`` ("in", "out") is read with the original again and may turn the other rows of its table
 (``import_row_direction_answer``). So is ``account``: whether the account printed above a table is the holder's own
 ("statement") or another party's ("dealings"), whose rows then wait for want of an own account. And so is ``status``: whether
-one row counts ("counted", "not_counted"). Every other field is a ``Field`` that its own module registers: its answer changes
+one row counts ("counted", "not_counted"). And ``unit``: what the amounts of a table count in, where a sheet beside it, a
+line above it or its own total names a larger unit (``table_question_scope.UNITS``). Every other field is a ``Field`` that its own module registers: its answer changes
 nothing in the import, is kept and is read by ``told``. All stand in one list of the import's request
 (``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
 details of the row it was given at (``FIELD``), so that a case package holds it.
@@ -23,7 +24,9 @@ from .cases import ServiceError
 DIRECTION = "direction"
 ACCOUNT = import_column_decision.ACCOUNT
 STATUS = import_column_decision.STATUS
-READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings"), STATUS: ("counted", "not_counted")}
+UNIT = import_column_decision.UNIT
+READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings"), STATUS: ("counted", "not_counted"),
+              UNIT: tuple(table_question_scope.UNITS)}
 
 
 class Field(NamedTuple):
@@ -79,6 +82,8 @@ def answer(case_id, source_id, items, accounts=None):
         return _answer_account(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     if field == STATUS:
         return _answer_status(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
+    if field == UNIT:
+        return _answer_unit(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
     with _write_of(case_id, FIELDS[field]):
         given, stored = {(item["member_path"], item["source_row"]): item["value"] for item in items}, {}
         if FIELDS[field].kept_at is None:
@@ -164,6 +169,74 @@ def _answer_account(case_id, source_id, given):
     return import_row_direction_answer.started(case_id, new_id)
 
 
+_ALIKE = "with"   # on an answer about the unit of a table: the row it was given at, for every table of the member that asks the same
+
+
+def unit_rows(case_id, source_id, members):
+    """{(member_path, source_row): the question for the unit asked there} of these members (``table_question_scope.unit_question``)."""
+    return {(row["member_path"], int(row["source_row"])): asked for row in db.q_raw(f"""select member_path,source_row,details_json from import_records
+            where case_id=? and source_id=? and member_path in (select unnest(?::varchar[])) and contains(details_json,'"{table_question_scope.SCALE}"')
+              and (json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field')='unit' or contains(details_json,'"{table_question_scope.ALSO_SCALE}"'))
+            order by source_row""",
+            [case_id, source_id, sorted(members)])
+            if (asked := table_question_scope.unit_question(json.loads(row["details_json"])))}
+
+
+def _unasked(case_id, source_id, path, table, tables):
+    """[[first, last]] of the rows of a table that count without its question for the unit: their amounts stay as they are."""
+    below = next((row for row in sorted(tables) if row > table), None)
+    found = []
+    for row in db.q_raw(f"""select source_row,json_extract_string(details_json,'$.{table_question_scope.SCALE}') is null apart from import_records
+            where case_id=? and source_id=? and member_path=? and source_row>? and (?::bigint is null or source_row<?)
+              and disposition in ('imported','duplicate') order by source_row""", [case_id, source_id, path, table, below, below]):
+        if row["apart"] and found and found[-1][2]:
+            found[-1][1] = int(row["source_row"])
+        elif row["apart"]:
+            found.append([int(row["source_row"])] * 2 + [True])
+        elif found:
+            found[-1][2] = False
+    return [[first, last] for first, last, _ in found]
+
+
+def _answer_unit(case_id, source_id, given):
+    with db.transaction():
+        old, _ = import_row_direction_answer.original(case_id, source_id)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = import_row_direction_answer.original(case_id, source_id)
+        rows = list(request.get(import_column_decision.ROWS, ()))
+        kept = {(item["member_path"], item["source_row"]): item for item in rows if item.get("field") == UNIT}
+        others = [item for item in rows if item.get("field") != UNIT]
+        asking = unit_rows(case_id, source_id, {path for path, _ in given})
+        documents = {document["member_path"]: document.get("header_rows") or () for document in
+                     (json.loads(old["result_json"] or "{}").get("table_summary") or {}).get("documents", ())}
+        changed = set()
+        for (path, row), value in given.items():
+            before = kept.get((path, row))
+            if before:
+                alike = {place: {key: item[key] for key in ("table", "except", "cells")} for place, item in kept.items()
+                         if place[0] == path and item[_ALIKE] == before[_ALIKE]}
+                asked, lead = before, before[_ALIKE]
+            elif asked := asking.get((path, row)):
+                lead = row
+                alike = {place: {"table": item["table"], "cells": item["cells"], "except": _unasked(case_id, source_id, path, item["table"], documents.get(path, ()))}
+                         for place, item in asking.items() if place[0] == path and (item["reason"], item["choices"]) == (asked["reason"], asked["choices"])}
+            else:
+                raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            if value is not None and value not in asked["choices"]:
+                raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
+            if value == (before or {}).get("value"):
+                raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
+            for place, table in alike.items():
+                kept.pop(place, None)
+                changed.add(place)
+                if value is not None:
+                    kept[place] = {"member_path": path, "source_row": place[1], "field": UNIT, "value": value, "at": import_row_direction_answer.now(),
+                                   **table, _ALIKE: lead, "reason": asked["reason"], "choices": asked["choices"]}
+        import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + others,
+                                            [(path, row, "") for path, row in sorted(changed)])
+    return import_row_direction_answer.started(case_id, new_id)
+
+
 def status_choice(details, disposition=None):
     """What a row says of whether it counts: {"value", "candidates", "against", "reason"}, ``value`` None where it asks, or
     None. ``disposition``: of its record. ``reason``: why it asks. ``against``: what its original says otherwise as it is
@@ -215,7 +288,8 @@ def question_of(case_id, flow_id):
                 "counted_as": lead.get("way"), "covers": max(0, len(booked) - bool(lead)) if found["field"] == DIRECTION else 0,
                 "currency": lead["currency"] if lead.get("currencies", 1) > 1 else None}
     from app import posting_days
-    return posting_days.question_of(case_id, flow_id)
+    from . import table_questions
+    return posting_days.question_of(case_id, flow_id) or table_questions.question_of(case_id, flow_id)
 
 
 def _asks(disposition, details):

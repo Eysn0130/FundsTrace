@@ -19,7 +19,7 @@ from app.services import assistance, cases, imports, import_intake_queue, import
 from app import diagnostics, disk_space, evidence_resolution, foreground, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
-                     CommitStarted, CurrencyQuestionList, DateQuestionList, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
+                     CommitStarted, CurrencyQuestionList, DateQuestionList, FlowPage, ImportAnswersRequest, TableQuestionList, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
@@ -813,6 +813,17 @@ def date_questions(case_id: CaseId):
     cases.require_case(case_id)
     with db.read_lock():
         return {"case_id": str(case_id), "items": [{**item, "amount": cases.amount(item["amount"])} for item in posting_days.listed(int(case_id))]}
+
+
+@router.get("/cases/{case_id}/table-questions", response_model=TableQuestionList, operation_id="v1_table_questions")
+def list_table_questions(case_id: CaseId):
+    """What the case's originals ask of a whole table, as of the unit of its amounts, and what the user said of one."""
+    from app import db
+    from app.services import table_questions
+
+    cases.require_case(case_id)
+    with db.read_lock():
+        return {"case_id": str(case_id), "items": table_questions.listed(int(case_id))}
 
 
 @router.post("/cases/{case_id}/imports/{source_id}/answers", response_model=CommitStarted, operation_id="v1_answer_import")

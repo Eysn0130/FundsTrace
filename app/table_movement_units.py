@@ -1052,8 +1052,20 @@ ALL = "*"
 
 
 class _Claim(tuple):
-    """One statement on units at its place, with the text it was read from."""
-    text = ""
+    """One statement on units at its place, with the text it was read from. ``factor``: of a unit the user named, which
+    no reading of a source converts."""
+    text, factor = "", None
+
+
+def stated(claims, header, replaced, word, factor):
+    """``claims`` with the unit the user gave the table under ``header`` in place of what line ``replaced`` says of it, as
+    if a line above the heading wrote it. 元 is what a table without any counts in."""
+    kept = [claim for claim in claims.get((header, 0), ()) if not (claim[0] == replaced and claim[2] == "本表" and claim[3] == ALL)]
+    if factor != 1:
+        claim = _Claim((0, "本表按用户认定", "本表", ALL, word, False))
+        claim.text, claim.factor = word, factor
+        kept.append(claim)
+    return {**claims, (header, 0): kept}
 
 
 def notes(claims, header, number):
@@ -1070,7 +1082,8 @@ def apply(claims, header, number, row, candidates):
         return candidates, None, ""
     resolved = dict(candidates)
     witnesses = []
-    for pos, col, scope, subject, unit, signed in applicable:
+    for claim in applicable:
+        pos, col, scope, subject, unit, signed = claim
         location = f"R{pos}C{col}" if pos else str(col)
         if scope not in {"本表", "本表区", "本文件", "本行", "本笔"} or signed:
             return candidates, "unknown_unit", f"{location} 的计量声明未能绑定到本行及其原金额列"
@@ -1084,7 +1097,9 @@ def apply(claims, header, number, row, candidates):
                           and sum(len(candidates[field]) for field in fields) != 1):
             return candidates, "unknown_unit", f"{location} 的说明所指金额列待核"
         named_currency = source._CURRENCY.get(unit, unit.upper())
-        if unit in MINOR_UNITS:
+        if getattr(claim, "factor", None) is not None:
+            currency, factor = "", claim.factor
+        elif unit in MINOR_UNITS:
             currency, factor = MINOR_UNITS[unit]
         elif named_currency in source._ISO_CURRENCIES:
             currency, factor = named_currency, Decimal(1)

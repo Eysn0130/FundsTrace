@@ -3,7 +3,7 @@ import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, Imp
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnSuggestionValues, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
-import type { CommitStarted, CurrencyQuestionList, DateQuestionList, ImportAnswersRequest, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest } from '../../../contracts/api-v1';
+import type { CommitStarted, CurrencyQuestionList, DateQuestionList, ImportAnswersRequest, RereadRevertRequest, RereadStatus, RowDirectionPage, RowDirectionsRequest, TableQuestionList } from '../../../contracts/api-v1';
 
 import type { Certainty } from './certainty';
 
@@ -158,6 +158,7 @@ export const api = {
   answerRowDirections: (id: string, sourceId: string, body: RowDirectionsRequest, signal?: AbortSignal) =>
     request<CommitStarted>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/row-directions`, { ...json(body), signal }),
   dateQuestions: (id: string, signal?: AbortSignal) => request<DateQuestionList>(`${casePath(id)}/date-questions`, { signal }),
+  tableQuestions: (id: string, signal?: AbortSignal) => request<TableQuestionList>(`${casePath(id)}/table-questions`, { signal }),
   currencyQuestions: (id: string, signal?: AbortSignal) => request<CurrencyQuestionList>(`${casePath(id)}/currency-questions`, { signal }),
   answerImport: (id: string, sourceId: string, body: ImportAnswersRequest, signal?: AbortSignal) =>
     request<CommitStarted>(`${casePath(id)}/imports/${encodeURIComponent(sourceId)}/answers`, { ...json(body), signal }),
@@ -213,5 +214,5 @@ export const api = {
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'caseCounts' | 'currencyQuestions' | 'dateQuestions' | 'answerImport' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'rowDirections' | 'answerRowDirections' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'columnValues' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'caseCounts' | 'currencyQuestions' | 'dateQuestions' | 'tableQuestions' | 'answerImport' | 'storeSelectionFile' | 'previewSelection' | 'forgetSelectionFiles' | 'selections' | 'recordSelection' | 'bindSelection' | 'removeSelection' | 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'rowDirections' | 'answerRowDirections' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'columnValues' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;
