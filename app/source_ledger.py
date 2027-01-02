@@ -1732,16 +1732,21 @@ _STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details
 _UNPROVED_ROLES = ("clock_order", "cited_rival", "unproved_return", "reopened_status", "reversal", "reversed", "print_beside", "other_purpose")
 
 
-def _marked_sql():
+def _bears_mark_sql():
     """Whether a record ``r`` bears a mark that leaves open whether its money moved: a reversal nobody could pair, a payment
     that one may take back, an adjustment beside an equal payment. Not one that only says which of two equal payments came
-    back, nor the one note of a table whose code nobody explains."""
+    back, nor the one note of a table whose code nobody explains. ``_STILL_SUSPECT`` has to hold beside it."""
     from .table_amount_sign import EQUAL_BESIDE, MINUS_REASON, NAMED_BESIDE, ONE_CODE, SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK
     reason = f"coalesce(json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}'),'')"
     ends = {text.rpartition("，")[2] for text in (NAMED_BESIDE, EQUAL_BESIDE, ONE_CODE)}
     return f"""(contains(r.details_json,'"{SUSPECT_FIELD}"') and r.disposition in ('imported','duplicate')
         and not starts_with({reason},'{TAKEN_BACK}') and {reason}<>'{MINUS_REASON}'
-        and {" and ".join(f"not ends_with({reason},'{text}')" for text in sorted(ends))} and {_STILL_SUSPECT})"""
+        and {" and ".join(f"not ends_with({reason},'{text}')" for text in sorted(ends))})"""
+
+
+# The notes _STILL_SUSPECT reads, alone: what a query keeps of a record instead of all its notes.
+_SUSPECT_NOTES = "json_object({})::varchar".format(",".join(
+    f"'{mark}',json_extract_string(r.details_json,'$.{mark}')" for mark in ("reversal_role", "possible_reversal_pair")))
 
 
 def may_leave_with(case_id, questions):
@@ -1792,38 +1797,43 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     chosen, scope = [], ""
     if flow_ids is not None:
         prints = {*flow_ids, *(row["flow_id"] for row in twins if row["kept_id"] in flow_ids)}
-        chosen, scope = [case_id, sorted(prints)], """and (source_id,record_no) in (select (source_id,source_row) from flow_sources
-                where case_id=? and flow_id in (select unnest(?::bigint[])))"""
+        chosen, scope = [case_id, sorted(prints)], """and coalesce((source_id,record_no) in (select (source_id,source_row) from flow_sources
+                where case_id=? and flow_id in (select unnest(?::bigint[]))),false)"""
     # An unresolved cross-file return can change whether each payment counts. Ask it in this
     # revision only, without putting a later file's question in the original import journal.
-    # The journal is read once, here; everything after starts from the few rows found. They are picked before anything is
-    # joined: the joins below would otherwise carry the notes of every row, 2 GB for a million rows.
+    # The journal is read once, here, and its notes end here: what the questions need of them is taken out before anything
+    # is joined. A question of a whole table marks every row, and a million notes are 2 GB, all the database may hold.
+    # ``coalesce`` keeps the journal streaming past the chosen records: a bare ``in`` may hold the journal instead.
     extra = "table_question_" if dependencies else "table_question_also_"
     return db.q_raw(f"""with picked as materialized (
-            select case_id,source_id,record_no,member_path,source_row,disposition,details_json from import_records
-            where case_id=? and disposition in ('unresolved','imported','duplicate','non_transaction')
-                and (contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or contains(details_json,'"{SUSPECT_FIELD}"')
-                    or (source_id,record_no) in (select (source_id,record_no) from case_reversals
-                        where case_id=? and not paired and role in {_UNPROVED_ROLES})) {scope}
-        ), asked as materialized (
-            select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
-                coalesce(beside,false) or not coalesce(uncertain,false) and not contains(details_json,'"{QUESTION}"') and {_marked_sql()} marked,
-                case when uncertain then 'status'
-                     else coalesce(json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field'),
-                                   case when {_marked_sql()} then 'status' end) end field,
+            select case_id,source_id,record_no,member_path,source_row,disposition,
+                contains(details_json,'"{QUESTION}"') asks,contains(details_json,'"{extra}') of_table,{_bears_mark_sql()} bears,
+                json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') asked_field,
                 json_exists(details_json,'$.{ALSO_OWNER}') or ({dependencies} and json_exists(details_json,'$.{OWNER}')) owner_open,
                 json_exists(details_json,'$.{ALSO_SCALE}') or ({dependencies} and json_exists(details_json,'$.{SCALE}')) scale_open,
                 json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
                 case when disposition='unresolved' then
                     try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again,
                 case when disposition='unresolved' then
-                    try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at
-            from picked r left join (
+                    try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at,
+                {_SUSPECT_NOTES} details_json
+            from import_records r
+            where case_id=? and disposition in ('unresolved','imported','duplicate','non_transaction')
+                and (contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or contains(details_json,'"{SUSPECT_FIELD}"')
+                    or (source_id,record_no) in (select (source_id,record_no) from case_reversals
+                        where case_id=? and not paired and role in {_UNPROVED_ROLES})) {scope}
+        ), marks as materialized (
+            select r.*,bears and {_STILL_SUSPECT} suspect from picked r
+        ), asked as materialized (
+            select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
+                coalesce(beside,false) or not coalesce(uncertain,false) and not asks and suspect marked,
+                case when uncertain then 'status' else coalesce(asked_field,case when suspect then 'status' end) end field,
+                owner_open,scale_open,currency,again,asks_at
+            from marks r left join (
                 select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened,
                     role in ('reversal','reversed','print_beside','other_purpose') beside from case_reversals
                 where not paired and role in {_UNPROVED_ROLES}) using(case_id,source_id,record_no)
-            where (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {_marked_sql()})
-                and {_UNPAIRED}
+            where (uncertain or asks or of_table or suspect) and {_UNPAIRED}
         ), twins as (
             select unnest(?::bigint[]) flow_id,unnest(?::bigint[]) kept_id,unnest(?::varchar[]) currency
         ), standing as materialized (
@@ -2170,9 +2180,8 @@ def _suspects_sql():
     from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD
     from .table_cancellation_links import active_support_sql
     suspect, party = (f"""contains(r.details_json,'"{field}"')""" for field in (SUSPECT_FIELD, PARTY_FIELD))
-    marks = ",".join(f"'{mark}',json_extract_string(r.details_json,'$.{mark}')" for mark in ("reversal_role", "possible_reversal_pair"))
     return f"""with marked as materialized (
-            select fs.flow_id,r.case_id,r.source_id,r.record_no,r.member_path,{party} party,json_object({marks})::varchar details_json
+            select fs.flow_id,r.case_id,r.source_id,r.record_no,r.member_path,{party} party,{_SUSPECT_NOTES} details_json
             from import_records r
             join (select * from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))) fs
               on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
