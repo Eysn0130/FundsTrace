@@ -170,6 +170,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     }
     click() { this.fire('click'); }
     set innerHTML(value) {
+      this.markup = value;
       for (const child of [...this.children]) child.remove();
       if (this.id !== 'flowTbody') return;
       for (const match of value.matchAll(/<tr data-id="([^"]+)"([^>]*)>([\s\S]*?)<\/tr>/g)) {
@@ -297,6 +298,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
   // Existing listeners must coexist with the new capture handlers, particularly
   // row Space and checkbox click. This is the frozen source, not a restatement.
   vm.runInContext(section("  $('#flowTbody').addEventListener('click'", '  // 批量追踪'), context);
+  vm.runInContext(section('const flowSummary =', 'function fmtTradeTime('), context);
   vm.runInContext(source, context, { filename: 'table-workspace.js' });
   for (const callback of ready) callback();
   return { context, state, doc, element, requests, graphCalls, membershipCalls, contextCalls, writes, pickerOptions, invalidated, heights, widths, clipboardWrites,
@@ -358,6 +360,14 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     toggleAnchor(id, checked) { const box = this.box(id); box.checked = checked; box.fire('change'); },
   };
 }
+
+test('a row shows the remark of its original behind the summary, escaped', async () => {
+  const f=harness();
+  f.network(async()=>({page:1,size:50,total:2,rows:[{...flow('1'),source_remarks:'备注：合成<b>尾款'},flow('2')]}));
+  await f.search();const html=f.element('flowTbody').markup;
+  assert.ok(html.includes('Synthetic transaction；备注：合成&lt;b>尾款'));
+  assert.ok(html.includes('>Synthetic transaction<'));
+});
 
 test('single-click selects and locates without tracking; double-click and Enter open exact string IDs', async () => {
   const f=harness(), located=[],options=[], flowId='9007199254740993';
