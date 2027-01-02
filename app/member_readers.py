@@ -65,7 +65,7 @@ MARKED = (("statement_evidence", "_USED"), ("identity_complement", "_USED"), ("r
 ALONE = (("table_import", "_MODEL_COLUMNS"), ("table_import", "_REGION_READINGS"), ("table_import", "_MEMBER_SCOPE"),
          ("table_import", "_WINDOW"), ("reversal_support", "_READBACK"))
 # These say who asks, not how a table is read.
-LOCAL = (("foreground", "_writing"), ("foreground", "_reading"), ("foreground", "_request"), ("pdf_glyphs", "_cancelled"),
+LOCAL = (("row_readers", "_COUNTS"), ("foreground", "_writing"), ("foreground", "_reading"), ("foreground", "_request"), ("pdf_glyphs", "_cancelled"),
          ("services.desktop_model_trial", "_first_grant"), ("services.desktop_model_trial", "_kept_first"),
          ("services.desktop_model_trial", "_paired_validation"), ("services.decisions.shown_text", "_ABOUT"))
 
@@ -374,7 +374,7 @@ class _Sink:
 
 
 def _answer(request, payload, stream):
-    from . import table_archive
+    from . import row_readers, table_archive
     from .import_staging import DetailsPool
     context, settings, arguments = pickle.loads(request)
     decimal.setcontext(context)
@@ -386,11 +386,12 @@ def _answer(request, payload, stream):
     pool = DetailsPool() if arguments.pop("packed") else None
     try:
         sink = _Sink(stream)
-        with import_progress.reporting(sink):
+        with import_progress.reporting(sink), row_readers.counting() as rows:
             leaf = table_archive.read_leaf(payload, details_pool=pool, **arguments)
         if leaf["unread"]:
             # Whatever went wrong here, a lack of memory too, may look like a damaged file: the importer judges it.
             return None
+        leaf["rows_read"] = dict(rows)
         return _dump((leaf, [holder[0] for holder in holders], sink.rows))
     finally:
         if pool is not None:

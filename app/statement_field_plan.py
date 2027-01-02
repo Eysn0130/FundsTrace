@@ -9,7 +9,7 @@ import datetime as dt
 import os
 from decimal import Decimal, getcontext
 
-from . import (identity_complement, long_number_reading, native, return_interval,
+from . import (identity_complement, long_number_reading, native, return_interval, row_readers,
                source_ledger, statement_evidence, table_amount_sign, table_contracts,
                table_import as table, table_movement_units, table_status, table_structure_reading as structure,
                unit_captions, unit_statement_reading)
@@ -97,6 +97,17 @@ def _layout(headers, candidates):
             return None
         columns[field] = i
     return columns
+
+
+def _columns_reason(candidates):
+    """Which columns keep a table from the Rust reader."""
+    if type(candidates) is not dict:
+        return "columns"
+    if missing := sorted(_REQUIRED - candidates.keys()):
+        return "no_" + missing[0]
+    if candidates.keys() - _FIELDS:
+        return "more_columns"
+    return "two_columns" if any(type(items) is list and len(items) > 1 for items in candidates.values()) else "columns"
 
 
 def _absent(rows, start, profile, included, possible):
@@ -216,30 +227,42 @@ def prepare(rows, start, candidates, headers, profile, plain=None):
     A restricted selection passes () just as it does to _prime_window.
     Literal dates and amounts have already been validated there.
     ``plain`` holds the rows of a workbook as texts (``plain_lines``).
+    Every refusal leaves its reason with row_readers, for the rows the original reader then takes.
     """
     module = native.module
     project = getattr(module, "statement_fields", None)
     slot = table._WINDOW.get()
-    if (project is None or type(rows) is not list or type(start) is not int
-            or not 0 <= start < len(rows) or not slot or not slot[0] or not slot[1]
-            or not _current(profile)):
-        return None
+    if project is None:
+        return row_readers.refused("off")
+    if type(rows) is not list or type(start) is not int or not 0 <= start < len(rows):
+        return row_readers.refused("chosen_rows")
+    if not _current(profile):
+        return row_readers.refused("earlier_reading")
+    if not slot or not slot[0] or not slot[1]:
+        # Typed cells leave the window empty when the columns already refuse the table: name that reason first.
+        try:
+            other = "no_time_or_amount" if _layout(headers, candidates) is not None else _columns_reason(candidates)
+        except module.Declined:
+            other = "no_time_or_amount"
+        return row_readers.refused("few_rows" if len(rows) < 64 else other)
     try:
         columns = _layout(headers, candidates)
         if columns is None:
-            return None
+            return row_readers.refused(_columns_reason(candidates))
         lines = rows[start:start + table._TOKEN_LIMIT]
         if plain is not None:
             # A workbook leaves out the empty cells at the end of a row.
             plain = [line and line + [""] * (len(headers) - len(line)) for line in plain]
         projected = project(lines if plain is None else plain, columns, len(headers), *slot)
         if type(projected) is not list or len(projected) != len(lines) or not any(projected):
-            return None
+            return row_readers.refused("cells")
         if plain is not None:
             projected = [projection and (tuple(row), *projection[1:], projection[0]) for row, projection in zip(lines, projected)]
         return _Window(module, slot, profile, columns, candidates, start + 1, lines, projected)
-    except (module.Declined, MemoryError):
-        return None
+    except module.Declined:
+        return row_readers.refused("cells")
+    except MemoryError:
+        return row_readers.refused("memory")
 
 
 def _same_cells(cells, snapshot):
@@ -292,7 +315,8 @@ class _Window:
             self.lines[pos] = self.projected[pos] = None
             reading = options.get("amount_sign")
             outcome = self._read(row, projection, source_contract, reading)
-            if outcome is not None:
+            if type(reason := outcome) is not str:
+                row_readers.row(row_readers.RUST)
                 self.accepted = projection[0]
                 # _interpret_candidates has no other layout to compare here.
                 settings = dict(reference_policy=None, financial=True, source_contract=source_contract,
@@ -301,16 +325,33 @@ class _Window:
                                 compact_dated_clock=False, bind_named_ledger_parties=False,
                                 transaction_status_policy=None, amount_sign=reading)
                 return outcome, candidates, None, table._interpret_candidates, settings
+        else:
+            reason = self._passed_over(row, number, candidates, options)
+        row_readers.row(reason)
         return table._interpret_table_row(row, candidates, mode, profile, reference_policy,
                                           source_contract, sign_contract, **options)
 
+    def _passed_over(self, row, number, candidates, options):
+        """Why this row is not one of the window's: its own cells, a reading beside the first, or what its table asks."""
+        if type(number) is not int or not 0 <= (pos := number - self.first) < len(self.lines) or self.lines[pos] is None:
+            return "read_again"
+        if self.lines[pos] is not row:
+            return "changed_cells"
+        if self.projected[pos] is None:
+            return "cells"
+        if not options.keys() <= _ROW_OPTIONS:
+            return "unknown_option"
+        return "contract" if candidates is self.candidates else "columns_changed"
+
     def _read(self, row, projection, contract, reading):
-        """Finish only decided, positive magnitudes with a literal flag.
+        """Finish only decided, positive magnitudes with a literal flag. Else the reason for the full reader.
 
         Status in *other* columns, including unmapped ones, still matters.
         Keep the business rules, pass-two facts and source capture in Python.
         """
-        if (type(reading) is not dict or not reading.keys() <= _SIGN_OPTIONS or reading.get("off") is not False
+        if type(reading) is not dict or not reading.keys() <= _SIGN_OPTIONS:
+            return "unknown_setting"
+        if (reading.get("off") is not False
                 or reading.get("opened") is not None or reading.get("numbered", False) is not False
                 or not _empty_legend(reading.get("legend"))
                 or reading.get("card", False) is not False or reading.get("status_columns", ()) != ()
@@ -319,7 +360,7 @@ class _Window:
                                                     "letters", "pinyin", "word_pair", "stated_flags"))
                 or any(reading.get(key) is not None for key in ("status_override", "asked", "override", "role", "mark", "told"))
                 or type(book := reading.get("book")) is not dict or book.get("type") or book.get("card")):
-            return None
+            return "settings"
         # v32 carries the book flags on both the row and its region.
         # Only a literal direction in a plain book can take this fast path.
         if "separate_books" in reading or "posted_balance" in reading:
@@ -328,7 +369,7 @@ class _Window:
                     or reading["posted_balance"] is not book.get("posted_balance")
                     or ("balance" in self.columns) != reading["posted_balance"]
                     or book.get("titled") or book.get("credit") or book.get("owed")):
-                return None
+                return "settings"
         cells, fields, direction, identity, *plain = projection
         cells = plain[0] if plain else cells  # The texts; what reads the row itself below knows its typed cells.
         stamp, amount = fields["trade_time"], fields["amount"]
@@ -337,10 +378,10 @@ class _Window:
                 or balance is not None and type(balance) is not Decimal
                 or currency not in table._ISO_CURRENCIES or table._source_currency(currency) != currency
                 or table._masked_number(fields["payer_account"]) or table._masked_number(fields["payee_account"])):
-            return None
+            return "values"
         flag = cells[self.columns["direction"]]
         if not source_ledger.states_direction(flag, direction):
-            return None
+            return "flag"
         for index, heading in reading.get("report_columns", ()):
             # Respect _interpret's status precedence. A cancellation under
             # 记录状态 can fail without matching told_failure.
@@ -348,22 +389,22 @@ class _Window:
                     structure.remark_columns() and table_status.plain_word(heading, text)
                     or table_status.told_failure(heading, text)
                     or structure.clocks_and_parties() and table_status.record_letter(heading, text)):
-                return None
+                return "status"
         action = "；".join(filter(None, (fields["summary"], fields["channel"])))
         if table_status.action(action) in {"hold", "unclear"}:
-            return None
+            return "status"
         notes = {}
         if "status" in self.columns:
             status = cells[self.columns["status"]]
             states = [("交易是否成功", status, "unknown_code")]
             if (table_status.status(states) != "counted" or table_status.success_code(states) is not None
                     or status not in table._FORMER_STATUS_VALUES):
-                return None
+                return "status"
             notes["reported_status"] = "source_reported_success"
         text, uncertain = table._sign_reading(row, self.candidates)
         # Only the full reader records a fee or contradictory reversal statements.
         if uncertain or structure.reversal_words() and table._reversal_warning(row, self.candidates):
-            return None
+            return "remark"
         sign = table_amount_sign.classify(negative=False, flag=direction, signed=False,
                                           sign_direction="in", off=False, text=text, kind="", coded=False)
         resolved, issues, basis = table_contracts.resolve_direction(
@@ -371,7 +412,7 @@ class _Window:
             split_direction=None, party_direction=None, before=None, after=None)
         if (resolved != direction or issues or not sign or sign["status"] != table_amount_sign.DECIDED
                 or sign["direction"] != direction or sign["basis"] != "explicit_direction"):
-            return None
+            return "direction"
         notes["source_account_column"] = "mapped_self_account"
         notes.update(basis)
         snapshot = source_ledger.capture(
@@ -379,7 +420,7 @@ class _Window:
             direction=direction, raw_direction=flag, card="", issues=issues, signed=False, mode="B",
             reported_status=notes.get("reported_status"), original_direction=flag)
         if not snapshot:
-            return None
+            return "snapshot"
         notes[source_ledger.FIELD] = snapshot
         counter = "payer" if direction == "in" else "payee"
         table._amount_sign_fact(row, self.candidates, notes, sign, issues, amount=amount,

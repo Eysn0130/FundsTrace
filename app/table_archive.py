@@ -20,7 +20,7 @@ import struct
 import zipfile
 import zlib
 
-from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, member_readers, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, table_xls, unit_captions
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, member_readers, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, row_readers, table_xls, unit_captions
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -2869,6 +2869,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
     def take(leaf, path, prefix, as_pdf):
         part, found = leaf["part"], leaf["found"]
+        row_readers.add(leaf.get("rows_read", ()))
         for kind in ("notes", "letters", "units"):
             if kind in found:
                 _collect[kind][path] = found[kind]

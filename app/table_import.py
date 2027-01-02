@@ -40,7 +40,7 @@ from .table_mapping import (
 from . import balance_chain, flow_remarks, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import original_currency, reversal_spelling, table_quotes, table_row_doubts, table_structure_reading
+from . import original_currency, reversal_spelling, row_readers, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
@@ -21773,6 +21773,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # prior window after a decline, sheet switch or row restriction.
                 projection = (statement_field_plan.prepare(selected_rows, index - 1, candidates, headers, profile, lines)
                               if project_rows else None)
+                if not project_rows:
+                    row_readers.refused("off" if amount_sign is True and sign_reading else "earlier_reading")
             owner_scope = None
             balance_question = None
             one_code = counts = stands = None
@@ -22488,6 +22490,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         reading = _with_cell(reading, column, word)
                     if own_cells := merged_own.get(index):
                         reading = [own_cells.get(column, cell) for column, cell in enumerate(reading)]
+                    if projection is None:
+                        row_readers.row()
                     return (projection or _interpret_table_row)(
                         reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                         sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
