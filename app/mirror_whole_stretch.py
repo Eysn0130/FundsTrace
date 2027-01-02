@@ -1,4 +1,4 @@
-"""Transfers of which one row names the other's book and around which the balances of both books close (``both_books``, v99, v101).
+"""Transfers of which one row names the other's book and around which the balances of both books close (``both_books``, v99, v102).
 
 A's book writes "to B, 300", B's book received 300 within two minutes. If neither book lacks a row around that moment, B's
 receipt of A's payment stands in B's book there; if only one receipt of 300 stands there, it is that one, whatever it writes of

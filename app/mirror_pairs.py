@@ -173,11 +173,11 @@ from .table_import import _ISO_CURRENCIES
 # around them (mirror_whole_stretch).
 # v100: a question of two rows that do not name each other's book says so, and those alike of two books stand on one card
 # (mirror_couple_card).
-# v101: two rows of one second and one card are each other's where every further account of the card has a whole book without such a
+# v102: two rows of one second and one card are each other's where every further account of the card has a whole book without such a
 # row (mirror_cards._one_second). In both_books: a number speaks of a return only where it is the operation's own, the name of another
 # book's holder only where this book's is known, a firm written for a person the account table names does not, and a receipt before its
 # payment is read as of a late clock where three such pairs on three days stand alike.
-POLICY = "ledger-mirror-pairs-v101"
+POLICY = "ledger-mirror-pairs-v102"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
