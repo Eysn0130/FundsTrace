@@ -40,7 +40,7 @@ from .table_mapping import (
 from . import balance_chain, flow_remarks, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import original_currency, reversal_spelling, row_readers, table_quotes, table_row_doubts, table_structure_reading
+from . import original_currency, plain_rows, reversal_spelling, row_readers, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
@@ -21095,6 +21095,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     separate_books = sign_reading and table_amount_sign.separate_books(amount_sign)
     project_rows = amount_sign is True and sign_reading and statement_field_plan.enabled()
     project_csv = project_rows and suffix in {".csv", ".tsv", ".txt"}  # A single sheet of plain texts.
+    # Rows filled in from an earlier row of their kind: only this reading, whose every rule is asked of that row.
+    project_plain = (project_csv and plain_rows.enabled() and table_structure_reading.party_accounts() and table_structure_reading.both_sides()
+                     and table_structure_reading.clocks_and_parties() and table_structure_reading.expanded_headings())
     collect_units = statement_field_plan.movement_units if project_csv else table_movement_units.collect
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
@@ -21687,6 +21690,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         unit_boundaries = defaultdict(dict)
         scales = statement_evidence.Scales() if statement_evidence.active() and header_no is not None else None
         # Never read ahead in a selection restricted to granted rows.
+        plain_kinds = None
         for index, row in enumerate(raw_rows, start=1):
             if not (index - 1) % _TOKEN_LIMIT:
                 selected_rows = raw_rows if included is None else ()
@@ -21735,6 +21739,63 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if initial_tier and initial_tier["status"] == "verified":
                         tier_binding = table_tiered_headers.binding(sheet["sha256"], initial_tier)
                 continue
+            plain_key = plain_projection = None
+            if (projection is not None and sign_reading and actual_mode == "B" and not header_no == index - 1 and document["header_rows"]
+                    and (0 if header_no is None else header_no + 1) < document["header_rows"][-1] + 1 <= index
+                    and sign_book is not None and sign_book["header"] == document["header_rows"][-1:] and sign_book["kind"] is None
+                    and index < len(raw_rows) and (plain_projection := projection.proved(index, row)) is not None and not (
+                        active_reference_policy or adapted or ambiguous_layouts or amount_sign_overrides or ask_account or balance_rows
+                        or block_currency or block_lines or block_numbers or chain_amounts or chain_readings or clock_bounds or cn_cells or cny_codes
+                        or code_proved or code_refuted or codes_stated or codes_turned or combined_column or confirmed_layout or covered_units
+                        or currency_deselected or currency_questions or day_month_orders or day_month_proofs or day_watch or declarations
+                        or declared_account_currency or deposit_column or direct_endpoint_holds or direct_endpoint_notes or direction_error_cells
+                        or discover_compact_clock or doubtful_block or endpoint_note_columns or endpoint_notes or fallback_segments
+                        or feedback_header_names or figure_columns or first_foreign_row or first_tiers or fixed_layout or foreign_flags or group_parts
+                        or identity_fallback or included or initial_tier or kept_readings or late_own_yields or letters_turned or lines_since
+                        or lost_states or manual_mapping_evidence or merged_own or merged_parties or merged_units or misaligned_rows or movement_units
+                        or named_line or named_only or open_lines or orphans or own_account or own_fills or own_segments or payer_row_conflicts
+                        or payer_table_conflict or pending_leaf or pinyin_doubts or pinyin_file or posting_evidence or preamble_blank_row
+                        or preamble_foreign_row or preamble_withhold or precision_candidates or printed_again or recheck_enabled or region_error
+                        or report_flags or row_groups or second_heads or second_parts or sections or sign_card or sign_contracts or sign_notes
+                        or sign_off or sign_receipt or silent_notes or stands_beside or stated_days or stated_headers or statement_own or text_columns
+                        or tier_binding or tiers or titles or totals_apart or transaction_status_policy or trimmed_cells or two_ended
+                        or unit_boundaries or unit_issue or unit_rows or unread_units or upper_row or use_tiers or verified_empty_rows
+                        or verified_reference or voucher_reference or wider_rows or withdrawal_conflicts or words_beside or workbook_money_issues)
+                    and not (sheet.get("cut_tail") or opened_books.get((sheet["path"], document["header_rows"][-1]))
+                             or scales is not None and (scales.claim or scales.checking) or scopes and (scopes.names or scopes.expected or scopes.given)
+                             or any(pair is not None for pair in original_pairs.values()) or page_sums.block or page_sums.open_rows)):
+                plain_scope = candidates, headers, sign_book, source_contract, document["header_rows"][-1], layout
+                if plain_kinds is None or any(a is not b for a, b in zip(plain_kinds.scope, plain_scope)):
+                    plain_kinds = plain_rows.Kinds(sys.modules[__name__], plain_scope, projection.columns) if project_plain else None
+                if plain_kinds is not None and not plain_kinds.over() and (plain_key := plain_kinds.key(plain_projection)) is not None and (
+                        kind := plain_kinds.kinds.get(plain_key)) is not None and not (
+                kind.names_party and table_structure_reading.party_upper_row(row, raw_rows[index], _text)):
+                    # Every rule of this row was read on an earlier row of its kind; only its values are its own.
+                    result = plain_projection[1]
+                    details, fact = kind.fill(sys.modules[__name__], index, row, row[projection.columns["trade_time"]], result, plain_projection[3])
+                    number, key = len(plan["records"]) + 1, record_key(sheet["path"], sheet["sha256"], index)
+                    record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": "accepted",
+                              "reason_code": "transaction_valid", "details": details_pool.pack(details) if details_pool is not None else details}
+                    projection.take(index)
+                    plain_kinds.filled += 1
+                    plan["records"].append(record)
+                    sign_facts.append(fact)
+                    balance_items = candidates.get("balance", ())
+                    chain_rows[sheet["path"], index] = _KeptCells(row, balance_items), balance_items, headers, None
+                    above, last_payment = None, index
+                    # What the rows beside it need of this row: the same checks as for a row read in full.
+                    if table_structure_reading.stated_totals_and_parties():
+                        _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
+                    previous_entry = _entry_cells(row, candidates)
+                    last_entry.setdefault("book_rows", {})[_book_key(own_account, region_header, row, candidates)] = previous_entry
+                    _watch_moves(last_entry.setdefault("moves", {}), record, row, candidates, headers)
+                    _settle_zero(last_entry.setdefault("zero", {}), record, _balance_entry(row, candidates, headers))
+                    _add_to_sums(page_sums, row, candidates, result["currency"], index, True, booked=_booked_money(result))
+                    result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
+                    plan["rows"].append(result)
+                    sheet_transactions.add(index)
+                    member_count += 1
+                    continue
             if fixed_layout:
                 row = _without_stored_results(row, candidates)
             number = len(plan["records"]) + 1
@@ -23543,6 +23604,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # dollars below), over blank lines and lines of its account and period.
                     titles[index] = list(row)
             member_count += index != named_only
+            if plain_key is not None and plain_kinds is not None:
+                if result is not None and projection is not None and projection.accepted is not None and disposition == "accepted" and owner_scope is None:
+                    plain_kinds.learn(plain_key, row, candidates, plain_projection, result, details, sign_facts[-1], record)
         settle_titles()
         if wrapped_lines is None and wrapped_currency and any(line in wrapped_currency for _, line, _ in currency_regions):
             resolved_wraps[sheet["path"]] = frozenset(wrapped_currency)
