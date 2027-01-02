@@ -141,6 +141,8 @@ def test_a_withdrawn_source_cannot_take_late_suggestions(client, make_case, mode
     assert refused.status_code == 404 and refused.json()["error"]["code"] == "column_apply_source_missing"
 
 
+# Exercise the suggestion while 业务附言 is still open, before structure reading v28.
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("version", [f"import-column-use-v{v}" for v in range(3, 13)])
 @pytest.mark.parametrize("restored", [False, True])
 def test_previous_summary_requires_current_physical_evidence_and_a_separate_commit(
@@ -635,6 +637,7 @@ def test_cold_unanswered_location_does_not_outlive_the_original(
     assert db.q_raw("select * from model_attempts where case_id=? order by position", [case]) == history
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_ready_cold_wider_second_header_keeps_its_own_question(client, database, make_case, models, monkeypatch):
     from test_cross_source_support import cold_reopen
 
@@ -724,6 +727,7 @@ def test_withdrawal_revokes_the_original_retryable_cell_and_commit(client, make_
     assert client.get(base + "/flows").json()["total"] == 0
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("width", [13, 14])
 def test_repeated_header_marker_is_not_a_column_count(client, database, make_case, models, monkeypatch, width):
     from test_cross_source_support import cold_reopen

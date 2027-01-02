@@ -258,8 +258,8 @@ class Pairs:
 def registered(readings, profile):
     from . import table_import
     return (profile in table_import.SOURCE_LEDGER_PROFILES
-            and readings.get(sign.RECEIPT_KEY) == "amount-sign-reading-v33"
-            and readings.get("table_structure") == "table-structure-reading-v37")
+            and readings.get(sign.RECEIPT_KEY) in {"amount-sign-reading-v33", "amount-sign-reading-v34"}
+            and readings.get("table_structure") in {"table-structure-reading-v37", "table-structure-reading-v38"})
 
 
 def former(readings, profile):

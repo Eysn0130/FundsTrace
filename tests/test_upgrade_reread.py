@@ -119,6 +119,40 @@ def facts(database, cid):
     return {name: database.q_raw(sql, [cid]) for name, sql in tables.items()}
 
 
+def check_batch_switch(client, database, cid, live, retired, *, returned=False, read=None):
+    """Only the current receipt can withdraw the single imported statement."""
+    def registration():
+        [row] = database.q_raw(
+            """select o.source_id, b.id from import_source_operations o
+               join batches b on b.case_id=o.case_id and b.id=o.batch_id where o.case_id=? and o.active""", [cid])
+        assert (row["source_id"], str(row["id"])) == (live["source_id"], live["batch_id"])
+        for saved in (live, retired):
+            # Stay on the original interface. V1 also serializes optional fields.
+            source = saved["source_id"]
+            result = read(client, cid, source) if read else imports.progress(cid, source)["result"]
+            assert result == saved
+
+    registration()
+    before = facts(database, cid)
+    assert [r["source_id"] for r in before["operations"] if r["active"]] == [live["source_id"]]
+    if not returned:
+        [old] = [r for r in before["operations"] if r["source_id"] == retired["source_id"]]
+        assert str(old["batch_id"]) == retired["batch_id"] and not old["active"]
+        assert all(str(row["batch_id"]) == retired["batch_id"] and not row["active"]
+                   for row in database.q_raw("select batch_id, active from evidence_sources where case_id=? and source_id=?",
+                                             [cid, retired["source_id"]]))
+    assert client.delete(f"/api/batches/{retired['batch_id']}", params={"case_id": cid}).status_code == 404
+    for source in (retired["source_id"], live["source_id"]):
+        response = client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                                 params={"expected_batch_id": retired["batch_id"]})
+        # Return restores the original source table. The later receipt stays in history.
+        expected = ((404, "import_not_found") if returned and source == retired["source_id"]
+                    else (409, "source_operation_changed"))
+        assert (response.status_code, response.json()["error"]["code"]) == expected
+    registration()
+    assert facts(database, cid) == before
+
+
 def status(client, cid):
     response = client.get(f"/api/v1/cases/{cid}/reread")
     assert response.status_code == 200, response.text

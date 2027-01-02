@@ -85,7 +85,7 @@ def test_held_pair_reopens_and_returns_without_rewriting_the_journal(client, dat
     assert funds(client, case) == (0, [])
     sid = pair["source_id"]
     frozen = receipt(client, case, sid)
-    assert frozen[0]["amount_sign"] == ("amount-sign-reading-v32" if prior else "amount-sign-reading-v33")
+    assert frozen[0]["amount_sign"] == ("amount-sign-reading-v32" if prior else "amount-sign-reading-v34")
     assert all(r["reason_code"] == "reversal_pair" and r["flow_id"] is None for r in pair["rows"].values())
     new = upload(client, case, rows, other)
     ids = observations(client, database, case, rows, [held, other])
@@ -375,7 +375,7 @@ def test_p5_return_restores_the_legacy_journal_and_its_independent_readback(clie
     assert len(proof) == 2 and all(reversal_support.FIELD not in details for _, _, details in journal[1])
     assert upgrade_reread.run_pending()["reread"] == 1 and account_identity.wait_idle(60)
     current = status(client, case)
-    assert (current["state"], current["generation"], current["revert_available"]) == ("current", 126, True)
+    assert (current["state"], current["generation"], current["revert_available"]) == ("current", 127, True)
     observations(client, database, case, rows, ["SR", "P"])
     assert imports.progress(case, sid)["result"] == frozen
     assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"

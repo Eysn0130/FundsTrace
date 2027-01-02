@@ -8089,7 +8089,18 @@ def _title_cells(texts, candidates):
                   for item in items if isinstance(item, dict) and item.get("index") is not None}
     own = {0} - entry_text | {item["index"] for field in _LEDGER_FIELDS for item in candidates.get(field, ())}
     numbers = _numbers_behind_labels(texts)
-    return [text for index, text in enumerate(texts) if text and index in own and (index in numbers or not _value_cell(text))]
+    def page_evidence(index, text):
+        # F75. A complete service footer says nothing about the holder.
+        # A currency code is an entry value only in its own mapped column.
+        if not table_structure_reading.segment_titles():
+            return False
+        cell = unicodedata.normalize("NFKC", text)
+        if cell.upper() in _ISO_CURRENCIES and any(item.get("index") == index for item in candidates.get("currency", ())):
+            return _writes_entry(texts, candidates)
+        return not cell.lstrip().startswith("备注") and _SERVICE_LINE.search(cell) and _neutral_cell(cell)
+
+    return [text for index, text in enumerate(texts) if text and index in own
+            and (index in numbers or not _value_cell(text)) and not page_evidence(index, text)]
 
 
 def _numbers_behind_labels(texts):
@@ -11397,7 +11408,12 @@ def _sign_reading(row, candidates):
         cells = [cell for cell in cells if not table_amount_sign.customers_sentence(*cell)]
     uncertain = False
     if table_structure_reading.reversal_words():
-        kept = [cell for cell in cells if not table_amount_sign.uncertain_word(*cell)]
+        # A bank's fixed profile keeps its own summary. On additional
+        # customer remarks the mixed-sentence rule still applies.
+        fixed = table_structure_reading.bank_remark_extensions() and not table_structure_reading.expanded_headings()
+        kept = [cell for cell in cells if not table_amount_sign.uncertain_word(*cell)
+                and not (fixed and table_structure_reading.newly_read_remark(cell[0])
+                         and table_amount_sign.customers_sentence(*cell))]
         uncertain, cells = len(kept) != len(cells), kept
     if _remarks_disagree(row, candidates):
         cells = [cell for cell in cells if not (table_amount_sign.reversal(cell[1])
@@ -13404,6 +13420,11 @@ def _plain_stamp(text):
     plain = re.sub(r"\s*:\s*", ":", re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text))).strip()
     if table_structure_reading.expanded_headings() and (match := re.fullmatch(
             r"(?:(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{8}) ?)?([^ ].*)", plain)):
+        # Without 日 or a separator, 112时 could mean day 1 at 12
+        # or day 11 at 2. Do not let the greedy day eat an hour digit.
+        if table_structure_reading.strict_clock_boundaries() and re.match(
+                r"\d{4}[-/.]\d{1,2}[-/.][1-3]\d{2}[时時点點]", plain):
+            return plain
         if spoken := _spoken_clock(match[2]):
             return f"{match[1]} {spoken}" if match[1] else spoken
     day, clock = match.groups() if (match := re.fullmatch(
@@ -13813,6 +13834,11 @@ def _hundredth_clocks(candidates, rows, header_no):
 
 def _writes_a_day(tail):
     """Whether what stands behind a day is another day (2024-01-05 20240106), so the cell names no one day."""
+    # In the wider clock grammar a second date may run into the clock
+    # (10:002024.01.06). A fractional second is not another date.
+    if table_structure_reading.strict_clock_boundaries() and (joined := re.fullmatch(
+            r"\d{1,2}[:：]\d{2}(?:[:：]\d{2})?\s*(\d{4}[-.]\d{1,2}[-.]\d{1,2}|\d{8})", tail.strip())):
+        tail = joined[1]
     other = _time(tail.strip(" T."))
     return other is not None and 1900 <= other.year <= 2100
 
@@ -13827,6 +13853,11 @@ def _own_day_figures(row, item, days):
     clock, and says so; the others keep theirs."""
     return bool(days) and not any(map(item.get, _DAY_MARKS)) and len(_day_figures(row, item).partition(".")[0]) >= 5 and any(
         _spells_this_day(_day_figures(row, item), day, 1) for day in days)
+
+
+def _unsafe_clock_tail(text):
+    """A partial zone or long run of digits in a clock field can carry other information."""
+    return table_structure_reading.strict_clock_boundaries() and re.search(r"[:：]\s*\d{7,}|[:：].*[+-]\s*\d", text)
 
 
 def _certain_times(row, candidates):
@@ -13862,7 +13893,8 @@ def _certain_times(row, candidates):
                     item = {**item, "source_component": day.date().isoformat() + (f" {clock.isoformat()}" if clock else "")}
             elif (day := _DAY_THEN.fullmatch(text) or expanded and re.fullmatch(rf"({_WHOLE_DAY})(?:[ T]+|(?<=日)){_UNREAD_CLOCK.pattern}", text)) and _time(text) is None and _time(day[1]) is not None and not (
                     # A clock with its offset (10:00:20+08:00) is read with it further on.
-                    table_time_formats.source_time_value(text)["offset"] is not None or table_time_formats.day_is_open(text) or _writes_a_day(text[len(day[1]):])):
+                    table_time_formats.source_time_value(text)["offset"] is not None or table_time_formats.day_is_open(text)
+                    or _unsafe_clock_tail(text[len(day[1]):]) or _writes_a_day(text[len(day[1]):])):
                 item = {**item, "source_component": day[1]}
             kept[field].append(item)
     written = [(_norm(item.get("source_name", "")) in _CLOCK_HEADERS, _time(value).date()) for item in kept["trade_time"]
@@ -13876,7 +13908,8 @@ def _certain_times(row, candidates):
         for field in fields:
             for item in kept[field]:
                 text = _text(_value(row, item))
-                if (item.get("time_format") or not text or _marked_clock(item, text) or not (_NO_CLOCK.fullmatch(text) or expanded and _UNREAD_CLOCK.fullmatch(text)) or table_financial.clock(text) or _plain_clock(text)
+                if (item.get("time_format") or not text or _marked_clock(item, text) or _unsafe_clock_tail(text)
+                        or not (_NO_CLOCK.fullmatch(text) or expanded and _UNREAD_CLOCK.fullmatch(text)) or table_financial.clock(text) or _plain_clock(text)
                         or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
                     continue
                 # Eight figures are a day, unless the column shows them to be clocks to the hundredth (10203045); an amount
@@ -13965,11 +13998,18 @@ def _booked_clock(row, candidates):
     """The clock a row writes under its posting-role times alone (P1), which is no time of its transaction, else ""."""
     for field in ("time_part", "trade_time"):
         for item in candidates.get(field, ()):
-            text = _plain_stamp(_text(_value(row, item)))
+            raw = _text(_value(row, item))
+            text = _plain_stamp(raw)
             stamp = _time(text)
             clock = stamp.time() if stamp is not None else table_financial.clock(text)
             if (item.get("posting_date_only") or table_structure_reading.clocks_and_parties() and item.get("time_role") == "posting") and clock not in (
                     None, dt.time.min):
+                # Keep the original ambiguous serial for the identity check.
+                # Normalizing it as HHMMSS would discard the fraction of a day.
+                if table_structure_reading.posting_serials():
+                    written = unicodedata.normalize("NFKC", raw).strip()
+                    if re.fullmatch(r"\d{5}\.\d*[1-9]\d*|\d{6}\.\d{4,}", written):
+                        return written
                 return text
     return ""
 
@@ -16167,6 +16207,10 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
     # for comparisons. A denial vetoes only the adjustment question.
     if table_structure_reading.reversal_words():
         fact = notes[table_amount_sign.FACT]
+        # A conflicting or unreadable written opening cannot certify a
+        # continuous balance chain. Keep blank cells distinct from that case.
+        if before is None and any(_text(_value(row, item)) for item in candidates.get("balance_before", ())):
+            fact["unresolved_opening"] = True
         if fact["utc"]:
             fact["comparison_utc"] = zoned["trade_time_utc"].isoformat(sep=" ", timespec="microseconds")
         if mark and fact["wording"] in reversal_spelling.ADJUSTMENTS:
@@ -16719,9 +16763,13 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     bank31_blank_indices = tuple(index for index, name in enumerate(contract_names) if name not in bank31_names)
     if bank31_variant and bank31_blank_indices:
         from . import event_resolution
-        # Extra semantic declarations keep their existing parser path. Only
-        # unrecognized, empty extension cells can extend this source family.
-        semantic_indices = {item["index"] for items in candidates.values() for item in items}
+        # A newly recognized free-text remark does not replace the bank's
+        # declared summary, voucher and reference roles. All other uses,
+        # including a second use of the same physical column, still veto it.
+        semantic_indices = {item["index"] for field, items in candidates.items() for item in items
+                            if not (field == "summary" and item.get("remark")
+                                    and table_structure_reading.bank_remark_extensions()
+                                    and table_structure_reading.newly_read_remark(contract_names[item["index"]]))}
         event_names = set(event_resolution.HEADERS.values()) | event_resolution.POST_BALANCE_HEADERS | {"记账顺序号"}
         bank31_variant = not any(index in semantic_indices or header_names[index] in event_names
                                  for index in bank31_blank_indices)
@@ -16771,6 +16819,20 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     for items in candidates.values():
         for candidate in items:
             candidate["source_name"] = _text(headers[candidate["index"]])
+    if (closed_bank31 and bank31_blank_indices and profile in BANK_SOURCE_PROFILES
+            and table_structure_reading.bank_remark_extensions()):
+        # The selected profile pauses ordinary headings. Keep a written
+        # reversal and its physical cell as a remark, never as the summary.
+        occupied = {item["index"] for items in candidates.values() for item in items}
+        for index in bank31_blank_indices:
+            heading = contract_names[index]
+            if (index not in occupied and table_structure_reading.newly_read_remark(heading)
+                    and table_structure_reading.remark_heading(_norm(_text(headers[index])))):
+                _, factor, unit = _header_parts(headers[index], profile)
+                candidates.setdefault("summary", []).append({
+                    "index": index, "factor": factor, "unit": unit, "signed": False,
+                    "source_name": _text(headers[index]), "remark": True,
+                    "basis": table_structure_reading.SYNONYM_BASIS})
     if (closed_bank31 or closed_native28) and profile in SOURCE_TEXT_PROFILES:
         for item in candidates.get("summary", []):
             item["source_text_role"] = "summary" if contract_names[item["index"]] == _norm("摘要说明") else "remark"
@@ -18627,6 +18689,70 @@ def _financial_regions(sheets, profile, tiers_by_sheet, *, include_unshaped=Fals
                     _remember_layout(ambiguous_layouts, found)
 
 
+def _trial_book_pair(sheets, header_no, headers, candidates, profile):
+    """An ordinary alias must not hide the exact bank pair on a fresh desktop CSV."""
+    balances = candidates.get("balance", ())
+    if (profile != VOUCHER_REFERENCE_PROFILE or table_structure_reading.active() is not True
+            or len(sheets) != 1 or header_no is None or len(balances) != 1
+            or balances[0].get("basis") != table_structure_reading.SYNONYM_BASIS):
+        return False
+    column = _template_balance_column(headers, {**candidates, "balance": []}, profile)
+    if column is None or column != balances[0]["index"]:
+        return False
+    return True
+
+
+def _trial_preserves_regions(sheets, profile, tiers_by_sheet):
+    """The bank template applies to the file. No sibling may lose an ordinary role or its unit."""
+    def positions(items):
+        return [(item.get("index"), item.get("factor"), item.get("unit_currency"), item.get("signed"))
+                for item in items]
+
+    if len(sheets) != 1:
+        return False
+    rows = sheets[0]["rows"]
+    sections = {}
+    for header, names, fields, tiered in _financial_regions(
+            sheets, profile, tiers_by_sheet, include_unshaped=True, include_ambiguous=True):
+        if tiered or header is None or not names:
+            return False
+        # The ordinary status grammar is paused in the fixed profile.
+        # The numeric mapping alone cannot prove equivalence for these flags.
+        if any(table_status.requires_reported_outcomes(_text(name)) or table_status.outcome_heading(_text(name))
+               for name in names):
+            return False
+        region = sheets[0]["rows"], header + 1
+        ordinary = _candidates(names, profile, region_rows=region)
+        bank = _candidates(names, BANK_TEMPLATE_TRIAL_PROFILE, region_rows=region)
+        # Ownership and export-day balances depend on the body, including
+        # in sibling regions. Never restore a column the ordinary reader held.
+        if any(positions(bank.get(field, ())) != positions(ordinary.get(field, ()))
+               for field in ordinary.keys() | bank.keys()):
+            return False
+        if any(item.get("own_pair") or item.get("others_numbers") for item in ordinary.get("trade_time", ())):
+            return False
+        sections[header] = ordinary
+
+    # A template cannot pause the grammar that binds a statement outside
+    # the transaction rows. Only an account-role preamble can precede this
+    # trial. Leave unit declarations, legends and unknown lines to the
+    # ordinary reader, even when a different region requested the template.
+    active = None
+    for pos, row in enumerate(rows):
+        if pos in sections:
+            active = sections[pos]
+        elif row and any(_text(value) for value in row):
+            if active is None:
+                cells = [_text(value) for value in row if _text(value)]
+                if len(cells) != 1 or not re.fullmatch(
+                        r"(?:字段口径|字段说明)[:：][^；;。]+?是(?:逐笔交易|归集备用)本方账号"
+                        r"(?:[；;][^；;。]+?是(?:逐笔交易|归集备用)本方账号)*。?", cells[0]):
+                    return False
+            elif not _writes_entry(row, active):
+                return False
+    return bool(sections)
+
+
 def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False, template_csv=False,
                             payment_direction_trial=False, uniform37_workbook=False):
     from .event_resolution import HEADERS
@@ -18641,9 +18767,10 @@ def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False
     trial_profile = None
     csv_regions = 0
     redundant_clock = False
+    paired_book = False
     payment_direction = False
     inspect_unshaped = trial_xlsx or template_csv
-    for _, headers, candidates, boundary in _financial_regions(
+    for header_no, headers, candidates, boundary in _financial_regions(
         sheets, profile, tiers_by_sheet, include_unshaped=inspect_unshaped, include_ambiguous=template_csv
     ):
         tiered |= boundary
@@ -18666,6 +18793,8 @@ def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False
             elif trial_profile is None and (_template_direction_column(headers, candidates, profile) is not None
                                             or _template_balance_column(headers, candidates, profile) is not None):
                 trial_profile = BANK_TEMPLATE_TRIAL_PROFILE
+            elif trial_profile is None and not paired_book:
+                paired_book = _trial_book_pair(sheets, header_no, headers, candidates, profile)
         if inspect_unshaped and headers and not _shape(candidates, profile):
             continue
         if check_events and not events:
@@ -18684,6 +18813,11 @@ def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False
         if ((events or not check_events) and (bank or not check_bank) and (workbook or not check_workbook)
                 and (tiered or not check_tiers)):
             break
+    if paired_book and trial_profile is None:
+        trial_profile = BANK_TEMPLATE_TRIAL_PROFILE
+    if (trial_profile == BANK_TEMPLATE_TRIAL_PROFILE and table_structure_reading.trial_region_proof()
+            and not _trial_preserves_regions(sheets, profile, tiers_by_sheet)):
+        trial_profile = None
     if template_csv and trial_profile is None and csv_regions == 1:
         if redundant_clock:
             trial_profile = TRADE_CLOCK_PRECISION_TRIAL_PROFILE
@@ -20810,8 +20944,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # A standalone event declaration selects v71 after decoding. That
     # profile pauses structural changes, retaining the fixed field roles.
     # v31 already recorded both endpoints. Its saved integer selector
-    # must not lose them just because v32 is now the current reading.
-    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign in (31, 32)
+    # must keep them when a newer reading becomes current.
+    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign in (31, 32, 33)
     fixed = table_structure_reading._FIXED.get()
     event_ends = (profile == VOUCHER_REFERENCE_EVIDENCE_PROFILE and
                   (fixed is True or type(fixed) is int and 33 <= fixed < table_structure_reading.VERSION))
@@ -23292,7 +23426,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                   if (found := {place: cells for place, cells in columns.items() if cells})},
                                                  endpoint_rows=two_ended, pre_debt=type(amount_sign) is int and amount_sign == table_amount_sign.PRE_DEBT,
                                                  separate_books=separate_books,
-                                                 interval_evidence=interval_evidence)
+                                                 interval_evidence=interval_evidence,
+                                                 check_offset_steps=amount_sign is True and table_amount_sign.VERSION >= 34)
             eligible = ([entry for entry in two_ended if (entry.path, entry.row) not in open_returns]
                         if open_returns else two_ended)
             if ended := table_amount_sign.two_ended(eligible, idle_numbers, plan=plan if scoped_ends else None,

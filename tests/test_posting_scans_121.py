@@ -123,15 +123,19 @@ def test_late_clock_reads_the_whole_member_and_rebinding_rereads_edits(database,
     monkeypatch.setattr(import_staging, "PLAN_CHUNK", 1)
     field = table_import.table_structure_reading.DETAIL_FIELD
     try:
-        assert capture() == {} and reads == []
+        # V28 reads the physical roles even in a two-ended table that
+        # names no number. Each independent binding reads this member once.
+        digest = hashlib.sha256(data).hexdigest()
+        assert capture() == {} and reads == [digest]
         last = plan["records"][2]["details"]
         last[field] = note("93005")
         assert capture() == {4: [1, 6, [[6, overlap.WRITTEN_CLOCK, "09:30:05", "issued"]]]}
+        assert reads == [digest] * 2
         first = plan["records"][0]["details"]
         first[field], last[field] = note("00:00:00"), note("123456")
         assert capture() == {2: [1, 6, [[6, overlap.WRITTEN_CLOCK, "时刻 00:00:00", "issued"]]],
                              4: [1, 6, [[6, overlap.WRITTEN_CLOCK, "12:34:56", "issued"]]]}
-        assert reads == [hashlib.sha256(data).hexdigest()] * 2
+        assert reads == [digest] * 3
         last[field] = "{"
         with pytest.raises(json.JSONDecodeError):
             capture()

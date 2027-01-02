@@ -581,8 +581,11 @@ def test_harness_leaves_neither_prompt_nor_page_on_disk(subset):
     marker = "合成账号0017"
 
     def inspect(workspace, _result):
+        # The Host may create a session below MAX_PATH. Use the same
+        # Python path form as the Host cleanup and check both path separators.
+        workspace = Path(host._long(workspace))
         files = [path for path in workspace.rglob("*") if path.is_file()]
-        seen["names"] = sorted(str(path.relative_to(workspace)) for path in files)
+        seen["names"] = sorted(path.relative_to(workspace).as_posix() for path in files)
         seen["text"] = [str(path.relative_to(workspace)) for path in files if path.stat().st_size < 1 << 20
                         and any(text.encode() in path.read_bytes() for text in (gate.PROMPT, marker))]
 
@@ -591,7 +594,7 @@ def test_harness_leaves_neither_prompt_nor_page_on_disk(subset):
     assert (done.answer, done.reads) == (gate.ANSWER, ["P1"])
     assert marker in gate._witness_text("P1")
     assert seen["text"] == []
-    assert not [name for name in seen["names"] if "/sessions/" in name or name.endswith(".jsonl")]
+    assert not [name for name in seen["names"] if "sessions" in Path(name).parts or name.endswith(".jsonl")]
 
 
 def test_windows_layouts_match_the_sdk_sizes():

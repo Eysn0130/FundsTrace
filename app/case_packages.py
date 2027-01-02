@@ -1337,7 +1337,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
                 cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
             if readings.get(AMOUNT_SIGN_KEY) in STRICT_READINGS:
                 strict_readers.add(source_id)
-            if readings.get("table_structure") in ("table-structure-reading-v36", "table-structure-reading-v37"):
+            if readings.get("table_structure") in ("table-structure-reading-v36", "table-structure-reading-v37", "table-structure-reading-v38"):
                 scoped_readers.add(source_id)
             if reversal_support.former(readings, source_profiles[source_id]):
                 former_readers.add(source_id)

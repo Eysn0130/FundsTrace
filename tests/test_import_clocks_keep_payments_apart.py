@@ -162,3 +162,17 @@ def test_a_payment_printed_again_after_a_withdrawal_takes_the_one_with_its_own_c
         register(client, case, (name, ("\n".join(lines) + "\n").encode()))
         sources.append(db.q("select source_id from import_sources where case_id=? and filename=?", [case, name])[0]["source_id"])
     assert db.q("select count(*) n from flows where case_id=? and amount=1000", [case])[0]["n"] == 2
+
+
+def test_posting_serials_keep_the_ambiguous_fraction_without_inventing_transaction_time():
+    from app import table_import
+    from app.services import import_posting_overlap
+
+    for written in ("45356.395891", "45356.604225"):
+        raw = ("账号,记账日期,记账时间,交易金额,借贷标志,对方账号\n"
+               f"{OWN},2024-03-05,{written},1000.00,借,{PARTIES[0]}\n").encode()
+        for version, expected in ((37, "04:53:56"), (True, "时刻 " + written)):
+            parsed = table_import.parse(raw, suffix=".csv", _structure_reading=version, _amount_sign=True)
+            [row] = parsed["rows"]
+            assert row["amount"] == Decimal("1000.00") and str(row["trade_time"]) == "2024-03-05 00:00:00"
+            assert import_posting_overlap._written_clock(parsed["records"][0]["details"]) == expected

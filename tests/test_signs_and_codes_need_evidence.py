@@ -10,6 +10,7 @@ writing (coordinator's ruling of 2026-12-24, 15:41Z and later: a row whose amoun
 and way are proved is never left out for its currency). Every
 expected payment below is written by hand; every table is synthetic.
 """
+from decimal import Decimal
 from hashlib import sha256
 import io
 import json
@@ -1005,13 +1006,40 @@ def test_a_column_of_minuses_is_explained_by_no_gap_and_by_no_other_rows_class(n
 TITLED = ["交易时间", "卡号", "商户名称", "交易金额", "摘要"]
 
 
-def titled(head, rows):
+def titled(head, rows, *, reading=True, newest=False, bases=None):
     """[(way, whether its direction is asked)] of each row of a table titled a credit card's bill."""
+    if newest:
+        rows = rows[::-1]
     raw = "\n".join([",".join(["信用卡账单（合成）", *[""] * (len(head) - 1)]), *map(",".join, [head, *rows]), ""]).encode()
-    plan = table_import.parse(raw, suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=True)
-    flows = {row["_source_row"]: "in" if row["payee_account"] == CARD else "out" for row in plan["rows"]}
-    return [(flows.get(record["record_no"]), "amount_sign_question" in record["details"]) for record in plan["records"]
-            if record["disposition"] != "auxiliary"]
+    plan = table_import.parse(raw, suffix=".csv", _structure_reading=True, _auto_event_profile=True, _amount_sign=reading)
+    flows = {row["_source_row"]: row for row in plan["rows"]}
+    records = [r for r in plan["records"] if r["disposition"] != "auxiliary"]
+    assert len(flows) == len(plan["rows"]) == len(records) == len(rows)
+    assert set(flows) == {r["record_no"] for r in records}
+    found = []
+    for n, (record, cells) in enumerate(zip(records, rows, strict=True), 3):
+        flow, details = flows[record["record_no"]], record["details"]
+        assert record["source_row"] == n and record["disposition"] == "accepted"
+        assert str(flow["trade_time"]) == cells[0] and flow["self_account"] == CARD
+        assert (flow["amount"], flow["currency"]) == (abs(Decimal(cells[3])), "CNY")
+        if "余额" in head:
+            assert flow["balance"] == Decimal(cells[head.index("余额")])
+        assert (flow["payer_account"] == CARD) != (flow["payee_account"] == CARD)
+        assert (details["source_book_kind"], details["source_book_named_by"]) == ("liability", "title")
+        if "amount_sign_question" in details:
+            assert json.loads(details["amount_sign_question"])["field"] == "direction"
+        found.append(("in" if flow["payee_account"] == CARD else "out", "amount_sign_question" in details))
+    if bases is not None:
+        assert [r["details"]["direction_basis"] for r in (records[::-1] if newest else records)] == bases
+        owners = [str(r["source_row"]) for r in records if "amount_sign_question" in r["details"]
+                  and r["details"]["direction_basis"] == "source_card_action"]
+        for record in records:
+            details = record["details"]
+            if owners and details["direction_basis"] == "source_card_action" and "amount_sign_question" not in details:
+                assert owners == [details["direction_asked_by"]]
+            else:
+                assert "direction_asked_by" not in details
+    return found[::-1] if newest else found
 
 
 @NEWEST
@@ -1021,12 +1049,23 @@ def test_a_bill_read_by_its_summaries_alone_counts_and_asks_once(newest):
             (("100.00", "消费"), ("50.00", "消费"), ("-120.00", "还款"), ("8.00", "")), 1)]
         return [[*row, *cells] for row, cells in zip(rows, zip(*more))] if more else rows
     ways = ["out", "out", "in", "out"]
-    for more, heads, asks in (((), [], [0]), ((["1100.00", "1150.00", "1030.00", "1038.00"],), ["余额"], []),
-                              ((["消费", "消费", "退货", "消费"],), ["交易类型"], [])):
+    # F53 v32: the opener has no preceding balance. Only one later repayment
+    # has a minus, so the opening purchase still rests on its summary alone.
+    balances = ["1100.00", "1150.00", "1030.00", "1038.00"]
+    for more, heads, asks, current, bases in (
+            ((), [], [0], [0], ["source_card_action"] * 4),
+            ((balances,), ["余额"], [], [0], ["source_card_action"] + ["source_running_balance"] * 3),
+            ((["消费", "消费", "退货", "消费"],), ["交易类型"], [], [], ["source_amount_sign"] * 4)):
         rows = bill_of(*more)
-        found = titled([*TITLED, *heads], rows[::-1] if newest else rows)
-        found = found[::-1] if newest else found
+        found = titled([*TITLED, *heads], rows, reading=31, newest=newest)
         assert [way for way, _ in found] == ways and [place for place, (_, asked) in enumerate(found) if asked] == asks, heads
+        found = titled([*TITLED, *heads], rows, newest=newest, bases=bases)
+        assert [way for way, _ in found] == ways and [place for place, (_, asked) in enumerate(found) if asked] == current, heads
+
+    # A second independent fall by 7.03 and the positive steps now prove the opener.
+    rows = [*bill_of(balances), ["2024-01-05 10:00:00", CARD, SHOP, "-7.03", "还款", "1030.97"]]
+    found = titled([*TITLED, "余额"], rows, newest=newest, bases=["source_amount_sign"] + ["source_running_balance"] * 4)
+    assert found == [(way, False) for way in [*ways, "in"]]
 
 
 @NEWEST
@@ -1060,7 +1099,7 @@ def owing(rows, start, step, *more):
     """The rows of a bill, [(amount, action, way)], with a balance that moves by ``step`` for money spent."""
     held, table = start, []
     for day, (amount, action, way) in enumerate(rows, 1):
-        held += step * abs(float(amount)) * (1 if way == "out" else -1)
+        held += step * abs(Decimal(amount)) * (1 if way == "out" else -1)
         table.append([f"2024-01-{day:02d} 10:00:00", CARD, SHOP, amount, action, *([action] if more else []), f"{held:.2f}"])
     return table
 
@@ -1072,8 +1111,15 @@ def test_a_bill_whose_balances_deny_every_purchase_writes_the_credit_left(start,
     rows = [(f"{sign * amount}.00", action, way) for amount, action, way in (
         (100, "消费", "out"), (50, "消费", "out"), (-30, "还款", "in"), (20, "消费", "out"), (40, "消费", "out"))]
     head = [*TITLED, *(["交易类型"] if classed else []), "余额"]
-    found = titled(head, owing(rows, start, step, *([1] if classed else [])))
-    assert found == [("out", True), ("out", False), ("in", False), ("out", False), ("out", False)]
+    cells = owing(rows, start, step, *([1] if classed else []))
+    for newest in (False, True):
+        found = titled(head, cells, reading=31, newest=newest)
+        assert found == [("out", True), ("out", False), ("in", False), ("out", False), ("out", False)]
+        # Only the bank's classes can prove the opener here. The first
+        # balance that needs turning is the 50.00 purchase, in either order.
+        bases = ["source_amount_sign" if classed else "source_card_action"] + ["source_card_action"] * 4
+        found = titled(head, cells, newest=newest, bases=bases)
+        assert found == [("out", not classed), ("out", classed), ("in", False), ("out", False), ("out", False)]
 
 
 def test_a_class_against_the_proved_sign_of_a_bill_counts_and_asks():
@@ -1107,8 +1153,19 @@ def test_a_row_without_a_word_still_counts_by_the_signs_of_its_bill(written, way
      ["out", "out", "in", "in"], [0]),
 ))
 def test_a_purchase_taken_back_on_a_bill_is_received(why, head, rows, ways, asked):
-    found = titled([*TITLED, *head], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    cells = [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *row] for day, row in enumerate(rows, 1)]
+    found = titled([*TITLED, *head], cells, reading=31)
     assert [way for way, _ in found] == ways and [n for n, (_, ask) in enumerate(found) if ask] == asked, why
+    found = titled([*TITLED, *head], cells)
+    if head == ["交易类型"]:
+        # The sole plus is the reversal. It cannot supply the other sign.
+        assert found == [("out", True), ("out", False), ("in", False)]
+        supported = [*cells, ["2024-01-04 10:00:00", CARD, SHOP, "5.05", "超市", "退款"]]
+        found = titled([*TITLED, *head], supported,
+                       bases=["source_amount_sign"] * 2 + ["source_card_action", "source_amount_sign"])
+        assert found == [(way, False) for way in [*ways, "in"]]
+    else:
+        assert [way for way, _ in found] == ways and [n for n, (_, ask) in enumerate(found) if ask] == asked, why
 
 
 @pytest.mark.parametrize("sign", ("", "-"))
@@ -1116,8 +1173,13 @@ def test_a_fee_given_back_does_not_hide_that_the_balance_is_the_credit_left(sign
     other = "" if sign else "-"
     rows = [(f"{sign}100.00", "超市", "消费", "8900.00"), (f"{sign}50.00", "超市", "消费", "8850.00"), (f"{other}3.00", "手续费返还", "调整", "8853.00"),
             (f"{sign}20.00", "超市", "消费", "8833.00"), (f"{other}30.00", "", "还款", "8863.00"), (f"{sign}13.00", "超市", "", "8850.00")]
-    found = titled([*TITLED, "交易类型", "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    cells = [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *row] for day, row in enumerate(rows, 1)]
+    head = [*TITLED, "交易类型", "余额"]
+    found = titled(head, cells, reading=31)
     assert found == [("out", True), ("out", False), ("in", False), ("out", False), ("in", False), ("out", False)]
+    for newest in (False, True):
+        found = titled(head, cells, newest=newest, bases=["source_amount_sign"] + ["source_card_action"] * 5)
+        assert found == [("out", False), ("out", True), ("in", False), ("out", False), ("in", False), ("out", False)]
 
 
 def test_balances_too_few_to_tell_the_credit_left_leave_no_bill_silent():
@@ -1129,9 +1191,17 @@ def test_balances_too_few_to_tell_the_credit_left_leave_no_bill_silent():
 def test_instalments_taken_off_a_bill_do_not_turn_its_balances():
     rows = [("100.00", "超市", "1100.00"), ("-500.00", "还款", "600.00"), ("50.00", "加油", "650.00"), ("1200.00", "商场", "1850.00"),
             ("-1200.00", "消费分期", "650.00"), ("800.00", "家电", "1450.00"), ("-800.00", "消费分期", "650.00"), ("30.00", "餐饮", "680.00")]
-    found = titled([*TITLED, "余额"], [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *cells] for day, cells in enumerate(rows, 1)])
+    cells = [[f"2024-01-0{day} 10:00:00", CARD, SHOP, *row] for day, row in enumerate(rows, 1)]
+    found = titled([*TITLED, "余额"], cells, reading=31)
     assert [way for way, _ in found] == ["out", "in", "out", "out", "in", "out", "in", "out"]
     assert sum(asked for _, asked in found) == 1
+    # Both falls contradict their own summaries, independently. Removing
+    # just the second clue leaves the 1,200.00 conflict on its original row.
+    ways = ["out", "in", "out", "out", "in", "out", "in", "out"]
+    for word, conflicts in (("消费分期", {4, 6}), ("商户", {4})):
+        cells[6][4] = word
+        found = titled([*TITLED, "余额"], cells, bases=["source_amount_sign"] + ["source_running_balance"] * 7)
+        assert found == [(way, i in conflicts) for i, way in enumerate(ways)]
 
 
 def test_one_word_that_the_balances_deny_asks_about_the_bill():

@@ -78,3 +78,19 @@ def test_reversed_original_in_archive():
     assert (r["member_path"], r["source_row"]) == ("账单.csv", 4)
     assert r["reason_code"] == "failed_transaction"
     assert amounts(p) == [("CNY", Decimal("4.56")), ("CNY", Decimal("1.23"))]
+
+
+def test_the_written_balance_unit_does_not_propagate_to_payments_or_foreign_ledgers():
+    raw = ("\n".join((U, H, A.replace(",10,", ",100000元,"), B.replace("7.66", "76600元"))) + "\n")
+    for version, expected in ((37, []), (True, [("CNY", Decimal("12300.00")), ("CNY", Decimal("23400.00"))])):
+        p = table_import.parse(raw.encode(), suffix=".csv", _structure_reading=version, _amount_sign=True)
+        assert amounts(p) == expected
+        if version == 37:
+            assert [r["reason_code"] for r in p["records"][-2:]] == ["conflicting_unit"] * 2
+    for changed in (raw.replace("人民币", "USD"), raw.replace("元,", "万元,")):
+        p = table_import.parse(changed.encode(), suffix=".csv", _structure_reading=True, _amount_sign=True)
+        assert amounts(p) == []
+        assert all(r["disposition"] == "unresolved" for r in p["records"][-2:])
+    p = read(U, H, A.replace(",1.23,", ",1.23元,"), B.replace("7.66", "76600元"))
+    assert p["records"][-2]["reason_code"] == "conflicting_unit"
+    assert amounts(p) == [("CNY", Decimal("23400.00"))]

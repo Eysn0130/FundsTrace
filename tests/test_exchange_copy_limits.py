@@ -55,9 +55,13 @@ def synthetic_questions(monkeypatch, chains, exchanges=(),
     monkeypatch.setattr(
         funds_projection, "open_two_sided",
         lambda c: [(True, [((x,), (y,)) for x, y in exchanges])])
-    monkeypatch.setattr(source_ledger, "open_questions", lambda c: [])
-    monkeypatch.setattr(
-        source_ledger, "directions_asked_elsewhere", lambda *a: [])
+
+    def open_questions(case_id, *, dependencies):
+        assert case_id == 1 and dependencies is True
+        return []
+
+    monkeypatch.setattr(source_ledger, "open_questions", open_questions)
+    monkeypatch.setattr(source_ledger, "asked_elsewhere", lambda c, questions: {})
     monkeypatch.setattr(
         upgrade_reread, "disputed_payments", lambda *a, **kw: [])
     monkeypatch.setattr(

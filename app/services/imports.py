@@ -3753,7 +3753,10 @@ def _receipt(raw):
 
 def _structure_reading_profile(parsed):
     plan = parsed[0].attrs.get("table_plan") or {}
-    return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
+    # Fixed bank layouts also read independently worded remarks since v38.
+    # Compare the saved selector before committing a stale preview.
+    return plan.get("profile") in (table_import.READING_PROFILES | table_import.ARCHIVE_STRUCTURE_PROFILES
+                                   | table_import.BANK_SOURCE_PROFILES)
 
 
 def _reading_outcome(parsed, details=frozenset()):
@@ -4087,7 +4090,7 @@ def _read_committed(session, request):
                              and not overrides and layout is None and not request.get("reference_policy")
                              and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx"}
                              and type(saved := _session_reading(request, table_amount_sign.RECEIPT_KEY)) is int
-                             and saved in (31, 32, 33))
+                             and saved in (31, 32, 33, 34))
             if select_events:
                 run_options.update(table_profile=table_import.VOUCHER_REFERENCE_PROFILE, _auto_event_profile=True,
                                    retain_physical_csv=session["surface"] == "v1" and not request.get(_INTAKE_KEY))
@@ -4400,14 +4403,13 @@ def _run(import_id, prepared=None, *, defer_events=False):
                         [session["case_id"], previous])
                     if len(retired) != 1:
                         raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
-                    batch_id = retired[0]["batch_id"]
-                # Retire the old links without changing the original receipt.
-                # An answer replaces the interpretation of the selected batch.
-                # A version upgrade creates a separate, reversible batch.
-                for journal in ("import_source_operations", "evidence_sources"):
-                    db.x(f"update {journal} set batch_id=null where case_id=? and source_id=? and batch_id=? and not active",
-                         [session["case_id"], previous, batch_id])
-                if answering:
+                    # P5 creates a new batch. Keep the former ID on the
+                    # inactive operation and evidence alongside its receipt.
+                else:
+                    # Only an answer transfers the selected batch to its replacement.
+                    for journal in ("import_source_operations", "evidence_sources"):
+                        db.x(f"update {journal} set batch_id=null where case_id=? and source_id=? and batch_id=? and not active",
+                             [session["case_id"], previous, batch_id])
                     provenance["batch_id"] = batch_id
             phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,

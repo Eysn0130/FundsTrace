@@ -175,7 +175,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v37"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v38"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -554,7 +554,7 @@ def test_a_later_region_cannot_change_an_existing_name_during_upgrade(client, da
     later = ["2041-01-02 10:03:04", *ROW[1:3], "贷", "13.50", "合成丙", ROW[6]]
     raw = lines(HEAD, ROW, [*HEAD[:5], "本端户名", HEAD[6]], later)
     with monkeypatch.context() as old:
-        old.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))  # v3 read on below a heading it did not know.
+        old.setattr(table_import, "_second_parts", lambda *args, card_header=None: ({}, set(), {}))  # v3 read on below a heading it did not know.
         old.setattr(table_structure_reading, "holder_names", lambda: False)
         old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v3")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 11)
@@ -894,7 +894,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v37"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v38"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]

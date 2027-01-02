@@ -172,7 +172,15 @@ def test_a_case_of_an_earlier_version_gets_the_new_reading_and_the_count_of_unre
     case, ledger = make_case("SYN earlier version"), table("存入金额", "转出金额", MOVES)
     unread = {"坏.xlsx": b"PK\3\4 no workbook", "登记表.csv": "甲,乙,丙\n合成一,1,2\n合成二,3,4\n"}
     with monkeypatch.context() as old:
-        old.setattr(table_structure_reading, "both_sides", lambda: False)
+        # V25 can also recognize both sides through the unseen-heading
+        # vocabulary. Select v23 for both a direct file and an archive member.
+        reading = table_structure_reading.reading
+
+        def former(enabled, source_name="", fixed=None, days=False, *, reversal_spelling=None):
+            return reading(23 if enabled is True else enabled, source_name, 23 if fixed is True else fixed,
+                           days, reversal_spelling=False)
+
+        old.setattr(table_structure_reading, "reading", former)
         old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v23")
         old.setattr(upgrade_reread, "REREAD_GENERATION", 81)
         old.setattr(imports, "_READING_GATES", {**imports._READING_GATES, "table_structure": (23, table_structure_reading.REPREVIEW)})

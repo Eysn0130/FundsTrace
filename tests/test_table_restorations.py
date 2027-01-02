@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from app import table_amount_sign, table_import, table_restorations
+from app import return_interval, table_amount_sign, table_import, table_restorations
 from test_amount_direction_rules import A, B, C, _csv, _import, _money_flows, _records
 
 HEADERS = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
@@ -526,10 +526,14 @@ def _facts(rows, headers=HEADERS):
     taken = []
     decide = table_amount_sign.decide
 
-    def capture(facts, *_, endpoint_rows=()):
+    def capture(facts, unlocated, failed, answers, no_payment, beside, *, endpoint_rows, pre_debt,
+                separate_books, interval_evidence, check_offset_steps):
         # These single-account fixtures consult the ordinary balance ledger
         # directly below. Never silently discard a second endpoint ledger.
         assert not endpoint_rows
+        assert pre_debt is False and separate_books is True and check_offset_steps is True
+        assert isinstance(interval_evidence, return_interval.Evidence)
+        assert not failed and not answers and not no_payment and not beside
         taken.extend(facts)
 
     try:

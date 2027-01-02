@@ -11,7 +11,7 @@ import io
 from openpyxl import Workbook
 import pytest
 
-from app import case_packages, table_import, table_structure_reading
+from app import case_packages, table_amount_sign, table_import, table_structure_reading
 from test_table_structure_reading import WORKBOOK_CARRIERS, carried, committed, lines, preview, records
 
 HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "交易流水号", "摘要"]
@@ -420,7 +420,7 @@ def test_b1_a_reprint_after_another_account_is_a_new_region(client, make_case, m
     # or takes the one its first line states (F89).
     results = carried(client, make_case, "other.csv", reprint_with(middle, first))
     booked, unresolved, _reasons, totals = money(results)
-    if "0000999988887777" in middle or "账号：0000999988887777" in middle:
+    if any(cell in ("0000999988887777", "账号：0000999988887777", "账号 0000999988887777") for cell in middle):
         assert (booked, totals, unresolved) == (2, {"CNY": "14.37", "USD": "2.81"}, 0)
         assert [flow[0] for flow in results["alone"][-1]] == [first[-1].removeprefix("账号："), "0000999988887777"]
     else:
@@ -690,7 +690,8 @@ def test_b1_a_reprint_after_a_footer_or_unlabelled_account_is_a_new_region(clien
     # One whose 账号：… begins the page keeps its own rows (F89).
     results = carried(client, make_case, "other.csv", reprint_with(middle))
     booked, unresolved, _reasons, totals = money(results)
-    if middle[0].startswith("打印机构"):
+    # A single account number after an unfamiliar account label counts and asks once (2026-12-30).
+    if middle[0].startswith("打印机构") or middle[0] in ("Account No: 0000999988887777", "A/C 0000999988887777"):
         assert (booked, totals) == (2, {"CNY": "14.37", "USD": "2.81"})
         assert [flow[0] for flow in results["alone"][-1]] == ["0000111122223333", "0000999988887777"]
     else:
@@ -715,11 +716,49 @@ def test_b1_a_workbook_reprint_after_another_account_is_a_new_region(client, mak
     stream = io.BytesIO()
     book.save(stream)
     results = carried(client, make_case, "other.xlsx", stream.getvalue(), carriers=WORKBOOK_CARRIERS)
-    booked, _unresolved, _reasons, totals = money(results)
-    # One whose 账号：… begins the page keeps its own rows (F89).
-    own = str(middle[0]).startswith("打印")
+    booked, unresolved, _reasons, totals = money(results)
+    # F89 and the 2026-12-30 ruling apply to the same labels in workbooks and CSV.
+    own = str(middle[0]).startswith("打印") or middle == ["Account No: 0000999988887777"]
     assert (booked, totals) == ((2, {"CNY": "14.37", "USD": "2.81"}) if own else (1, {"CNY": "14.37"}))
     assert [flow[0] for flow in results["alone"][-1]] == ["0000111122223333", "0000999988887777"][:booked]
+    if not own:
+        assert unresolved >= 1
+
+
+@pytest.mark.parametrize("label", ["Account No: 0000999988887777", "A/C 0000999988887777", "账号 0000999988887777"])
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_b1_only_the_new_account_is_asked_about_after_a_reprint(label, suffix):
+    # Before the expanded heading rule this page waited. The 2026-12-30 ruling counts it under R4,
+    # with one ownership question on R6. R3 and both original clocks keep their original roles.
+    payload = reprint_with([label]) if suffix == ".csv" else reprint_book([label])
+    first = ("0000111122223333", "SYN-CP1", "CNY", "14.37", "2025-01-03 10:00:00")
+    second = ("0000999988887777", "SYN-CP2", "USD", "2.81", "2025-01-04 10:00:00")
+    for version in (27, True):
+        plan = table_import.parse(payload, suffix=suffix, _structure_reading=version, _amount_sign=True,
+                                  _ordinary_source_posting=True, _source_name="other" + suffix)
+        assert [(row["payer_account"], row["payee_account"], row["currency"], str(row["amount"]),
+                 str(row["trade_time"])) for row in plan["rows"]] == ([first, second] if version is True else [first])
+        by_row = {record["source_row"]: record for record in plan["records"]}
+        if version == 27:
+            assert by_row[6]["disposition"] == "unresolved"
+            continue
+        assert json.loads(by_row[6]["details"]["table_structure_basis"])["own_account"] == {
+            "row": 4, "column": 1, "value": "0000999988887777"}
+        asked = [(record["source_row"], json.loads(record["details"][table_amount_sign.QUESTION]))
+                 for record in plan["records"] if table_amount_sign.QUESTION in record["details"]]
+        assert [(row, question["field"], question["table"], question["reason"]) for row, question in asked] == [
+            (6, "account", 5, table_import.UNSAID_LABEL_REASON)]
+
+
+@pytest.mark.parametrize("middle", ["Beneficiary Account No: 0000999988887777", "Account No: 00009999****7777",
+                                    "客服电话：+86 0755 8888 99999", "客服电话：+86 0755 8888 9999 合成乙"])
+def test_b1_neither_a_doubtful_owner_nor_a_non_neutral_service_line_continues_the_page(middle):
+    # A beneficiary, a masked number, 13 local digits or another name cannot authorize this payer.
+    plan = table_import.parse(reprint_with([middle]), suffix=".csv", _structure_reading=True, _amount_sign=True,
+                              _ordinary_source_posting=True, _source_name="other.csv")
+    assert [(row["payer_account"], row["payee_account"], row["currency"], str(row["amount"])) for row in plan["rows"]] == [
+        ("0000111122223333", "SYN-CP1", "CNY", "14.37")]
+    assert [record["disposition"] for record in plan["records"] if record["source_row"] == 6] == ["unresolved"]
 
 
 def test_b1_a_footer_and_a_pending_row_keep_the_statement(client, make_case):
@@ -1138,9 +1177,13 @@ def test_a_total_names_whether_it_compared_the_counted_running_total(client, mak
                                      "7x24小时客服热线95599", "客服电话：+86 0755 8888 9999",
                                      "服务热线 0086-400-888-9999"])
 def test_a_round_the_clock_line_or_a_country_code_keeps_the_statement(client, make_case, service):
-    # Control: one statement, 2 flows.
-    booked, _unresolved, _reasons, totals = money(carried(client, make_case, "service.csv", reprint_with([service])))
+    # F75: neither the hours of service nor the country code starts another account.
+    results = carried(client, make_case, "service.csv", reprint_with([service]))
+    booked, _unresolved, _reasons, totals = money(results)
     assert (booked, totals) == (2, {"CNY": "14.37", "USD": "2.81"})
+    assert [flow[:4] for flow in results["alone"][-1]] == [
+        ("0000111122223333", "SYN-CP1", "14.37", "2025-01-03 10:00:00"),
+        ("0000111122223333", "SYN-CP2", "2.81", "2025-01-04 10:00:00")]
 
 
 @pytest.mark.parametrize("service", ["24小时客服热线 0000999988887777", "12小时客服热线 95599",

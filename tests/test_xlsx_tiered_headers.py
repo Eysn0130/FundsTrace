@@ -182,14 +182,43 @@ def test_pure_event_xlsx_keeps_v71_and_frozen_mixed_v71_replays(client, make_cas
             saved["amount"], saved["balance"], saved["currency"]) == expected
 
     historical = make_case("Synthetic frozen event workbook")
+    # Simulate a saved v71 re-preview under the earlier v29 sign gate.
+    # From v31 the commit reselects events from v69 after a cache miss,
+    # which would reject this mixed workbook as a new upload. Only the
+    # initial selector predates tiers. Commit under the current service.
+    from app import table_amount_sign
+    from app.services import imports
+    raw = workbook(ORPHAN_ROWS, EVENT_ROWS)
     with monkeypatch.context() as previous:
-        previous.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
-        old = preview(client, historical, workbook(ORPHAN_ROWS, EVENT_ROWS), "old.xlsx")
-    assert old["table_summary"]["profile"] == "funds-trace-table-v71"
-    frozen_job = complete(client, historical, cold_repreview(client, historical, old))
+        previous.setitem(imports._READING_GATES, table_amount_sign.RECEIPT_KEY, (29, table_amount_sign.REPREVIEW))
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
+            old = preview(client, historical, raw, "old.xlsx")
+        assert old["table_summary"]["profile"] == "funds-trace-table-v71"
+        replay = cold_repreview(client, historical, old)
+    from app import db
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [old["import_id"]])
+    assert json.loads(stored["request_json"])["_readings"]["amount_sign"] == 29
+    frozen_job = complete(client, historical, replay)
     assert frozen_job["stage"] == "done" and frozen_job["result"]["ok"] == 4, frozen_job
     assert {row["amount"] for row in ok(client.get(case_url(historical) + "/flows"))["items"]} == {
         "10.00", "20.00", "43.21", "301.00"}
+    assert client.get(case_url(historical) + f"/sources/{old['import_id']}/file").content == raw
+    records = journal(client, historical, old)
+    assert {key for key, record in records.items() if record["flow_id"] is not None} == {
+        ("worksheets/0001", 2), ("worksheets/0001", 5), ("worksheets/0001", 7), ("worksheets/0002", 2)}
+
+    # The historical profile alone cannot authorize a changed reading.
+    unmarked = make_case("Synthetic unversioned event workbook")
+    with monkeypatch.context() as previous:
+        previous.delitem(imports._READING_GATES, table_amount_sign.RECEIPT_KEY)
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(table_import, "_potential_tiers", lambda _rows: ({}, {}))
+            uncertain = preview(client, unmarked, raw, "old.xlsx")
+        replay = cold_repreview(client, unmarked, uncertain)
+    refused = complete(client, unmarked, replay)
+    assert (refused["stage"], refused["error_code"]) == ("error", "amount_sign_repreview")
+    assert ok(client.get(case_url(unmarked) + "/flows"))["items"] == []
 
 
 @pytest.mark.parametrize(("rows", "version", "expected"), [

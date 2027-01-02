@@ -230,7 +230,7 @@ def test_a_new_direction_mapping_waits_for_an_explicit_review(client, make_case,
     summary = status(client, cid)
     # The automatic path may not add a mapped direction to a past
     # confirmation. See P5 and test_upgrade_reread's changed-map rule.
-    assert (summary["state"], summary["generation"]) == ("none", 126)
+    assert (summary["state"], summary["generation"]) == ("none", 127)
     [request] = summary["needs_review"]
     assert (request["source_id"], request["reason"]) == (source, "reread_needs_review")
     assert _records(cid, source) == stored
@@ -264,7 +264,7 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     from test_signed_amount_direction import _csv
     from test_table_currency_region_lifecycle import receipt
     from test_table_structure_reading import committed
-    from test_upgrade_reread import facts, revert_current, status
+    from test_upgrade_reread import check_batch_switch, facts, revert_current, status
 
     cid = int(make_case("SYN replay of named direction headers"))
     data = card("银行卡")
@@ -286,7 +286,7 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     assert sum(Decimal(line[1]) for line in data[2:]) == Decimal("326.28")
     summary = status(client, cid)
-    assert (summary["state"], summary["generation"]) == ("current", 126), summary
+    assert (summary["state"], summary["generation"]) == ("current", 127), summary
     assert summary["summary"]["by_currency"] == [{"currency": "CNY", "added": 6, "removed": 0, "changed": 0,
                                                  "added_amount": "291.27", "removed_amount": "0.00"}]
     assert receipt(client, cid, source) == saved["result"]
@@ -296,9 +296,10 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert stats["flows"] == 6 and stats["amount_totals"] == [{"currency": "CNY", "amount": "291.27"}]
     current = active_source(database, cid)
     latest = receipt(client, cid, current)
-    assert current != source and latest["batch_id"] == saved["result"]["batch_id"]
-    assert latest["readings"]["amount_sign"] == "amount-sign-reading-v33"
-    assert latest["readings"]["table_structure"] == "table-structure-reading-v37"
+    assert current != source and latest["batch_id"] != saved["result"]["batch_id"]
+    check_batch_switch(client, database, cid, latest, saved["result"], read=receipt)
+    assert latest["readings"]["amount_sign"] == "amount-sign-reading-v34"
+    assert latest["readings"]["table_structure"] == "table-structure-reading-v38"
     assert latest["table_summary"]["currency_direction_totals"] == {"CNY": {"in": "214.14", "out": "77.13"}}
     assert client.get(root + f"/sources/{current}/file").raise_for_status().content == content
     check_stored_card(database, cid, current)
@@ -310,6 +311,7 @@ def test_unmodified_card_mapping_can_be_reread_and_reverted(client, make_case, d
     assert _records(cid, source) == stored
     assert receipt(client, cid, source) == saved["result"]
     assert active_source(database, cid) == source and (facts(database, cid), ledger(database, cid)) == before
+    check_batch_switch(client, database, cid, saved["result"], latest, returned=True, read=receipt)
     assert client.get(root + f"/sources/{source}/file").raise_for_status().content == content
     assert withdraw(client, cid, saved["result"]) == 200
     reopen(database)

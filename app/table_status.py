@@ -271,6 +271,11 @@ def _reported_name(heading):
     return _WORDS_ONLY.get(unicodedata.normalize("NFKC", heading or "").strip().lower().replace(" ", "_"))
 
 
+def requires_reported_outcomes(heading):
+    """Whether the ordinary grammar alone defines the outcome role of this heading."""
+    return table_structure_reading.reported_outcomes() and _reported_name(heading) is not None
+
+
 def reported_success_question(heading):
     """Only the named transaction flag, never a substring or an unrelated success."""
     return table_structure_reading.reported_outcomes() and _reported_name(heading) == "是否成功"

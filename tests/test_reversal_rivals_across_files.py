@@ -63,7 +63,7 @@ def test_competitors_are_rechecked_across_files_without_reinterpreting_them(
             assert account_identity.wait_idle(60)
             sid = doc["source_id"]
             readings, _ = frozen[sid] = receipt(client, cid, sid)
-            assert readings["amount_sign"] == ("amount-sign-reading-v32" if name in old else "amount-sign-reading-v33")
+            assert readings["amount_sign"] == ("amount-sign-reading-v32" if name in old else "amount-sign-reading-v34")
             assert client.get(f"/api/v1/cases/{cid}/sources/{sid}/file").raise_for_status().content == files[name][0]
     observed(client, database, cid, files)
     for sid, original in frozen.items():

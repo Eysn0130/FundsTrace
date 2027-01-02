@@ -328,7 +328,7 @@ def test_the_opening_alone_can_be_answered_restored_and_withdrawn(client, databa
         active = source(database, cid)
         result = receipt(client, cid, active)
         assert (result["source_id"], result["batch_id"]) == (active, initial["batch_id"])
-        assert result["readings"]["amount_sign"] == "amount-sign-reading-v33"
+        assert result["readings"]["amount_sign"] == "amount-sign-reading-v34"
         assert client.get(root + f"/sources/{active}/file").raise_for_status().content == raw
         held = isolated and answer is None
         stats = client.get(root + "/stats").raise_for_status().json()

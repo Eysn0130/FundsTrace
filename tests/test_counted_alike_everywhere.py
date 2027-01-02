@@ -51,15 +51,22 @@ def everywhere(client, case, own):
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
-def test_an_export_beside_its_restored_package_counts_once(client, make_case, measured, monkeypatch, confirmed):  # noqa: F811
+def test_an_export_beside_its_restored_package_counts_once(client, make_case, measured, monkeypatch, confirmed, request):  # noqa: F811
     monkeypatch.setattr(calibration, "ENTRIES", ())
+    if confirmed:
+        # The imported helpers leave 业务附言 open in their own modules. Their pytest marks do not follow the import.
+        request.getfixturevalue("remark_headings_left_open")
     case = make_case("SYN restored")
     _complete(client, case, preview(client, case, _data()))
     _, case = export_import(client, case)
     view = preview(client, case, _data(ending="\r\n"))
     if confirmed:
         [suggestion] = _offers(client, case, view)
+        assert (suggestion["column"], suggestion["field"], suggestion["admission"]) == (9, "summary", "confirm_required")
         view = _submit(client, case, view, suggestion, confirmed_by_user=True).raise_for_status().json()
+    else:
+        assert view["mapping"]["summary"] == "业务附言"
+        assert _offers(client, case, view) == [] and not request.getfixturevalue("models")[0]
     assert _complete(client, case, view)["table_summary"]["unresolved"] == 0
     found = everywhere(client, case, "SYN-A")
     assert found == {place: (None if place == "account" else 4, "11.00") for place in found} and asked(client, case) == 0

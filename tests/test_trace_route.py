@@ -1289,6 +1289,30 @@ def test_split_columns_require_the_same_source_and_complete_window(client, make_
     assert queue.for_app(client.app).wait_idle(60) and not runtime.seen
 
 
+def _book_balance_text():
+    return ("交易时间,本方账号,对方账号,收付标志,交易金额（分）,交易币种,账面余额（分）\n"
+            f"2026-04-30 09:00:00,{A},{B},出,100,CNY,0\n"
+            f"2026-05-01 09:00:00,{A},{B},进,10003,CNY,10003\n"
+            f"2026-05-01 10:00:00,{A},{C},出,2001,CNY,8002\n"
+            f"2026-05-01 11:00:00,{A},{D},出,3002,CNY,5000\n")
+
+
+def _before_book_balance_alias(former):
+    """Register this original with structure v27, before a varying 账面余额 was read by rule."""
+    from app import table_import, table_structure_reading
+    from app.services import imports
+
+    parse = table_import.parse
+
+    def read(source, **options):
+        if options.get("_structure_reading") is True:
+            options["_structure_reading"] = 27
+        return parse(source, **options)
+
+    former.setattr(table_import, "parse", read)
+    former.setitem(imports._READING_GATES, table_structure_reading.RECEIPT_KEY, (27, table_structure_reading.REPREVIEW))
+
+
 def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
     from test_automatic_table_import import preview
     from test_folder_evidence import complete
@@ -1299,11 +1323,7 @@ def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
     runtime = local()
     runtime.response = field
     if field == "balance":
-        raw = ("交易时间,本方账号,对方账号,收付标志,交易金额（分）,交易币种,账面余额（分）\n"
-               f"2026-04-30 09:00:00,{A},{B},出,100,CNY,0\n"
-               f"2026-05-01 09:00:00,{A},{B},进,10003,CNY,10003\n"
-               f"2026-05-01 10:00:00,{A},{C},出,2001,CNY,8002\n"
-               f"2026-05-01 11:00:00,{A},{D},出,3002,CNY,5000\n")
+        raw = _book_balance_text()
     elif field == "expense_amt":  # 出账数额 and 入账数额 are read by rule; these headings still ask.
         raw = _split_book(mixed=problem == "mixed").replace("支出金额", "本方出账数额")
     else:
@@ -1312,13 +1332,20 @@ def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
         raw = "".join(f"{line},{line.split(',')[-1]}\n" for line in raw.splitlines())
     elif problem == "blank currency":
         raw = raw.replace("3002,CNY,", "3002,,")
-    view = preview(client, cid, raw.encode())
-    column = {"balance": 7, "expense_amt": 6, "income_amt": 5}[field]
-    [decision] = [d for d in _decisions(client, cid, view) if d["column"] == column]
-    assert decision["field"] == field and decision["admission"] == "confirm_required"
-    revised = repreview(client, cid, view, column_decisions=_confirm([decision])).raise_for_status().json()
-    job = complete(client, cid, revised, ready=True)
+    # Only the unique balance needs the earlier reading. Competing columns and split amounts still ask today.
+    with pytest.MonkeyPatch.context() as former:
+        if field == "balance" and problem != "duplicate":
+            _before_book_balance_alias(former)
+        view = preview(client, cid, raw.encode())
+        column = {"balance": 7, "expense_amt": 6, "income_amt": 5}[field]
+        [decision] = [d for d in _decisions(client, cid, view) if d["column"] == column]
+        assert decision["field"] == field and decision["admission"] == "confirm_required"
+        revised = repreview(client, cid, view, column_decisions=_confirm([decision])).raise_for_status().json()
+        job = complete(client, cid, revised, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 4
+    if field == "balance" and problem != "duplicate":
+        [session] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+        assert json.loads(session["request_json"])["_readings"]["table_structure"] == 27
     [used] = job["result"]["model_mapping"]
     assert (used["field"], used["column"], used["basis"], used["decided_by"]) == (
         field, column, "manual_override", "two_plus_one")
@@ -1331,6 +1358,19 @@ def _confirmed_book(client, make_case, local, field="balance", *, problem=None):
 
 @pytest.mark.parametrize("field", ["balance", "expense_amt", "income_amt"])
 def test_confirmed_money_column_used_by_route(client, make_case, local, field):
+    if field == "balance":
+        from test_automatic_table_import import preview
+        from test_import_open_fields import _decisions
+
+        current = make_case("SYN current book balance")
+        stub = local()
+        view = preview(client, current, _book_balance_text().encode())
+        assert view["mapping"]["balance"] == "账面余额（分）"
+        assert [(e["column_index"], e["basis"], e["unit_factor"]) for e in view["table_summary"]["mapping_evidence"]
+                if e["field"] == "balance"] == [("7", "reading_header_alias", "0.01")]
+        assert [(r["amount"], r["balance"]) for r in view["preview"]] == [
+            ("1.00", "0.00"), ("100.03", "100.03"), ("20.01", "80.02"), ("30.02", "50.00")]
+        assert not _decisions(client, current, view) and not stub.seen
     cid, anchor, out, job, runtime = _confirmed_book(client, make_case, local, field)
     assert trace(client, cid, anchor, x=1)["picked_ids"] == out
     _reopen()

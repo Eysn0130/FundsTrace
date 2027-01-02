@@ -15,7 +15,7 @@ from test_row_direction_answer import source
 from test_separate_balance_books_202 import HEAD, OTHER, WAGES
 from test_table_question_answers import _debt
 from test_table_structure_reading import lines
-from test_upgrade_reread import facts, revert_current
+from test_upgrade_reread import check_batch_switch, facts, revert_current
 
 
 def wage_and_loan(signed=False, flags=True):
@@ -126,7 +126,9 @@ def test_loan_reread_preserves_batch_and_returns_to_frozen_reading(client, datab
     reopen(database)
     now = source(database, case)
     receipt = imports.progress(case, now)["result"]
-    assert now != sid and receipt["batch_id"] == registered["batch_id"]
+    # The old batch is preserved in history and becomes live again only on return.
+    assert now != sid and receipt["batch_id"] != registered["batch_id"]
+    check_batch_switch(client, database, case, receipt, frozen)
     assert receipt["readings"]["amount_sign"] == sign.READING
     assert imports.progress(case, sid)["result"]["readings"] == frozen["readings"]
     assert shown(profile(client, case, OTHER)["certainty"]) == (0, "0.00", 9, "1533.60")
@@ -138,6 +140,7 @@ def test_loan_reread_preserves_batch_and_returns_to_frozen_reading(client, datab
     assert source(database, case) == sid
     assert (facts(database, case), ledger(database, case)) == original
     assert imports.progress(case, sid)["result"] == frozen
+    check_batch_switch(client, database, case, frozen, receipt, returned=True)
     assert shown(profile(client, case, OTHER)["certainty"]) == (9, "1533.60", 0, "0.00")
     assert upgrade_reread.run_pending()["reread"] == 0
     assert withdraw(client, case, registered) == 200

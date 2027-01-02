@@ -33,6 +33,8 @@ def _ledger(tail, rows):
         f"2026-01-{i:02d},100.25,借,SYN-A,SYN-B,合成乙,{row}\n" for i, row in enumerate(rows, 1))).encode()
 
 
+# These proposal and memory tests need the remark columns left open, as before structure reading v28.
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, database, make_case, models):
     seen, rule = models
     # C9, a serial number, is left to the user: no answer about it could be checked.
@@ -100,6 +102,7 @@ def test_a_serial_number_no_model_is_asked_about_is_taken_on_the_users_choice(cl
         {"trade_no": "70000017"}, {"trade_no": "70000005"}]
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_notes_about_other_subjects_stay_open_and_preserve_competing_originals(client, make_case, models):
     seen, rule = models
     _replies(rule, {f"C{n}": "summary" for n in range(7, 14)})
@@ -127,6 +130,7 @@ def test_notes_about_other_subjects_stay_open_and_preserve_competing_originals(c
     assert not any("summary" in cell["fields"] for row in readback for cell in row["original"])
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_only_this_postings_notes_and_channels_can_be_suggested(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C7": "summary", "C8": "summary", "C9": "channel", "C10": "channel",
@@ -156,6 +160,7 @@ def test_subject_limits_only_apply_to_the_complete_heading(heading, expected):
     assert import_queue._column_roles(heading, profile) == expected
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_a_party_column_left_open_keeps_its_place_once_the_marker_is_remembered(client, make_case, models):
     _, rule = models
     _replies(rule, {"C4": "direction", "C3": "NONE", "C6": "counter_account"})
@@ -172,6 +177,7 @@ def test_a_party_column_left_open_keeps_its_place_once_the_marker_is_remembered(
     assert attempts(other)["c6"] == before
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_a_remembered_marker_is_offered_again_behind_a_column_with_fewer_choices(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C4": "direction", "C3": "NONE"})
@@ -191,6 +197,7 @@ def test_a_remembered_marker_is_offered_again_behind_a_column_with_fewer_choices
     assert {asked_column(text) for _, text in seen} <= {"C3"}
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C3": "direction", "C8": "NONE"})
@@ -268,6 +275,15 @@ def test_unrelated_columns_and_covered_roles_do_not_open_optional_questions(clie
     assert _decisions(client, case, view) == [] and not seen and "column_questions" not in view
     assert attempts(case) == {}
 
+    # The current reader joins only this payment's remarks, in source order, without asking either judge.
+    other = make_case("SYN current remarks")
+    raw = _ledger("原交易摘要,网点备注,客户附言,业务附言,汇款附注",
+                  ["货款,柜面,代办,差旅费,合成一", "房租,大厅,加急,退款,合成二"])
+    current = preview(client, other, raw)
+    assert [(r["summary"], r["amount"]) for r in current["preview"]] == [
+        ("代办；差旅费；合成一", "100.25"), ("加急；退款；合成二", "100.25")]
+    assert _decisions(client, other, current) == [] and not seen and not attempts(other)
+
 
 def test_unsampled_values_cannot_supply_a_financial_choice_or_an_account_as_money(client, make_case, models):
     seen, rule = models
@@ -328,6 +344,7 @@ def test_a_malformed_unit_or_another_role_never_replays_as_a_balance(heading):
                                            table_import.VOUCHER_REFERENCE_PROFILE, False)
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_new_fields_cannot_enter_through_auto_or_memory_or_a_rule_only_exception(client, make_case, models, monkeypatch):
     seen, rule = models
     monkeypatch.setattr(import_queue, "RULE_ONLY_FIELDS", frozenset({"summary"}))
@@ -375,6 +392,7 @@ def test_a_late_split_movement_never_contradicts_the_other_amount_or_a_written_f
         assert attempts(case)["c7"] == ("undecided", import_queue.SHAPE_VETO)
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("tail", ["", "   ", "\u3000"])
 def test_complete_blank_optional_column_stays_visible_without_spending_a_model_question(
         client, make_case, models, tail):
@@ -396,6 +414,7 @@ def test_complete_blank_optional_column_stays_visible_without_spending_a_model_q
     assert not db.q_raw("select 1 from flows")
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("count", [4, 10, 11])
 def test_a_missing_sample_never_proves_an_empty_column(client, make_case, models, count):
     seen, rule = models
@@ -408,6 +427,7 @@ def test_a_missing_sample_never_proves_an_empty_column(client, make_case, models
     assert not db.q_raw("select 1 from flows")
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_ruled_out_and_blank_roles_do_not_exhaust_the_question_budget(client, make_case, models, monkeypatch):
     seen, rule = models
     monkeypatch.setattr(import_queue, "MAX_ITEMS", 1)
@@ -427,6 +447,7 @@ def test_ruled_out_and_blank_roles_do_not_exhaust_the_question_budget(client, ma
     assert result["pending"] == 0 and len(result["questions"]) == view["column_questions"] == 4
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_a_possessive_does_not_change_the_subject_of_a_note(client, make_case, models):
     seen, rule = models
     _replies(rule, {"C7": "summary", "C8": "channel", "C9": "summary"})
@@ -438,6 +459,7 @@ def test_a_possessive_does_not_change_the_subject_of_a_note(client, make_case, m
     assert all(attempts(cid)[c] == ("undecided", import_queue.COLUMN_ROLE_CONFLICT) for c in ("c7", "c8"))
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("second, accepted", [("记账日期", True), ("交易日", False)])
 def test_two_date_columns_do_not_close_the_rest_of_the_table(client, make_case, models, second, accepted):
     """Tied dates stay with the rules, while unrelated unread columns are still asked."""

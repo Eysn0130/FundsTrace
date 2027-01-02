@@ -178,8 +178,12 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
     ({"summary": ("", "代付货款")}, "pair_text_objects"),
     ({"summary": ("退回", "")}, "pair_text_objects"),
     ({"summary": ("第 1 期 AB01", "第 2 期 AB02")}, "pair_text_objects"),
-    *[({"summary": ("", word)}, "pair_text_objects") for word in (
-        "冲帐", "退票", "红冲", "原路返还", "撤回", "REFUND", "Reversal")],
+    *[({"summary": ("", word)}, "pair_text_objects") for word in ("冲帐", "退票")],
+    # Keep the original CI selectors. Reading v28 marks these two summaries as reversals
+    # before the text check (docs/automatic-import.md, 摘要类各列与标志列).
+    pytest.param({"summary": ("", "红冲")}, "pair_shape_unsupported", id="change5-pair_text_objects"),
+    *[({"summary": ("", word)}, "pair_text_objects") for word in ("原路返还", "撤回", "REFUND")],
+    pytest.param({"summary": ("", "Reversal")}, "pair_shape_unsupported", id="change9-pair_text_objects"),
     # 抹帐 states a reversal in every spelling (ruling of 2026-12-24, PR 469): a reversal is no plain pair to begin with.
     ({"summary": ("", "抹帐")}, "pair_shape_unsupported"),
     *[({"kind": ("转账", word)}, "pair_text_objects") for word in ("代付", "退款", "委托代付")],
@@ -239,9 +243,22 @@ def test_without_a_calibrated_unit_nothing_is_written(client, make_case, local, 
 ])
 def test_what_the_originals_leave_open_asks_no_model_and_keeps_its_own_reason(
         client, make_case, local, monkeypatch, ruled, change, reason):
-    cid, anchor, _ = _books(client, make_case, **change)
+    cid, anchor, peer = _books(client, make_case, **change)
     before = state(client, cid)
     assert before[2] == 1
+    if "summary" in change:
+        # Both 43.00 entries and three 1.00 bookends count. Only an explicit reversal
+        # marks the receipt. A refund or an uncorroborated 冲帐 is not that mark.
+        assert before == (5, "89.00", 1)
+        marked = change["summary"][1] in {"红冲", "Reversal", "抹帐"}
+        assert mirror_pairs._reversals(cid) == ({peer} if marked else set(), set())
+        if marked:
+            # The original text objection still applies independently of the earlier shape veto.
+            records = evidence_pair.load(cid, [anchor, peer], neighbours=False).records
+            originals = evidence_pair.originals(cid, records)
+            rows = db.q_raw("select * from flows where case_id=? and id in (?, ?) order by id", [cid, anchor, peer])
+            with pytest.raises(pair_assessed.Refused, match="^pair_text_objects$"):
+                pair_assessed._texts(*rows, {"reference_conflict": False, "order_conflict": False}, originals, True)
     runtime, _ = _runtime(local, monkeypatch)
     review(client, cid, anchor)
     assert _settled(client, cid, "pair")["reason"] == reason

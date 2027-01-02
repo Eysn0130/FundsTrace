@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v37).
+"""Ordinary statement structures read by rule (table-structure-reading-v38).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -126,8 +126,9 @@ import unicodedata
 # rows that belong to each open ownership and scale question.
 # v37 recognizes equivalent printed reversals without reclassifying
 # charges for a reversal. Fixed bank layouts record the sign reader.
-VERSION = 37
-POLICY = "table-structure-reading-v37"
+# v38 preserves bank roles beside remarks and excludes service footers and transaction currencies from titles.
+VERSION = 38
+POLICY = "table-structure-reading-v38"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -189,7 +190,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v20", "table-structure-reading-v21",
             "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26", "table-structure-reading-v27",
             "table-structure-reading-v28", "table-structure-reading-v29", "table-structure-reading-v30", "table-structure-reading-v31", "table-structure-reading-v32", "table-structure-reading-v33",
-            "table-structure-reading-v34", "table-structure-reading-v35", "table-structure-reading-v36", POLICY)
+            "table-structure-reading-v34", "table-structure-reading-v35", "table-structure-reading-v36", "table-structure-reading-v37", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -372,6 +373,39 @@ def scoped_posting_evidence():
 def scoped_questions():
     """v36 binds ownership and amount-scale questions to their exact contributing rows."""
     return _since(36)
+
+
+def explicit_balance_units():
+    """An unambiguous yuan balance keeps its own unit beside a table multiplier."""
+    return VERSION >= 38 and _since(38)
+
+
+def strict_clock_boundaries():
+    """Reject ambiguous date splits and partial zones in the v38 reader."""
+    return VERSION >= 38 and _since(38)
+
+
+def trial_region_proof():
+    """All regions must retain the ordinary financial evidence in a bank template."""
+    return VERSION >= 38 and _since(38)
+
+
+def posting_serials():
+    """Preserve a posting clock that could be a workbook serial from v38."""
+    return VERSION >= 38 and _since(38)
+
+
+def segment_titles():
+    """v38 checks service footers and currency cells before using a title."""
+    return VERSION >= 38 and _since(38)
+
+
+def bank_remark_extensions():
+    """A free-text extension alone cannot change the bank's layout."""
+    # A dedicated bank profile pauses the ordinary grammar. It still
+    # carries the frozen heading version used when the profile was selected.
+    fixed = _FIXED.get()
+    return VERSION >= 38 and (_since(38) or fixed is True or type(fixed) is int and fixed >= 38)
 
 
 def reported_outcomes():
@@ -600,9 +634,12 @@ _REVERSAL_WORDS = ContextVar("table_reversal_words", default=False)
 
 
 def current_reversal_words(structure, sign):
-    """A saved selector for either older reading keeps the original vocabulary."""
+    """The expanded vocabulary started with structure v37 and amount sign v33."""
     from . import table_amount_sign
-    return structure is True and sign is True and VERSION >= 37 and table_amount_sign.VERSION >= 33
+    signs = table_amount_sign.VERSION if sign is True else sign
+    reading = VERSION if structure is True else structure
+    return (type(reading) is int and 37 <= reading <= VERSION
+            and type(signs) is int and 33 <= signs <= table_amount_sign.VERSION)
 
 
 def reversal_words():
@@ -616,7 +653,8 @@ def reading(enabled, source_name="", fixed=None, days=False, *, reversal_spellin
 
     ``fixed`` states F84 and F85 apart from the rest, for a profile that keeps its own reading; ``days`` does so for
     a day and the clock right behind it (``day_before_clock``)."""
-    spelling = enabled is True and VERSION >= 37 if reversal_spelling is None else reversal_spelling is True
+    reading = VERSION if enabled is True else enabled
+    spelling = (type(reading) is int and 37 <= reading <= VERSION) if reversal_spelling is None else reversal_spelling is True
     tokens = ((_ACTIVE, _ACTIVE.set(enabled)), (_SOURCE_NAME, _SOURCE_NAME.set(source_name or "")),
               (_REVERSAL_WORDS, _REVERSAL_WORDS.set(spelling)),
               (_FIXED, _FIXED.set(fixes_headings(enabled) and enabled if fixed is None else fixed)),

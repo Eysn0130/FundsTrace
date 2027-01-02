@@ -413,6 +413,12 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     assert near["table_summary"]["reason_counts"] == {"missing_direction": 1}
 
 
+def _before_book_alias(raw, *, trial=False):
+    # v27 is the last reading before 账面余额 joined the ordinary vocabulary.
+    return table_import.parse(io.BytesIO(raw), suffix=".csv", _source_name="synthetic.csv", _structure_reading=27,
+                              _amount_sign=True, _auto_event_profile=True, _ordinary_source_posting=True, _trial_csv=trial)
+
+
 @pytest.mark.parametrize("layout_owner", [False, True])
 def test_trial_book_and_available_columns_keep_only_book_balance_as_a_row_observation(
         client, database, make_case, monkeypatch, layout_owner):
@@ -429,11 +435,26 @@ def test_trial_book_and_available_columns_keep_only_book_balance_as_a_row_observ
         entries = ("2038-08-01,12:34:56,00012345,00023456,0,8.34,10534,4023,分,CNY\n"
                    "2038-08-02,12:34:56,00012345,00034567,2.15,0,10319,3808,分,CNY\n")
     raw = (opening + entries).encode()
-    old_case = make_case("Synthetic original balance profile")
-    old = preview(client, old_case, raw)
-    assert old["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
+    old = _before_book_alias(raw)
+    assert old["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
     assert "balance" not in old["mapping"]
-    assert all(row["balance"] is None for row in old["preview"])
+    assert [row["balance"] for row in old["rows"]] == ([] if layout_owner else [None, None])
+    prior_trial = _before_book_alias(raw, trial=True)
+    assert (prior_trial["profile"], prior_trial["mapping"]["balance"]) == (
+        table_import.BANK_TEMPLATE_TRIAL_PROFILE, "账面余额")
+
+    ordinary = preview(client, make_case("Synthetic ordinary book balance"), raw)
+    assert ordinary["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
+    assert ordinary["mapping"]["balance"] == "账面余额"
+    assert [(e["column_index"], e["basis"]) for e in ordinary["table_summary"]["mapping_evidence"]
+            if e["field"] == "balance"] == [("7", "reading_header_alias")]
+    if layout_owner:
+        # A known balance column cannot tell which of the two accounts owns the ledger.
+        assert "self_account" not in ordinary["mapping"] and ordinary["preview"] == []
+        assert ordinary["table_summary"]["reason_counts"] == {"preamble": 1, "unknown_table": 2}
+    else:
+        assert [(row["amount"], row["balance"]) for row in ordinary["preview"]] == [
+            ("8.34", "105.34"), ("2.15", "103.19")]
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case("Synthetic observed book balance without time authority")
@@ -441,6 +462,8 @@ def test_trial_book_and_available_columns_keep_only_book_balance_as_a_row_observ
     assert (view["table_summary"]["profile"], view["mapping"].get("balance")) == (
         table_import.BANK_TEMPLATE_TRIAL_PROFILE, "账面余额")
     assert view["automatic"] and not view["layout_model_trial"]
+    assert [row["balance"] for row in view["preview"]] == ["105.34", "103.19"]
+    assert view["mapping"]["self_account"] == ("甲账户" if layout_owner else "本方账号")
     assert view["layout_applied"] is layout_owner
     base = f"/api/v1/cases/{cid}"
     path = base + f"/imports/{view['import_id']}"
@@ -465,6 +488,11 @@ def test_trial_book_and_available_columns_keep_only_book_balance_as_a_row_observ
     assert restored.status_code == 200, restored.text
     saved = client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"]
     assert {tuple(row[key] for key in keys) for row in saved} == facts
+    assert len(flows) == len(saved) == 2
+    assert client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": cid}).status_code == 200
+    assert client.get(base + "/flows").json()["total"] == 0
+    surviving = client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"]
+    assert len(surviving) == 2 and {tuple(row[key] for key in keys) for row in surviving} == facts
 
 
 @pytest.mark.parametrize(("titles", "values", "expected"), [
@@ -480,10 +508,35 @@ def test_trial_book_balance_does_not_override_ambiguous_or_attributed_columns(
     case = make_case()
     raw = (f"交易时间,本方卡号,对方账号,交易金额,收付标志,币种,{titles}\n"
            f"2038-08-01 12:34:56,00012345,00023456,8.34,入,CNY,{values}\n").encode()
+    old = _before_book_alias(raw, trial=True)
+    assert old["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
+    [prior] = old["rows"]
+    assert prior["balance"] == (None if expected is None else Decimal(expected))
+
     view = preview(client, case, raw)
     assert view["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
     [flow] = view["preview"]
-    assert flow["balance"] == expected
+    # Two available balances leave the one book column unambiguous (v28).
+    if titles == "账面余额,可用余额,可用余额":
+        assert flow["balance"] == "10534.00"
+        column = ("账面余额", "reading_header_alias")
+    else:
+        assert flow["balance"] == expected
+        column = ("本笔交易后账面余额", "explicit_source_contract") if expected else None
+    assert [(item["column"], item["basis"]) for item in view["table_summary"]["mapping_evidence"]
+            if item["field"] == "balance"] == ([column] if column else [])
+
+
+def test_available_balance_cannot_fill_a_blank_or_a_constant_book_column():
+    for last, balances in [("", [Decimal("105.34"), None]), ("105.34", [None, None])]:
+        raw = ("交易时间,本方账号,对方账号,交易金额,收付标志,币种,账面余额,可用余额\n"
+               "2038-08-01 12:34:56,00012345,00023456,8.34,入,CNY,105.34,40.23\n"
+               f"2038-08-02 12:34:56,00012345,00034567,2.15,出,CNY,{last},38.08\n").encode()
+        for trial in (False, True):
+            plan = table_import.parse(io.BytesIO(raw), suffix=".csv", _structure_reading=True, _amount_sign=True,
+                                      _auto_event_profile=True, _ordinary_source_posting=True, _trial_csv=trial)
+            assert [row["amount"] for row in plan["rows"]] == [Decimal("8.34"), Decimal("2.15")]
+            assert [row["balance"] for row in plan["rows"]] == balances
 
 
 def test_trial_book_balance_without_a_posting_time_cannot_supply_direction(client, make_case, monkeypatch):

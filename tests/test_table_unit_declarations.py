@@ -292,7 +292,8 @@ def test_a_ready_preview_cannot_silently_change_a_scaled_payment(client, databas
     view = preview(client, cid, data)
     key = view["import_id"]
     request = json.loads(database.q("select request_json from import_sessions where import_id=?", [key])[0]["request_json"])
-    assert request["_readings"][units.RECEIPT_KEY] == 7
+    # Confirm the current version before exercising the frozen v4 comparison.
+    assert request["_readings"][units.RECEIPT_KEY] == units.VERSION == 10
     request["_readings"][units.RECEIPT_KEY] = 4
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), key])
 
@@ -302,5 +303,6 @@ def test_a_ready_preview_cannot_silently_change_a_scaled_payment(client, databas
     assert not database.q_raw("select source_id from import_sources where case_id=?", [cid])
     current = complete(client, cid, preview(client, cid, data))
     assert current["stage"] == "done" and current["result"]["ok"] == 1
+    assert current["result"]["readings"][units.RECEIPT_KEY] == "unit-statement-reading-v10"
     assert database.q_raw("select amount,currency from flows where case_id=?", [cid]) == [
         {"amount": Decimal("12500.00"), "currency": "CNY"}]

@@ -153,7 +153,7 @@ def test_a_reread_unpairs_only_the_disputed_rows_and_return_restores_the_receipt
     from app.services import imports, upgrade_reread
     from test_cross_source_support import cold_reopen, funds, register
     from test_row_direction_answer import source
-    from test_upgrade_reread import facts, revert_current
+    from test_upgrade_reread import check_batch_switch, facts, revert_current
 
     cid = make_case()
     raw = statement("2026-05-02 10:00:00")
@@ -177,7 +177,9 @@ def test_a_reread_unpairs_only_the_disputed_rows_and_return_restores_the_receipt
     assert account_identity.wait_idle(20)
     cold_reopen(database)
     now = source(database, cid)
-    assert now != sid and imports.progress(cid, now)["result"]["batch_id"] == doc["batch_id"]
+    current = imports.progress(cid, now)["result"]
+    assert now != sid and current["batch_id"] != doc["batch_id"]
+    check_batch_switch(client, database, cid, current, receipt)
     assert funds(client, cid) == (5, [{"currency": "CNY", "amount": "61.70"}])
     assert client.get(f"/api/v1/cases/{cid}/sources/{now}/file").raise_for_status().content == raw
     assert revert_current(client, cid).raise_for_status().json()["state"] == "reverted"
@@ -185,5 +187,6 @@ def test_a_reread_unpairs_only_the_disputed_rows_and_return_restores_the_receipt
     cold_reopen(database)
     assert source(database, cid) == sid and facts(database, cid) == before
     assert imports.progress(cid, sid)["result"] == receipt
+    check_batch_switch(client, database, cid, receipt, current, returned=True)
     assert funds(client, cid) == (3, [{"currency": "CNY", "amount": "37.02"}])
     assert upgrade_reread.run_pending()["reread"] == 0

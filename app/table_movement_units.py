@@ -1100,6 +1100,17 @@ def apply(claims, header, number, row, candidates):
                     new.append(item)
                     continue
                 if subject == ALL and factor != 1 and re.search("[元圆圓]", source._text(original)):
+                    # A CNY balance written in yuan has its own scale. The
+                    # table's multiplier still applies to the payment alone.
+                    if (field in {"balance", "balance_before"} and source.table_structure_reading.explicit_balance_units()
+                            and scope in {"本表", "本表区"} and factor > 1 and unit in source._UNIT
+                            and item["factor"] == 1 and item["unit"] == "元/默认基础单位"
+                            and re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]{1,2})?元", source._text(original))
+                            and {source._source_currency(source._text(source._value(row, cell)))
+                                 for cell in candidates.get("currency", ())} == {"CNY"}
+                            and source._balance_money(original, item)[0] is not None):
+                        new.append(item)
+                        continue
                     return candidates, "conflicting_unit", f"{location} 与本行金额原格自己写的单位冲突"
                 if item["unit"] != "元/默认基础单位" and item["factor"] != factor:
                     return candidates, "conflicting_unit", f"{location} 与本行金额原列或另一声明尺度冲突"

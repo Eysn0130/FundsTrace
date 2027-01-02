@@ -439,7 +439,7 @@ def test_an_update_never_counts_fewer_payments_of_an_original_in_silence(client,
     text = "\n".join(map(",".join, [HEAD, *ledger(OWN), *below])) + "\n"
     case = int(make_case())
     with monkeypatch.context() as older:
-        older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
+        older.setattr(table_import, "_second_parts", lambda *args, card_header=None: ({}, set(), {}))
         load(client, case, text)
     before = facts(database, case)
     assert len(before["flows"]) == len(MOVES) * (2 if fewer else 1)
@@ -489,7 +489,7 @@ def test_a_payment_gained_by_an_update_never_hides_one_lost(client, database, ma
             # alone would already hold the fourth payment in our setup.
             from app import unit_statement_reading
             older.setattr(unit_statement_reading, "version", lambda: 4)
-        older.setattr(table_import, "_second_parts", lambda *args: ({}, set(), {}))
+        older.setattr(table_import, "_second_parts", lambda *args, card_header=None: ({}, set(), {}))
         older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
         former, read_as = table_import._money, {"corrected": {"400.00": (Decimal("350.00"), None)}, "zero": {"0.00": (Decimal("400.00"), None)}}.get(form, {})
         read_as = {**read_as, "50.00": (None, "invalid_amount")}

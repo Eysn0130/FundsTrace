@@ -8,6 +8,7 @@ from threading import Thread
 from time import sleep
 
 import pytest
+from canvas_harness_env import harness_env
 from desktop_backend import DesktopBoundary
 from test_agent_file_rows import export
 from test_canvas_query import TOKEN, binding, desktop, register  # noqa: F401
@@ -37,8 +38,7 @@ def test_files_in_the_case_host(books, client, desktop, tmp_path):  # noqa: F811
             payload = {"port": port, "token": TOKEN, "caseId": str(scope["case_id"]), "canvasId": str(owner["canvasId"]),
                        "revision": owner["revision"], "sums": sums, "lines": lines}
             subprocess.run([os.environ["FT_HARNESS_NODE"], "desktop/harness/tests/office-files.mjs"], input=json.dumps(payload),
-                           text=True, check=True, timeout=300, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
-                                                                    "TMPDIR": str(tmp_path), "FT_HARNESS_STAGE": os.environ["FT_HARNESS_STAGE"]})
+                           text=True, check=True, timeout=300, env=harness_env(tmp_path))
         finally:
             server.should_exit = True
             thread.join(5)

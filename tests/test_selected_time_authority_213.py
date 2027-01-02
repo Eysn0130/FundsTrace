@@ -53,7 +53,7 @@ def test_original_balance_and_amounts_after_reopen_and_withdrawal(client, databa
     cid = make_case()
     raw = _sheets("业务时间", "12:23:45")
     result = book(client, cid, raw)
-    assert result["readings"]["table_structure"] == "table-structure-reading-v37"
+    assert result["readings"]["table_structure"] == "table-structure-reading-v38"
     assert client.get(f"/api/v1/cases/{cid}/sources/{result['source_id']}/file").raise_for_status().content == raw
     cold_reopen(database)
     flows, _ = current(client, cid)

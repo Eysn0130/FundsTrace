@@ -1278,7 +1278,7 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
                 table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING,
-                "amount_sign": "amount-sign-reading-v33",
+                "amount_sign": "amount-sign-reading-v34",
                 # The balance column was read by the balance reading (T3).
                 table_import.BALANCE_READING_RECEIPT_KEY: table_import.BALANCE_READING,
                 "unit_statement": "unit-statement-reading-v10"}
@@ -1429,8 +1429,8 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     current = table_structure_reading.reading
 
     @contextmanager
-    def former(enabled, source_name="", fixed=None, days=False):
-        with current(False, source_name):
+    def former(enabled, source_name="", fixed=None, days=False, *, reversal_spelling=None):
+        with current(False, source_name, reversal_spelling=False):
             yield
 
     case = make_case()

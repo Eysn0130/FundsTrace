@@ -440,13 +440,19 @@ from .cases import ServiceError
 #      independent posting can reopen it without changing either receipt.
 #      Compare offset clocks by instant. Different clock bases may block a
 #      pairing. A separate adjustment hint never removes a movement.
-REREAD_GENERATION = 126
+# 127  Amount sign v34 distinguishes consecutive equal balance movements
+#      from an unproved offset. Retain the v33 hint in its original receipt.
+#      Structure v38 keeps independent bank remarks, voucher roles and
+#      the confirmed book balance column in trial parsing. Service footers
+#      and currency cells of an entry no longer split an account. Keep
+#      ambiguous posting serials and explicit CNY balance units intact.
+REREAD_GENERATION = 127
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {126: "ec1ed395abb3c0c3c5ea6799a9f8e1bf"}
+READINGS_PINNED = {127: "29bb8470e1fe2deea0525274e6aacdd9"}
 
 
 def readings_digest():

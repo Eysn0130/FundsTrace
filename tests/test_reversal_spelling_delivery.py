@@ -32,9 +32,9 @@ def check_receipt(client, cid, ext, word, kept, fee, *, source_id=None):
         source_id = source["source_id"]
     assert source["source_id"] == source_id
     page = client.get(base + f"/imports/{source_id}/records", params={"include_preview": False}).raise_for_status().json()
-    assert page["readings"]["amount_sign"] == "amount-sign-reading-v33"
+    assert page["readings"]["amount_sign"] == "amount-sign-reading-v34"
     if ext == "xlsx":
-        assert page["readings"]["table_structure"] == "table-structure-reading-v37"
+        assert page["readings"]["table_structure"] == "table-structure-reading-v38"
     else:
         assert "table_structure" not in page["readings"]
     offset = 1 if ext == "csv" else 3

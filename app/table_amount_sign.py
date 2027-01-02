@@ -130,10 +130,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # duplicate-support and statement-evidence rules. Keep both former readings registered.
 # 32: independent loan and card books, row-specific action clues and exact debt pairs.
 # 33: the reversal words and fee exclusions also apply to closed bank forms.
-VERSION = 33
+# 34: use two consecutive signed balance movements to refute an offset hint.
+VERSION = 34
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v33"
+READING = "amount-sign-reading-v34"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -148,7 +149,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                              "amount-sign-reading-v24", "amount-sign-reading-v25",
                              "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28", "amount-sign-reading-v29",
-                             "amount-sign-reading-v30", "amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33"))
+                             "amount-sign-reading-v30", "amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34"))
 
 
 # The validation train already stored v29 before the debt-table reading joined.
@@ -167,7 +168,7 @@ def separate_books(reading):
 
 
 def session_read(request):
-    """The saved comparison mode. Keep v29, v31 and v32 distinct from the current True
+    """The saved comparison mode. Keep v29 and v31–33 distinct from the current True
     marker and from the disabled path used for older unversioned sessions."""
     from .services.imports import _session_reading
     version = _session_reading(request, RECEIPT_KEY) if isinstance(request, dict) else None
@@ -3609,6 +3610,50 @@ class _Ledgers:
         moved = None if None in (balance, above) else balance - above
         return moved if moved and fact["amount"] and abs(moved) == Decimal(fact["amount"]) else None
 
+    def equal_steps(self, original, back):
+        """The opening balance and both changes must be consecutive in one ledger."""
+        at = self.place(original)
+        if not at or self.place(back) != at + 1:
+            return False
+        opening = self.rows[_book(original)][at - 1]
+        # Clock order can omit an unplaced row. Never bridge a gap on the
+        # page or borrow a close from a different card of the same account.
+        stride = original["row"] - opening["row"]
+        if abs(stride) != 1 or back["row"] - original["row"] != stride:
+            return False
+        rows = opening, original, back
+        if (not original["currency"] or not _ledger(opening) == _ledger(original) == _ledger(back)
+                or len({row.get("card") for row in rows}) != 1):
+            return False
+        # An unrelated date-only entry can put a whole day in page order.
+        # Verify the actual clocks, already normalized for an instant ledger.
+        if not opening["time"] <= original["time"] <= back["time"]:
+            return False
+        banks = {row["interval_bank"] for row in rows if row.get("interval_bank")}
+        for row in rows:
+            if row.get("unresolved_opening") or row.get("midnight"):
+                return False
+            if row.get("open_currency") or row.get("interval_currency_conflict") or row.get("interval_alternatives"):
+                return False
+            banks.update(row.get("interval_banks", ()))
+        if len(banks) > 1:
+            return False
+        start, middle, end = map(self.balance, rows)
+        if None in (start, middle, end) or middle == start or middle - start != end - middle:
+            return False
+        # A declared opening takes precedence over the preceding close.
+        # The witness is the raw change in balance, even for a debt book.
+        declared = any(row.get("before_balance") is not None for row in rows)
+        step = middle - start
+        movement = "in" if step > 0 else "out"
+        for row, previous in ((original, start), (back, middle)):
+            before = row.get("before_balance")
+            if declared and (before is None or Decimal(before) != previous):
+                return False
+            if row.get("witness") not in (None, movement) or abs(step) != Decimal(row["amount"]):
+                return False
+        return True
+
     def returned(self, original, back):
         """Whether the reversal leaves what stood before its original."""
         paid, left = self.balance(original), self.balance(back)
@@ -3784,7 +3829,7 @@ def _party(fact):
     return fact["counter"] or fact["counter_name"] or None
 
 
-def _mentioned_beside(facts, paired, ledgers):
+def _mentioned_beside(facts, paired, ledgers, *, check_steps):
     """Only the row with the ambiguous words asks. A later payment, a different
     amount or currency, or an earlier payment over a week away supplies no reason.
     No pairing is inferred from adjacency or from a return to the starting balance."""
@@ -3808,10 +3853,15 @@ def _mentioned_beside(facts, paired, ledgers):
                     # A bare accounting offset is also an ordinary movement.
                     # Do not create a question from adjacency alone when the
                     # two rows actually state different payment references.
-                    if (fact.get("offset") and not fact.get("uncertain_word") and not fact.get("original_number")
-                            and not placeholder_number(fact["number"]) and not placeholder_number(other["number"])
-                            and _another_number(fact["number"], other["number"])):
-                        continue
+                    if fact.get("offset") and not fact.get("uncertain_word") and not fact.get("original_number"):
+                        if (not placeholder_number(fact["number"]) and not placeholder_number(other["number"])
+                                and _another_number(fact["number"], other["number"])):
+                            continue
+                        # Opposite flags alone cannot suggest a return if the two
+                        # consecutive balances each moved by the amount the same
+                        # way. A shared issued number is independent evidence.
+                        if check_steps and not _one_number(other, fact) and ledgers.equal_steps(other, fact):
+                            continue
                     yield key, other["row"]
             if not fact.get("offset"):
                 prior[fact["amount"], way] = fact
@@ -6044,7 +6094,7 @@ def _earlier_competitors(intervals, facts, unlocated, idle, endpoint_rows):
 
 
 def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=None, *, endpoint_rows=(), pre_debt=False, separate_books=True,
-           interval_evidence=None):
+           interval_evidence=None, check_offset_steps=True):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -7046,7 +7096,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         mark = (held_marks if watched_rows[key] else marks).setdefault(key, {"role": None})
         mark.setdefault("suspect", (row, TAKEN_BACK))
     if PAIRS and table_structure_reading.reversal_words():
-        for key, row in _mentioned_beside(facts, paired, ledgers):
+        for key, row in _mentioned_beside(facts, paired, ledgers, check_steps=check_offset_steps):
             mark = (held_marks if watched_rows[key] else marks).setdefault(key, {"role": None})
             if not mark.get("suspect"):
                 mark.setdefault("why", MENTION_ONLY.format(row))
@@ -7062,7 +7112,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 and (by_key[key]["reason"] in _PAIRABLE_REASONS or status_final.get(key) == "counted")):
             marks.setdefault(key, {"why": MINUS_REASON})
     if (adjustments and PAIRS and table_structure_reading.reversal_words()
-            and READING == "amount-sign-reading-v33" and table_structure_reading.POLICY == "table-structure-reading-v37"):
+            and READING in {"amount-sign-reading-v33", "amount-sign-reading-v34"}
+            and table_structure_reading.POLICY in {"table-structure-reading-v37", "table-structure-reading-v38"}):
         hours = interval_evidence.hours if interval_evidence is not None else {}
         for key, reason in _adjustment_questions(adjustments, facts, outcomes, status_final, paired, rescue, folded, hours):
             (held_marks if watched_rows[key] else marks).setdefault(key, {"role": None, "why": reason})

@@ -96,14 +96,38 @@ def test_plain_csv_duplicate_does_not_borrow_another_sources_self_claim(client, 
     cid = make_case("Synthetic ordinary self source boundary")
     headers = [*HEADERS, "本方户名"]
     first = "Synthetic first file owner"
-    _, _ = complete(client, cid, encoded([[*ROWS[0], first]], headers), "first.csv")
-    base, _ = complete(client, cid, encoded([[*ROWS[0], "Synthetic second file owner"]], headers), "second.csv")
+    # A blank own name supplies no contradiction. The duplicate must not
+    # borrow the retained flow's name for the second source's report.
+    _, original = complete(client, cid, encoded([[*ROWS[0], first]], headers), "first.csv")
+    base, duplicate = complete(client, cid, encoded([[*ROWS[0], ""]], headers), "blank.csv")
     flows = database.q_raw("select self_account,self_name from flows where case_id=?", [cid])
     notes = database.q_raw("select disposition,details_json from import_records where case_id=?", [cid])
     assert flows == [{"self_account": "", "self_name": first}]
     assert sorted(row["disposition"] for row in notes) == ["duplicate", "imported"]
     assert all(not ({source_ledger.FIELD, evidence_resolution.DETAIL_FIELD} & json.loads(row["details_json"]).keys())
                for row in notes)
+    _check_plain_member(client, base)
+
+    # Posting identity v28 compares the written owner even when both
+    # endpoints are present. The original contrary name vetoes a merge.
+    second = "Synthetic second file owner"
+    other, contrary = complete(client, cid, encoded([[*ROWS[0], second]], headers), "second.csv")
+    rows = database.q_raw("""select r.source_id, r.disposition, f.id, f.self_account, f.self_name,
+                                    f.amount, f.currency
+                             from flow_sources r join flows f on f.id=r.flow_id and f.case_id=r.case_id
+                             where r.case_id=?""", [cid])
+    assert len(rows) == 3
+    by_source = {row["source_id"]: row for row in rows}
+    a, b, c = (by_source[view["import_id"]] for view in (original, duplicate, contrary))
+    assert a["id"] == b["id"] != c["id"]
+    assert [row["disposition"] for row in (a, b, c)] == ["imported", "duplicate", "imported"]
+    assert [row["self_name"] for row in (a, b, c)] == [first, first, second]
+    assert all((row["self_account"], str(row["amount"]), row["currency"]) == ("", "37.41", "CNY") for row in rows)
+    _check_plain_member(client, other)
+    _check_plain_member(client, base)
+
+
+def _check_plain_member(client, base):
     response = client.get(base + "/report", params={"member_path": "table.csv"})
     assert response.status_code == 200, response.text
     data = response.json()

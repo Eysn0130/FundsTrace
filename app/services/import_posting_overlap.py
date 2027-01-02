@@ -6130,15 +6130,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             explicit = set()
             if instructions:
                 stated = defaultdict(set)
-                for identity, fields in chain(
+                for identity, instruction_cells in chain(
                         ((facts(located[pos][0])[0], one.fields(pos)) for pos in postings),
                         ((registered_facts.facts(entry[1])[0], registered_evidence(entry)) for entry in history.get(key, ()))):
-                    if identity in explicit or fields == ():
+                    if identity in explicit or instruction_cells == ():
                         continue
-                    if instruction_unknown(fields, stated[identity]) or instruction_conflict(fields, stated[identity]):
+                    if instruction_unknown(instruction_cells, stated[identity]) or instruction_conflict(instruction_cells, stated[identity]):
                         explicit.add(identity)
                     else:
-                        stated[identity].update(fields)
+                        stated[identity].update(instruction_cells)
             for leaders in by_facts.values():
                 # Slots: ("flow", registered flow) or ("new", the leader of a
                 # posting whose new payment a posting of another member shares).

@@ -46,6 +46,8 @@ WRONG = {
 }
 
 
+# Keep the pre-v28 question about 业务事由, including its blank and contradictory values.
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("field", list(WRONG))
 def test_values_that_contradict_a_use_take_it_off_and_leave_nothing_to_ask(client, make_case, field):
     heading, known, value = WRONG[field]
@@ -65,6 +67,7 @@ RIGHT = {
 }
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("field", list(RIGHT))
 def test_a_few_unreadable_cells_keep_the_right_use_and_are_stated(client, make_case, field):
     heading, known, value = RIGHT[field]
@@ -82,6 +85,7 @@ def test_a_few_unreadable_cells_keep_the_right_use_and_are_stated(client, make_c
             in texts[column])
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_a_column_every_cell_of_which_fits_is_asked_without_a_note(client, make_case):
     asked, _, texts = _plan(client, make_case, _table(["业务事由"], [["货款"], ["-"], [""], ["运费"]]))
     assert asked["C7"]["unread"] == {} and "整列核对" not in texts["C7"]
@@ -94,6 +98,7 @@ def test_a_long_number_is_placed_but_not_written_out(client, make_case):
     assert "读不成trade_time，如 R10C6 R13C6" in texts["C6"] and "5678" not in texts["C6"]
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_an_empty_column_is_not_asked_about(client, make_case):
     asked, skipped, _ = _plan(client, make_case, _table(["业务事由"], [[""]] * 15))
     assert "C7" not in asked and skipped["C7"] == import_queue.SHAPE_UNTOLD
@@ -138,6 +143,7 @@ def test_two_values_with_a_known_meaning_are_not_offered_as_the_directions(clien
     assert "direction" not in asked.get("C6", {"fields": ()})["fields"]
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("heading, field, one, other", [
     ("柜台通道信息", "channel", "柜台", "网银"), ("业务事由", "summary", "货款", "运费"),
     # One word a rule knows as a direction does not make the other one its opposite.
@@ -147,6 +153,7 @@ def test_two_words_under_a_heading_that_names_another_use_are_that(client, make_
     assert asked["C6"]["fields"] == (field,)
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("known, heading, one, other", [
     ("交易渠道", "柜台通道信息", "柜台", "网银"), ("摘要", "业务事由", "货款", "运费"), ("摘要", "网点备注", "柜面", "大厅")])
 def test_that_use_being_taken_does_not_make_them_directions(client, make_case, known, heading, one, other):
@@ -155,6 +162,7 @@ def test_that_use_being_taken_does_not_make_them_directions(client, make_case, k
     assert "C7" not in asked and skipped["C7"] == import_queue.SHAPE_VETO
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_a_column_whose_first_rows_are_blank_keeps_every_use_its_heading_leaves(client, make_case, monkeypatch):
     monkeypatch.setattr(import_options, "survey", lambda *_: {})
     cells = [["" if i < 12 else "借" if i % 2 else "贷"] for i in range(24)]
@@ -188,6 +196,7 @@ def test_a_formula_leaves_every_use_open_and_first_rows_alone_refute_only_what_n
     assert part.allows("amount", whole=False) and not part.allows("amount")
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_a_region_that_cannot_be_read_whole_is_judged_by_its_first_rows(client, make_case, monkeypatch):
     monkeypatch.setattr(import_options, "survey", lambda *_: {})
     asked, skipped, texts = _plan(client, make_case, _table(
@@ -196,6 +205,7 @@ def test_a_region_that_cannot_be_read_whole_is_judged_by_its_first_rows(client, 
     assert skipped["C8"] == import_queue.SHAPE_VETO
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 def test_each_table_of_a_file_is_read_in_its_own_columns(client, make_case):
     first = _table(["业务事由"], [["货款"]] * 12)
     second = _table(["业务事由"], [["12.00"]] * 12).replace(b"2026-01", b"2026-03")
@@ -206,6 +216,7 @@ def test_each_table_of_a_file_is_read_in_its_own_columns(client, make_case):
     assert [(key[1], reason) for _p, key, reason in skipped if key[2] == "C7"] == [(14, import_queue.SHAPE_VETO)]
 
 
+@pytest.mark.usefixtures("remark_headings_left_open")
 @pytest.mark.parametrize("heading, field, values", [
     ("业务事由", "summary", ["货款", "货款", "20260105001"]), ("业务事由", "summary", ["1200", "3400", "房租"]),
     ("柜台通道信息", "channel", ["01", "02", "07"]), ("柜台通道信息", "channel", ["网银", "ATM", "0107"])])
@@ -255,6 +266,9 @@ def test_a_survey_stops_when_its_preview_is_no_longer_the_live_one(client, make_
 
     case = make_case()
     view = preview(client, case, _table(["业务事由"], [["货款"]] * 12))
+    # A current preview can still be surveyed, but the rule already settled this physical column.
+    assert view["mapping"]["summary"] == "业务事由"
+    assert import_queue.plan(case, view["import_id"], view) == ([], [])
     session = imports._session(case, view["import_id"])
     member = view["table_summary"]["members"][0]["member_path"]
     wanted = {(member, 1): (13, {7: ("summary",)})}
