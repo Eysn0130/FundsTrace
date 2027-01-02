@@ -21690,7 +21690,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         unit_boundaries = defaultdict(dict)
         scales = statement_evidence.Scales() if statement_evidence.active() and header_no is not None else None
         # Never read ahead in a selection restricted to granted rows.
-        plain_kinds = None
+        plain_kinds, plain_check = None, plain_rows.checking()
         for index, row in enumerate(raw_rows, start=1):
             if not (index - 1) % _TOKEN_LIMIT:
                 selected_rows = raw_rows if included is None else ()
@@ -21740,42 +21740,53 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         tier_binding = table_tiered_headers.binding(sheet["sha256"], initial_tier)
                 continue
             plain_key = plain_projection = None
+            if plain_kinds is not None and plain_kinds.expected is not None:
+                plain_kinds.compare(index - 1, {"details": {}}, None, None)  # That row was filled in, but not read to its end.
             if (projection is not None and sign_reading and actual_mode == "B" and not header_no == index - 1 and document["header_rows"]
                     and (0 if header_no is None else header_no + 1) < document["header_rows"][-1] + 1 <= index
                     and sign_book is not None and sign_book["header"] == document["header_rows"][-1:] and sign_book["kind"] is None
                     and index < len(raw_rows) and (plain_projection := projection.proved(index, row)) is not None and not (
-                        active_reference_policy or adapted or ambiguous_layouts or amount_sign_overrides or ask_account or balance_rows
-                        or block_currency or block_lines or block_numbers or chain_amounts or chain_readings or clock_bounds or cn_cells or cny_codes
-                        or code_proved or code_refuted or codes_stated or codes_turned or combined_column or confirmed_layout or covered_units
-                        or currency_deselected or currency_questions or day_month_orders or day_month_proofs or day_watch or declarations
-                        or declared_account_currency or deposit_column or direct_endpoint_holds or direct_endpoint_notes or direction_error_cells
-                        or discover_compact_clock or doubtful_block or endpoint_note_columns or endpoint_notes or fallback_segments
-                        or feedback_header_names or figure_columns or first_foreign_row or first_tiers or fixed_layout or foreign_flags or group_parts
-                        or identity_fallback or included or initial_tier or kept_readings or late_own_yields or letters_turned or lines_since
-                        or lost_states or manual_mapping_evidence or merged_own or merged_parties or merged_units or misaligned_rows or movement_units
-                        or named_line or named_only or open_lines or orphans or own_account or own_fills or own_segments or payer_row_conflicts
-                        or payer_table_conflict or pending_leaf or pinyin_doubts or pinyin_file or posting_evidence or preamble_blank_row
-                        or preamble_foreign_row or preamble_withhold or precision_candidates or printed_again or recheck_enabled or region_error
-                        or report_flags or row_groups or second_heads or second_parts or sections or sign_card or sign_contracts or sign_notes
-                        or sign_off or sign_receipt or silent_notes or stands_beside or stated_days or stated_headers or statement_own or text_columns
-                        or tier_binding or tiers or titles or totals_apart or transaction_status_policy or trimmed_cells or two_ended
-                        or unit_boundaries or unit_issue or unit_rows or unread_units or upper_row or use_tiers or verified_empty_rows
-                        or verified_reference or voucher_reference or wider_rows or withdrawal_conflicts or words_beside or workbook_money_issues)
+                    active_reference_policy or adapted or ambiguous_layouts or amount_sign_overrides or ask_account or balance_rows
+                    or block_lines or chain_amounts or chain_readings or clock_bounds or cn_cells or cny_codes or code_proved or code_refuted
+                    or codes_turned or combined_column or confirmed_layout or covered_units or currency_deselected or day_month_orders
+                    or day_month_proofs or day_watch or declarations or deposit_column or direction_error_cells or discover_compact_clock
+                    or doubtful_block or endpoint_note_columns or endpoint_notes or feedback_header_names or figure_columns or first_tiers
+                    or fixed_layout or foreign_flags or identity_fallback or included or initial_tier or kept_readings or late_own_yields
+                    or letters_turned or lost_states or manual_mapping_evidence or movement_units or named_only or orphans or own_account
+                    or own_fills or payer_table_conflict or pending_leaf or pinyin_doubts or pinyin_file or posting_evidence or preamble_withhold
+                    or precision_candidates or recheck_enabled or region_error or report_flags or sections or sign_card or sign_contracts
+                    or sign_off or sign_receipt or stated_days or stated_headers or statement_own or text_columns or tier_binding
+                    or tiers or titles or totals_apart or transaction_status_policy or two_ended or unit_boundaries or unit_issue or unit_rows
+                    or unread_units or upper_row or use_tiers or verified_reference or voucher_reference or workbook_money_issues
+                    or index in misaligned_rows or index in own_segments or index in second_parts or index in second_heads
+                    or index in printed_again or index in wider_rows or index in trimmed_cells or index in group_parts or index in row_groups
+                    or index in fallback_segments or index in stands_beside or index in open_lines or index in merged_units
+                    or index in merged_parties or index in merged_own or index in withdrawal_conflicts or index in verified_empty_rows
+                    or index in payer_row_conflicts or index in direct_endpoint_holds or index in direct_endpoint_notes
+                    or any(index in found for found in silent_notes.values()))
                     and not (sheet.get("cut_tail") or opened_books.get((sheet["path"], document["header_rows"][-1]))
                              or scales is not None and (scales.claim or scales.checking) or scopes and (scopes.names or scopes.expected or scopes.given)
                              or any(pair is not None for pair in original_pairs.values()) or page_sums.block or page_sums.open_rows)):
-                plain_scope = candidates, headers, sign_book, source_contract, document["header_rows"][-1], layout
-                if plain_kinds is None or any(a is not b for a, b in zip(plain_kinds.scope, plain_scope)):
-                    plain_kinds = plain_rows.Kinds(sys.modules[__name__], plain_scope, projection.columns) if project_plain else None
+                plain_scope = (candidates, headers, sign_book, source_contract, layout, document["header_rows"][-1],
+                               (block_currency, block_numbers, preamble_blank_row, preamble_foreign_row, declared_account_currency,
+                                codes_stated, first_foreign_row))
+                if plain_kinds is None or not plain_kinds.of(plain_scope):
+                    plain_kinds = plain_rows.Kinds(sys.modules[__name__], plain_scope, projection.columns) if project_plain and plain_rows.ordinary(sys.modules[__name__], candidates) and not (
+                        unsaid and unsaid.region(sheet["path"], document["header_rows"][-1], headers, candidates, raw_rows)["words"]) else None
                 if plain_kinds is not None and not plain_kinds.over() and (plain_key := plain_kinds.key(plain_projection)) is not None and (
-                        kind := plain_kinds.kinds.get(plain_key)) is not None and not (
-                kind.names_party and table_structure_reading.party_upper_row(row, raw_rows[index], _text)):
+                        plain := plain_kinds.kinds.get(plain_key)) is not None and not plain_kinds.labels(raw_rows[index]) and (
+                            like := plain.asked(sys.modules[__name__], row, plain_projection[1])) is not None:
                     # Every rule of this row was read on an earlier row of its kind; only its values are its own.
                     result = plain_projection[1]
-                    details, fact = kind.fill(sys.modules[__name__], index, row, row[projection.columns["trade_time"]], result, plain_projection[3])
+                    details, fact = plain.fill(sys.modules[__name__], index, row, row[projection.columns["trade_time"]], result, plain_projection[3], like)
                     number, key = len(plan["records"]) + 1, record_key(sheet["path"], sheet["sha256"], index)
                     record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": "accepted",
                               "reason_code": "transaction_valid", "details": details_pool.pack(details) if details_pool is not None else details}
+                    if plain_check:
+                        plain_kinds.expect(index, record, fact, result)
+                else:
+                    plain = None
+                if plain is not None and not plain_check:
                     projection.take(index)
                     plain_kinds.filled += 1
                     plan["records"].append(record)
@@ -21783,6 +21794,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     balance_items = candidates.get("balance", ())
                     chain_rows[sheet["path"], index] = _KeptCells(row, balance_items), balance_items, headers, None
                     above, last_payment = None, index
+                    if inherits:
+                        lines_since.clear()
                     # What the rows beside it need of this row: the same checks as for a row read in full.
                     if table_structure_reading.stated_totals_and_parties():
                         _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
@@ -23605,8 +23618,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     titles[index] = list(row)
             member_count += index != named_only
             if plain_key is not None and plain_kinds is not None:
-                if result is not None and projection is not None and projection.accepted is not None and disposition == "accepted" and owner_scope is None:
-                    plain_kinds.learn(plain_key, row, candidates, plain_projection, result, details, sign_facts[-1], record)
+                if plain_kinds.expected is not None:
+                    plain_kinds.compare(index, record, sign_facts[-1] if sign_facts else None, result)
+                elif result is not None and projection is not None and projection.accepted is not None and disposition == "accepted" and owner_scope is None:
+                    plain_kinds.learn(plain_key, row, candidates, plain_projection, result, details, sign_facts[-1], record, sign_options)
         settle_titles()
         if wrapped_lines is None and wrapped_currency and any(line in wrapped_currency for _, line, _ in currency_regions):
             resolved_wraps[sheet["path"]] = frozenset(wrapped_currency)

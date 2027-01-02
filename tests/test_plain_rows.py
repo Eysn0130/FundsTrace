@@ -1,0 +1,168 @@
+"""A plain row filled in from an earlier row of its kind says exactly what the full reading says."""
+import ast
+import csv
+import io
+import random
+import symtable
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from app import native, plain_rows, table_amount_sign, table_archive
+
+pytestmark = pytest.mark.skipif(native.module is None, reason="build the enabled module with scripts/build_native.py")
+HEADERS = ["交易流水号", "交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收支标志", "交易金额", "交易后余额", "币种", "摘要"]
+NUMBER, TIME, OWN, OWN_NAME, OTHER, NAME, FLAG, AMOUNT, BALANCE, CURRENCY, REMARK = range(11)
+ROWS = 160
+
+
+def ledger(rows=ROWS):
+    balance, out = 50_000_000, []
+    for i in range(rows):
+        cents, paid = 10_001 + i * 737 % 9_000, i % 3 == 0
+        balance += -cents if paid else cents
+        out.append([f"SYN{i:010d}", f"2031-03-{1 + i // 40:02d} {8 + i // 60 % 10:02d}:{i % 60:02d}:07", "6222000000000011", "合成甲", f"62220099{i % 9 + 1:08d}",
+                    f"合成{i % 7}公司", "支出" if paid else "收入", f"{cents / 100:.2f}", f"{balance / 100:.2f}", "CNY", f"第{i}批货款"])
+    return out
+
+
+def package(rows, headers=HEADERS, above=()):
+    text, out = io.StringIO(), io.BytesIO()
+    csv.writer(text, lineterminator="\r\n").writerows([*above, headers, *rows])
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("合成/a.csv", text.getvalue().encode("utf-8-sig"))
+    return out.getvalue()
+
+
+@pytest.fixture
+def read(monkeypatch):
+    facts, made = [], []
+    decide, start = table_amount_sign.decide, plain_rows.Kinds.__init__
+    monkeypatch.setenv("FUNDS_TRACE_READERS", "0")
+    monkeypatch.setattr(table_amount_sign, "decide", lambda found, *args, **more: (
+        facts.append([list(fact.items()) for fact in found]), decide(found, *args, **more))[1])
+    monkeypatch.setattr(plain_rows.Kinds, "__init__", lambda self, *args: (start(self, *args), made.append(self))[0])
+
+    def one(raw, mode):
+        monkeypatch.setenv("FUNDS_TRACE_PLAIN_ROWS", mode)
+        facts.clear(), made.clear()
+        plan = dict(table_archive.parse(
+            io.BytesIO(raw), structure_reading=True, amount_sign=True, _stage=False, _operation_scopes=True,
+            profile=table_archive.evidence_profile(io.BytesIO(raw)), member_isolation=table_archive.MEMBER_ISOLATION_POLICY,
+            member_retention=table_archive.MEMBER_RETENTION_POLICY))
+        plan.pop("_details_pool", None)
+        plan["records"] = [{**record, "details": list(dict(record["details"]).items())} for record in plan["records"]]
+        plan["rows"] = [list(row.items()) for row in plan["rows"]]
+        return {name: repr(value) for name, value in plan.items()}, [list(found) for found in facts], sum(kinds.filled for kinds in made)
+
+    def both(rows, headers=HEADERS, above=()):
+        """How many rows were filled in, after the whole result was compared with the full reading and row by row."""
+        raw = package(rows, headers, above)
+        plan, found, none = one(raw, "0")
+        for mode in ("1", "check"):
+            other, seen, filled = one(raw, mode)
+            assert none == 0 and [name for name in plan.keys() | other.keys() if plan.get(name) != other.get(name)] == [] and seen == found
+        return filled
+    return both
+
+
+def test_most_rows_of_an_ordinary_statement_are_filled_in(read):
+    assert read(ledger()) >= ROWS - 20
+
+
+@pytest.mark.parametrize("change", [
+    lambda text: text.replace("-", "/"), lambda text: text + ".250", lambda text: text[:10] + " 00:00:00", lambda text: text[:17] + "00"])
+def test_every_spelling_of_the_time(read, change):
+    rows = ledger()
+    for row in rows[30:]:
+        row[TIME] = change(row[TIME])
+    assert read(rows) > ROWS / 2
+
+
+@pytest.mark.parametrize("column, text", [
+    *((REMARK, text) for text in ("", "合计", "本页合计", "期末余额", "承前页", "冲正", "冲账", "未冲正", "退款", "撤销", "冲正手续费", "归还，冲销借款", "止付", "户名", "美元", "USD",
+                                  "1", "-", "货款 ", "交易失败", "余额宝", "原交易流水号SYN0000000012冲正", "长" * 600, 'a"b\\c', "\x00" + "1", "\x001\x00", "😀")),
+    *((NAME, text) for text in ("", "无", "账号", "合计", "12345678", "某某（冲正）", 'a"b\\c', "期末余额")),
+    *((OTHER, text) for text in ("", "0", "0000000000", "****1234", "6.20099E+18", "62E12345678", "XX12345678", "6222-0000-1234", "1234", "6222000000000011")),
+    *((NUMBER, text) for text in ("", "0000000000", "合计", "1E12345678", "12-345", "SYN0000000003", "6222000000000011")),
+    *((OWN, text) for text in ("", "6222000000000022", "同上")),
+    *((AMOUNT, text) for text in ("0.00", "-5.00", "1,000.00", "", "5.001", "1e3")),
+    *((BALANCE, text) for text in ("", "-", "0.00", "x")),
+    *((FLAG, text) for text in ("", "冲", "借", "D", "1")),
+    *((CURRENCY, text) for text in ("", "USD", "人民币", "01", "HKD")),
+    *((TIME, text) for text in ("", "2031-03-02", "2031-03-02 25:00:00", "2031-03-02T10:00:00+08:00", "20310302 101010"))])
+def test_one_unusual_cell_among_plain_rows(read, column, text):
+    rows = ledger()
+    for at in (70, 71, 130):
+        rows[at][column] = text
+    read(rows)
+
+
+def test_a_balance_that_equals_the_amount(read):
+    rows = ledger()
+    rows[90][BALANCE] = rows[90][AMOUNT]
+    rows[91][BALANCE] = "-" + rows[91][AMOUNT]
+    rows[92][BALANCE] = rows[93][BALANCE]
+    assert read(rows) > ROWS / 2
+
+
+@pytest.mark.parametrize("line", [
+    ["合计", "", "", "", "", "", "", "100.00"], [], ["以下空白"], ["账号：6222000000000022"], ["币种：美元"], ["单位：万元"], HEADERS, ["", "", "账号", "户名", "账号", "户名"],
+    ["", "2031-03-02 10:00:00", "", "", "", "", "", "", "", "", "承前页"]])
+def test_a_line_between_plain_rows(read, line):
+    rows = ledger()
+    read([*rows[:90], line, *rows[90:]])
+
+
+@pytest.mark.parametrize("heading, cell, filled", [
+    *((heading, cell, True) for heading, cell in (("本方开户行", "合成银行"), ("对方开户行", "合成银行"), ("交易渠道", "网银"), ("交易网点", "A"), ("柜员号", "77"))),
+    # Read in full: two columns of one field, a status, a unit, a fee, or a party nobody has settled.
+    *((heading, cell, False) for heading, cell in (
+        ("备注", "已核"), ("备注", "冲正"), ("交易状态", "成功"), ("交易状态", "失败"), ("手续费", "0.50"), ("单位", "元"), ("单位", "万元"), ("是否冲正", "否"), ("本方卡号", "6222000000000099"),
+        ("交易前余额", "5.00"), ("入账日期", "2031-03-09"), ("户名", "合成丙"), ("凭证号", "123"))),
+    *((heading, cell, None) for heading, cell in (("交易对手", "合成乙"), ("借贷标志", "借"), ("账户", "6222000000000077"), ("相关账号", "6222000000000077")))])
+def test_a_further_column(read, heading, cell, filled):
+    found = read([[*row, cell] for row in ledger()], [*HEADERS, heading])
+    assert filled is None or (found > ROWS / 2) is filled
+
+
+@pytest.mark.parametrize("above", [[["账号：6222000000000011", "户名：合成甲"]], [["单位：元"]], [["单位：万元"]], [["币种：美元"]], [["信用卡账单"]], [["合成银行交易明细"], []]])
+def test_lines_above_the_heading(read, above):
+    read(ledger(), above=above)
+
+
+@pytest.mark.parametrize("leave", [NUMBER, OWN_NAME, NAME, BALANCE, CURRENCY, REMARK])
+def test_a_table_without_one_of_the_columns(read, leave):
+    headers = [name for at, name in enumerate(HEADERS) if at != leave]
+    read([[cell for at, cell in enumerate(row) if at != leave] for row in ledger()], headers)
+
+
+def test_two_books_repeated_rows_and_another_order(read):
+    rows = ledger()
+    for row in rows[1::2]:
+        row[OWN] = "6222000000000033"
+    random.Random(4).shuffle(rows)
+    assert read([*rows, *rows[:40]]) > ROWS
+
+
+def test_a_wrong_filling_is_noticed(read, monkeypatch):
+    fill = plain_rows._Kind.fill
+    monkeypatch.setattr(plain_rows._Kind, "fill", lambda self, *args: (lambda made: ({**made[0], "source_row": "1"}, made[1]))(fill(self, *args)))
+    with pytest.raises(AssertionError):
+        read(ledger())
+
+
+def test_every_value_the_loop_reads_was_judged():
+    """A new value of the row loop must be looked at: may a plain row be filled in while it is set?"""
+    source = (Path(__file__).parents[1] / "app/table_import.py").read_text(encoding="utf-8")
+    parse = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == "_parse")
+    loop = max((node for node in ast.walk(parse) if isinstance(node, ast.For) and ast.unparse(node.iter) == "enumerate(raw_rows, start=1)"),
+               key=lambda node: node.end_lineno - node.lineno)
+    table = next(table for table in symtable.symtable(source, "table_import", "exec").get_children() if table.get_name() == "_parse")
+    names = {symbol.get_name() for symbol in table.get_symbols() if symbol.is_local()}
+    before = {node.id for node in ast.walk(parse) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.lineno < loop.lineno}
+    before |= {node.name for node in ast.walk(parse) if isinstance(node, ast.FunctionDef) and node.lineno < loop.lineno}
+    read = {node.id for node in ast.walk(loop) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    judged = set((Path(__file__).parent / "fixtures/plain_row_values.txt").read_text(encoding="utf-8").split())
+    assert sorted((read & names & before) - judged) == []
