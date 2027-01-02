@@ -1018,9 +1018,22 @@ def _stated(text):
     return _NOT_HERE.sub("", text)
 
 
+def _without_holder(cells):
+    """The cells without the name of a company that holds the account: 户名：某小额贷款有限公司 says nothing of the balance."""
+    kept, label = [], False
+    for text in cells:
+        flat = re.sub(r"\s+", "", text) if isinstance(text, str) else ""
+        if not (_COMPANY_HOLDS.fullmatch(flat) or label and _COMPANY.fullmatch(flat)):
+            kept.append(text)
+        label = bool(_HOLDER_LABEL.fullmatch(flat)) if flat else label
+    return kept
+
+
 def balance_kind(cells):
     """What the header or preamble says the balances are: "held", "owed", "unclear" or None. Only a deposit no
     word speaks against is "held": whatever names a debt, wherever it stands (代扣贷款账户), leaves it "unclear"."""
+    if table_structure_reading.payment_time_first():
+        cells = _without_holder(cells)
     texts = [_BANK_NAME.sub("", _stated(text)) for text in cells if isinstance(text, str) and text]
     held = any(_HELD_TABLE.search(_PAID_BY.sub("", _PAID_FROM.sub("", text))) for text in texts)
     owed = any(_OWED_TABLE.search(_PAID_BY.sub("", text)) for text in texts)
@@ -1159,7 +1172,8 @@ DIRECTION_ASKED_BY = "direction_asked_by"
 UNREACHED_REASON = "这一列的表头没有写明是收付标志，凭余额变动认出"
 EDGE_REASON = "本表没有写明收付方向，本行是收是付余额不能证明（余额也可能印在本行之前），已按本表其余各行的读法计入"
 EITHER_WAY_REASON = "本表没有写明收付方向，也看不出各行的先后；余额印在本行之后或印在本行之前都对得上，两种读法的收付相反"
-TURNED_DOUBT_REASON = "本行与前面紧接的一笔同额同向，余额变动却与原表写明的收付相反，像是退回，已按余额变动的方向计入"
+ALONE_AGAINST = 10  # More rows of one book that their balances deny say that the export leaves rows out.
+TURNED_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按余额变动的方向计入"
 ROW_DOUBT_REASON = "本行余额变动的金额相符，方向却与原表写明的收付相反，已按原表写明的收付计入"
 # Spending lowers money held and raises money owed (a card, a loan). Interest
 # raises both, but only a deposit pays under one percent a year. Wages say
@@ -1175,6 +1189,9 @@ _HELD_TABLE = re.compile("储蓄|活期|借记卡")
 _OWED_TABLE = re.compile("(?<!存)贷款|(?<=[一-龥])(?<![借存])贷账?户|贷记卡|信用卡")
 _DEBT = re.compile("贷款|贷记|贷账?户|透支|信用(?!代码)|授信|融资|借款|欠款|垫款|按揭")
 _ANY_INTEREST = re.compile("(?<!信)息")
+_COMPANY = re.compile("[一-龥()（）]{2,40}公司")
+_HOLDER_LABEL = re.compile("(?:本方)?(?:[账帐]户|客户|单位|公司|存款人)?(?:户名|名称|全称)[:：]?")
+_COMPANY_HOLDS = re.compile(f"(?:{_HOLDER_LABEL.pattern[:-1]}){_COMPANY.pattern}")
 _BANK_NAME = re.compile("储蓄(?:银行|所|网点|支行|分行)|信用(?:合作)?(?:联合)?(?:联)?社")
 _NOT_HERE = re.compile("(?:不含|不包括|不包含|除外|非)[^，,。；;、)）]*")
 # The headings of a bank's own classification of a posting: read before its free summary.
@@ -5016,12 +5033,11 @@ def _answered_as_asked(answers, by_key, outcomes_of, asked, folded, marked, grou
                 if any(standing[other][4:5]):
                     outcomes_of(other)[other] = (*standing[other][:4], None)
         if (not reason and fact.get("balance_kind") in {"owed", "unclear"} and not was[5:] and was[2] not in WRITTEN_BASES
-                and (debt_key is _region_of or not fact.get("card_ledger") and was[2] != WITNESS_BASIS)):
+                and (debt_key is _region_of or not fact.get("card_ledger"))):
             reason, region = (DEBT_REASON_V31 if debt_key is _region_of else DEBT_REASON), debt_key(fact)
             debts.add(region)
             following = [other for other, outcome in standing.items() if other != key and debt_key(by_key[other]) == region
-                         and outcome[0] == "direction" and outcome[2] not in WRITTEN_BASES and not any(outcome[4:5]) and not asked.get(other)
-                         and (debt_key is _region_of or outcome[2] != WITNESS_BASIS)]
+                         and outcome[0] == "direction" and outcome[2] not in WRITTEN_BASES and not any(outcome[4:5]) and not asked.get(other)]
         if not reason:
             continue  # The original came to settle it.
         turned = fact["flag"] in ("in", "out") and way != fact["flag"] and str(reason).startswith(BOOK_DOUBT_REASON)
@@ -5242,13 +5258,21 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
         debt = verdict in {"owing", "unshown"} or (
             verdict not in CONSTANT and any(fact.get("card_named") for fact in ledger)
             and _titled_debt(ledger, _balance_meaning(ledger, moved)[0]))
-        # A reversal is read by the balance below, except on a card, and so is a refund whose own two balances prove it.
-        contra = {fact["row"] for fact in ledger if _plain_flag(fact)
+        one_flag = len({fact["flag"] for fact in ledger if fact["flag"]}) == 1
+        # A reversal is read by the balance below, except on a card. So is, under one flag, a row whose own two balances
+        # deny it: it asks. Under two flags table_restorations weighs such a row.
+        stepped = {fact["row"] for fact in ledger if one_flag and not debt and _plain_flag(fact) and not fact.get("reversal")
+                   and verdict in {"stand", "rows"} and fact.get("witness") and moved.get(fact["row"]) == {_turned(fact["flag"])}
+                   and chain_direction(fact, proven)[0] == _turned(fact["flag"])}
+        # Where no more rows bear their flag out than deny it, the whole book may be read upside down (a loan, two columns
+        # exchanged): nothing is turned.
+        if len(stepped) > ALONE_AGAINST or len(stepped) >= sum(moved.get(fact["row"]) == {fact["flag"]} for fact in ledger if fact["flag"]):
+            stepped = set()
+        contra = {fact["row"] for fact in ledger if _plain_flag(fact) and fact["row"] not in stepped
                   and not (fact.get("reversal") and not (debt and fact.get("card_ledger")))
-                  and (debt or not (fact["refund"] and fact.get("witness")))
                   and moved.get(fact["row"]) == {fact["flag"] if debt else _turned(fact["flag"])}}
         kept = ((verdict in {"rows", "stand", "owing", "unshown"} or verdict == "question" and not against) and contra
-                and len({fact["flag"] for fact in ledger if fact["flag"]}) == 1 and not _reads_upwards(ledger, debt))
+                and one_flag and not _reads_upwards(ledger, debt))
         asks = next((fact for fact in ledger if (fact["path"], fact["row"]) not in paired), None) if verdict == "reversed_beside" else None
         for fact in ledger:
             key = fact["path"], fact["row"]
@@ -5267,6 +5291,8 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
                     # Only the balances of a proved deposit turn a flag; anything less leaves it standing.
                     outcomes[key] = ("direction", fact["direction"], fact["basis"], bool(allowed) and fact["flag"] not in allowed,
                                      asked.get(fact["row"]))
+                elif fact["row"] in stepped:
+                    outcomes[key] = "direction", chain, basis, False, TURNED_DOUBT_REASON
                 elif verdict == "rows" and fact["row"] in against and fact.get("witness"):
                     outcomes[key] = ("question", BOOK_CONFLICT)
                 elif (constant or verdict == "mostly") and allowed != {fact["flag"]}:
@@ -5276,7 +5302,7 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
                                      if allowed == {_turned(fact["flag"])} else
                                      ("direction", fact["direction"], fact["basis"], True,
                                       CONSTANT_ROW_REASON if constant else ROW_DOUBT_REASON))
-                elif (verdict in {"stand", "rows"} and (fact.get("reversal") or fact["refund"]) and fact.get("witness")
+                elif (verdict in {"stand", "rows"} and fact.get("reversal") and fact.get("witness")
                       and allowed == {chain} == {_turned(fact["flag"])}):
                     # 出 beside a reversal may name the payment taken back.
                     outcomes[key] = ("direction", chain, basis)
@@ -6463,7 +6489,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
     against_flag, likely = {}, {}
     returned = table_restorations.spread(table_restorations.find(
         once, majorities, paired=paired, fixed=_strict_reach(once, watched), unlocated=unlocated, folded=folded,
-        refused=(*refused, *failed), contradicted=against_flag, answers=answers, likely=likely, no_payment=no_payment), folded)
+        refused=(*refused, *failed), contradicted=against_flag, answers=answers, likely=likely, no_payment=no_payment,
+        stepped=check_region_signs), folded)
     # The balances about a row close over each posting once, however often the table prints it.
     single = (_Ledgers([fact for fact in once if (fact["path"], fact["row"]) in ledgers.line], majorities, owing, constant)
               if folded else ledgers)

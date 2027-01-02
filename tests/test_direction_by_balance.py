@@ -1,8 +1,8 @@
-"""A word for the direction that the balances disprove gives way only with a second sign beside them (2026-12-29).
+"""A word for the direction that the balances disprove gives way, and the row asks (2026-12-29, ruling of 2027-01-02).
 
 A movement of twice the amount, left out just before a row, leaves the same balances as a row whose word is wrong. So
-the balances alone turn no row, however long they close: it counts as written and is asked about. Beside them speaks
-the payment right before the row, both words exchanged in a stretch of rows, or several returns in a row.
+no row is turned in silence. It counts as the balances say where they close on both sides of it only so; with a gap
+right beside it, or more than ten such rows in a book, it counts as written. No text decides.
 """
 
 from decimal import Decimal
@@ -69,7 +69,7 @@ def _judged(moves, *, before=40, after=30, lost=None, dated=False, backwards=Fal
 
 
 OUT_AS_WRITTEN, IN_AS_WRITTEN = ("出", False, False), ("进", False, False)
-TURNED, LIKELY, ASKED = ("进", False, True), ("进", True, True), ("出", True, False)
+LIKELY, ASKED = ("进", True, True), ("出", True, False)
 PAID = ("2030-06-01 09:00:00", B, 250, "出", "出")
 
 
@@ -85,16 +85,15 @@ def test_a_payment_that_comes_back_right_after_counts_as_money_in(party, clock):
     assert _judged([(PAID[0], party, *PAID[2:]), _return(clock, party)]) == [OUT_AS_WRITTEN, LIKELY]
 
 
-def test_only_a_return_by_its_own_word_is_not_asked_about():
-    assert _judged([PAID, _return(text="退款")]) == [OUT_AS_WRITTEN, TURNED]
-    assert _judged([(*PAID, "退款"), _return(text="退款")]) == [OUT_AS_WRITTEN, LIKELY]  # a shop that pays two refunds out
-    for paid_out in ("退货付款", "退款支出", "付退款", "退款转出"):  # a shop's own refund says the word as well
-        assert _judged([PAID, _return(text=paid_out)]) == [OUT_AS_WRITTEN, LIKELY]
-    assert _judged([PAID, _return(text="退款")], before=130, after=10) == [OUT_AS_WRITTEN, LIKELY]
+def test_no_word_for_a_return_makes_it_silent():
+    for text in ("退款", "退货付款", "退款支出", "付退款", "退款转出"):
+        for before, after in ((40, 30), (130, 10)):
+            assert _judged([PAID, _return(text=text)], before=before, after=after) == [OUT_AS_WRITTEN, LIKELY]
+    assert _judged([(*PAID, "退款"), _return(text="退款")]) == [OUT_AS_WRITTEN, LIKELY]
 
 
 def test_a_row_between_payment_and_return_that_names_nobody_asks():
-    assert _judged([(PAID[0], "", *PAID[2:]), ("2030-06-01 09:01:00", "", 40, "出", "出"), _return(party="")])[-1] == ASKED
+    assert _judged([(PAID[0], "", *PAID[2:]), ("2030-06-01 09:01:00", "", 40, "出", "出"), _return(party="")])[-1] == LIKELY
 
 
 def test_two_returns_near_each_other_are_read_together():
@@ -117,35 +116,47 @@ def test_a_fee_comes_back_with_its_payment():
     [_return()],
     [_return(text="退款")],
 ], ids=["over ten minutes", "over ten minutes, a refund by its text", "another party", "a party on one of the two", "another amount", "a row between", "no payment", "only a word"])
-def test_what_the_balances_alone_say_stays_as_written_and_asks(moves):
+def test_what_the_balances_alone_say_counts_so_and_asks(moves):
     *others, last = _judged(moves)
-    assert last == ASKED and others == [OUT_AS_WRITTEN] * len(others)
+    assert last == LIKELY and others == [OUT_AS_WRITTEN] * len(others)
 
 
-@pytest.mark.parametrize("near", [20, 34, 60], ids=["before", "just before", "after"])
-def test_a_row_missing_nearby_keeps_the_row_as_written(near):
-    assert _judged([PAID, _return()], lost={near})[-1] == ASKED
+@pytest.mark.parametrize("gone,expected", [(20, LIKELY), (38, LIKELY), (39, ASKED), (42, ASKED), (43, ASKED), (44, LIKELY)])
+def test_only_a_gap_right_beside_the_row_keeps_it_as_written(gone, expected):
+    """Row 41 came back (rows from 0). The one before it has no step before it where row 39 is missing, and the one after
+    it none after it where row 43 is. A row left out farther away says nothing of this one."""
+    moves = [("2030-06-01 08:00:00", C, 40, "出", "出"), _return("10:04:00")]
+    assert _judged(moves, lost={gone})[-1] == expected
 
 
 def test_a_return_near_the_start_of_a_book_asks():
-    assert _judged([PAID, _return()], before=20)[-1] == ASKED
+    assert _judged([PAID, _return()], before=20)[-1] == LIKELY
 
 
-@pytest.mark.parametrize("before,last", [(130, LIKELY), (90, ASKED)])
-def test_at_the_end_of_a_book_a_longer_stretch_before_it_has_to_close(before, last):
-    assert _judged([PAID, _return()], before=before, after=3)[-1] == last
+@pytest.mark.parametrize("after,last", [(3, LIKELY), (1, LIKELY), (0, ASKED)])
+def test_at_the_end_of_a_book_a_row_has_to_follow(after, last):
+    assert _judged([PAID, _return()], before=90, after=after)[-1] == last
 
 
 def test_a_payment_and_its_return_dated_without_a_time_among_rows_with_one_ask():
     """00:00:00 beside clocks is a day, not a time: how soon the money came back is not known."""
     paid = ("2030-06-01 00:00:00", *PAID[1:])
-    assert _judged([paid, _return("00:00:00")]) == [OUT_AS_WRITTEN, ASKED]
+    assert _judged([paid, _return("00:00:00")]) == [OUT_AS_WRITTEN, LIKELY]
 
 
-def test_the_same_return_again_and_again_is_a_habit_of_the_export():
-    """Pay 250, receive 500, pay 250, day after day, the receipts left out: every second payment would seem to come back."""
-    days = [move for day in range(1, 5) for move in ((f"2030-06-0{day} 09:00:00", B, 250, "出", "出"), _return(day=f"2030-06-0{day}"))]
-    assert _judged(days) == [OUT_AS_WRITTEN, ASKED] * 4
+@pytest.mark.parametrize("count,second", [(4, LIKELY), (10, LIKELY)])
+def test_the_same_return_again_and_again_is_a_habit_of_the_export(count, second):
+    """Pay 250, receive 500, pay 250, day after day, the receipts left out: every second payment seems to come back. They
+    all ask; more than ten of them count as written."""
+    days = [move for day in range(1, count + 1) for move in ((f"2030-06-{day:02d} 09:00:00", B, 250, "出", "出"), _return(day=f"2030-06-{day:02d}"))]
+    judged = _judged(days)
+    assert judged[::2] == [OUT_AS_WRITTEN] * count and judged[1::2] == [second] * count
+
+
+def test_more_than_ten_returns_stay_as_written_with_one_question():
+    days = [move for day in range(1, 12) for move in ((f"2030-06-{day:02d} 09:00:00", B, 250, "出", "出"), _return(day=f"2030-06-{day:02d}"))]
+    judged = _judged(days)
+    assert {(way, turned) for way, _, turned in judged} == {("出", False)} and sum(asks for _, asks, _ in judged) == 1
 
 
 def _again(clock, word="出", way="出", text="转账"):
@@ -169,22 +180,22 @@ def test_a_payment_made_again_about_its_return_leaves_the_return_its_way(moves, 
     assert judged == [(row[4], False, False) for place, row in enumerate(moves) if place != at]
 
 
-def test_a_round_again_with_a_word_for_the_return_is_not_asked_about():
+def test_a_round_again_with_a_word_for_the_return_is_asked_about_too():
     moves = [PAID, _return(text="退款"), _again("09:04:37"), _again("09:09:00", "进", "进", "退款")]
-    assert _judged(moves) == [OUT_AS_WRITTEN, TURNED, OUT_AS_WRITTEN, IN_AS_WRITTEN]
+    assert _judged(moves) == [OUT_AS_WRITTEN, LIKELY, OUT_AS_WRITTEN, IN_AS_WRITTEN]
 
 
 @pytest.mark.parametrize("moves,stays", [
-    ([PAID, _return(), _again("09:04:37"), _return("09:09:00")], [ASKED, ASKED]),
+    ([PAID, _return(), _again("09:04:37"), _return("09:09:00")], [LIKELY, LIKELY]),
     ([PAID, _again("09:00:30"), _again("09:04:00"), _again("09:05:00", "进", "进")], []),
     ([PAID, _again("09:00:30"), _again("09:00:30"), _again("09:01:00", "进", "进")], []),
     ([PAID, _again("09:04:00", "进", "进"), _again("09:04:37"), _again("09:09:00", "进", "进")], []),
-    ([PAID, _again("09:01:00", "进", "进"), _again("09:02:00"), _return("09:40:00")], [ASKED]),
+    ([PAID, _again("09:01:00", "进", "进"), _again("09:02:00"), _return("09:40:00")], [LIKELY]),
 ], ids=["two equal returns", "a third payment", "two in one second", "two rounds as written", "a return long after"])
-def test_like_rounds_that_prove_no_wrong_word_stay_as_written(moves, stays):
+def test_only_the_wrong_word_among_like_rounds_gives_way(moves, stays):
     judged = _judged(moves)
     assert [row for row in judged if row[1] or row[2]] == stays
-    assert [row[0] for row in judged] == [move[3] == "进" and "进" or "出" for move in moves]
+    assert [row[0] for row in judged] == [move[4] for move in moves]
 
 
 @pytest.mark.parametrize("run_on", [True, False], ids=["one row again", "two rows again"])
@@ -233,10 +244,7 @@ def test_like_rounds_at_random_turn_no_right_word_unasked():
 
 def test_an_account_that_passes_a_receipt_on_in_halves_asks():
     halves = [("2030-06-02 09:00:00", C, 500, "进", "进"), ("2030-06-02 09:05:00", B, 250, "出", "出"), ("2030-06-02 09:09:00", B, 250, "出", "出")]
-    assert _judged([PAID, _return(), *halves])[1] == ASKED
-    for run in (_exchanged(5, (45, 250, 1200, 77, 610)), _three("退款")):
-        judged = _judged([*halves, *((f"2030-06-1{n} 09:00:00", *row[1:]) for n, row in enumerate(run))])
-        assert [(asks, turned) for _, asks, turned in judged] == [(False, False)] * 3 + [(True, False)] * len(run)
+    assert _judged([PAID, _return(), *halves])[1] == LIKELY
 
 
 # ------------------------------------------------------------------ both words exchanged
@@ -246,14 +254,14 @@ def _exchanged(count, amounts=(300, 45, 1200, 77, 610, 18), start=1):
 
 
 def test_a_stretch_with_both_words_exchanged_counts_as_the_balances_say():
-    turned = {"出": ("进", False, True), "进": ("出", False, True)}
-    for after in (30, 0):
+    turned = {"出": ("进", True, True), "进": ("出", True, True)}
+    for after in (30, 0):    # at the end of the book as well: the stretch is its own second sign
         assert _judged(_exchanged(6), before=130, after=after) == [turned[word] for *_, word, _ in _exchanged(6)]
 
 
 @pytest.mark.parametrize("moves", [_exchanged(3), _exchanged(6, (300, 45))], ids=["three rows", "two amounts"])
 def test_a_short_or_uniform_stretch_asks(moves):
-    assert all(asks and not turned for _, asks, turned in _judged(moves))
+    assert _judged(moves) == [(way, True, True) for *_, way in moves]
 
 
 def test_a_book_whose_balance_is_a_debt_keeps_its_words():
@@ -292,22 +300,18 @@ def _three(text="转账"):
     return [_return(f"09:0{n}:00", party, amount, text) for n, party, amount in ((3, B, 250), (4, C, 70), (5, D, 1900))]
 
 
-def test_returns_in_a_row_need_one_payment_or_a_word_on_each():
-    assert _judged([PAID, *_three()]) == [OUT_AS_WRITTEN] + [TURNED] * 3
-    assert _judged(_three("退款")) == [TURNED] * 3
-    assert _judged(_three()) == _judged(_three("退货付款")) == [ASKED] * 3
-    assert _judged([*_three("退款")[:2], *_three()[2:]]) == [ASKED] * 3
-    twice = _three("退款")
-    assert _judged([twice[0], (twice[1][0], *twice[0][1:]), twice[2]]) == [TURNED] * 3
-    assert _judged([(row[0], *twice[0][1:]) for row in twice]) == [ASKED] * 3  # one amount, three times
+def test_returns_in_a_row_count_so_and_each_asks():
+    assert _judged([PAID, *_three()]) == [OUT_AS_WRITTEN] + [LIKELY] * 3
+    for text in ("退款", "转账", "退货付款"):
+        assert _judged(_three(text)) == [LIKELY] * 3
 
 
 # ------------------------------------------------------------------ how the file is written
 
 def _shapes():
     return {"came back": ([PAID, _return()], [OUT_AS_WRITTEN, LIKELY]),
-            "with its word": ([PAID, _return(text="退款")], [OUT_AS_WRITTEN, TURNED]),
-            "exchanged": (_exchanged(5), [("进" if n % 2 else "出", False, True) for n in range(5)]),
+            "with its word": ([PAID, _return(text="退款")], [OUT_AS_WRITTEN, LIKELY]),
+            "exchanged": (_exchanged(5), [("进" if n % 2 else "出", True, True) for n in range(5)]),
             "in a row": (_three("退款"), None)}
 
 
@@ -323,12 +327,14 @@ def test_a_file_without_a_time_of_day_never_turns_a_row_silently_for_its_payment
     """Nothing says how soon the money came back, and the rows of a day may stand in any order."""
     moves, _ = _shapes()[shape]
     judged = _judged(moves, dated=True, backwards=backwards)
-    assert not any(turned for *_, turned in judged)
+    assert all(asks for _, asks, turned in judged if turned)
+    assert [way for way, *_ in judged] == [move[4] for move in moves]
     assert [asks for _, asks, _ in judged] == [word != way for *_, word, way in (move[:5] for move in moves)]
 
 
 def test_rows_of_one_second_say_the_same_in_every_order():
-    """Two rows of a stretch with both words exchanged share a second. Where that second closes in two ways, nothing is turned."""
+    """Two rows of a stretch with both words exchanged share a second. Each row of it that closes only the other way in
+    every order is turned, and asks."""
     def told(moves, order):
         judged = _judged([moves[n] for n in order], real=moves)
         return [judged[order.index(n)] for n in range(len(moves))]
@@ -336,19 +342,20 @@ def test_rows_of_one_second_say_the_same_in_every_order():
     clear[2] = (clear[1][0], *clear[2][1:])
     both = [_exchanged(2)[0], *(("2030-06-01 09:30:00", party, 10, word, way) for party, word, way in ((B, "出", "进"), (C, "出", "进"), (D, "进", "出"))),
             *_exchanged(6)[3:]]
-    for moves, turns in ((clear, True), (both, False)):
+    for moves in (clear, both):
         start = next(n for n, move in enumerate(moves) if move[0] == moves[n + 1][0])
         size = sum(move[0] == moves[start][0] for move in moves)
         [first, *others] = [told(moves, [*range(start), *middle, *range(start + size, len(moves))])
                             for middle in permutations(range(start, start + size))]
         assert all(other == first for other in others)
-        assert all(turned == turns for *_, turned in first) and sum(asks for _, asks, _ in first) == (0 if turns else 5), first
+        # Of the two alike in one second, one may have moved as written: it does not ask.
+        assert sum(asks for _, asks, _ in first) == len(first) - (moves is both), first
 
 
 # ------------------------------------------------------------------ what is no wrong word
 
-def test_no_payment_is_lost_where_rows_are_left_out_at_random():
-    """Books in which every word is right, some rows left out: whatever the balances then seem to say, no row is turned."""
+def test_no_payment_is_turned_in_silence_where_rows_are_left_out_at_random():
+    """Books in which every word is right, some rows left out: a row the balances then seem to turn asks."""
     for seed in range(12):
         chance = random.Random(seed)
         moves = [(f"2030-06-{1 + n // 12:02d} {8 + n % 12:02d}:{chance.choice((0, 3)):02d}:00", chance.choice((B, C)), chance.choice((50, 100, 200, 400)),
@@ -357,7 +364,8 @@ def test_no_payment_is_lost_where_rows_are_left_out_at_random():
         head, level = _book(40)
         rows, _ = _moved(level, moves)
         table = [row for n, row in enumerate([*head, *rows]) if n not in gone]
-        assert not any(details.get("direction_basis") == "source_running_balance" for *_, details in _parse(table).values()), seed
+        assert all(details.get("amount_sign_question") for *_, details in _parse(table).values()
+                   if details.get("direction_basis") == "source_running_balance"), seed
 
 
 # ------------------------------------------------------------------ in a case
@@ -367,7 +375,7 @@ def _file(moves, *, after=30, since=0):
     head, level = _book(40)
     rows, level = _moved(level, moves)
     tail, _ = _book(after, month=7)
-    shift = level - (Decimal(tail[0][5]) - Decimal(tail[0][3]) * (1 if tail[0][4] == "进" else -1))
+    shift = level - (Decimal(tail[0][5]) - Decimal(tail[0][3]) * (1 if tail[0][4] == "进" else -1)) if tail else 0
     tail = [[*row[:5], f"{Decimal(row[5]) + shift:.2f}", *row[6:]] for row in tail]
     return _csv(HEADERS, [*head, *rows, *tail][since:]), [len(head) - since + 2 + n for n in range(len(moves))]
 
@@ -386,9 +394,7 @@ def _open(case):
 @pytest.mark.parametrize("first,second", [("a.csv", "b.csv"), ("b.csv", "a.csv")])
 @pytest.mark.parametrize("text,since,number", [("转账", 10, True), ("转账", 30, True), ("退款", 40, True), ("转账", 10, False), ("转账", 40, False)])
 def test_a_turned_row_counts_once_beside_a_second_statement(client, database, make_case, text, since, number, first, second):
-    """b.csv begins at row ``since`` of a.csv. From the 30th on too little of it stands before the row to turn it there: the
-    file that proves it decides, whichever comes first. Without a number the file that stands first decides, and the
-    row of the other waits (``balanced_otherwise``)."""
+    """b.csv begins at row ``since`` of a.csv. Each file turns the row by its own balances, and it counts once."""
     moves = [PAID, _return(text=text)]
     bodies = {"a.csv": _file(moves)[0], "b.csv": _file(moves, after=60, since=since)[0]}
     if not number:
@@ -396,11 +402,7 @@ def test_a_turned_row_counts_once_beside_a_second_statement(client, database, ma
     case, held, standing = int(make_case("SYN 退回")), {}, []
 
     def right():
-        """The return counts as money in where a file that proves it decides, and else as written: never twice."""
-        proves = [name == "a.csv" or since < 25 for name in standing]
-        came_back = any(proves) if number else proves[0]
-        assert _counted(client, database, case) == [not came_back, True], standing
-        assert came_back and text == "退款" and since < 25 or _open(case) or standing == ["a.csv"] and text == "退款"
+        assert _counted(client, database, case) == [False, True] and _open(case), standing
 
     def load(name):
         held[name] = register(client, case, (name, bodies[name]))
@@ -415,16 +417,34 @@ def test_a_turned_row_counts_once_beside_a_second_statement(client, database, ma
         load(name)
 
 
-@pytest.mark.parametrize("since,way", [(0, "out"), (40, "in")], ids=["was turned", "was asked"])
-def test_what_the_user_says_of_the_row_stands_before_the_balances(client, database, make_case, since, way):
+@pytest.mark.parametrize("numbers", [True, False])
+@pytest.mark.parametrize("first", ["long", "short"])
+def test_a_file_that_ends_at_the_row_never_counts_it_twice(client, database, make_case, first, numbers):
+    """Nothing follows the row in the short file, which so reads it as written, and asks."""
+    bodies = {"long": _file([PAID, _return()])[0], "short": _file([PAID, _return()], after=0)[0]}
+    if not numbers:
+        bodies = {name: re.sub(rb"SYN-X[-0-9]+", b"", body) for name, body in bodies.items()}
+    case = int(make_case("SYN 两份"))
+    for name in sorted(bodies, key=lambda name: name != first):
+        register(client, case, (f"{name}.csv", bodies[name]))
+        out, paid = _counted(client, database, case)
+        assert paid and _open(case)
+    assert out is (first == "short" and not numbers)
+
+
+@pytest.mark.parametrize("since,after,way", [(0, 30, "out"), (40, 30, "out"), (0, 0, "in")], ids=["was turned", "turned in a short file", "was as written"])
+def test_what_the_user_says_of_the_row_stands_before_the_balances(client, database, make_case, since, after, way):
     moves = [PAID, _return()]
-    body, at = _file(moves, since=since)
+    body, at = _file(moves, since=since, after=after)
     case = int(make_case("SYN 退回，已答"))
     register(client, case, ("a.csv", body))
     said = [way == "out", True]
     assert _counted(client, database, case) == [not said[0], True] and _open(case) == 1
     settle(client, database, case, way, row=at[1])
     assert _counted(client, database, case) == said and _open(case) == 0
+    settle(client, database, case, None, row=at[1])    # taken back
+    assert _counted(client, database, case) == [not said[0], True] and _open(case) == 1
+    settle(client, database, case, way, row=at[1])
     # Another file of the account changes nothing that was said; its own print asks for itself.
     register(client, case, ("b.csv", _file(moves, after=60, since=5)[0]))
     assert _counted(client, database, case) == said and _open(case) == 1

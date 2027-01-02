@@ -82,6 +82,9 @@ def test_withdrawal_replays_the_same_registration_only_with_its_original(client,
     assert outcome.raise_for_status().json()["import_again"] == {"filenames": ["b.csv"]}
     _check(client, database, archived, None)
     assert unjudged(client, archived) == (1, [("b.csv", "source_judged_beside_withdrawn")])
+    # A package says so too: the restored case cannot judge the file again either.
+    _, again = export_import(client, archived)
+    assert unjudged(client, again) == unjudged(client, archived)
     _check(client, database, case, "in", [reverted])
 
 

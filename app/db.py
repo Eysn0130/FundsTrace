@@ -404,6 +404,11 @@ def headroom_bytes(current, *, used=0, growth=None):
     return max(current, min(share, HEADROOM_CAP, reachable))
 
 
+def headroom_offer():
+    """The budget a long write that has the local models make way would get now, without borrowing it."""
+    return headroom_bytes(_memory_limit or _engine_memory or 0, used=0, growth=_write_growth())
+
+
 def _limit_text(c):
     return c.execute("select current_setting('memory_limit')").fetchone()[0]
 
@@ -1333,7 +1338,8 @@ alter table ledger_leg_folds add column if not exists beside bigint;
 -- (standing_ledger_identities, standing_ledger_leg_folds), and print is the digest
 -- of those records that tells (account_identity._print). A write that touches
 -- none leaves them standing with recheck 'pending' until the read, or the
--- reason ('memory', 'failed') that read did not complete.
+-- reason ('memory', 'failed') that read did not complete ('memory@<bytes>': the
+-- budget it ran under).
 create table if not exists ledger_identity_state (
     case_id integer primary key, policy varchar not null
 );
@@ -2234,7 +2240,11 @@ def con():
                 raise
             _start_ckpt()
             _read_ready = (_con, DB_PATH)
-        written = getattr(_transaction_state, "as_written", None)
+        written, kept = getattr(_transaction_state, "as_written", None), getattr(_transaction_state, "kept", None)
+        if kept is not None and kept._shared is _con:
+            if written is None:
+                return kept
+            kept.forget()  # What passes by it from here on could write unseen.
         return written if written is not None and written._shared is _con else _con
 
 
@@ -2261,6 +2271,10 @@ def insert_dataframe(table, df, columns):
                      ["_funds_trace_insert_frame"]).fetchone():
             raise ValueError("Bulk scan name is already in use")
         _funds_trace_insert_frame = df[columns]
+        if c is getattr(_transaction_state, "kept", None):
+            # The frame is found only from here, not through the rebuild's stand-in for the connection.
+            c.forget(None if "." in table or '"' in table else table.lower())
+            c = c._shared
         c.execute(f"insert into {table} ({cols}) select {cols} from _funds_trace_insert_frame")
 
 

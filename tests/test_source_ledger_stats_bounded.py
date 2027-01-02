@@ -440,10 +440,15 @@ def test_small_visible_selection_does_not_materialize_the_full_wide_book():
         conn.execute("create table flow_source_card_projection(case_id integer, flow_id bigint, self_card varchar)")
         conn.execute("create table resolved_endpoints(case_id integer, flow_id bigint, role varchar, entity_id varchar)")
         conn.execute("create table case_reversals(case_id integer, flow_id bigint, paired boolean)")
+        conn.execute("create table assumed_currencies(case_id integer, flow_id bigint, currency varchar, settled boolean, file varchar)")
+        conn.execute("create table lent_currencies(case_id integer, flow_id bigint, currency varchar)")
         conn.execute(counterparty_copies.SCHEMA)
         conn.execute("create table account_spellings(case_id integer, raw varchar, account varchar)")
         conn.execute("create table flow_sources(case_id integer, flow_id bigint, source_id varchar, source_row bigint)")
-        conn.execute("create table import_records(case_id integer, source_id varchar, record_no bigint, member_path varchar)")
+        conn.execute("create table import_records(case_id integer, source_id varchar, record_no bigint, member_path varchar, disposition varchar, source_row bigint, details_json varchar)")
+        conn.execute("create table import_sources(case_id integer, source_id varchar)")
+        conn.execute("create table import_source_operations(case_id integer, source_id varchar, batch_id varchar, active boolean)")
+        conn.execute("create table batches(case_id integer, id varchar)")
         source_ledger.install_visible_view(conn, """select f.*,c.self_card self_source_card from source_effective_flows f
             left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id""")
         rows = conn.execute("""select id, source_counter_account, length(payload) from effective_visible_flows

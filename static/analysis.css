@@ -119,6 +119,7 @@ body.analysis-workspace { height: 100dvh; background: var(--surface-raised); }
 .analysis-path-table .analysis-segment-times { width: 34%; }
 .analysis-table .analysis-pair > .mono { min-width: 124px; }
 .analysis-path-leg { display: block; overflow-wrap: anywhere; text-wrap: pretty; }
+.analysis-table td > strong { color: var(--state-warning); font-size: var(--font-size-meta); }
 .analysis-table .mono, .analysis-table .hint { color: var(--muted); font-size: var(--font-size-meta); }
 #results[data-algorithm="outliers"] .analysis-table { min-width: 514px; }
 #results[data-algorithm="outliers"] .analysis-table :is(td,th):last-child { text-align: right; }

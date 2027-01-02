@@ -215,3 +215,43 @@ def test_declining_a_middle_batch_keeps_the_last_claim_and_calendar():
     assert actual == expected
     assert declined and not actual["rows"]
     assert "unknown_unit" in {r["reason_code"] for r in actual["records"]}
+
+
+def test_a_long_serial_number_is_silent_only_where_no_test_finds_a_unit_in_it():
+    """Serial numbers are passed over unread, whatever noughts they write; a unit's word or a round factor never is."""
+    import random
+    chance = random.Random(131)
+    parts = ("usd", "cny", "rmb", "k", "mm", "mn", "in", "x", "1000", "000", "1000000", "unit", "amount", "currency", "scaled", "denominat",
+             "thousand", "million", "cents", "fee", "balance", "SYN", "B", "2031", "100000000", "3w")
+    taken = 0
+    with structure.reading(True), unit_statement_reading.reading(True), statement_evidence.reading(True):
+        for _ in range(12000):
+            code = "".join(chance.choice(parts) + chance.choice(("", "", "-")) for _ in range(chance.randint(1, 4))) + "".join(
+                chance.choice("0000123") for _ in range(chance.choice((0, 3, 8, 12))))
+            code = code.upper() if chance.random() < .3 else code
+            if captions._SERIAL.fullmatch(code):
+                taken += 1
+                assert not captions._caption_cue(code) and not units.declaration_cue(code) and not captions.unread_beside((code,), ()), code
+    assert taken > 1000
+    for text in ("x1000000", "USD1000", "CNY1000000", "SYN-USD10,000", "unit-100000000", "AMOUNT-00000000", "金额00000000", "SYN-1000"):
+        assert not captions._SERIAL.fullmatch(text), text
+    assert captions._SERIAL.fullmatch("SYN-B-000000767") and captions._SERIAL.fullmatch("ABCD0000000001")
+
+
+def test_a_column_beside_the_table_is_found_in_rows_shorter_and_longer_than_the_heading(monkeypatch):
+    """_beside asks whether a column writes anything: once it does, later rows are not looked through again."""
+    looked = []
+    present = table._cell_present
+    monkeypatch.setattr(table, "_cell_present", lambda cell: looked.append(cell) or present(cell))
+    heading = ["交易时间", "本方账号", "交易金额"]
+    full = ["2032-02-29 08:00:00", "8700000000000001", "12.50"]
+    asked = lambda rows: table._beside(list(enumerate(rows, 2)), heading, {0, 1, 2}, {0, 1, 2}, {1})
+    assert asked([full[:2], full, full[:1]]) == {} and not looked
+    assert asked([full[:2], [*full, ""], [*full, "", ""]]) == {}
+    looked.clear()
+    assert asked([full[:2], [*full, "甲", "乙"], *([*full, "丙", "丁"] for _ in range(50))]) == {}
+    assert looked == ["甲", "乙"]
+    # A second payment beside the first, in rows longer than the heading, with a short and a plain row among them.
+    beside = ["2032-02-29 09:00:00", "8700000000000002", "13.50"]
+    rows = [full[:2], *([*full, "", *beside] for _ in range(6)), full]
+    assert asked(rows) == {line: (4, 6) for line in range(3, 9)}

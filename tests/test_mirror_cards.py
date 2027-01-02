@@ -931,6 +931,11 @@ def test_the_listed_cards_take_the_room_the_package_leaves_and_stop_no_export(cl
     register(client, cid, _sheet(A, CA, ("10:00:00", "出", "6222000988880000", "", 500)))
     db.x("""insert into restored_own_cards select ?,'SYN' || repeat('合成',28) || lpad(i::varchar,5,'0'),
         '6222' || lpad(i::varchar,15,'0') from range(10000) r(i)""", [cid])
+    # Of files an earlier package brought without their cells; what the cells of a file say travels with them.
+    db.x("delete from import_identity_cells where case_id=?", [cid])
+    db.x("insert into restored_own_cards values (?,?,'6222000988880000')", [cid, B])
+    with db.transaction():
+        mirror_pairs.rebuild(cid)
     content, restored = export_import(client, cid)
     kept = package_meta(content)[0]["listed_own_cards"]
     assert [B, "6222000988880000"] in kept[:2] and 1000 < len(kept) < 10000

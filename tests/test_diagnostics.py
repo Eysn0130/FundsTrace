@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import shutil
 import os
 from pathlib import Path
 import subprocess
@@ -185,7 +186,7 @@ def test_an_interrupted_import_is_recorded_with_its_stage_at_startup_recovery(da
     database.x("update import_sessions set stage='parsing',owner_token='synthetic-other-owner' where import_id=?",
                [preview["import_id"]])
     assert imports.recover_interrupted()["recovered"] == 1
-    assert [(item["event"], item["import_id"], item["stage"]) for item in records()] == [
+    assert [(item["event"], item["import_id"], item["stage"]) for item in records() if item["event"] != "import_rows_read"] == [
         ("import_interrupted", preview["import_id"], "parsing")]
 
 
@@ -224,7 +225,7 @@ def test_the_file_rotates_and_a_failed_write_changes_nothing(database, monkeypat
 def test_an_import_still_fails_cleanly_when_the_record_cannot_be_written(database, make_case, monkeypatch):
     cid = make_case()
     preview = upload(cid)
-    diagnostics.path().parent.parent.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(diagnostics.path().parent)  # The preview left its counts there.
     diagnostics.path().parent.write_text("a plain file where the directory belongs")
 
     def fail(*args, **kwargs):
