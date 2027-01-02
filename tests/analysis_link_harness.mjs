@@ -314,6 +314,23 @@ test('a data revision speaks of an old result only when one is on the page', asy
   }
 });
 
+test('a run cut off by a data revision is said on the page, first run or repeated', async () => {
+  for (const repeated of [false, true]) {
+    const h = await linkedHarness(); await h.algorithms(['cycles']); const pending = deferred();
+    h.network(path => path === '/api/analysis/run' ? result('EARLIER-RESULT') : { flows: 4, accounts: 3 });
+    if (repeated) await h.run('run()');
+    h.network(path => path === '/api/analysis/run' ? pending.promise : { flows: 4, accounts: 3 });
+    const running = h.run('run()'); await flush();
+    assert.match(h.element('results').textContent, /正在分析/);
+    await h.bind('1', 1, { revision: 1 }); await h.ready();
+    pending.resolve(result('CUT-OFF-RESULT')); await running; await flush();
+    const page = h.element('results').textContent;
+    assert.match(page, /本次分析已中断/); assert.match(page, /请重新运行/);
+    assert.doesNotMatch(page, /正在分析|CUT-OFF-RESULT|EARLIER-RESULT/);
+    assert.equal(h.element('btnReport').disabled, true);
+  }
+});
+
 test('data revisions revoke completed-result actions without automatically rerunning analysis', async () => {
   const h = await linkedHarness(); await h.algorithms(['cycles']);
   h.network(path => path === '/api/analysis/run' ? result('HISTORICAL-RESULT') : { flows: 4, accounts: 3 });

@@ -86,7 +86,10 @@
     analysisRequest++;statsRequest++;resultRevision++;
     const shown=lastRun||lastResults;
     lastRun=lastResults=null;reportPending=false;
-    if(analysisPhase==='running') $('#pbar').hidden=true;
+    if(analysisPhase==='running') {
+      // The run has cleared the page before it started, so nothing else would say that it was cut off.
+      $('#pbar').hidden=true;clearResults('案件数据已更新，本次分析已中断','参数已保留，请重新运行');
+    }
     setAnalysisPhase('ready');
     // Without a result on the page there is no old one to speak of; an earlier notice stays.
     if(shown) $('#resultScope').textContent='案件数据已更新 · 原结果为历史快照，请重新运行';
