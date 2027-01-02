@@ -452,9 +452,24 @@ def page_witnesses(facts, unavailable, bounds, plan):
     return approved
 
 
-def _only_payment_before(facts, unavailable, page_pairs):
+def _came_back(rows, paid, back):
+    """Whether the printed balances of the own account prove that ``back`` returned ``paid``: after it the account holds
+    what it held before the payment, less what every row between them moved. ``rows``: all the rows of that account."""
+    first, last = (paid["trade_time"], paid["position"]), (back["trade_time"], back["position"])
+    if None in (paid["balance"], back["balance"]) or first >= last:
+        return False
+
+    def moved(row):
+        return -row["amount"] if row["payer_account"] == row["self_account"] else row["amount"]
+    between = [row for row in rows if first < (row["trade_time"], row["position"]) < last]
+    return all(row["clear"] for row in between) and paid["balance"] + sum(map(moved, between)) - moved(paid) == back["balance"]
+
+
+def _only_payment_before(facts, unavailable, plan):
     """Pairs of a table of one's own account that bears no numbers: a minus that says 冲正 and copies the ends of the one
-    payment of its amount between the two before it. Nothing else in the table may be what it takes back."""
+    payment of its amount between the two before it. Nothing else in the table may be what it takes back, and the
+    balances must show that the money came back: without them another file may hold a better payment, and the same words
+    may stand on money that went out once more. Both then count, and the reversal asks (rulings of 2027-01-02)."""
     found, by_place, by_amount = {}, {(e.path, e.row): e for e in facts}, defaultdict(list)
     for entry in facts:
         by_amount[entry.path, entry.currency, entry.amount].append(entry)
@@ -467,7 +482,20 @@ def _only_payment_before(facts, unavailable, page_pairs):
                 alike[0].ends == entry.ends and all(map(whole, entry.ends)) and alike[0].time <= entry.time
                 and sign._apart(alike[0], entry) <= sign.ADJACENT_DAYS):
             found[place] = partner
-    return found
+    if not found:
+        return found
+    paths, numbers, books, rows = {path for path, _ in found}, {}, defaultdict(list), {}
+    for record in plan["records"]:
+        if record["member_path"] in paths:
+            numbers[record["record_no"]] = record["member_path"], record["source_row"]
+    for flow in plan["rows"]:
+        if (place := numbers.get(flow["_source_row"])) and flow["self_account"] and flow["trade_time"]:
+            row = rows[place] = {**flow, "position": place[1], "clear": (entry := by_place.get(place)) is not None and not entry.waits
+                                 and not entry.failed and not entry.reversal and not entry.negative}
+            books[place[0], flow["self_account"], flow["currency"]].append(row)
+    return {(path, at): partner for (path, at), partner in found.items()
+            if (back := rows.get((path, at))) and (paid := rows.get((path, partner))) and paid["self_account"] == back["self_account"]
+            and _came_back(books[path, back["self_account"], back["currency"]], paid, back)}
 
 
 def resolve(facts, unavailable, plan, *, page_pairs=None):
@@ -482,7 +510,7 @@ def resolve(facts, unavailable, plan, *, page_pairs=None):
     records = {r["record_no"]: r for r in plan["records"] if r["member_path"] in paths}
     scoped = {r["member_path"] for r in records.values() if sign.ENDS_BOOK in r["details"]}
     result = sign.two_ended([e for e in facts if e.path not in scoped], unavailable) or {"direction": {}, "marks": {}}
-    unnumbered = _only_payment_before([e for e in facts if e.path in scoped], unavailable, page_pairs)
+    unnumbered = _only_payment_before([e for e in facts if e.path in scoped], unavailable, plan)
     # In a bare table F69 also has local-only rules (a copied flag, a
     # minus, a nearest payment, a sole open state or a date). Only the
     # affirmative, numbered reciprocal case can supply a portable proof.

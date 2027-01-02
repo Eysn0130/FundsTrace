@@ -1758,9 +1758,12 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
                     if flow in issued:
                         issued[flow].append(numbers(taker))
         edges, reasons, wrote = {}, {}, {pos: {**_written(by_position[pos], still), **owns(pos)} for pos in positions}
-        waiting = set()
+        waiting, returns = set(), set()
         for pos in sorted(positions):
             for flow in sorted(found[pos]):
+                if flow in texts and _payment_and_return(by_position[pos], priors[flow]):
+                    returns.add(pos)
+                    continue
                 if flow not in texts or flow in claimed:
                     continue
                 reason = _reason(wrote[pos], [written for *_, written in stating[flow]], numbers(pos), issued[flow], clocks[pos] is not None and flow not in minutes, lambda pos=pos: doubt.turned(pos))
@@ -1772,7 +1775,8 @@ def _by_facts(case, plan, found, settled, by_position, incoming, numbers, file_o
             # What a balance alone tells here a later file may take back: the row is counted on its own, and
             # ``same_side_pairs._numbers_apart`` reads from the whole case whether the two are one. Beside a posting booked
             # with a balance that stands still it could not: the balance another print gave it tells here.
-            if pos in waiting and not any((pos, flow) in reasons for flow in found[pos]):
+            # So is a payment beside its return: two postings, of which ``case_reversals`` reads whether they leave.
+            if pos in waiting | returns and not any((pos, flow) in reasons for flow in found[pos]):
                 parted[pos] = None
             # Two numbers of one kind are two postings until something else proves them one: both count, and are asked.
             met = [flow for flow in found[pos] if flow in texts and flow not in claimed]
@@ -2033,7 +2037,7 @@ def registered(case, waiting, by_position, incoming, history, numbers, stored, p
         for entry in history[overlap._key(row)]:
             entries[entry[0]].append(entry)
         timed = second(row, plan["records"][pos - 1]["details"]) is not None
-        entries = {flow: prints for flow, prints in entries.items() if told(pos, prints)}
+        entries = {flow: prints for flow, prints in entries.items() if told(pos, prints) and not _payment_and_return(row, prints[0][1])}
         same = printed_again(
             row, {flow: overlap.as_written(prints[0][1]) for flow, prints in entries.items()},
             [other for other in incoming.get(overlap._key(row), ()) if other["_source_row"] != pos], order,
@@ -2042,6 +2046,17 @@ def registered(case, waiting, by_position, incoming, history, numbers, stored, p
         if same:
             found[pos] = same[0], _NOTES[same[1]]
     return found
+
+
+def _payment_and_return(row, prior):
+    """Whether the texts make one of two rows the reversal and the other the payment it takes back: one names a reversal, the
+    other's summary says something else, and no balance but 0 stands beside them (rulings of 2026-12-30 and 2027-01-02). A bank may
+    print both under one number, moment and side. With a balance printed alike they are two prints of one row."""
+    if row.get("balance") and prior.get("balance") or not (row.get("summary") and prior.get("summary")):
+        return False
+    one, other = (any(sign.reversal(text, later=True) or sign.offset(text, later=True) for text in (each["summary"], each.get("channel")) if text)
+                  for each in (row, prior))
+    return one != other
 
 
 def _sure(row):

@@ -281,13 +281,21 @@ def unread_beside(row, below=()):
     return None
 
 
+def _by_text(known, read):
+    """``read`` of a cell, from ``known`` for a plain text alone: 1, True and 1.0 are one key, and a typed cell is no text."""
+    return lambda cell: known(cell) if type(cell) is str else read(cell)
+
+
 def unread_lines(rows, header_rows=()):
     """(line, unit, text) of the first line of a sheet, no payment and no heading, that ``unread_beside`` finds, or None."""
+    # Names, accounts and remarks return on row after row: each text is read once, and forgotten with this search.
+    once = lambda read: _by_text(functools.lru_cache(maxsize=16384)(read), read)
+    may = once(lambda cell: isinstance(text := source._raw(cell), str) and bool(_MAY.search(unicodedata.normalize("NFKC", text))))
+    timed, money = once(lambda cell: source._time(cell) is not None), once(source._money_cell)
     for number, row, check in scan_rows(rows, _may_caption, lookahead=3):
-        if not row or number in header_rows or not check or not any(
-                isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row):
+        if not row or number in header_rows or not check or not any(map(may, row)):
             continue
-        if any(source._time(cell) is not None for cell in row) and any(source._money_cell(cell) for cell in row if source._time(cell) is None):
+        if any(map(timed, row)) and any(money(cell) for cell in row if not timed(cell)):
             continue
         below = next((rows[at] for at in range(number, min(number + 3, len(rows))) if any(source._text(cell) for cell in rows[at] or ())), ())
         if found := unread_beside(row, below):
@@ -431,6 +439,9 @@ _SERIAL = re.compile(r"(?!(?i:.*(?:unit|amount|currency|denominat|scale|thousand
 _PLAIN_FIGURES = re.compile(r"[0-9.,:/+ -]*|[0-9]*[A-Za-z]{1,3}(?:-[0-9]+|[0-9]{8,})|" + _SERIAL.pattern)
 
 
+_TEXT_ONLY = frozenset((str,))
+
+
 def scan_rows(rows, possible, *, restricted=False, lookahead=0):
     """Yield physical lines and whether they need the positional reading.
 
@@ -462,7 +473,7 @@ def scan_rows(rows, possible, *, restricted=False, lookahead=0):
                 silent = None
         # Check the actual cells again. A replacement or a str subclass
         # cannot borrow a negative from the row that occupied this position.
-        check = silent is None or type(row) is not list or any(type(v) is not str or v not in silent for v in row)
+        check = silent is None or type(row) is not list or not _TEXT_ONLY.issuperset(map(type, row)) or not silent.issuperset(row)
         yield number, row, check
 
 
