@@ -2,7 +2,7 @@
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import time
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -68,6 +68,7 @@ _first_grant = ContextVar("first_grant", default=None)
 
 # Where a caller keeps the first answers of a question it may have to ask again (`keeping_first_answers`).
 _kept_first = ContextVar("kept_first", default=None)
+_paired_validation = ContextVar("paired_validation", default=None)
 
 
 def _choice_questions(question, options):
@@ -118,6 +119,10 @@ class _FirstPair:
     receipts: Mapping | None
     request: bytes
     responses: Mapping
+    # The queue's own store is also the ticket identity. A copied dictionary
+    # or a pair moved to a different revision cannot vouch for these answers.
+    owner: dict | None = field(compare=False)
+    key: tuple | None
 
 
 @dataclass(repr=False)
@@ -125,6 +130,8 @@ class _FirstReview:
     """A resumed ticket gets a fresh lease and must complete its own blind turn."""
     pair: _FirstPair
     active: Callable | None
+    ticket: "_FirstTicket | None"
+    original: _FirstPair
     blind: object = None
 
 
@@ -151,7 +158,57 @@ def _checked_response(tag, value, options):
     if (not isinstance(scores, dict) or scores.keys() - options
             or any(normalized_confidence(score) is None for score in scores.values())):
         raise ProviderError("invalid first probabilities")
-    return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
+    return Stated(answer["choice"], normalized_confidence(answer.get("confidence")), _probabilities(answer, options))
+
+
+def _probabilities(answer, options):
+    """Each option's probability as the model server stated it, or None where it stated none, named something
+    that is no option of the question, or gave a value that is no number in [0, 1]."""
+    scores = answer.get("probabilities")
+    if not isinstance(scores, dict) or not scores or scores.keys() - set(options):
+        return None
+    found = {code: normalized_confidence(score) for code, score in scores.items()}
+    return None if None in found.values() else MappingProxyType(found)
+
+
+class FormedFirst(Mapping):
+    """First answers the program formed from the two first models' readings of a place (`decisions.heading_meaning`):
+    the models were asked what a heading names, not the question these answers are recorded for. Read-only, like
+    every pair of first answers. A review that follows has no exchange of the first models to match, and is shown
+    none of their answers; the requests they did answer are proved by the domain's own record of them."""
+
+    def __init__(self, answers):
+        self._answers = MappingProxyType(dict(answers))
+
+    def __getitem__(self, tag):
+        return self._answers[tag]
+
+    def __iter__(self):
+        return iter(self._answers)
+
+    def __len__(self):
+        return len(self._answers)
+
+    def __repr__(self):
+        return f"FormedFirst({dict(self._answers)!r})"
+
+
+def _check_first_receipts(pair, transport):
+    # The native replies are immutable. The public counters can change during a callback.
+    digest, size = sha256(pair.request).hexdigest(), len(pair.request)
+    expected = {tag: {"request_sha256": digest, "request_bytes": size,
+                      **json.loads(pair.responses[tag])["usage"]} for tag in _FIRST}
+    if (transport is None or _transport_receipts(transport, digest, size) != expected
+            or transport != expected or pair.receipts != expected):
+        raise ProviderError("first transport changed")
+
+
+def _check_first_lease(provider, deadline):
+    # A callback can shorten a stage, never extend it.
+    if provider.preempted:
+        raise ProviderError("model lease ended")
+    if monotonic() >= min(deadline, provider.deadline):
+        raise ProviderError("model deadline reached")
 
 
 def first_review(provider, decision, request, active, *, after_blind=False):
@@ -159,20 +216,97 @@ def first_review(provider, decision, request, active, *, after_blind=False):
     transport = getattr(provider, "first_transport", None)
     if not isinstance(provider, _LoopbackProvider) or not (decision.first or transport):
         return None
+    if isinstance(decision.first, FormedFirst):
+        # The models answered another question than the review's, so there is no exchange of theirs to match.
+        return None
     current = provider._first_review
-    if (current is None or current.active is not active or current.pair.answers is not decision.first
+    if (current is None or current.ticket is not _kept_first.get()
+            or current.active is not active or current.pair.answers is not decision.first
             or current.pair.request != request):
         raise ProviderError("first review mismatch")
-    if current.pair.receipts != transport:
-        provider._first_review = None
-        raise ProviderError("first transport changed")
     if after_blind:
         if current.blind is not decision:
             raise ProviderError("blind review mismatch")
-        provider._first_review = None
     elif current.blind is not None:
         raise ProviderError("first review already used")
-    return current
+    pair, deadline = current.pair, provider.deadline
+    try:
+        # Source checks may themselves preempt this lease or replace the exchange.
+        if active is not None and not active():
+            raise ProviderError("first review revoked")
+        if (current.pair is not pair or current.active is not active or decision.first is not pair.answers
+                or pair.request != request or getattr(provider, "first_transport", None) is not transport):
+            raise ProviderError("first review changed")
+        if current.ticket is not None:
+            current.ticket.lease.check()
+            # A resumed attempt has its own answer mapping. Retirement or
+            # replacement of the underlying pair also retires the grant.
+            if current.ticket.store.get(pair.key) is not current.original:
+                raise ProviderError("first answers retired")
+        _check_first_receipts(pair, transport)
+        with provider._flight_lock:
+            _check_first_lease(provider, deadline)
+            if provider._first_review is not current or current.blind is not (decision if after_blind else None):
+                raise ProviderError("first review changed")
+            if after_blind:
+                provider._first_review = None
+            return current
+    except BaseException:
+        with provider._flight_lock:
+            if provider._first_review is current:
+                provider._first_review = None
+        raise
+
+
+class _FirstLease:
+    """Resetting a ContextVar alone leaves a copy of its old context usable."""
+
+    def __init__(self, paired=None):
+        self.grants = {}
+        self.paired = paired
+        self.owner = None
+
+    def check(self):
+        if self.grants is None:
+            raise ProviderError("model lease ended")
+
+    def close(self):
+        if self.grants is None:
+            return
+        grants, self.grants = self.grants, None
+        self.owner = self.paired = None
+        for provider, grant in grants.items():
+            with provider._flight_lock:
+                if provider._first_review is grant:
+                    provider._first_review = None
+
+
+class _FirstTicket(NamedTuple):
+    # heading_meaning.ask reads the store and revision at indices 0 and 1.
+    store: dict
+    revision: object
+    lease: _FirstLease
+
+
+@contextmanager
+def paired_first_validation(provider):
+    """Source-only comparison for one isolated queue lease, around its `yield provider`.
+
+    Only the queue owner opts in. No setting, client request or model response can
+    select this path. The ordinary first judges and all review stages are unchanged.
+    """
+    from .official_review_gateway import OfficialReviewProvider
+
+    if (_distributed() or not isinstance(provider, OfficialReviewProvider)
+            or _kept_first.get() is not None or _paired_validation.get() is not None):
+        raise ProviderError("paired validation requires an isolated lease")
+    lease = _FirstLease(provider)
+    token = _paired_validation.set(lease)
+    try:
+        yield provider
+    finally:
+        _paired_validation.reset(token)
+        lease.close()
 
 
 @contextmanager
@@ -184,74 +318,172 @@ def keeping_first_answers(store, key):
     each lease. Within it, match the exact request and runtime revision. Only a completed pair
     can survive a yield. The right to investigate never survives the lease.
     """
-    with ExitStack() as lease:
-        token = _kept_first.set((store, key, lease))
-        try:
-            yield
-        finally:
-            _kept_first.reset(token)
+    validation = _paired_validation.get()
+    parent = _kept_first.get()
+    if parent is not None:
+        parent.lease.check()
+        if validation is not None and (key is not parent.revision or store):
+            raise ProviderError("paired validation outside its ticket")
+    if validation is not None and parent is None:
+        validation.check()
+        if validation.owner is not None:
+            raise ProviderError("paired validation already in use")
+        lease = validation
+        # Namespace the entire ticket. Heading questions keep both orders of
+        # every place under (revision, digest), including their nested stores.
+        key = (key, _paired_validation)
+    else:
+        lease = _FirstLease()
+    # The temporary stores for the two orders of a heading are published
+    # together to the surrounding ticket only after every place has answered.
+    lease.owner = parent.lease.owner if parent is not None and parent.revision is key else store
+    token = _kept_first.set(_FirstTicket(store, key, lease))
+    try:
+        yield
+    finally:
+        _kept_first.reset(token)
+        lease.close()
 
 
-def first_answers(provider, material, question, options, active):
-    """Ask both first models for one live question, or return None on revocation."""
+def first_answers(provider, material, question, options, active, *, overlap=False):
+    """Ask both first models for one live question, or return None on revocation.
+
+    Overlap is an explicit development comparison. Existing callers, including
+    every shipping queue and calibration path, remain on serial execution.
+    """
+    result = None
+    try:
+        result = _first_exchange(provider, material, question, options, active, overlap=overlap)
+        return result
+    finally:
+        if result is None and isinstance(provider, _LoopbackProvider):
+            # An interrupted pair has no public receipt and no grant to the reviewer.
+            with provider._flight_lock:
+                current = provider._first_review
+                if current is None or current.ticket is _kept_first.get():
+                    provider._first_review = None
+                    transport = getattr(provider, "first_transport", None)
+                    if transport is not None:
+                        transport.clear()
+
+
+def _first_exchange(provider, material, question, options, active, *, overlap):
     kept = _kept_first.get()
+    if kept is not None:
+        kept.lease.check()
+    validation = _paired_validation.get()
+    if validation is not None:
+        validation.check()
+        if kept is None or validation.paired is not provider or not provider.decision:
+            raise ProviderError("paired validation outside its decision")
+        overlap = True
+    loopback = isinstance(provider, _LoopbackProvider)
+    deadline = provider.deadline if loopback else None
     body = _first_packet(material, question, options)
     digest = sha256(body).hexdigest()
     transport = getattr(provider, "first_transport", None)
-    native = isinstance(provider, _LoopbackProvider) and transport is not None
-    if native:
+    native = loopback and transport is not None
+    if loopback:
         provider._first_review = None
     if transport is not None:
         transport.clear()  # Repeated questions cannot borrow an earlier request's proof.
 
-    def bind(pair):
+    if overlap:
+        if _distributed() or not native or not isinstance(transport, dict):
+            raise ProviderError("paired transport requires two leased first models")
+        if not options or not all(isinstance(code, str) and isinstance(text, str) for code, text in options.items()):
+            raise ValueError("single choice needs a first-answer model and labelled options")
+
+    def bind(original):
+        pair = original
+        if native and kept is not None:
+            # Keep the verified pair private. Each attempt needs its own mapping
+            # and Stated objects: the scores are read-only but the attribute
+            # holding them can be rebound independently of the two tuple fields.
+            answers = {tag: Stated(*answer, answer.probabilities) for tag, answer in original.answers.items()}
+            pair = replace(original, answers=MappingProxyType(answers))
+        if loopback:
+            # The last liveness callback can revoke the lease or replace the
+            # options. A saved pair needs the same check as a fresh exchange.
+            if _first_packet(material, question, options) != body:
+                raise ProviderError("first question changed")
+            if getattr(provider, "first_transport", None) is not transport:
+                raise ProviderError("first transport changed")
+            if native:
+                if pair.request != body or pair.responses.keys() != set(_FIRST):
+                    raise ProviderError("incomplete first exchange")
+                _check_first_receipts(pair, transport)
+            with provider._flight_lock:
+                _check_first_lease(provider, deadline)
+                if native:
+                    grant = _FirstReview(pair, active, kept, original)
+                    if kept is not None:
+                        kept.lease.check()
+                        kept.lease.grants[provider] = grant
+                    provider._first_review = grant
         if native:
-            if pair.request != body or pair.responses.keys() != set(_FIRST):
-                raise ProviderError("incomplete first exchange")
-            provider._first_review = _FirstReview(pair, active)
-            if kept is not None:
-                kept[2].callback(setattr, provider, "_first_review", None)
             return pair.answers
         return dict(pair.answers)
 
+    asked = None
     if kept is not None:
-        asked = (kept[1], digest)
-        if (saved := kept[0].get(asked)) is not None:
+        asked = (kept.revision, digest)
+        if overlap and validation is None:
+            asked += ("overlap-v1",)
+        if (saved := kept.store.get(asked)) is not None:
+            if not isinstance(saved, _FirstPair) or saved.owner is not kept.store or saved.key != asked:
+                raise ProviderError("first ticket mismatch")
             if active is not None and not active():
                 return None
+            if kept.store.get(asked) is not saved:
+                raise ProviderError("first answers retired")
             receipts = saved.receipts
             if (transport is None) != (receipts is None) or native != bool(saved.responses):
                 raise ProviderError("first transport changed")
             if transport is not None:
                 transport.update(_transport_receipts(receipts, digest, len(body)))
-            # The mapping identity distinguishes two attempts with equal choices.
-            return bind(replace(saved, answers=MappingProxyType(dict(saved.answers))))
+            return bind(saved)
     responses = {}
     codes = frozenset(options)
     first = {}
-    for tag in _FIRST:
-        if active is not None and not active():
-            return None
-        grant = _FirstGrant(provider, active, body, tag, codes)
-        token = _first_grant.set(grant)
+    if overlap:
         try:
-            first[tag] = provider.single_choice(tag, material, question, options)
+            first, responses, proofs = provider._overlap(material, question, options, body, codes, active)
         except _RevokedFirst:
             return None
-        finally:
-            _first_grant.reset(token)
-        if native:
-            if grant.response is None or first[tag] != grant.choice:
-                raise ProviderError("first answer mismatch")
-            responses[tag] = grant.response
+    else:
+        for tag in _FIRST:
+            if active is not None and not active():
+                return None
+            grant = _FirstGrant(provider, active, body, tag, codes)
+            token = _first_grant.set(grant)
+            try:
+                first[tag] = provider.single_choice(tag, material, question, options)
+            except _RevokedFirst:
+                return None
+            finally:
+                _first_grant.reset(token)
+            if native:
+                if (grant.response is None or first[tag] != grant.choice
+                        or getattr(first[tag], "probabilities", None) != grant.choice.probabilities):
+                    raise ProviderError("first answer mismatch")
+                first[tag] = grant.choice
+                responses[tag] = grant.response
     if active is not None and not active():
         return None
-    receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
-    pair = _FirstPair(MappingProxyType(first), receipts, body if native else b"", MappingProxyType(responses))
+    if overlap:
+        provider._remaining()
+        # Neither the private responses nor partial public receipts survive an aborted pair.
+        receipts = _transport_receipts(proofs, digest, len(body))
+        transport.update(proofs)
+    else:
+        receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
+    pair = _FirstPair(MappingProxyType(first), receipts, body if native else b"", MappingProxyType(responses),
+                      kept.lease.owner if kept is not None else None, asked)
     result = bind(pair)
     if kept is not None:
-        kept[0].clear()
-        kept[0][asked] = pair
+        kept.store.clear()
+        kept.store[asked] = pair
     return result
 
 
@@ -264,6 +496,20 @@ class Choice(NamedTuple):
     """
     choice: str
     confidence: float | None
+
+
+class Stated(Choice):
+    """A first answer together with the probability the model server gave each option: {code: [0, 1]}, read-only,
+    or None where it stated none. It is a `Choice` in every respect: two values, equal to the plain one, so that
+    nothing that takes a first answer apart or compares it sees a difference. The probabilities ride along for
+    the one reader that asks for them (`heading_meaning.reading`). They are no confidence, and no gate reads them
+    as one. A copy made with `_replace` carries none."""
+    probabilities = None
+
+    def __new__(cls, choice, confidence, probabilities=None):
+        self = super().__new__(cls, choice, confidence)
+        self.probabilities = probabilities
+        return self
 
 
 def normalized_confidence(value):
@@ -415,7 +661,7 @@ def _trace_rule_matches(packet):
         return False
     accounts = {row["raw"]["raw_self_account"] for row in rows.values()}
     currency = facts["currency"]
-    if len(accounts) != 1 or not next(iter(accounts)) or currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES:
+    if len(accounts) != 1 or not next(iter(accounts)) or principal_ledger.unknown_currency(currency):
         return False
     locations = set()
     totals = {side: {"count": 0, "units": 0} for side in ("in", "out")}
@@ -660,6 +906,7 @@ class _LoopbackProvider:
         """
         with self._flight_lock:
             self.preempted = True
+            self._first_review = None
             self.deadline = monotonic()
             flights = list(self._flights)
         for sock in flights:
@@ -727,9 +974,19 @@ class _LoopbackProvider:
         grant = _first_grant.get() if route == "/v1/systemone" else None
         if grant is not None and grant.provider is not self:
             grant = None
+        with self._sent(tag, route, body, grant, sending) as conn:
+            return self._read_reply(conn, tag, route, body, grant, getattr(self, "first_transport", None))
+
+    @contextmanager
+    def _sent(self, tag, route, body, grant, sending, *, distinct=None):
+        """Keep a request under its original deadline and preemption scope through the reply."""
         if len(body) > _MAX_BYTES:
             raise ProviderError("model input too large")
         host, port = self.endpoints[tag]
+        if distinct is not None:
+            if (host != "127.0.0.1" or type(port) is not int or not 0 < port <= 65535 or port in distinct):
+                raise ProviderError("paired first endpoints must be distinct local workers")
+            distinct.add(port)
         # A direct numeric-loopback connection has no environment proxy,
         # redirect handler or user-controlled URL path.
         conn = HTTPConnection(host, port, timeout=self._remaining())
@@ -737,14 +994,15 @@ class _LoopbackProvider:
             conn.connect()
             sock = conn.sock
             self._flying(sock)
-            timer = Timer(self._remaining(), _shutdown, args=(sock,))
-            timer.daemon = True
-            timer.start()
+            timer = None
             try:
+                timer = Timer(self._remaining(), _shutdown, args=(sock,))
+                timer.daemon = True
+                timer.start()
                 # A review must still own its grant after lazy loading and connecting.
                 with sending(conn.sock):
                     if grant is not None:
-                        if grant.request != body or grant.tag != tag or grant.response is not None:
+                        if grant.provider is not self or grant.request != body or grant.tag != tag or grant.response is not None:
                             raise ProviderError("first question mismatch")
                         if grant.active is not None and not grant.active():
                             raise _RevokedFirst
@@ -755,21 +1013,32 @@ class _LoopbackProvider:
                         if slot:
                             headers.update(slot.headers())
                     conn.request("POST", route, body=body, headers=headers)
-                    with conn.getresponse() as response:
-                        length = response.getheader("Content-Length")
-                        transfer = response.getheader("Transfer-Encoding")
-                        if (response.status != 200
-                                or transfer is not None and transfer.lower() != "chunked"
-                                or length is not None and (response.length is None or not length.strip().isdecimal())
-                                or response.length is not None and response.length > _MAX_BYTES):
-                            raise ProviderError("model HTTP response rejected")
-                        # read(n) accepts a premature EOF even for a declared
-                        # length. Only use it for bounded, unknown-size bodies.
-                        data = response.read() if response.length is not None else response.read(_MAX_BYTES + 1)
+                    yield conn
                 self._remaining()
             finally:
-                timer.cancel()
+                if timer is not None:
+                    timer.cancel()
                 self._landed(sock)
+        except (OSError, HTTPException, ValueError, RecursionError):
+            raise ProviderError("model transport or response failed") from None
+        finally:
+            conn.close()
+
+    def _read_reply(self, conn, tag, route, body, grant, proofs):
+        self._remaining()
+        try:
+            with conn.getresponse() as response:
+                length = response.getheader("Content-Length")
+                transfer = response.getheader("Transfer-Encoding")
+                if (response.status != 200
+                        or transfer is not None and transfer.lower() != "chunked"
+                        or length is not None and (response.length is None or not length.strip().isdecimal())
+                        or response.length is not None and response.length > _MAX_BYTES):
+                    raise ProviderError("model HTTP response rejected")
+                # read(n) accepts a premature EOF even for a declared
+                # length. Only use it for bounded, unknown-size bodies.
+                data = response.read() if response.length is not None else response.read(_MAX_BYTES + 1)
+            self._remaining()
             if len(data) > _MAX_BYTES:
                 raise ProviderError("model response too large")
             if grant is not None and hasattr(self, "first_transport"):
@@ -779,8 +1048,6 @@ class _LoopbackProvider:
                 value = json.loads(data)
         except (OSError, HTTPException, ValueError, RecursionError):
             raise ProviderError("model transport or response failed") from None
-        finally:
-            conn.close()
         if not isinstance(value, dict):
             raise ProviderError("model response is not an object")
         if route == "/v1/systemone" and hasattr(self, "first_transport"):
@@ -797,8 +1064,31 @@ class _LoopbackProvider:
             if grant is not None:
                 grant.choice = _checked_response(tag, value, grant.options)
                 grant.response = raw
-            self.first_transport[tag] = proof
+            proofs[tag] = proof
         return value
+
+    def _overlap(self, material, question, options, body, codes, active):
+        """Start both independent inferences on the one lease owner, then drain both.
+
+        The per-request live check stays on the owning thread, including after
+        each lazy load. No second queue owner or reviewer slot is acquired.
+        """
+        pending, answers, responses, proofs, ports = [], {}, {}, {}, set()
+        with ExitStack() as stack:
+            for tag in _FIRST:
+                if active is not None and not active():
+                    raise _RevokedFirst
+                if _first_packet(material, question, options) != body:
+                    raise ProviderError("first question mismatch")
+                grant = _FirstGrant(self, active, body, tag, codes)
+                conn = stack.enter_context(self._sent(tag, "/v1/systemone", body, grant, nullcontext, distinct=ports))
+                pending.append((tag, grant, conn))
+            for tag, grant, conn in pending:
+                self._read_reply(conn, tag, "/v1/systemone", body, grant, proofs)
+                if grant.response is None or grant.choice is None:
+                    raise ProviderError("first answer mismatch")
+                answers[tag], responses[tag] = grant.choice, grant.response
+        return answers, responses, proofs
 
     def _native_answers(self, tag, state, questions):
         value = self._request(tag, "/v1/systemone", {"state": state, "questions": questions})
@@ -822,7 +1112,7 @@ class _LoopbackProvider:
                                                     for code, text in options.items()):
             raise ValueError("single choice needs a first-answer model and labelled options")
         answer = self._native_answers(tag, material, _choice_questions(question, options))["choice"]
-        return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
+        return Stated(answer["choice"], normalized_confidence(answer.get("confidence")), _probabilities(answer, options))
 
     def first(self, tag, view):
         def choice(instructions, criteria):

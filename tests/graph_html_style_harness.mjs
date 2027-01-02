@@ -789,6 +789,13 @@ assert.equal(labelContext.edgeLabel(fields),[
 ].join('\n'));
 labelContext.state.edgeLabels = new Set(['time']);
 assert.equal(labelContext.edgeLabel(financial),'','an enabled field with no source value must not reveal disabled money or counts');
+// The label goes into the PNG, PDF and HTML files: a midnight without an offset proves only its day.
+for (const [tmin,tmax,shown] of [['2026-12-01 00:00:00','2026-12-01 00:00:00','2026-12-01'],
+  ['2026-12-01 00:00:00','2026-12-02 09:10:11','2026-12-01 ~ 2026-12-02 09:10:11'],
+  ['2026-12-01 00:00:00Z','2026-12-02 00:00:00Z','2026-12-01 00:00:00Z ~ 2026-12-02 00:00:00Z'],
+  ['2026-12-01 00:00:00.000001','2026-12-01 00:00:00.000001','2026-12-01 00:00:00.000001']])
+  assert.equal(labelContext.edgeLabel({...financial,tmin,tmax}),shown);
+assert.equal(labelContext.edgeLabel({...financial,tmin:'2026-12-01 00:00:00',tmax:'2026-12-02 00:00:00',written_midnights:['2026-12-02']}),'2026-12-01 ~ 2026-12-02 00:00:00');
 labelContext.state.edgeLabels = new Set();
 assert.equal(labelContext.edgeLabel(financial),'','all disabled fields yield an empty label');
 labelContext.state.edgeLabels = new Set(['money','time','summary','currency']);

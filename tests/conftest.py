@@ -1,6 +1,7 @@
 """Synthetic in-process API fixtures; never attach to an existing server."""
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 import pytest
@@ -12,6 +13,10 @@ os.environ["FUND_DATA_DIR"] = str(Path(_sandbox.name) / "data")
 os.environ["MPLCONFIGDIR"] = str(Path(_sandbox.name) / "matplotlib")
 os.environ["FUNDS_TRACE_LICENSE_SECRET"] = "synthetic-regression-key-not-for-use"
 os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
+# A tester's own settings for the review never reach the suite: no trace into their folder, no other reviewer.
+os.environ.pop("FUNDS_TRACE_REVIEW_TRACE_DIR", None)
+os.environ.pop("FUNDS_TRACE_REVIEW_REASONING", None)
+os.environ.pop("FUNDS_TRACE_HELD_OUT_RUN", None)
 # A database use that can wait on itself fails the test that made it, in whichever thread (app/db.py).
 os.environ["FUND_DB_LOCK_CHECKS"] = "raise"
 
@@ -38,6 +43,19 @@ def _database_lock_order(request):
             _SURVEY.setdefault(item, [0, request.node.nodeid])[0] += 1
         return
     assert not found, f"database lock order: {found}"
+
+
+@pytest.fixture(autouse=True)
+def _originals_may_be_damaged(request):
+    """Many tests damage a kept original to see it refused; the read-only mark has tests of its own.
+
+    Not through the ``monkeypatch`` fixture: asked for here it would outlive ``tmp_path``, and a test that
+    replaces ``os.scandir`` would then break the removal of its own folder."""
+    with pytest.MonkeyPatch.context() as patch:
+        if request.node.path.name not in ("test_originals.py", "test_import_cleanup_cli.py"):
+            from app import originals
+            patch.setattr(originals, "keep", lambda path: None)
+        yield
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -69,6 +87,14 @@ def _reset_first_screen():
 
 
 @pytest.fixture
+def remark_headings_left_open(monkeypatch):
+    """Leave a heading that plainly names a remark (业务附言, 交易摘要信息) to the models, as before reading 25, which reads each
+    of them by rule: how their answer about a column is asked for, proved and kept is tested on such a heading."""
+    from app import table_structure_reading
+    monkeypatch.setattr(table_structure_reading, "remark_heading", lambda _name: False)
+
+
+@pytest.fixture
 def former_amount_sign_reading(monkeypatch):
     """Import tables as releases before 2026-12-04 did: a negative is a no-money
     source observation. Old cases keep such observations (they are not
@@ -77,8 +103,17 @@ def former_amount_sign_reading(monkeypatch):
     monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", False)
 
 
+def _still_at_work(request, what):
+    """The message for work that outlived its test. The stacks of all threads go to the log now: the next test may wait
+    for what that work holds and never end."""
+    import faulthandler
+    print(f"\n{what} outlived its test: {request.node.nodeid.encode('ascii', 'backslashreplace').decode()}", file=sys.__stderr__, flush=True)
+    faulthandler.dump_traceback(file=sys.__stderr__, all_threads=True)
+    return f"{what} outlived its test"
+
+
 @pytest.fixture
-def database(tmp_path, monkeypatch):
+def database(request, tmp_path, monkeypatch):
     """One database per test, with no checkpoint thread sharing a closed handle."""
     _reset_first_screen()
     # A re-read starts at once after a test's own requests; the pauses have tests of their own.
@@ -107,15 +142,15 @@ def database(tmp_path, monkeypatch):
     upgrade_reread.wait_idle(30)  # a re-read a test started ends with its database
     worker = upgrade_reread._worker
     assert upgrade_reread._running is None and (worker is None or not worker.is_alive()), (
-        "a background re-read outlived its test")
+        _still_at_work(request, "a background re-read"))
     # Background tracing refreshes finish on this database, never on the next test's.
     import threading
     for thread in threading.enumerate():
         if thread.name.startswith("trace-refresh") and thread is not threading.current_thread():
             thread.join(timeout=120)
-            assert not thread.is_alive(), "a background tracing refresh outlived its test"
+            assert not thread.is_alive(), _still_at_work(request, "a background tracing refresh")
     from app import account_identity
-    assert account_identity.stop(120), "a background reading of ledger identities outlived its test"
+    assert account_identity.stop(120), _still_at_work(request, "a background reading of ledger identities")
     with db._lock:
         if db._con is not None:
             db._con.close()
@@ -186,11 +221,12 @@ def records_read_alone(database):
 
     The proofs of cancellation are read for the records asked for only (scoped_flows, db.source_effective_sql)."""
     def check():
-        for view in ("effective_flows", "effective_visible_flows"):
-            whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
-            flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
-            alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
-            assert alone == whole, view
+        with database._lock:  # One state for all of them: ledger identities are still read in the background.
+            for view in ("effective_flows", "effective_visible_flows"):
+                whole = {(row["case_id"], row["id"]) for row in database.q_raw(f"select case_id,id from {view}")}
+                flows = [(row["case_id"], row["id"]) for row in database.q_raw("select case_id,id from flows")]
+                alone = {key for key in flows if database.q_raw(f"select id from {view}_among(?,?)", [key[0], [key[1]]])}
+                assert alone == whole, view
 
     yield check
     check()

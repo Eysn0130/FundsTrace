@@ -2,6 +2,8 @@
 session and replayed with no model call. Synthetic originals only."""
 import json
 
+import pytest
+
 from app import db
 from app.services.decisions import import_proofs, import_queue
 from test_automatic_table_import import preview
@@ -375,8 +377,8 @@ def test_an_answer_after_the_import_is_still_offered(client, make_case, models):
 
     rule["answer"] = late
     view = preview(client, case, OPEN_DIRECTION)
-    # The region has three open fields and two unresolved physical columns.
-    assert view["column_questions"] == 3
+    # The region has two open fields; 对方 is read by its rule.
+    assert view["column_questions"] == 2
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
     params = {"revision": view["ready_evidence"]["revision"]}
     for _ in range(1000):
@@ -400,7 +402,7 @@ def test_no_questions_are_counted_without_a_ready_runtime(client, make_case, mod
                                                      "review": {"state": "unavailable", "reason": None}})
     view = preview(client, make_case(), OPEN_DIRECTION)
     assert "column_questions" not in view
-    assert view["column_review_positions"] == 3
+    assert view["column_review_positions"] == 2  # 对方 is read by its rule
 
 
 def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, make_case, models):
@@ -409,7 +411,7 @@ def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, m
     view, decision = ready(client, case, rule)
     choice = {"receipt_id": decision["position"], "confirmed_by_user": True}
     changed = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
-                          json={"mode": view["mode"], "mapping": {**view["mapping"], "counter_name": "对方"},
+                          json={"mode": view["mode"], "mapping": {**view["mapping"], "summary": "标记"},
                                 "ready_revision": view["ready_evidence"]["revision"], "column_decisions": [choice]})
     assert changed.status_code == 422 and changed.json()["error"]["code"] == "column_decision_invalid"
     twice = repreview(client, case, view, column_decisions=[choice, choice])
@@ -443,16 +445,18 @@ def test_an_expired_preview_shows_no_answers(client, make_case, models):
     assert staged(client, case, view).status_code == 409
 
 
-def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make_case, models, monkeypatch):
+@pytest.mark.parametrize("extra,open_columns", [("附加内容", 1), ("附带内容", 2)])
+def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make_case, models, monkeypatch, extra, open_columns):
     import threading
 
     seen, rule = models
-    data = ("交易时间,交易金额,标记,账号,对方账号,对方户名,附加内容\n"
+    data = (f"交易时间,交易金额,标记,账号,对方账号,对方户名,{extra}\n"
             "2026-01-01 10:00:00,100.25,收,SYN-A,SYN-B,合成乙,额外项\n"
             "2026-01-01 10:05:00,22.50,付,SYN-A,SYN-C,合成丙,额外项\n").encode()
     cid = make_case()
     view, direction = ready(client, cid, rule, data)
-    assert view["column_questions"] == 2
+    assert view["column_questions"] == open_columns
+    assert any(item["field"] == "summary" for item in view["table_summary"]["mapping_evidence"]) == (extra == "附加内容")
     repreview(client, cid, view, column_decisions=[
         {"receipt_id": direction["position"], "confirmed_by_user": True}]).raise_for_status()
     assert import_queue.settle(client.app, 10)
@@ -471,7 +475,7 @@ def test_a_remembered_field_can_finish_a_plan_before_any_model_call(client, make
     other = make_case("Synthetic memory")
     try:
         second = preview(client, other, data)
-        assert second["column_questions"] == 2 and recorded.wait(5)
+        assert second["column_questions"] == open_columns and recorded.wait(5)
         early = staged(client, other, second).raise_for_status().json()
         assert early["planned"] is False
         assert [d["basis"] for d in early["decisions"]] == ["remembered_confirmation"]

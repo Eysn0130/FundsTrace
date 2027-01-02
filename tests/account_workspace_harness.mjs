@@ -325,6 +325,12 @@ async function showMore(h, photo = false) {
 }
 
 // Assertions observe controls, rendered facts and IO calls rather than source text.
+test('the first and last time of an account state a day whose clock is unknown by the day alone', async () => {
+  const h = harness(); await ready(h);
+  assert.match(h.element('drawerBody').textContent, /首笔时间\s*2026-10-16\s*末笔时间\s*2026-10-17 12:34:56/);
+  assert.doesNotMatch(h.element('drawerBody').textContent, /00:00:00/);
+});
+
 test('a failed account read offers a real retry and successful retry restores the workspace', async () => {
   const h = harness(); let reads = 0;
   h.network(path => path.includes('/profile?') && ++reads === 1 ? Promise.reject(new Error('合成读取故障'))
@@ -698,6 +704,20 @@ test('main-account preflight preserves an unsaved account draft and refuses the 
   assert.match(actions.status().error, /未保存/); assert.equal(actions.status().pending, false);
   assert.equal(h.element('ndIdInput').value, 'SYN-UNSAVED-MAIN-DRAFT');
   assert.equal(h.run('nodeWorkspace.draft.idBase'), 'SYN-ORIGINAL'); assert.equal(writes(h).length, 0);
+});
+
+test('a number refused while a case is recalculated stays entered and can be saved again', async () => {
+  const h = harness(); await ready(h);
+  const busy = '后台正在核对流水，请稍后再试。'; let refuse = true;
+  h.network((path, options) => path === '/api/account-ids/set'
+    ? refuse ? response({ detail: busy }, 409) : response({ ok: true, id_no: JSON.parse(options.body).id_no }) : []);
+  h.element('ndIdInput').value = 'SYN-ENTERED';
+  await h.run('writeNodeWorkspace(nodeWorkspace, "id")');
+  assert.equal(h.element('ndStatus').textContent, '保存未完成：' + busy);
+  assert.equal(h.element('ndIdInput').value, 'SYN-ENTERED'); assert.equal(h.element('ndIdInput').disabled, false);
+  assert.equal(h.run('nodeWorkspace.draft.idValue'), 'SYN-ENTERED'); assert.equal(h.run('nodeWorkspace.draft.idBase'), 'SYN-ORIGINAL');
+  refuse = false; await h.run('writeNodeWorkspace(nodeWorkspace, "id")');
+  assert.equal(h.run('nodeWorkspace.draft.idBase'), 'SYN-ENTERED'); assert.equal(writes(h).length, 2);
 });
 
 test('a main-account write blocks stale account saves, canvas commands and identity import until its response settles', async () => {

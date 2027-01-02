@@ -451,11 +451,17 @@ def test_scale_and_scope_scenarios_require_independent_amounts(key, note, place,
 
 
 @pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
-def test_astra_former_session_books_nothing_wrong(client, database, make_case, carrier):
-    """Astra's prior-session scenario: the former reading held the region for a remark; the lone table needs
-    a new preview, a package commits what its preview showed. Neither books a row the preview did not show."""
-    cid = make_case(f"Astra prior session {carrier}")
-    raw = astra_table("本笔2万元，交易金额按（1万元）显示", "备注")
+@pytest.mark.parametrize("evict", [False, True])
+@pytest.mark.parametrize("changed", [True, False])
+def test_astra_former_session_books_nothing_wrong(client, database, make_case, carrier, evict, changed, monkeypatch):
+    """B4 compares outcomes, including every member. A warm plan gives no exception to a changed reading."""
+    from app import import_preview_cache as cache
+    from app.services import imports
+    from test_cross_source_support import cold_reopen
+    from test_import_preview_history_binding import refresh
+    cid = make_case(f"Synthetic prior session {carrier}")
+    raw = astra_table("本笔2万元，交易金额按（1万元）显示" if changed else "普通货款", "备注")
+    assert [r["amount"] for r in table_import.parse(raw, suffix=".csv")["rows"]] == [Decimal(2), Decimal(3)]
     with unit_statement_reading.reading(False):
         if carrier == "directory":
             response = client.post(f"/api/v1/cases/{cid}/imports/directory/preview", files=[("files", ("s.csv", raw))])
@@ -468,11 +474,45 @@ def test_astra_former_session_books_nothing_wrong(client, database, make_case, c
             view = preview(client, cid, stream.getvalue(), "s.zip")
         else:
             view = preview(client, cid, raw)
+    assert view["table_summary"]["accepted"] == (0 if changed else 2)
+    key = view["import_id"]
+    [session] = database.q_raw("select * from import_sessions where case_id=? and import_id=?", [cid, key])
+    cache_key = cache.key(session, imports._table_profile(session), imports._table_overrides(session))
+    if evict:
+        cache.discard(key)
+        cold_reopen(database)
+        assert not cache.holds(cache_key)
+    elif carrier != "alone":
+        assert cache.holds(cache_key)
     _former(database, view)
-    job = complete(client, cid, view)
-    assert (job["stage"], job["error_code"]) == (
-        ("error", unit_statement_reading.REPREVIEW) if carrier == "alone" else ("done", None)), job
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+    taken = []
+    original_take = cache.take
+    with monkeypatch.context() as observing:
+        def take(item):
+            if item[0] == key:
+                taken.append(key)
+            return original_take(item)
+        observing.setattr(cache, "take", take)
+        job = complete(client, cid, view)
+    assert not taken and not cache.holds(cache_key)
+    if changed:
+        assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", unit_statement_reading.REPREVIEW, True)
+        assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+        for name in ("batches", "flows", "import_sources", "import_records", "flow_sources"):
+            assert not database.q_raw(f"select 1 from {name} where case_id=?", [cid])
+        cold_reopen(database)
+        assert client.get(f"/api/v1/cases/{cid}/imports/{key}").json()["error_code"] == unit_statement_reading.REPREVIEW
+        refreshed = refresh(client, cid, view, legacy=False)
+        assert refreshed["table_summary"]["accepted"] == 2
+        job = complete(client, cid, refreshed)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
+    cold_reopen(database)
+    assert database.q_raw("select currency,amount from flows where case_id=? order by amount", [cid]) == [
+        {"currency": "CNY", "amount": Decimal(v)} for v in (2, 3)]
+    locations = database.q_raw("select source_row,member_path from import_records where case_id=? and disposition='imported' order by source_row", [cid])
+    assert [row["source_row"] for row in locations] == [2, 3]
+    if carrier != "alone":
+        assert [row["member_path"] for row in locations] == ["s.csv", "s.csv"]
 
 
 @pytest.mark.parametrize("caption", ["订单金额（百度）", "金额（万达广场）", "所有交易金额（人民币万元）", "金额(万元)"])
@@ -498,14 +538,16 @@ def test_a_table_scale_without_one_distinct_original_amount_column_holds_the_reg
 @pytest.mark.parametrize("note,where", [("本行开具的各笔流水金额以万元列示", "表尾"),
                                        ("导出金额 = 原值 ÷ 100", "表尾"),
                                        ("Amounts in billions of CNY", "表尾")])
-def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, database, make_case, note, where):
+def test_an_ambiguous_scale_never_reaches_observations_or_an_old_ready(client, database, make_case, monkeypatch, note, where):
     raw = astra_table(note, where)
     cid = make_case("Synthetic R1 ambiguous scale")
-    with unit_statement_reading.reading(False):
-        view = preview(client, cid, raw)
-    _former(database, view)
-    job = complete(client, cid, view)
-    assert (job["stage"], job["error_code"]) == ("error", unit_statement_reading.REPREVIEW), job
+    with monkeypatch.context() as older:
+        older.setattr("app.unit_captions.of_row", lambda *args: {})  # Nor did the older program read a unit beside a table.
+        with unit_statement_reading.reading(False):
+            view = preview(client, cid, raw)
+        _former(database, view)
+        job = complete(client, cid, view)
+        assert (job["stage"], job["error_code"]) == ("error", unit_statement_reading.REPREVIEW), job
     view = preview(client, cid, raw)
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 0, job
@@ -611,7 +653,7 @@ def test_v1_preview_requires_repreview_before_booking_a_v2_activity(client, data
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
     after = complete(client, cid, preview(client, cid, raw))
     assert after["stage"] == "done" and after["result"]["ok"] == 4
-    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v3"
+    assert after["result"]["readings"]["unit_statement"] == "unit-statement-reading-v10"
 
 
 @pytest.mark.parametrize("other,accepted", [
@@ -712,7 +754,7 @@ def test_v3_a_booked_table_can_be_found_by_what_was_let_go(client, database, mak
     job = complete(client, cid, preview(client, cid, bank_table([NOTICE + "漏万", "", NOTICE + "合成货款3万元"])))
     assert job["result"]["ok"] == 130
     found = database.q("select r.source_row from import_records r join import_sources s using (case_id, source_id) "
-                       "where s.readings_json like '%unit-statement-reading-v3%' "
+                       "where s.readings_json like '%unit-statement-reading-v10%' "
                        "and r.details_json like '%余额请以账户余额为主/%' order by 1")
     assert [row["source_row"] for row in found] == [2, 4]
 

@@ -3,7 +3,9 @@
 Each case is worked by hand from synthetic rows; the comment on each test states what b57bdd9 did.
 """
 import io
+import random
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -74,7 +76,7 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
     mirror_pairs.ensure()
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v38"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v94"
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):
@@ -191,30 +193,25 @@ def test_spellings_split_at_different_places_stay_two_accounts(client, make_case
     assert _state(client, cid)[2] == [(ZHANG, "SYN-A1-23", 1), (ZHANG, "SYN-A12-3", 1)]
 
 
-@pytest.mark.parametrize("own,expected", [
-    # At the same places the two spellings share a node before the payment decision.
-    ("6222 0000 1111 22", (1, 1, 0)),
-    # 6222-0000-1111-2-2 against 6222-0000-1111-22: maybe one, a dot (on b57bdd9 merged, one payment).
-    ("6222-0000-1111-22", (2, 2, 1)),
-])
-def test_a_spelling_joins_only_a_spelling_split_at_the_same_places(client, make_case, own, expected):
-    paid = "6222-0000-1111-2-2" if own == "6222-0000-1111-22" else "6222-0000-1111-22"
+@pytest.mark.parametrize("own", ["6222 0000 1111 22", "6222-0000-1111-2-2"])
+def test_a_whole_number_is_one_account_wherever_it_is_split(client, make_case, own):
+    """Eight digits or more that agree are one account (maintainer rule, 2026-12-03); the payment is still asked about."""
     cid = _case(client, make_case,
-                ("zhang.csv", (SER_HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00,SYN-X1\n").encode()),
+                ("zhang.csv", (SER_HEAD + f"2026-01-02 10:00:00,{ZHANG},张三,6222-0000-1111-22,李四,借,100.00,900.00,SYN-X1\n").encode()),
                 ("li.csv", (SER_HEAD + f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00,SYN-X1\n").encode()))
-    if own == "6222 0000 1111 22":
-        confirm_payment(client, cid, ZHANG, "62220000111122")
+    confirm_payment(client, cid, ZHANG, "62220000111122")
     count, _, edges, dots = _state(client, cid)
-    assert (count, len(edges), dots) == expected
+    assert (count, len(edges), dots) == (1, 1, 0)
 
 
-def test_spellings_under_conflicting_names_stay_apart_with_a_dot(client, make_case):
-    """6222 0000 3333 4444 written for 王五 and Li Si's own ledger 6222000033334444: maybe one, a dot."""
+def test_a_number_under_two_names_is_one_account_and_the_payment_a_dot(client, make_case):
+    """6222 0000 3333 4444 written for 王五 and Li Si's own ledger 6222000033334444: one account (maintainer
+    rule, 2026-12-03); the names leave the payment to be asked about."""
     li = "6222000033334444"
     cid = _case(client, make_case, _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,6222 0000 3333 4444,王五,借,100.00,900.00"),
                 _csv("li.csv", f"2026-01-02 10:00:30,{li},李四,{ZHANG},张三,贷,100.00,600.00"))
     count, _, edges, dots = _state(client, cid)
-    assert (count, edges, dots) == (2, [(ZHANG, "6222 0000 3333 4444", 1), (ZHANG, li, 1)], 1)
+    assert (count, edges, dots) == (2, [(ZHANG, li, 2)], 1)
 
 
 # Medium 5: an exact workbook number is a full number -----------------------
@@ -373,12 +370,15 @@ REV_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借
 def _reversal_books(original):
     """A pays B 20.00 at 08:00:09. B's ledger pays 20.00 at 08:00:05 (SYN-B0) and books 20.00 from A at
     08:00:15 typed 转账冲正. ``original``: "named", SYN-B0 paid A and the summary names it; "unnamed", it paid A;
-    "absent", it paid C, so nothing in the table is what the reversal took back."""
+    "absent", it paid C and B writes no balance, so nothing in the table is what the reversal took back. (With balances
+    that return exactly it is, whatever party is named: ruling of 2026-12-27, test_same_pair_reversal_marks.)"""
     a = ("a.csv", (REV_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1,转账,\n").encode())
     note = "冲正原交易流水号：SYN-B0" if original == "named" else ""
     paid = "SYN-C-0003,丙" if original == "absent" else "SYN-A-0001,甲"
     b = ("b.csv", (REV_HEAD + f"2041-03-02 08:00:05,SYN-B-0002,乙,{paid},借,20.00,80.00,SYN-B0,转账,\n"
                    f"2041-03-02 08:00:15,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,100.00,SYN-B1,转账冲正,{note}\n").encode())
+    if original == "absent":
+        b = b[0], b[1].replace(b",80.00,", b",,").replace(b",100.00,", b",,")
     return a, b
 
 
@@ -549,3 +549,26 @@ def test_two_against_two_where_time_and_serial_disagree_wait(client, make_case):
     assert (count, dots) == (4, 1)
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert len(group["member_ids"]) == 4  # v20: the serials cross both ledgers' time order (number_against_order)
+
+
+def test_each_waiting_group_names_the_first_of_its_serial_notes(database, monkeypatch):
+    """Read once for all groups: which note a group names depends neither on their order nor on their number."""
+    from app import mirror_pairs
+
+    rng = random.Random(7)
+    monkeypatch.setattr(mirror_pairs, "_pair_sources", lambda case_id, ids: {n: {"source_row": n * 10} for n in ids})
+    for _ in range(200):
+        ids = list(range(1, 40))
+        groups = [{"members": rng.sample(ids, rng.randint(2, 9)), "facts": {}, "score": rng.choice((5, 40))} for _ in range(12)]
+        notes = {}
+        for _ in range(rng.randint(1, 60)):
+            row, other, same = ({"id": n} for n in rng.sample(ids, 3))
+            notes[frozenset((row["id"], other["id"]))] = (row, other, same)
+        expected = []
+        for group in groups:
+            members = set(group["members"])
+            own = [notes[pair] for pair in sorted(notes, key=sorted) if pair <= members and notes[pair][2]["id"] in members]
+            expected.append(({"serial_conflict": {"nearest_row": own[0][1]["id"] * 10, "same_serial_row": own[0][2]["id"] * 10}},
+                             min(group["score"], 15)) if own else ({}, group["score"]))
+        mirror_pairs._note_serials(1, groups, SimpleNamespace(notes=notes))
+        assert [(group["facts"], group["score"]) for group in groups] == expected

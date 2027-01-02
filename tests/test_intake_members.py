@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from pdf_forms import Page, document
 from test_folder_evidence import complete
 from test_intake_documents import dat_text, docx_table
 from test_intake_formats import biff_bytes, html_table, spreadsheetml, xlsm_bytes
@@ -20,6 +21,9 @@ def docx_with_paragraph():
         package.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
         package.writestr("word/document.xml", body)
     return stream.getvalue()
+
+
+LETTER = document([Page().text(100, 100, "合成说明函：本函不含表格。")])
 
 
 def round_trip(client, cid, total):
@@ -135,9 +139,9 @@ def test_an_upload_with_nothing_to_keep_is_a_file_failure(client, database, make
 
 @pytest.mark.parametrize("members", [
     [("INN32011588ZM_999999999999901", b"S22 99999991 000000001234\r\n")],
-    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n")],
+    [("statement.pdf", LETTER)],
     [("letter.docx", docx_with_paragraph())],
-    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n"), ("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],
+    [("statement.pdf", LETTER), ("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],
 ], ids=["only-unsupported", "only-pdf", "only-word-letter", "pdf-with-empty-and-metadata"])
 @pytest.mark.parametrize("route", ["zip", "directory"])
 def test_an_upload_of_documents_not_yet_readable_is_kept(client, make_case, members, route):

@@ -19,14 +19,14 @@ def test_original_sign_counts_and_candidates_are_source_bound_and_read_only(clie
         return transaction(**{**fields, **columns})
 
     data = payload([
-        row(1, "-1.23", "SYN-LINK", 交易账号=""),
-        row(2, "1.23", "SYN-LINK"),
-        row(3, "5.00", "SYN-LINK"),
-        row(4, "-0.00", "SYN-ZERO"),
+        row(1, "-1.23", "SYN-LINK1", 交易账号=""),
+        row(2, "1.23", "SYN-LINK1"),
+        row(3, "5.00", "SYN-LINK1"),
+        row(4, "-0.00", "SYN-ZERO1"),
         row(5, "", "SYN-BLANK"),
         row(6, "金额无效", "SYN-UNREADABLE"),
         row(7, "-2.345", "SYN-PRECISION"),
-        row(8, "1.23", "SYN-LINK", 交易币种="USD"),
+        row(8, "1.23", "SYN-LINK1", 交易币种="USD"),
     ], feedback_import.COLUMNS)
     if short_blank:
         lines = data.splitlines(keepends=True)

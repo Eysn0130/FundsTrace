@@ -105,7 +105,9 @@ def test_each_section_must_match_its_own_index_row(tmp_path, monkeypatch):
         ("ct1", "p1", KB, "SYNFIRST", 1), ("ct2", "p2", KB, "SYNLAST", 1),
         ("ct2", "p1", KB, "SYNWRONG", 1), ("ct1", "p2", KB, "SYNWRONG", 1),
         ("ct2", "p3", KB, "SYNWRONG", 1), ("ct2", "p2", "another", "SYNWRONG", 1)])
-    doc = {"id": "p1", "name": "synthetic.txt", "parts": [{"id": "p1"}, {"id": "p2"}], "chunks": [
+    data = b"SYNFIRST SYNLAST"
+    materials.save_original(folder, sha256(data).hexdigest(), data)
+    doc = {"id": "p1", "name": "synthetic.txt", "sha256": sha256(data).hexdigest(), "parts": [{"id": "p1"}, {"id": "p2"}], "chunks": [
         {"id": "ct1", "knowledge_id": "p1", "chunk_index": 0, "content": "SYNFIRST"},
         {"id": "ct2", "knowledge_id": "p2", "chunk_index": 0, "content": "SYNLAST"}]}
     library.write(folder / "view.json", {"documents": [doc], "pages": []})
@@ -308,6 +310,31 @@ def test_a_knowledge_base_that_cannot_be_read_is_unavailable_not_empty(tmp_path,
     if damage in ("pointer", "view"):
         with pytest.raises(lookup.Unavailable):
             lookup.wiki_page("7", "投资收益")
+
+
+@pytest.mark.parametrize("field", ["documents", "pages", "chunks"])
+@pytest.mark.parametrize("tool", ["search", "wiki"])
+def test_malformed_collections_are_not_empty_results(tmp_path, monkeypatch, field, tool):
+    path = _edition(tmp_path, monkeypatch) / "view.json"
+    grant = lookup.bind("7")
+
+    def read():
+        if tool == "search":
+            return lookup.search("7", "report", binding=grant, for_review=True)
+        return lookup.wiki_page("7", "investment", binding=grant)
+
+    assert read()
+    view = library.read(path)
+    if field == "documents":
+        view["pages"] = []  # No dangling reference to cause a separate refusal.
+    target = view["documents"][0] if field == "chunks" else view
+    target[field] = {}
+    library.write(path, view)
+    with pytest.raises(lookup.Unavailable):
+        read()
+
+    library.write(path, {"documents": [], "pages": []})
+    assert read() == ([] if tool == "search" else None)
 
 
 def test_the_query_is_ported_from_the_shipped_engine():

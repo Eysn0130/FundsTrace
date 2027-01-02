@@ -14,10 +14,10 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
 from app.services import assistance, cases, imports, import_intake_queue, import_ready_evidence, import_report, upgrade_reread
-from app import diagnostics, evidence_resolution, table_import
+from app import diagnostics, evidence_resolution, foreground, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
-                     CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
+                     CommitStarted, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
@@ -30,7 +30,7 @@ from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportRead
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
                      ModelTrialResult, ModelTrialStatus, ReviewAssistanceRequest)
-from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ColumnMemory, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
+from .models import ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ColumnMemory, ColumnSuggestionValues, ColumnUseAskRequest, ColumnUseAsked, ColumnUseDecisions, DecisionStatus
 from .models import (ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, TrialReceiptHistory,
                      TrialTraceLookupRequest, TrialTraceLookupResult)
 
@@ -40,6 +40,8 @@ def error_response(status, code, message):
 
 
 def http_error_response(error):
+    if error.headers and error.headers.get("X-FundsTrace-Case") == "waits":
+        return error_response(error.status_code, "case_waits", error.detail)
     messages = {400: "请求无效，请检查输入", 403: "系统未激活，请先完成激活", 404: "资源不存在，请重新选择",
                 405: "请求方法不支持", 413: "文件过大，请拆分后重新上传"}
     response = error_response(error.status_code, f"http_{error.status_code}",
@@ -372,7 +374,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         if failure.status == 400:
             await run_in_threadpool(import_intake_queue.refused, case_id, entry_id, _failure_kind(failure) == "file")
         else:
-            await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
+            await run_in_threadpool(import_intake_queue.unclaim, entry_id)
         raise
     except OSError:
         await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
@@ -382,7 +384,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
         raise
     except BaseException:
-        import_intake_queue.unclaim(case_id, entry_id)  # the page went away; the copy stays for the next opening
+        import_intake_queue.unclaim(entry_id)  # the page went away; the copy stays for the next opening
         raise
     made = [value["import_id"], *(batch["import_id"] for batch in value.get("next_batches") or [])]
     try:
@@ -392,7 +394,7 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         await run_in_threadpool(imports._discard_ready, made)
         raise
     finally:
-        await run_in_threadpool(import_intake_queue.unclaim, case_id, entry_id)
+        await run_in_threadpool(import_intake_queue.unclaim, entry_id)
     return value
 
 
@@ -411,6 +413,8 @@ def intake_remove(case_id: CaseId, entry_id: IntakeEntryId):
 
 @router.post("/cases/{case_id}/imports/cleanup", response_model=CleanupResult, operation_id="v1_cleanup_uploads")
 def cleanup(case_id: CaseId, body: CleanupRequest):
+    if body.dry_run:
+        foreground.only_reads()
     return imports.cleanup_uploads(case_id=case_id, dry_run=body.dry_run)
 
 
@@ -446,10 +450,10 @@ def resolution(case_id: CaseId):
 async def directory_upload(case_id: CaseId, request: Request, files: list[UploadFile] = File(...)):
     preview_id = request.headers.get("X-FundsTrace-Preview-Id")
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
-        return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive,
-                                                                  preview_id=preview_id), request)
+        value = await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive, preview_id=preview_id)
+        return await run_in_threadpool(_mark_trial_preview, value, request)
     value = await _rules_first(await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
-    return _ask_columns(request, value)
+    return await run_in_threadpool(_ask_columns, request, value)
 
 
 async def _rules_first(value):
@@ -458,8 +462,12 @@ async def _rules_first(value):
         return value
     from app.services.decisions import import_queue
 
+    def apply():
+        with imports.retained_without_models(value["import_id"]):
+            return import_queue.apply_rules(value["case_id"], value["import_id"], value)
+
     try:
-        return await run_in_threadpool(import_queue.apply_rules, value["case_id"], value["import_id"], value)
+        return await run_in_threadpool(apply)
     except cases.ServiceError as refused:
         # The preview moved on or the proof no longer holds: the rules' preview stands as read.
         logging.getLogger(__name__).info("import rule not applied: %s", refused.code)
@@ -468,7 +476,8 @@ async def _rules_first(value):
 
 def _ask_columns(request, value):
     """Product path: after a ready preview, ask the background 2+1 about the
-    columns the rules left open. Runs off the request and never changes the preview."""
+    columns the rules left open. Runs off the request and never changes the preview.
+    It reads the database: an async route calls it in a worker thread, or every request waits for a writer with it."""
     from app.services import decisions
 
     if decisions.runtime_present(request.app.state) and value.get("ready_evidence"):
@@ -532,16 +541,17 @@ async def upload(case_id: CaseId, request: Request, file: UploadFile = File(...)
             value=await run_in_threadpool(ordinary_posting_review.active.observe,case_id,value)
         from app.services.ordinary_book_review import active
         value = await _rules_first(value)
-        return _ask_columns(request, await run_in_threadpool(active.observe,case_id,value) if active is not None else value)
-    value = _mark_trial_preview(await imports.upload(case_id, file, intake_trial=True, receive=request.receive,
-                                                     preview_id=preview_id), request)
+        value = await run_in_threadpool(active.observe,case_id,value) if active is not None else value
+        return await run_in_threadpool(_ask_columns, request, value)
+    value = await imports.upload(case_id, file, intake_trial=True, receive=request.receive, preview_id=preview_id)
+    value = await run_in_threadpool(_mark_trial_preview, value, request)
     prepared = value
     if value.get("layout_review") and not value.get("layout_model_trial_conflict"):
         from app.services import import_reference_trial
 
         prepared = await run_in_threadpool(import_reference_trial.prepare_upload, value)
     if prepared is not value:
-        value = _mark_trial_preview(prepared, request)
+        value = await run_in_threadpool(_mark_trial_preview, prepared, request)
     elif value.get("layout_model_trial") and not value.get("layout_model_trial_conflict"):
         from app.services import import_trial_rules
         value = await run_in_threadpool(import_trial_rules.prepare_upload, value)
@@ -704,6 +714,19 @@ def column_use_decisions(case_id: CaseId, import_id: ImportId, request: Request,
     return import_queue.poll(request.app, case_id, import_id, revision)
 
 
+@router.get("/cases/{case_id}/imports/{import_id}/column-decisions/values", response_model=ColumnSuggestionValues,
+            operation_id="v1_column_suggestion_values")
+def column_suggestion_values(case_id: CaseId, import_id: ImportId, response: Response,
+                             revision: Annotated[str, Query(min_length=1, max_length=64)],
+                             position: Annotated[list[Annotated[str, Query(max_length=200)]],
+                                                 Query(min_length=1, max_length=16)]):
+    """What the original writes in the columns suggested on this preview revision, for the user to see before confirming."""
+    from app.services.decisions import import_shown_values
+
+    response.headers["Cache-Control"] = "no-store"
+    return import_shown_values.read(case_id, import_id, revision, position)
+
+
 @router.post("/cases/{case_id}/imports/{import_id}/column-decisions/apply", response_model=ColumnApplyResult,
              operation_id="v1_apply_column_use")
 async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApplyRequest | ColumnMappingReview, request: Request):
@@ -715,8 +738,36 @@ async def apply_column_use(case_id: CaseId, import_id: ImportId, body: ColumnApp
         result = await imports._execute_preview(import_column_apply.apply_sync, case_id, import_id,
                                                 choices, body.preview_only, body.ready_revision)
     if not result["committed"]:
-        _ask_columns(request, result["preview"])
+        await run_in_threadpool(_ask_columns, request, result["preview"])
     return result
+
+
+@router.get("/cases/{case_id}/row-directions", response_model=RowDirectionPage, operation_id="v1_row_directions")
+def row_directions(case_id: CaseId, page: Annotated[int, Query(ge=1)] = 1):
+    """The rows waiting for in or out, then the rows the user gave one."""
+    from app.services import import_row_direction_answer
+
+    cases.require_case(case_id)
+    return import_row_direction_answer.listed(int(case_id), page)
+
+
+@router.post("/cases/{case_id}/imports/{source_id}/row-directions", response_model=CommitStarted,
+             operation_id="v1_answer_row_directions")
+def answer_row_directions(case_id: CaseId, source_id: ImportId, body: RowDirectionsRequest):
+    """Say in or out for rows whose direction the original leaves open. The import that replaces this one is followed as any."""
+    from app.services import import_row_direction_answer
+
+    cases.require_case(case_id)
+    return import_row_direction_answer.answer(int(case_id), source_id, [row.model_dump() for row in body.rows])
+
+
+@router.post("/cases/{case_id}/imports/{source_id}/answers", response_model=CommitStarted, operation_id="v1_answer_import")
+def answer_import(case_id: CaseId, source_id: ImportId, body: ImportAnswersRequest):
+    """Answer what an import asks of a table, by field. A direction starts the import that replaces this one."""
+    from app.services import import_answers
+
+    cases.require_case(case_id)
+    return import_answers.answer(int(case_id), source_id, [item.model_dump() for item in body.answers], body.accounts)
 
 
 @router.get("/import-column-memory", response_model=ColumnMemory, operation_id="v1_column_memory")
@@ -762,12 +813,13 @@ def decision_status(case_id: CaseId, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     # Read live work first. A completion during the poll may need one more
     # poll, but an old receipt cannot make a just-finished answer disappear.
-    state = queue.for_app(request.app).state(case_id)
+    state = queue.state_for_app(request.app, case_id)
     asking = {(item["domain"], item["position"]) for item in state["pending"]}
 
     def committed(cid):
         revision = analysis_snapshot.revision(cid)
-        ended = [item for item in registry.ended(cid, ("pair", "trace"))
+        ended = [item for found in registry.ended(cid, ("pair", "trace"))
+                 for item in ({**found, "position": place} for place in queue.shown(cid, found["domain"], found["position"]))
                  if (item["domain"], item["position"]) not in asking]
         return revision, ended
 

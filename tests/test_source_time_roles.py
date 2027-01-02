@@ -14,7 +14,7 @@ def payload(times):
     stream = io.StringIO(newline="")
     csv.writer(stream).writerows([
         [*times, "payer account", "payee account", "amount", "currency", "交易流水号"],
-        [*times.values(), "SYN-TIME-A", "SYN-TIME-B", "10.01", "CNY", "SYN-TIME-ROLE"],
+        [*times.values(), "SYN-TIME-A", "SYN-TIME-B", "10.01", "CNY", "SYN-TIME-ROLE1"],
     ])
     return stream.getvalue().encode("utf-8-sig")
 
@@ -158,7 +158,7 @@ def test_an_acceptance_time_alone_gives_the_transaction_day_even_when_mapped(cli
 def test_closed_receipt_declaration_is_scoped_to_its_own_row(client, make_case):
     statement = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
     data = list(csv.reader(io.StringIO(payload({"交易时间": "2026-02-03 10:00:00", "备注": statement}).decode("utf-8-sig"))))
-    second = data[1].copy(); second[1] = ""; second[-1] = "SYN-TIME-OTHER-ROW"
+    second = data[1].copy(); second[1] = ""; second[-1] = "SYN-TIME-OTHER-ROW2"
     stream = io.StringIO(newline=""); csv.writer(stream).writerows([*data, second])
     content = stream.getvalue().encode("utf-8-sig")
     cid = make_case("Synthetic row-scoped source time declaration")
@@ -170,7 +170,7 @@ def test_closed_receipt_declaration_is_scoped_to_its_own_row(client, make_case):
     assert json.loads(record["details"]["source_time_evidence"])["values"][0]["role"] == "receipt"
     assert any(item["role"] == "row_time_role_declaration" and item["raw"] == statement
                for item in json.loads(record["details"]["source_field_evidence"]))
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-TIME-OTHER-ROW"
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"][0]["trade_no"] == "SYN-TIME-OTHER-ROW2"
     historical = table_import.parse(content, suffix=".csv", profile=table_import.OPTIONAL_REFERENCE_PROFILE)
     assert len(historical["rows"]) == 2
 
@@ -204,9 +204,10 @@ def test_ready_historical_posting_source_keeps_original_parser(client, make_case
     assert journal(client, cid, prior) == old_record
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 1
     assert client.delete(f"/api/batches/{first['result']['batch_id']}", params={"case_id": cid}).status_code == 200
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+    # The second copy now stands alone and counts, as it does in a case that never held the first.
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 1
     package = client.get(f"/api/cases/{cid}/export")
     assert package.status_code == 200
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
-    assert client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["total"] == 0
+    assert client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["total"] == 1

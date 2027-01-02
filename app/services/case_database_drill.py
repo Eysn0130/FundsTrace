@@ -74,6 +74,7 @@ def _chosen(connection, checked):
 
 
 def _read(snap, page, limit):
+    """The columns, the rows and, of single records, the days whose clock is unknown (`database.bare_days`)."""
     if page.by not in GROUPS and page.group != ():
         raise database.QueryError("group", "请选择所列分组方式。")
     # A group key is rebound as original typed values, including SQL NULL,
@@ -91,46 +92,53 @@ def _read(snap, page, limit):
                 select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
                 from chosen
             ), supports as (
-                select flow_no,count(*) n from source_records where disposition in ('imported','duplicate')
+                select flow_no,count(*) n from ledger_supports
                 group by flow_no
             )
             select {page.by},count(*) observations,
-                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and count(amount)=count(*) then sum(amount) end observed,
+                case when upper(trim(currency)) in (select unnest(?::varchar[])) and count(amount)=count(*) then sum(amount) end observed,
                 count(distinct fact_key) transactions,
-                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and
+                case when upper(trim(currency)) in (select unnest(?::varchar[])) and
                     count(*) filter (where fact_key is not null and
                        (fact_currency is distinct from currency or fact_amount is null))=0
                     then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
                 sum(n) supports,count(*) filter (where pending) pending,
                 count(*) filter (where fact_key is null) excluded
             from ranked join supports using(flow_no) group by {page.by} order by {order}"""
-            params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
+            params.extend([list(principal_ledger.KNOWN_CURRENCIES)] * 2)
         else:
             predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(",") if key) or "true"
-            sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,
+            # These program-authored details run outside the projected
+            # selection. A registered range has no exact time of its own.
+            stamp = 'case when l._time_lo is null then l."time" end' if snap.has_ranges else 'l."time"'
+            sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,{stamp} as "time",l.own_account,
                 l.payer_account,l.payee_account,l.trade_no,l.pending,s.disposition,s.source_time,s.time_precision,
                 s.file,s.header_row,
                 s.source_id,s.record_no,s.sheet,s.src_row
-                from chosen l join source_records s using(flow_no)
-                where s.disposition in ('imported','duplicate') and {predicate}
+                from chosen l join ledger_supports s using(flow_no)
+                where {predicate}
                 order by l.flow_no,s.source_id,s.record_no"""
             params.extend(page.group)
             if snap.unread:
                 snap.clocks([row[0] for row in snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset]).fetchall()])
         cursor = snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset])
-        return [d[0] for d in cursor.description], cursor.fetchall()
+        return [d[0] for d in cursor.description], cursor.fetchall(), () if page.group is None else database.bare_days(snap)
 
 
-def _original(snap, place, limit):
-    """Only exact financial/time fields of the selected physical record, never an arbitrary source or column."""
+def _original(snap, place, limit, seen=None):
+    """Only exact financial/time fields of the selected physical record, never an arbitrary source or column.
+    `seen` turns a text into what the reader may see of it."""
     with analysis_snapshot.case_read_snapshot(snap.case_id):
         if analysis_snapshot.revision(snap.case_id) != snap.revision:
             raise evidence.Unavailable("stale")
         locators = trace_review._locators(snap.case_id, [place.flow], include_ledger=True, every_source=True)
         entry = next((e for e in locators if (e["source_id"], e["record_no"]) == (place.source, place.record)), None)
-        if (not entry or entry["disposition"] not in ("imported", "duplicate")
-                or (entry["member_path"], entry["source_row"]) != (place.member, place.row)):
+        if not entry or (entry["member_path"], entry["source_row"]) != (place.member, place.row):
             raise evidence.Unavailable("stale")
+        if entry["disposition"] not in ("imported", "duplicate"):
+            key = place.flow, place.source, place.record, place.member, place.row
+            if key not in database.reopened_links(snap.case_id, [place.flow]):
+                raise evidence.Unavailable("stale")
         document, roles = trace_review._original_layout(snap.case_id, entry)
         header = trace_review._physical_header(entry, document)
         if not header or not entry["suffix"]:
@@ -152,31 +160,46 @@ def _original(snap, place, limit):
         raise database.QueryError("cells", "本条原件物理行无法回读，未查完。")
     required = {(str(item["column_index"]), item["field"]) for item in roles
                 if str(item.get("header_row")) == header and item.get("column_index") and item.get("field") in _FIELDS}
-    shown = []
+    listed = []
     for label, cell in zip(head, cells):
         if (len(cell["fields"]) == 1 and cell["fields"][0] in _FIELDS
                 and cell.get("header_row") == int(header) and label["present"]
                 and not import_identity.private(label["value"], cell["fields"])):
             required.discard((str(cell["column"]), cell["fields"][0]))
-            shown.append([cell["column"], label["value"], cell["value"] if cell["present"] else None])
+            listed.append([cell["column"], label["value"], cell["value"] if cell["present"] else None,
+                           cell["fields"][0]])
     if required:
         raise database.QueryError("incomplete", "登记的时钟、金额、余额、单位或币种原格未能全部核回，未查完。")
-    if not shown:
+    if not listed:
         raise database.QueryError("fields", "未核定可回送的交易时间、金额或币种列，未查完。")
+    member = place.member
+    if seen is not None:
+        # A heading is the statement's own text: quoted without a sentence that talks about the review. A
+        # value or a member name that is not a number, a time or a currency is named, not shown.
+        from .decisions import shown_text
+
+        listed = [[column, shown_text.kept(label)[0] if isinstance(label, str) else label,
+                   seen(field, value) if isinstance(value, str) else value, field]
+                  for column, label, value, field in listed]
+        member = seen("sheet", member) if isinstance(member, str) else member
+    listed = [cell[:3] for cell in listed]
     payload = {"flow_no": str(place.flow), "source_id": place.source, "record_no": str(place.record),
-               "成员": place.member, "表头行": int(header), "物理行": place.row, "列号、原表头、原值": shown}
+               "成员": member, "表头行": int(header), "物理行": place.row, "列号、原表头、原值": listed}
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(text) > limit:
         raise database.QueryError("wide", "原件位置或原格过长，未列，未查完。")
     # This lookup must never grant a review citation or satisfy a domain verifier.
-    return evidence.Finding(text, {"original_rows": 1, "cells": len(shown)}, (), False)
+    return evidence.Finding(text, {"original_rows": 1, "cells": len(listed)}, (), False)
 
 
 class Drill:
     """Short-lived handles live with one tool registration, never with the shared case snapshot."""
 
-    def __init__(self, permitted, rows, chars, *, log=False, by_number=False):
+    def __init__(self, permitted, rows, chars, *, log=False, by_number=False, shown=None, days_alone=False):
         self.log, self.by_number = log, by_number
+        self.days_alone = days_alone  # An unknown clock is left out of the lines, as in `case_database.query`.
+        # What the reader may see of a text value (`case_database.query`); None shows it as registered.
+        self.shown = shown
         self.permitted = permitted
         self.rows, self.chars = rows, chars
         self.links = OrderedDict()
@@ -199,16 +222,19 @@ class Drill:
             if page is None:
                 raise database.QueryError("handle", "本次授权没有此下钻位置或已过期，请重新汇总。")
             if isinstance(page, Place):
-                return _original(snap, page, self.chars)
+                return _original(snap, page, self.chars, self.shown)
         else:
             page = Page(target["sql"], target["by"])
-        columns, rows = _read(snap, page, self.rows)
+        columns, rows, days = _read(snap, page, self.rows)
         grouping = page.group is None
         lines = ["handle | " + " | ".join(columns)]
         used = len(lines[0])
         clipped = False
         for row in rows[:self.rows]:
-            cells = [database._cell(v, database.CELL_LIMIT) for v in row]
+            # A record whose own cell writes a clock keeps its midnight.
+            known = not self.days_alone or not days or row[columns.index("time_precision")] in ("minute", "second", "fraction")
+            cells = [database._cell(database.seen(self.shown, name, v), database.CELL_LIMIT)
+                     for name, v in zip(columns, row if known else database._day_alone(columns, row, days))]
             line = " | ".join(cells)
             if used + len(line) + 17 > self.chars - 105:
                 break

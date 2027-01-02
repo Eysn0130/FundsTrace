@@ -53,6 +53,8 @@ import functools
 import re
 import unicodedata
 
+from . import reversal_spelling, table_structure_reading
+
 COUNTED = frozenset(("成功", "交易成功", "支付成功", "已入账", "入账成功", "记账成功", "已完成", "交易完成", "正常",
                      "退款成功", "提现已到账", "已存入零钱", "朋友已收钱", "对方已收钱", "已退款", "已全额退款",
                      "success", "succeeded"))
@@ -192,18 +194,27 @@ NOTED_REASON = "原文写有冻结、圈存、预授权等字样，余额未能�
 TYPED_REASON = "交易类型整格写明冻结、解冻、预授权或额度调整，表中没有余额和收付标志可核对本行是否动账，未计入"
 CONFLICTING_REASON = "交易状态一列写成功、一列写失败，余额未能核对本行是否动账，已照常计入"
 UNKNOWN_REASON = "交易状态的写法不能认定成功或失败，已照常计入"
+UNREAD_WORD_REASON = "原第 {word} 行另有一列写有撤销字样，与原第 {other} 行同户同额、收付相反；原表没有写明哪一笔被撤销，两行已照常计入"
+UNREAD_REVERSAL_REASON = "本行另有一列写有冲正或撤销字样，该列的表头没有写明是摘要或冲正标志；看不出是哪一笔被冲正，已照常计入"
+SENTENCE_REASON = "本行的附言或用途里写有冲正或撤销字样，但不是银行写的冲正标记；看不出是这一笔被冲正，还是付款人说的别的事，已照常计入"
+LOST_REMARK_REASON = "本行在表头名称不明的一列里写有冲正或撤销字样，该列在上一段表头下是摘要或冲正标志；看不出本行是否已被撤销，已照常计入"
+ANOTHER_TABLE_REASON = "本行起可能是另一张表的内容；看不出这一段各行是否仍按第 {head} 行的表头排列，暂未计入；同表还有这种情形的行一并待核"
 CONFLICTING_STANDING = "同一行的状态列一列写成功、一列写失败，前后余额显示本行没有动账，按失败不计入"
 REFUSED_REASON = "本列问是否成功，本行写 2 或 02，即未成功，余额也没有显示动账，不计入"
 STANDING_REASON = "交易状态的写法不能认定成功或失败，前后余额显示本行没有动账"
 
 
-@functools.lru_cache(4096)
 def _plain(text):
+    return reversal_spelling.read(_folded(text))
+
+
+@functools.lru_cache(4096)
+def _folded(text):
     return re.sub(r"\s", "", unicodedata.normalize("NFKC", text or "")).lower().translate(_SIMPLIFIED)
 
 
 def _bare(name, plain=lambda bracket: True):
-    return re.sub(r"[_\-?？:：]", "", _BRACKET.sub(lambda match: "" if plain(match[0][1:-1]) else match[0], _plain(name)))
+    return re.sub(r"[_\-?？:：]", "", _BRACKET.sub(lambda match: "" if plain(match[0][1:-1]) else match[0], _folded(name)))
 
 
 def _listed(bracket):
@@ -222,7 +233,7 @@ def _heading(name):
 def _unsure(name):
     """The heading without its brackets where one of them leaves open whether it tells of the transaction: 是否到账(实时),
     处理结果(投诉), 状态(冲正成功/冲正失败). None where none does, or where one names something else (状态(账户))."""
-    brackets = [bracket[1:-1] for bracket in _BRACKET.findall(_plain(name)) if not _listed(bracket[1:-1])]
+    brackets = [bracket[1:-1] for bracket in _BRACKET.findall(_folded(name)) if not _listed(bracket[1:-1])]
     if not brackets or any(_OTHER_SUBJECT.search(bracket) and not _VALUE.search(bracket) for bracket in brackets):
         return None
     bare = _bare(name)
@@ -251,15 +262,71 @@ def told_failure(heading, text):
     return bool(len(text) <= 5 or _HAN.search(text) or _english(text)) and _told(_heading(heading), text)
 
 
+_WORDS_ONLY = {"记录状态": "交易状态", "交易记录状态": "交易状态", "success_flag": "是否成功", "txn_status": "交易状态", "trans_status": "交易状态",
+               "trade_status": "交易状态", "result": "交易结果"}
+
+
+@functools.lru_cache(4096)
+def _reported_name(heading):
+    return _WORDS_ONLY.get(unicodedata.normalize("NFKC", heading or "").strip().lower().replace(" ", "_"))
+
+
+def requires_reported_outcomes(heading):
+    """Whether the ordinary grammar alone defines the outcome role of this heading."""
+    return table_structure_reading.reported_outcomes() and _reported_name(heading) is not None
+
+
+def reported_success_question(heading):
+    """Only the named transaction flag, never a substring or an unrelated success."""
+    return table_structure_reading.reported_outcomes() and _reported_name(heading) == "是否成功"
+
+
+def reported_heading(heading, text):
+    """Return the outcome meaning only for a word or a named yes/no answer.
+
+    The journal and row questions keep the printed heading. A coded value
+    requires its own codebook. Older readings passed the printed name into
+    the second status check, even for an answer to 是否成功.
+    """
+    name = _reported_name(heading)
+    if not name:
+        return None
+    current = table_structure_reading.reported_outcomes()
+    word = _plain(text)
+    # Full-width digits are still codes. A named Y/N answer needs no dictionary.
+    if _CODE.fullmatch(word if current else text.strip()) and not (name == "是否成功" and word in YES | NO):
+        return None
+    failed = status([(name, text, "state")]) == "not_happened"
+    if not current:
+        return heading if failed else None
+    return name if failed or _told_success(name, word, "state") else None
+
+
+def plain_word(heading, text):
+    """The field projection must defer every recognized reported outcome."""
+    return "state" if reported_heading(heading, text) else None
+
+
+def record_letter(heading, text):
+    """Whether 记录状态 or 交易记录状态 writes the bare letter F or E, which a system may mean as failed or in error and which proves
+    neither: the row counts and is asked about, as any status without its codebook."""
+    return _heading(heading) in {"记录状态", "交易记录状态"} and _plain(text) in {"f", "e"}
+
+
 def _english(text):
     return _ENGLISH.search(_CAMEL.sub(" ", unicodedata.normalize("NFKC", text)))
 
 
-@functools.lru_cache(8192)
 def _told(name, text):
+    # Both the status value and the scoped claim depend on this reading.
+    return _told_as(name, text, table_structure_reading.reversal_words())
+
+
+@functools.lru_cache(8192)
+def _told_as(name, text, spelling):
     from .source_posting_scope import _claims
 
-    value = _plain(text)
+    value = reversal_spelling.plain(_folded(text)) if spelling else _folded(text)
     if _ASKS_VOID.fullmatch(name) and value in YES | {"1", "01"} or _ASKS_VALID.fullmatch(name) and value in NO | {"无效", "0", "00"}:
         return True
     if any(kind != "positive" for *_, kind in _claims(text, 0, statement_field=False, mention=False, identifiers=False)):
@@ -289,6 +356,26 @@ def code(heading, text):
 def receipt_material(texts):
     """Whether a sheet is a receipt (回执, 不作为…到账依据)."""
     return any(isinstance(text, str) and _RECEIPT.search(text) for text in texts)
+
+
+# Codes a bank's system leaves in 交易状态 without saying what they mean.
+_UNEXPLAINED = frozenset(("i", "a"))
+_RESULT = (r"(?:交易)?(?:成功|失败|正常|异常|有效|无效|已|未|撤销|作废|冲正|处理|受理|取消|关闭|入账|记账|退回|退票|冻结|抹账|中止|待|完成|拒绝|接受|挂|初始|(?:inactive|active|fail|success|pending))")
+_EXPLAINED = re.compile(
+    rf"(?<![A-Za-z0-9])[IA]\s*(?:[/、,]\s*[A-Z]\s*)?(?:分别)?(?:[:=]|表示|代表|为|是)\s*\S"
+    rf"|(?<![A-Za-z0-9\u4e00-\u9fff])[IA][\s\-(|]*{_RESULT}|(?:成功|失败|正常|无效|作废)[\s\-(:|]*[IA](?![A-Za-z0-9\u4e00-\u9fff])", re.I)
+_QUOTES = re.compile(r"[\"'“”‘’「」]")
+
+
+def unexplained(text):
+    """Whether a status cell writes I or A and nothing else."""
+    return _plain(text) in _UNEXPLAINED
+
+
+def explains_codes(texts):
+    """Whether a heading or a note says what the status codes I and A mean (I：失败, “I”表示失败, 失败(I))."""
+    return any(isinstance(text, str) and len(text) > 1 and ("I" in text or "A" in text or not text.isascii() or "i" in text or "a" in text)
+               and _EXPLAINED.search(_QUOTES.sub("", reversal_spelling.read(unicodedata.normalize("NFKC", text)))) for text in texts)
 
 
 def status(values, *, receipt=False):
@@ -360,7 +447,7 @@ def success_code(values):
 @functools.lru_cache(8192)
 def _success_code(heading, text):
     # A heading that lists its codes (1成功 2处理中) says itself what a 2 is.
-    listed, heading, value = _plain(heading), _heading(heading), _plain(text)
+    listed, heading, value = _folded(heading), _heading(heading), _folded(text)
     if "2" in listed and not re.search("2[^0-9]{0,3}(?:失败|未成功|不成功|否)", listed):
         return None
     if value not in {"1", "01", "2", "02"} or "成功" not in heading or not _ASKS_SUCCESS.fullmatch(heading):
@@ -446,14 +533,15 @@ def limit_label(text):
 
     "limit" where the type says that no money moves, "load" for 圈存, which may
     also be a payment out of the account into a card, else None."""
-    if not _HOLD_TYPE.fullmatch(text or ""):
+    text = reversal_spelling.read(text)
+    if not _HOLD_TYPE.fullmatch(text):
         return None
     return "load" if "圈存" in text else "limit"
 
 
 def action(text):
     """'payment', 'hold', 'unclear' or None for the row's business action text."""
-    text = _NO_HOLD.sub(" ", text or "")
+    text = _NO_HOLD.sub(" ", reversal_spelling.read(text))
     if any(word in text for word in PAYMENT_ACTIONS):
         return "payment"
     if any(word in text for word in HOLD_ACTIONS):

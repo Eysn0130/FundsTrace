@@ -26,7 +26,12 @@ def test_generated_trace_worlds_score_only_the_truth(client, database, make_case
     inside = sum(not item["outside"] for item in violations)
     print(seed, dict(stats), "inside", inside, "outside", len(violations) - inside)
     assert not stats["anchor_missing"]
-    assert stats["target:100"] and stats["target:95"]
+    # An equal amount alone proves nothing (PR 903): the steps that stood on it, score 95, are asked now, each naming
+    # the right record, and none is drawn. Every step a complete book with balances proves is still proved.
+    assert not stats["target:95"] and not stats["source:95"]
+    for way in ("target", "source"):
+        assert stats[way + ":100"] and stats[way + ":asked"] >= stats[way + ":must_ask"] == 16
+        assert stats[way + ":proved"] == stats[way + ":provable"] > 0
     assert violations == [], (stats, violations[:5])
 
 

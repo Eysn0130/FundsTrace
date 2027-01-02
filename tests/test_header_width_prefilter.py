@@ -238,9 +238,11 @@ def test_complete_collection_limits_still_apply(monkeypatch, profile, limit, val
         parse(raw, profile)
 
 
-def test_auxiliary_account_block_in_a_foreign_currency_withholds_the_cny_default():
+def test_auxiliary_account_block_in_a_foreign_currency_leaves_the_currency_open():
     aux = list(t.table_source_roles._ACCOUNT)
     values = ['美元' if label == '币种' else 'SYN' for label in aux]
     plan = parse(csv_bytes([aux, values, ['note'], HEAD, ROW]), sorted(t.HEADER_WIDTH_PROFILES)[0])
-    assert plan['rows'] == []
-    assert {r['reason_code'] for r in plan['records'] if r['source_row'] == 5} == {'invalid_currency'}
+    # The row counts, in no currency, and the block's line is asked about (ruling of 2026-12-24).
+    assert [row['currency'] for row in plan['rows']] == ['']
+    [record] = [r for r in plan['records'] if r['source_row'] == 5]
+    assert record['reason_code'] == 'transaction_valid' and record['details']['currency_question']

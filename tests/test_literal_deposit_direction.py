@@ -297,16 +297,18 @@ def test_explicit_row_scope_keeps_its_own_original_withdrawal_without_changing_o
         assert record == {"disposition": "unresolved", "reason_code": "conflicting_direction"}
 
 
-def test_other_financial_checks_still_leave_a_deposit_pending(client, make_case, monkeypatch):
+def test_a_deposit_whose_currency_nobody_can_read_counts_with_it_open(client, make_case, monkeypatch):
     enable_trial(client, monkeypatch)
     case = make_case()
     view = preview(client, case, original(variant="currency_conflict")[0])
     assert view["table_summary"]["profile"] == "funds-trace-table-v104"
-    assert view["table_summary"]["reason_counts"] == {"invalid_currency": 1, "transaction_valid": 2}
+    # Its amount and way are proved: it is never left out for its currency (ruling of 2026-12-24).
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 3}
     address = job_url(case, view)
-    assert completed(client, address, confirm_body(view))["ok"] == 2
+    assert completed(client, address, confirm_body(view))["ok"] == 3
     [pending] = client.get(address + "/records", params={"source_row": 2}).raise_for_status().json()["items"]
-    assert (pending["disposition"], pending["reason_code"], pending["flow_id"]) == ("unresolved", "invalid_currency", None)
+    assert (pending["disposition"], pending["reason_code"]) == ("imported", "transaction_valid") and pending["flow_id"]
+    assert pending["details"]["currency_basis"].endswith("（原格：UNKNOWN CURRENCY）") and "amount_sign_question" in pending["details"]
 
 
 @pytest.mark.parametrize(("table", "tamper"), [

@@ -39,7 +39,7 @@ def test_public_optional_metadata_keeps_primary_voucher_and_original(client, mak
     job = complete(client, cid, view)
     assert job['stage'] == 'done' and job['result']['ok'] == 1
     rows = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': 'observations'}).json()['items']
-    assert len(rows) == 1 and rows[0]['trade_no'] == 'SYN-PRIMARY' and rows[0]['amount'] == '12.34'
+    assert len(rows) == 1 and rows[0]['trade_no'] == 'SYN-PRIMARY1' and rows[0]['amount'] == '12.34'
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
 
 
@@ -55,8 +55,8 @@ def test_optional_metadata_does_not_discharge_real_conflicts(client, make_case, 
 
 @pytest.mark.parametrize('kind', ['empty-note', 'no-ip'])
 @pytest.mark.parametrize('extra', [
-    (('交易流水号', 'SYN-CONFLICT'),), (('凭证号', 'SYN-CONFLICT'),), (('交易账号', 'SYN-OTHER'),),
-    (('交易 流水号', 'SYN-CONFLICT'),), (('凭 证号', 'SYN-CONFLICT'),),
+    (('交易流水号', 'SYN-CONFLICT1'),), (('凭证号', 'SYN-CONFLICT1'),), (('交易账号', 'SYN-OTHER'),),
+    (('交易 流水号', 'SYN-CONFLICT1'),), (('凭 证号', 'SYN-CONFLICT1'),),
 ])
 def test_two_numbers_of_one_kind_take_no_payment_out(client, database, make_case, kind, extra):
     """Only an amount, a direction or a currency written two ways holds a row; two numbers do not (2026-12-24)."""
@@ -68,7 +68,7 @@ def test_two_numbers_of_one_kind_take_no_payment_out(client, database, make_case
     # commit names the current preview revision.
     assert (complete_current if own else complete)(client, cid, view)['stage'] == 'done'
     [row] = client.get(f'/api/v1/cases/{cid}/flows').json()['items']
-    assert row['amount'] == '12.34' and row['trade_no'] == 'SYN-PRIMARY'
+    assert row['amount'] == '12.34' and row['trade_no'] == 'SYN-PRIMARY1'
     [cells] = database.q_raw("select others_json from import_identity_cells where case_id=? and side='self'", [cid])
     # The other own account stays beside the one that keys the row.
     assert ('SYN-OTHER' in str(cells['others_json'])) == own
@@ -101,7 +101,7 @@ def test_current_contract_rejects_replacing_primary_reference_through_public_rep
     fresh = preview(client, cid, content)
     assert complete(client, cid, fresh)['stage'] == 'done'
     row = client.get(f'/api/v1/cases/{cid}/flows').json()['items'][0]
-    assert row['trade_no'] == 'SYN-PRIMARY' and row['amount'] == '12.34'
+    assert row['trade_no'] == 'SYN-PRIMARY1' and row['amount'] == '12.34'
 
 
 @pytest.mark.parametrize('kind', ['normalized-main', 'normalized-voucher'])
@@ -119,11 +119,11 @@ def test_normalized_reference_roles_survive_explicit_public_repreview(client, ma
     assert view['mapping']['trade_no'] == first['mapping']['trade_no']
     assert complete(client, cid, view)['stage'] == 'done'
     rows = client.get(f'/api/v1/cases/{cid}/flows').json()['items']
-    assert len(rows) == 1 and rows[0]['trade_no'] == 'SYN-PRIMARY' and rows[0]['amount'] == '12.34'
+    assert len(rows) == 1 and rows[0]['trade_no'] == 'SYN-PRIMARY1' and rows[0]['amount'] == '12.34'
     assert client.get(f"/api/v1/cases/{cid}/sources/{first['import_id']}/file").content == content
 
 
-@pytest.mark.parametrize('extra', [(('交易 流水号', 'SYN-CONFLICT'),), (('凭 证号', 'SYN-CONFLICT'),)])
+@pytest.mark.parametrize('extra', [(('交易 流水号', 'SYN-CONFLICT1'),), (('凭 证号', 'SYN-CONFLICT1'),)])
 def test_normalized_public_repreview_counts_a_row_with_two_numbers_once(client, make_case, extra):
     cid = make_case('Synthetic normalized repreview conflict')
     view = preview(client, cid, variant('normalized-main', extra=extra))
@@ -135,4 +135,4 @@ def test_normalized_public_repreview_counts_a_row_with_two_numbers_once(client, 
     assert (again['table_summary']['accepted'], again['table_summary']['unresolved']) == (1, 0)
     assert complete(client, cid, again)['stage'] == 'done'
     [row] = client.get(f'/api/v1/cases/{cid}/flows').json()['items']
-    assert row['amount'] == '12.34' and row['trade_no'] == 'SYN-PRIMARY'
+    assert row['amount'] == '12.34' and row['trade_no'] == 'SYN-PRIMARY1'

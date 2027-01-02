@@ -29,7 +29,7 @@ def test_direction_headers_complete_automatically_preserve_signs_and_round_trip(
     cid = make_case("Synthetic complete direction declarations")
     payload = encoded_table((*OWN, "signed amount/分", alias, "currency"), [
         [*ROW, "-123", "DEBIT", "CNY"],
-        ["2026-03-01 11:00:00", "SYN-OWN", "SYN-USD", "234", "CREDIT", "USD"],
+        ["2026-03-01 11:00:00", "SYN-OWN", "SYN-USD1", "234", "CREDIT", "USD"],
     ], suffix)
     view = preview(client, cid, payload, "synthetic" + suffix)
     assert view["automatic"] and view["table_summary"]["profile"] == "funds-trace-table-v69"
@@ -40,7 +40,7 @@ def test_direction_headers_complete_automatically_preserve_signs_and_round_trip(
     assert [(row["payer_account"], row["payee_account"], row["amount"], row["currency"])
             for row in expected] == [
         ("SYN-OWN", "SYN-OTHER", Decimal("1.23"), "CNY"),
-        ("SYN-USD", "SYN-OWN", Decimal("2.34"), "USD"),
+        ("SYN-USD1", "SYN-OWN", Decimal("2.34"), "USD"),
     ]
     records = source_records(client, cid, view["import_id"])
     assert all(record["disposition"] == "imported" and record["flow_id"] for record in records)
@@ -170,7 +170,7 @@ def test_new_direction_header_does_not_erase_unproven_historical_financial_gaps(
     cid = make_case("Synthetic unrelated historical financial gap")
     alias = "debit/credit indicator"
     payload = encoded_table((*OWN, "amount", alias, "synthetic extra"),
-                            [[*ROW, "1.23", "CREDIT", "SYN-EXTRA"]])
+                            [[*ROW, "1.23", "CREDIT", "SYN-EXTRA1"]])
     old = profile_preview(client, cid, payload, monkeypatch, "funds-trace-table-v8")
     assert complete(client, cid, old)["stage"] == "done"
     assert complete(client, cid, preview(client, cid, payload))["stage"] == "done"
@@ -320,11 +320,16 @@ def test_two_ready_v8_current_sessions_with_distinct_facts_cannot_double_count(
     # Do not repreview: the final commit must bind facts written since preview.
     second_job = complete(client, cid, second)
     assert second_job["stage"] == "done" and second_job["result"]["ok"] == 0
-    assert second_job["result"]["table_summary"]["unresolved"] == 1
+    # The same physical row moves the same money: the older reading of the text adds nothing and waits, the newer one
+    # is the registered flow again.
+    assert second_job["result"]["table_summary"]["unresolved"] == 1 - newest_first
     assert facts(database, cid) == expected
     record = source_records(client, cid, second["import_id"])[0]
-    assert record["disposition"] == "unresolved" and record["flow_id"] is None
-    assert record["details"]["counterparty_basis"] == table_import.HISTORY_CONFLICT_BASIS
+    if newest_first:
+        assert record["disposition"] == "duplicate" and record["flow_id"] is not None
+    else:
+        assert record["disposition"] == "unresolved" and record["flow_id"] is None
+        assert record["details"]["counterparty_basis"] == table_import.HISTORY_CONFLICT_BASIS
     assert database.q_raw("select sum(amount) amount from effective_flows where case_id=?", [cid]) == [
         {"amount": Decimal("1.23")}]
     assert client.get(f"/api/v1/cases/{cid}/imports/{first['import_id']}").json()["result"] == first_job["result"]

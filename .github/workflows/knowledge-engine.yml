@@ -18,7 +18,7 @@ on:
         description: Name of the uploaded artifact
         value: ${{ jobs.build.outputs.artifact }}
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     paths:
       - scripts/knowledge/**
       - app/services/knowledge/**

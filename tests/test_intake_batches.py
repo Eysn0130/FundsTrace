@@ -121,6 +121,14 @@ def ledger(prefix, preamble=""):
 NOTED = [("a.csv", ledger("A")), ("b.csv", ledger("B")), ("c.csv", ledger("C", "本账户为英镑账户\n"))]
 
 
+def noted_currency_is_open(client, cid, rows, total):
+    """Rows of an upload whose note names a foreign currency count as written, and none is taken as CNY."""
+    flows = all_flows(client, cid)
+    assert (len(flows), sum(Decimal(row["amount"]) for row in flows)) == (rows, Decimal(total))
+    assert {row["currency"] for row in flows} == {""}
+    return flows
+
+
 def summaries(views):
     return [(view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) for view in views]
 
@@ -128,10 +136,10 @@ def summaries(views):
 @pytest.mark.parametrize("route", ["zip", "directory"])
 def test_batches_keep_another_members_currency_note(client, database, make_case, monkeypatch, route):
     # Review B4: c states a foreign currency, so a and b (no currency
-    # column) must not default to CNY, batched or not.
+    # column) must not default to CNY, batched or not. They count, the currency open (ruling of 2026-12-24).
     cid = make_case("SYN unbatched note")
     whole = upload(client, cid, "noted.zip", zipped(NOTED)) if route == "zip" else directory(client, cid, NOTED)
-    assert summaries([whole.json()]) == [(0, 9)]
+    assert summaries([whole.json()]) == [(9, 0)]
     for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
         monkeypatch.setattr(table_archive, name, 2)
     cid = make_case("SYN batched note")
@@ -139,15 +147,23 @@ def test_batches_keep_another_members_currency_note(client, database, make_case,
     assert response.status_code == 200, response.text
     views = batches(response.json())
     assert [view["batch"]["index"] for view in views] == [1, 2]
-    assert summaries(views) == [(0, 6), (0, 3)]
+    assert summaries(views) == [(6, 0), (3, 0)]
     # A later reading of the same batch keeps the upload-wide note.
     first = views[0]
     again = client.post(f"/api/v1/cases/{cid}/imports/{first['import_id']}/preview",
                         json={"mode": first["mode"], "mapping": first["mapping"]})
     assert again.status_code == 200, again.text
-    assert summaries([again.json()]) == [(0, 6)]
+    assert summaries([again.json()]) == [(6, 0)]
     commit_all(client, cid, views)
-    assert all_flows(client, cid) == []
+    noted_currency_is_open(client, cid, 9, "180.00")
+    said = []
+    for view in views:
+        records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+        said += [(r["member_path"].rsplit("/", 1)[-1], r["details"]) for r in records if r["disposition"] == "imported"]
+    # The sheet that writes the note asks about it; the other members say which member keeps their currency open.
+    assert {name for name, details in said if "currency_question" in details} == {"c.csv"}
+    assert all("c.csv" in details["reason"] and "币种待定" in details["reason"]
+               for name, details in said if name != "c.csv")
 
 
 def test_each_batch_records_the_original_upload_and_its_place(client, database, make_case, monkeypatch):
@@ -271,7 +287,7 @@ def interrupted_batch(client, database, make_case, monkeypatch):
         monkeypatch.setattr(table_archive, name, 2)
     cid = make_case("SYN interrupted batch")
     first = batches(upload(client, cid, "noted.zip", zipped(NOTED)).json())[0]
-    assert summaries([first]) == [(0, 6)]
+    assert summaries([first]) == [(6, 0)]
     with monkeypatch.context() as patch:
         patch.setattr(imports.threading, "Thread", idle_thread)
         submitted = SimpleNamespace(mode=first["mode"], mapping=first["mapping"], self_accounts=[], mark_accounts=None)
@@ -302,9 +318,9 @@ def test_a_batch_redone_by_the_same_version_keeps_the_whole_uploads_reading(clie
     cid, iid = interrupted_batch(client, database, make_case, monkeypatch)
     assert imports.recover_interrupted()["resumed"] == 1
     job = poll(cid, iid)
-    # As without the interruption: a and b stay uncounted.
-    assert job["stage"] == "done" and job["result"]["ok"] == 0, job
-    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 0
+    # As without the interruption: a and b count, their currency open.
+    assert job["stage"] == "done" and job["result"]["ok"] == 6, job
+    noted_currency_is_open(client, cid, 6, "120.00")
     assert frozen(database, iid)[imports._BATCH]["currency_notes"] == ["c.csv"]
 
 

@@ -29,7 +29,7 @@ export function sourceIssueMessage(code) {
   return '原批次或预览已变化，请刷新导入记录后重新核对。';
 }
 const revisionFor = item => readyRevision(item.preview) ?? item.resume?.request?.ready_revision;
-const clearedColumns = { columnHistory: false, columnDecisions: undefined, columnQuestions: undefined, columnsPending: 0,
+const clearedColumns = { columnHistory: false, columnDecisions: undefined, columnValues: undefined, columnQuestions: undefined, columnsPending: 0,
   columnError: '', checkedColumns: [], autoHeld: false, autoSubmit: false };
 
 export function hasFixedPdfLayout(preview) {
@@ -37,6 +37,11 @@ export function hasFixedPdfLayout(preview) {
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
 }
 
+// A table of which only the direction marks were kept, because no column is known to hold the amount.
+// The service takes no column choice for it.
+export const amountUnread = summary => summary?.profile === 'funds-trace-table-v175' && summary.accepted === 0
+  && !!summary.reason_counts?.csv_physical_source_only;
+export const namesAmount = columns => columns.some(column => /^(交易|发生)?(金额|发生额)([（(].*[)）])?$/.test(String(column).replace(/\s/g, '')));
 // A column the server checked whole and holds adoptable without the user. The
 // server proves it again before anything is read with it.
 function assessedColumn(row) {
@@ -45,8 +50,12 @@ function assessedColumn(row) {
     && row.proof?.kind === 'assessed_column' && row.proof.level === 'assessed'
     && /^[0-9a-f]{64}$/.test(row.proof.calibration_sha256);
 }
-// Mapping evidence of a column the preview reads by a model's adopted answer.
-export const adoptedColumn = row => row.basis === 'model_agreed' || row.basis === 'model_verified';
+// Mapping evidence of a column adopted without the user. A rule's own column has
+// a receipt to withdraw only when the whole-column check adopted it.
+export const adoptedColumn = row => row.basis === 'model_agreed' || row.basis === 'model_verified'
+  || row.basis === 'rule_verified';
+// What the rules froze before any question was asked stays as it is.
+const ruledColumn = row => row.status === 'frozen' && (row.basis === 'rule_balance_chain' || row.basis === 'rule_column_proof');
 // Undo belongs to an existing frozen receipt, independent of today's admission gate.
 export function canWithdrawColumn(row) {
   return row?.status === 'frozen' && (row.proof?.kind === 'three_vote_agreement'
@@ -59,6 +68,9 @@ export function createImportWorkflow(options) {
   const unconfirmed = '原任务未确认完成，后续文件未上传';
   const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
+  const EXPIRED_MESSAGE = '尚未入账，上次的预览已失效，请重新选择这个文件。';
+  const ELSEWHERE_MESSAGE = '这个文件正在另一个窗口中处理。';
+  const CHANGED_MESSAGE = '导入状态已变化，请从导入记录核对。';
   const UNREADABLE_MESSAGE = '这个文件上次未能读取，请重新选择。';
   const PARTIAL_MESSAGE = '上次没有导完，其余批次请从导入记录继续。';
   const UNLISTED_MESSAGE = '导入清单未能更新，请重新开始导入。';
@@ -100,6 +112,7 @@ export function createImportWorkflow(options) {
     if (item.replacement) item.replacement = { ...item.replacement,
       rowsChanged: item.replacement.rowsChanged || item.replacement.previousRows !== value.table_summary?.accepted };
     if (value.batch) item.batch = value.batch;
+    item.directionValues = item.partyColumns = undefined;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
     // An upload over a package limit arrives as batches of whole members; each
@@ -123,6 +136,88 @@ export function createImportWorkflow(options) {
       mapping: {}, dirty: false, referenceReview: undefined,
       error: sourceIssueMessage(failure?.code) });
   }
+  function retireEvidence(item, failure, revision) {
+    if (item.phase === 'ready') return retirePreview(item, failure);
+    // A read failure cannot settle a write. Preserve the eventual receipt
+    // without reopening any offer or source access on this revision.
+    columnWatches.delete(item);
+    item.retiredRevision = revision;
+    if (item.job) item.job = { ...item.job, source_available: false };
+    update(item, { ...clearedColumns, columnError: sourceIssueMessage(failure.code) });
+  }
+  // A position can be offered again, even within one preview revision.
+  // Reuse values and confirmations only across an uninterrupted offer.
+  function refreshOffers(item, watch, decisions) {
+    const prior = watch.offers, offers = new Map(), values = {};
+    let changed = false;
+    for (const row of decisions) {
+      if (row.status !== 'suggested') continue;
+      const key = JSON.stringify(row), old = prior?.get(row.position);
+      if (old?.key === key) {
+        offers.set(row.position, old);
+        if (item.columnValues?.[row.position]) values[row.position] = item.columnValues[row.position];
+      } else {
+        offers.set(row.position, { key, position: row.position, attempts: 0 });
+        changed = true;
+      }
+    }
+    watch.offers = offers;
+    if (changed) watch.wake?.();
+    return {
+      checkedColumns: item.checkedColumns?.filter(id => offers.has(id) && offers.get(id) === prior?.get(id)),
+      columnValues: Object.keys(values).length ? values : undefined,
+    };
+  }
+  // Every unread suggestion gets a turn before an unavailable table gets
+  // another attempt. A failure in one batch cannot starve the following ones.
+  async function readColumnValues(item, watch, valid) {
+    if (!options.client.columnValues || watch.readingValues || !watch.offers) return;
+    watch.readingValues = true;
+    const unread = () => [...watch.offers.values()].filter(offer =>
+      offer.attempts < 10 && !item.columnValues?.[offer.position]);
+    try {
+      while (valid() && !item.columnHistory) {
+        const round = unread();
+        if (!round.length) return;
+        let progressed = false;
+        for (let i = 0; i < round.length; i += 16) {
+          const batch = round.slice(i, i + 16).filter(offer => watch.offers.get(offer.position) === offer);
+          if (!batch.length) continue;
+          const revision = revisionFor(item), asked = new Map(batch.map(offer => [offer.position, offer]));
+          for (const offer of batch) offer.attempts++;
+          let columns = [];
+          try {
+            const response = await options.client.columnValues(item.importId, revision, [...asked.keys()], lifetime.signal);
+            if (response.revision === revision) columns = response.columns;
+          } catch (failure) {
+            if (!valid() || item.columnHistory || failure?.name === 'AbortError') return;
+            if (obsolete(failure)) return retireEvidence(item, failure, revision);
+          }
+          if (!valid() || item.columnHistory) return;
+          const current = columns.filter(row => asked.has(row.position) &&
+            watch.offers.get(row.position) === asked.get(row.position));
+          if (current.length) {
+            progressed = true;
+            update(item, { columnValues: { ...item.columnValues,
+              ...Object.fromEntries(current.map(row => [row.position, row.values])) } });
+          }
+          if (!valid()) return;
+        }
+        const remaining = unread();
+        if (!remaining.length) return;
+        const tries = remaining.reduce((min, offer) => Math.min(min, offer.attempts), 10);
+        if (tries && !progressed) {
+          const backoff = Math.min(60_000, (options.valueRetryMs ?? 2_000) * 2 ** (tries - 1));
+          const delay = new AbortController();
+          const wake = () => delay.abort();
+          watch.wake = wake;
+          lifetime.signal.addEventListener('abort', wake, { once: true });
+          try { await pause(delay.signal, backoff); }
+          finally { lifetime.signal.removeEventListener('abort', wake); delete watch.wake; }
+        }
+      }
+    } finally { watch.readingValues = false; }
+  }
   async function watchColumns(item, retry) {
     const revision = revisionFor(item), importId = item.importId;
     if (!options.client.columnDecisions || !revision || options.surface === 'legacy') return;
@@ -130,6 +225,7 @@ export function createImportWorkflow(options) {
     columnWatches.set(item, watch);
     const valid = () => alive() && items.includes(item) && columnWatches.get(item) === watch &&
       item.importId === importId && revisionFor(item) === revision && !item.dirty && !item.job?.withdrawn && item.phase !== 'failed';
+    watch.valid = valid;
     const deadline = performance.now() + (options.columnWaitMs ?? COLUMN_WAIT_MS);
     if (retry) {
       update(item, { columnError: '', columnsPending: (item.columnsPending ?? 0) + 1,
@@ -160,6 +256,8 @@ export function createImportWorkflow(options) {
         const questions = response.questions ?? [];
         if (response.read_only) {
           if (item.phase === 'ready') return retirePreview(item, { code: 'ready_evidence_unavailable' });
+          watch.offers?.clear();
+          watch.wake?.();
           update(item, { ...clearedColumns, columnHistory: true, columnQuestions: questions, columnDecisions: decisions });
           return;
         }
@@ -172,12 +270,14 @@ export function createImportWorkflow(options) {
         const unplanned = !response.planned && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
         // The submission deadline releases only the original rule result.
         // Keep this single read-only observer across commit, but never poll a missing plan forever.
-        const waitingForPlan = response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
+        // With nothing asked, the frozen receipts are all this read is for.
+        const asked = retry || !item.preview || item.preview.column_questions || item.preview.column_review_positions;
+        const waitingForPlan = !!asked && response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
         if (suggested && !retry && !stopped && !item.batch && !item.directory && !item.replacement &&
             !item.checkedColumns?.length && !watch.revoked &&
-            decisions.every(row => assessedColumn(row) || row.status === 'frozen' && row.basis === 'rule_balance_chain')) {
+            decisions.every(row => assessedColumn(row) || ruledColumn(row))) {
           // Every answer so far can stand without the user. The rule result goes
           // in first as it always does; once all questions have ended, the whole
           // set is read in together, before the import or as one replacement.
@@ -187,27 +287,23 @@ export function createImportWorkflow(options) {
           }
         } else if (suggested) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
-        const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
-        const unpublished = response.planned === false && !waitingForPlan;
-        update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
+        const currentOffers = refreshOffers(item, watch, decisions);
+        const unpublished = !!asked && response.planned === false && !waitingForPlan;
+        update(item, { ...currentOffers, columnQuestions: questions, columnDecisions: decisions,
           columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
+        void readColumnValues(item, watch, valid);
         if (item.autoSubmit || watch.assessed) void drain();
         if (unpublished || !pending && !waitingForPlan) return;
       }
     } catch (failure) {
       if (!valid()) return;
-      if (obsolete(failure) && item.phase === 'ready') return retirePreview(item, failure);
-      // A column read must not settle an in-flight write. Keep the historical receipt.
-      if (obsolete(failure)) {
-        item.retiredRevision = revision;
-        if (item.job) item.job = { ...item.job, source_available: false };
-      }
+      if (obsolete(failure)) return retireEvidence(item, failure, revision);
       // After the deadline another upload can still own the queue. A
       // transient GET failure must not revoke the already queued rule commit.
       const transient = readingProgress && failure.name !== 'AbortError' &&
         (failure.status == null || failure.status >= 500 || [408, 429].includes(failure.status));
       update(item, { ...clearedColumns, autoSubmit: transient && item.autoSubmit,
-        columnError: obsolete(failure) ? sourceIssueMessage(failure.code) : failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
+        columnError: failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
     }
   }
   function stop(message = STOPPED_MESSAGE) {
@@ -223,11 +319,11 @@ export function createImportWorkflow(options) {
     }
     publish();
   }
-  async function pause(signal) {
+  async function pause(signal, milliseconds = 300) {
     if (signal.aborted) return;
     await new Promise(resolve => {
       const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
-      const timer = setTimeout(finish, 300);
+      const timer = setTimeout(finish, milliseconds);
       signal.addEventListener('abort', finish, { once: true });
     });
   }
@@ -303,6 +399,13 @@ export function createImportWorkflow(options) {
             if (!retired) Object.assign(item, clearedColumns);
           }
           update(item, { phase: 'done' }); task(item);
+          // Values left out while the import ran can be read now.
+          const watch = columnWatches.get(item);
+          if (watch?.valid) {
+            for (const offer of watch.offers?.values() ?? []) offer.attempts = 0;
+            watch.wake?.();
+            void readColumnValues(item, watch, watch.valid);
+          }
           void readCommittedColumns(item, token);
           if (!item.notified) {
             item.notified = true;
@@ -416,7 +519,9 @@ export function createImportWorkflow(options) {
       : item.phase === 'done' && item.job?.result?.batch_id && item.job.result.source_id === item.importId
         && !item.job.withdrawn && item.job.source_available === true && !item.loadingMembers && options.client.previewLateColumns) return watch;
   }
-  async function drain() {
+  // Whatever kept the selected line from opening its waiting preview is over once the queue rests.
+  async function drain() { await drainQueue(); await openSelected(); }
+  async function drainQueue() {
     const awaitingSubmit = item => item.phase === 'ready' && !item.dirty && item.autoSubmit;
     if (!alive() || running || withdrawing || stopped || items.some(item => active(item) || item.phase === 'unknown')
       || !items.some(item => item.phase === 'queued' || awaitingSubmit(item) || assessedReady(item))) return;
@@ -510,7 +615,7 @@ export function createImportWorkflow(options) {
       && file.size_bytes === chosen[index].size_bytes && (!exact || file.modified_ms === chosen[index].modified_ms)); };
   // A line whose file can be chosen again in place of it: one an earlier stop left owed, or one this window
   // listed and never got as far as a preview.
-  const awaitsFile = row => row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
+  const awaitsFile = row => row.reopened ? ['ready', 'previewing', 'failed'].includes(row.phase) : row.entry && !row.importId && !row.prepared && !row.batch && (row.owed ? row.entry.state === 'missing' : ['failed', 'skipped'].includes(row.phase));
   let owedLoaded = Promise.resolve();
   // One window is at the selections of a case at a time: it holds this from its first selection, or from going
   // on, until it closes. A second window opened on the same case only lists what is unfinished. Where the
@@ -544,7 +649,8 @@ export function createImportWorkflow(options) {
         const lines = unfinished.map(entry => {
           const goesOn = (mine ?? entry.interrupted) && entry.state === 'missing' && entry.staged && !held;
           if (!goesOn && !(entry.state === 'missing' && entry.import_ids.length)) held = true;
-          return Object.assign(makeItem(entry.name), goesOn ? { kept: true } : { phase: 'failed', owed: true,
+          return Object.assign(makeItem(entry.name), goesOn ? { kept: true }
+            : entry.state === 'missing' && !entry.unreadable && entry.import_ids.length === 1 && options.client.imports ? { reopened: true, phase: 'ready' } : { phase: 'failed', owed: true,
             error: entry.state === 'partial' ? PARTIAL_MESSAGE : entry.unreadable ? UNREADABLE_MESSAGE : OWED_MESSAGE }, { entry, directory: entry.directory,
             materialGroupId: entry.group_id, sizeBytes: entry.files.reduce((total, file) => total + file.size_bytes, 0) });
         });
@@ -554,6 +660,43 @@ export function createImportWorkflow(options) {
         publish();
       } catch (failure) { if (alive()) { error = failure.message; publish(); } }
     })();
+  }
+  // What an import record says about a preview that was not submitted.
+  function restored(source) {
+    const saved = source.request || source;
+    return { resume: source, importId: source.import_id, mode: saved.mode, mapping: saved.mapping, marked: saved.mark_accounts ?? [],
+      selfAccounts: saved.self_accounts ?? [], selfAccountsText: (saved.self_accounts ?? []).join(','), selectionInitialized: saved.mark_accounts != null,
+      referencePolicy: saved.reference_policy === 'transaction-reference-v1', phase: 'ready' };
+  }
+  function owe(item, message) {
+    columnWatches.delete(item);
+    update(item, { ...clearedColumns, phase: 'failed', owed: true, reopened: false, importId: null, preview: null, resume: null, mapping: {}, dirty: false, error: message });
+  }
+  // A file read before, whose preview was never submitted, opens on it again when its line is selected: read from the
+  // retained original, as from the import records. Nothing is submitted by it. One line at a time, and never beside
+  // another read. A window that is at the files of this case keeps them: none is taken over from it.
+  async function openSelected(asked = false) {
+    const item = items.find(row => row.id === selectedId);
+    if (!item?.reopened || item.preview || item.resume || !(item.phase === 'ready' && !item.error || asked && ['ready', 'failed'].includes(item.phase))
+      || !alive() || running || withdrawing || stopped && !asked || items.some(active)) return;
+    const token = ++item.request, importId = item.entry.import_ids[0];
+    item.stoppedByUser = false;
+    update(item, { phase: 'previewing', error: '' });
+    try {
+      const free = await goingOn() !== false;
+      if (!current(item, token)) return;
+      if (!free) { turn = undefined; update(item, { phase: 'ready', error: ELSEWHERE_MESSAGE }); return; }
+      const history = await options.client.imports(lifetime.signal, importId);
+      if (!current(item, token)) return;
+      const row = history.items.find(value => value.import_id === importId);
+      if (history.case_id !== options.target.caseId || row && row.case_id !== history.case_id) throw new Error('导入记录与当前案件工作区不一致。');
+      if (row && row.stage !== 'ready') { update(item, { phase: 'failed', reopened: false, entry: undefined, error: CHANGED_MESSAGE }); return; }
+      if (!row?.source_available || row.surface !== 'v1' || row.replaces_source_id) { owe(item, EXPIRED_MESSAGE); return; }
+      Object.assign(item, restored(row));
+      await refreshPreview(item, undefined, true);
+    } catch (failure) {
+      if (current(item, token)) update(item, { phase: 'failed', error: failure.message });
+    } finally { await drain(); }
   }
   async function listSelection(accepted, materialGroupId) {
     const client = selections();
@@ -595,7 +738,7 @@ export function createImportWorkflow(options) {
     again.sort((left, right) => items.indexOf(left.line) - items.indexOf(right.line));
     for (const { item, line } of again) {
       Object.assign(item, { entry: line.entry, materialGroupId: line.entry.group_id });
-      if (line.owed) items.splice(items.indexOf(line), 1); else line.entry = undefined;
+      if (line.owed || line.reopened) items.splice(items.indexOf(line), 1); else line.entry = undefined;
     }
     return [...again.map(({ item }) => item), ...fresh];
   }
@@ -681,7 +824,7 @@ export function createImportWorkflow(options) {
       const ordered = selections() ? await listSelection(accepted, materialGroupId) : accepted;
       if (!alive() || token !== intake) return;
       // Lines still owed stay in the list until their file is chosen again or they are removed.
-      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed || item.kept), ...ordered];
+      items = append ? [...items, ...ordered] : [...items.filter(item => item.owed || item.kept || awaitsFile(item) && item.reopened), ...ordered];
       if (!append || selectedId === null || !items.some(item => item.id === selectedId)) selectedId = ordered[0].id;
       keepCopies(ordered);
       // A fresh selection authorizes those files only. Previously skipped files stay skipped.
@@ -697,7 +840,7 @@ export function createImportWorkflow(options) {
     await refreshPreview(item, choices);
     await drain();
   }
-  async function refreshPreview(item, choices) {
+  async function refreshPreview(item, choices, opening = false) {
     const token = ++item.request;
     const revision = item.preview ? (item.phase === 'ready' ? readyRevision(item.preview) : undefined)
       : item.resume?.stage === 'ready' ? item.resume.request?.ready_revision : undefined;
@@ -714,15 +857,21 @@ export function createImportWorkflow(options) {
         mapping: item.preview?.feedback ? item.preview.mapping : item.mapping,
         ...(revision ? { ready_revision: revision } : {}),
         ...(choices ? { column_decisions: choices } : {}),
+        ...(item.directionValues ? { direction_values: item.directionValues } : {}),
+        ...(item.partyColumns ? { party_columns: item.partyColumns } : {}),
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
       let value;
       try {
-        value = await options.client.repreview(item.importId, body, lifetime.signal, ...(previewId ? [previewId] : []));
+        const read = () => options.client.repreview(item.importId, body, lifetime.signal, ...(previewId ? [previewId] : []));
+        // On opening, the case screen itself may still be loading.
+        value = await (opening ? whenEditable(item, token, read) : read());
       } finally { unwatch(); }
       if (current(item, token)) accept(item, value);
     } catch (failure) {
       if (!current(item, token)) return;
-      if (obsolete(failure)) retirePreview(item, failure);
+      if (opening && failure?.unsentStop) update(item, { phase: 'ready', resume: null, dirty: false });
+      else if (opening && obsolete(failure)) owe(item, EXPIRED_MESSAGE);
+      else if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message });
     }
   }
@@ -826,11 +975,7 @@ export function createImportWorkflow(options) {
     const source = options.resume;
     if (!source) { await loadOwed(); await drain(); return; }
     if (source.case_id !== options.target.caseId || source.surface !== (options.surface || 'v1')) { error = '导入记录与当前案件工作区不一致。'; publish(); return; }
-    const item = makeItem(source.filename); item.resume = source; item.importId = source.import_id;
-    const saved = source.request || source;
-    Object.assign(item, { mode: saved.mode, mapping: saved.mapping, marked: saved.mark_accounts ?? [],
-      selfAccounts: saved.self_accounts ?? [], selfAccountsText: (saved.self_accounts ?? []).join(','), selectionInitialized: saved.mark_accounts != null,
-      referencePolicy: saved.reference_policy === 'transaction-reference-v1', phase: 'ready' });
+    const item = Object.assign(makeItem(source.filename), restored(source));
     items = [item]; selectedId = item.id; publish();
     if (source.stage === 'done') {
       if (!source.result || source.result.ok == null) { update(item, { phase: 'unknown', error: '历史导入回执不完整，请查询原任务。' }); return; }
@@ -956,16 +1101,23 @@ export function createImportWorkflow(options) {
       if (!alive() || withdrawing || !item || item.queryingOnly || !(['queued', 'ready', 'failed', 'skipped'].includes(item.phase) || item.phase === 'done' && item.job?.withdrawn)) return false;
       // Taken out by the user: no longer owed. A failed call leaves the line to come back, never the reverse.
       if (item.entry && item.phase !== 'done' && !items.some(row => row !== item && row.entry === item.entry && row.phase !== 'done')) void selections()?.remove(item.entry.entry_id, lifetime.signal).catch(() => {});
-      removeItem(item);
+      removeItem(item); void openSelected();
       return true;
     },
-    select(id) { if (alive() && items.some(item => item.id === id)) { selectedId = id; publish(); } },
+    select(id) { if (alive() && items.some(item => item.id === id)) { selectedId = id; publish(); void openSelected(true); } },
     acceptAssisted(id, revision, value) {
       const item = items.find(row => row.id === id);
       if (!alive() || !item || item.phase !== 'ready' || item.dirty || item.preview?.layout_review?.revision !== revision
         || !(value.source_balance_binding || value.layout_model_assisted || value.layout_applied && value.layout_rule_evidence)
         || value.case_id !== options.target.caseId || value.import_id !== item.importId) return;
       accept(item, value);
+    },
+    replaced(id, job) {
+      const item = items.find(row => row.id === id);
+      if (!alive() || !item || item.phase !== 'done' || job.case_id !== options.target.caseId || job.stage !== 'done' || !job.result) return;
+      Object.assign(item, { importId: job.import_id, job, resume: null });
+      publish();
+      options.onImported?.();
     },
     edit(id, change) {
       const item = items.find(row => row.id === id);
@@ -974,10 +1126,18 @@ export function createImportWorkflow(options) {
         item.mappingDrafts[item.mode] = item.mapping;
         if (item.mappingDrafts[change.mode]) change = { ...change, mapping: item.mappingDrafts[change.mode] };
       }
-      for (const key of ['mapping', 'mode', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
+      // What a value means belongs to the column that is the direction now.
+      if ((change.mapping ?? item.mapping).direction !== item.mapping.direction || change.mode) item.directionValues = undefined;
+      // A column the mapping names is no longer one to explain.
+      if (change.mode) item.partyColumns = undefined;
+      else if (change.mapping && item.partyColumns) {
+        const named = new Set(Object.values(change.mapping));
+        item.partyColumns = item.partyColumns.filter(row => !named.has(item.preview?.columns?.[row.column - 1]));
+      }
+      for (const key of ['mapping', 'mode', 'directionValues', 'partyColumns', 'marked', 'selfAccounts', 'selfAccountsText', 'referencePolicy']) if (Object.hasOwn(change, key)) item[key] = change[key];
       if (Object.hasOwn(change, 'selfAccountsText')) item.selfAccounts = change.selfAccountsText.split(/[,，;；\s]+/).filter(Boolean);
       else if (Object.hasOwn(change, 'selfAccounts')) item.selfAccountsText = change.selfAccounts.join(',');
-      if (Object.keys(change).some(key => ['mapping', 'mode', 'referencePolicy'].includes(key))) item.dirty = true;
+      if (Object.keys(change).some(key => ['mapping', 'mode', 'directionValues', 'partyColumns', 'referencePolicy'].includes(key))) item.dirty = true;
       item.autoHeld = item.autoSubmit = false;
       if (item.dirty) {
         columnWatches.delete(item);
@@ -987,7 +1147,7 @@ export function createImportWorkflow(options) {
     },
     async commit(id) {
       const item = items.find(row => row.id === id);
-      if (!item || !alive() || running || withdrawing || item.phase !== 'ready' || item.dirty || item.checkedColumns?.length || !item.preview
+      if (!item || !alive() || running || reading || withdrawing || item.phase !== 'ready' || item.dirty || item.checkedColumns?.length || !item.preview
         || !item.preview.feedback && !item.preview.table_summary && item.preview.stats.ok === 0
         || items.some(row => active(row) || row.phase === 'unknown')) return;
       // Asked for by the user now: an earlier stop no longer holds it back.

@@ -80,7 +80,7 @@ def test_a_handle_is_recorded_as_given():
     {"sql": "select 1", "limit": 10, "more": "x"},
     {"sql": "select 1", "limit": 11},
 ])
-def test_a_text_outside_its_rule_is_refused_without_its_value_and_twice_closes_the_review(arguments):
+def test_a_text_outside_its_rule_is_refused_without_its_value_and_three_in_a_row_close_the_review(arguments):
     tool, ran = _tool()
     answer, provider, seen = _review([calls(QUERY, arguments), gate.says(gate.ANSWER)], (tool,))
 
@@ -88,16 +88,16 @@ def test_a_text_outside_its_rule_is_refused_without_its_value_and_twice_closes_t
     refusal = seen[1]["messages"][-1]["content"]
     assert "select" not in refusal and "x" * 20 not in refusal and "select" not in json.dumps(
         provider.official_review_receipt)
-    answer, provider, _ = _review([calls(QUERY, arguments), calls(QUERY, arguments, "call_2"),
-                                   gate.says(gate.ANSWER)], (tool,))
+    answer, provider, _ = _review([calls(QUERY, arguments, f"call_{number}") for number in (1, 2, 3)]
+                                  + [gate.says(gate.ANSWER)], (tool,))
     assert (answer, ran, provider.last_review_stage) == (None, [], "tool_arguments_invalid")
 
 
 @pytest.mark.parametrize("record", ["R", "R123", "r1", "R1\n", "Ｒ1", "X1", 1])
-def test_a_handle_outside_its_pattern_is_refused_and_twice_closes_the_review(record):
+def test_a_handle_outside_its_pattern_is_refused_and_three_in_a_row_close_the_review(record):
     tool, ran = _tool(_schema(record=HANDLE), texts=())
-    answer, provider, _ = _review([calls(QUERY, {"record": record}), calls(QUERY, {"record": record}, "call_2"),
-                                   gate.says(gate.ANSWER)], (tool,))
+    answer, provider, _ = _review([calls(QUERY, {"record": record}, f"call_{number}") for number in (1, 2, 3)]
+                                  + [gate.says(gate.ANSWER)], (tool,))
 
     assert (answer, ran, provider.last_review_stage) == (None, [], "tool_arguments_invalid")
 

@@ -209,6 +209,40 @@ def ledger_claims(case_id):
     return pairs, accounts
 
 
+def one_book(case_id):
+    """{own number: the first of the numbers one ledger was delivered under}, where its postings count once though
+    nothing says the numbers are one account (``account_identity.ONCE``)."""
+    from . import account_identity, db
+    first = {}
+
+    def find(number):
+        while number in first:
+            number = first[number]
+        return number
+
+    for row in db.q_raw("""select distinct coalesce(l.ledger,p.left_key) one,coalesce(r.ledger,p.right_key) other
+            from standing_ledger_identity_pairs p
+            left join standing_ledger_identities l on l.case_id=p.case_id and l.member=p.left_key
+            left join standing_ledger_identities r on r.case_id=p.case_id and r.member=p.right_key
+            where p.case_id=? and p.verdict=? order by one,other""", [case_id, account_identity.ONCE]):
+        low, high = sorted((find(row["one"]), find(row["other"])))
+        if low != high:
+            first[high] = low
+    return {number: find(number) for number in {*first, *first.values()}}
+
+
+def one_book_source(source, params, numbers):
+    """The source with every number of one ledger (``one_book``) read as the first of them. ``book`` is the number the
+    row was delivered under, ``named`` the other end as it is written."""
+    if not numbers:
+        return f"(select *,self_account book,if(self_account=payer_account,payee_account,payer_account) named from {source})", params
+    return f"""(select o.* replace(coalesce(s.first,o.self_account) as self_account,coalesce(p.first,o.payer_account) as payer_account,
+                       coalesce(q.first,o.payee_account) as payee_account),o.self_account book,
+                       if(o.self_account=o.payer_account,o.payee_account,o.payer_account) named
+        from {source} o {"".join(f"left join (select unnest(?::varchar[]) number,unnest(?::varchar[]) as first) {name} on {name}.number=o.{end}_account " for name, end in (("s", "self"), ("p", "payer"), ("q", "payee")))})""", [
+            *params, *[list(numbers), list(numbers.values())] * 3]
+
+
 def comparison_source(books, case_id):
     """SQL and parameters for candidate selection only; never write a node alias. Reads one case's
     effective flows (``db.case_flows``)."""

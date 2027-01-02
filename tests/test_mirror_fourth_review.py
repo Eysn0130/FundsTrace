@@ -45,7 +45,8 @@ SAME_PAIR = {
     # M1: two instructions, one row of each ledger: no number pairs them, no balance closes around them.
     "M1-cut": (2, "200.00", 1), "M1-full": (2, "200.00", 0),
     # M2: other-currency records give no coverage of the CNY ledger.
-    "M2-boundary": (2, "200.00", 1), "M2-usd": (6, "200.00", 1), "M2-full": (6, "200.00", 0),
+    # The two USD records of each day write one bank number at one second: they are asked about besides.
+    "M2-boundary": (2, "200.00", 1), "M2-usd": (6, "200.00", 2), "M2-full": (6, "200.00", 1),
     # M3: batch, channel and template words name no transfer.
     "M3-batch": (2, "200.00", 1), "M3-batch-full": (2, "200.00", 0), "M3-batch-text": (2, "200.00", 1),
     "M3-generic": (2, "200.00", 1), "M3-cross-generic": (6, "204.00", 1), "M3-cross-channel": (6, "204.00", 1),
@@ -77,7 +78,7 @@ SAME_PAIR = {
 
 
 EXCERPTS = {
-    "M1-full": (4, "400.00", 1), "M2-full": (8, "400.00", 1), "M3-batch-full": (4, "400.00", 1),
+    "M1-full": (4, "400.00", 1), "M2-full": (8, "400.00", 2), "M3-batch-full": (4, "400.00", 1),
     "S1-offset": (4, "400.00", 1), "S1-control": (4, "400.00", 1),
 }
 
@@ -116,19 +117,19 @@ def test_two_records_of_two_transfers_are_two_on_the_canvas(client, make_case, c
 
 # (case, anchor, direction) -> (status, score, certain)
 TRACE = {
-    ("T1-target-near", "SYN-ANCHOR", "target"): ("pending", None, None),
-    ("T1-source-near", "SYN-ANCHOR", "source"): ("pending", None, None),
+    ("T1-target-near", "SYN-ANCHOR1", "target"): ("pending", None, None),
+    ("T1-source-near", "SYN-ANCHOR1", "source"): ("pending", None, None),
     # The account's own ledger holds no record of the anchor, only another's does: not three minutes, nor any time
     # between the two, tell when its money came or went (trace-window-v22).
-    ("T1-target-far", "SYN-ANCHOR", "target"): ("pending", None, None),
-    ("T1-source-far", "SYN-ANCHOR", "source"): ("pending", None, None),
+    ("T1-target-far", "SYN-ANCHOR1", "target"): ("pending", None, None),
+    ("T1-source-far", "SYN-ANCHOR1", "source"): ("pending", None, None),
     **{(case, anchor, direction): expected
        for case, expected in (("T2-minute", ("pending", None, None)), ("T2-inside", ("pending", None, None)),
                               ("T2-precise", ("proven", 100, "100.00")), ("T3-empty", ("pending", None, None)),
                               ("T3-dated", ("pending", None, None)), ("T3-elsewhere", ("proven", 100, "100.00")),
                               ("T4-bilateral", ("pending", None, None)), ("T4-identified", ("pending", None, None)),
                               ("T4-outside", ("proven", 100, "100.00")))
-       for anchor, direction in (("SYN-IN", "target"), ("SYN-OUT", "source"))},
+       for anchor, direction in (("SYN-IN1", "target"), ("SYN-OUT1", "source"))},
 }
 
 

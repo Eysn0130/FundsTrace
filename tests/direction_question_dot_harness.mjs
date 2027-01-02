@@ -21,7 +21,8 @@ function harness() {
   const opened = [];
   const context = vm.createContext({
     edgeKey: m => m.source + '=>' + m.target, opened,
-    state: { graphView: {}, ctx: null }, graphTextSize: () => ({ width: 10 }), effectiveGraphLabelStyle: () => ({}),
+    state: { graphView: {}, ctx: null, caseId: 3 }, told: [], caseContext: () => ({ caseId: context.state.caseId }),
+    isCurrentCase: bound => bound.caseId === context.state.caseId, toast: words => { context.told.push(words); }, graphTextSize: () => ({ width: 10 }), effectiveGraphLabelStyle: () => ({}),
     openContext: async id => { opened.push(['context', id]); context.state.ctx = { flowId: id, data: { review: { token: 't' } } }; },
     openContextRecord: async id => { opened.push(['record', id]); },
   });
@@ -40,10 +41,19 @@ test('a source relation holding an undecided row carries the dot, anchored at it
     [{ kind: 'direction_question', anchor: '7', ids: ['7', '9'] }]);
 });
 
-test('a money edge or a source relation without a question has no direction dot', () => {
+test('a money edge holding a counted row with an open question carries the dot; one without a question none', () => {
   const h = harness();
-  assert.equal(h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1], direction_question: { ids: ['1'] } }]).size, 0);
+  const hits = h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1, 2], direction_question: { count: 1, ids: ['2'] } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits.get('A=>B'))), [{ kind: 'direction_question', anchor: '2', ids: ['2'] }]);
+  assert.equal(h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1] }]).size, 0);
   assert.equal(h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1], kind: 'source_ledger' }]).size, 0);
+});
+
+test('one dot stands for a row with an open question and a possible reversal, the question first', () => {
+  const h = harness();
+  const [question, suspect] = h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1, 2],
+    direction_question: { count: 1, ids: ['2'] }, possible_reversal: { count: 1, ids: ['1'] } }]).get('A=>B');
+  assert.deepEqual([question.kind, question.anchor, suspect.kind, suspect.anchor], ['direction_question', '2', 'possible_reversal', '1']);
 });
 
 test('a money edge holding a pair the strict pairing refused carries the dot at its first row', () => {
@@ -73,4 +83,22 @@ test('clicking the dot opens the row and its detail, never a direction choice', 
   const h = harness();
   await h.openDirectionQuestion('7');
   assert.deepEqual(JSON.parse(JSON.stringify(h.opened)), [['context', '7'], ['record', '7']]);
+});
+
+test('a place in an answer opens that record as the canvas does, and says so when it cannot', async () => {
+  const h = harness(), claimed = [];
+  const click = (href, extra = {}) => h.locateFlowRecord('3', { isTrusted: true, button: 0, ...extra,
+    preventDefault: () => claimed.push(href), stopImmediatePropagation() {},
+    target: { closest: () => href.startsWith('ftrow:') ? { getAttribute: () => href } : null } });
+  click('ftrow:41'); await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.opened)), [['context', '41'], ['record', '41']]);
+  assert.deepEqual(h.told, []);
+  // Another case, a click no person made, no such number, any other link: nothing opens, and only the last is left alone.
+  h.state.caseId = 4; click('ftrow:41'); h.state.caseId = 3;
+  click('ftrow:41', { isTrusted: false }); click('ftrow:0'); click('ftrow:4/1'); click('ftkb:x');
+  await new Promise(setImmediate);
+  assert.equal(h.opened.length, 2); assert.equal(claimed.length, 5);
+  h.openContext = async () => { throw Error('gone'); };
+  click('ftrow:42'); await new Promise(setImmediate);
+  assert.equal(h.told.length, 1);
 });

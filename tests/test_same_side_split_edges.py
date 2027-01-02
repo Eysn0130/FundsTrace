@@ -3,7 +3,8 @@
 E is the payer's record in an evidence folder: its endpoints resolve to typed
 entities. P is the payer's plain-table record of the same payment, on the raw
 accounts; E and P are a same-side pending pair (numbers SYN-1-23 and SYN123
-may be one). Both numbers are short, so the folder keeps nodes of its own: a full number would be one
+may be one; E writes neither the transaction number nor the balance, which would fold them
+without an answer). Both numbers are short, so the folder keeps nodes of its own: a full number would be one
 account in both files. Q is the payee's ledger record 20 seconds later; C is a plain
 onward payment SYN-B-02 → SYN-C-0003. With only the local numbers all four
 records count. Once the two ledgers close: E alone, P and Q one transfer by
@@ -24,7 +25,7 @@ from test_same_side_pending import _group
 
 HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号,交易流水号\n"
 FILES = {
-    "E": ("ledger.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-1-23,SYN-XFER-01\n").encode()),
+    "E": ("ledger.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-1-23,\n").encode()),
     "P": ("payer.csv", (HEAD + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN123,SYN-XFER-01\n").encode()),
     "Q": ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额,交易流水号\n"
                         "2026-01-02 10:00:20,SYN-B-02,SYN-A-01,贷,100.00,600.00,SYN-XFER-01\n").encode()),
@@ -71,7 +72,7 @@ def _build(client, make_case, order, label, kept="plain"):
     cid = make_case(f"Synthetic split payment {label} {kept} {order}")
     for name in order:
         if name == "E":
-            accepted(client, cid, [(FILES["E"][0], _with_balance(FILES["E"][1]))], scope_bank=None)
+            accepted(client, cid, [FILES["E"]], scope_bank=None)
         elif name == "P":
             payer = _with_balance(FILES["P"][1])
             register(client, cid, (FILES["P"][0], payer + _keeping(payer, kept)))
@@ -171,7 +172,7 @@ def _judged(view, kept):
 def test_a_same_side_verdict_does_not_prove_the_opposite_local_serial(client, database, make_case, kept):
     cid = make_case("Synthetic uncorroborated two-edge payment")
     accepted(client, cid, [FILES["E"]], scope_bank=None)
-    register(client, cid, (FILES["P"][0], FILES["P"][1] + KEPT[kept]))
+    register(client, cid, (FILES["P"][0], FILES["P"][1] + _keeping(FILES["P"][1], kept)))
     for key in ("Q", "C"):
         register(client, cid, FILES[key])
     track_all(client, cid)
@@ -446,7 +447,7 @@ def test_an_answer_the_payment_cannot_hold_with_another_is_marked_dormant_until_
 # neither fold nor wait. P_d and Q_d are the plain ledgers' rows, 20 seconds
 # apart: the rule folds them. Each day: E_d, R_d and P_d≡Q_d, three payments.
 # Numbers: E_d SYNP{d}, P_d SYN-P-{d} (may be one: a same-side pair), Q_d SYN-Q-{d},
-# R_d SYN-R-{d}.
+# R_d SYN-R-{d}. E_d writes no transaction number, or it and P_d would be one without an answer.
 def _recurring(days, tie=None):
     """The evidence member, the payer's and the payee's plain ledgers for ``days`` days; on day ``tie`` R
     is booked 20 seconds after E, as Q is, instead of 12 days later."""
@@ -458,7 +459,7 @@ def _recurring(days, tie=None):
         date = base + datetime.timedelta(days=25 * day)
         later = (date, "10:00:20") if day == tie else (date + datetime.timedelta(days=12), "11:00:00")
         receipt_serial = f"SYN-XFER-{day:03d}" if day == tie else f"SYN-OTHER-{day:03d}"
-        evidence.append(f"{date} 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYNP{day:03d},SYN-XFER-{day:03d}\n")
+        evidence.append(f"{date} 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYNP{day:03d},\n")
         evidence.append(f"{later[0]} {later[1]},SYN-B-02,SYN-A-01,贷,100.00,SYN-R-{day:03d},{receipt_serial}\n")
         payer.append(f"{date} 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-P-{day:03d},SYN-XFER-{day:03d}\n")
         payee.append(f"{date} 10:00:20,SYN-B-02,SYN-A-01,贷,100.00,SYN-Q-{day:03d},SYN-XFER-{day:03d}\n")
@@ -581,8 +582,8 @@ def _crowded(count):
     for index in range(count):
         payer.append(f"2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYN-P-{index:03d},{9000 - 100 * index}.00,SYN-XFER-{index:03d}\n")
         payee.append(f"2026-01-02 10:00:20,SYN-B-02,SYN-A-01,贷,100.00,SYN-Q-{index:03d},{1000 + 100 * index}.00,SYN-XFER-{index:03d}\n")
-    # E states the balance P_0 states: the same posting, as a same-side pair needs.
-    evidence = (head + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYNP000,9000.00,SYN-XFER-000\n"
+    # E states neither the transaction number nor the balance P_0 states: two, asked (decision table row 10).
+    evidence = (head + "2026-01-02 10:00:00,SYN-A-01,SYN-B-02,借,100.00,SYNP000,,\n"
                 "2026-01-15 11:00:00,SYN-B-02,SYN-A-01,贷,100.00,SYN-R-000,500.00,SYN-OTHER-000\n")
     return {"F": ("ledger.csv", evidence.encode()), "P": ("payer.csv", "".join(payer).encode()),
             "Q": ("payee.csv", "".join(payee).encode())}

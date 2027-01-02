@@ -45,6 +45,7 @@ html[data-ft-theme="light"] .cases-workspace .sidebar { background: var(--surfac
 .cases-workspace .case-label > span { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cases-workspace .case-count { grid-area: 2 / 3; color: var(--muted); font-size: var(--font-size-meta); line-height: var(--line-height-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cases-workspace .case-label small { grid-area: 2 / 2; display: block; word-break: keep-all; font-size: var(--font-size-meta); color: var(--muted); line-height: var(--line-height-meta); }
+.cases-workspace .case-count .open-part { margin-left: 6px; color: var(--state-warning); }
 .cases-workspace .case-item.selected .case-label > span { font-weight: 600; }
 .cases-workspace .case-item.selected small { color: var(--accent-link); }
 .cases-workspace .sidebar-hint, .cases-workspace .sidebar-footer p { color: var(--muted); font-size: var(--font-size-meta); padding: 6px; }
@@ -88,6 +89,7 @@ html[data-ft-theme="light"] .cases-workspace .sidebar { background: var(--surfac
 }
 .cases-workspace .currency-total { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cases-workspace .currency-total small { font-weight: 500; }
+.cases-workspace .case-facts .text-button { justify-self: start; min-height: 0; padding: 0; }
 .cases-workspace .case-facts .pending-groups { display: flex; flex-wrap: wrap; gap: 0 var(--space-16); }
 .cases-workspace .main-workspace > .source-note { margin: 0 0 var(--space-8); }
 .cases-workspace .transactions { display: flex; flex-direction: column; flex: 1 0 215px; min-width: 0; border-radius: var(--menu-radius); }

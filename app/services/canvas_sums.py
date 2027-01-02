@@ -5,6 +5,7 @@ How a payment both ledgers state is counted, which relation it is counted on and
 asked of the functions the canvas draws from, in a read of the case at the snapshot's own revision.
 """
 from collections import Counter, defaultdict
+import contextlib
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
@@ -29,9 +30,13 @@ TABLES = {
     # Of an account the asked person's name is written with, whose the records of each other name are (`ask`).
     "asked_names": """create table asked_names (asked varchar not null, key varchar not null, written varchar not null, name varchar not null,
         state varchar not null, label varchar not null)""",
-    "party_numbers": "create table party_numbers (party varchar not null, number varchar not null)",
+    # The endpoint is the case's key. A display group can contain several of those.
+    "party_numbers": "create table party_numbers (party varchar not null, number varchar not null, endpoint varchar not null)",
+    "own_cards": "create table own_cards (endpoint varchar not null, number varchar not null)",
     # Ends without an account in records of no one's ledger, by a name that may be the own side's: the account may be its or not.
     "own_alike": "create table own_alike (key varchar not null)",
+    # Records whose original states the day alone; filled when hours are first asked for (canvas_flows).
+    "clockless": "create table clockless (flow_no bigint not null)",
 }
 
 # Whether a side is the ledger's own account, and the name the record gives it: the holder's, where it is.
@@ -58,6 +63,7 @@ ROWS = f"""create table sided_rows as with named as (
     from ledger_rows l left join flow_sides s on s.flow_no=l.flow_no
         left join parties a on a.key=s.payer_key left join parties b on b.key=s.payee_key)
     select n.*, strftime(n."time",'%Y-%m') "month",
+    true match_payee,  -- Turned off by canvas_flows._ending to identify a receipt selection.
     case when payer_own and payee_own then '内' when payer_own then '出' when payee_own then '入'
         when payer_key in (select key from own_alike) or payee_key in (select key from own_alike) then '名'
         when payer_key is not null or payee_key is not null then '外' end kind,
@@ -75,6 +81,8 @@ class Edge:
     currency: str
     count: int
     amount: Decimal | None  # None where a record's own amount could not be read.
+    joined: int = 0  # Of payments written in two currencies, those counted under the other one.
+    rest: int | None = None  # The payer's record, where this is only what no receipt of the payment covers: a fee, a part.
 
 
 def load(connection, insert, registered):
@@ -91,16 +99,37 @@ def load(connection, insert, registered):
     alike = sorted({key for key, _, name, *_ in seen if key in nameless and name and any(_same(name, one) for one in held)})
     for table, columns, rows in (("parties", ["key", "party", "label", "account", "own", "several"], parties),
                                  ("party_names", ["key", "written", "name", "number", "whole", "known", "records", "own", "other"], names),
-                                 ("party_numbers", ["party", "number"], numbers), ("own_alike", ["key"], alike)):
+                                 ("party_numbers", ["party", "number", "endpoint"], numbers), ("own_alike", ["key"], alike)):
         for start in range(0, len(rows), 8192):
             insert(connection, table, pd.DataFrame(rows[start:start + 8192], columns=columns, dtype=object))
     connection.execute(ROWS)
+    connection.execute("""insert into own_cards
+        select distinct case way when '出' then payer_key when '入' then payee_key end endpoint, own_card
+        from sided_rows where nullif(own_card,'') is not null and endpoint is not null order by all""")
     # Every way a side is written, once.
     for side in ("payer", "payee"):
         connection.execute(f"create table {side}_names as select distinct {side}_name,{side}_party,way,own_name,own_card from sided_rows order by all")
 
 
-# Whether a name as written is the one asked for: all of it where the case has it, else a part.
+# The account as written or a posting's own card. Never infer an endpoint from a display name.
+ENDPOINTS = "select endpoint from party_numbers where number=? union select endpoint from own_cards where number=?"
+
+
+def identifiers(connection, value):
+    """Up to two distinct endpoints. Two suffice to know the number needs a narrower scope."""
+    return connection.execute(ENDPOINTS + " limit 2", [value, value]).fetchall()
+
+
+class AccountNumber(str):
+    """An account or card explicitly identified as such in this question, even if it is short."""
+
+
+def account_number(value):
+    """An explicit role or a whole numeric identifier survives withdrawal of the last supporting original."""
+    return isinstance(value, AccountNumber) or value.isdecimal() and _whole_number(value)
+
+
+# For name searches only: all of it where the case has it, else a part.
 LIKE = ("case when exists(select 1 from party_names where lower(name)=lower(?)) then lower(trim(coalesce({0},'')))=lower(?) "
         "else contains(lower(coalesce({0},'')),lower(?)) end")
 
@@ -147,7 +176,11 @@ def ask(connection, person):
     asked, 'same' where it may be the same person, 'other' where it is plainly another, and 'unsure' where it may be
     either; 'short' is every other name on a number that is short or masked, and so no one's in particular. An own
     account is its holder's: what fits that name is no one else's. A number the case holds for two accounts stays two:
-    what the second has under other names is never the asked person's, and is told of."""
+    what the second has under other names is never the asked person's, and is told of.
+    For an identifier return its endpoints instead, even if a name includes the exact text."""
+    ends = identifiers(connection, person)
+    if ends or account_number(person):
+        return ends
     if connection.execute("select 1 from asked_names where asked=? limit 1", [person]).fetchone():
         return
     accounts = defaultdict(lambda: defaultdict(list))
@@ -272,7 +305,8 @@ def _parties(seen, registered):
             number = whole.get(key) or (None if key.startswith(counterparty.LEAF_PREFIX) else min(numbered[key] - {""}, default=None))
             known += [(key, *pair, number, key in whole, key in whole or only and pair[1] in ("", *names), alone[key][pair], pair[1] in group["own_names"],
                        key in whole and bool(names) and not _same(pair[1], label)) for pair in sorted(pairs)]
-        numbers += [(party, number) for number in sorted(group["numbers"])]
+            if not key.startswith(counterparty.LEAF_PREFIX):
+                numbers += [(party, number, key) for number in sorted(numbered[key] - {""})]
     return parties, known, numbers
 
 
@@ -294,10 +328,12 @@ def edges(snap, where="true", params=(), label=None):
     where they lie. The rest are folded by the canvas's own query, with the ends the snapshot of this very revision
     has for them; a payment then stands under the label of the record the canvas shows for it."""
     from .. import analysis_snapshot
+    from . import case_database
     by = f'"{label}"' if label else "null::varchar"
     with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
         _at(snap)
-        rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount)
+        rows = snap.connection.execute(f"""select {by} label,payer_key,payee_key,coalesce(currency,'') currency,count(*),count(amount),sum(amount),0 joined,null::bigint rest
             from sided_rows base where ({where}) and not decided group by all order by all""", params).fetchall()
         shared = snap.connection.execute(f"""select flow_no,payer_key,payee_key,amount::varchar,currency,{by}
             from sided_rows base where ({where}) and decided order by flow_no""", params).fetchall()
@@ -306,28 +342,90 @@ def edges(snap, where="true", params=(), label=None):
             source = """select ?::bigint case_id,unnest(?::bigint[]) id,unnest(?::varchar[]) payer_account,unnest(?::varchar[]) payee_account,
                 unnest(?::varchar[])::decimal(18,2) amount,unnest(?::varchar[]) currency,null::decimal(18,2) balance"""
             rows += [tuple(row.values()) for row in db.q_raw(funds_projection.totals_cte(source) + """
-                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) cnt,count(amount) known,sum(amount) amount
+                select l.label,payer_account,payee_account,coalesce(currency,'') currency,count(*) filter(where not fact_joined) cnt,count(amount) filter(where not fact_joined) known,sum(amount) amount,
+                    count(*) filter(where fact_joined and not fact_rest) joined,case when fact_rest then id end rest
                 from ordinary_facts f join (select unnest(?::bigint[]) flow,unnest(?::varchar[]) label) l on l.flow=f.id
                 group by all order by all""", [snap.case_id, flows, payers, payees, amounts, currencies, flows, labels])]
     sums = {}
-    for *key, count, known, amount in rows:
-        before = sums.get(tuple(key), (0, Decimal(0)))
-        sums[tuple(key)] = before[0] + count, None if before[1] is None or known < count else before[1] + amount
-    return [Edge(*key, count, amount) for key, (count, amount) in sums.items()]
+    for *key, count, known, amount, joined, rest in rows:
+        before = sums.get((*key, rest), (0, Decimal(0), 0))
+        sums[*key, rest] = before[0] + count, None if before[1] is None or known < count else before[1] + amount, before[2] + joined
+    return [Edge(*key, *found, rest) for (*key, rest), found in sums.items()]
 
 
 def drawn(snap, canvas_id):
     """The records the canvas holds now. What a canvas holds is no part of the case's revision."""
-    return {row["flow_id"] for row in db.q_raw(
-        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [snap.case_id, canvas_id])}
+    from . import case_database
+    with case_database.committed(snap.case_id):
+        return {row["flow_id"] for row in db.q_raw(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [snap.case_id, canvas_id])}
 
 
 def undecided(snap, payments):
     """How many groups are undecided among these payments, each given as its records: the canvas's own reading."""
     from .. import analysis_snapshot
+    from . import case_database
     with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
         _at(snap)
         key = hashlib.sha256(repr(payments).encode()).digest()
         if key not in snap.kept:
             snap.kept[key] = funds_projection.undecided_among(snap.case_id, [payments])[0]
         return snap.kept[key]
+
+
+@contextlib.contextmanager
+def _questions(snap):
+    """The case's open questions (``confirmed_totals.Reading``) at the revision of the snapshot, waiting for no writer."""
+    from .. import analysis_snapshot, confirmed_totals
+    from . import case_database
+    with analysis_snapshot.case_read_snapshot(snap.case_id):
+        case_database.give_way(snap.case_id)
+        _at(snap)
+        yield confirmed_totals.Reading(snap.case_id)
+
+
+def open_part(snap, flows, back, ending, account):
+    """``confirmed_totals.state``, and what may fall away of the sum of these records: ``{currency: (payments, amount)}``.
+    Each picks among the records of payments in question. ``flows``: those the answer counts. ``back``: those that went the
+    other way between the same ends. ``ending``: of the first, those counted only as far as they reached the payee; of a
+    payment two books write in two amounts the payer's row then falls away. ``account``: the sum is of one party's own, so
+    a record whose direction or party is asked is open too."""
+    from .. import confirmed_totals
+    with _questions(snap) as read:
+        if read.state != "settled" or not read.questions.fact_of:
+            return read.state, {}
+        known = sorted(read.questions.fact_of)
+        chosen = flows(known)
+        facts, turned, reached = (confirmed_totals.among(read, some) for some in (chosen, back(known), ending(chosen)))
+        return read.state, read.questions.open_part(facts, facts | turned, account, reached)
+
+
+def open_parts(snap, chosen, beside, reached=False, *, ending=None):
+    """``open_part`` of several sums that stand beside each other, each one party's own: ``(state, {sum: its part}, asked)``.
+    ``chosen`` names of the records of payments in question those of each sum: ``{sum: records}``, and ``beside`` those that
+    count in none of them and may yet be one payment with one that does. ``reached``: the sums are
+    of what somebody was paid. Otherwise ``ending`` picks just the records selected by destination.
+    ``asked``: ``{record: (payment, field)}`` of the counted records with a question of their own,
+    whose answer may take them to another of the sums."""
+    from .. import confirmed_totals
+    with _questions(snap) as read:
+        if read.state != "settled" or not read.questions.fact_of:
+            return read.state, {}, {}
+        known = sorted(read.questions.fact_of)
+        selected = chosen(known)
+        sums = {name: confirmed_totals.among(read, flows) for name, flows in selected.items()}
+        received = (confirmed_totals.among(read, ending([flow for rows in selected.values() for flow in rows]))
+                    if ending and not reached else frozenset())
+        every = confirmed_totals.among(read, beside(known)).union(*sums.values())
+        parts = {name: read.questions.open_part(facts, every, True, facts if reached else facts & received) for name, facts in sums.items()}
+        # Use the same dependencies and independent support as the split above.
+        return read.state, parts, {flow: (read.questions.fact_of[flow], name)
+                                   for flow, name in read.questions.fields.items() if flow in read.questions.fact_of}
+
+
+def waiting(snap):
+    """The original rows that count nowhere because their direction is open, as the case's page lists them."""
+    from .. import source_ledger
+    with _questions(snap):
+        return source_ledger.open_rows(snap.case_id)

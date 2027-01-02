@@ -143,7 +143,7 @@ def lifecycle_identity(run, attempt, commit, sha256):
 
 def lifecycle_reader(read, identity, role):
     """Apply the same check to loose JSON, auxiliary reports and archive members."""
-    require(isinstance(identity, dict) and role in ("main", "standard-user", "fresh-standard-user"),
+    require(isinstance(identity, dict) and role in ("main", "standard-user", "fresh-standard-user", "update-user"),
             "Missing lifecycle execution or account")
     expected = {**identity, "accountRole": role}
 
@@ -252,7 +252,7 @@ def passed_report(report, name, *, current=True):
                 f"Inconsistent lifecycle diagnostic: {name}")
         if installer:
             require(all(report.get(key) is None for key in (
-                "helperFailedCheck", "helperFailedStep", "helperFailureKind", "failureType", "failureId",
+                "helperFailedCheck", "helperFailedStep", "helperFailureKind", "helperFailedLine", "failureType", "failureId",
                 "failedNativeStep", "nativeErrorCode", "failureReason", "nativeDiagnostic",
             )), "Installer retained a failure diagnostic")
         elif name in ("native-installed-app-smoke.json", "fresh-startup-smoke.json",
@@ -873,7 +873,7 @@ def validate_production_download(update):
             "Inconsistent production download progress")
 
 
-def validate_upgrade_checks(installer, app, version, *, private_update, production_update=False, recovery=None):
+def validate_upgrade_checks(installer, app, version, *, private_update, production_update=False, prior_update=False, recovery=None):
     """Verify one already identity-bound account. Only the declared journey may supply update evidence."""
     current = dual_library(version)
     checks = installer.get("checks")
@@ -900,7 +900,8 @@ def validate_upgrade_checks(installer, app, version, *, private_update, producti
         _validate_installed_runtime(installer, app, recovery, private_update)
         _validate_prior_preferences(installer)
         required += ("upgradedRereadSettled", "upgradedDefaultLibraryVerified")
-        if production_update:
+        # prior_update: the same journey of the prior client, before publication, from the private fixture.
+        if production_update or prior_update:
             _passed(checks, ("productionUpdateOfficialFeedConfigured", "productionUpdateAutoRelaunch",
                              "productionUpdateRelaunchClose"))
             _validate_update_close(installer.get("productionUpdateClose"), production=True)
@@ -910,7 +911,8 @@ def validate_upgrade_checks(installer, app, version, *, private_update, producti
         require_true(installer.get(section), required, section)
 
 
-def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_update, production_update=False):
+def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_update, production_update=False,
+                             prior_update=False):
     """Read one account's own reports, whether loose or in its public evidence ZIP."""
     version = baseline["targetVersion"]
     current = dual_library(version)
@@ -935,6 +937,7 @@ def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_
                 and "currentSeededDataChecks" not in installer and "currentDataChecks" not in installer,
                 "Mixed fresh and upgrade evidence")
     validate_upgrade_checks(installer, app, version, private_update=private_update, production_update=production_update,
+                            prior_update=prior_update,
                             recovery=report("native-import-recovery-smoke.json") if current else None)
     if private_update:
         require(app["updateCycle"]["installerSha256"] not in (sha256, baseline["prior"]["sha256"]),
@@ -969,7 +972,7 @@ def _validate_format_inputs(report):
     ), "Installed formats development lock differs")
     # The installed helper forwards the digest it verified before import.
     # The same generator must account for the complete fixture list.
-    source = "4b49a82d52c082d0bfff2b8f368f1a3223bc531024c77521400b2ceb9abcebe2"
+    source = "46818e3e543fae4350f009f6de38a37a2c0d81b728a14536be3d0b1b2e42d5ea"
     require(report.get("generatorSha256") == source, "Installed formats generator differs")
     files = report.get("fixtureFiles")
     require(isinstance(files, list) and len(files) == 12
@@ -979,8 +982,8 @@ def _validate_format_inputs(report):
                "files": sorted(files, key=lambda item: item["name"])}
     digest = hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     require(digest in {
-        "8e3b9cefd3fca0378b91e05555261f09298dc4086c85c36280ffc99e76838454",  # Windows
-        "36ae475fa6521d0d755c6b7a4b582f2c945ab81f3cf038aa06a130c3e78f76ec",  # Unix
+        "fbe6dbc291a2ee6111db610286f8848d15255c3c1b10b30eb2bfb5af09a30919",  # Windows
+        "f68ffd4b0cede611e0c9bd3bc621f33622950df3637f92436d6ceea9a8dd2fc8",  # Unix
     }, f"Installed formats generator, fixtureVersions or fixtureFiles differ: {digest}")
 
 

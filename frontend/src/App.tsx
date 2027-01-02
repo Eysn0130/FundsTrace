@@ -1,4 +1,5 @@
 import { displayOperationalTime } from './lib/format';
+import { certainPart, comparing, nextLook, OpenPart, type Certainty } from './lib/certainty';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { announceResumedImports } from './features/resumed-import';
 import type { Case, RereadStatus } from '../../contracts/api-v1';
@@ -11,6 +12,7 @@ import { EntityPicker, type EntityPickerSearch } from './components/EntityPicker
 import { changeChannel, createHttpFundsSession, notifyChange, withdrawalOutcome, type WithdrawalCheck } from './adapters/http';
 import { createBrowserFundsActions } from './standalone/browserActions';
 import { FUNDS_PANEL_VERSION, FundsPanel, type FundsCaseContextV1, type FundsHostActionsV1 } from './panel';
+import { waitForNextPoll } from './panel/cancellation';
 import type { FundsQueryDraft } from './panel/FundsPanel';
 import { createWorkspaceBridge, type PendingImport, type WorkspaceBridge, type WorkspaceContext } from './standalone/workspaceBridge';
 import { createFeedbackChannel, FeedbackViewport, type FundsFeedbackPort } from './feedback/Feedback';
@@ -48,7 +50,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const notifiedImports = useRef(new Set<string>());
   const settledImports = useRef(new Set<string>());
   const [cases, setCases] = useState<Case[]>([]);
-  const [caseCounts, setCaseCounts] = useState<Record<string, number>>({});
+  const [caseCounts, setCaseCounts] = useState<Record<string, { count: number; certainty?: Certainty }>>({});
   const [selectedId, setSelectedId] = useState('');
   const [generation, setGeneration] = useState(0);
   const [casesLoading, setCasesLoading] = useState(true);
@@ -71,7 +73,12 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const [createdCase, setCreatedCase] = useState<Case | null>(null);
   const [uncertainCreate, setUncertainCreate] = useState<{ name: string; checked: boolean; matches: Case[] } | null>(null);
   const [hostContext, setHostContext] = useState<(WorkspaceContext & { canvasGeneration?: number }) | null>(null);
-  const [operationBusy, setOperationBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [choosingCase, setChoosingCase] = useState(false);
+  const operationBusy = actionBusy || choosingCase;
+  const wantedCase = useRef<{ id: string } | null>(null);
+  const caseChoice = useRef(0);
+  const listFailure = useRef('');
   const [openImportRequest, setOpenImportRequest] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const [importSettlement, setImportSettlement] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const nextImportSettlement = useRef(0);
@@ -244,6 +251,16 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
           throw reason;
         }
       },
+      answerRowDirections: api.answerRowDirections && (async (caseId, sourceId, body, signal) => {
+        const started = await api.answerRowDirections!(caseId, sourceId, body, signal);
+        pendingJobs.add(started.import_id);
+        return started;
+      }),
+      answerImport: api.answerImport && (async (caseId, sourceId, body, signal) => {
+        const answered = await api.answerImport!(caseId, sourceId, body, signal);
+        if (answered.started) pendingJobs.add(answered.import_id);
+        return answered;
+      }),
       job: async (caseId, importId, signal) => {
         const job = await api.job(caseId, importId, signal);
         if (job.case_id !== caseId || job.import_id !== importId) throw new Error('导入进度与当前案件不一致。');
@@ -275,7 +292,10 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
           return;
         }
         if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
-          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条追踪的去向没有足够证明，已撤下。` });
+        const again = result.import_again?.filenames;
+        if (again?.length && isOwnContext()) feedbackPort?.notify({ id: `withdraw-again:${sourceId}`, operation: 'import',
+          severity: 'warning', title: `${again.length === 1 ? `“${again[0]}”` : `“${again[0]}”等 ${again.length} 份文件`}曾与它一起核对，无法自动重新核对，请撤回后重新导入。` });
         try {
           await ownBridge().request('data-changed', {}, signal);
         } catch {
@@ -323,11 +343,16 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     if (!cases.length || !api.caseCounts) return;
     const controller = new AbortController();
     // Counting every case can be slow: the list is drawn first, then this fills in. An older service returns no counts.
-    api.caseCounts(controller.signal).then(result => {
+    // While the books of a case are compared nothing of it is confirmed: read again until they are.
+    const read = (turn: number): Promise<void> => api.caseCounts!(controller.signal).then(async result => {
       const items: unknown = result?.items;
       if (controller.signal.aborted || !Array.isArray(items)) return;
-      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, item.flow_count])));
-    }).catch(() => { /* The list stays as drawn, without counts. */ });
+      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, { count: item.flow_count, certainty: item.certainty }])));
+      if (!items.some(item => item?.flow_count > 0 && comparing(item.certainty))) return;
+      await waitForNextPoll(nextLook(turn), controller.signal);
+      return read(turn + 1);
+    });
+    read(0).catch(() => { /* The list stays as drawn. */ });
     return () => controller.abort();
   }, [api, cases, dataRevision, selectedId, generation]);
   useEffect(() => {
@@ -341,18 +366,23 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         const requested = new URLSearchParams(window.location.search).get('case_id');
         return result.items.find(item => item.id === requested)?.id || result.items[0]?.id || '';
       });
-      setError('');
+      // Only its own failure: a refused case choice stays readable.
+      const failure = listFailure.current; listFailure.current = '';
+      if (failure) setError(current => current === failure ? '' : current);
     }).catch(reason => {
       if (!active || reason.name === 'AbortError') return;
-      setError(reason.message);
+      listFailure.current = reason.message; setError(reason.message);
     }).finally(() => { if (active) setCasesLoading(false); });
     return () => { active = false; controller.abort(); };
   }, [api, listReload, embedded]);
   const selectCase = async (id: string) => {
-    if (id === selectedId) return;
+    // While a switch is under way the case it leads to counts as chosen; the one still shown can be chosen back.
+    if (id === (wantedCase.current?.id ?? (embedded ? bridge.current?.context?.caseId : undefined) ?? selectedId)) return;
     if (embedded) {
       if (!bridge.current) throw new Error('案件工作区尚未连接，请稍后重试。');
-      await bridge.current.request('select-case', { caseId: id }, lifetime.current.signal);
+      const wanted = wantedCase.current = { id };
+      try { await bridge.current.request('select-case', { caseId: id }, lifetime.current.signal); }
+      finally { if (wantedCase.current === wanted) wantedCase.current = null; }
       return;
     }
     // Revoke before React renders a new scope, not after a stale click can run.
@@ -416,18 +446,20 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   };
   const runOperation = async (action: 'import' | 'export' | 'delete') => {
     if (operationBusy) return;
-    setOperationBusy(true); setError('');
+    setActionBusy(true); setError('');
     try {
       if (embedded && bridge.current) await bridge.current.request('case-action', { action }, lifetime.current.signal);
       else window.location.assign(`/?page=cases&case_id=${encodeURIComponent(selectedId)}&case_action=${action}`);
     } catch (reason) { if ((reason as Error).name !== 'AbortError') setError((reason as Error).message); }
-    finally { if (!lifetime.current.signal.aborted) setOperationBusy(false); }
+    finally { if (!lifetime.current.signal.aborted) setActionBusy(false); }
   };
   const chooseCase = async (id: string) => {
-    setOperationBusy(true); setError('');
+    if (id === wantedCase.current?.id) return; // Already on its way.
+    const choice = ++caseChoice.current, latest = () => choice === caseChoice.current;
+    setChoosingCase(true); setError('');
     try { await selectCase(id); }
-    catch (reason) { if ((reason as Error).name !== 'AbortError') setError((reason as Error).message); }
-    finally { if (!lifetime.current.signal.aborted) setOperationBusy(false); }
+    catch (reason) { if (latest() && (reason as Error).name !== 'AbortError') setError((reason as Error).message); }
+    finally { if (latest() && !lifetime.current.signal.aborted) setChoosingCase(false); }
   };
   const pendingImports = [...new Map([...localImports.filter(item => item.caseId === selectedId), ...(hostContext?.pendingImports ?? [])].map(item => [item.importId, item])).values()];
   const pendingWithdrawal = withdrawals.current.get(selectedId)?.values().next().value;
@@ -526,15 +558,16 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         <button type="submit" className="case-filter-submit" aria-label="查询案件" disabled={operationBusy || !pageActive}><img className="ui-icon" src="/static/ui-icons/search.svg" alt="" /></button>
       </form>
       <div className="case-list" id="case-list" aria-label="案件列表" data-expanded={caseListOpen}>
-        {casesLoading ? <p className="sidebar-hint">正在加载案件…</p> : visibleCases.map(item =>
+        {/* A list read again stays in place: a click meanwhile must still find its case. */}
+        {casesLoading && !cases.length ? <p className="sidebar-hint">正在加载案件…</p> : visibleCases.map(item =>
           <button key={item.id} className={selectedId === item.id ? 'case-item selected' : 'case-item'}
             ref={selectedId === item.id ? currentCaseButton : undefined} aria-label={item.name} aria-pressed={selectedId === item.id}
-            disabled={operationBusy} onClick={() => void chooseCase(item.id)}>
+            disabled={actionBusy} onClick={() => void chooseCase(item.id)}>
             <img className="case-glyph ui-icon" src="/static/ui-icons/folder.svg" alt="" />
             <span className="case-label"><span title={item.name}>{item.name}</span><small>ID {item.id}
               {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
             </small></span>
-            {caseCounts[item.id] != null && <span className="case-count">{caseCounts[item.id].toLocaleString('zh-CN')} 笔</span>}
+            {caseCounts[item.id] != null && <span className="case-count">{(certainPart(caseCounts[item.id].certainty)?.cnt ?? caseCounts[item.id].count).toLocaleString('zh-CN')} 笔{caseCounts[item.id].count > 0 && <OpenPart certainty={caseCounts[item.id].certainty} amounts={false} />}</span>}
           </button>)}
         {!casesLoading && !cases.length && <p className="sidebar-hint">新建案件或导入案件包后开始核对。</p>}
         {!casesLoading && !!cases.length && !visibleCases.length && <p className="sidebar-hint">没有匹配的案件。</p>}
@@ -547,7 +580,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       </div>
     </aside>
     <main className="standalone-main">
-      {error && <div role="alert" className="error-banner">{error}<button onClick={() => setListReload(value => value + 1)}>重新加载案件</button></div>}
+      {error && <div role="alert" className="error-banner">{error}<button onClick={() => { setError(''); setListReload(value => value + 1); }}>重新加载案件</button></div>}
       {pendingWithdrawal && <section className="warning-banner" aria-label="待核对撤回">
         <p role="status">本案撤回结果尚未确认，核对期间只可查看。</p>
         <button type="button" disabled={checkingWithdrawals.has(pendingWithdrawal)} onClick={() => void checkWithdrawal()}>核对撤回结果</button>

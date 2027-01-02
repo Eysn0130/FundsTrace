@@ -137,9 +137,11 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   const importColumnEvidence = transport.importColumnEvidence;
   if (importColumnEvidence) client.importColumnEvidence = (importId, body, signal) =>
     run(signal, combined => importColumnEvidence(caseId, importId, body, combined));
-  const { columnDecisions, askColumn, previewLateColumns } = transport;
+  const { columnDecisions, columnValues, askColumn, previewLateColumns } = transport;
   if (columnDecisions) client.columnDecisions = (importId, revision, signal) =>
     run(signal, combined => columnDecisions(caseId, importId, revision, combined));
+  if (columnValues) client.columnValues = (importId, revision, positions, signal) =>
+    run(signal, combined => columnValues(caseId, importId, revision, positions, combined));
   if (askColumn) client.askColumn = (importId, body, signal) =>
     write(signal, combined => askColumn(caseId, importId, body, combined));
   if (previewLateColumns) client.previewLateColumns = (importId, body, signal) =>
@@ -169,6 +171,10 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     }
     return source;
   });
+  let under: WithdrawalCheck | undefined;
+  const { withdrawalStatus } = transport;
+  if (withdrawImportSource && withdrawalStatus) client.withdrawalStep = (sourceId, signal) => run(signal, async combined =>
+    under?.sourceId === sourceId ? (await withdrawalStatus(caseId, under.batchId, under.id, sourceId, combined)).message : undefined);
   if (withdrawImportSource) {
     // A canvas dialog shares its host document. An invalidation can retire
     // its menu even while metadata is still in flight.
@@ -185,6 +191,7 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
         offer = undefined;
         const check = { id: crypto.randomUUID(), sourceId, batchId };
         let result: WithdrawnImport | undefined;
+        under = check;
         try {
           // Only the UI is revocable after dispatch. The original case owns
           // the response even when its dialog or session has already gone.
@@ -240,6 +247,19 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     run(signal, combined => compareImportRows(caseId, sourceId, body, combined));
   if (importSignedAmounts) client.importSignedAmounts = (sourceId, memberPath, signal) =>
     run(signal, combined => importSignedAmounts(caseId, sourceId, memberPath, combined));
+  const { rowDirections, answerRowDirections } = transport;
+  if (rowDirections) client.rowDirections = (page, signal) => run(signal, combined => rowDirections(caseId, page, combined));
+  if (answerRowDirections) {
+    const answer: FundsPanelSessionV1['client']['answerRowDirections'] = (sourceId, body, signal) =>
+      write(signal, combined => answerRowDirections(caseId, sourceId, body, combined));
+    Object.defineProperty(client, 'answerRowDirections', { enumerable: true, get: () => !canWrite || canWrite() ? answer : undefined });
+  }
+  const { answerImport } = transport;
+  if (answerImport) {
+    const answer: FundsPanelSessionV1['client']['answerImport'] = (sourceId, body, signal) =>
+      write(signal, combined => answerImport(caseId, sourceId, body, combined));
+    Object.defineProperty(client, 'answerImport', { enumerable: true, get: () => !canWrite || canWrite() ? answer : undefined });
+  }
   const { importFundsReport, verifyImportSource, importReportRecords, importReportAccounts } = transport;
   if (importFundsReport) client.importFundsReport = (sourceId, query, signal) => run(signal, combined => importFundsReport(caseId, sourceId, query, combined));
   if (verifyImportSource) client.verifyImportSource = (sourceId, query, signal) => run(signal, combined => verifyImportSource(caseId, sourceId, query, combined));

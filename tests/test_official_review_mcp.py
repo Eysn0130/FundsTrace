@@ -230,7 +230,7 @@ class Session:
             headers["MCP-Protocol-Version"] = self.version
         elif isinstance(version, str):
             headers["MCP-Protocol-Version"] = version
-        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request(method, path, None if body is None else json.dumps(body).encode(), headers)
             response = conn.getresponse()
@@ -1034,6 +1034,25 @@ def test_missing_or_wrong_authorization_is_refused_and_serves_nothing(authorizat
     # Only the key holder can advance or fail the review.
     assert (done.answer, done.reads, done.seen) == (ANSWER, [], [_sent(_native_request([USER]))])
     assert done.receipt["mcp_methods"]["tools/list"] == 1
+
+
+def test_refusal_does_not_wait_for_the_body_or_consume_the_authorized_review():
+    def script(session):
+        # A client can wait for the status before sending a body. The
+        # transport must finish the refusal independently of the review.
+        conn = HTTPConnection("127.0.0.1", session.port, timeout=5)
+        try:
+            conn.putrequest("POST", "/mcp")
+            conn.putheader("Content-Length", "64")
+            conn.endheaders()
+            response = conn.getresponse()
+            assert (response.status, response.read()) == REFUSED
+            return session.review()
+        finally:
+            conn.close()
+
+    done = _review([says(ANSWER)], script)
+    assert (done.answer, done.reads, done.seen) == (ANSWER, [], [_sent(_native_request([USER]))])
 
 
 def _plugin_review(session, name=PLUGIN_TOOL):

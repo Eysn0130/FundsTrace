@@ -26,6 +26,23 @@ _OFFICIAL_REVIEW_FIELDS = {
 }
 
 
+def inherit_folder_access():
+    """Windows: a private temporary folder keeps the access list of the folder it is made in.
+
+    For mode 0o700 newer Pythons write a list of their own, which lets in everything of the same user, the Agent
+    too, and so undoes what desktop/agent-guard set on the app's folders. The folder's own list is the narrower one.
+    """
+    if os.name != "nt" or getattr(os.mkdir, "inherits", False):
+        return
+    made = os.mkdir
+
+    def mkdir(path, mode=0o777, *, dir_fd=None):
+        return made(path, 0o777 if mode == 0o700 else mode, dir_fd=dir_fd)
+
+    mkdir.inherits = True
+    os.mkdir = mkdir
+
+
 def read_bootstrap(stream):
     line = stream.readline(4097)
     if len(line) > 4096 or not line.endswith("\n"):
@@ -211,6 +228,13 @@ class DesktopBoundary:
                 self.canvas_queries = CanvasQueries()
                 self.application.state.canvas_queries = self.canvas_queries
             return await self.canvas_queries.serve(receive, reply)
+        if scope["path"] == "/__desktop/read-document" and scope["method"] == "POST":
+            # A file of the case folder, handed over by Main as bytes and read in a process of its own. No case is opened.
+            if (books or origins or values(b"x-ft-canvas-owner") != [b"desktop-main"]
+                    or any(name.lower().startswith(b"sec-fetch-") for name, _ in headers)):
+                return await reply(403, {"error": "desktop_main_required"})
+            from app.services.file_reading import serve
+            return await serve(receive, reply)
         return await self.application(scope, receive, secured_send)
 
 
@@ -287,8 +311,8 @@ def main():
         from app.services import model_runtime
 
         runtime = app.state.model_runtime = model_runtime.from_bootstrap(bootstrap["modelRuntime"])
-        # A long write short of memory first asks the local models to make way.
-        db.set_memory_relief(getattr(runtime, "hold_for_write", None))
+        # A long write short of memory first asks the local models to make way; on a small computer every large one.
+        db.set_memory_relief(getattr(runtime, "hold_for_write", None), always=getattr(runtime, "small_memory", False))
     if sys.platform == "darwin" and not bootstrap["synthetic"] and "modelTrial" not in bootstrap:
         from app.services import ordinary_book_review
         ordinary_book_review.active = ordinary_book_review.BookReview(directory, _read_private_review_file)
@@ -410,6 +434,7 @@ def knowledge_child(argv):
 
 
 if __name__ == "__main__":
+    inherit_folder_access()
     if knowledge_child(sys.argv[1:]):
         sys.exit(0)
     try:

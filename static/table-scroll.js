@@ -49,5 +49,36 @@
     return { sync, destroy };
   }
 
-  window.FundsTableScroll = { bind };
+  // A read-only overview shares the live table's structure and controls.
+  // It never moves the sidebar, copies canvas actions or reuses their IDs.
+  function overview(label) {
+    function frame(selector) {
+      const view = document.querySelector(selector).cloneNode(false);
+      for (const attr of [...view.attributes]) if (attr.name !== 'class') view.removeAttribute(attr.name);
+      return view;
+    }
+    const box = frame('#flowOverview .flow-overview-box');
+    const body = frame('#flowOverviewContent'), viewport = frame('#flowTableScroll');
+    const table = frame('#flowTable'), bar = frame('#flowHorizontalScroll');
+    const button = (name, src) => {
+      const node = document.createElement('button');
+      node.type = 'button'; node.className = 'btn small';
+      node.setAttribute('aria-label', name);
+      const icon = document.createElement('img');
+      icon.className = 'ui-icon'; icon.alt = ''; icon.src = '/static/ui-icons/' + src + '.svg';
+      node.append(icon); return node;
+    };
+    const left = button('表格向左滚动', 'chevron-left'), right = button('表格向右滚动', 'chevron-right');
+    const range = document.createElement('input');
+    range.type = 'range'; range.min = '0'; range.value = '0'; range.step = '1';
+    range.setAttribute('aria-label', '原表水平位置');
+    viewport.tabIndex = 0;
+    viewport.setAttribute('role', 'region'); viewport.setAttribute('aria-label', label);
+    table.setAttribute('aria-label', label);
+    viewport.append(table); bar.append(left, range, right); body.append(viewport, bar);
+    return {box, body, viewport, table, bar,
+      connect: () => bind({viewport, range, left, right, table})};
+  }
+
+  window.FundsTableScroll = { bind, overview };
 })();

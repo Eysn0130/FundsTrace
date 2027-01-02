@@ -39,6 +39,7 @@ def _separate_rule_pair(client, cid, payee):
         "group_key": group["group_key"], "member_ids": [payer, str(payee)], "verdict": "separate",
         "analysis_revision": revision, "scope": "pair"})
     assert response.status_code == 200, response.text
+    return int(payer)
 
 
 def test_the_payers_two_rows_and_the_payees_row_fold_once_when_judged_one(client, make_case):
@@ -72,7 +73,12 @@ def test_a_payment_judged_apart_from_the_payees_row_stays_apart_through_its_same
         assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
         _separate_rule_pair(client, cid, payee)
     else:
-        _separate_rule_pair(client, cid, payee)
+        from app import confirmed_totals
+        payer = _separate_rule_pair(client, cid, payee)
+        assert confirmed_totals.open_among(int(cid), [payer, int(payee)]) == ("settled", {})
+        stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+        assert stats["certainty"]["confirmed"]["cnt"] == 2
+        assert stats["certainty"]["confirmed"]["amount_totals"][0]["amount"] == "200.00"
         assert _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same").status_code == 200
     assert _paid(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}])
 

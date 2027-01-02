@@ -7,17 +7,22 @@ number alone is not an event key. Neither contract authenticates a statement.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import time
 from decimal import Decimal, localcontext
 import hashlib
 import json
 import re
 import unicodedata
 
-from . import db, transaction_time
+from . import counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
-BANK_SUMMARY_POLICY = "scoped-source-postings-v5"
+# v7: a word or zeros in the number cell join no two postings.
+# v8: a single posting whose other end is any number nothing explains is judged again beside its receipt.
+# v9 rechecks printed hours in a mixed bank and explicit-reference case.
+# v10: recheck memberships after the currency-copy rule stopped suppressing disjoint originals.
+BANK_SUMMARY_POLICY = "scoped-source-postings-v10"
 LEDGER_POLICY = "explicit-ledger-fields-v1"
 DETAIL_FIELD = "event_reference_evidence"
 LEDGER_FIELD = "analysis_evidence"
@@ -31,7 +36,8 @@ HEADERS = {"issuer": "参考号机构", "channel": "参考号渠道", "business_
            "reference": "跨账簿事件参考号"}
 POST_BALANCE_HEADERS = frozenset(("交易后账面余额", "本笔交易后账面余额"))
 _MAX_FIELD = 128
-CACHE_VERSION = "event-observation-cache-v3"
+# v6: an earlier currency copy can be a separate observation on reopening.
+CACHE_VERSION = "event-observation-cache-v6"
 _CACHE_COLUMNS = ("case_id", "source_id", "record_no", "reference_key", "flow_id", "effective",
                   "payer_account", "payee_account", "self_account", "currency", "amount", "trade_time",
                   "source_typed", "typed_accounts", "evidence", "trade_time_utc")
@@ -44,6 +50,7 @@ def _json(value):
 def _text(value):
     return (isinstance(value, str) and bool(value) and value == value.strip()
             and len(value) <= _MAX_FIELD and value.casefold() not in {"null", "none", "nan", "n/a"}
+            and not counterparty.export_null(value)
             and any(char.isalnum() for char in value)
             and not any(unicodedata.category(char) in {"Cc", "Cf"} for char in value))
 
@@ -87,6 +94,13 @@ def validate_reference(value):
     return data
 
 
+def _names_event(evidence):
+    """Whether a valid declaration's reference is a number. A word that fills the column, or zeros alone, names no event:
+    it is kept as the source states it, and the row then counts like one whose cell is empty."""
+    from .services.import_posting_overlap import is_placeholder
+    return not is_placeholder(validate_reference(evidence)["reference"])
+
+
 def validate_ledger(value):
     if not isinstance(value, str) or len(value.encode()) > 512:
         raise ValueError("invalid ledger evidence")
@@ -114,33 +128,40 @@ def resolve(observations, *, scope_restrictions=()):
     events, memberships = [], {}
     for key, rows in sorted(groups.items()):
         unique = {}
-        reason = ""
+        problems = set()
+        printed = set()
         for row in rows:
             flow_id = row.get("flow_id")
             if flow_id is None or not row.get("effective"):
-                reason = "unresolved_or_excluded_observation"
+                problems.add("unresolved_or_excluded_observation")
                 continue
             flow_id = str(flow_id)
+            printed.update(row.get("printed_hours", ()))
             facts = tuple(row.get(field) for field in ("payer_account", "payee_account", "currency", "amount", "trade_time"))
             if row.get("trade_time_utc") is not None:
                 facts = (*facts[:4], ("utc", transaction_time.clock(row)))
             own = row.get("self_account")
             if (not all(facts) or facts[0] == facts[1] or not isinstance(facts[3], Decimal)
                     or facts[3] <= 0 or own not in facts[:2] or not row.get("typed_accounts")):
-                reason = "incomplete_ledger_identity"
+                problems.add("incomplete_ledger_identity")
             if len(flow_keys[flow_id]) != 1:
-                reason = "conflicting_reference_declarations"
+                problems.add("conflicting_reference_declarations")
             previous = unique.get(flow_id)
             if previous is not None and previous != (facts, own):
-                reason = "conflicting_observation_facts"
+                problems.add("conflicting_observation_facts")
             unique[flow_id] = facts, own
+        # Source IDs are assigned afresh on restore. Their order must never
+        # turn a veto into an unknown that is eligible for a mirror fold.
+        priority = ("conflicting_observation_facts", "conflicting_reference_declarations",
+                    "unresolved_or_excluded_observation", "incomplete_ledger_identity")
+        reason = next(issue for issue in priority if issue in problems) if problems else ""
         if not reason and len(unique) == 2:
             values = list(unique.values())
             facts, own = values[0]
             other = values[1][0]
             if facts[:4] == other[:4] and isinstance(facts[4], tuple) != isinstance(other[4], tuple):
                 reason = "time_basis_incomparable"
-            elif facts != other:
+            elif facts != other or len(printed) > 1:
                 reason = "conflicting_event_facts"
             elif {own, values[1][1]} != set(facts[:2]):
                 reason = "multiple_entries_on_one_side"
@@ -172,7 +193,19 @@ def resolve(observations, *, scope_restrictions=()):
     return events, sorted(memberships.values(), key=lambda row: row["flow_id"])
 
 
+# A complete reversal was excluded before import. Its scoped declaration
+# belongs to the event reader only if that exact record has since acquired
+# a verified posting link. An unlinked pair cannot veto another statement.
+_REFERENCE = f"""case when r.disposition='non_transaction' and r.reason_code='reversal_pair' and fs.flow_id is not null
+    then json_extract_string(try_cast(json_extract_string(r.details_json,'$.reversal_endpoints') as json),'$.reference')
+    else json_extract_string(r.details_json,'$.{DETAIL_FIELD}') end"""
+_HAS_REFERENCE = f"""(contains(r.details_json, '"{DETAIL_FIELD}"') or (r.reason_code='reversal_pair'
+    and r.disposition='non_transaction' and contains(r.details_json,'"reversal_endpoints"')))"""
+
+
 def _observations(case_id, source_ids=None):
+    if source_ids is not None and not source_ids:
+        return []
     # An endpoint is resolved only where its row states the institution; the entity's own bank is blank
     # when its rows write the institution in several ways.
     profiles = sorted(PROFILES)
@@ -185,7 +218,7 @@ def _observations(case_id, source_ids=None):
         join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
         join import_records r on r.case_id=s.case_id and r.source_id=s.source_id
         where s.case_id=? and s.parser_version in ({placeholders}) and r.disposition<>'removed'{selected}
-          and contains(r.details_json, '"{DETAIL_FIELD}"') limit 1""", params)
+          and {_HAS_REFERENCE} limit 1""", params)
     if not present:
         return []
     # Only the two explicit-contract profiles can supply event declarations.
@@ -195,16 +228,16 @@ def _observations(case_id, source_ids=None):
         (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount'))
          from resolved_endpoints ep join resolution_entities entity on entity.case_id=ep.case_id and entity.entity_id=ep.entity_id
          where ep.case_id=fs.case_id and ep.flow_id=fs.flow_id) scoped_accounts,
-        json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence,
+        {_REFERENCE} evidence,
         json_extract_string(r.details_json,'$.resolution_evidence') identity_evidence
         from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         join evidence_sources b on b.case_id=r.case_id and b.source_id=r.source_id and b.active
         left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         left join effective_flows f on f.case_id=fs.case_id and f.id=fs.flow_id
         where r.case_id=? and s.parser_version in ({placeholders}) and r.disposition<>'removed'{selected}
-          and json_extract_string(r.details_json,'$.{DETAIL_FIELD}') is not null
+          and {_REFERENCE} is not null
         order by r.source_id,r.record_no"""
-    rows = db.q_raw(query, params)
+    rows = [row for row in db.q_raw(query, params) if _names_event(row["evidence"])]
     for row in rows:
         try:
             identity = json.loads(row.pop("identity_evidence") or "{}")
@@ -228,32 +261,44 @@ def declared_references(case_id, flow_ids):
     if not flow_ids:
         return found
     profiles = sorted(PROFILES)
-    rows = db.q_raw(f"""select fs.flow_id,json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence
-        from flow_sources fs
+    # The journal stands on the left: an import holds the right side of a join in memory (tests/test_import_query_memory.py).
+    rows = db.q_raw(f"""select fs.flow_id,{_REFERENCE} evidence
+        from import_records r
+        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=fs.case_id and b.source_id=fs.source_id and b.active
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
           and s.parser_version in ({",".join("?" for _ in profiles)}) and r.disposition<>'removed'
-          and contains(r.details_json, '"{DETAIL_FIELD}"')""", [case_id, sorted(flow_ids), *profiles])
+          and {_HAS_REFERENCE}""", [case_id, sorted(flow_ids), *profiles])
     for row in rows:
         try:
             evidence = validate_reference(row["evidence"])
         except (ValueError, TypeError):
             continue
+        if not _names_event(row["evidence"]):
+            continue
         found[row["flow_id"]][tuple(evidence[key] for key in ("issuer", "channel", "business_scope"))].add(evidence["reference"])
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False):
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False, _settle=2):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
     ``ledgers_read``: the caller is ``account_identity``, deriving the case
-    again under the identities it has just read.
+    again under the identities it has just read, or a start
+    (``mirror_pairs.derive``), which changes no record.
     """
-    from . import account_identity, account_keys, mirror_pairs, same_side_pairs
+    from . import (account_identity, account_keys, case_derivation, case_reversals, counterparty_copies, mirror_cards, mirror_pairs,
+                   same_side_pairs)
+    case_derivation.require(case_id)
+    # What the last rebuild read a card as is found again below; nothing before that may rest on it.
+    mirror_cards.clear(case_id)
+    # A reversal and its original in two files are read again on the rows the case now holds.
+    cleared = case_reversals.clear(case_id)
+    # The party the active prints of a posting name, then the numbers they are read as.
+    counterparty_copies.refresh(case_id)
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
     # Which keys are one ledger is read from the whole case after this transaction, which it cannot
@@ -261,12 +306,26 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     # answer about a pair changes no record, and the identities stand through it.
     if not ledgers_read and pair_decision is None:
         account_identity.read_later(case_id)
-    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
+    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full or cleared,
                              pair_decision=pair_decision)
+    aliases = mirror_pairs.card_aliases(case_id)
     # Same-side folds read event membership and come before the two-ledger
     # rule, which pairs one record of each same-side payment.
     same_side_pairs.rebuild(case_id)
+    # One posting printed in two exports is one before a reversal looks for it; what it takes back then leaves both books.
+    if case_reversals.rebuild(case_id):
+        result = _rebuild_events(case_id, force_full=True, pair_decision=pair_decision)
+        same_side_pairs.rebuild(case_id)
+    # Now that it stands which records are one payment, the one counted goes by the party any of them names.
+    if counterparty_copies.refresh_folded(case_id):
+        account_keys.refresh(case_id)
     mirror_pairs.rebuild(case_id)
+    # A card an answer makes an account's is read as that account by the pairs above: where the rows of this
+    # very change gave or took such a card, they are found again.
+    # So are the parties the prints of a posting name: a card and its account are one.
+    if (_settle and mirror_pairs.card_aliases(case_id) != aliases
+            and (case_reversals.concerned(case_id) or counterparty_copies.refresh(case_id, folded=True))):
+        return rebuild(case_id, force_full=True, pair_decision=pair_decision, ledgers_read=ledgers_read, _settle=_settle - 1)
     return result
 
 
@@ -280,18 +339,64 @@ def _rebuild_events(case_id, *, changed_sources=None, force_full=False, pair_dec
     """
     from . import bank_posting_pairs
     from .services import trial_delayed_pair
-    if pair_decision is not None:
-        return _full_rebuild(case_id, pair_decision=pair_decision)
     # A new or withdrawn competing posting can invalidate a bank reference
-    # outside an explicit-reference cache closure. Reassess that policy fully.
-    if (bank_posting_pairs.has_sources(case_id) or trial_delayed_pair.has_sources(case_id)
+    # outside an explicit-reference closure. Never reuse that projection as
+    # an explicit-only baseline, even on withdrawal of its last source.
+    if (pair_decision is not None or bank_posting_pairs.has_sources(case_id) or trial_delayed_pair.has_sources(case_id)
             or trial_delayed_pair.has_projection(case_id)):
-        return _full_rebuild(case_id)
+        db.x("delete from event_projection_cache_state where case_id=?", [case_id])
+        return _full_rebuild(case_id, pair_decision=pair_decision)
+    sources = _source_manifest(case_id)
     if (not force_full and isinstance(changed_sources, (list, tuple, set, frozenset))
             and all(isinstance(source, str) and source for source in changed_sources)
-            and _cache_usable(case_id, set(changed_sources))):
-        return _incremental(case_id, sorted(set(changed_sources)))
-    return _full_rebuild(case_id)
+            and _cache_usable(case_id, set(changed_sources), sources)):
+        result = _incremental(case_id, sorted(set(changed_sources)))
+    else:
+        result = _full_rebuild(case_id)
+    # The marker belongs to the completed writes, inside the same transaction.
+    # An observation without a journal position cannot support a later delta.
+    projection = _projection_facts([case_id])[int(case_id)]
+    if projection.get("observations", (0,))[0] == (result["reference_observations"] if result else 0):
+        db.x("insert into event_projection_cache_state(case_id,version,sources_json) values (?,?,?) "
+             "on conflict(case_id) do update set version=excluded.version,sources_json=excluded.sources_json",
+             [case_id, CACHE_VERSION, _json({"sources": sources, "projection": projection})])
+    else:
+        db.x("delete from event_projection_cache_state where case_id=?", [case_id])
+    return result
+
+
+def _printed_hours(case_id, observations):
+    """A midnight stored for a whole day cannot erase disjoint hours.
+
+    Read the supporting originals again, including repeats without a
+    reference. An unknown clock cannot overrule two incompatible ones.
+    """
+    from . import table_time_formats, time_precision
+    from .table_cancellation_links import active_support_sql
+
+    stamps = {row["flow_id"]: row["trade_time"] for row in observations
+              if row.get("effective") and row.get("trade_time_utc") is None
+              and row.get("trade_time") and row["trade_time"].time() == time.min}
+    if not stamps:
+        return
+    hours = defaultdict(set)
+    with db.raw_rows(f"""
+            with links as materialized (
+                select s.case_id,s.source_id,s.source_row,s.flow_id from flow_sources s
+                where s.case_id=? and s.flow_id in (select unnest(?::bigint[])) and {active_support_sql('s')})
+            select l.flow_id,json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+                   json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+            from import_records r join links l
+              on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+            where r.case_id=? and r.disposition in ('imported','duplicate') and contains(r.details_json,?)""",
+            [case_id, sorted(stamps), case_id, table_time_formats.DAY_BOUND_POLICY]) as rows:
+        for row in rows:
+            flow = row["flow_id"]
+            if (hour := time_precision.bounded_hour(stamps[flow], row)) is not None:
+                hours[flow].add(hour)
+    for row in observations:
+        if row["flow_id"] in hours:
+            row["printed_hours"] = hours[row["flow_id"]]
 
 
 def _full_rebuild(case_id, *, pair_decision=None):
@@ -303,9 +408,13 @@ def _full_rebuild(case_id, *, pair_decision=None):
     from .services import trial_delayed_pair, trial_pair_decision
     bank_sources = bank_posting_pairs.has_sources(case_id)
     bridge_sources = trial_delayed_pair.has_sources(case_id, trial_delayed_pair.DELAYED_ROLES)
-    if not observations and not bank_sources and not bridge_sources and not db.q_raw("select 1 from event_state where case_id=?", [case_id]):
+    if not observations and not bank_sources and not bridge_sources and not db.q_raw("""
+            select 1 from event_state where case_id=$cid
+            union all select 1 from event_members where case_id=$cid
+            union all select 1 from resolved_events where case_id=$cid limit 1""", {"cid": case_id}):
         return None
     restrictions = trial_delayed_pair.same_instant_counterevidence(case_id) if observations else ()
+    _printed_hours(case_id, observations)
     if restrictions is None or restrictions:
         events, memberships = resolve(observations, scope_restrictions=restrictions)
     else:
@@ -425,75 +534,131 @@ def _store_summary(case_id, result):
 
 
 def _replace_cache(case_id, observations, source_ids=None):
+    """Replace the specified registrations and return their new keys for a delta."""
+    references = set()
     clause = "" if source_ids is None else " and source_id in (select unnest(?::varchar[]))"
     db.x("delete from event_observation_cache where case_id=?" + clause,
          [case_id, *([] if source_ids is None else [source_ids])])
     if observations is None:
-        db.x("delete from event_projection_cache_state where case_id=?", [case_id])
-        return
+        return references
     from .evidence_resolution import _insert_projection
     def values():
         for row in observations:
             evidence = _json(validate_reference(row["evidence"]))
             data = {**row, "case_id": case_id, "evidence": evidence,
                     "reference_key": hashlib.sha256(evidence.encode()).hexdigest()}
+            if source_ids is not None:
+                references.add(data["reference_key"])
             # Nullable integer columns otherwise become pandas float64 before
             # the database sees them, losing odd BIGINT IDs above 2**53.
             data["flow_id"] = str(row["flow_id"]) if row["flow_id"] is not None else None
+            # As for resolved_events, a sample of smaller postings cannot
+            # choose the precision of a later amount in this batch.
+            if isinstance(data.get("amount"), Decimal):
+                data["amount"] = format(data["amount"], "f")
             yield [data.get(key) for key in _CACHE_COLUMNS]
     _insert_projection("event_observation_cache", list(_CACHE_COLUMNS), values())
-    db.x("insert into event_projection_cache_state(case_id,version,sources_json) values (?,?,?) "
-         "on conflict(case_id) do update set version=excluded.version,sources_json=excluded.sources_json",
-         [case_id, CACHE_VERSION, _json(_source_manifest(case_id))])
+    return references
 
 
 def _source_manifest(case_id):
-    # Registered originals are immutable; removal/activation and profile
-    # upgrades are the permitted source changes. A missing caller hint for
-    # any such change must never silently leave its declarations unobserved.
-    return {row["source_id"]: [row["parser_version"], row["sha256"], row["active"]]
-            for row in db.q_raw("select s.source_id,s.parser_version,s.sha256,coalesce(b.active,false) active "
-                                "from import_sources s left join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id "
-                                "where s.case_id=?", [case_id])}
+    return _source_manifests([case_id])[case_id]
 
 
-def _cache_usable(case_id, changed_sources):
+def _source_manifests(case_ids):
+    """Compare the same evidence on a cold open as on the next write, in batches."""
+    sources = {case: {} for case in case_ids}
+    if not sources:
+        return sources
+    ids = sorted(sources)
+    for row in db.q_raw("""select s.case_id,s.source_id,s.parser_version,s.sha256,coalesce(b.active,false) active
+            from import_sources s left join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id
+            where s.case_id in (select unnest(?::int[]))""", [ids]):
+        sources[row["case_id"]][row["source_id"]] = [row["parser_version"], row["sha256"], row["active"]]
+    # A declaration returning to an existing source has no old cache row
+    # to check. Cover those records too, including unlinked vetoes. Only
+    # aggregate the journal, never hold its details on the build side.
+    active = {key for group in sources.values() for key, (profile, _, live) in group.items()
+              if live and profile in PROFILES}
+    if active:
+        for row in db.q_raw(f"""select case_id,source_id,count(*) n,
+                sum(hash(record_no,member_path,source_row,disposition,reason_code,details_json)::hugeint) digest
+            from import_records r where case_id in (select unnest(?::int[])) and source_id in (select unnest(?::varchar[]))
+              and disposition<>'removed' and {_HAS_REFERENCE} group by case_id,source_id""",
+            [ids, sorted(active)]):
+            item = sources[row["case_id"]].get(row["source_id"])
+            if item and item[2] and item[0] in PROFILES:
+                item.extend((row["n"], row["digest"]))
+    return sources
+
+
+def _projection_facts(case_ids):
+    """Check the *old* graph before using it to find what a change removes.
+
+    Like source_ledger's index marks, count and sum row hashes without
+    sorting or retaining the rows. Include the links and both outputs: a
+    reference and its own digest can agree and still be on the wrong row.
+    """
+    facts = {int(case): {} for case in case_ids}
+    if not facts:
+        return facts
+    # Opening checks all marked cases in one pass. A write checks just its
+    # case. A hash sum can exceed BIGINT; keep all its digits through JSON.
+    if len(facts) == 1:
+        scope, params = "case_id=$cid", {"cid": next(iter(facts))}
+    else:
+        scope, params = "case_id in (select unnest($ids::integer[]))", {"ids": sorted(facts)}
+    tables = (("observations", "event_observation_cache"), ("members", "event_members"),
+              ("events", "resolved_events"), ("summary", "event_state"))
+    query = " union all ".join(f"""select case_id,'{name}' part,count(*) n,sum(hash(t)::hugeint) digest
+        from {table} t where {scope} group by case_id""" for name, table in tables)
+    for row in db.q_raw(query, params):
+        facts[row["case_id"]][row["part"]] = [row["n"], str(row["digest"])]
+    return facts
+
+
+def _cache_usable(case_id, changed_sources, current_sources):
     state = db.q_raw("select version,sources_json from event_projection_cache_state where case_id=?", [case_id])
     if not state or state[0]["version"] != CACHE_VERSION:
         return False
     try:
-        previous_sources = json.loads(state[0]["sources_json"])
+        saved = json.loads(state[0]["sources_json"])
+        previous_sources = saved["sources"]
         if not isinstance(previous_sources, dict):
             return False
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, KeyError):
         return False
-    current_sources = _source_manifest(case_id)
     changed = {source for source in previous_sources.keys() | current_sources.keys()
                if previous_sources.get(source) != current_sources.get(source)}
     if not changed <= changed_sources:
         return False
-    previous = summary(case_id)
-    count = db.q_raw("select count(*) n from event_observation_cache where case_id=?", [case_id])[0]["n"]
-    return count == (previous["reference_observations"] if previous else 0)
+    return saved.get("projection") == _projection_facts([case_id])[int(case_id)]
 
 
 def _closure(case_id, references=(), flow_ids=()):
+    if not references and not flow_ids:
+        return set(), set()
+    # A repeated source supplies support, not another path. The semi-join
+    # avoids crossing all copies of a posting with all its other copies.
     rows = db.q_raw("""with recursive refs(reference_key) as (
-        select unnest(?::varchar[])
+        select unnest($keys::varchar[])
         union
-        select reference_key from event_observation_cache where case_id=? and flow_id in (select unnest(?::bigint[]))
+        select reference_key from event_observation_cache where case_id=$cid and flow_id in (select unnest($flows::bigint[]))
         union
-        select other.reference_key from refs
-        join event_observation_cache linked on linked.case_id=? and linked.reference_key=refs.reference_key
-        join event_observation_cache other on other.case_id=linked.case_id and other.flow_id=linked.flow_id
+        select other.reference_key from event_observation_cache other
+        where other.case_id=$cid and other.flow_id in (
+            select linked.flow_id from event_observation_cache linked
+            join refs on linked.reference_key=refs.reference_key where linked.case_id=$cid)
     ) select distinct reference_key,flow_id from event_observation_cache
-        where case_id=? and reference_key in (select reference_key from refs)""",
-        [list(references), case_id, list(flow_ids), case_id, case_id])
+        where case_id=$cid and reference_key in (select reference_key from refs)""",
+        {"keys": sorted(references), "flows": sorted(flow_ids), "cid": case_id})
     return ({*references, *(row["reference_key"] for row in rows)},
             {*flow_ids, *(row["flow_id"] for row in rows if row["flow_id"] is not None)})
 
 
 def _cache_inputs_stable(case_id):
+    if not db.q_raw("select 1 from event_observation_cache where case_id=? limit 1", [case_id]):
+        return True
     # Identity revisions also count new observations. Compare actual cached
     # endpoints/types instead, so an unrelated append does not force replay.
     profiles = ",".join("?" for _ in PROFILES)
@@ -519,26 +684,41 @@ def _cache_inputs_stable(case_id):
 
 def _incremental(case_id, source_ids):
     old = db.q_raw("select distinct reference_key,flow_id from event_observation_cache "
-                   "where case_id=? and source_id in (select unnest(?::varchar[]))", [case_id, source_ids])
-    references, flow_ids = _closure(case_id, {row["reference_key"] for row in old},
-                                   {row["flow_id"] for row in old if row["flow_id"] is not None})
+                   "where case_id=? and source_id in (select unnest(?::varchar[]))", [case_id, source_ids]) if source_ids else []
     incoming = _observations(case_id, source_ids)
-    _replace_cache(case_id, incoming, source_ids)
+    # A validated empty projection and no declarations leave only the
+    # ordinary ledger work in rebuild (including reversals and mirror folds).
+    if not old and not incoming and not db.q_raw("select 1 from event_state where case_id=?", [case_id]):
+        return None
+    references = _replace_cache(case_id, incoming, source_ids) if old or incoming else set()
+    del incoming
     if not _cache_inputs_stable(case_id):
         return _full_rebuild(case_id)
-    references.update(hashlib.sha256(_json(validate_reference(row["evidence"])).encode()).hexdigest() for row in incoming)
-    flow_ids.update(row["flow_id"] for row in incoming if row["flow_id"] is not None)
+    # Every component split by a removed edge still contains one of its
+    # endpoints. Seed *both* ends, even a vanished flow, plus every new
+    # reference. One walk over the new graph reaches all the old fragments
+    # and every new bridge; the saved flow IDs also retire old memberships.
+    references.update(row["reference_key"] for row in old)
+    flow_ids = {row["flow_id"] for row in old if row["flow_id"] is not None}
+    del old
+    if source_ids:
+        # The changed print need not itself carry a reference and may have
+        # been withdrawn. Include the day markers it could have supported.
+        flow_ids.update(row["flow_id"] for row in db.q_raw("""
+            select distinct flow_id from event_observation_cache where case_id=? and effective
+              and trade_time_utc is null and trade_time=date_trunc('day',trade_time)""", [case_id]))
     references, flow_ids = _closure(case_id, references, flow_ids)
     observations = db.q_raw("select * from event_observation_cache where case_id=? "
                             "and reference_key in (select unnest(?::varchar[])) order by source_id,record_no",
-                            [case_id, sorted(references)])
+                            [case_id, sorted(references)]) if references else []
+    _printed_hours(case_id, observations)
     events, memberships = resolve(observations)
-    db.x("delete from resolved_events where case_id=? and event_id in (select event_id from event_members "
-         "where case_id=? and flow_id in (select unnest(?::bigint[])))", [case_id, case_id, sorted(flow_ids)])
-    db.x("delete from event_members where case_id=? and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(flow_ids)])
+    if flow_ids:
+        affected = sorted(flow_ids)
+        db.x("delete from resolved_events where case_id=? and event_id in (select event_id from event_members "
+             "where case_id=? and flow_id in (select unnest(?::bigint[])))", [case_id, case_id, affected])
+        db.x("delete from event_members where case_id=? and flow_id in (select unnest(?::bigint[]))", [case_id, affected])
     _write_projection(case_id, events, memberships)
-    if not db.q_raw("select 1 from event_observation_cache where case_id=? limit 1", [case_id]) and summary(case_id) is None:
-        return None
     counts = db.q_raw("""select
         (select count(*) from source_effective_flows where case_id=$cid) observed,
         (select count(*) from resolved_events where case_id=$cid) events,
@@ -560,24 +740,86 @@ def _incremental(case_id, source_ids):
     return _store_summary(case_id, result)
 
 
-def ensure_bank_projection():
-    """Refresh only stale derived bank decisions when an earlier draft opens."""
-    from . import bank_posting_pairs, analysis_snapshot
+def stale_bank_projections(case_id=None):
+    """The cases (or this one) whose stored event decisions need replay."""
+    from . import bank_posting_pairs
     stale = db.q_raw("""select distinct s.case_id from import_sources s
         join import_records r on r.case_id=s.case_id and r.source_id=s.source_id
         left join event_state e on e.case_id=s.case_id
         where s.parser_version in (select unnest(?::varchar[])) and contains(r.details_json,?)
-          and coalesce(json_extract_string(e.summary_json,'$.policy'),'')<>?""",
-        [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY])
-    if stale:
+          and coalesce(json_extract_string(try_cast(e.summary_json as json),'$.policy'),'')<>? and (?::integer is null or s.case_id=?)""",
+        [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY, case_id, case_id])
+    # Before v4 an overwritten veto or a retired link could leave a wrong
+    # decision on disk. Use the normal case derivation and revision path.
+    marks = db.q_raw("""select s.case_id,s.version,s.sources_json
+        from event_projection_cache_state s where (?::integer is null or s.case_id=?)
+          and (s.version=? or exists(select 1 from event_observation_cache c where c.case_id=s.case_id)
+            or exists(select 1 from event_state e where e.case_id=s.case_id
+                and json_extract_string(try_cast(e.summary_json as json),'$.policy')=?))""",
+        [case_id, case_id, CACHE_VERSION, POLICY])
+    facts = _projection_facts(row["case_id"] for row in marks if row["version"] == CACHE_VERSION)
+    journals = _source_manifests(facts)
+    cases = {row["case_id"] for row in stale}
+    for row in marks:
+        key = row["case_id"]
+        try:
+            saved = json.loads(row["sources_json"])
+        except (ValueError, TypeError):
+            saved = None
+        if (row["version"] != CACHE_VERSION or not isinstance(saved, dict)
+                or saved.get("projection") != facts[key] or saved.get("sources") != journals[key]):
+            cases.add(key)
+
+    # A missing marker is not a clean slate. Bank and delayed-bridge cases
+    # deliberately do not use the incremental explicit-reference cache.
+    from .services import trial_delayed_pair
+    missing = db.q_raw("""with unmarked as materialized (
+            select s.case_id,s.source_id from import_sources s
+            join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
+            anti join event_projection_cache_state m on m.case_id=s.case_id
+            where (?::integer is null or s.case_id=?) and s.parser_version in (select unnest(?::varchar[]))),
+        existing as (
+            select case_id from event_state union all select case_id from event_observation_cache
+            union all select case_id from event_members union all select case_id from resolved_events)
+        select e.case_id from existing e anti join event_projection_cache_state s using(case_id)
+        where (?::integer is null or e.case_id=?)
+        union
+        select r.case_id from unmarked u join import_records r using(case_id,source_id)
+        where r.disposition<>'removed' and contains(r.details_json,?)""",
+        [case_id, case_id, sorted(PROFILES), case_id, case_id, '"' + DETAIL_FIELD + '"'])
+    for row in missing:
+        key = row["case_id"]
+        if (key not in cases and not bank_posting_pairs.has_sources(key)
+                and not trial_delayed_pair.has_sources(key) and not trial_delayed_pair.has_projection(key)):
+            cases.add(key)
+    # An earlier version let a word or zeros name an event; the cache still holds such a declaration. A rebuild leaves none.
+    held = db.q_raw("""select distinct case_id,evidence from event_observation_cache
+        where not regexp_matches(coalesce(json_extract_string(try_cast(evidence as json),'$.reference'),''),'[1-9]')
+          and (?::integer is null or case_id=?)""", [case_id, case_id])
+    for row in held:
+        try:
+            if _names_event(row["evidence"]):
+                continue
+        except (ValueError, TypeError):
+            pass  # A malformed disposable record must not prevent opening the journal.
+        cases.add(row["case_id"])
+    return sorted(cases)
+
+
+def ensure_bank_projection(only=None):
+    """Refresh only stale derived bank decisions when an earlier draft opens (``case_derivation``), of the case ``only``
+    inside its caller's transaction."""
+    from . import analysis_snapshot
+    if cases := stale_bank_projections(only):
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their policy mark commits with them).
-        for row in stale:
-            with db.case_headroom("bank_projection_policy", row["case_id"]), db.transaction():
-                rebuild(row["case_id"], force_full=True)
-                analysis_snapshot.invalidate(row["case_id"])
-        with db._lock:
-            db.con().execute("checkpoint")
+        for case_id in cases:
+            with db.case_headroom("bank_projection_policy", case_id), db.case_transaction(case_id):
+                rebuild(case_id, force_full=True)
+                analysis_snapshot.invalidate(case_id)
+        if only is None:
+            with db._lock:
+                db.con().execute("checkpoint")
 
 
 def summary(case_id):
@@ -621,7 +863,7 @@ def _voucher_candidates(case_id, flow_id, limit):
     join effective_visible_flows f on f.case_id=fs.case_id and f.id=fs.flow_id
     cross join unnest(try_cast(json_extract_string(r.details_json,'$.source_field_evidence') as json[])) e(cell)
     where r.disposition in ('imported','duplicate') and f.id<>? and k.region is not null and k.region<>''
-      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a')
+      and regexp_matches(k.voucher,'[\p{L}\p{N}]') and lower(k.voucher) not in ('0','null','none','nan','n/a') and k.voucher<>'\N'
       and json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope')=k.region
       and json_extract_string(cell,'$.role')='independent_voucher_reference'
       and json_extract_string(cell,'$.column_index')=k.column_no
@@ -814,6 +1056,7 @@ def _explicit_metadata(case_id, flow_ids):
     # Even an empty list of matched registrations can make the planner
     # hash the whole journal, including its JSON. Resolve the keys first,
     # then read just those record numbers within each source.
+    from .source_ledger import settled_flows_sql
     marks = ",".join("?" for _ in flow_ids)
     query = f"""
         select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
@@ -821,7 +1064,7 @@ def _explicit_metadata(case_id, flow_ids):
         from flow_sources fs
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join evidence_sources b on b.case_id=s.case_id and b.source_id=s.source_id and b.active
-        join (select case_id,id,self_account,currency from flows where case_id=? and id in ({marks})) f
+        join (select case_id,id,self_account,currency from {settled_flows_sql(case_id, every=True)} where case_id=? and id in ({marks})) f
           on f.case_id=fs.case_id and f.id=fs.flow_id
         left join (select case_id,flow_id,entity_id from resolved_endpoints
                    where case_id=? and role='self' and flow_id in ({marks})) o

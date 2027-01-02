@@ -7,7 +7,7 @@ import pytest
 from app import account_keys, analysis_snapshot, db, mirror_pairs
 from app.services import official_review_wire as wire
 from app.services.decisions import (evidence, evidence_dossier, evidence_import, evidence_pair, evidence_trace,
-                                    investigate, procedures)
+                                    investigate, procedures, shown_text)
 from app.services.decisions.evidence_dossier import Row, compare, divergence
 from app.services.decisions.evidence_pair import ArgumentError, Record
 from test_cross_source_support import register
@@ -47,10 +47,19 @@ def test_the_pair_dossier_states_registered_uses_once_and_every_original_value(c
     assert packet["记录"]["R2"]["原行"] == 3 and "543" in packet["记录"]["R2"]["按列顺序的原值"]
     assert [item["代码"] for item in packet["竞争清单"]] == list(found.rivals) == [
         "row:R2", "row:R3", "two:separate", "outside:rows"]
-    # A record is cited whole, a free-text cell by its column; both open the original.
+    # A record is cited whole. A free-text cell is cited by its column only where the question is shown its
+    # text: asked without declaring the remark, the dossier lists a marker and offers no code for it.
     assert found.refs["R1"] == tuple(group.records[0].source)
-    [text] = [code for code in found.refs if code.startswith("R2C") and rows[1].cells[int(code[3:]) - 1][3] == ("summary",)][:1]
-    assert found.refs[text] == (*group.records[1].source, int(text[3:]))
+
+    def remark_codes(dossier):
+        return [code for code in dossier.refs
+                if code.startswith("R2C") and rows[1].cells[int(code[3:]) - 1][3] == ("summary",)]
+
+    assert remark_codes(found) == [] and "本次收款行" not in found.text and "本次付款行" not in found.text
+    memo = evidence_pair.dossier(cid, group, 0, NEW, evidence=("summary",))[0]
+    [text] = remark_codes(memo)
+    assert memo.refs[text] == (*group.records[1].source, int(text[3:])) and memo.digest != found.digest
+    assert "本次付款行交易流水号 SN-P008" in memo.text
 
 
 def test_a_same_side_record_is_a_rival_for_the_chosen_one(client, make_case):
@@ -150,9 +159,12 @@ def test_rows_of_one_ledger_are_compared_from_that_ledgers_side():
 def test_divergence_names_only_the_cells_that_tell_the_chosen_records_apart():
     rows = tuple(_row(code, "in", "SYN-B", "SYN-A", extra=(("摘要", text, ("summary",)),))
                  for code, text in (("R2", "货款"), ("R3", "退款")))
-    text = divergence(rows, {"d1-2b": "R2", "d3-nano": "R3"})
+    text = divergence(rows, {"d1-2b": "R2", "d3-nano": "R3"}, evidence=("summary",))
     assert "R2列7" in text and "货款" in text and "退款" in text and "对方账号" not in text
     assert len(text) <= evidence_dossier.DIVERGENCE_CHARS
+    # A question that is not about the remark learns that the remarks differ, not what they say.
+    hidden = divergence(rows, {"d1-2b": "R2", "d3-nano": "R3"})
+    assert "R2列7" in hidden and hidden.count(shown_text.MARK) == 2 and "货款" not in hidden and "退款" not in hidden
     assert divergence(rows, {"d1-2b": "R2", "d3-nano": "DEFER"}) == divergence(rows, {"d1-2b": "R2", "d3-nano": "R2"}) == ""
 
 
@@ -298,8 +310,12 @@ def test_ends_of_rows_without_a_direction_are_not_matched():
 
 def test_long_texts_are_shown_where_they_part():
     note = lambda code, way, last: _end(code, way, ("summary", "货款" * 20 + last))
-    text = compare(note("R1", "out", "甲"), note("R2", "in", "乙")).text
+    with shown_text.about(("summary",)):
+        text = compare(note("R1", "out", "甲"), note("R2", "in", "乙")).text
     assert "货款甲" in text and "货款乙" in text and "第35字起" in text, text
+    # Not about the remark: both are named by the marker, whole, and no cell of them is cited.
+    hidden = compare(note("R1", "out", "甲"), note("R2", "in", "乙"))
+    assert hidden.text.count(shown_text.MARK) == 2 and "货款" not in hidden.text and not hidden.cited
 
 
 def test_a_missing_last_cell_keeps_its_columns_registered_use(client, make_case):
@@ -338,14 +354,16 @@ def test_nothing_searched_names_no_range(client, make_case):
 
 
 def _build(count, width, *, unregistered=0):
+    # A dossier grows by what it shows: the remark is shown to a question about it, and a column without a
+    # registered use shows a number (a long text there is one marker).
     rows = tuple(_row(f"R{number}", "in", "SYN-B", "SYN-A",
-                      extra=(("摘要", "X" * width, ("summary",)), *(("网点", "Y" * unregistered, ()),) * bool(unregistered)))
+                      extra=(("摘要", "X" * width, ("summary",)), *(("网点", "9" * unregistered, ()),) * bool(unregistered)))
                  for number in range(1, count + 1))
-    return evidence_dossier.build("test-v1", {}, rows, {"two:separate": "两笔"}, NEW)
+    return evidence_dossier.build("test-v1", {}, rows, {"two:separate": "两笔"}, NEW, evidence=("summary",))
 
 
 def test_a_long_dossier_drops_only_unregistered_columns_names_them_and_never_a_record():
-    short, long, over = _build(10, 10, unregistered=10), _build(10, 10, unregistered=500), _build(10, 600)
+    short, long, over = _build(10, 10, unregistered=10), _build(10, 200, unregistered=60), _build(10, 600)
     assert "未列出的列号" not in short.text and '"未定"' in short.text
     packet = json.loads(long.text)
     assert not any(code.endswith("C8") for code in long.refs)
@@ -424,7 +442,7 @@ def test_a_destination_question_shows_uses_and_holds_each_option_to_its_own_riva
     asked = evidence_trace.destination_inquiry(found, options, "DEFER")
 
     packet = json.loads(found.text)
-    assert packet["版本"] == "trace-dossier-v2" and packet["本笔入账"] == "R0" and len(packet["表"]) == 1
+    assert packet["版本"] == "trace-dossier-v4" and packet["本笔入账"] == "R0" and len(packet["表"]) == 1
     assert [row.part for row in rows] == ["到账", "候选出账", "候选出账"]
     assert found.rivals == ("row:R1", "row:R2", "opening:balance")
     against = asked.spec.against

@@ -21,7 +21,7 @@ from contextlib import contextmanager
 
 import pandas as pd
 
-from . import db
+from . import db, rar_archive, table_time_formats
 
 # 解析缓存：同批次流水的时间/金额格式高度一致，命中后单行解析只尝试一种格式
 _fmt_cache = {"time": None}
@@ -90,6 +90,63 @@ LATE_SYNONYMS = {
     "amount": ["本次发生额", "本笔发生额", "变动金额", "变动额", "出入账金额", "出入帐金额", "实付金额"],
     "counter_name": ["往来单位简称", "往来单位名称", "往来单位"],
     "balance": ["合约账户余额"],
+}
+# 同上，自 table-structure-reading-v15（F86）起读。
+LATER_SYNONYMS = {
+    "balance": ["存款账户余额"], "summary": ["摘要名称"],
+    # 对方行名、对方银行等已在同义词表；其余“对方＋行名、银行、银行名称”的写法（table_mapping.reported_counter_bank_name_header）。
+    "counter_bank": [party + name for party in ("交易对方", "交易对手", "对手方", "对手", "对方") for name in ("行名", "银行", "银行名称")],
+}
+
+# 自 table-structure-reading-v15（F91）起，另有币种列、又没有别的金额列时才读的写法。
+ORIGINAL_AMOUNT_SYNONYMS = {"amount": ["原币金额"]}
+# 同上起读：账户两字写在中间的付款、收款账号；币种列的另一写法，只在本表没有别的币种列时读。
+ENDPOINT_ACCOUNT_SYNONYMS = {
+    "payer_account": ["付款账户账号", "付款账户卡号", "付款方账户账号", "付款人账户账号"],
+    "payee_account": ["收款账户账号", "收款账户卡号", "收款方账户账号", "收款人账户账号"],
+    "currency": ["货币名称"],
+}
+
+# 与上表同样只在本表区没有该项的其他列名时才读（table-structure-reading-v15，F93）：写明是本笔的日期或发生额。
+# 先按上面的词认完，仍缺的才看这里；收入、支出两列须成对，或另一侧已认出；同一行还有别的金额列时金额都不认。
+# 原币金额、实际金额可能另有所指，不在此列；记账金额、入账金额是交易金额旁的入账数（F53），也不在此列。
+NEAR_SYNONYMS = {
+    "trade_time": ["业务日期时间", "交易时点", "本笔交易日期", "本笔交易时间", "本次交易日期", "本次交易时间",
+                   "动账日期", "动账时间", "动账日"],
+    "amount": ["账面数额", "交易数额", "发生数额", "本次数额", "本笔数额", "本次金额", "本笔金额", "本笔交易金额",
+               "本笔交易数额", "本次交易数额", "动账金额", "收支金额"],
+    "income_amt": ["存入数额", "转入数额", "收入数额", "入账数额", "贷方数额", "存入额", "收入额", "转入额"],
+    "expense_amt": ["取出数额", "转出数额", "支出数额", "出账数额", "借方数额", "取出额", "支取数额", "支取额", "支出额", "转出额"],
+}
+
+# 同样只在本表区没有该项的其他列名时才读（table-structure-reading-v16）：表头已写明是本笔的余额，不必再问模型。
+# “业务流水、系统流水”一类可能只是逐行编的号，读作流水号会把两份导出里的同一笔算成两笔；“当前余额、账面余额”可能是导出当日的余额。
+# 这些仍须询问，不在此列。
+PLAIN_SYNONYMS = {
+    "balance": ["本次余额", "结存余额"],
+}
+
+# 这些同义词从 v28 才参与匹配。旧回执仍按原来的列名表重放。
+EXPANDED_NEAR_SYNONYMS = {"amount": ["打印交易金额"], "direction": ["收款付款标志"]}
+EXPANDED_PLAIN_SYNONYMS = {"balance": ["交易后金额"]}
+
+# 同样只在本表区没有该项的其他列名时才读（table-structure-reading-v28）：没见过的银行也会用的直白写法。
+# 收入、支出两列须成对；“本期”两列、账面余额、业务编号和往来户名另须整列单元格相符（unseen_headings）。
+UNSEEN_SYNONYMS = {
+    "expense_amt": ["付出金额", "付方金额", "付出", "支取", "支取金额", "提取", "提取金额", "本期支出", "支出金額", "支取金額", "提取金額", "付出金額", "paid out", "withdrawals"],
+    "income_amt": ["收方金额", "收方金額", "存入", "存入金额", "存入金額", "收入金額", "本期收入", "paid in", "deposits"],
+    "amount": ["业务金额", "業務金額", "交易金額", "發生金額", "金額"],
+    "balance": ["结存", "結存", "账户结余", "帐户结余", "賬戶結餘", "账面余额", "帐面余额", "賬面餘額", "结余", "結餘", "餘額", "账户余額", "期后余额"],
+    "balance_before": ["期前余额"],
+    "counter_name": ["往来户名", "往来名称", "对方单位名称", "对方单位", "对方单位户名", "對方戶名", "對方名稱", "other party", "other party name"],
+    "counter_account": ["往来账号", "往来帐号", "往来账户", "對方賬號", "對方帳號", "other account", "other account number", "other party account"],
+    "self_account": ["所属账号", "所属帐号", "所屬賬號"],
+    "self_card": ["所属卡号"],
+    "self_name": ["所属户名", "所屬戶名"],
+    "trade_time": ["工作时间"],
+    "direction": ["增减标志", "增减标识", "增减标记", "增减方向", "增减", "增/减"],
+    "summary": ["details", "transaction details", "交易详情", "交易詳情", "交易說明"],
+    "trade_no": ["核心流水", "核心流水号", "业务编号", "業務編號"],
 }
 
 # 本方身份列的整格表头（table-structure-reading-v6，用户 12-16 口径）：账号列与卡号列同一性质，
@@ -517,7 +574,11 @@ def parse_time(v):
     s = str(v).strip()
     if not s or s.lower() in ("nan", "none", "nat"):
         return None
+    # 2024年1月1日12:05:03 is the 1st at noon, never the 11th at two; 2024-1-112:05 says neither.
+    s = re.sub(r"日(?=\d)", " ", s)
     s = s.replace("年", "-").replace("月", "-").replace("日", "").replace("/", "-").strip()
+    if ":" in s and table_time_formats.day_is_open(s):
+        return None
     m = re.match(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})", s)
     if m:
         s = s[:m.end()].replace(".", "-") + s[m.end():]
@@ -535,6 +596,16 @@ def parse_time(v):
             return r
         except ValueError:
             pass
+    # 2024-01-05.05.03:07 mixes dots and colons: the day is sure, its clock is nobody's to guess.
+    if mixed := re.match(r"(\d{4}-\d{1,2}-\d{1,2}|\d{8})(?!\d)(.*)$", s):
+        day, clock = mixed.groups()
+        whole = re.fullmatch(r"[ T,，-]*\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d*)?)?\s*(?:[ap]\.?m\.?|Z|UTC|GMT|[+-]\d{1,2}(?::?\d{2})?)?\s*", clock, re.I)
+        if not whole and re.search(r"(?<!\d)\d{4}[-./]\d{1,2}[-./]\d", clock):
+            return None  # Two days in one cell.
+        if not whole and ":" in clock and re.search(r"\.\d|\d\.", clock):
+            if not re.fullmatch(r"[\d:.\sT,-]*(?:[ap]\.?m\.?|Z|UTC|GMT)?(?:[+-]\d[\d:]*)?\s*", clock, re.I):
+                return None
+            s = day
     t = pd.to_datetime(s, errors="coerce")
     if not pd.isna(t):
         return t.to_pydatetime()
@@ -755,6 +826,11 @@ def build_rows(df, mode, mapping=None):
     return rows, stats
 
 
+def _currency_or(value, default):
+    """A row's currency: ``default`` where none was read (None); "" is a currency left open, never the default."""
+    return default if value is None else value
+
+
 def _row_key(r, default_currency=""):
     """全列指纹：所有导入列完全一致才视为同一笔（重复）流水"""
     bal = r.get("balance")
@@ -763,7 +839,7 @@ def _row_key(r, default_currency=""):
             r.get("payee_name") or "", r.get("payee_account") or "", r.get("payee_bank") or "",
             decimal.Decimal(str(r.get("amount") or 0)).quantize(_CENT),
             decimal.Decimal(str(bal)).quantize(_CENT) if bal is not None else None,
-            r.get("currency") or default_currency, r.get("summary") or "", r.get("channel") or "")
+            _currency_or(r.get("currency"), default_currency), r.get("summary") or "", r.get("channel") or "")
     return key + ("explicit_offset", _tkey(r["trade_time_utc"]), r.get("trade_time_original"), r.get("trade_time_offset")) if r.get("trade_time_utc") is not None else key
 
 
@@ -809,23 +885,30 @@ def _ledger_key(books, r, default_currency=""):
     The payer's book and the payee's book each record their own row, balance
     and identity for one transfer; whether the two are one transfer is decided
     by the statistics, not by sharing a flow. Only an own account that is an
-    endpoint of the row names such a book. A row that declares none, or meets
-    a stored one that declares none, keeps the former reuse.
+    endpoint of the row names such a book. A row that declares none is one a
+    book already holds where it writes both ends whole; a book's row that
+    meets a stored one that declares none is kept with its own account, and
+    the statistics read the two as one payment, whatever came first
+    (``same_side_pairs._two_ended``). One that names an own side that is
+    neither end stands in no book of an end and keeps the former reuse.
     ``books`` holds the own accounts of each posting key in arrival order: the
     one string of the usual single ledger, or a tuple once a second appears.
     """
+    from . import account_keys
     facts, own = _posting_key(r, default_currency), r.get("self_account") or ""
+    elsewhere = own not in ("", r.get("payer_account"), r.get("payee_account"))
     if own not in (r.get("payer_account"), r.get("payee_account")):
         own = ""
     known = books.get(facts)
     if known is None:
         books[facts] = own
+        if elsewhere:
+            books["elsewhere", facts] = True
     elif own != known and (type(known) is str or own not in known):
         first = known if type(known) is str else known[0]
-        if not own:
+        if (not own or ("elsewhere", facts) in books) and all(
+                map(account_keys.whole_number, (r.get("payer_account"), r.get("payee_account")))):
             own = first
-        elif "" in ((known,) if type(known) is str else known):
-            own = ""
         else:
             books[facts] = (known, own) if type(known) is str else (*known, own)
     return "ledger", facts, own
@@ -836,7 +919,9 @@ def _ledger_key(books, r, default_currency=""):
 # "table_structure": table_structure_reading.POLICY (v1, v2 for F75, v3 for role headings,
 # v4 for holder names, v5 for summary descriptions, v6 for further own identity headings, v7 for suffixed split headings, v8 for an own account written as the counterparty,
 # v9 for an own number above the header read whole, v10 for totals and party headings of two rows,
-# v12 for columns kept to what their headings say, v13 for totals naming their period and own columns left blank). "cell_reading": the cell
+# v12 for columns kept to what their headings say, v13 for totals naming their period and own columns left blank, v14 for
+# a currency nobody can read, v15 for cut last records, bank export codes, a currency
+# beside 原币金额 and a date or an amount headed in other words). "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
@@ -849,7 +934,16 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v7", "table-structure-reading-v8",
                                             "table-structure-reading-v9", "table-structure-reading-v10",
                                             "table-structure-reading-v11", "table-structure-reading-v12",
-                                            "table-structure-reading-v13"}),
+                                            "table-structure-reading-v13", "table-structure-reading-v14",
+                                            "table-structure-reading-v15", "table-structure-reading-v16", "table-structure-reading-v17",
+                                            "table-structure-reading-v18", "table-structure-reading-v19",
+                                            "table-structure-reading-v20", "table-structure-reading-v21",
+                                            "table-structure-reading-v22", "table-structure-reading-v23",
+                                            "table-structure-reading-v24", "table-structure-reading-v25",
+                                            "table-structure-reading-v26", "table-structure-reading-v27",
+                                            "table-structure-reading-v28", "table-structure-reading-v29",
+                                            "table-structure-reading-v30", "table-structure-reading-v31", "table-structure-reading-v32", "table-structure-reading-v33", "table-structure-reading-v34",
+                                            "table-structure-reading-v35", "table-structure-reading-v36", "table-structure-reading-v37", "table-structure-reading-v38"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -858,14 +952,38 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                                   "posting-identity-v9+unmapped-source-reference-v5",
                                                   "posting-identity-v10+unmapped-source-reference-v5",
                                                   "posting-identity-v11+unmapped-source-reference-v5",
-                                                  "posting-identity-v12+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v12+unmapped-source-reference-v5",
+                                                  "posting-identity-v13+unmapped-source-reference-v5",
+                                                  "posting-identity-v14+unmapped-source-reference-v5",
+                                                  "posting-identity-v15+unmapped-source-reference-v5",
+                                                  "posting-identity-v16+unmapped-source-reference-v5",
+                                                  "posting-identity-v17+unmapped-source-reference-v5",
+                                                  "posting-identity-v18+unmapped-source-reference-v5",
+                                                  "posting-identity-v19+unmapped-source-reference-v5",
+                                                  "posting-identity-v20+unmapped-source-reference-v5",
+                                                  "posting-identity-v21+unmapped-source-reference-v5",
+                                                  "posting-identity-v22+unmapped-source-reference-v5",
+                                                  "posting-identity-v23+unmapped-source-reference-v5",
+                                                  "posting-identity-v24+unmapped-source-reference-v5",
+                                                  "posting-identity-v25+unmapped-source-reference-v5",
+                                                  "posting-identity-v26+unmapped-source-reference-v5",
+                                                  "posting-identity-v27+unmapped-source-reference-v5",
+                                                  "posting-identity-v28+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
                                              "amount-sign-reading-v3", "amount-sign-reading-v4",
                                              "amount-sign-reading-v5", "amount-sign-reading-v6",
                                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
-                                             "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12"}),
+                                             "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12",
+                                             "amount-sign-reading-v13", "amount-sign-reading-v14", "amount-sign-reading-v15",
+                                             "amount-sign-reading-v16", "amount-sign-reading-v17",
+                                             "amount-sign-reading-v18", "amount-sign-reading-v19",
+                                             "amount-sign-reading-v20",
+                                             "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
+                                             "amount-sign-reading-v24", "amount-sign-reading-v25",
+                                             "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28",
+                                             "amount-sign-reading-v29", "amount-sign-reading-v30", "amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
@@ -875,7 +993,12 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
                    # unit_statement_reading.POLICY (R1): unit cues inside record rows.
                    "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2",
-                                                "unit-statement-reading-v3"}),
+                                                "unit-statement-reading-v3", "unit-statement-reading-v4",
+                                                "unit-statement-reading-v5", "unit-statement-reading-v6", "unit-statement-reading-v7",
+                                                "unit-statement-reading-v8", "unit-statement-reading-v9", "unit-statement-reading-v10"}),
+                   "return_interval": frozenset({"return-interval-v1", "return-interval-v2", "return-interval-v3",
+                                                 "return-interval-v4", "return-interval-v5", "return-interval-v6"}),
+                   "statement_evidence": frozenset({"statement-evidence-v1", "statement-evidence-v2"}),
                    # same_ledger_repeat.POLICY (I7): recorded where a row of one own
                    # ledger at one moment was written as a repeat the balance proves.
                    "same_ledger_repeat": frozenset({"same-ledger-repeat-v1", "same-ledger-repeat-v2",
@@ -935,7 +1058,7 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
         # A workbook is read by its leading bytes and keeps its real name; the
         # parser version records the reading (BIFF or XLSX) that name stands for.
         suffix = ".xls" if source["parser_version"] in table_import.XLS_READER_PROFILES else ".xlsx"
-    archive_suffix = suffix in (".zip", ".rar", ".7z")
+    archive_suffix = suffix in rar_archive.ARCHIVE_SUFFIXES
     if (not isinstance(source.get("source_id"), str)
             or not re.fullmatch(r"[0-9a-f]{12,32}", source["source_id"])
             or not isinstance(source.get("sha256"), str)
@@ -969,13 +1092,13 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
                              else (*MODE_FIELDS.get(mode, []), "_time2", "self_account", "self_name"))
                    or not isinstance(v, str) or not v.strip() for k, v in mapping.items())
             or (not table_source and not _validate(mapping, mode))
-            or suffix not in (".csv", ".tsv", ".txt", ".xlsx", ".xls", ".zip", ".rar", ".7z")
+            or suffix not in {".csv", ".tsv", ".txt", ".xlsx", ".xls"} | rar_archive.ARCHIVE_SUFFIXES
             or (source.get("parser_version") in table_import.STANDALONE_XLS_PROFILES and suffix != ".xls")
             or (source.get("parser_version") in table_import.TRIAL_XLSX_PROFILES and suffix != ".xlsx")
             or (source.get("parser_version") == table_import.CODED_BANK_CSV_TRIAL_PROFILE and suffix != ".csv")
             or (suffix in (".xlsx", ".xls")) != bool(source.get("sheet"))
             or (source["row_kind"] == "worksheet_row" and suffix not in (".xlsx", ".xls"))
-            or (source["row_kind"] == "csv_record" and suffix in (".xlsx", ".xls", ".zip", ".rar", ".7z"))
+            or (source["row_kind"] == "csv_record" and suffix in {".xlsx", ".xls"} | rar_archive.ARCHIVE_SUFFIXES)
             or archive_suffix != (source["row_kind"] == "archive_record" or table_source and source["parser_version"] in table_archive.SUPPORTED_PROFILES)
             or (table_source and (source["parser_version"] in table_archive.SUPPORTED_PROFILES) != archive_suffix)
             or (suffix in (".rar", ".7z") and not (table_source and source["parser_version"] in table_import.NATIVE_OBSERVATION_PROFILES))):
@@ -1013,7 +1136,7 @@ def _csv_filename(filename):
 def _flow_insert_values(row):
     return (row["trade_no"], row["trade_time"], row["payer_name"], row["payer_account"], row.get("payer_bank") or "",
             row["payee_name"], row["payee_account"], row.get("payee_bank") or "",
-            row["amount"], row.get("balance"), row.get("currency") or "CNY", row.get("summary") or "",
+            row["amount"], row.get("balance"), _currency_or(row.get("currency"), "CNY"), row.get("summary") or "",
             row.get("channel") or "", row.get("self_account") or "", row.get("self_name") or "",
             row.get("trade_time_utc"), row.get("trade_time_original"), row.get("trade_time_offset"))
 
@@ -1072,8 +1195,8 @@ def _occurrence_history(con, case_id, fields, digests, *, trial_archive=False):
         member_filter = "and m.sha256 in (select unnest($digests::varchar[]))"
         parameters["digests"] = digests
     parameters["profiles"] = sorted(profiles)
-    # Build on the selected member keys, then on their narrow links, never
-    # the full case's financial rows. record_no owns the link; source_row
+    # Build on the selected member keys, then on the narrow links, never on the
+    # details of the journal or the full case's financial rows. record_no owns the link; source_row
     # is its physical position in the member.
     cursor = con.execute(f"""
         with wanted as materialized (
@@ -1083,8 +1206,8 @@ def _occurrence_history(con, case_id, fields, digests, *, trial_archive=False):
         ), linked as materialized (
             select f.case_id,s.sha256,r.source_row,f.flow_id,json_extract_string(r.details_json,'$.occurrence_scope') as scope
                    {trial_fields}
-            from flow_sources f join (import_records r join wanted s using(case_id,source_id,member_path))
-              on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+            from import_records r join wanted s using(case_id,source_id,member_path)
+            join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
             where r.case_id=$cid and r.disposition in ('imported','duplicate')
         )
         select l.* exclude(case_id),{','.join('v.' + name for name in fields)}
@@ -1121,6 +1244,12 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
         source = _provenance_metadata(provenance, filename, mode, rows)
     else:
         source = _provenance_metadata(provenance, filename, mode, rows, _row_refs=validated_rows)
+    if source and rows and not trial_occurrence_links and not verified_reference_rows:
+        from . import two_ended_reversals
+        if two_ended_reversals.registered(source.get("readings") or {}, source["parser_version"]):
+            repeats = two_ended_reversals.repeated_links(case_id, rows)
+            if repeats:
+                posting_links = {**repeats, **posting_links}
     reference_rows = {}
     if verified_reference_rows:
         if (type(verified_reference_rows) is not dict or not source
@@ -1318,11 +1447,10 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                        unnest(?::varchar[]) wanted_payee_account
                 ) wanted on (coalesce(flows.trade_no,'')=wanted.wanted_trade_no
                   -- A blank or placeholder number meets stored blank and
-                  -- placeholder numbers (F77). A placeholder never holds a
-                  -- digit (is_placeholder reads NFKC text: a digit there is
-                  -- alphanumeric), so a stored number with an ASCII digit is
-                  -- never one: the history stays bounded (review of 80d22fda).
-                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[0-9]'))
+                  -- placeholder numbers (F77). A placeholder holds no
+                  -- digit but zeros (is_placeholder), so a stored number with
+                  -- another ASCII digit is never one: the history stays bounded (review of 80d22fda).
+                  or wanted.wanted_trade_no='' and not regexp_matches(coalesce(flows.trade_no,''), '[1-9]'))
                   and coalesce(flows.payer_account,'')=wanted.wanted_payer_account
                   and coalesce(flows.payee_account,'')=wanted.wanted_payee_account
                 where case_id = ? {trial_guard}
@@ -1433,7 +1561,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                          json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
                          readings_json(source)])
 
-        batch_id = db.q("select nextval('batch_seq') id")[0]["id"]
+        batch_id = (source or {}).get("batch_id") or db.q("select nextval('batch_seq') id")[0]["id"]
         db.x("insert into batches(id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup) values (?,?,?,?,?,?,?,?)",
              [batch_id, case_id, filename, mode,
               (stats or {}).get("total", len(rows)), len(final), (stats or {}).get("skipped", 0), dup])
@@ -1612,7 +1740,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
                     [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
                      json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
                      readings_json(source)])
-        batch_id = con.execute("select nextval('batch_seq')").fetchone()[0]
+        batch_id = source.get("batch_id") or con.execute("select nextval('batch_seq')").fetchone()[0]
         con.execute("insert into batches(id,case_id,filename,mode,rows_total,rows_imported,rows_skipped,rows_dup) values (?,?,?,?,?,0,?,0)",
                     [batch_id, case_id, filename, mode, (stats or {}).get("total", len(rows)), (stats or {}).get("skipped", 0)])
         columns = ["id", "case_id", "batch_id", *fields]
@@ -1632,7 +1760,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
                     values = [row.get(name) for name in fields]
                     for index, name in enumerate(fields):
                         if name not in {"trade_time", "amount", "balance", "trade_time_utc", "trade_time_original", "trade_time_offset"}:
-                            values[index] = values[index] or ("CNY" if name == "currency" else "")
+                            values[index] = _currency_or(values[index], "CNY") if name == "currency" else values[index] or ""
                     data.append([fid, case_id, batch_id, *values])
                 frame = pd.DataFrame(data, columns=columns)
                 frame["trade_time"] = pd.to_datetime(frame["trade_time"])

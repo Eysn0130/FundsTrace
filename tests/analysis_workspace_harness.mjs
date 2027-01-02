@@ -337,7 +337,13 @@ test('time-ordered paths print the compared credit and debit times, their precis
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [path] } })},['paths'])`);
   const timed = h.element('results').textContent;
   assert.match(timed, /（时序未确定）/);
+  assert.match(timed, /2026-01-02 → 2026-01-02 00:05:00（时序未确定）/);  // the first clock is unknown: its day alone
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [{ ...path, written_midnights: ['2026-01-02'] }] } })},['paths'])`);
+  assert.match(h.element('results').textContent, /2026-01-02 00:00:00 → 2026-01-02 00:05:00（时序未确定）/);
   assert.match(timed, /SYN-B<卡>：入账 2026-01-02（仅日期）（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
+  // The original writes that midnight out: stated so, though the day alone was compared.
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [{ ...path, hop_checks: [{ ...check, credit_written_midnight: true }] }] } })},['paths'])`);
+  assert.match(h.element('results').textContent, /入账 2026-01-02 00:00:00（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
   assert.equal(!!h.element('results').querySelector('script'), false);
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'amount', paths: [path] } })},['paths'])`);
   assert.doesNotMatch(h.element('results').textContent, /入账 2026-01-02/, 'amount order states no timing conclusion to explain');
@@ -553,6 +559,15 @@ test('report binds the completed revision and invalidates results on source chan
   assert.equal(h.downloads.length, 0);
   assert.equal(h.element('btnReport').disabled, true);
   assert.match(h.element('reportStatus').textContent, /失效.*重新分析/);
+});
+
+test('a report of a case that waits to be derived says so and keeps the results', async () => {
+  const h = harness(); await h.ready(); await finishedRun(h);
+  h.network(() => ({ ...response({ detail: '后台正在核对本案流水，请稍后再试。' }, 409),
+    headers: { get: name => name === 'X-FundsTrace-Case' ? 'waits' : null } }));
+  const reporting = h.element('btnReport').click(); await flush(); await h.accept(); await reporting;
+  assert.match(h.element('reportStatus').textContent, /后台正在核对本案流水/); assert.doesNotMatch(feedback(h), /重新分析/);
+  assert.equal(h.element('btnReport').disabled, false); assert.equal(h.downloads.length, 0);
 });
 
 test('a report confirmation from an old A binding cannot submit after A to B to A', async () => {

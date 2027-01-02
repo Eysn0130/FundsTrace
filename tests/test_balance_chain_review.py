@@ -342,33 +342,49 @@ def test_the_chain_cache_never_answers_for_another_database(client, make_case, t
     assert "post_book" in closed and "post_book" not in still
 
 
-def cancelled_pair(after_direction):
+def cancelled_pair(after_direction, back="100.00", after="95.00", last="93.00"):
     """32-column feedback archive: 100 (witness, out 1), a cancelled original
-    (out 10 → 90) and its reversal (冲正 → 100), then 95 and 93."""
+    (out 10 → 90) and its reversal (冲正 → ``back``), then ``after`` and ``last``."""
     from test_table_cancellations import source, transaction
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00",
-                           "交易流水号": "SYN-PAIR"}),
-            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "交易余额": "100.00",
-                           "摘要说明": "冲正", "交易流水号": "SYN-PAIR"}),
-            transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00", "交易余额": "95.00",
-                           "收付标志": after_direction, "交易流水号": "SYN-AFTER"}),
-            transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "2.00", "交易余额": "93.00",
-                           "交易流水号": "SYN-LAST"})]
+                           "交易流水号": "SYN-PAIR1"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "交易余额": back,
+                           "摘要说明": "冲正", "交易流水号": "SYN-PAIR1"}),
+            transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00", "交易余额": after,
+                           "收付标志": after_direction, "交易流水号": "SYN-AFTER1"}),
+            transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "2.00", "交易余额": last,
+                           "交易流水号": "SYN-LAST1"})]
     return source(rows)[1]
 
 
-def test_a_cancelled_pair_breaks_the_chain_in_place_at_import(client, make_case):
-    # The import breaks where S0's reading marks the pair (F69).
-    # Read across the pair, 100 → 95 would prove the 5.00 an outflow; the
-    # cancelled rows break the chain where they stand, so it stays pending.
+def test_a_row_after_a_pair_that_restored_the_balance_moves_as_both_its_balances_say(client, make_case):
+    # The reversal puts the balance back to 100; 100 - 5 = 95 and the next row goes on from 95. The whole
+    # ledger rebuilt from its balances has one place and one way for the row (coordinator ruling 2026-12-25).
     cid = make_case("Synthetic cancelled pair at import")
     view, _ = imported(client, cid, cancelled_pair(""), filename="synthetic.zip")
     found = records(client, cid, view)
     assert [found[row]["disposition"] for row in (3, 4)] == ["cancelled", "cancelled"]  # still shown
-    assert (found[5]["disposition"], found[5]["reason_code"]) == ("unresolved", "missing_direction")
+    assert (found[5]["disposition"], found[5]["reason_code"]) == ("imported", "transaction_valid")
+    assert found[5]["details"]["direction_basis"] == "source_running_balance"
+    assert "amount_sign_question" not in found[5]["details"]
     value = client.get(f"/api/v1/cases/{cid}/stats").json()
-    assert value["amount_totals"] == [{"currency": "CNY", "amount": "3.00"}]  # 1.00 + 2.00, nothing cancelled
+    assert value["amount_totals"] == [{"currency": "CNY", "amount": "8.00"}]  # 1.00 + 5.00 + 2.00
+
+
+@pytest.mark.parametrize("balances", [
+    ("97.00", "92.00", "90.00"),  # the reversal does not restore 100, though the row closes with it
+    ("99.00", "95.00", "93.00"),  # nor here, and the row does not close with it either
+    ("90.00", "85.00", "83.00"),  # the reversal moved no balance
+    ("", "95.00", "93.00"),  # its balance is not written
+    ("100.00", "95.00", "80.00"),  # restored, but the row after does not go on from 95: one end only
+])
+def test_a_pair_that_does_not_restore_the_balance_or_one_end_alone_proves_no_direction(client, make_case, balances):
+    cid = make_case("Synthetic pair that breaks the chain")
+    view, _ = imported(client, cid, cancelled_pair("", *balances), filename="synthetic.zip")
+    found = records(client, cid, view)
+    assert (found[5]["disposition"], found[5]["reason_code"]) == ("unresolved", "missing_direction")
+    assert found[5]["details"]["amount_sign_question"]
 
 
 def test_a_cancelled_pair_breaks_the_chain_in_place_at_analysis(client, make_case):
@@ -379,10 +395,10 @@ def test_a_cancelled_pair_breaks_the_chain_in_place_at_analysis(client, make_cas
     metadata = event_resolution.ledger_metadata(cid, [int(row["id"]) for row in flows.values()])
     kind = {key: metadata.get(row["id"], {}).get("balance_kind", "unknown") for key, row in flows.items()}
     # The witness has no neighbour left to close with; 95 → 93 closes after the break.
-    assert kind == {("SYN-WITNESS", "1.00"): "unknown", ("SYN-PAIR", "10.00"): "unknown",
-                    ("SYN-PAIR", "-10.00"): "unknown", ("SYN-AFTER", "5.00"): "post_book",
-                    ("SYN-LAST", "2.00"): "post_book"}
-    assert metadata[flows[("SYN-AFTER", "5.00")]["id"]]["chain_break"] is True
+    assert kind == {("SYN-WITNESS1", "1.00"): "unknown", ("SYN-PAIR1", "10.00"): "unknown",
+                    ("SYN-PAIR1", "-10.00"): "unknown", ("SYN-AFTER1", "5.00"): "post_book",
+                    ("SYN-LAST1", "2.00"): "post_book"}
+    assert metadata[flows[("SYN-AFTER1", "5.00")]["id"]]["chain_break"] is True
     value = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert value["amount_totals"] == [{"currency": "CNY", "amount": "8.00"}]
 
@@ -415,9 +431,9 @@ def test_a_reversal_of_another_account_breaks_only_its_own(client, make_case, ot
     from test_table_cancellations import source, transaction
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易账号": "SYN-OTHER", "交易金额": "-10.00",
-                           "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-X", **other}),
+                           "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-X1", **other}),
             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "5.00", "交易余额": "95.00",
-                           "收付标志": "", "交易流水号": "SYN-AFTER"})]
+                           "收付标志": "", "交易流水号": "SYN-AFTER1"})]
     cid = make_case("Synthetic reversal of another account")
     view, _ = imported(client, cid, source(rows)[0])
     found = records(client, cid, view)
@@ -425,6 +441,6 @@ def test_a_reversal_of_another_account_breaks_only_its_own(client, make_case, ot
     if not other:
         assert found[3]["details"]["reversal_note"] == "冲正行，原交易未定" and "possible_reversal_pair" in found[3]["details"]
     flows = {row["trade_no"]: row for row in observations(client, cid)}
-    assert flows["SYN-AFTER"]["amount"] == "5.00" and flows["SYN-AFTER"]["payer_account"] == "SYN-OWN"
-    metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER"]["id"])])
-    assert metadata[flows["SYN-AFTER"]["id"]]["chain_break"] is False
+    assert flows["SYN-AFTER1"]["amount"] == "5.00" and flows["SYN-AFTER1"]["payer_account"] == "SYN-OWN"
+    metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER1"]["id"])])
+    assert metadata[flows["SYN-AFTER1"]["id"]]["chain_break"] is False

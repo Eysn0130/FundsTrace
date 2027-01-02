@@ -80,6 +80,35 @@ test('past the wait the rules\' result goes in and an answer that comes later is
   } finally { flow.dispose(); }
 });
 
+test('values left out while the import ran are read once it is done, also after every attempt before failed', async () => {
+  let stage = 'importing', reads = 0;
+  const offered = suggestion('direction');
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, columnWaitMs: 0, valueRetryMs: 0,
+    client: {
+      preview: async () => preview('first', { column_questions: 1 }),
+      commit: async importId => ({ case_id: '1', import_id: importId, started: true }),
+      job: async importId => ({ case_id: '1', import_id: importId, stage, result: stage === 'done' ? { ok: 1 } : null }),
+      columnDecisions: async () => ({ revision, pending: 0, decisions: [offered] }),
+      columnValues: async () => { reads++; return { revision, columns: stage === 'done'
+        ? [{ position: offered.position, values: [{ source_row: 2, value: 'SYN', excerpt: false }] }] : [] }; },
+    },
+  });
+  try {
+    const running = flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => reads === 10);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(reads).toBe(10);
+    void flow.commit('1');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    stage = 'done';
+    await until(() => flow.snapshot().items[0].columnValues);
+    expect(flow.snapshot().items[0].columnValues[offered.position][0].value).toBe('SYN');
+    expect(reads).toBe(11);
+    await running;
+  } finally { flow.dispose(); }
+});
+
 test('the user may import at once while the answers are awaited; it is submitted once', async () => {
   const { flow, calls } = harness({
     previews: { first: preview('first', { column_questions: 1 }) }, answers: [{ pending: 1, decisions: [] }, { pending: 0, decisions: [] }],
@@ -521,8 +550,8 @@ describe('columns the server checked whole and holds adoptable', () => {
     } finally { flow.dispose(); }
   });
 
-  test('a column the balance rule froze neither blocks the replacement nor is sent again', async () => {
-    const ruled = { ...suggestion('balance'), status: 'frozen', basis: 'rule_balance_chain' };
+  test.each(['rule_balance_chain', 'rule_column_proof'])('a column a rule froze neither blocks the replacement nor is sent again (%s)', async basis => {
+    const ruled = { ...suggestion('balance'), status: 'frozen', basis };
     const { flow, calls } = late({ rows: [ruled, assessed('summary')] });
     try {
       await flow.upload(() => [{ name: 'first', size: 1 }]);
@@ -591,4 +620,158 @@ describe('columns the server checked whole and holds adoptable', () => {
       expect([calls.repreviews, calls.late, calls.commits]).toEqual([[], [], []]);
     } finally { flow.dispose(); }
   });
+});
+
+test('sixteen unavailable positions cannot starve later suggested columns', async () => {
+  const rows = Array.from({ length: 41 }, (_, column) => ({
+    ...suggestion('direction'), column, position: 'example:' + column,
+  }));
+  const requests = [];
+  const unavailable = new Set(rows.slice(0, 16).map(r => r.position));
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, valueRetryMs: 0,
+    client: {
+      preview: async () => preview('first', { column_questions: rows.length, automatic: false }),
+      columnDecisions: async () => ({ revision, pending: 0, decisions: rows, planned: true }),
+      columnValues: async (_id, _rev, positions) => {
+        requests.push(positions);
+        return { revision, columns: positions.filter(position => !unavailable.has(position))
+          .map(position => ({ position, values: [{ source_row: 2, value: position, excerpt: false }] })) };
+      },
+    },
+  });
+  try {
+    await flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => requests.length >= 10);
+    const evidence = flow.snapshot().items[0].columnValues;
+    expect(requests.every(batch => batch.length <= 16)).toBe(true);
+    expect(new Set(requests.slice(0, 3).flat())).toEqual(new Set(rows.map(row => row.position)));
+    expect(Object.keys(evidence ?? {})).toHaveLength(25);
+    expect(evidence[rows[40].position][0].value).toBe(rows[40].position);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    for (const row of rows)
+      expect(requests.filter(batch => batch.includes(row.position))).toHaveLength(unavailable.has(row.position) ? 10 : 1);
+  } finally { flow.dispose(); }
+});
+
+test('a same-revision A-B-A replacement cannot inherit the first in-flight sample', async () => {
+  const a = suggestion('direction'), b = { ...a, column: 4 };
+  let progress = 0, requests = 0, release;
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, valueRetryMs: 1,
+    client: {
+      preview: async () => preview('first', { column_questions: 1, automatic: false }),
+      columnDecisions: async () => {
+        progress++;
+        return { revision, pending: progress < 3 ? 1 : 0, decisions: [progress === 2 ? b : a], planned: true };
+      },
+      columnValues: async () => {
+        const id = ++requests;
+        if (id === 1) await new Promise(resolve => { release = resolve; });
+        return { revision, columns: [{ position: a.position, values: [{ source_row: 2, value: id === 1 ? 'old' : 'fresh', excerpt: false }] }] };
+      },
+    },
+  });
+  try {
+    await flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => progress >= 3 && !!release);
+    expect(progress).toBe(3);
+    release();
+    await until(() => !!flow.snapshot().items[0].columnValues?.[a.position]);
+    expect(flow.snapshot().items[0].columnValues[a.position][0].value).toBe('fresh');
+    expect(requests).toBe(2);
+  } finally { release?.(); flow.dispose(); }
+});
+
+test.each(['ready_evidence_stale', 'ready_evidence_expired', 'source_missing', 'source_changed', 'reread_source_changed', 'ready_evidence_unavailable'])(
+  'a definitive %s after a partial sample removes values and prevents a stale write', async code => {
+    const offers = [suggestion('direction'), suggestion('summary')];
+    const next = Promise.withResolvers();
+    const read = vi.fn(async () => read.mock.calls.length === 1
+      ? { revision, columns: [{ position: offers[0].position, values: [{ value: 'SYN-original', source_row: 2 }] }] }
+      : next.promise);
+    const repreview = vi.fn(), commit = vi.fn();
+    const flow = createImportWorkflow({
+      target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal, valueRetryMs: 1,
+      client: { repreview, commit, columnValues: read,
+        preview: async () => preview('first', { column_questions: 2, automatic: false }),
+        columnDecisions: async () => ({ revision, pending: 0, planned: true, decisions: offers }) },
+    });
+    try {
+      await flow.upload(() => [{ name: 'first', size: 1 }]);
+      await until(() => read.mock.calls.length === 2);
+      const selected = [offers[0].position];
+      flow.checkColumns('1', selected);
+      expect(flow.snapshot().items[0].columnValues[selected[0]][0].value).toBe('SYN-original');
+      expect(flow.snapshot().items[0].checkedColumns).toEqual(selected);
+      next.reject(Object.assign(new Error('SYN'), { code, status: 409 }));
+      await until(() => flow.snapshot().items[0].phase === 'failed');
+      const [item] = flow.snapshot().items;
+      expect(item.phase).toBe('failed');
+      expect(item.error).toMatch(/原件|预览|原批次/);
+      expect(item.columnDecisions).toBeUndefined();
+      expect(item.columnValues).toBeUndefined();
+      expect(item.checkedColumns).toEqual([]);
+      expect(item.preview).toBeNull();
+      await flow.confirmColumns('1', selected);
+      expect(repreview).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { flow.dispose(); }
+  },
+);
+
+test('a late values refusal cannot retire a replacement preview in a new watch', async () => {
+  const old = Promise.withResolvers();
+  const offered = suggestion('direction');
+  const before = preview('first', { column_questions: 1, automatic: false });
+  const after = preview('first', { column_questions: 0, automatic: false, ready_evidence: { revision: 'b'.repeat(32) } });
+  const read = vi.fn(() => old.promise);
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal,
+    client: { preview: async () => before, repreview: async () => after, columnValues: read,
+      columnDecisions: async () => ({ revision, pending: 0, planned: true, decisions: [offered] }) },
+  });
+  try {
+    await flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => read.mock.calls.length === 1);
+    await flow.repreview('1');
+    expect(flow.snapshot().items[0].preview.ready_evidence.revision).toBe(after.ready_evidence.revision);
+    old.reject(Object.assign(new Error('old'), { status: 409, code: 'source_missing' }));
+    await Promise.resolve();
+    const [item] = flow.snapshot().items;
+    expect(item.phase).toBe('ready');
+    expect(item.preview.ready_evidence.revision).toBe(after.ready_evidence.revision);
+    expect(item.error).toBe('');
+  } finally { flow.dispose(); }
+});
+
+test('an obsolete values response during booking retires offers but keeps the real job receipt', async () => {
+  const late = Promise.withResolvers(), job = Promise.withResolvers();
+  const offered = suggestion('direction');
+  const read = vi.fn(() => late.promise), readJob = vi.fn(() => job.promise);
+  const flow = createImportWorkflow({
+    target: { caseId: '1', name: 'SYN' }, signal: new AbortController().signal,
+    client: { preview: async () => preview('first', { column_questions: 1, automatic: false }),
+      columnValues: read, columnDecisions: async () => ({ revision, pending: 0, planned: true, decisions: [offered] }),
+      commit: async id => ({ case_id: '1', import_id: id, started: true }), job: readJob },
+  });
+  try {
+    await flow.upload(() => [{ name: 'first', size: 1 }]);
+    await until(() => read.mock.calls.length === 1);
+    const booked = flow.commit('1');
+    await until(() => readJob.mock.calls.length === 1);
+    late.reject(Object.assign(new Error('SYN'), { status: 409, code: 'ready_evidence_stale' }));
+    await until(() => !flow.snapshot().items[0].columnDecisions);
+    job.resolve({ case_id: '1', import_id: 'first', stage: 'done', result: { ok: 7 }, source_available: true });
+    await booked;
+    await until(() => flow.snapshot().items[0].phase === 'done');
+    const [item] = flow.snapshot().items;
+    expect(item.phase).toBe('done');
+    expect(item.job.result.ok).toBe(7);
+    expect(item.job.source_available).toBe(false);
+    expect(item.columnDecisions).toBeUndefined();
+    expect(item.columnValues).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally { flow.dispose(); }
 });

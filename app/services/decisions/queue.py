@@ -14,13 +14,17 @@ runtime could not serve costs no model call and is asked on its next trigger.
 A case's undecided positions reach the queue without the user opening them
 (`feed`): each domain lists its own (`register_feed`), and the worker builds
 the question of the next one only when nothing else is waiting, so a large case
-neither fills memory nor holds up a question the user asks. A background item that
+neither fills memory nor holds up a question the user asks. A domain whose write calculates the whole
+case has its answers kept until no question of the case is left or they fill one call (`TOGETHER`), and written with one calculation
+(`Together`); a question the user asks meanwhile waits for it, a write of the user's ends it. A background item that
 already holds the models is not cut for the user's; one still at its originals makes way.
 """
 from collections import OrderedDict, deque
 import contextlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+import functools
+import itertools
 from hashlib import sha256
 import json
 import logging
@@ -30,7 +34,7 @@ from types import MappingProxyType
 import weakref
 from typing import Any, NamedTuple
 
-from ... import db
+from ... import case_derivation, db, foreground
 from ..desktop_model_trial import _RECHECK, Choice, ProviderError, keeping_first_answers
 from . import registry
 from .gates import FIRST, Gate
@@ -76,6 +80,9 @@ class Feed(NamedTuple):
     pending: Callable[[int, "int | None"], "list[str]"]
     ask: Callable[[Any, int, str], Any]
     questions: Callable[[], "tuple[str, ...]"]
+    # `shown(case_id, position)`: the positions a canvas marks while this one is asked, where the question stands for
+    # others. Called under the queue's lock: it reads no database and answers from what `pending` has listed.
+    shown: "Callable[[int, str], tuple[str, ...]] | None" = None
 
 
 @dataclass(eq=False)
@@ -115,18 +122,30 @@ def _measured(domain, runtime):
                for entry in calibration.unit_entries(domain, question, model))
 
 
-def register_feed(domain, pending, ask, questions):
+def register_feed(domain, pending, ask, questions, shown=None):
     """A domain's own feed, registered when its module loads. Domains are listed in `registry.DOMAINS` order."""
     if domain not in registry.DOMAINS:
         raise ValueError("unregistered decision domain")
-    _feeds[domain] = Feed(pending, ask, questions)
+    _feeds[domain] = Feed(pending, ask, questions, shown)
+
+
+def shown(case_id, domain, position):
+    """Where a question at work is displayed: at its own position, or where its domain says. A hint only: it never
+    breaks the read that asks for it."""
+    feed = _feeds.get(domain)
+    try:
+        places = feed.shown(case_id, position) if feed is not None and feed.shown is not None else ()
+    except Exception as error:
+        _log.error("2+1 display failed: %s", type(error).__name__)
+        places = ()
+    return places or (position,)
 
 
 def _load_domains():
     """The domains register their feeds when loaded. Not loaded while no answer of theirs could be written back:
     loading them takes a moment, and it is a canvas that is being read."""
     if _calibrated("pair") or _calibrated("trace"):
-        from . import pair_group, trace_route  # noqa: F401
+        from . import number_question, trace_route  # noqa: F401
 
 
 # Every binding names these; an import also its preview revision.
@@ -175,14 +194,18 @@ class Pending:
     # Checked in the final transaction before calling adopt. A reason withholds permission.
     authorize: Callable[[Decision], "str | None"] | None = None
     # What the domain settles from the originals before any model is taken: None goes on to the models, a reason
-    # code ends the item. Runs without a lease or a database lock, outside the run budget, possibly for minutes.
+    # code ends the item, and a `Decision` is the program's own answer, without first answers, written as any other
+    # (`together` only). Runs without a lease or a database lock, outside the run budget, possibly for minutes.
     # It is handed `stop`, to be looked at often: once true, whatever it returns is discarded. It should keep what
     # it has read, since an item that only made way for one the user asked is run again from here.
-    before: Callable[[Callable[[], bool]], "str | None"] | None = None
+    before: Callable[[Callable[[], bool]], "Decision | str | None"] | None = None
     # Names the question again under the models as they are now, when it is submitted and once the built-in check
     # of the first answers ended: that settles only when they are loaded, after questions were queued. Any other
     # change of the models makes a waiting question stale.
     rebind: Callable[[], None] | None = None
+    # For a domain whose write calculates the whole case: such answers are kept until no question of the case is left or they fill one call, and
+    # are written with one calculation (`DecisionQueue._write_together`). `adopt` is not called then.
+    together: "Together | None" = None
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
@@ -198,6 +221,56 @@ class Pending:
     @property
     def key(self):
         return (int(self.case_id), self.domain, self.position)
+
+
+class Together(NamedTuple):
+    """How a domain writes several answers of one case at once."""
+    # What this answer writes, read again inside the transaction: anything but a reason code, which withholds it.
+    check: Callable[[Decision], Any]
+    # (case, a function per answer that gives what its check gave, or None; receipts) -> writes them in a transaction of
+    # its own. `receipts({"written": [a value, or None where it was not written], ...})` is called before the commit.
+    # Raises `foreground.GaveWay` where the user waited for it: nothing is written then. With `to_the_end` it does not
+    # give way.
+    write: Callable[..., Any]
+    # How many records or payments this answer writes, counted towards the most of one call (`TOGETHER`).
+    size: Callable[[Decision], int] = lambda decision: 1
+
+
+# The most one call of `Together.write` takes, unless its first answer alone is larger. Measured on the large case
+# (2026-12-27): 50 payments in one call took 28 minutes, one took 17. More was not measured, and all of it is done
+# again each time the call gives way to the user.
+TOGETHER = 50
+
+
+class _Release:
+    """A lock already taken, given back by `contextlib.closing`."""
+    def __init__(self, lock):
+        self.close = lock.release
+
+
+class _Tries:
+    """How the write of one case's kept answers went so far."""
+    def __init__(self):
+        self.gave, self.since = 0, 0.0  # how often it gave way to the user, and when last
+        self.alone = False  # it failed and no answer could be named for it: they are written one at a time
+
+    def waits(self):
+        from ..upgrade_reread import RETRY_AFTER, RETRY_LIMIT
+
+        return bool(self.gave) and (foreground.idle_for() < RETRY_AFTER[min(self.gave, len(RETRY_AFTER)) - 1]
+                                    and time.monotonic() - self.since < RETRY_LIMIT)
+
+    def to_the_end(self):
+        from ..upgrade_reread import RETRY_AFTER
+
+        return self.gave >= len(RETRY_AFTER)
+
+
+class _Ready(NamedTuple):
+    item: Pending
+    decision: Decision
+    revision: str
+    size: int  # `Together.size`
 
 
 def _checked_evidence(item, value):
@@ -280,6 +353,18 @@ def _outcome(reason):
     return _OUTCOMES.get(reason, "undecided"), reason
 
 
+def _settled_for(item, receipt, *, explicit):
+    """A failed extra column review can be resumed from the same cell only.
+
+    Both first answers declined to select a field. No offer was issued.
+    Never reopen a completed refusal, an existing suggestion or a booking.
+    """
+    if explicit and item.suggestion_only and registry.unfinished_column_review(
+            item.domain, receipt["outcome"], receipt["reason"], receipt["counts"].get("review_pending")):
+        return False
+    return receipt["outcome"] in registry.SETTLED
+
+
 class _Refused(Exception):
     def __init__(self, reason):
         self.reason = reason
@@ -322,6 +407,9 @@ class DecisionQueue:
         self._follow: dict[tuple, tuple[Pending, bool]] = {}
         # Items that gave way to the conversation, asked again when their turn ends.
         self._again: dict[tuple, Pending] = {}
+        # Per case, the answers waiting to be written together, and how that went so far.
+        self._ready: "OrderedDict[int, list[_Ready]]" = OrderedDict()
+        self._tries: dict[int, _Tries] = {}
         # Model time each case's background work has taken in this run of the application.
         self._spent: dict[int, float] = {}
         self._cond = threading.Condition()
@@ -339,6 +427,8 @@ class DecisionQueue:
         # What a domain's own feed builds is never the user's, whichever way it submits it.
         feeding = self._asking_for if threading.current_thread() is self._thread else None
         front = front and feeding is None
+        if case_derivation.waits(item.case_id):
+            return False
         with self._cond:
             if self._closed or item is self._current:
                 return False
@@ -363,7 +453,7 @@ class DecisionQueue:
             return False
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
-        if settled is not None and (settled["outcome"] in registry.SETTLED or settled["outcome"] == "failed"
+        if settled is not None and (_settled_for(item, settled, explicit=front) or settled["outcome"] == "failed"
                                     and not front and not self._left_over(item, settled["reason"])):
             return False
         with self._cond:
@@ -385,6 +475,10 @@ class DecisionQueue:
             # own evidence, answer and write callbacks if its predecessor expires.
             if self._closed or item is active or item is waiting:
                 return False
+            if (kept := next((one for one in self._ready.get(item.key[0], ()) if one.item.key == item.key), None)) is not None:
+                if kept.item.binding_sha256 == binding and item.review_owner is None:
+                    return False  # Answered, and about to be written.
+                self._forget_ready(item.key[0], kept)
             if active is not None:
                 if any(other is not None and binding == other.binding_sha256
                        and item.review_owner is other.review_owner for other in (active, waiting)):
@@ -401,6 +495,15 @@ class DecisionQueue:
                 self._enqueue(item, front)
         self._end(provider)
         return True
+
+    def _forget_ready(self, case_id, kept=None):
+        """Under self._cond: drop one kept answer of the case, or all of them."""
+        left = [one for one in self._ready.get(case_id, ()) if kept is not None and one is not kept]
+        if left:
+            self._ready[case_id] = left
+        else:
+            self._ready.pop(case_id, None)
+            self._tries.pop(case_id, None)
 
     def _left_over(self, item, reason):
         """Whether a failed receipt says nothing about the question itself, so that the background asks it again."""
@@ -456,6 +559,8 @@ class DecisionQueue:
         """Have this case's undecided positions asked in the background, before those of a case fed earlier.
         Listed anew each time, so a repeated call only refreshes the order. Never waits and reads nothing."""
         case_id = int(case_id)
+        if case_derivation.waits(case_id):
+            return  # fed once it is derived
         if not any(map(_calibrated, tuple(_feeds))) or self._runtime() is _ABSENT:
             return
         with self._cond:
@@ -478,6 +583,7 @@ class DecisionQueue:
                 del self._follow[key]
             for key in [key for key in self._again if key[0] == case_id]:
                 del self._again[key]
+            self._forget_ready(case_id)
             self._feeding.pop(case_id, None)
             self._held.discard(case_id)
             self._opened.pop(case_id, None)
@@ -499,6 +605,7 @@ class DecisionQueue:
         case_id = int(case_id)
         provider = None
         with self._cond:
+            self._forget_ready(case_id)
             current = self._current
             if current is not None and current.key[0] == case_id and current.key not in self._cancelled:
                 provider = self._cut(current, "source_changed")
@@ -516,12 +623,13 @@ class DecisionQueue:
             items = [item for item in self._items.values() if item.key[0] == case_id]
             if self._current is not None and self._current.key[0] == case_id:
                 items.insert(0, self._current)
-            pending = [(item.domain, item.position) for item in items]
+            pending = [(item.domain, item.position) for item in [*items, *(one.item for one in self._ready.get(case_id, ()))]]
             fed = self._feeding.get(case_id)
             # Built for a list since put aside, it counts for nothing, and the new list has it again if it is still open.
             if self._asking is not None and fed is not None and self._asking_for is fed:
                 pending.append(self._asking[1:])
             pending = list(dict.fromkeys([*pending, *(fed.positions if fed is not None and fed.positions else ())]))
+            pending = list(dict.fromkeys((domain, place) for domain, position in pending for place in shown(case_id, domain, position)))
             listing = fed is not None and fed.positions is None and bool({"pair", "trace"} & {*_feeds} - self._idle)
         waiting = None
         if pending:
@@ -537,7 +645,7 @@ class DecisionQueue:
     def wait_idle(self, timeout):
         deadline = time.monotonic() + timeout
         with self._cond:
-            while self._items or self._current is not None or self._feeding or self._asking is not None:
+            while self._items or self._current is not None or self._feeding or self._asking is not None or self._ready:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
@@ -548,6 +656,7 @@ class DecisionQueue:
         with self._cond:
             self._closed = True
             self._items.clear()
+            self._ready.clear()
             self._follow.clear()
             self._again.clear()
             self._feeding.clear()
@@ -564,15 +673,20 @@ class DecisionQueue:
         return self._spent.get(case_id, 0.0) >= RUN_BUDGET_SECONDS
 
     def _next(self):
-        """The next item; None once closed; `_FEED` when only positions still to be asked are left."""
+        """The next item; None once closed; `_FEED` when only positions still to be asked are left; the number of a case
+        whose answers are to be written now."""
         with self._cond:
-            while not self._items and not self._feeding and not self._closed:
-                if not self._cond.wait(_HELD_SECONDS if self._held else None):
+            waited = time.monotonic()
+            while not self._closed and (due := self._due()) is None and not self._items and not self._feeding:
+                self._cond.wait(_YIELD_SECONDS if self._ready else _HELD_SECONDS if self._held else None)
+                if self._held and time.monotonic() - waited >= _HELD_SECONDS:
                     # The models may have been installed since: list the waiting cases again.
                     self._feeding.update((case_id, _Listing()) for case_id in self._held)
                     self._held.clear()
             if self._closed:
                 return None
+            if due is not None:
+                return due
             if not self._items:
                 return _FEED
             item = next((item for item in self._items.values()
@@ -585,6 +699,92 @@ class DecisionQueue:
             del self._items[item.key]
             self._current = item
             return item
+
+    def _due(self):
+        """Under self._cond: the case whose kept answers are written now. None of its questions is left or they fill one
+        call, the user asks nothing else, and nobody waits for the write lock it would hold for minutes. A full call does not
+        wait for the other questions: its write changes the case, and every answer kept beyond it would be asked again."""
+        if not self._ready or any(item.asked_by_user for item in self._items.values()):
+            return None
+        asked = {*self._feeding, *(key[0] for key in self._items)}
+        case_id = next((case_id for case_id, kept in self._ready.items() if (case_id not in asked or sum(one.size for one in kept) >= TOGETHER)
+                        and not self._tries[case_id].waits()), None)
+        return None if case_id is None or db._busy or foreground.busy() else case_id
+
+    def _write_together(self, case_id):
+        """Write the case's kept answers with one calculation, each with its own receipt, and all of it in one transaction."""
+        with self._cond:
+            ready, tries = list(self._ready.get(case_id, ())), self._tries.get(case_id)
+        if not ready:
+            return
+        if tries.alone:
+            ready = ready[:1]
+        else:
+            ready = ready[:max(1, sum(size <= TOGETHER for size in itertools.accumulate(one.size for one in ready)))]
+        refused, looking, wrote = {}, [], False
+
+        def checked(at, one):
+            item, decision = one.item, one.decision
+            with self._cond:
+                if not any(kept.item is item for kept in self._ready.get(case_id, ())):
+                    refused[at] = None  # Dropped meanwhile, with its case or for a newer question: no receipt.
+                    return None
+            looking[:] = [ready[at]]
+            # The library's lock is not waited for under the writer (`ReviewLibrary.lock`), nor kept for the calculation.
+            library = contextlib.nullcontext() if (grant := decision.wiki.grant) is None else grant.publication_lock
+            if grant is not None:
+                if not library.acquire(blocking=False):
+                    raise foreground.GaveWay  # A page is using it.
+                library = contextlib.closing(_Release(library))
+            with library:
+                found = self._withheld(item, decision) or item.together.check(decision)
+            looking.clear()
+            if type(found) is str:
+                refused[at] = found
+                return None
+            return found
+
+        stored = []
+
+        def receipts(result):
+            stored[:] = result["written"]
+            # An answer that held and was not written: another one took its record, and it is asked again as the case is
+            # then. Where none was written the case stays as it is, and so would the refusal.
+            unwritten = "evidence_changed" if any(result["written"]) else "proof_failed"
+            for at, (one, written) in enumerate(zip(ready, result["written"], strict=True)):
+                if written is not None:
+                    self._record(one.item, "adopted", None, one.decision, one.revision)
+                elif (reason := refused.get(at, unwritten)) is not None:
+                    self._record(one.item, *_outcome(reason), one.decision, one.revision)
+        done = ready
+        try:
+            for one in ready:
+                one.decision.wiki.wait()  # before the memory loan, which imports need too
+            ready[0].item.together.write(case_id, [functools.partial(checked, at, one) for at, one in enumerate(ready)], receipts,
+                                         to_the_end=tries.to_the_end())
+            wrote = any(value is not None for value in stored)
+        except foreground.GaveWay:
+            done = []
+            tries.gave, tries.since = tries.gave + 1, time.monotonic()
+        except Exception as error:
+            # Nothing is written. The answer that was being looked at fails alone, the others are tried again.
+            _log.error("2+1 write failed: %s", type(error).__name__)
+            done = looking or (ready if len(ready) == 1 else [])
+            # Once the one that breaks the write is found, the rest are written together again.
+            tries.alone = not done
+            for one in done:
+                self._record(one.item, "failed", "decision_error", one.decision, one.revision)
+        finally:
+            with self._cond:
+                for one in done:
+                    self._forget_ready(case_id, one)
+                # The write changed the case. What is left of it, kept or not yet asked, belongs to the case as it was:
+                # its questions are listed anew.
+                again = wrote and (case_id in self._ready or case_id in self._feeding or any(key[0] == case_id for key in self._items))
+                if again:
+                    self._forget_ready(case_id)
+                    self._feeding[case_id] = _Listing()
+                self._cond.notify_all()
 
     def _feed_next(self):
         """List the first case's positions, or build the question of its next one. One step, so an item the
@@ -682,6 +882,12 @@ class DecisionQueue:
                     _log.error("2+1 feed failed: %s", type(error).__name__)
                     time.sleep(_YIELD_SECONDS)
                 continue
+            if type(item) is int:
+                try:
+                    self._write_together(item)
+                except Exception as error:
+                    _log.error("2+1 receipt failed: %s", type(error).__name__)
+                continue
             try:
                 self._run(item)
             except Exception as error:
@@ -715,6 +921,18 @@ class DecisionQueue:
         """Why the running attempt was cut, or None."""
         with self._cond:
             return "case_changed" if self._closed else self._cancelled.get(item.key)
+
+    def _withheld(self, item, decision):
+        """Why this answer may not be written, looked at in the transaction that would write it, or None."""
+        if (cut := self._cut_reason(item)) is not None:
+            return cut
+        if case_derivation.waits(item.case_id):
+            return "stale"
+        if not decision.wiki.valid_for(item.case_id):
+            return "stale"
+        if item.evidence() != item.snapshot:
+            return "evidence_changed"
+        return item.authorize(decision) if item.authorize is not None else None
 
     def _ended_by(self, item, cut, revision=None):
         """A cut attempt: a source change asks it again (no receipt); a closed case or a newer question
@@ -771,7 +989,7 @@ class DecisionQueue:
         item.snapshot, item.runtime_revision = evidence, revision
         item.binding_sha256 = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
-        return settled is None or settled["outcome"] not in registry.SETTLED
+        return settled is None or not _settled_for(item, settled, explicit=item.asked_by_user)
 
     def _as_asked(self, item, runtime):
         """Whether `item` is still the question it was submitted as, under the models as they are now, and their
@@ -788,6 +1006,16 @@ class DecisionQueue:
             self._record(item, "stale", "evidence_changed", revision=revision)
             return False, revision
         return True, revision
+
+    def _keep(self, item, decision, revision):
+        """Keep an answer that passed until no question of its case is left, or one call is full (`_write_together`)."""
+        size = item.together.size(decision)
+        with self._cond:
+            if (cut := self._cut_reason(item)) is None:
+                self._tries.setdefault(int(item.case_id), _Tries())
+                self._ready.setdefault(int(item.case_id), []).append(_Ready(item, decision, revision, size))
+                return self._cond.notify_all()
+        return self._ended_by(item, cut, revision)
 
     def _run(self, item):
         if item.review_owner is not None:
@@ -814,6 +1042,10 @@ class DecisionQueue:
                     return None
             if (cut := self._cut_reason(item)) is not None:
                 return self._ended_by(item, cut, revision)
+            if isinstance(settled, Decision):
+                if item.together is None or settled.first or not settled.gate.passed:
+                    raise ValueError("an answer without models is written together with the others")
+                return self._keep(item, settled, revision)
             if settled is not None:
                 return self._record(item, *_outcome(settled), revision=revision)
             # Minutes may have passed: the conversation, a large write, the models and the question itself are looked
@@ -899,21 +1131,19 @@ class DecisionQueue:
                 return
             outcome, reason = _outcome(gate.reason)
             return self._record(item, outcome, reason, decision, revision)
+        if item.together is not None:
+            return self._keep(item, decision, revision)
         # Adoption and its receipt commit together, or neither does. A refusal
         # rolls back whatever the domain wrote before refusing. An adoption may rebuild the whole case: it
         # borrows write headroom first, outside the transaction, and a large case asks the models to make
         # way, which never waits for anything (this item's lease has already ended).
         from .. import tracing
         try:
-            with (decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id),
-                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(), db.transaction()):
-                if (cut := self._cut_reason(item)) is not None:
-                    raise _Refused(cut)
-                if not decision.wiki.valid_for(item.case_id):
-                    raise _Refused("stale")
-                if item.evidence() != item.snapshot:
-                    raise _Refused("evidence_changed")
-                refused = item.authorize(decision) if item.authorize is not None else None
+            decision.wiki.wait()  # before the memory loan, which imports need too
+            with (db.case_headroom("decision_adopt", item.case_id), decision.wiki.lock(),
+                  tracing.following(item.case_id) if item.domain == "pair" else contextlib.nullcontext(),
+                  db.case_transaction(item.case_id)):
+                refused = self._withheld(item, decision)
                 if refused is not None and refused != SUGGESTION_ONLY:
                     raise _Refused(refused)
                 if refused == SUGGESTION_ONLY or (item.suggestion_only and item.domain != "import"):
@@ -927,6 +1157,16 @@ class DecisionQueue:
                 return None  # asked again
             outcome, reason = _outcome(refusal.reason)
             self._record(item, outcome, reason, decision, revision)
+
+
+def state_for_app(app, case_id):
+    """A status read must not allocate a queue, register a listener or start a worker."""
+    with _creation:
+        queue = getattr(app.state, "decision_queue", None)
+    if queue is None:
+        return {"busy": False, "listing": False, "waiting": None, "pending": []}
+    # Release the creation lock before calling the existing service or runtime.
+    return queue.state(case_id)
 
 
 def for_app(app):

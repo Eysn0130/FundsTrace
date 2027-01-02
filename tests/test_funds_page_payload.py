@@ -90,7 +90,7 @@ def mixed_case(database, make_case):
     event(database, cid, "SYN-SHARED", [2, 10, HIGH], "100.03")
     for number in (HIGH + 1, HIGH + 2):
         flow(database, cid, number, "0.10", "USD")
-    event(database, cid, "SYN-USD", [HIGH + 1, HIGH + 2], "0.10", "USD")
+    event(database, cid, "SYN-USD1", [HIGH + 1, HIGH + 2], "0.10", "USD")
     flow(database, cid, HIGH + 3, None, None)
     flow(database, cid, HIGH + 4, "-1.01")
     flow(database, cid, HIGH + 5, "0.03", "USD", balance="123.45")
@@ -196,7 +196,7 @@ def test_unique_page_rejects_multiple_case_scope(database, make_case):
 def test_public_unique_pages_match_prior_payload_and_wire_contract(client, database, make_case, monkeypatch, granularity):
     cid, _ = mixed_case(database, make_case)
 
-    for filters in ({}, {"page": 2}, {"page": 99}, {"account": "SYN-A"}, {"kw": "SYN-10"}, {"kw": "SYN-MISSING"}):
+    for filters in ({}, {"page": 2}, {"page": 99}, {"account": "SYN-A"}, {"kw": "SYN-10"}, {"kw": "SYN-MISSING1"}):
         params = {"granularity": granularity, "page_size": 2, **filters}
         actual = client.get(f"/api/v1/cases/{cid}/flows", params=params)
         assert actual.status_code == 200, (filters, actual.text)

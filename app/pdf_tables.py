@@ -44,12 +44,13 @@ from . import pdf_glyphs
 # The reading recorded with a source: this module's behaviour and the PDFium that placed
 # the characters. Either change asks a waiting preview to be made again.
 PDFIUM = "5.15.2"
-READING = f"pdf-v1/{PDFIUM}"
+READING = f"pdf-v2/{PDFIUM}"
 REPREVIEW = "pdf_reading_repreview"
 REPREVIEW_MESSAGE = "PDF 的读法已更新，请按同一原件重新预览后确认。"
 NO_TEXT = "无法读取文字：这份 PDF 是扫描件或图片，未导入"
 NO_CODES = "无法读取文字：这份 PDF 的字体没有可用的文字编码，未导入"
 NO_TABLE = "PDF 中没有找到带交易时间和金额的流水表格，未导入"
+NOT_IMPORTED = "，未导入"
 
 # Headings bank PDFs print that the workbook readings do not know. They apply to PDF
 # tables only, so no registered workbook changes its reading.
@@ -104,6 +105,21 @@ _LEDGER_OF = re.compile(r"(币种|货币|钞汇|储种|子[账帐]户?号?|账�
 _OWNER = re.compile(r"(?:户\s*名|[账帐]\s*[号户]|卡\s*号|客户|币\s*种|货\s*币|(?i:account|currency|card))[^:：]{0,8}[:：]")
 _FOREIGN_MONEY = re.compile(r"(?:美元|港币|港元|欧元|日元|英镑|澳元|加元|澳大利亚元|加拿大元|新加坡元|瑞士法郎|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|CHF)"
                             r"(?:账户|帐户|户|活期|定期|存款|现钞|现汇|钞|汇|交易|对账单|明细|清单)*(?=$|[\s(（])")
+# A line of its own that says whose, or which money, the rows below it are, with a label known here or not.
+_NEW_OWNER = re.compile(rf"^\W*(?:[一二三四五六七八九十\d]{{1,2}}[、.．]\s*)?(?:.{{0,4}}(?:[账帐]\s*号|卡\s*号|户\s*名|储\s*种|币\s*种|货\s*币|介质)"
+                        rf"|.{{0,4}}[账帐]\s*户\s*(?:名称|序号|明细)?\s*(?:[:：]|[\w*]*\d)|(?i:account|a/c|card|curr)|.{{0,20}}?{_FOREIGN_MONEY.pattern}|\d[\d* -]{{10,30}}$)")
+# What a page may say anew without naming another ledger: hints, then days, numbers behind their own label and titles.
+_OWNER_WORDS = re.compile(r"定期|活期|储蓄(?!银行)|理财|存款|子户|尾号|姓名|合约|[主副附]卡|附属卡|结算户|资金户|保证金|以下[为是]"
+                          r"|(?:以下|下列|本页起|属于|对账单为|明细为)(?!账?户明细)[^，。；,;]{0,8}?(?<![开客])(?:户|卡)(?!信息)|(?:结算|贷款|工资)账?户|[另乙副]一?账?户|账户\s*(?:[一二三四五六七八九十\d]|[A-Z](?![A-Za-z]))|第\s*[二三四五六七八九十\d]+\s*(?:个|账)?户")
+_BANK = re.compile(r"[\u3400-\u9fff]{2,10}?(?:银行|信用社|信用联社|农商行)")
+_HINT = re.compile(r"\W*(?:温馨提示|重要提示|提示|说明|声明|注\s*[:：意]|备注|客服|投诉|咨询|谨防|防范|警惕|请(?:您|勿|妥善|核对|及时|注意)|如有|如对|本对账单|本明细|本回单|以下空白|下无正文|https?|www)")
+_NO_OWNER = re.compile(
+    r"(?:19|20)\d{2}\s*[-/.年]\s*\d{1,2}(?:\s*[-/.月]\s*\d{1,2}(?!\d))?\s*[日月]?|(?<!\d)(?:19|20)\d{6}(?!\d)|(?:19|20)\d{2}\s*年度?|\d{1,2}:\d{2}(?::\d{2})?"
+    r"|(?<!\d)\d{1,2}\s*月(?:份|\s*\d{1,2}\s*日)?|第?\s*[一二三四1-4]\s*季度|[一二三四五六七八九十]{1,2}月份?|Q[1-4]\b|第\s*\d+\s*[张页次册]|共\s*\d+\s*[张页笔条次]"
+    r"|(?:校验码|验证码|防伪码|流水号|回单编号|回单号|申请号|受理号|业务编号|编号|凭证号|网点号?|机构号?|电话|热线|传真|网址)\s*[:：]?\s*[\w*./-]{4,}|(?:打印次数|笔数|条数|页数)\s*[:：]?\s*\d+|(?:柜员号?|操作员|经办人?|复核人?|授权人?|打印人)\s*[:：]?\s*[\w*]+"
+    r"|(?:打印|受理|交易)?(?:网点|机构)\s*[:：]\s*\S+"
+    r"|(?:个人|客户|电子|历史|银行|账户|账号|交易|资金|往来|收支|查询|打印)*(?:流水|明细|清单|对账单|账单|回单)(?:查询)?(?:表|单)?"
+    r"|单位\s*[:：]?\s*(?:人民币)?\s*元|起止|起始|开始|结束|截止|查询|交易|打印|盖章|印章|日期|时间|期间|区间|范围|年度|月份|仅供参考|[合小总累]计|承前页|过次页|转下页|接上页|续[上表页]?|[至到页共第张次笔条止]")
 _FOOTER = re.compile(r"打印|温馨提示|客服|说明|声明|注[:：]|备注[:：]|盖章|印章|经办|柜员|操作员|复核|验证码|仅供参考|以下空白|下无正文|http|www\.", re.I)
 _FOREIGN = re.compile(r"[A-Za-z()/.,&'\s-]+")
 _CJK = re.compile(r"[\u3400-\u9fff]")
@@ -475,6 +491,29 @@ class _Table:
         self.segments, self.notes, self.holds = [], [], []
         self.extents = {}
         self.seen = set()
+        self.banks = set()
+        self.said, self.switches = set(), []  # Lines that may name an owner; where a new one stands among the rows.
+
+    def owner(self, line, number, new=True, alone=True):
+        """Mark where a line not said before may name another ledger; it matters only where the balances break.
+
+        A line that stands ``alone``, no foot of the page and no cell going on, counts unless its words
+        are known to name none; any other only when it says so.
+        """
+        if _page_line(line.text) or re.search(r"对方|对手", line.text):
+            return
+        rest = line.text
+        for bank in self.banks:  # The bank named before, with its branch; a new one is new.
+            rest = re.sub(re.escape(bank) + r"(?:股份有限公司|有限责任公司)?(?:\s*[\u3400-\u9fff]{2,8}[分支]行)*", " ", rest)
+        self.banks.update(_BANK.findall(line.text))
+        if not _NEW_OWNER.match(line.text) and (not alone or not _OWNER_WORDS.search(line.text) and (
+                _HINT.match(line.text) or not re.search(r"\w", _NO_OWNER.sub(" ", rest)))):
+            return
+        said = re.sub(r"[\s:：]", "", line.text)
+        if said not in self.said:
+            self.said.add(said)
+            if new:
+                self.switches.append((number, line.y))
 
     def hold(self, reason):
         if reason not in self.holds:
@@ -541,6 +580,8 @@ _BOX_MORE = re.compile(r"^(?:[(（][^)）]{1,6}[)）]|(?!(?i:.*(?:date|day|time)
 _BOX_NAME = re.compile(r"币\s*种|货币|[账帐卡]\s*号|户\s*名|项目|类型|储种|钞汇|[笔次]数|利息|可用|冻结|额$|^(?:本期|本页|总)$|" + _BOX_MORE.pattern)
 _BOX_TIME = re.compile(r"月份|期间|周期|(?:起|止|始|束)(?:日期?|时间)$")
 _BOX_DAY = re.compile(_DAY_WORD.pattern + r"|^\d{1,2}([-/])\d{1,2}(?:\1\d{2,4})?$|^\d{1,2}\.\d{1,2}\.\d{2,4}$|\d{1,2}月\d{1,2}日|^\d{1,2}[-/ ]?[A-Za-z]{3}[-/ ]?\d{2,4}$")
+# 0105 and 240105 may be days or numbers; beside amounts they are taken for days.
+_SHORT_DAY = re.compile(r"(?:\d{2})?(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])")
 _BOX_MONEY = re.compile(r"(?:人民币|CNY|RMB|[¥￥])?\s*(?:[-－—]+|(?P<number>[+-]?[\d,]+(?:\.\d+)?))?\s*[元笔次]?")
 _NAMES_NUMBER = re.compile(r"(?:余额|结余|金额|发生额|[合总]计|总额|[笔条总页]数|[号户码])\s*[:：]$")
 
@@ -582,24 +623,26 @@ def _dayed(line):
 
 def _box_values(names, line):
     """Whether every word of a line is a value under its name in a box of sums, and one of them a sum."""
-    slack, sums = 2 * line.size, 0
-    # A month or a period is no single day: that would be a row's.
-    timed = [name.text for name in names.words if _BOX_TIME.search(name.text)]
-    if timed and not any(re.search(r"(?:日期?|时间)$", name) for name in timed) and sum(len(_BOX_DAY.findall(word.text)) for word in line.words) == 1:
-        return False
-    for word in line.words:
+    slack, sums, days, ended, apart = 2 * line.size, 0, 0, False, ("至", "到", "~", "－", "—", "-")
+    for before, word in zip([None, *line.words], line.words):
         over = [name.text for name in names.words if name.x0 < word.x1 + slack and name.x1 > word.x0 - slack]
+        sum_named = any(_NAMES_AMOUNT.search(name) for name in over)
         value = _BOX_MONEY.fullmatch(word.text)
-        if _BOX_DAY.search(word.text) or timed and word.text in ("至", "到", "~", "－", "—", "-"):
-            if not timed:
+        if (found := len(_BOX_DAY.findall(word.text))) or _SHORT_DAY.fullmatch(word.text) and not sum_named:
+            if not any(_BOX_TIME.search(name) for name in over) and (before is None or before.text not in apart):
                 return False
+            days += max(found, 1)
+            ended = ended or any(re.search(r"(?:止|束)(?:日期?|时间)$", name) for name in over)
+        elif word.text in apart and days:
+            continue
         elif value and over:
-            sums += value["number"] is not None and any(_NAMES_AMOUNT.search(name) for name in over)
+            sums += value["number"] is not None and sum_named
         # A line of values may have its own name at the left: 支出, 笔数.
         elif not (any(_BOX_NAME.search(name) or _BOX_TIME.search(name) for name in over)
                   or not over and (_NAMES_AMOUNT.search(word.text) or _BOX_NAME.search(word.text))):
             return False
-    return sums > 0
+    # A period has two ends and a box is made up to a day; any other day alone would be a row's.
+    return sums > 0 and (not days or days > 1 or ended)
 
 
 def _box(names, lines):
@@ -610,7 +653,9 @@ def _box(names, lines):
             or any(field(word.text) == "trade_time" for word in names.words)):
         return 0
     # The unit or the English may stand on a line of its own.
-    start = 1 if lines and all(_BOX_MORE.search(word.text) for word in lines[0].words) else 0
+    dated = any(_BOX_TIME.search(word.text) for word in names.words)
+    start = 1 if lines and all(_BOX_MORE.search(word.text) or dated and re.fullmatch(r"[A-Za-z./&]+", word.text)
+                               for word in lines[0].words) else 0
     end, above = start, lines[0] if start else names
     # Only the first line of values may hold dates: a dated line further down may be a row.
     while (end < len(lines) and lines[end].y - above.y <= 3 * above.size and _box_values(names, lines[end])
@@ -637,6 +682,43 @@ def _row_part(line, header):
     return header is not None and _dayed(line) and not _FOOTER.search(line.text) and any(
         name and field(name) == "trade_time" and _DAY_WORD.match(word.text) and _overlaps(word, span)
         for word in line.words for name, span in zip(header.names, header.spans))
+
+
+def _stands_alone(line, header):
+    """Whether a line among the rows begins with words where only a day, an amount or nothing is written: no cell going on."""
+    word = line.words[0]
+    if not re.search(r"[A-Za-z$\u3400-\u9fff]|^0\d{2,3}$", word.text) or any(_MONEY.fullmatch(word.text) for word in line.words):
+        return False
+    touched = [field(name) if name else None for name, span in zip(header.names, header.spans) if _overlaps(word, span)]
+    return not touched or all(name in ("trade_time", "amount", "income_amt", "expense_amt", "balance") for name in touched)
+
+
+def _strayed(lines):
+    """The lines of a page that were not read and yet may state a row: a day and an amount, however either is written,
+    on one line or on lines close under each other."""
+    found = []
+    for index, line in enumerate(lines):
+        near = [line]
+        for below in lines[index + 1:index + 3]:
+            if below.y - near[-1].y > 2.2 * max(below.size, near[-1].size):
+                break
+            near.append(below)
+        text = " ".join(one.text for one in near)
+        if _ledger_text(_TELLER.sub(" ", text)) and not any(_FOOTER.search(one.text) or _note_kind(one) for one in near) or _any_day(line.text):
+            found.append(line)
+    return found
+
+
+def _any_day(text):
+    """Whether a line has an amount or two numbers beside a day of any spelling, neither under a label."""
+    for pattern in (_SPAN, _NAMED_DATE, _TELLER, _CLOCK, _PAGE_AT, _PAGE_ALL, _PAGE_SHARE, _NAMED_NUMBER):
+        text = pattern.sub(" ", text)
+    words = [word for before, word in zip(["", *text.split()], text.split()) if not re.search(r"[:：]$|日期?$|时间$", before)]
+    days = [word for word in words if _BOX_DAY.search(word)]
+    others = [word for word in words if word not in days]
+    if any(_MONEY.fullmatch(word) for word in others):
+        return bool(days) or any(_SHORT_DAY.fullmatch(word) for word in others)
+    return bool(days) and sum(_NUMBER.fullmatch(word) is not None and not re.match(r"0\d|\d{12}", word) for word in others) > 1
 
 
 def _ledger_aside(lines):
@@ -953,6 +1035,7 @@ class _Document:
         self.loose, self.holds = [], []
         self.pages = self.pictures = self.characters = self.unmapped = self.hidden = 0
         self.numbered, self.read, self.headers = None, set(), []
+        self.bare, self.strayed = [], None  # Pages with text and no row; the first with a line that reads as one.
         self.left, self.marks, self.covered, self.paper, self.boxes = [], None, [], None, set()
 
     def hold(self, reason):
@@ -980,10 +1063,16 @@ class _Document:
         # Whatever became of a line that reads as a row, it is among the rows or the original waits.
         headers = [header for header in headers if header is not None] or [None]
         unread = [line for line in lines if id(line) not in self.read and id(line) not in self.boxes]
-        if (any(_row_like(line, header) or _row_part(line, header) for line in unread for header in headers)
-                or headers == [None] and sum(_dayed(line) and not _FOOTER.search(line.text) for line in unread) > 1):
-            self.hold(f"第 {number} 页有流水样的行没有读进表格")
+        strayed = [line for line in unread if any(_row_like(line, header) or _row_part(line, header) for header in headers)]
+        if headers == [None] and len(dayed := [line for line in unread if _dayed(line) and not _FOOTER.search(line.text)]) > 1:
+            strayed += dayed
+        if strayed := strayed or _strayed(unread):
+            self.strayed = self.strayed or number
+            more = f"等 {len(strayed)} 行" if len(strayed) > 1 else ""
+            self.hold(f"第 {number} 页有流水样的行没有读进表格：{strayed[0].text[:40]}{more}")
         self.read.clear()
+        if lines and rows == sum(len(table.segments) for table in self.tables):
+            self.bare.append(number)
         pictures = {tuple(picture) for picture in page["pictures"]}
         self.paper = pictures if self.paper is None else self.paper & pictures
         blank = [picture for picture in pictures if not any(picture[1] < line.y <= picture[2] for line in lines)]
@@ -1105,6 +1194,7 @@ class _Document:
     def _statements(self, lines, table=None):
         table = table or self.current
         for line in lines:
+            table.owner(line, self.pages, bool(table.segments))
             if _page_line(line.text):
                 continue
             if _joined_groups(_label_words(line), line.size)[1]:
@@ -1168,6 +1258,11 @@ class _Document:
                 table.hold(f"第 {number} 页表格中间换了账号或币种，却没有新的表头")
             data.append(line)
         data, foot = self._foot(data, header)
+        for line in data:
+            if not _row_like(line, header) and not _row_part(line, header):
+                table.owner(line, number, alone=_stands_alone(line, header))
+        for line in foot:
+            table.owner(line, number, alone=False)
         for line in foot:
             if any(_MONEY.fullmatch(word.text) for word in line.words):
                 table.hold(f"第 {number} 页表格下方有带金额的内容无法归类：{line.text[:40]}")
@@ -1274,9 +1369,11 @@ class _Document:
                 self.hold(f"第 {number} 页主要是图片，图里的内容读不到")
         tables = [table for table in self.tables if table.segments]
         if not tables:
+            if self.strayed:
+                raise pdf_glyphs.PdfReadError(f"PDF 第 {self.strayed} 页有流水样的行，但没有认出表头，未导入")
             raise pdf_glyphs.PdfReadError(NO_TEXT if self.pictures or self.hidden
                                           else NO_CODES if self.unmapped > 0.02 * self.characters else NO_TABLE)
-        return {"pages": self.pages, "holds": self.holds,
+        return {"pages": self.pages, "holds": self.holds, "bare": self.bare,
                 "tables": [_finish(table) for table in tables]}
 
 
@@ -1511,7 +1608,7 @@ def _finish(table):
             "rows": [*table.preamble, list(names), *result], "header": offset - 1, "fields": [field(name) if name else None for name in names],
             "origins": [None] * offset + [(page, line) for page, line, _y in origins],
             "doubts": {offset + index: reason for index, reason in doubtful.items()},
-            "holds": list(table.holds), "notes": notes, "accounts": sorted(table.accounts),
+            "holds": list(table.holds), "notes": notes, "switches": sorted({bisect_left(places, place) for place in table.switches}), "accounts": sorted(table.accounts),
             "currency": None if table.ledger.get("币种") in (None, "人民币") else table.ledger["币种"]}
 
 
@@ -1559,14 +1656,23 @@ def result(raw):
         if packed is not None:
             _kept.move_to_end(key)
     if packed is None:
-        found = read(raw)
+        try:
+            found = read(raw)
+        except pdf_glyphs.PdfReadError as error:
+            if str(error) in pdf_glyphs.PASSING or str(error) == pdf_glyphs.TOO_LARGE:  # Memory counts there too.
+                raise
+            # A letter or a scan in an archive is not read again for its commit.
+            found = error
         packed = zlib.compress(pickle.dumps(found, protocol=pickle.HIGHEST_PROTOCOL), 1)
         with _keeping:
             _kept[key] = packed
             while len(_kept) > 1 and sum(map(len, _kept.values())) > _KEPT_BYTES:
                 _kept.popitem(last=False)
-        return found
-    return pickle.loads(zlib.decompress(packed))
+    else:
+        found = pickle.loads(zlib.decompress(packed))
+    if isinstance(found, pdf_glyphs.PdfReadError):
+        raise found
+    return found
 
 
 def sheets(raw):

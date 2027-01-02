@@ -47,6 +47,8 @@ with flow_names as materialized (
     union all
     select sc.account, sc.card, 'account', 0 from source_cards sc join metadata m on m.account=sc.account
     union all
+    select distinct o.account, o.other, 'account', 0 from counterparty_other_numbers o join metadata m on m.account=o.account where o.case_id=?
+    union all
     select account, id_no, 'id', 1 from metadata where id_no is not null and trim(id_no)<>''
     union
     select n.account, n.name, 'name', 2 from flow_names n
@@ -92,7 +94,7 @@ def suggest_accounts(case_id, q="", source="flows", page_size=30, offset=0):
         }[source]
         keyword = query.lower()
         rows = db.q_raw(_CANDIDATES.format(source_sql=source_sql),
-                        [cid] * 8 + [keyword] * 3 + [page_size + 1, offset])
+                        [cid] * 9 + [keyword] * 3 + [page_size + 1, offset])
         evidence_resolution.decorate_accounts(cid, rows)
         result["items"] = rows[:page_size]
         result["has_more"] = len(rows) > page_size

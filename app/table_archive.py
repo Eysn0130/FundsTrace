@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 import codecs
 import csv
 from decimal import Decimal, localcontext
@@ -16,7 +17,7 @@ import struct
 import zipfile
 import zlib
 
-from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
+from . import direction_totals, feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_glyphs, pdf_tables, pdf_text_observations, rar_archive, table_xls, unit_captions
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -131,7 +132,7 @@ DAMAGED_CONTAINER_REASON = "压缩包损坏或不完整"
 ENCRYPTED_MEMBER_REASON = "压缩包已加密，需要密码"
 # Member names an isolated session reads, so it may retain them as unreadable.
 ISOLATED_MEMBER_KINDS = frozenset((".csv", ".tsv", ".txt", ".dat", ".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm",
-                                   ".docx", ".zip", ".rar", ".7z"))
+                                   ".docx", ".pdf", ".zip", ".rar", ".7z"))
 ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
 # The currency notes and defaulted members one package read reports (never stored).
 UPLOAD_NOTES_KEY = "_upload_currency_notes"
@@ -139,9 +140,16 @@ UPLOAD_NOTES_KEY = "_upload_currency_notes"
 UPLOAD_KEPT_KEY = "_upload_kept"
 
 
+# The name a chosen directory is stored under; the user never named a file so.
+DIRECTORY_ORIGINAL = "目录原件.zip"
+
+
 def nothing_kept_message(unread):
     listed = "；".join(f"{path}（{reason}）" for path, reason in unread[:5])
     return f"压缩包或文件夹中的文件都已损坏、加密、为空或文字编码无法识别，没有可以收下的资料：{listed}"
+# {member path: what became of a PDF member}: its reading's label, why it could not be
+# read, or PDF_MEMBER_KEPT. The commit must find what the preview showed.
+PDF_MEMBERS_KEY, PDF_MEMBER_KEPT = "_pdf_members", "kept"
 # Package limits an upload may exceed as a whole and still be imported in
 # batches of whole members, each batch keeping every limit.
 BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
@@ -153,6 +161,8 @@ MAX_BATCHED_EXPANDED_BYTES = 4 * EVIDENCE_MAX_EXPANDED_BYTES
 _PACKAGE_MEMBER_ERRORS = frozenset((
     "新反馈包包含需使用原规则的旧版交易表，整包未接纳；未降级解释资金记录",
     "反馈包记录数超出安全处理范围",
+    # The reader was stopped or could not start: nothing is known of the file.
+    pdf_glyphs.CANCELLED, pdf_glyphs.UNAVAILABLE,
 ))
 UNREADABLE_REASON = "intake_member_unreadable"
 RETENTION_DETAIL = "member_retention_policy"
@@ -461,7 +471,7 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
             if budget["bytes"] > MAX_BATCHED_EXPANDED_BYTES:
                 raise _ProfileLimit("profile_expanded_size_limit")
             suffix = PurePosixPath(name).suffix.lower()
-            if suffix in {".zip", ".rar", ".7z"}:
+            if suffix in rar_archive.ARCHIVE_SUFFIXES:
                 if depth >= MAX_DEPTH:
                     raise _ProfileLimit("profile_depth_limit")
                 with archive.open(info) as member:
@@ -590,6 +600,8 @@ def _auxiliary(payload, path, header, encoding, role, *, evidence=False, native_
         if checked_rows is None:
             text = payload.decode(encoding, errors="strict")
             csv.field_size_limit(max(csv.field_size_limit(), table_import.MAX_FIELD))
+            if table_import.table_structure_reading.bare_quotes():
+                text = table_import.table_quotes.readable(text)
             if standalone_feedback:
                 feedback_import._validate_csv_quotes(text, delimiter)
             reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
@@ -714,8 +726,8 @@ def _declared_intake_table(payload, path, header, encoding, delimiter):
         return None
     role, required = declared
     try:
-        reader = csv.reader(io.StringIO(payload.decode(encoding, errors="strict"), newline=""),
-                            delimiter=delimiter, strict=True)
+        reader = csv.reader(io.StringIO(table_import.table_quotes.readable(payload.decode(encoding, errors="strict")),
+                                        newline=""), delimiter=delimiter, strict=True)
         next(reader)
         for row in reader:
             if len(row) != len(header) or not all(value.strip() for value in row[:required]):
@@ -2276,16 +2288,30 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
-def headerless_sheet_reason(workbook, number, sheet):
-    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
+def archived_text(document, filename):
+    """Whether a document is a text table (CSV, TSV, TXT) of a ZIP, a folder or another archive: a text file uploaded alone is
+    "table.csv", and says so itself when its header is unknown."""
+    path = document["member_path"]
+    return not document.get("sheet") and "pdf_status" not in document and "/worksheets/" not in f"/{path}" and (
+        path != "table.csv" or PurePosixPath(filename or "").suffix.lower() in (".zip", ".rar", ".7z"))
+
+
+def headerless_sheet_reason(workbook, number, sheet, *, money_missing=False):
+    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one. A text
+    table (``number`` empty) is one file, whose path stands beside the reason: 「未识别表头」."""
+    missing = "未识别到交易金额列" if money_missing else "未识别表头"
+    if not number:
+        return missing
     named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
-    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：未识别表头"
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：{missing}"
 
 
 def plain_member_reason(reason):
     """Plain wording for why a member was not imported; the reader's own message stays the detail."""
-    if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
+    if reason in _PLAIN_MEMBER_REASONS or reason.endswith(("：未识别表头", "：未识别到交易金额列")):
         return reason
+    if pdf_tables.NOT_IMPORTED in reason and reason != pdf_glyphs.DAMAGED:
+        return reason.replace(pdf_tables.NOT_IMPORTED, "")
     if "损坏" in reason and "加密" in reason:
         return "文件损坏、加密或不是能识别的表格"
     if "密码" in reason or "加密" in reason:
@@ -2334,7 +2360,7 @@ def _note_rows(payload, suffix):
 
 
 def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, unit_statement=None,
-          **options):
+          source_name="", **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2348,12 +2374,15 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     package's own notes and defaulted members under UPLOAD_NOTES_KEY.
 
     ``structure_reading`` reads an ordinary member like the same table alone
-    (table_structure_reading); trial members keep their own rules.
+    (table_structure_reading); trial members keep their own rules. ``source_name`` is the package's own file name.
     """
     enabled = (profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members") and structure_reading)
-    with (table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers),
-          table_import.unit_statement_reading.reading(unit_statement)):
+    signs = options.get("amount_sign")
+    spelling = table_import.table_structure_reading.current_reversal_words(enabled, signs)
+    with (table_import.table_structure_reading.reading(enabled, days=signs, reversal_spelling=spelling),
+          table_import.long_number_reading.reading(long_numbers),
+          table_import.unit_statement_reading.reading(unit_statement), table_import.table_structure_reading.packed_in(source_name)):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
         unit_read = table_import.unit_statement_reading.version()
     if isinstance(plan, dict):
@@ -2364,22 +2393,48 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     return plan
 
 
+# Stand among the noted members of an upload for how its members write D and J; no path holds a NUL.
+# 单位：万元 in a file without payments (说明.csv), as one note of the upload: the file and the unit.
+UNIT_NOTE = "\0unit\0"
+LETTER_NOTES = {"pair": "\0dj", "debit": "\0dc"}
+
+
+@contextmanager
+def _letters_elsewhere(facts):
+    token = table_import.table_amount_sign.PINYIN_ELSEWHERE.set(facts)
+    try:
+        yield
+    finally:
+        table_import.table_amount_sign.PINYIN_ELSEWHERE.reset(token)
+
+
 def _parse_with_notes(source, profile, upload_notes=None, **options):
-    found = {"notes": {}, "defaulted": set()}
-    plan = _parse(source, profile, _collect=found, **options)
+    found = {"notes": {}, "defaulted": set(), "letters": {}, "units": {}}
+    told_units = [tuple(note[len(UNIT_NOTE):].split("\0")) for note in upload_notes or () if note.startswith(UNIT_NOTE)]
+    told = frozenset(fact for fact, note in LETTER_NOTES.items() if note in (upload_notes or ()))
+    upload_notes = None if upload_notes is None else [path for path in upload_notes if path not in LETTER_NOTES.values() and not path.startswith(UNIT_NOTE)]
+    with _letters_elsewhere(told), unit_captions.elsewhere(told_units):
+        plan = _parse(source, profile, _collect=found, **options)
     notes = list(found["notes"]) if upload_notes is None else [
         *upload_notes, *(path for path in found["notes"] if path not in upload_notes)]
     needed = {path: next(other for other in notes if other != path)
               for path in found["defaulted"] if any(other != path for other in notes)}
-    collected = {"notes": list(found["notes"]), "defaulted": sorted(found["defaulted"])}
-    if not needed:
+    # A member that writes only D is read again as the others use the letter (table_amount_sign.pinyin_facts).
+    facts = frozenset().union(told, *found["letters"].values())
+    lone = [path for path, own in found["letters"].items() if "lone" in own]
+    turned = bool(lone and "pair" in facts and any(facts - {"lone"} - told - found["letters"][path] for path in lone))
+    units = [*told_units, *(note for note in found["units"].items() if note not in told_units)]
+    collected = {"notes": [*found["notes"], *(f"{UNIT_NOTE}{path}\0{unit}" for path, unit in found["units"].items()), *(note for fact, note in LETTER_NOTES.items() if fact in facts - told)],
+                 "defaulted": sorted(found["defaulted"]), "lone": lone}
+    if not needed and not turned and units == told_units:
         plan[UPLOAD_NOTES_KEY] = collected
         return plan
     if plan.get("_details_pool") is not None:
         plan["_details_pool"].close()
     if plan.get("_plan_store") is not None:
         plan["_plan_store"].close()
-    plan = _parse(source, profile, _member_notes=needed, **options)
+    with _letters_elsewhere(facts if turned else told), unit_captions.elsewhere(units):
+        plan = _parse(source, profile, _member_notes=needed, **options)
     plan[UPLOAD_NOTES_KEY] = collected
     return plan
 
@@ -2456,6 +2511,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
             counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
             plan[counted] = plan.get(counted, 0) + questions
+        beside = table_import.table_structure_reading.BESIDE
+        for old_path, *place in part.get(beside, ()):
+            plan.setdefault(beside, []).append((prefix if old_path in {"table.csv", prefix} else f"{prefix}/{old_path}", *place))
         # Rows the same-class identity reading marks, counted per member (I1).
         for field, count in (part.get(table_import.identity_complement.QUESTION_COUNTS) or {}).items():
             marks = plan.setdefault(table_import.identity_complement.QUESTION_COUNTS, {})
@@ -2572,7 +2630,17 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
                     import_progress.next_member(0 if depth else size)
-                    if member_isolation and not metadata:
+                    as_pdf = (member_isolation and not metadata and suffix in {".pdf", ".xls"} and pdf_tables.is_pdf(payload)
+                              and not (pdf_member_observations or trial_members))
+                    if as_pdf:
+                        # A text PDF is read as its tables, as the same file alone. A session
+                        # previewed before that has a profile that only keeps it.
+                        as_pdf = profile in XLS_EVIDENCE_PROFILES
+                        plan.setdefault(PDF_MEMBERS_KEY, {})[path] = pdf_tables.READING if as_pdf else PDF_MEMBER_KEPT
+                    if as_pdf:
+                        plan.setdefault("_member_readings", {})[path] = pdf_tables.READING
+                        suffix = ".xls"
+                    elif member_isolation and not metadata:
                         # A workbook is read by its leading bytes; the name stays the member path.
                         if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):
                             plan.setdefault("_member_readings", {})[path] = reading
@@ -2602,7 +2670,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)
                     elif suffix not in (".csv", ".tsv", ".txt", ".xlsx") and not (
-                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES):
+                            suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES
+                            or suffix == ".pdf" and member_isolation and not payload):
                         merge(import_attachments.plan(payload, path), path, prefix)
                     elif member_isolation and not payload:
                         retained[path] = EMPTY_MEMBER_REASON
@@ -2663,7 +2732,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
                             def member_parse(**extra):
                                 return table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2686,7 +2755,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
                                                    native_observations=native_observations, delimiter=delimiter) if role
                                         else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix, _pdf=False,
+                                            io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
                                             profile=member_profile,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
@@ -2707,12 +2776,17 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True
+                                _collect["letters"][path] = part.pop("_pinyin", frozenset())
+                                if unit := part.pop("_unit_note", None):
+                                    _collect["units"][path] = unit
                                 if part.pop("_default_cny", False):
                                     _collect["defaulted"].add(path)
                             elif _collect is not None and suffix in {".csv", ".tsv", ".txt"}:
                                 # Auxiliary members (account lists, notes) are read whole.
-                                if table_import._preamble_withholds_cny(_note_rows(payload, suffix)):
+                                if table_import._preamble_withholds_cny(note := _note_rows(payload, suffix)):
                                     _collect["notes"][path] = True
+                                if table_import.table_structure_reading.units_beside() and (found := unit_captions.of_notes(note)):
+                                    _collect["units"][path] = found[1]
                             if role and profile in table_import.AUXILIARY_ROWS_ARCHIVE_PROFILES:
                                 part["documents"][0]["columns"] = table_import._columns(header, profile)
                             if role and member_retention == MEMBER_RETENTION_POLICY:
@@ -2727,7 +2801,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                     with table_import.member_scope(path), localcontext() as context:
                                         context.prec = max(context.prec, 50)
                                         again = member_parse(_decoded_csv=None, _amount_sign_overrides=overrides)
-                                    for key in ("_currency_note", "_default_cny"):
+                                    for key in ("_currency_note", "_default_cny", "_unit_note"):
                                         again.pop(key, None)
                                     return again
                                 try:
@@ -2740,8 +2814,14 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             csv_format=part.get("_csv_format"))
                                     elif (fallback := part.pop(table_import.table_amount_sign.FALLBACK, None)) and (
                                             fallback["extra"]):
+                                        explicit = part.get(table_import.statement_evidence.PLAN_FLAG, False)
+                                        interval_read = part.get(table_import.return_interval.PLAN_FLAG, False)
                                         part = reparse({"direction": {**fallback["base"]["direction"], **fallback["extra"]},
                                                         "status": fallback["base"]["status"]})
+                                        if explicit:
+                                            part[table_import.statement_evidence.PLAN_FLAG] = explicit
+                                        if interval_read:
+                                            part[table_import.return_interval.PLAN_FLAG] = interval_read
                                 finally:
                                     part.pop("_csv_format", None)
                                     part.pop(table_import.table_amount_sign.FALLBACK, None)
@@ -2756,12 +2836,20 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = _unreadable_member(payload, path)
                             elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
                                 retained[path] = str(error)
+                                if as_pdf:
+                                    plan[PDF_MEMBERS_KEY][path] = str(error)
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:
                                 raise
+                        if observed := part.pop(table_import.statement_evidence.PLAN_FLAG, None):
+                            plan[table_import.statement_evidence.PLAN_FLAG] = observed
+                        if interval_read := part.pop(table_import.return_interval.PLAN_FLAG, None):
+                            plan[table_import.return_interval.PLAN_FLAG] = interval_read
                         if part.pop(table_import.BALANCE_AFFECTED, None):
                             plan[table_import.BALANCE_AFFECTED] = True
                         if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:
+                            if table_import.table_amount_sign.earlier(amount_sign):
+                                plan[table_import.table_amount_sign.PLAN_VERSION] = amount_sign
                             # Present: the reading read a member; True: it changed one.
                             plan[table_import.table_amount_sign.AFFECTED] = (
                                 plan.get(table_import.table_amount_sign.AFFECTED, False) or affected)

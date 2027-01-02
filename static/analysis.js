@@ -6,12 +6,22 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;
 const money = (value, currency) => esc(FundsMoney.currency(value, currency));
 const count = value => FundsMoney.count(value);
 // One count and one amount per currency, as currently decided: the same as the case page, canvas and Excel.
-const sourceSummary = stats => [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${count(stats.flows)} 笔`,
-  ...(stats?.amount_totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency))].join(' · ');
+// What is certain comes first; what an open question may take away stands beside it with its number and amount.
+const amountSummary = totals => (totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency));
+const sourceSummary = stats => {
+  const { state = 'settled', confirmed, open } = stats?.certainty || {}, sure = confirmed && (open?.cnt || open?.amount_totals?.length);
+  return [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${sure ? '已确认 ' : ''}${count(sure ? confirmed.cnt : stats.flows)} 笔`,
+    ...amountSummary(sure ? confirmed.amount_totals : stats?.amount_totals),
+    ...(sure ? [open.cnt ? `待认定 ${count(open.cnt)} 笔` : '金额待认定', ...amountSummary(open.amount_totals)] : []),
+    ...(state === 'settled' ? [] : ['待重新核对'])].join(' · ');
+};
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
 const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
 // Possible same payments a finding still counts apart; nothing when none is open.
-const undecidedNote = item => item.undecided_groups ? `<span class="hint">待认定 ${count(item.undecided_groups)} 组</span>` : '';
+const undecidedNote = item => {
+  const parts = [[item.undecided_groups, '组'], [item.undecided_payments, '笔']].filter(([number]) => number).map(([number, unit]) => `${count(number)} ${unit}`);
+  return parts.length ? `<span class="hint">待认定 ${parts.join('、')}</span>` : '';
+};
 const dimensionValue = row => {
   const dimension = row.dim || row.dimension;
   if (['total', 'avg_amount'].includes(dimension)) return settledMoney(row.value, row.currency) + undecidedNote(row);
@@ -394,7 +404,7 @@ function pairedFlows(pairs) {
     const difference = `差额 ${settledMoney(item.diff, item.currency)}`;
     const cells = [
       ['mono', esc(item.display_account || item.account)],
-      ['amt', `${settledMoney(incoming.amount, incoming.currency)}<span class="hint">${from} ${esc(incoming.time || '')}${timeSourceNote(incoming.time_source, '入账')}</span>`],
+      ['amt', `${settledMoney(incoming.amount, incoming.currency)}<span class="hint">${from} ${esc(FundsTime.text(incoming, 'time'))}${timeSourceNote(incoming.time_source, '入账')}</span>`],
       ['amt', entries.join('')],
       ['amt', `${settledMoney(item.out_total, item.currency)}<span class="hint">${difference}</span>${undecidedNote(item)}`],
       ['analysis-delay', `${esc(item.max_delay_min)} 分钟`],
@@ -430,7 +440,7 @@ function renderResultCategory(name) {
       const span = item.span_days != null ? `${esc(item.span_days)} 天`
         : item.span_days_min != null && item.span_days_max != null ? `${esc(item.span_days_min)}–${esc(item.span_days_max)} 天` : '';
       const timing = item.start_time && item.end_time
-        ? `<span>${esc(item.start_time)}</span> → <span>${esc(item.end_time)}</span>${span ? `<span>（${span}）</span>` : ''}`
+        ? `<span>${esc(FundsTime.text(item, 'start_time'))}</span> → <span>${esc(FundsTime.text(item, 'end_time'))}</span>${span ? `<span>（${span}）</span>` : ''}`
         : span || '—';
       const canvasName = `环流 ${closed.join('→')}`.slice(0, 60);
       const firstFlow = String(item.edges?.[0]?.id || '');
@@ -463,7 +473,7 @@ function renderResultCategory(name) {
       ? `${esc(label)}（户名匹配 ${esc(accounts.length)} 个账号）` : esc(label);
     content = card(`${matched(value.src_name || value.src_display_account || value.src, value.src_accounts)} → ${matched(value.dst_name || value.dst_display_account || value.dst, value.dst_accounts)} · 最大 ${esc(value.max_hops)} 跳 · ${timeOrder ? '时间优先' : '金额优先'}`, boundedScope,
       value.paths.length ? tbl(headings, value.paths.map((item, index) => {
-        const span = `${esc(item.start_time || '—')} → ${esc(item.end_time || '—')}${timeOrder ? (item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）') + hopChecks(item) : ''}`;
+        const span = `${esc(FundsTime.text(item, 'start_time') || '—')} → ${esc(FundsTime.text(item, 'end_time') || '—')}${timeOrder ? (item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）') + hopChecks(item) : ''}`;
         const legs = item.path.map(leg => `<span class="analysis-path-leg">${esc(leg.from_name || leg.from_display_account || leg.from)}<span class="hint"> —${settledMoney(leg.amount, leg.currency)}→ </span>${esc(leg.to_name || leg.to_display_account || leg.to)}</span>`).join('');
         const cells = [
           ['analysis-sequence', String(index + 1).padStart(2, '0')],
@@ -488,12 +498,12 @@ const hopOrders = { credit_first: '先入后出', debit_first: '先出后入', u
 function timeSourceNote(source, label = '') { return timeSources[source] ? `（${label}${timeSources[source]}）` : ''; }
 function hopChecks(item) {
   return (item.hop_checks || []).map(check => {
-    const side = name => `${esc(check[`${name}_time`] || '未确定')}${check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}${timeSourceNote(check[`${name}_time_source`])}`;
+    const side = name => `${esc(FundsTime.compared(check, name))}${timeSourceNote(check[`${name}_time_source`])}`;
     return `<br><span class="hint">${esc(check.display_account || check.account)}：入账 ${side('credit')} → 出账 ${side('debit')}（${hopOrders[check.order] || '先后未定'}）</span>`;
   }).join('');
 }
 function detailTable(rows) {
-  return `<table class="analysis-table workbench-table mini"><thead><tr>${['时间', '付款方', '收款方', '金额', '余额', '摘要'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><td class="nowrap">${esc(String(row.trade_time || '').replace('T', ' '))}</td><td>${esc(row.payer_name || '')}<br><span class="mono">${esc(row.payer_display_account || row.payer_account)}</span></td><td>${esc(row.payee_name || '')}<br><span class="mono">${esc(row.payee_display_account || row.payee_account)}</span></td><td class="amt">${money(row.amount, row.currency)}</td><td class="amt">${row.balance != null ? money(row.balance, row.currency) : '—'}</td><td>${esc(row.summary || '')}</td></tr>`).join('')}</tbody></table>`;
+  return `<table class="analysis-table workbench-table mini"><thead><tr>${['时间', '付款方', '收款方', '金额', '余额', '摘要'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><td class="nowrap">${esc(FundsTime.text(row))}</td><td>${esc(row.payer_name || '')}<br><span class="mono">${esc(row.payer_display_account || row.payer_account)}</span></td><td>${esc(row.payee_name || '')}<br><span class="mono">${esc(row.payee_display_account || row.payee_account)}</span></td><td class="amt">${money(row.amount, row.currency)}</td><td class="amt">${row.balance != null ? money(row.balance, row.currency) : '—'}</td><td>${esc(row.summary || '')}</td></tr>`).join('')}</tbody></table>`;
 }
 async function toggleAnalysisDetail(button) {
   if (button.disabled || analysisBusy() || confirmation || !lastRun || !isCurrentAnalysis(lastRun) || analysisPhase !== 'done') return;
@@ -537,7 +547,7 @@ async function generateAnalysisReport() {
   const feedback = startAnalysisFeedback('download', '生成分析报告', '正在按本次结果参数重新计算并生成 HTML 报告。');
   try {
     const response = await fetch('/api/analysis/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ case_id: run.caseId, params: run.params, expected_revision: run.revision }) });
-    if (response.status === 409 && current()) {
+    if (response.status === 409 && response.headers?.get?.('X-FundsTrace-Case') !== 'waits' && current()) {
       lastResults = lastRun = renderedResults = null; renderedAlgorithms = []; reportPending = false;
       clearResults('来源已更新', '请重新运行分析'); setAnalysisPhase('error'); renderResultTabs(); syncAnalysisControls();
       $('#reportStatus').textContent = '来源或关联已更新，旧结果已失效，请重新分析。'; return;

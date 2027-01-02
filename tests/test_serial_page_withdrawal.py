@@ -15,7 +15,7 @@ def test_source_withdrawal_waits_for_all_serial_evidence_pages(database, make_ca
     connection = database.con()
     batch = connection.execute("insert into batches(case_id) values (?) returning id", [cid]).fetchone()[0]
     connection.execute("""insert into flows(id,case_id,batch_id,trade_no,payer_account,payee_account,self_account,amount)
-        select i,?,?,case when i<=2 then 'SYN-reused' else 'SYN-single-'||i end,'SYN-A','SYN-B','SYN-A',i
+        select i,?,?,case when i<=2 then 'SYN-reused-1' else 'SYN-single-'||i end,'SYN-A','SYN-B','SYN-A',i
         from range(1,2051) rows(i)""", [cid, batch])
     connection.execute("""insert into flow_sources
         select ?,'SYN-source',id,id,'imported' from flows where case_id=?""", [cid, cid])

@@ -46,7 +46,7 @@ def test_public_later_import_does_not_decode_wide_untyped_history(client, databa
         return json.loads(value, *args, **kwargs)
     # Replace this module's facade, never the shared stdlib decoder used by HTTP.
     monkeypatch.setattr(e, "json", SimpleNamespace(loads=loads, dumps=json.dumps, JSONEncoder=json.JSONEncoder))
-    ordinary(client, cid, "later.csv", [["SYN-LATER", "2026-01-02 10:00:00", "000SYN-A", "000SYN-C", "2.02", "CNY", "Synthetic later record"]])
+    ordinary(client, cid, "later.csv", [["SYN-LATER1", "2026-01-02 10:00:00", "000SYN-A", "000SYN-C", "2.02", "CNY", "Synthetic later record"]])
     assert decoded_history == [], "The replay decoded historical audit rows that contain no typed declaration"
     assert database.q_raw("select * from flows where case_id=? and batch_id=? order by id", [cid, first["batch_id"]]) == previous_flows
     assert database.q_raw("select * from import_records where case_id=? and source_id=? order by record_no", [cid, view["import_id"]]) == previous_notes
@@ -84,7 +84,7 @@ def test_public_delete_replay_rejects_corruption_and_rolls_back(client, database
     cid = make_case("Synthetic corrupt replay rollback")
     accepted(client, cid, [("tx.csv", table("transaction", [transaction()]))])
     saved = database.q_raw("select source_id,record_no from import_records where case_id=? and disposition='imported'", [cid])[0]
-    _, removable = ordinary(client, cid, "separate.csv", [["SYN-SEPARATE", "2026-01-02 10:00:00", "SYN-C", "SYN-D", "2.02", "CNY", "Synthetic separate batch"]])
+    _, removable = ordinary(client, cid, "separate.csv", [["SYN-SEPARATE1", "2026-01-02 10:00:00", "SYN-C", "SYN-D", "2.02", "CNY", "Synthetic separate batch"]])
     database.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?", [raw, cid, saved["source_id"], saved["record_no"]])
     before = snapshot(database, cid)
     with pytest.raises((AttributeError, TypeError, ValueError, duckdb.Error)): list(e._load(cid))

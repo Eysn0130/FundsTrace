@@ -95,7 +95,7 @@ def test_db_replay_equals_list_across_repeats_late_conflict_unscoped_and_withdra
     assert_replay_agrees(database, cid, monkeypatch)
     _, auxiliary = accepted(client, cid, [("account.csv", table("account", [account()]))])
     assert_replay_agrees(database, cid, monkeypatch)
-    accepted(client, cid, [("unscoped.csv", table("transaction", [transaction(**{"交易流水号": "SYN-UNSCOPED"})]))], scope_bank=None)
+    accepted(client, cid, [("unscoped.csv", table("transaction", [transaction(**{"交易流水号": "SYN-UNSCOPED1"})]))], scope_bank=None)
     assert_replay_agrees(database, cid, monkeypatch)
     _, conflict = accepted(client, cid, [("conflict.csv", table("account", [account(number="SYN-OTHER")]))])
     assert_replay_agrees(database, cid, monkeypatch)
@@ -108,7 +108,7 @@ def test_db_replay_equals_list_across_repeats_late_conflict_unscoped_and_withdra
 def trial_replay_source(version):
     native = table("transaction", [transaction(**{
         "交易账号": "SYN-NEUTRAL-A", "交易卡号": "000SYN-NEUTRAL-CARD", "交易时间": "2046-04-14 08:00:00",
-        "收付标志": "", "交易流水号": "SYN-NEUTRAL-ROW", "交易对手账卡号": "SYN-NEUTRAL-PEER",
+        "收付标志": "", "交易流水号": "SYN-NEUTRAL-ROW1", "交易对手账卡号": "SYN-NEUTRAL-PEER",
     })]).decode("utf-8-sig")
     if version == 99:
         return "direction.csv", ("交易时间,本方账号,对方账号,交易金额,进出标志,交易币种\n"
@@ -139,25 +139,32 @@ def trial_replay_source(version):
     return "grouped.xlsx", output.getvalue()
 
 
-@pytest.mark.parametrize(("version", "main", "neutral", "reason", "financial"), [
+@pytest.mark.parametrize(("version", "profile", "main", "neutral", "reason", "financial"), [
     # F6 (2026-12-04): the numeric code 02 without a balance chain waits in
     # the decision channel (missing_direction) instead of being invalid.
     # v100 states its amounts in 分 and no unit for its balances: with one row nothing proves one, so the
     # balance stays open and its cell is kept (ruling of 2026-12-24).
-    (99, ("table.csv", 2), ("table.csv", 5), "missing_direction", ("SYN-99-PEER", "SYN-99-SELF", None)),
-    (100, ("worksheets/0001", 3), ("worksheets/0002", 2), "missing_time", ("000SYN-100-PEER", "000SYN-100-SELF", None)),
-    (101, ("table.csv", 2), ("table.csv", 5), "conflicting_field", ("SYN-101-SELF", "000012300", None)),
+    # The trial entry reads a CSV as the ordinary one does (ruling of 2026-12-24): 进出标志 is a flag column there,
+    # so no profile of its own is chosen.
+    (99, 69, ("table.csv", 2), ("table.csv", 5), "missing_direction", ("SYN-99-PEER", "SYN-99-SELF", None)),
+    (100, 100, ("worksheets/0001", 3), ("worksheets/0002", 2), "missing_time", ("000SYN-100-PEER", "000SYN-100-SELF", None)),
+    # Two columns naming different other accounts leave time, amount and direction as stated: the row counts and
+    # asks which account it is.
+    (101, 101, ("table.csv", 2), ("table.csv", 5), None, ("SYN-101-SELF", "000012300", None)),
 ], ids=["v99", "v100", "v101"])
 def test_trial_profiles_replay_bound_neutral_observations_without_promoting_pending_rows(
-        client, database, make_case, monkeypatch, version, main, neutral, reason, financial):
+        client, database, make_case, monkeypatch, version, profile, main, neutral, reason, financial):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case("Synthetic trial replay")
     filename, raw = trial_replay_source(version)
     view = preview(client, cid, raw, filename)
-    assert view["table_summary"]["profile"] == f"funds-trace-table-v{version}"
-    assert view["table_summary"]["accepted"] == 1
+    assert view["table_summary"]["profile"] == f"funds-trace-table-v{profile}"
+    counted = 1 if reason else 2
+    total = "7.25" if reason else "14.50"
+    assert view["table_summary"]["accepted"] == counted
+    assert view["table_summary"]["currency_totals"] == {"CNY": total}
     job = complete(client, cid, view)
-    assert job["stage"] == "done" and job["result"]["ok"] == 1
+    assert job["stage"] == "done" and job["result"]["ok"] == counted
     base = f"/api/v1/cases/{cid}"
     source = view["import_id"]
     source_url = f"{base}/sources/{source}"
@@ -171,7 +178,12 @@ def test_trial_profiles_replay_bound_neutral_observations_without_promoting_pend
     assert records[main]["disposition"] == "imported"
     assert (version == 100) == ("余额留空，原格保留可查" in records[main]["details"].get("balance_reading", ""))
     held = records[(main[0], main[1] + 1)]
-    assert (held["disposition"], held["reason_code"], held["flow_id"]) == ("unresolved", reason, None)
+    if reason:
+        assert (held["disposition"], held["reason_code"], held["flow_id"]) == ("unresolved", reason, None)
+    else:
+        assert held["disposition"] == "imported" and "amount_sign_question" not in held["details"]
+        question = json.loads(held["details"]["party_account_question"])
+        assert [cell["raw"] for cell in question["cells"]] == ["000012300", "000012301"]
     assert e.DETAIL_FIELD not in held["details"]
     read_only = records[neutral]
     assert (read_only["disposition"], read_only["reason_code"]) == ("unresolved", "missing_direction")
@@ -187,12 +199,17 @@ def test_trial_profiles_replay_bound_neutral_observations_without_promoting_pend
     assert (roles["counter"]["account"], roles["counter"]["identifier_type"]) == ("SYN-NEUTRAL-PEER", "account_or_card")
     assert not roles["payer"]["account"] and not roles["payee"]["account"]
     page = client.get(base + "/flows?granularity=observations").raise_for_status().json()
-    [posted] = [item for item in page["items"] if item["source_ledger"] is None]
-    assert posted["id"] == records[main]["flow_id"] and posted["amount"] == "7.25"
+    booked = {item["id"]: item for item in page["items"] if item["source_ledger"] is None}
+    assert len(booked) == counted
+    posted = booked[records[main]["flow_id"]]
+    assert posted["amount"] == "7.25"
+    if not reason:
+        asked = booked[held["flow_id"]]
+        assert (asked["payer_account"], asked["payee_account"], asked["amount"]) == ("SYN-101-HOLD", "000012300", "7.25")
     assert (posted["payer_account"], posted["payee_account"], posted["balance"]) == financial
     [observation] = [item for item in page["items"] if item["source_ledger"] is not None]
     assert observation["id"] == str(flow_id) and observation["source_ledger"]["economic_amount"] is None
-    assert client.get(base + "/stats").raise_for_status().json()["amount_total"] == "7.25"
+    assert client.get(base + "/stats").raise_for_status().json()["amount_total"] == total
     resolution = client.get(base + "/resolution").raise_for_status().json()
     assert resolution["resolution"]["resolved_endpoints"] == 0
     assert resolution["resolution"]["evidence_records"] == 1
@@ -364,7 +381,11 @@ def test_public_replay_keeps_the_endpoint_index_within_its_memory_budget(client,
     assert owners and all(owner._closed for owner in owners)
 
 
-def test_short_tab_replay_never_promotes_the_unaligned_last_row(client, database, make_case):
+def test_short_tab_replay_never_promotes_the_unaligned_last_row(client, database, make_case, monkeypatch):
+    from app import table_structure_reading
+    # What sessions of before the ruling of 2026-12-24 hold (F84 to F86); today's reading is tested below.
+    monkeypatch.setattr(table_structure_reading, "fixes_headings", lambda version: False)
+    monkeypatch.setattr(table_structure_reading, "cut_tails_and_twin_headings", lambda: False)
     from test_api_v1 import poll
     from test_short_tab_prefix import encoded, split_clock
 

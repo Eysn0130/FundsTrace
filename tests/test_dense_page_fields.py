@@ -153,6 +153,9 @@ def test_a_same_transfer_decision_moves_every_surface_together(client, make_case
     cid = make_case("SYN dense decision")
     rows = entries()
     rows[0]["交易余额"] = "1000.01"
+    # The second bank numbers its own book: one number in both would prove one transfer at once.
+    receipt, = [row for row in rows if row["交易流水号"] == "SYN-PAIR1" and row["收付标志"] == "进"]
+    receipt["交易流水号"] = "SYN-PAIR2"
     add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
 

@@ -4,14 +4,14 @@ import re
 
 import pytest
 
-from test_event_import import csv_rows, transaction
+from test_event_import import csv_rows, transaction, event_number
 from test_principal_book_model import import_books
 
 
 def entry(payer, payee, balance, stamp, ref):
     row = transaction("B", **{
         "付款账号": payer, "收款账号": payee, "交易金额": "100.00", "本笔交易后账面余额": balance,
-        "交易时间": stamp, "交易流水号": f"SYN-B-{ref}", "跨账簿事件参考号": ref})
+        "交易时间": stamp, "交易流水号": f"SYN-B1-{ref}", "跨账簿事件参考号": event_number(ref)})
     del row["记账顺序号"]
     return row
 
@@ -25,9 +25,9 @@ def ledger(client, cid, competitor_out, competitor_in):
 
 
 def body(cid, imported, network, start="2026-01-01T09:00:00"):
-    source = imported["SYN-B-SOURCE"]
+    source = imported["SYN-B1-SOURCE"]
     value = {"case_id": str(cid), "currency": "CNY", "start": start, "end": "2026-01-01T10:00:00",
-             "source_flow_id": source["id"], "target_flow_ids": [imported["SYN-B-TARGET"]["id"]]}
+             "source_flow_id": source["id"], "target_flow_ids": [imported["SYN-B1-TARGET"]["id"]]}
     return {**value, **({"accounts": [{"account": source["self_account"]}]} if network
                         else {"account": source["self_account"]})}
 
@@ -118,9 +118,9 @@ def book(client, cid, entries):
 
 
 def ask(client, cid, imported, network, start, end):
-    source = imported["SYN-B-SOURCE"]
+    source = imported["SYN-B1-SOURCE"]
     request = {"case_id": str(cid), "currency": "CNY", "start": start, "end": end,
-               "source_flow_id": source["id"], "target_flow_ids": [imported["SYN-B-TARGET"]["id"]],
+               "source_flow_id": source["id"], "target_flow_ids": [imported["SYN-B1-TARGET"]["id"]],
                **({"accounts": [{"account": source["self_account"]}]} if network else {"account": source["self_account"]})}
     value, snapshot, table_rows = analyse(client, request, network)
     assert (snapshot["status"], snapshot["reasons"], snapshot["targets"]) == (

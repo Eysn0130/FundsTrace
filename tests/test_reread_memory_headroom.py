@@ -8,12 +8,15 @@ back whole: the old batches, flows, links and reading labels stay, and the
 comparison tables are dropped after the rollback, so an aborted transaction
 records no second (cleanup) failure. Synthetic statements only.
 """
+import io
 import json
+import threading
+import time
 
 import pytest
 
 from app import db, diagnostics
-from app.services import upgrade_reread
+from app.services import imports, upgrade_reread
 from test_upgrade_reread import revert_current, HEADER, ROWS, load, status, upgrade
 
 GiB = 1024**3
@@ -450,6 +453,148 @@ def test_a_write_short_of_memory_asks_the_local_models_to_make_way(database, mon
         assert limit == (4 * GiB if released else GiB)
     assert events == ["hold", "release"]
     assert db._current_limit(db.con()) == GiB
+
+
+def test_on_a_small_computer_a_large_write_holds_the_models_even_with_memory_to_spare(database, monkeypatch):
+    """With the full loan at hand when it starts, a model starting meanwhile would still take the write's memory."""
+    from contextlib import contextmanager
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 12 * GiB)
+    held = []
+
+    @contextmanager
+    def hold():
+        held.append(True)
+        yield True
+        held.pop()
+
+    monkeypatch.setattr(db, "_memory_relief", None)
+    monkeypatch.setattr(db, "_relief_always", False)
+    db.set_memory_relief(hold, always=True)
+    with db.memory_headroom("test", relieve=db.GIVE_WAY) as limit:
+        assert held == [True] and limit == 4 * GiB
+        with db.memory_headroom("test", relieve=db.GIVE_WAY):
+            assert held == [True]  # the same write asks once
+    assert held == []
+    with db.memory_headroom("test"):
+        assert held == []  # an ordinary write never asks
+    with db.memory_headroom("test", relieve=True):
+        assert held == []  # nor a single decision that has its memory
+
+
+@pytest.mark.parametrize("small,rows,asks", [(True, 99_999, False), (True, 100_000, db.GIVE_WAY), (False, 100_000, False),
+                                             (False, 419_431, True)])
+def test_a_smaller_write_already_asks_on_a_small_computer(database, make_case, monkeypatch, small, rows, asks):
+    cid = make_case(f"Synthetic write of {rows} rows")
+    monkeypatch.setattr(db, "_relief_always", small)
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: rows - 10)
+    assert upgrade_reread.models_give_way(cid, incoming=10) == asks
+
+
+def test_an_import_its_withdrawal_and_a_restore_ask_as_a_small_computer_does(client, make_case, monkeypatch):
+    """The callers themselves: each asks through the row limit, not only when memory is short."""
+    from contextlib import contextmanager
+    monkeypatch.setattr(db, "_relief_always", True)
+    monkeypatch.setattr(upgrade_reread, "SMALL_COMPUTER_ROWS", 1)
+    asked, headroom = {}, db.memory_headroom
+
+    @contextmanager
+    def seen(reason, *, relieve=False, **options):
+        asked.setdefault(reason, []).append(relieve)
+        with headroom(reason, relieve=relieve, **options) as limit:
+            yield limit
+
+    monkeypatch.setattr(db, "memory_headroom", seen)
+    cid = make_case("Synthetic write on a small computer")
+    load(client, cid, HEADER + ROWS)
+    assert asked["import"] and set(asked["import"]) == {db.GIVE_WAY}
+    asked.clear()
+    with imports._withdrawal(cid):
+        pass
+    assert asked == {"import": [db.GIVE_WAY]}
+    asked.clear()
+    from test_mirror_pending_groups import export_import
+    export_import(client, cid)
+    assert asked["case_package_import"] == [db.GIVE_WAY]
+    # Fewer rows than the limit: only when memory is short, as before.
+    asked.clear()
+    monkeypatch.setattr(upgrade_reread, "SMALL_COMPUTER_ROWS", 100_000)
+    export_import(client, cid)
+    assert asked["case_package_import"] == [True]
+    asked.clear()
+    monkeypatch.setattr(db, "_relief_always", False)
+    export_import(client, cid)
+    assert asked["case_package_import"] == [True]
+
+
+@pytest.fixture
+def reading(monkeypatch):
+    """A small computer: which originals are read, and whether the models are held meanwhile."""
+    from contextlib import contextmanager
+    held, seen = [], []
+
+    @contextmanager
+    def hold():
+        held.append(True)
+        try:
+            yield True
+        finally:
+            held.pop()
+
+    parse = imports._parse
+
+    def parsed(*args, **options):
+        seen.append(bool(held))
+        return parse(*args, **options)
+
+    monkeypatch.setattr(imports, "_parse", parsed)
+    monkeypatch.setattr(db, "_memory_relief", hold)
+    monkeypatch.setattr(db, "_relief_always", True)
+    return held, seen
+
+
+@pytest.mark.parametrize("large", [True, False])
+def test_a_large_original_is_read_without_the_models_on_a_small_computer(client, make_case, monkeypatch, reading, large):
+    held, seen = reading
+    monkeypatch.setattr(imports, "LARGE_READING_BYTES", 10 if large else 10**9)
+    monkeypatch.setattr(imports.import_preview_cache, "take", lambda _key: None)  # the confirmed import reads it anew
+    cid = make_case("Synthetic large original")
+    load(client, cid, HEADER + ROWS)
+    assert len(seen) >= 2 and set(seen) == {large}
+    for _ in range(200):  # given back last, after the import has said it is done
+        if not held:
+            break
+        time.sleep(0.05)
+    assert held == []
+
+
+def test_a_reading_that_fails_gives_the_models_back(client, make_case, monkeypatch, reading):
+    held, _ = reading
+    monkeypatch.setattr(imports, "LARGE_READING_BYTES", 10)
+
+    def failing(*args, **options):
+        assert held
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(imports, "_parse", failing)
+    cid = make_case("Synthetic failed reading")
+    with pytest.raises(RuntimeError):
+        imports._upload_sync(threading.Event(), cid, io.BytesIO((HEADER + ROWS).encode()),
+                             "statement.csv", "v1")
+    assert held == []
+
+
+def test_the_unpacked_size_of_an_original_is_read_from_its_member_list():
+    import zipfile
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("a.csv", b"0" * 5000)
+        archive.writestr("b.xlsx", b"0" * 300)
+    # A workbook under another name is measured as what it is.
+    assert {imports._unpacked_size(packed, suffix) for suffix in (".zip", ".xls", "")} == {8000} and packed.tell() == 0
+    assert imports._unpacked_size(io.BytesIO(b"0" * 70), ".csv") == 70
+    assert imports._unpacked_size(io.BytesIO(b"0" * 70), ".rar") == 700
 
 
 def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monkeypatch):

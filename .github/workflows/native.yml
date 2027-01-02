@@ -4,15 +4,33 @@ name: Rust module
 # returns, and loads from the packaged backend. Synthetic inputs only.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     paths:
       - native/**
       - app/native.py
       - app/code_identity.py
       - app/import_staging.py
+      - app/importer.py
+      - app/statement_field_plan.py
+      - app/statement_currency.py
       - app/table_import.py
+      - app/table_archive.py
+      - app/table_structure_reading.py
+      - app/table_movement_units.py
+      - app/unit_captions.py
+      - app/unit_statement_reading.py
+      - app/table_status.py
+      - app/table_amount_sign.py
+      - app/reversal_spelling.py
+      - app/table_cancellations.py
+      - app/feedback_cancellations.py
+      - app/case_reversals.py
+      - app/two_ended_reversals.py
       - app/xlsx_cells.py
       - scripts/build_native.py
+      - scripts/test.py
+      - pyproject.toml
+      - tests/conftest.py
       - scripts/build_desktop_backend.py
       - desktop/host-policy.cjs
       - desktop/tests/backend-smoke.cjs
@@ -23,11 +41,19 @@ on:
       - tests/test_import_plan_staging.py
       - tests/test_details_pool_memory_policy.py
       - tests/test_staged_*.py
+      - tests/test_stage_batches_106.py
+      - tests/test_statement_field_plan_112.py
+      - tests/test_unit_scan_131.py
+      - tests/test_statement_report_status_238.py
+      - tests/test_reported_success_roles.py
+      - tests/test_reversal_spelling*.py
+      - tests/test_reversal_consumer_scope.py
       - tests/test_formula_results.py
       - tests/test_workflow_ui.py
       - tests/test_diagnostics.py
       - tests/test_table_xls_reader.py
       - tests/test_review_xlsx_date_cells.py
+      - tests/test_bare_quotation_marks.py
       - tests/test_spreadsheet_xml_path.py
       - scripts/compare_workbooks.py
       - .github/workflows/native.yml
@@ -67,14 +93,64 @@ jobs:
         run: python -m pytest tests/test_native_staging.py tests/test_native_xlsx.py -q -rs
         env:
           FUNDS_TRACE_NATIVE: '1'
-      - name: Run the import staging and workbook tests on it
-        if: runner.os == 'Linux'
-        run: >-
-          python -m pytest tests/test_import_staging.py tests/test_import_staging_spill.py tests/test_import_plan_staging.py
-          tests/test_details_pool_memory_policy.py tests/test_staged_items_layout.py tests/test_staged_identity_index.py
-          tests/test_staged_binding_costs.py tests/test_preview_binding_cache.py tests/test_journal_spool.py
-          tests/test_import_auto_resume.py tests/test_spreadsheet_xml_path.py tests/test_review_xlsx_date_cells.py
-          tests/test_formula_results.py tests/test_workflow_ui.py tests/test_diagnostics.py tests/test_table_xls_reader.py -q
+      # Reuse this build. One shard per mode gives a digest of every collected ID, including parameters.
+      - name: Compare statement imports with and without the module
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          STATEMENT_TESTS: >-
+            tests/test_statement_field_plan_112.py tests/test_unit_scan_131.py
+            tests/test_stage_batches_106.py tests/test_staged_scan_165.py
+            tests/test_statement_report_status_238.py tests/test_reported_success_roles.py
+            tests/test_reversal_spellings.py tests/test_reversal_spelling_profiles.py
+            tests/test_reversal_spelling_delivery.py tests/test_reversal_consumer_scope.py
+        run: |
+          result=0
+          for mode in 1 0; do
+            FUNDS_TRACE_NATIVE="$mode" python scripts/test.py -p tests.test_native_workflow $STATEMENT_TESTS \
+              -q -rs --ci-shards 1 --ci-shard 1 --ci-shard-report "$RUNNER_TEMP/statements-$mode" || result=1
+          done
+          cat "$RUNNER_TEMP/statements-1" "$RUNNER_TEMP/statements-0"
+          cmp "$RUNNER_TEMP/statements-1" "$RUNNER_TEMP/statements-0"
+          exit "$result"
+
+  # The import staging and workbook tests on the module, in parts of about 10 minutes.
+  imports:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: staging
+            files: >-
+              tests/test_import_staging.py tests/test_import_staging_spill.py tests/test_import_plan_staging.py
+              tests/test_details_pool_memory_policy.py tests/test_staged_items_layout.py tests/test_staged_identity_index.py
+              tests/test_staged_binding_costs.py tests/test_preview_binding_cache.py tests/test_journal_spool.py
+              tests/test_import_auto_resume.py
+          - part: workbooks
+            files: >-
+              tests/test_spreadsheet_xml_path.py tests/test_review_xlsx_date_cells.py tests/test_formula_results.py
+              tests/test_workflow_ui.py tests/test_diagnostics.py tests/test_table_xls_reader.py
+          - part: reversals
+            files: tests/test_reversal_needs_evidence.py
+          - part: currency
+            files: tests/test_open_currency.py
+          - part: quotation marks
+            files: tests/test_bare_quotation_marks.py
+    name: imports (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install the test environment
+        run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Build the module
+        run: python scripts/build_native.py
+      - name: Run the tests
+        run: python -m pytest ${{ matrix.files }} -q
         env:
           FUNDS_TRACE_NATIVE: '1'
 

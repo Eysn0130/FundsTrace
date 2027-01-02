@@ -47,7 +47,7 @@ def test_confirmed_event_ids_are_limited_to_the_frozen_relationship_selection(cl
     cid = make_case("Synthetic confirmed anchor scope")
     imported = import_books(client, cid, [book_row("A", "A", "B", "100.00", "0.00", 1, 1, "AB"),
         book_row("B", "A", "B", "100.00", "100.00", 1, 1, "AB")])
-    ids = [imported["SYN-A-AB"]["id"], imported["SYN-B-AB"]["id"]]
+    ids = [imported["SYN-A1-AB"]["id"], imported["SYN-B1-AB"]["id"]]
     for selected in (ids, ids[:1]):
         response = client.post("/api/flows/by-ids", json={"case_id": cid, "flow_ids": selected})
         assert response.status_code == 200, response.text
