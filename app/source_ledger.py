@@ -1732,21 +1732,17 @@ _STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details
 _UNPROVED_ROLES = ("clock_order", "cited_rival", "unproved_return", "reopened_status", "reversal", "reversed", "print_beside", "other_purpose")
 
 
-def _bears_mark_sql():
+def _bears_mark_sql(named, reason):
     """Whether a record ``r`` bears a mark that leaves open whether its money moved: a reversal nobody could pair, a payment
     that one may take back, an adjustment beside an equal payment. Not one that only says which of two equal payments came
-    back, nor the one note of a table whose code nobody explains. ``_STILL_SUSPECT`` has to hold beside it."""
-    from .table_amount_sign import EQUAL_BESIDE, MINUS_REASON, NAMED_BESIDE, ONE_CODE, SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK
-    reason = f"coalesce(json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}'),'')"
+    back, nor the one note of a table whose code nobody explains. ``_STILL_SUSPECT`` has to hold beside it. ``named``:
+    whether its notes hold SUSPECT_FIELD; ``reason``: what they say under SUSPECT_REASON_FIELD."""
+    from .table_amount_sign import EQUAL_BESIDE, MINUS_REASON, NAMED_BESIDE, ONE_CODE, TAKEN_BACK
+    reason = f"coalesce({reason},'')"
     ends = {text.rpartition("，")[2] for text in (NAMED_BESIDE, EQUAL_BESIDE, ONE_CODE)}
-    return f"""(contains(r.details_json,'"{SUSPECT_FIELD}"') and r.disposition in ('imported','duplicate')
+    return f"""({named} and r.disposition in ('imported','duplicate')
         and not starts_with({reason},'{TAKEN_BACK}') and {reason}<>'{MINUS_REASON}'
         and {" and ".join(f"not ends_with({reason},'{text}')" for text in sorted(ends))})"""
-
-
-# The notes _STILL_SUSPECT reads, alone: what a query keeps of a record instead of all its notes.
-_SUSPECT_NOTES = "json_object({})::varchar".format(",".join(
-    f"'{mark}',json_extract_string(r.details_json,'$.{mark}')" for mark in ("reversal_role", "possible_reversal_pair")))
 
 
 def may_leave_with(case_id, questions):
@@ -1787,7 +1783,7 @@ def _currency_twins(case_id):
 
 def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     """The active rows holding a registered question, answered or not. ``flow_ids``: only these records."""
-    from .table_amount_sign import CURRENCY_FIELD, DIRECTION_ASKED_BY, OPEN_ROW, QUESTION, SUSPECT_FIELD
+    from .table_amount_sign import CURRENCY_FIELD, DIRECTION_ASKED_BY, OPEN_ROW, QUESTION, SUSPECT_FIELD, SUSPECT_REASON_FIELD
     from .table_cancellation_links import active_support_sql
     from .table_question_scope import ALSO_OWNER, ALSO_SCALE, OWNER, SCALE
     # What one print of a posting asks is asked of the print that is kept, whichever was read first.
@@ -1803,27 +1799,38 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     # revision only, without putting a later file's question in the original import journal.
     # The journal is read once, here, and its notes end here: what the questions need of them is taken out before anything
     # is joined. A question of a whole table marks every row, and a million notes are 2 GB, all the database may hold.
+    # One expression takes it all out, since each holds a parsed copy of a block of notes on every thread.
     # ``coalesce`` keeps the journal streaming past the chosen records: a bare ``in`` may hold the journal instead.
     extra = "table_question_" if dependencies else "table_question_also_"
+    keys = (QUESTION, ALSO_OWNER, OWNER, ALSO_SCALE, SCALE, CURRENCY_FIELD, OPEN_ROW, DIRECTION_ASKED_BY, SUSPECT_REASON_FIELD,
+            "reversal_role", "possible_reversal_pair")
+    paths = ",".join(f"'$.{key}'" for key in keys)
+    holds = lambda key: f"notes[{keys.index(key) + 1}] is not null"  # A JSON null is one that is there.
+    said = lambda key: f"json_extract_string(notes[{keys.index(key) + 1}],'$')"
     return db.q_raw(f"""with picked as materialized (
-            select case_id,source_id,record_no,member_path,source_row,disposition,
-                contains(details_json,'"{QUESTION}"') asks,contains(details_json,'"{extra}') of_table,{_bears_mark_sql()} bears,
-                json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') asked_field,
-                json_exists(details_json,'$.{ALSO_OWNER}') or ({dependencies} and json_exists(details_json,'$.{OWNER}')) owner_open,
-                json_exists(details_json,'$.{ALSO_SCALE}') or ({dependencies} and json_exists(details_json,'$.{SCALE}')) scale_open,
-                json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
-                case when disposition='unresolved' then
-                    try_cast(json_extract_string(json_extract_string(details_json,'$.{OPEN_ROW}'),'$.again') as bigint) end again,
-                case when disposition='unresolved' then
-                    try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at,
-                {_SUSPECT_NOTES} details_json
-            from import_records r
+            select case_id,source_id,record_no,member_path,source_row,disposition,contains(details_json,'"{QUESTION}"') asks,
+                contains(details_json,'"{extra}') of_table,contains(details_json,'"{SUSPECT_FIELD}"') named,
+                json_extract(details_json,[{paths}]) notes
+            from import_records
             where case_id=? and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and (contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or contains(details_json,'"{SUSPECT_FIELD}"')
                     or (source_id,record_no) in (select (source_id,record_no) from case_reversals
                         where case_id=? and not paired and role in {_UNPROVED_ROLES})) {scope}
+        ), noted as (
+            select case_id,source_id,record_no,member_path,source_row,disposition,asks,of_table,
+                {_bears_mark_sql("named", said(SUSPECT_REASON_FIELD))} bears,
+                json_extract_string({said(QUESTION)},'$.field') asked_field,
+                {holds(ALSO_OWNER)} or ({dependencies} and {holds(OWNER)}) owner_open,
+                {holds(ALSO_SCALE)} or ({dependencies} and {holds(SCALE)}) scale_open,
+                {said(CURRENCY_FIELD)} currency,
+                case when disposition='unresolved' then
+                    try_cast(json_extract_string({said(OPEN_ROW)},'$.again') as bigint) end again,
+                case when disposition='unresolved' then try_cast({said(DIRECTION_ASKED_BY)} as bigint) end asks_at,
+                json_object('reversal_role',{said("reversal_role")},
+                    'possible_reversal_pair',{said("possible_reversal_pair")})::varchar details_json
+            from picked r
         ), marks as materialized (
-            select r.*,bears and {_STILL_SUSPECT} suspect from picked r
+            select r.*,bears and {_STILL_SUSPECT} suspect from noted r
         ), asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
                 coalesce(beside,false) or not coalesce(uncertain,false) and not asks and suspect marked,
@@ -2180,8 +2187,9 @@ def _suspects_sql():
     from .table_amount_sign import PARTY_FIELD, SUSPECT_FIELD
     from .table_cancellation_links import active_support_sql
     suspect, party = (f"""contains(r.details_json,'"{field}"')""" for field in (SUSPECT_FIELD, PARTY_FIELD))
+    marks = ",".join(f"'{mark}',json_extract_string(r.details_json,'$.{mark}')" for mark in ("reversal_role", "possible_reversal_pair"))
     return f"""with marked as materialized (
-            select fs.flow_id,r.case_id,r.source_id,r.record_no,r.member_path,{party} party,{_SUSPECT_NOTES} details_json
+            select fs.flow_id,r.case_id,r.source_id,r.record_no,r.member_path,{party} party,json_object({marks})::varchar details_json
             from import_records r
             join (select * from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))) fs
               on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
