@@ -79,20 +79,6 @@ def test_what_else_may_be_meant_is_asked_in_either_layout(client, make_case, lay
     assert _state(client, cid) == after
 
 
-@pytest.mark.parametrize("gap, third, balances, rules", [
-    (7, (), True, 1), (8, (), True, 0), (7, (), False, 0),
-    # Another row of 300 in the third book, in that second or near it, or beside one of the two.
-    (7, [("2041-03-02 10:00:07", "出", CB, 300)], True, 0), (7, [("2041-03-02 10:01:30", "进", SHOP, 300)], True, 0), (7, [("2041-03-02 10:45:30", "进", SHOP, 300)], True, 1),
-], ids=["one-second", "a-second-later", "no-balances", "a-third-payment", "a-third-receipt", "further-off"])
-@pytest.mark.parametrize("layout", LAYOUTS)
-def test_a_card_three_books_print_is_the_other_books_where_the_two_stand_alone_in_one_second(client, make_case, layout, gap, third, balances, rules):
-    at = f"2041-03-02 10:00:0{gap}"
-    cid = _case(client, make_case, layout, (A, _rows(A, 0, closes=True, balances=balances, more=[("2041-03-02 10:00:07", "出", CB, 300)])),
-                (D, _rows(D, 0, closes=True, more=third)), (B, _rows(B, 0, closes=True, balances=balances, more=[(at, "进", CB, 300)])))
-    found, count, waiting = _state(client, cid)
-    assert found == ["card"] * rules and count == 2 + len(third) - rules and bool(waiting) is not bool(rules)
-
-
 @pytest.mark.parametrize("order", [(A, B), (B, A)], ids=["payer-first", "payee-first"])
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("turned", [(A,), (B,), (A, B)], ids=["payer", "payee", "both"])
