@@ -158,7 +158,8 @@ def test_the_question_says_whether_two_that_name_nobody_share_a_number(client, m
 
 @pytest.mark.parametrize("payee,payer,groups", [
     (NAMES[B], NAMES[A], 1),  # Each writes the other's holder, and each bank a number of its own.
-    (NAMES[B], "", 0), ("", NAMES[A], 0), (NAMES[B], "合成别人", 0), ("合成别人", "合成别人", 0),
+    (NAMES[B], "", 1), ("", NAMES[A], 1),  # One of them alone is asked about as well (v96); before, both counted in silence.
+    (NAMES[B], "合成别人", 0), ("合成别人", "合成别人", 0),
 ])
 def test_two_that_write_only_each_others_names_wait_together(client, make_case, payee, payer, groups):
     cid = _case(client, make_case, [BEFORE, _blank(PAID, payee), AFTER], [_blank(GOT, payer, _9="SYN-Z105"), SPENT])

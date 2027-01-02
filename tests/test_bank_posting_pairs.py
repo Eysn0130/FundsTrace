@@ -274,6 +274,8 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
     cid = make_case("SYN one-cent ambiguous pair")
     rows = entries()
     rows[0]["交易余额"] = "1000.01"
+    # The two rows before the pair pay one amount to two others. At one second the two books might have them between each other.
+    rows[2]["交易时间"] = "2038-02-04 08:30:00"
     add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
     chosen = [row for row in observed if selection not in {"debit", "credit"}
