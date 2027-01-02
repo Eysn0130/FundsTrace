@@ -1586,6 +1586,7 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=(), *, set
         join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
         join flows f on f.case_id=s.case_id and f.id=s.flow_id
         where r.case_id=? and (? in ({roles}) or i.parser_version in ({roles}))
+          and not (r.disposition='unresolved' and contains(r.details_json,'"{row_amounts.ASKED}"'))  -- 0 is printed and moves nothing: its amount is asked
         """ + (" and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
         [value for member in members for value in member]
         + [case_id, plan["profile"], *role_profiles, *role_profiles, *([sorted(excluded)] if excluded else [])])

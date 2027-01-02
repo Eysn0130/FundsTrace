@@ -4,6 +4,7 @@ import csv
 import io
 import json
 
+import openpyxl
 import pytest
 
 from app import event_resolution, evidence_resolution, row_amounts, source_ledger, table_import
@@ -70,6 +71,15 @@ def _listed(client, case):
     return [item for item in read(client, f"/api/v1/cases/{case}/row-directions")["items"] if "row_amount" in item]
 
 
+def _answer(client, database, case, asked, value):
+    """Answer a row of one of several files: ``respond`` knows a case of one file alone."""
+    started = client.post(f"/api/v1/cases/{case}/imports/{asked['source_id']}/answers", json={"answers": [
+        {"member_path": asked["member_path"], "source_row": asked["source_row"], "field": "amount", "value": value}]}).raise_for_status().json()
+    assert waited(database, started["import_id"]) == {"stage": "done", "error_code": None}
+    cold(database, case)
+    return started["import_id"]
+
+
 KINDS = {"flag": (_flagged(), _flagged("25000.50"), "25000.50", "收入 25,000.50"),
          "columns": (_split(), _split(expense="2500.00"), "out:2500.00", "支出 2,500.00"),
          "newest first": (_split(newest_first=True), _split(expense="2500.00", newest_first=True), "out:2500.00", "支出 2,500.00"),
@@ -102,7 +112,7 @@ def test_one_answer_counts_what_the_balances_prove_as_if_the_file_stated_it(clie
 def test_the_basis_stands_at_the_payment_in_every_place(client, database, make_case):
     case = _case(client, database, make_case, "SYN shown", KINDS["flag"][0])
     [asked] = _listed(client, case)
-    respond(client, database, case, asked["source_id"], asked["member_path"], 3, "25000.50", field="amount")
+    answered = respond(client, database, case, asked["source_id"], asked["member_path"], 3, "25000.50", field="amount")
     basis = "原第 3 行：原格写「0」，按用户认定的金额 25,000.50 计入，本行余额与上一笔恰好相差此数"
     [flow] = [item for item in read(client, f"/api/v1/cases/{case}/flows")["items"] if item["amount"] == "25000.50"]
     assert flow["amount_basis"] == basis
@@ -113,6 +123,18 @@ def test_the_basis_stands_at_the_payment_in_every_place(client, database, make_c
     assert basis in record["message"]
     assert record["question"]["field"] == "amount" and record["question"]["value"] == "25000.50"
     assert basis + "。" in read(client, f"/api/v1/cases/{case}/flows/{flow['id']}/sources")["account_readings"]
+    # The original is shown as it is written, and nothing in it is called changed.
+    graph = client.get("/api/graph", params={"case_id": case, "canvas_id": 0}).json()
+    opened = client.get(f"/api/flows/{flow['id']}/original", params={"case_id": case, "canvas_id": 0, "tracked": True, "analysis_revision": graph["analysis_revision"],
+                                                                    "membership_digest": graph["membership_digest"]}).raise_for_status().json()["original"]
+    assert opened["source_row"] == 3 and opened["cells"][3]["value"] == "0"
+    review = read(client, f"/api/v1/cases/{case}/imports/{answered}/review", member_path=asked["member_path"])
+    assert review["original_error"] is None
+    book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case}).raise_for_status().content))
+    headings, *lines = book["追踪流水"].values
+    written = [dict(zip(headings, line)) for line in lines]
+    assert [(str(line["交易金额"]), line["金额依据"]) for line in written if line["金额依据"]] == [("25000.50", basis)]
+    assert sum(str(line["交易金额"]) == "25000.50" for line in written) == 1
 
 
 def test_an_amount_the_balances_do_not_prove_is_written_by_the_user(client, database, make_case):
@@ -158,11 +180,47 @@ def test_the_answer_stands_beside_a_second_file_that_states_the_amount(client, d
     counted = _booked(database, case)
     assert [row[1] for row in counted].count("25000.50") == 1
     [asked] = _listed(client, case)
-    started = client.post(f"/api/v1/cases/{case}/imports/{asked['source_id']}/answers", json={"answers": [
-        {"member_path": asked["member_path"], "source_row": 3, "field": "amount", "value": "25000.50"}]}).raise_for_status().json()
-    assert waited(database, started["import_id"]) == {"stage": "done", "error_code": None}
-    cold(database, case)
+    answered = _answer(client, database, case, asked, "25000.50")
     assert [item["row_amount"]["value"] for item in _listed(client, case)] == ["25000.50"] and _booked(database, case) == counted
+    # Without the file that states it the payment rests on the answer alone, and goes with it.
+    [second] = database.q_raw("select source_id from import_source_operations where case_id=? and active and source_id<>?", [case, answered])
+    assert withdraw(client, case, read(client, f"/api/v1/cases/{case}/imports/{second['source_id']}")["result"]) == 200
+    cold(database, case)
+    assert [row[1] for row in _booked(database, case)].count("25000.50") == 1
+    [told] = _listed(client, case)
+    respond(client, database, case, told["source_id"], told["member_path"], 3, None, field="amount")
+    assert "25000.50" not in [row[1] for row in _booked(database, case)]
+
+
+def test_a_question_a_package_carries_is_answered_there(client, database, make_case):
+    truth = _booked(database, _case(client, database, make_case, "SYN stated", KINDS["flag"][1]))
+    _, restored = export_import(client, _case(client, database, make_case, "SYN open", KINDS["flag"][0]))
+    cold(database, restored)
+    [asked] = _listed(client, restored)
+    assert asked["row_amount"]["proved"] == "25000.50" and len(_booked(database, restored)) == len(truth) - 1
+    # The package holds no original: the answer waits until the file is there again.
+    place = asked["source_id"], asked["member_path"], 3, "25000.50"
+    assert respond(client, database, restored, *place, field="amount", status=404) == "row_direction_source_missing"
+    _import(client, restored, "amounts.csv", _bytes(KINDS["flag"][0]))
+    cold(database, restored)
+    assert len(_booked(database, restored)) == len(truth) - 1
+    [asked] = [item for item in _listed(client, restored) if item["source_id"] != place[0]]
+    _answer(client, database, restored, asked, "25000.50")
+    assert _booked(database, restored) == truth   # The row of the package waits on beside it and counts nowhere.
+    assert [(item["source_id"], item["row_amount"]["value"]) for item in _listed(client, restored) if item["row_amount"]["value"] is None] == [(place[0], None)]
+
+
+def test_two_files_that_print_0_count_the_payment_once(client, database, make_case):
+    """Each file is answered for itself; both answers together are one payment."""
+    truth = _booked(database, _case(client, database, make_case, "SYN stated", KINDS["flag"][1]))
+    case = _case(client, database, make_case, "SYN both 0", KINDS["flag"][0])
+    _import(client, case, "second.csv", _bytes(_flagged()[:4]))
+    cold(database, case)
+    for _ in range(2):
+        asked = next(item for item in _listed(client, case) if item["row_amount"]["value"] is None)
+        _answer(client, database, case, asked, "25000.50")
+        assert _booked(database, case) == truth
+    assert not source_ledger.open_questions(case)
 
 
 def _questions(rows):
