@@ -442,6 +442,39 @@ test('kept files the disk has no room for say so, each of them, and are not give
   } finally { again.dispose(); }
 });
 
+test('an import refused for want of space is a clear no: its preview stays ready and is confirmed again', async () => {
+  const { client, calls } = service();
+  const full = Object.assign(new Error('磁盘剩余空间不足'), { code: 'disk_low', status: 409 });
+  const commit = client.commit;
+  client.commit = async () => { throw full; };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(flow.snapshot().items.map(item => [item.phase, item.error])).toEqual([['ready', full.message], ['skipped', full.message]]);
+    client.commit = commit;
+    await flow.commit(flow.snapshot().items[0].id);
+    expect(flow.snapshot().items[0].phase).toBe('done');
+    expect(calls.filter(call => call[0] === 'commit')).toHaveLength(1);
+  } finally { flow.dispose(); }
+});
+
+test('a file refused for want of space before it is read can be chosen again', async () => {
+  const { client } = service();
+  const full = Object.assign(new Error('磁盘剩余空间不足'), { code: 'disk_low', status: 409 });
+  const preview = client.preview;
+  client.preview = async () => { throw full; };
+  const flow = open(client);
+  try {
+    await flow.start();
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(flow.snapshot().items.map(item => [item.phase, item.error])).toEqual([['failed', full.message], ['skipped', full.message]]);
+    client.preview = preview;
+    await flow.upload(() => [file('a.csv', 1), file('b.csv', 2)]);
+    expect(lines(flow)).toEqual([['a.csv', 'done'], ['b.csv', 'done']]);
+  } finally { flow.dispose(); }
+});
+
 test('what another window of the running program listed is not gone on with', async () => {
   const { client, calls } = keeping({ sameProcess: true });
   const first = open(client);

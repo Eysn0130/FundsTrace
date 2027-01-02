@@ -64,7 +64,7 @@ def install_error_handlers(app):
         if request.url.path == "/api/v1" or request.url.path.startswith("/api/v1/"):
             return http_error_response(error)
         if explained := disk_space.explain(error):
-            return JSONResponse(status_code=explained[0], content={"detail": explained[2]})
+            return JSONResponse(status_code=explained[0], content={"detail": explained[2]}, headers=getattr(error, "headers", None))
         return await fallback(request, error)
 
     @app.middleware("http")

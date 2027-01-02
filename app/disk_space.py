@@ -52,7 +52,8 @@ def _chain(error):
 
 def _names_it(error):
     if isinstance(error, sqlite3.Error):  # The plan an original is read into. Its cap of 8 GB reads the same.
-        return getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL or "disk is full" in str(error)
+        return getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL or "disk is full" in str(error) \
+            or "disk budget exhausted" in str(error)
     if isinstance(error, OSError):
         return error.errno in _FULL or getattr(error, "winerror", None) in _FULL_WINDOWS
     return isinstance(error, duckdb.Error) and "No space left on device" in str(error)

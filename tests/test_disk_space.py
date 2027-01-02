@@ -150,6 +150,7 @@ def test_other_failures_are_not_called_a_full_disk(monkeypatch):
     assert disk_space.explain(duckdb.OutOfMemoryException("x")) is None
     assert disk_space.explain(duckdb.IOException('No files found that match the pattern "x"')) is None
     assert "磁盘" not in disk_space.explain(STOPPED)[2]
+    assert disk_space.explain(sqlite3.OperationalError("staged import disk budget exhausted"))[1] == "disk_full"
     # Windows names it in its own language, and DuckDB passes on only the words.
     _free(monkeypatch, 0)
     assert disk_space.explain(duckdb.IOException('Could not write file "x": 磁盘空间不足'))[1] == "disk_full"
