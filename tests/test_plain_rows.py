@@ -330,6 +330,18 @@ def test_one_unusual_cell_of_a_workbook(read, column, value):
     workbooks(read, workbook(ledger(), HEADERS, change=one))
 
 
+@pytest.mark.parametrize("answer", ["counted", "not_counted"])
+def test_a_row_the_user_judged_is_read_in_full(read, answer):
+    """No plain row may take its place, nor the word on one row reach another."""
+    raw, asked = package(ledger(), HEADERS), {("合成/a.csv", row): answer for row in (90, 91, 140)}
+    untouched = read.one(raw, "0")[0]
+    with table_import.region_readings(row_counts=asked):
+        expected, found, _none = read.one(raw, "0")
+        other, seen, _filled = read.one(raw, "1")
+    assert [name for name in expected.keys() | other.keys() if expected.get(name) != other.get(name)] == [] and seen == found
+    assert (expected["rows"] == untouched["rows"]) is (answer == "counted")
+
+
 def shown(value, depth=0):
     """A working value in short: its length and its last parts."""
     if isinstance(value, dict):

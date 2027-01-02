@@ -21895,7 +21895,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and (0 if header_no is None else header_no + 1) < document["header_rows"][-1] + 1 <= index
                     and sign_book is not None and sign_book["header"] == document["header_rows"][-1:] and sign_book["kind"] is None
                     and index < len(raw_rows) and not (
-                    active_reference_policy or adapted or ambiguous_layouts or amount_sign_overrides or ask_account or balance_rows
+                    active_reference_policy or adapted or ambiguous_layouts or amount_sign_overrides is not None or ask_account or balance_rows
                     or block_lines or chain_amounts or chain_readings or clock_bounds or cn_cells or cny_codes or code_proved or code_refuted
                     or codes_turned or combined_column or confirmed_layout or covered_units or currency_deselected or day_month_orders
                     or day_month_proofs or day_watch or declarations or deposit_column or direction_error_cells or discover_compact_clock

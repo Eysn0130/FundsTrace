@@ -36,6 +36,9 @@ result
 said
 stamp
 stated
+stood
+stood_as
+stood_for
 structure_notes
 text
 told
