@@ -2,11 +2,12 @@
 from contextlib import contextmanager
 import datetime as dt
 from decimal import Decimal
+import json
 import random
 
 import pytest
 
-from app import counterparty_copies, import_staging, import_validation, native, table_import
+from app import counterparty_copies, import_staging, import_validation, native, source_ledger, table_import
 
 pytestmark = pytest.mark.skipif(native.module is None, reason="the native module is not built")
 
@@ -170,3 +171,60 @@ def test_a_damaged_item_is_refused_as_python_refuses_it(monkeypatch):
                     store._clear_reads()
                     assert isinstance(found, tuple) and found[0] is _python(monkeypatch, action)[0]
                     store._clear_reads()
+
+
+def _evidence(**changes):
+    row = dict(trade_no="SYN1", trade_time="2026-01-02 03:04:05", payer_name="合成主体", payer_account="A1", payer_bank="", payee_name="合成\"对手\"",
+               payee_account="B1", payee_bank="合成银行", amount="79.33", balance="50000079.19", currency="CNY", summary="换\n行", channel="",
+               self_account="A1", self_name="合成主体", trade_time_utc=None, trade_time_original=None, trade_time_offset=None)
+    value = dict(policy=source_ledger.POLICY, kind="financial", row=row, signed_amount="79.33", source_currency="CNY", header_scope=1,
+                 source_direction="支出", direction="out", own_card="", reported_status="unknown", issues=[], balance_before=None)
+    for name, item in changes.items():
+        place = row if name in row else value
+        if item is KeyError:
+            place.pop(name, None)
+        else:
+            place[name] = item
+    return source_ledger._json(value)
+
+
+ODD = (KeyError, None, "", "合成", 0, 1, True, -1, 1.5, [], ["negative_amount"], {}, "0", "0.00", "-79.33", "+79.33", "79.330", "79.3", "1E+2", " 79.33", "NaN",
+       "in", "out", "unknown", "收入", "支出", "借", "贷", "存", "来账", "借（支出）", "CNY", "USD", "人民币", "A1", "B1", "financial", "ledger", "context",
+       source_ledger.UNORIENTED_POLICY, source_ledger.SOURCE_OBSERVATION_POLICY, "2026-02-30 00:00:00", "2026-01-02T03:04:05",
+       "2026-01-02 03:04:05.120000", "2026-01-02 03:04", "0999-01-01 00:00:00", "2026-01-02 03:04:05+08:00", "2026-01-02 24:00:00")
+
+
+def _accepted(text):
+    try:
+        return source_ledger.validate(text)
+    except Exception:  # noqa: BLE001 - refused, in whatever words
+        return None
+
+
+def test_ordinary_evidence_is_told_without_python():
+    assert source_ledger._ordinary(_evidence())
+    assert source_ledger._ordinary(_evidence(self_account="B1", direction="in", source_direction="收入", signed_amount="79.33", balance=None))
+    assert source_ledger._ordinary(_evidence(signed_amount="-79.33", source_currency="", balance_before="-0.10"))
+
+
+def test_the_module_takes_no_evidence_that_python_refuses_or_books_otherwise():
+    fields = [*json.loads(_evidence()), *json.loads(_evidence())["row"], "counterparty", "direction_heading", "direction_literal", "合成"]
+    r, told = random.Random(4), 0
+    singles = [{name: item} for name in fields for item in ODD if name != "row"]
+    pairs = [{name: r.choice(ODD) for name in r.sample(fields, r.choice((2, 3))) if name != "row"} for _ in range(6000)]
+    for changes in singles + pairs:
+        text = _evidence(**changes)
+        if source_ledger._ordinary(text):
+            told += 1
+            value = _accepted(text)
+            assert value and value["kind"] == "financial", changes
+    assert told > 100
+
+
+@pytest.mark.parametrize("change", [
+    lambda text: text[:-1], lambda text: text + " ", lambda text: text.replace(":", ": "), lambda text: text.replace('"issues"', '"issues":[],"issues"'),
+    lambda text: text.replace('"amount":"79.33"', '"amount":"1.00","amount":"79.33"'), lambda text: text.replace('"header_scope":1', '"header_scope":01'),
+    lambda text: "[" + text + "]", lambda text: "", lambda text: "null", lambda text: None, lambda text: text.replace("合成", "\ud800"),
+])
+def test_evidence_written_otherwise_is_left_to_python(change):
+    assert not source_ledger._ordinary(change(_evidence()))

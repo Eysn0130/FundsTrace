@@ -270,7 +270,7 @@ const WORD_BYTES: usize = 96;
 type Words = Vec<Option<(Vec<u8>, Py<PyString>)>>;
 
 /// Reads only the compact text this codec writes; anything else is declined.
-struct Reader<'a> {
+pub(super) struct Reader<'a> {
     text: &'a str,
     at: usize,
     words: Option<&'a mut Words>,
@@ -279,16 +279,16 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(raw: &'a [u8]) -> PyResult<Self> {
+    pub(super) fn new(raw: &'a [u8]) -> PyResult<Self> {
         let Ok(text) = std::str::from_utf8(raw) else { return declined() };
         Ok(Reader { text, at: 0, words: None, slot: 0, reverse: false })
     }
 
-    fn peek(&self) -> u8 {
+    pub(super) fn peek(&self) -> u8 {
         self.text.as_bytes().get(self.at).copied().unwrap_or(0)
     }
 
-    fn eat(&mut self, literal: &str) -> PyResult<()> {
+    pub(super) fn eat(&mut self, literal: &str) -> PyResult<()> {
         // `value` may have stepped past the end of a cut text.
         match self.text.as_bytes().get(self.at..) {
             Some(rest) if rest.starts_with(literal.as_bytes()) => {
@@ -387,12 +387,12 @@ impl<'a> Reader<'a> {
         self.eat("]")
     }
 
-    fn end(&self) -> PyResult<()> {
+    pub(super) fn end(&self) -> PyResult<()> {
         if self.at == self.text.len() { Ok(()) } else { declined() }
     }
 
     /// The parts between commas up to `close`, which is consumed.
-    fn list(&mut self, close: &str, mut part: impl FnMut(&mut Self) -> PyResult<()>) -> PyResult<()> {
+    pub(super) fn list(&mut self, close: &str, mut part: impl FnMut(&mut Self) -> PyResult<()>) -> PyResult<()> {
         if self.peek() != close.as_bytes()[0] {
             loop {
                 part(self)?;
@@ -405,7 +405,7 @@ impl<'a> Reader<'a> {
         self.eat(close)
     }
 
-    fn string(&mut self) -> PyResult<Cow<'a, str>> {
+    pub(super) fn string(&mut self) -> PyResult<Cow<'a, str>> {
         self.eat("\"")?;
         let bytes = self.text.as_bytes();
         let mut from = self.at;
@@ -474,7 +474,7 @@ impl<'a> Reader<'a> {
     }
 
     /// JSON's number grammar, so a text Python would refuse is not read here.
-    fn number<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    pub(super) fn number<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let start = self.at;
         if self.peek() == b'-' {
             self.at += 1;
@@ -902,7 +902,7 @@ struct Facts<'a> {
 }
 
 /// An amount of at most two decimals as `format(value, ".2f")` writes it. Any other form is left to Python.
-fn cents(text: &str) -> PyResult<String> {
+pub(super) fn cents(text: &str) -> PyResult<String> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
     let figures = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
@@ -910,6 +910,23 @@ fn cents(text: &str) -> PyResult<String> {
         return declined();
     }
     Ok(format!("{}.{part:0<2}", &text[..text.len() - digits.len() + whole.len()]))
+}
+
+/// `2026-01-02T03:04:05` with this separator, with or without six decimals: no zone, no year that strftime writes shorter.
+pub(super) fn moment(py: Python<'_>, time: &str, separator: u8) -> PyResult<()> {
+    let bytes = time.as_bytes();
+    let form = bytes.iter().enumerate().all(|(at, byte)| match at {
+        4 | 7 => *byte == b'-',
+        10 => *byte == separator,
+        13 | 16 => *byte == b':',
+        19 => *byte == b'.',
+        _ => byte.is_ascii_digit(),
+    });
+    if !matches!(bytes.len(), 19 | 26) || !form || bytes[0] == b'0' {
+        return declined();
+    }
+    // A day or an hour there is not is refused by Python.
+    types(py)?.from_iso.bind(py).call1((time,)).map(|_| ()).or_else(|_| declined())
 }
 
 impl<'a> Facts<'a> {
@@ -944,20 +961,7 @@ impl<'a> Facts<'a> {
         })?;
         reader.end()?;
         let (Some(time), Some(amount)) = (time, amount) else { return declined() };
-        // `2026-01-02T03:04:05`, with or without six decimals: no zone, no year that strftime writes shorter.
-        let bytes = time.as_bytes();
-        let form = bytes.iter().enumerate().all(|(at, byte)| match at {
-            4 | 7 => *byte == b'-',
-            10 => *byte == b'T',
-            13 | 16 => *byte == b':',
-            19 => *byte == b'.',
-            _ => byte.is_ascii_digit(),
-        });
-        if !matches!(bytes.len(), 19 | 26) || !form || bytes[0] == b'0' {
-            return declined();
-        }
-        // A day or an hour there is not is refused by Python.
-        types(py)?.from_iso.bind(py).call1((time,)).or_else(|_| declined())?;
+        moment(py, time, b'T')?;
         // Zero and less are refused by Python.
         if amount.starts_with('-') || amount.bytes().all(|byte| matches!(byte, b'0' | b'.')) {
             return declined();
