@@ -995,7 +995,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "unit_statement": frozenset({"unit-statement-reading-v1", "unit-statement-reading-v2",
                                                 "unit-statement-reading-v3", "unit-statement-reading-v4",
                                                 "unit-statement-reading-v5", "unit-statement-reading-v6", "unit-statement-reading-v7",
-                                                "unit-statement-reading-v8", "unit-statement-reading-v9", "unit-statement-reading-v10"}),
+                                                "unit-statement-reading-v8", "unit-statement-reading-v9", "unit-statement-reading-v10", "unit-statement-reading-v11"}),
                    "return_interval": frozenset({"return-interval-v1", "return-interval-v2", "return-interval-v3",
                                                  "return-interval-v4", "return-interval-v5", "return-interval-v6"}),
                    "statement_evidence": frozenset({"statement-evidence-v1", "statement-evidence-v2"}),

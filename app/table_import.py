@@ -1917,6 +1917,8 @@ def _free_currencies(text, mention, name=False, *, contextual=False):
 
 def _says_currency(text, name=False, free=False):
     # A retained reading and a fresh preview may ask about identical text in either order.
+    if unit_statement_reading.version() >= 11:
+        text = statement_currency.without_lettered_numbers(str(text or ""))
     return _read_currency_title(text, name, free, table_currency_context.active())
 
 
@@ -2035,6 +2037,8 @@ def _currency_regions(rows, header_no, headers, candidates, *, wrapped=()):
                 _REMARK_PART.sub(" ", _simplified(_closed_spaces(text))), _currency_mention(),
                 title=True, bound=bool(candidates.get("currency"))))
                      if text else "" for text in texts]
+        if unit_statement_reading.version() >= 11 and candidates.get("currency"):
+            texts = [statement_currency.without_lettered_numbers(text, anywhere=True) for text in texts]
         said = _says_currency(" ".join(text for text in texts if text)) or frozenset(
             code for text in texts if re.search(r"币[种别]|货币|(?i:currency|ccy)", text) for code in _says_currency(text))
         if not said and not re.search(r"\d[.,]\d{1,4}(?!\d|[.\-]\d)|\d,\d{3}|率|牌价", " ".join(texts)) and not (number > header_no + 1 and _of_a_payment(row, candidates)):
@@ -2083,6 +2087,11 @@ def _small_currency_table(rows, headers=None):
     return None
 
 
+# A column about the account the payments belong to (子账户, 产品名称, 科目). Under another heading, or none, a currency
+# is no word on the table where its own currency column names one.
+_DESCRIBES_ACCOUNT = re.compile(r"[账帐]|户[口头名别种类型]|产品|[科储]种|科目|存款|[钞汇]|(?i:account|product|deposit|ledger)")
+
+
 def _currency_in_every_row(rows, header_no, headers, candidates):
     """(column, its currencies) of the column that names a currency in every payment, or in two and more with nothing in
     the others, a foreign one in some at least; else None: one no rule uses
@@ -2099,6 +2108,8 @@ def _currency_in_every_row(rows, header_no, headers, candidates):
             return frozenset(code for found in mention.finditer(text) for code in _currency_codes(found[0]))
         if re.search("多币种|[不未无没]", text) and not any(_currency_codes(told[0]) - {""} for told in mention.finditer(text)):
             return frozenset()  # 多币种借记卡, 未开通外币: what the card can do.
+        if unit_statement_reading.version() >= 11 and not (column < len(headers) and re.search("[账帐卡]", _text(headers[column]))):
+            text = statement_currency.without_lettered_numbers(text, anywhere=True)
         codes = _says_currency(text, free=True) if len(text) <= 40 else frozenset()
         return codes - {""} or codes  # 美元钞户 is one currency's.
     found, entries, out, filled = {}, 0, set(), Counter()
@@ -21216,7 +21227,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if no_currency_written:
                 every_row_says = every_row and every_row[0]
             elif every_row and not any(_CURRENCY_OF_THE_TRADE.search(_text(headers[item["index"]])) for item in currency_items if item.get("index", len(headers)) < len(headers)) and (foreign := every_row[1] - {"CNY", ""}) and not _currency_heading(_norm(_simplified(_text(headers[every_row[0]])))
-                                                                                                if every_row[0] < len(headers) else ""):
+                                                                                                if every_row[0] < len(headers) else "") and not (
+                    unit_statement_reading.version() >= 11 and not _DESCRIBES_ACCOUNT.search(_text(headers[every_row[0]]) if every_row[0] < len(headers) else "")):
                 # 子账户 港币 beside 币种 人民币 is asked as a title that names another currency is.
                 currency_regions = [region if region[1] else (region[0], header_no + 1, foreign) for region in currency_regions]
             if currency_items and no_currency_written:
@@ -21248,6 +21260,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 return None
             if written and not blank and (written in codes or "" in codes and written != "CNY"):
                 return None
+            if (written and not blank and unit_statement_reading.version() >= 11 and line > header_no + 1 and not unheaded_currency(row_candidates)
+                    and _writes_entry([_text(cell) for cell in raw_rows[line - 1] or ()], candidates)):
+                return None  # A cell under no heading beside a payment: the table's own column answers.
             if written and not blank and "CNY" not in codes:
                 # A bare parenthesized currency between payments names no
                 # account or currency field. It cannot replace a bound value.

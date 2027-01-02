@@ -72,6 +72,29 @@ _FEE = re.compile(r"\s*(?:手续费|费用|利息|fees?\b|charges?\b|interest\b)
 _REMARK_COLUMN = re.compile(r"备注|摘要|附言|用途|留言|说明|注释|remark|memo|note|summary|description|narrative", re.I)
 
 
+# The number of a customer, a voucher or a query. An account's number may carry its currency (6200…001HKD) and is left out.
+_NUMBER_LABEL = re.compile(r"(?:(?<![账帐卡])(?<![账帐]户)号码?|编[号码]|代码|(?<![a-z])(?:no\.?|id|ref\.?|number))\s*[:=]?\s*$", re.I)
+_ACCOUNT_NUMBER = re.compile(r"(?:[账帐卡]|(?<![a-z])(?:account|acct\.?|a/c|card))\s*(?:no\.?|number|id)\s*[:=]?\s*$", re.I)
+_LETTERED_NUMBER = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{3}(?=\d{3})(?!\d[\d,]*\.\d|\d{1,3},\d{3})[A-Za-z0-9\-]+")
+_DATE = re.compile(r"(?:19|20)\d{2}(?:-?(?:0[1-9]|1[0-2])(?:-?(?:0[1-9]|[12]\d|3[01]))?)?(?!\d)")
+
+
+def without_lettered_numbers(text, *, anywhere=False):
+    """Leave out a number that begins with three letters (客户号KHR20001): they state no currency.
+
+    Behind the label of such a number always; ``anywhere`` also without one,
+    where a year or a date behind the letters (USD2024年流水) is still a title.
+    """
+    text = unicodedata.normalize("NFKC", text)
+
+    def told(found):
+        before = text[:found.start()]
+        if _NUMBER_LABEL.search(before) and not _ACCOUNT_NUMBER.search(before):
+            return " "
+        return " " if anywhere and not _DATE.match(text, found.start() + 3) else found[0]
+    return _LETTERED_NUMBER.sub(told, text)
+
+
 def remark_column(heading):
     return bool(_REMARK_COLUMN.search(heading))
 

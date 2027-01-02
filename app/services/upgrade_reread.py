@@ -449,6 +449,9 @@ from .cases import ServiceError
 # 128  Amount sign v35 defers an unsigned amount when the sign convention
 #      of that currency in its region is contradicted and the book shows
 #      no step. Structure v39 preserves a minute with an explicit offset.
+#      unit-statement-reading-v11 takes no currency from the letters of a
+#      customer's or a voucher's number. A column no rule knows holds no row
+#      whose own currency column names its currency.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
