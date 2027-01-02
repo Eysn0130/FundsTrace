@@ -6529,6 +6529,25 @@ def _balance_movement_agrees(change, posting, row, candidates):
     return _moves_by(change, _movement(row, candidates))
 
 
+def _telling_cells(row, columns):
+    """The cells that say what a row is: its kind, its summary, its remark."""
+    return [text for at in columns if (text := _text(_value(row, {"index": at})))]
+
+
+def _telling_columns(candidates, headers):
+    return sorted({*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
+                   *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))})
+
+
+def _balance_beside_posting(row, candidates, columns):
+    """Whether the amount of a row is its balance and a cell writes a balance word beside other words (账户存款余额)."""
+    items = candidates.get("balance", ())
+    if len(items) != 1 or not any(map(table_row_doubts.mixed_line, _telling_cells(row, columns))):
+        return False
+    balance = _money(_value(row, items[0]), items[0])[0]
+    return balance is not None and _movement(row, candidates)[0] in (balance, -balance)
+
+
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(),
                   *, posting_row=None):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
@@ -6566,12 +6585,21 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
     if kind is None and not table_structure_reading.ask_balance_lookalikes():
         return ("本行的金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
                 if balance is not None and abs(balance) == amount and before == balance else None)
-    says = [_text(_value(row, {"index": at})) for at in {*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
-                                                         *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))}]
+    says = _telling_cells(row, _telling_columns(candidates, headers))
     posting = any(map(table_row_doubts.names_posting, says))
     if kind is None:
         if balance is None or abs(balance) != amount:
             return None
+        # 取款 or 结息 in a column of its own says what the row is; what another says of a 余额 is no line's word.
+        if table_structure_reading.balance_beside_posting() and not (len(set(says)) > 1 and any(
+                table_row_doubts.names_posting(said) and not table_row_doubts.mixed_line(said) for said in says)):
+            mixed = {table_row_doubts.mixed_line(said): said for said in says}
+            opens = before is None and (below is None if newest_first else first)
+            # 旧卡余额转入 says that money came: on the first row it may be the first payment onto a new card.
+            if said := mixed.get("balance") if opens else mixed.get("balance") or mixed.get("moved") if before == balance else None:
+                return f"本行写「{said}」，金额等于余额，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+            if opens and ("unclear" in mixed or "moved" in mixed):
+                return table_row_doubts.LIKE_OPENING_REASON
         if when and len(str(when)) == 10 and when in (above_time, below_time):
             # Two indistinguishable anonymous credits leave only the extra one in doubt.
             # With a named neighbour the anonymous one is the uncertain row in either order.
@@ -6603,6 +6631,8 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     "像结余行，不像一笔交易。本行未计入资金统计，待核。")
         if not (below is None if newest_first else first):
             return None
+        if table_structure_reading.balance_beside_posting() and table_row_doubts.moved_in(text):
+            return table_row_doubts.LIKE_OPENING_REASON if before is None else None
         return (f"“{heading}”只写「{text}」，本行是这个账户最早的一行，金额等于余额，也没有写对方，"
                 "可能只是转来的余额，不是一笔交易。本行未计入资金统计，待核。")
     if balance is not None and before is not None and abs(balance - before) == amount:
@@ -23000,14 +23030,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 doubt = None
                 if structure and table_structure_reading.clocks_and_parties() and result is not None and disposition == "accepted":
                     if last_entry.get("words", (None,))[0] is not candidates:
-                        last_entry["words"] = candidates, _balance_word_columns(candidates, headers)
+                        last_entry["words"] = candidates, _balance_word_columns(candidates, headers), _telling_columns(candidates, headers)
                     books, book = last_entry.get("book_rows", {}), _book_key(own_account, region_header, row, candidates)
                     word = _balance_line_word(row, last_entry["words"][1], lambda: _line_figures(row, candidates))
                     if (not word or word[0] == "carried") and not candidates.get("balance"):
                         # A table without a balance column has nothing else to tell it by (账户余额, 可用余额, Bal.).
                         word = next((("balance", at, said) for at in last_entry["words"][1][0]
                                      if (said := _text(_value(row, {"index": at}))) and table_row_doubts.names_balance(said)), word)
-                    if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
+                    if (word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1]))
+                            or table_structure_reading.balance_beside_posting() and _balance_beside_posting(row, candidates, last_entry["words"][2])):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
                                               _following_in_book(raw_rows, index, candidates, book[-1], region_header,
                                                                  last_entry.setdefault("following", {}))
@@ -23015,7 +23046,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                               else islice(raw_rows, index, None), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
                                               posting_row=result)
-                if doubt == table_row_doubts.LIKE_BALANCE_REASON:
+                if doubt in (table_row_doubts.LIKE_BALANCE_REASON, table_row_doubts.LIKE_OPENING_REASON):
                     balance_question = table_amount_sign.question(
                         {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status")
                     doubt = None

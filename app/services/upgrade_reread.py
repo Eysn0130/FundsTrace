@@ -458,6 +458,8 @@ from .cases import ServiceError
 #      where the two files list the same payments on the days both cover.
 #      A written reversal nobody could pair stays open with its payment, and
 #      记账摘要 or Narration is read as the remark of the entry.
+#      账户存款余额 on the first row of a book, its amount being its balance,
+#      states a balance and no payment; 3月货款余额 there counts and asks.
 #      Structure v39 also closes a line without a payment on listed wording only
 #      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
 #      or a balance for no payment.

@@ -127,6 +127,7 @@ import unicodedata
 # v37 recognizes equivalent printed reversals without reclassifying
 # charges for a reversal. Fixed bank layouts record the sign reader.
 # v38 preserves bank roles beside remarks and excludes service footers and transaction currencies from titles.
+# v39: a balance word beside a kind of posting in one cell (账户存款余额) opens a book without a payment.
 # v39 accepts a complete numeric offset or Z on a minute without inventing seconds. 交易时间戳 and its kin go before the posting
 # day beside them, a line of dashes or 查询无结果 is no payment, and a list whose quoted cells end in tabs keeps its commas.
 VERSION = 39
@@ -389,6 +390,11 @@ def minute_offsets():
 
 def open_fixed_currencies():
     """A currency nobody knows keeps no payment of a fixed bank layout out either."""
+    return _since(39)
+
+
+def balance_beside_posting():
+    """A balance word beside a kind of posting in one cell (账户存款余额, 承前存款) tells a balance line from a payment."""
     return _since(39)
 
 
