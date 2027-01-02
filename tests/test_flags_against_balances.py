@@ -815,7 +815,7 @@ def test_one_purchase_and_one_repayment_say_nothing_beside_other_postings(client
     ("个人信用贷款账户明细（每月20日自动扣款）", "", True), ("个人信用贷款还款明细", "储蓄卡号：SYN-9", False),  # Since v32 还款 marks no card ledger, and two lines that disagree are 算分不清 (docs/automatic-import.md).
     ("代扣贷款账户明细", "储蓄卡号：SYN-9", False), ("关联贷款账户明细", "储蓄卡号：SYN-9", False),
     ("约定利率贷款账户明细", "储蓄卡号：SYN-9", False), ("自动扣款个人贷款明细", "储蓄卡号：SYN-9", False),
-    ("个人信用贷款还款明细 储蓄卡号：SYN-9", "", True),
+    ("个人信用贷款还款明细 储蓄卡号：SYN-9", "", False),
 ])
 def test_a_loan_repaid_from_a_deposit_card_keeps_its_flags(client, make_case, title, beside, read):
     movements = [("out", "20.00", "放款"), ("in", "5.00", "收回"), ("out", "35.00", "放款"), ("in", "9.00", "收回"),
@@ -824,6 +824,13 @@ def test_a_loan_repaid_from_a_deposit_card_keeps_its_flags(client, make_case, ti
     case_id, records = _read(client, make_case, None, body=body)
     assert _money_flows(client, case_id) == _flows(A, movements)
     assert not _undecided(records) and len(_asked(records)) == (not read)
+
+
+def test_a_card_number_beside_a_loan_keeps_the_flags_of_a_savings_book_and_asks_once(client, make_case):
+    """The title names a loan and a savings card and does not say whose balances these are: nothing is turned in silence, or left."""
+    case_id, records = _read(client, make_case, None, body=_titled("储蓄卡号：SYN-9 贷款还款明细", _book(A, SAVINGS, wrong=True)))
+    assert _money_flows(client, case_id) == _as_written(A, SAVINGS)
+    assert not _undecided(records) and len(_asked(records)) == 1
 
 
 @pytest.mark.parametrize("title", ["贷款还款活期账户交易明细", "个人住房贷款还款专用活期账户明细", "贷款还款明细 户名：SYN 活期账户", "绑定贷款还款的储蓄卡交易明细"])

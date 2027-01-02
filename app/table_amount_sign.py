@@ -1099,9 +1099,11 @@ def statement_titles(cells):
         elif any(marker in compact for marker in CARD_MARKERS):
             # Preserve deposit and loan evidence without calling a payment
             # from that account an action on a credit statement.
-            # Beside a loan, a savings card that only labels a number is the one that pays.
-            if held := _HELD_TABLE.search(_PAYING_CARD.sub("", title) if "贷款" in title else title):
+            if held := _HELD_TABLE.search(title):
                 found.append(held[0])
+                if "贷款" in title and not _HELD_TABLE.search(_PAYING_CARD.sub("", title)):
+                    # The savings card only labels a number: it may be the one that pays the loan, so the kind stays open.
+                    found.append("贷款")
             elif "贷款" in title:
                 found.append("贷款")
         else:
