@@ -100,7 +100,9 @@ from .services.import_posting_overlap import vector_relation
 # v50: a balance that never moves tells no two payments apart (``_beside_a_still_balance``).
 # v51: a currency that an original does not state tells no two rows apart (``assumed_currency``),
 # nor does the other party's book (``lent_currencies``); one proven row makes its file ask for the rest.
-POLICY = "same-side-pending-v51"
+# v52: a time with an offset is compared with one without (``near_times._one_clock``); a row whose own print stands some
+# seconds away is asked beside that, not beside another counterparty of its second (``_two_named``).
+POLICY = "same-side-pending-v52"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -2100,7 +2102,9 @@ def _two_named(case_id, found, rows, files, single, asked, timed):
     last balance of the moment beside each, and then either file lists both. So is a second that both write. A day or a minute alone
     is asked where the two files agree in ``ALIKE_SHARE`` of the rows of the days both cover. No pair is asked whose own amount came back
     between the two in the order both files list them, nor is a row that has its own print in the other file, or a question beside one.
+    Without that balance a print of the same counterparty some seconds away in the other file goes before (``near_times``).
     """
+    from . import near_times
     from .services import import_reprints
     if not found:
         return []
@@ -2113,8 +2117,14 @@ def _two_named(case_id, found, rows, files, single, asked, timed):
     returned, chosen, weak = _returned_between(case_id, found, rows), [], []
     told = {pair: 0 if one["balance"] and one["balance"] == other["balance"] and one["own"] not in still else 1 if timed.issuperset(pair) else 2
             for pair, (one, other) in found.items()}
+    beside = defaultdict(set)
+    if any(told[pair] for pair in found.keys() - returned):
+        near, near_rows = near_times.own_prints(case_id)
+        for left, right in near:
+            beside[left] |= _files(near_rows, [right])
+            beside[right] |= _files(near_rows, [left])
     for pair in sorted(found.keys() - returned, key=lambda pair: (told[pair], sorted((_stable(rows[flow_id]), flow_id) for flow_id in pair))):
-        if all(met[flow_id].isdisjoint(files[other]) for flow_id, other in (pair, pair[::-1])):
+        if all(met[flow_id].isdisjoint(files[other]) and not (told[pair] and beside[flow_id] & files[other]) for flow_id, other in (pair, pair[::-1])):
             (chosen if told[pair] < 2 else weak).append(pair)
             for flow_id, other in (pair, pair[::-1]):
                 met[flow_id] |= files[other]

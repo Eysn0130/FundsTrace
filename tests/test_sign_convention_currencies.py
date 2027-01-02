@@ -49,7 +49,8 @@ def held(currency):
 @pytest.mark.parametrize("other", ["USDX", "USD"])
 def test_an_undisputed_minus_lets_another_currency_count_with_its_question(other, newest):
     rows = [row(1, "SYN-A", "30.00", other), row(2, "SYN-B", "-5.00", "CNY"), row(3, "SYN-B", "7.00", "CNY")]
-    assert read(rows, newest) == {("SYN-A", "30.00"): ("in", other, True), ("SYN-B", "-5.00"): ("out", "CNY", False),
+    # CNY has no proof either: it asks for itself (ruling of 2027-01-02).
+    assert read(rows, newest) == {("SYN-A", "30.00"): ("in", other, True), ("SYN-B", "-5.00"): ("out", "CNY", True),
                                   ("SYN-B", "7.00"): ("in", "CNY", False)}
 
 

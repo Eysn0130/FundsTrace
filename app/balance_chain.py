@@ -1176,7 +1176,14 @@ def written_card_actions(case_id, flow_ids):
     from . import db, table_amount_sign as sign
     if not flow_ids:
         return set(), set()
-    rows = db.q_raw("""with sides as (
+    rows = db.q_raw("""with picked as materialized (
+            select flow_id,source_id,source_row from flow_sources
+            where case_id=$2 and flow_id in (select unnest($3::bigint[]))),
+        -- The notes of these rows alone: a single source can hold the whole case.
+        noted as materialized (
+            select source_id,record_no,disposition,details_json from import_records
+            where case_id=$2 and (source_id,record_no) in (select source_id,source_row from picked)),
+        sides as (
             select f.id,f.amount,f.self_account=f.payer_account paid,
                 f.self_account=f.payee_account received,trim(f.summary) words,
                 r.disposition='imported' and op.active is true
@@ -1188,13 +1195,13 @@ def written_card_actions(case_id, flow_ids):
                     and not json_exists(r.details_json,'$.balance_chain_basis')
                     and not json_exists(r.details_json,'$.amount_sign_question')
                     and not json_exists(r.details_json,'$.reversal_role') eligible,
-                json_extract_string(r.details_json,?) card_side,
+                json_extract_string(r.details_json,$1) card_side,
                 json_extract_string(r.details_json,'$.source_signed_amount') signed_cell
-            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
-            left join import_sources i on i.case_id=s.case_id and i.source_id=s.source_id
-            left join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id
-            left join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
-            where f.case_id=? and f.id in (select unnest(?::bigint[])))
+            from flows f join picked s on s.flow_id=f.id
+            left join import_sources i on i.case_id=f.case_id and i.source_id=s.source_id
+            left join import_source_operations op on op.case_id=f.case_id and op.source_id=s.source_id
+            left join noted r on r.source_id=s.source_id and r.record_no=s.source_row
+            where f.case_id=$2)
         select id, bool_and(paid and words in ('消费','取现','年费','手续费')) spent
         from sides group by id
         having bool_and(coalesce(eligible and paid<>received and amount>0

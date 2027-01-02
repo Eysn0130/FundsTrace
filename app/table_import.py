@@ -4633,7 +4633,11 @@ def _late_fields(headers, profile, found, fields, near=False):
             # One side alone is not guessed, nor which of two such readings or sums states the posting.
             late = {field: columns for field, columns in late.items() if field not in _LATE_TAKEN["amount"]}
     for field, columns in sorted(late.items(), key=lambda entry: entry[0] != "currency"):  # 原币金额 needs the currency column found
-        if (len(columns) != 1 or any(found.get(name) for name in _LATE_TAKEN[field])
+        # The time of the payment is read beside its posting day (交易时间戳 beside 记账日期), as 交易时间 is.
+        beside = (field == "trade_time" and table_structure_reading.payment_time_first() and len(columns) == 1
+                  and _LATE_TIME_ROLES.get(columns[0][1]) == "transaction"
+                  and all(item.get("time_role") in {"posting", "receipt", "settlement"} for item in found.get("trade_time", ())))
+        if (len(columns) != 1 or not beside and any(found.get(name) for name in _LATE_TAKEN[field])
                 or field == "balance" and not table_structure_reading.fixed_headings()):
             continue
         [(index, base, factor, unit)] = columns
@@ -4644,7 +4648,7 @@ def _late_fields(headers, profile, found, fields, near=False):
         if (base == "实付金额" or base in _ONLY_ORIGINAL_FIELDS) and any(place != index and _MONEY_WORD.search(_text(header))
                                   for place, header in enumerate(headers)):
             continue
-        found[field] = [{"index": index, "factor": factor, "unit": unit, "signed": False,
+        found[field] = [*(found.get(field, ()) if beside else ()), {"index": index, "factor": factor, "unit": unit, "signed": False,
                          "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
                          "basis": table_structure_reading.SYNONYM_BASIS,
                          **({"time_role": _LATE_TIME_ROLES.get(base, "posting"),
@@ -5389,6 +5393,21 @@ def _closing_note(row):
     return "note", False
 
 
+_NOTHING_FOUND = re.compile(
+    r"(?:查询结果[:为]?|该?(?:账户|客户|卡号)|本期|期间内?)*(?:未|没有|没|无|查无)(?:查询?到|找到|发生)?(?:任何|相关|符合条件的?|满足条件的?)*"
+    r"(?:查询)?(?:数据|记录|结果|交易|流水|明细|信息)+[。.!]?|查询无结果[。.!]?|no (?:data|records?|results?|transactions?)(?: found)?[.!]?", re.I)
+
+
+def _says_nothing(row):
+    """Whether a line below a header holds no word of a payment: every filled cell is a dash or says 无, or one says that
+    the query found nothing. Masked cells (***) may hide a payment and are not among them."""
+    cells = [_text(cell).strip() for cell in row or () if _cell_present(cell)]
+    if cells and all(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)) for text in cells):
+        return True
+    return (0 < len(cells) <= 2 and any(_NOTHING_FOUND.fullmatch(text) for text in cells)
+            and not any(_time(text) is not None or re.search(r"\d\.\d", text) for text in cells))
+
+
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
 
 
@@ -5405,6 +5424,8 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     if table_structure_reading.expanded_headings() and (table_unseen_headings.carried_page(
             sys.modules[__name__], row, candidates, previous or bound.get("page_before"))
             or table_unseen_headings.names_the_day_above(sys.modules[__name__], row)):
+        return "note"
+    if table_structure_reading.payment_time_first() and _says_nothing(row):
         return "note"
     found = _closing_note(row)
     if table_structure_reading.expanded_headings() and table_unseen_headings.english_total(sys.modules[__name__], row):
@@ -9444,7 +9465,7 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
         if getattr(text, "opened", None):
             sheet["open_lines"] = text.opened
         return [sheet]
-    choices = []
+    choices, whole = [], []
     for delimiter in ("\t", ",", ";", "|"):
         sample = []
         try:
@@ -9458,6 +9479,8 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
                         break
         except csv.Error:
             continue
+        if len(sample[0] if sample else ()) > 1 and len({len(row) for row in sample if row}) == 1:
+            whole.append(delimiter)
         header, candidates, mode = _locate_header(sample, profile)
         if header is not None:
             choices.append((delimiter, header, candidates, mode))
@@ -9466,6 +9489,9 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
         raise TableImportError("CSV分隔符存在歧义，无法安全识别")
     if choices:
         delimiter = choices[0][0]
+    elif len(whole) == 1 and table_structure_reading.payment_time_first():
+        # One separator alone divides every line into as many cells. The sniffer takes a tab that ends quoted cells for one.
+        delimiter = whole[0]
     else:
         # An unknown schema still gets a complete disposition, not a guessed map.
         try:
@@ -20989,6 +21015,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         return first_headers.setdefault((sheet["path"], tuple(map(_text, headers))), own)
     asked_parts = set()  # Tables below whose heading rows wait that may be another table's.
     asked_states = set()  # Members whose unexplained status codes were asked about.
+    card_sides = []  # the records of a named card bill whose own action states their side
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     open_accounts = defaultdict(list)  # (member, header row) of a ledger that may print another party's account above it: its rows
     named_owns, stated_owns, told_names = {}, set(), {}  # {table: its own number that only a name holds}, the own numbers written inside the file, {number of a name: the user's word}
@@ -23211,6 +23238,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     unit_boundaries[section].setdefault(factor, index)
             if index != named_only:  # What its words say of the currency still holds.
                 plan["records"].append(record)
+                if table_amount_sign.CARD_ACTION_SIDE in details:
+                    card_sides.append(record)
             if balance_question and details.get(table_amount_sign.QUESTION) == balance_question:
                 balance_checks[section].append((index, record, candidates, balance_question))
             if debt is not None:
@@ -23692,6 +23721,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "resolved_owners": resolved or resolved_owners,
                              "question_rows": frozenset() if resolved else missing, "chain_readings": None, "chain_carry": None})
+    for record in card_sides:
+        # A question put to the row after it was read leaves its side open, as the package check has it.
+        if not table_amount_sign.card_side_stands(record["details"]):
+            details = {name: value for name, value in record["details"].items() if name != table_amount_sign.CARD_ACTION_SIDE}
+            record["details"] = details_pool.pack(details) if details_pool is not None else details
     # Read as a source only, a table with a heading row took no mapping, neither the user's nor the models'. Without
     # one there is no column to choose, and the source reading still shows the headings and the direction marks.
     if (physical_source and not (table_structure_reading.mappable_when_unread()
