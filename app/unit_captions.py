@@ -420,7 +420,7 @@ def amount_only(row, unit):
 # from a row: e.g. 1000 *beside* 单位 is a question about the table.
 # A serial number in letters and digits that ends in eight digits or more (SYN-B-000000767): no test of this module or of
 # table_movement_units finds a unit in it, however many noughts it writes.
-_SERIAL = re.compile(r"(?!(?i:.*(?:unit|amount|currency|denominat|scale|thousand|million|billion|cent)))(?:[A-Za-z0-9]+-)*[A-Za-z0-9]*[0-9]{8,}")
+_SERIAL = re.compile(r"(?!(?i:.*(?:unit|amount|currency|denominat|scale|thousand|million|billion|cent)))(?:[A-Za-z0-9]+-)*[A-Za-z0-9]*[0-9]{8}")
 _PLAIN_FIGURES = re.compile(r"[0-9.,:/+ -]*|[0-9]*[A-Za-z]{1,3}(?:-[0-9]+|[0-9]{8,})|" + _SERIAL.pattern)
 
 
