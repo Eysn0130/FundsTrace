@@ -454,6 +454,7 @@
   <section id="canvasWrap">
     <div class="graph-status-stack">
       <div id="graphLayoutStatus" role="status" aria-live="polite" hidden></div>
+      <div id="canvasCommandStatus" role="status" aria-live="polite" hidden></div>
       <div id="graphLedgerSummary" role="status"></div>
     </div>
     <div id="graphContainer" tabindex="0" role="region" aria-label="关系图谱" aria-describedby="graphSelectionHelp" aria-keyshortcuts="Control+a Meta+a Delete Backspace Control+z Meta+z"></div>
@@ -769,7 +770,7 @@
       <div id="ctxDetailContent" class="context-original" tabindex="0" role="region" aria-label="原件及原始字段"></div>
     </section>
     <footer class="context-footer">
-      <div class="context-selection"><span id="ctxTotal">共 0 条记录，</span><span id="ctxSelected">已选 0 条</span><span class="sr-only" id="ctxTrackedCount">已上图 0 条记录</span><span id="ctxTrackStatus" class="workflow-status" role="status" aria-live="polite"></span></div>
+      <div class="context-selection"><span id="ctxTotal">共 0 条记录，</span><span id="ctxSelected">已选 0 条</span><span class="sr-only" id="ctxTrackedCount">已上图 0 条记录</span><span id="ctxTrackStatus" class="workflow-status" role="status" aria-live="polite"></span><span id="ctxAnswerStatus" class="workflow-status" role="status" aria-live="polite"></span></div>
       <div class="context-actions"><button class="btn" id="ctxCancel" type="button">取消</button><button class="btn primary" id="ctxTrack" type="button" disabled><span id="ctxTrackLabel">加入图谱</span></button></div>
     </footer>
   </section>

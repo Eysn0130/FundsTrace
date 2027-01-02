@@ -8456,7 +8456,9 @@ function syncContextSelection() {
   $('#ctxTrackedCount').textContent = blocked ? '' : `已上图 ${fmtCount(visible.filter(row => trackedIds.has(String(row.id))).length)} 条记录`;
   $('#ctxTrack').disabled = !ready || detail || !picked.length;
   $('#ctxTrackLabel').textContent = tracking ? '正在上图…' : picked.length ? `加入图谱（${fmtCount(picked.length)}）` : '加入图谱';
-  $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking || !!selection?.range?.pending));
+  const answering = !!selection?.mirrorSubmitting && !selection.closed;
+  if ($('#ctxAnswerStatus')) $('#ctxAnswerStatus').textContent = answering ? '正在写入认定并更新图谱…' : '';
+  $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking || answering || !!selection?.range?.pending));
   $$('#ctxTabs .stab').forEach(button => { button.disabled = !ready || !!selection?.edge && button.dataset.mode !== 'all'; });
   $('#ctxStart').disabled = !editable; $('#ctxEnd').disabled = !editable; $('#ctxX').disabled = tracking || selection?.phase === 'stale';
   $('#ctxTraceThis').disabled = !ready;
@@ -10059,7 +10061,7 @@ function renderCtxRows(rows, picked) {
     const uncertainTime = day ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
     const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
-      user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
+      user_word: '据您指定', balances: '据余额', amount_sign: '据金额正负' }[fields.book_direction_basis];
     const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;

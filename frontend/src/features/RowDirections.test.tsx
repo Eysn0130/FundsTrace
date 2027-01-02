@@ -60,7 +60,9 @@ it('settles the rows of the case one by one, the next one in the import that rep
   const own=client({rowDirections:vi.fn(async()=>listed())}),settled=vi.fn();
   render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={settled} onClose={vi.fn()}/>);
   fireEvent.change(await screen.findByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}),{target:{value:'out'}});
+  expect(screen.getByText('正在重新核对本文件…')).toBeTruthy();
   await waitFor(()=>expect(settled).toHaveBeenCalledTimes(1));
+  await waitFor(()=>expect(screen.queryByText('正在重新核对本文件…')).toBeNull());
   const second=screen.getByRole('combobox',{name:'合成.csv原始第 4 行收付方向',hidden:true}) as HTMLSelectElement;
   await waitFor(()=>expect(second.disabled).toBe(false));
   expect((screen.getByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}) as HTMLSelectElement).value).toBe('out');
@@ -133,4 +135,15 @@ it('says the same for every account of the table that asks, and takes all of the
   fireEvent.change(screen.getByRole('combobox',{name:'原始第 4 行收付方向'}),{target:{value:'all:'}});
   await waitFor(()=>expect(answerImport).toHaveBeenLastCalledWith('SYN-SOURCE',{answers:[{member_path:'table.csv',source_row:4,field:'direction',value:null}],accounts:12},expect.any(AbortSignal)));
   expect(own.answerRowDirections).not.toHaveBeenCalled();
+});
+
+it('shows beside each waiting row the other party and the cells that leave its direction open',async()=>{
+  const cell=(column:number,header:string,value:string,field:string)=>({column,header,value,fields:[field]});
+  const rows=[3,4].map(number=>({...record(number,'unresolved',open),original:[cell(1,'对方户名',number===3?'林合成':'','counter_name'),cell(2,'对方账号',number===3?'6222000000000018':'','counter_account'),
+    cell(3,'收付标志','','direction'),cell(4,'交易金额','50.00','amount')]}));
+  const importReview=vi.fn(async(source:string)=>({...review(source,rows),view:'review' as const}));
+  render(<RowDirectionsDialog client={client({rowDirections:vi.fn(async()=>listed()),importReview})} scopeSignal={signal()} onSettled={vi.fn()} onClose={vi.fn()}/>);
+  expect(await screen.findByText('林合成 6222000000000018')).toBeTruthy();
+  expect(screen.getAllByText('收付标志：空白；交易金额：50.00')).toHaveLength(2);
+  expect(importReview).toHaveBeenCalledExactlyOnceWith('a'.repeat(32),'table.csv',{view:'review',page:1},expect.any(AbortSignal));
 });

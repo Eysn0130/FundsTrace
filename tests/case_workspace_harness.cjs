@@ -230,6 +230,13 @@ test('the home summary shows the captured synthetic case and canvas as plain tex
   assert.equal(!!h.element('caseContext').querySelector('script'), false); assert.equal(writes(h), 0);
 });
 
+test('a package without originals says how its original rows open again', async () => {
+  for (const view of ['import', 'export']) {
+    const h = harness(); await h.open(); await h.view(view);
+    assert.match(h.element('caseDetailHelp').textContent, /再次添加相同的原件/, view);
+  }
+});
+
 test('blank case names fail validation without a POST', async () => {
   const h = harness(); await readyCreate(h, '   '); await h.submit();
   assert.equal(h.calls.create.length, 0); assert.equal(h.element('caseError').hidden, false);

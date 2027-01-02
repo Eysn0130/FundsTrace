@@ -1149,11 +1149,17 @@
     if (history.status().busy || gesture || state.graphLoading || !state.caseId || layoutJob || editsBlocked()) {
       syncControls(); return Promise.resolve(false);
     }
+    // A command that takes longer than a moment says that it is running. A quick one shows nothing.
+    const status = $('#canvasCommandStatus');
+    const notice = status && setTimeout(() => {
+      if (isCurrentCase(context)) { status.textContent = `正在处理：${label}…`; status.hidden = false; }
+    }, 800);
     return history.run(label, async () => {
       if (!isCurrentCase(context) || state.screenFailed || state.firstScreen) return;
       await action(context);
       if (isCurrentCase(context)) await waitLayout(context);
-    }).catch(error => { if (isCurrentCase(context)) toast(error.message || '画布操作失败', 'err'); return false; });
+    }).catch(error => { if (isCurrentCase(context)) toast(error.message || '画布操作失败', 'err'); return false; })
+      .finally(() => { if (status) { clearTimeout(notice); status.hidden = true; status.textContent = ''; } });
   }
 
   function track(ids, remove, review) {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ImportJob, RowDirectionPage } from '../../../contracts/api-v1';
+import type { ImportJob, ImportOriginalCell, RowDirectionPage } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 import { Modal } from '../components/Modal';
@@ -70,6 +70,17 @@ export function TableAccountSelect({ value, place, disabled, onChange }: { value
   </select>;
 }
 
+type Written = Readonly<{ party: string; cells: string }>;
+const rowKey = (row: { filename: string; member_path: string; record_no: number }) => `${row.filename}:${row.member_path}:${row.record_no}`;
+/** What the original row writes of the other party, and in the cells that should have given its direction. */
+function written(cells: readonly ImportOriginalCell[]): Written {
+  const of = (...fields: string[]) => cells.filter(cell => cell.fields.some(field => fields.includes(field)));
+  return {
+    party: of('counter_name', 'counter_account', 'counter_card').map(cell => cell.value.trim()).filter(Boolean).join(' '),
+    cells: [...new Set(of('direction', 'income_amt', 'expense_amt', 'amount'))].map(cell => `${cell.header}：${cell.value.trim() || '空白'}`).join('；'),
+  };
+}
+
 /** Every row of the case whose direction its original leaves open, the answered ones included. */
 export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }: {
   client: FundsCaseClientV1; scopeSignal: AbortSignal; onSettled: () => void; onClose: () => void;
@@ -87,6 +98,24 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
     }).catch(reason => { if (!controller.signal.aborted) setError((reason as Error).message); });
     return () => { unlink(); controller.abort(); };
   }, [client, scopeSignal, page, reload]);
+  // The list stands at once. What its originals write beside each row is read after it, one file at a time.
+  const [originals, setOriginals] = useState<Readonly<Record<string, Written>>>({});
+  const place = data ? `${data.page}:${data.items.map(rowKey).join()}` : '';
+  useEffect(() => {
+    if (!data || !client.importReview) return;
+    const controller = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
+    void (async () => {
+      const files = new Map(data.items.filter(row => row.direction === null).map(row => [`${row.source_id}:${row.member_path}`, row]));
+      for (const { source_id, member_path, filename } of files.values()) {
+        const review = await client.importReview!(source_id, member_path, { view: 'review', page: 1 }, controller.signal).catch(() => null);
+        if (controller.signal.aborted) return;
+        if (review?.case_id !== client.binding.caseId || review.source_id !== source_id) continue;
+        const read = review.items.filter(row => row.original?.length).map(row => [rowKey({ ...row, filename }), written(row.original!)] as const);
+        setOriginals(current => ({ ...current, ...Object.fromEntries(read) }));
+      }
+    })();
+    return () => { unlink(); controller.abort(); };
+  }, [client, scopeSignal, place]); // eslint-disable-line react-hooks/exhaustive-deps
   // Answered rows move behind those that wait: what follows them is then this same page, read again.
   const answered = useRef(false);
   const next = () => { if (answered.current) setReload(value => value + 1); else setPage(page + 1); answered.current = false; };
@@ -109,17 +138,18 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
     {error && <div role="alert" className="error-banner">{error}{!data && <button onClick={() => setReload(value => value + 1)}>重新加载</button>}</div>}
     <div className="table-scroll" role="region" tabIndex={0} aria-label="收付方向待定的原行" aria-busy={!data || !!busy}>
       <table className="flow-table"><thead><tr>
-        <th scope="col">来源</th><th scope="col">交易时间</th><th scope="col">摘要</th><th scope="col">原因</th>
+        <th scope="col">来源</th><th scope="col">交易时间</th><th scope="col">对方</th><th scope="col">摘要</th><th scope="col">原因</th>
         <th scope="col" className="align-right">金额</th><th scope="col">收付方向</th>
       </tr></thead><tbody>
         {data?.items.map(row => <tr key={`${row.filename}:${row.member_path}:${row.record_no}`}>
           <td title={row.filename}>{row.filename} · 原始第 {row.source_row} 行</td>
           <td className="mono time-cell">{displayTradeTime(row)}</td>
+          <td className="summary-cell"><span title={originals[rowKey(row)]?.party}>{originals[rowKey(row)] && (originals[rowKey(row)].party || '—')}</span></td>
           <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
-          <td>{row.note}</td>
+          <td>{row.note}{originals[rowKey(row)]?.cells && <small>{originals[rowKey(row)].cells}</small>}</td>
           <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '金额待定' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
           <td><RowDirectionSelect value={row.direction} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerRowDirections}
-            onChange={direction => void choose(row, direction)} /></td>
+            onChange={direction => void choose(row, direction)} />{busy === `${row.source_id}:${row.record_no}` && <small role="status">正在重新核对本文件…</small>}</td>
         </tr>)}
       </tbody></table>
       {!data && !error && <div role="status" className="empty-state"><span className="loading-mark" />正在读取来源记录…</div>}

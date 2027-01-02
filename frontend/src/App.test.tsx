@@ -760,7 +760,7 @@ describe('FundsTrace case workspace', () => {
     await screen.findByText('package.xlsx');
     expect(screen.getByText('工作表「Synthetic sheet」 · 第 6 行')).toBeTruthy();
     expect(screen.getByText('重复记录关联')).toBeTruthy();
-    expect(screen.getByText('案件包携带的来源元数据；包内不含原始上传文件。')).toBeTruthy();
+    expect(screen.getByText('案件包携带的来源元数据；包内不含原始上传文件。再次添加相同的原件后即可查看，不会重复计入。')).toBeTruthy();
     expect(screen.getByText('原始上传文件当前不可用，保留来源元数据。')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /下载原始文件/ })).toBeNull();
     expect(sources).toHaveBeenLastCalledWith('1', '9007199254740993', 2, expect.any(AbortSignal));
