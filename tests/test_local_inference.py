@@ -13,6 +13,7 @@ from app.services.decisions import calibration
 from app.services.decisions.queue import runtime_revision
 from app.services.decisions.review import REVIEW_VERSION
 from app.services.desktop_model_trial import ProviderError
+import test_decision_claims as reviewed
 from test_agent_model import channel, chat, lab, request
 from test_canvas_query import binding, books, desktop, register, send
 from test_decisions_queue import Domain, Runtime, make_queue, receipt, run
@@ -57,6 +58,31 @@ def test_every_split_is_a_start_of_its_own(lab):
         runtime._device = qwen_device.select(ADAPTERS.replace("7250", str(free)))
         revisions[runtime.facts()["offload_layers"]] = runtime_revision(runtime)
     assert list(revisions) == [24, 20, 16, 12, 8] and len(set(revisions.values())) == 5
+
+
+@pytest.mark.parametrize("free,layers", [(7250, 24), (5000, 20), (4400, 16), (3800, 12), (3200, 8)])
+def test_only_the_measured_split_writes_a_review_back(lab, client, make_case, monkeypatch, free, layers):
+    """A review held out at 24 layers opens nothing at another split, however sure the answer: it is a suggestion there."""
+    runtime = lab.runtime()
+
+    def on(free):
+        runtime._device = qwen_device.select(ADAPTERS.replace("7250", str(free)))
+        return calibration._model(runtime._facts(runtime._device), REVIEW_VERSION)
+
+    entry, here = reviewed._unit_entry(model=on(7250), review_threshold=.5), on(free)
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    monkeypatch.setattr(reviewed, "UNIT", (*reviewed.UNIT[:2], here))
+    assert runtime.facts()["offload_layers"] == layers
+    assert calibration.reviews_measured(*reviewed.UNIT) is (layers == 24)
+    decision = reviewed._ask_split(client, make_case, lambda code: reviewed.HELD if code == "C7" else "insufficient", 1.0)
+    assert decision.investigation.choice == "C7"
+    assert (decision.review_gate.passed, decision.review_gate.reason) == (
+        (True, None) if layers == 24 else (False, "review_vote_unmeasured"))
+    assert (decision.payload is not None) is (layers == 24)
+    # Measured on the processor as well: the reviews of a split without its own run go there instead.
+    on_cpu = entry._replace(model=calibration._model(runtime._facts(None), REVIEW_VERSION))
+    monkeypatch.setattr(calibration, "ENTRIES", (on_cpu,))
+    assert runtime._review_device() is None
 
 
 def test_less_free_memory_at_the_start_takes_what_fits(lab, monkeypatch):
