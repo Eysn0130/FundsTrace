@@ -270,15 +270,20 @@ async function loadCases() {
     analysisError('案件读取未完成：' + error.message); clearResults('案件读取未完成', '可重试读取案件');
   }
 }
-const showHeader = stats => { $('#caseStats').textContent = `流水 ${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`; };
+const showHeader = (stats, missing = '') => { $('#caseStats').textContent = `流水 ${sourceSummary(stats)}${missing} · ${count(stats.accounts)} 个账户`; };
 // What is confirmed and what is open takes longer to read than the count, which stands until then. The answer is shown
-// whole: count, sums and split are of one reading.
-async function showSplit(context, request) {
+// whole: count, sums and split are of one reading. Where it fails the count does not stand as if it were confirmed.
+async function showSplit(context, request, counted) {
+  const current = () => isCurrentAnalysis(context) && request === statsRequest;
   try {
     const stats = await getJson(`/api/v1/cases/${encodeURIComponent(context.caseId)}/stats`);
-    if (!stats?.certainty || !isCurrentAnalysis(context) || request !== statsRequest) return;
+    if (!current()) return;
+    if (!stats?.certainty) throw new Error('统计格式不正确');
     currentStats = stats; showHeader(stats); syncResultScope();
-  } catch (_) { /* The count alone stays. */ }
+  } catch (_) {
+    if (!current()) return;
+    showHeader(counted, ' · 待认定部分读取未完成'); $('#statsRetry').hidden = false;
+  }
 }
 async function showStats() {
   if (!caseId) return;
@@ -293,7 +298,7 @@ async function showStats() {
     if (!lastRun && analysisPhase !== 'running' && (empty || shownEmpty)) clearResults(empty ? '当前案件暂无已导入流水' : '尚未运行分析');
     shownEmpty = empty;
     syncResultScope();
-    if (!stats.certainty && !empty) void showSplit(context, request);
+    if (!stats.certainty && !empty) void showSplit(context, request, stats);
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncResultScope();
@@ -519,7 +524,7 @@ function hopChecks(item) {
   }).join('');
 }
 function detailTable(rows) {
-  return `<table class="analysis-table workbench-table mini"><thead><tr>${['时间', '付款方', '收款方', '金额', '余额', '摘要'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><td class="nowrap">${esc(FundsTime.text(row))}</td><td>${esc(row.payer_name || '')}<br><span class="mono">${esc(row.payer_display_account || row.payer_account)}</span></td><td>${esc(row.payee_name || '')}<br><span class="mono">${esc(row.payee_display_account || row.payee_account)}</span></td><td class="amt">${money(row.amount, row.currency)}</td><td class="amt">${row.balance != null ? money(row.balance, row.currency) : '—'}</td><td>${esc(row.summary || '')}</td></tr>`).join('')}</tbody></table>`;
+  return `<table class="analysis-table workbench-table mini"><thead><tr>${['时间', '付款方', '收款方', '金额', '余额', '摘要'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><td class="nowrap">${esc(FundsTime.text(row))}</td><td>${esc(row.payer_name || '')}<br><span class="mono">${esc(row.payer_display_account || row.payer_account)}</span></td><td>${esc(row.payee_name || '')}<br><span class="mono">${esc(row.payee_display_account || row.payee_account)}</span></td><td class="amt">${money(row.amount, row.currency)}${row.undecided ? '<span class="hint">待认定</span>' : ''}</td><td class="amt">${row.balance != null ? money(row.balance, row.currency) : '—'}</td><td>${esc(row.summary || '')}</td></tr>`).join('')}</tbody></table>`;
 }
 async function toggleAnalysisDetail(button) {
   if (button.disabled || analysisBusy() || confirmation || !lastRun || !isCurrentAnalysis(lastRun) || analysisPhase !== 'done') return;
