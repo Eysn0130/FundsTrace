@@ -1394,7 +1394,7 @@ def _told_of(sign, says, text):
     if table_structure_reading.reversal_words() and sign.charge_of_reversal(text):
         # A mapped fee has its own single warning. Unmapped cells still go through _told.
         return False
-    return says(text) or _of_else(sign, text)
+    return says(text) or _of_else(sign, text) or table_structure_reading.reversal_words() and sign.withdrawn_order(text)
 
 
 def _said(sign, heading, text):

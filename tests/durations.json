@@ -592,6 +592,7 @@
 "tests/test_rule_path_census.py": 1.3,
 "tests/test_runtime.py": 0.8,
 "tests/test_runtime_archive.py": 0.0,
+"tests/test_same_figures_everywhere.py": 200.0,
 "tests/test_same_ledger_repeat.py": 6.5,
 "tests/test_same_pair_reversal_marks.py": 10.6,
 "tests/test_same_pair_review_fixes.py": 10.5,
