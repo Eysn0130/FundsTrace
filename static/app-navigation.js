@@ -248,7 +248,7 @@
   function show(next,{tableQuery='refresh'}={}) {
     if (!['home','cases','accounts','analysis'].includes(next) && !extraPages.has(next)) return false;
     if (page === 'cases' && next !== page) closePanelImports();
-    if (next !== page && page === 'home') window.FundsWorkspaceSession.capture();
+    if (next !== page && page === 'home') { window.FundsWorkspaceSession.capture(); window.FundsCanvasDrafts?.save(); }
     const returning = page !== 'home' && next === 'home';
     if (next === 'cases' || next === 'accounts') surface=next;
     prepareSurface(next);
