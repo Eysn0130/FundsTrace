@@ -21,9 +21,11 @@ def _without(clocks, word):
     ("业务时刻", ["-"] * 6, "系统时刻", SYSTEM, NONE),
     ("业务时刻", OWN, "系统时刻", _without(SYSTEM, "-"), NONE),
     ("交易时间", ["-"] * 6, "系统时刻", SYSTEM, NONE),
+    # A clock of other work that no row writes is like an empty column.
+    *((heading, OWN, beside, ["-"] * 6, OWN) for heading, beside in (("业务时刻", "系统时刻"), ("业务时刻", "记账时刻"), ("交易时刻", "系统时刻"))),
     # The only clock of the table stays its clock. The row that leaves it out keeps its day.
     *((heading, _without(OWN, word), "备注", ["货款"] * 6, _without(OWN, "00:00:00"))
-      for heading, word in (("业务时刻", ""), ("业务时刻", "-"), ("交易时刻", "-"))),
+      for heading, word in (("业务时刻", ""), ("交易时刻", "-"), *(("业务时刻", word) for word in ("-", "无", "NULL", r"\N")))),
     ("交易时刻", _without(OWN, "-"), "系统时刻", SYSTEM, _without(OWN, "00:00:00")),
     # An empty column writes no clock, so that the table has one.
     ("业务时刻", [""] * 6, "系统时刻", SYSTEM, SYSTEM)])

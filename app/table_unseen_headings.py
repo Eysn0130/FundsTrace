@@ -499,8 +499,8 @@ def _clock_columns(parser, rows, headers, found, *, hours=(), unsaid=False):
 
     Figures alone never make one: 100000.00 is 10:00:00 as a workbook may write it, and a credit line. Their heading
     must name a time, or another cell of the column write its clock with a colon. A column read as anything but a time
-    is none. With ``unsaid`` a cell that says there is no clock (-, 无) counts as an empty one, and a column of such cells
-    alone is one of clocks where its heading names one."""
+    is none. With ``unsaid`` a cell that says there is no clock (-, 无) counts as an empty one. A column of such cells
+    alone is one of clocks where its heading names the payment's own (业务时刻); of any other it is like an empty one."""
     placed = {item["index"] for field, items in found.items() if field not in ("trade_time", "time_part") for item in items if "index" in item}
     clocks = []
     for index, header in enumerate(headers):
@@ -508,7 +508,7 @@ def _clock_columns(parser, rows, headers, found, *, hours=(), unsaid=False):
             continue
         texts = [text for row in rows if row and index < len(row) and (text := parser._text(row[index]).strip())
                  and not (unsaid and _NO_CLOCK.fullmatch(text))]
-        if unsaid and not texts and _NAMES_CLOCK.search(parser._norm(parser._text(header))) and any(
+        if unsaid and not texts and _NAMES_CLOCK.search(name := parser._norm(parser._text(header))) and _CLOCK_OF_THE_PAYMENT.search(name) and any(
                 row and index < len(row) and parser._text(row[index]).strip() for row in rows):
             clocks.append(index)
         if not texts or not all(_COLON_CLOCK.fullmatch(parser._plain_stamp(text)) or _bare_clock(parser, text)
@@ -642,8 +642,6 @@ def pair_clock(parser, headers, profile, found, region_rows, dated):
     if len(clocks) != 1:
         return
     [clock] = clocks
-    if any(re.fullmatch(r"\\N", parser._text(row[clock]).strip(), re.I) for row in rows if row and clock < len(row)):
-        return  # As a clock this cell would withhold its row.
     if any(item["index"] != clock for item in found.get("time_part", ())):
         return  # Another column is read as a clock too: where the two contradict each other the row waits.
     own = next((item for field in ("trade_time", "time_part") for item in found.get(field, ()) if item["index"] == clock), {})
