@@ -222,7 +222,9 @@ def test_the_order_is_read_from_the_rules_own_times_first():
     assert _counts(value_places(backward, 4), "hit1_earlier", "hit1_later") == (0, 3)
     # Rows the rules give no time, among times that run one way without a tie, keep their place between them.
     some = table._replace(postings={row: posting(50 - row) for row in table.rows[:4]})
-    assert _counts(value_places(some, 4), "hit1_earlier", "hit1_later", "hit1_untimed") == (0, 3, 0)
+    assert _counts(value_places(some, 3), "hit1_earlier", "hit1_later", "hit1_untimed") == (3, 0, 0)
+    # Of the three numbers of column 4 only one has a time: too few for an order.
+    assert "时间先后不明" in value_places(some, 4).text
 
 
 # --- rows of one time ---------------------------------------------------------------------------------------------
@@ -242,19 +244,19 @@ def test_rows_of_one_day_are_neither_earlier_nor_later(days, inside):
     found = value_places(_days(days, numbers, related), 4)
     newest = days[0] > days[-1]
     assert _counts(found, "hit1_earlier", "hit1_later", "hit1_tied") == (0 if newest else 1, 1 if newest else 0, 1)
-    assert "同一时刻别行1（2个号码）" in found.text
+    assert "同一天别行1（2个号码）" in found.text
     # From the other side, and for a number repeated within its own column.
     own = value_places(_days(days, numbers, related), 3)
     assert _counts(own, "hit1_earlier", "hit1_later", "hit1_tied") == (1 if newest else 0, 0 if newest else 1, 1)
     twice = value_places(_days(days, [None] * 6, [OWN[0], OWN[0], None, OWN[1], None, None]), 4)
-    assert _counts(twice, "own_earlier", "own_tied", "nowhere_else") == (0, 2, 1) and "同一时刻别行2" in twice.text
+    assert _counts(twice, "own_earlier", "own_tied", "nowhere_else") == (0, 2, 1) and "同一天别行2" in twice.text
 
 
 def test_a_hit_in_the_row_itself_is_no_hit_at_the_same_time():
     same_day = ["2026-01-01"] * 6
     beside = value_places(_days(same_day, OWN, OWN), 4)
     assert _counts(beside, "hit1_same", "hit1_earlier", "hit1_later", "hit1_tied") == (6, 0, 0, 0)
-    assert "同一时刻" not in beside.text
+    assert "同一" not in beside.text
 
 
 @pytest.mark.parametrize("days", [("2026-01-02",) * 4 + ("2026-01-01",) * 4, ("2026-01-01",) * 4 + ("2026-01-02",) * 4])
@@ -267,7 +269,7 @@ def test_steps_within_one_day_are_counted_apart_in_the_order_of_the_file(days):
         # One step leads from day to day and it rises by time, whichever day the file writes first.
         assert _counts(found, "steps", "greater", "smaller", "tied_steps") == (1, 1, 0, 6)
         assert _counts(found, "tied_by_one", "tied_down_by_one") == ((6, 0) if rising else (0, 6))
-        assert "同一时刻内另6步按行序" in found.text
+        assert "同一天内另6步按行序" in found.text
 
 
 def test_a_counter_of_each_teller_within_one_day_is_found():
@@ -364,3 +366,86 @@ def test_the_group_that_explains_most_steps_comes_first():
     table = region("m", 1, {1: "号", 2: "柜员", 3: "半"}, rows)
     found = number_run(table, 1)
     assert _counts(found, "group1_column", "group1_by_one", "group2_column", "group2_by_one") == (2, 38, 3, 22)
+
+
+# --- how much the times tell --------------------------------------------------------------------------------------
+
+def _stamps(written, clocks=None, *, decided=None, numbers=OWN, related=ORIGINAL, heading="柜员"):
+    """`_table` with the times as they are written and, in column 5, their clocks."""
+    table = _table(numbers, related, headings={**HEADINGS, 5: heading},
+                   decided={1: "trade_time", 2: "amount", **(decided or {})})
+    return table._replace(cells={**table.cells, 1: tuple(written), 5: tuple(clocks or [None] * 6)})
+
+
+def test_rows_placed_by_the_file_are_numbered_and_few_times_give_no_order():
+    newest = [f"2026-01-01 10:0{9 - index}:00" for index in range(6)]
+    some = _stamps([*newest[:4], None, None])
+    assert "先后按各行时间（2行无时间，按行序）；" in value_places(some, 3).text
+    assert "按时间由旧到新（本表由新到旧，已倒读，2行无时间，按行序）相邻5步" in number_run(some, 3).text
+    # Three compared numbers, one of them with a time: no order is claimed, and the rows go by the file.
+    few = value_places(_stamps([None, None, None, newest[3], None, newest[5]], related=[OWN[1]] * 3 + [None] * 3), 4)
+    assert "先后按行序（时间先后不明，4行无时间）" in few.text and few.numbers["undated"] == 4
+    run = number_run(_stamps([*newest[:2], None, None, None, None]), 3)
+    assert "按行序（时间先后不明，4行无时间）相邻5步" in run.text and "newest_first" not in run.numbers
+    # Half of them is enough.
+    assert "先后按各行时间" in value_places(_stamps([*newest[:3], None, None, None]), 3).text
+    # Where times repeat, a row without one has no place.
+    tied = value_places(_stamps(["2026-01-01"] * 4 + [None] * 2), 3)
+    assert "先后按各行时间（2行无时间，不比先后）" in tied.text
+
+
+def test_the_column_itself_tells_repeats_whose_order_is_not_known():
+    days = ["2026-01-01", "2026-01-01", "2026-01-02", "2026-01-02", None, None]
+    found = value_places(_stamps(days, related=[OWN[0], None, OWN[4], None, OWN[0], None]), 4)
+    assert _counts(found, "own_earlier", "own_tied", "own_untimed", "nowhere_else") == (0, 0, 2, 0)
+    assert "本列较早行已有0、时间不明2，" in found.text
+
+
+@pytest.mark.parametrize("written,said", [
+    ("2026-01-01", "同一天"), ("2026-01-01 10:05", "同一分钟"), ("2026-01-01 10:05:07", "同一时刻"),
+    ("20260101100507", "同一时刻"), ("2026-01-01 00:00:00", "同一天")])
+def test_rows_of_one_time_are_named_as_exactly_as_the_times_are_written(written, said):
+    table = _stamps([written] * 6)
+    assert f"、{said}别行3（3个号码）" in value_places(table, 4).text
+    assert f"；{said}内另5步按行序" in number_run(table, 3).text
+
+
+def test_a_clock_column_the_rules_read_with_the_date_gives_the_time():
+    day, clocks = ["2026-01-01"] * 6, [f"10:0{index}:00" for index in range(6)]
+    for texts in (clocks, [clock.replace(":", "") for clock in clocks], [clock[:5] for clock in clocks]):
+        read = value_places(_stamps(day, texts, decided={5: "time_part"}), 4)
+        assert _counts(read, "hit1_earlier", "hit1_later", "hit1_tied") == (3, 0, 0) and "未读" not in read.text
+    short = value_places(_stamps(day, ["10:05"] * 6, decided={5: "time_part"}), 4)
+    assert "同一分钟别行3" in short.text
+    # The date's own clock holds where the cell writes one.
+    both = value_places(_stamps([f"2026-01-01 09:0{9 - index}:00" for index in range(6)], clocks,
+                                decided={5: "time_part"}), 4)
+    assert _counts(both, "hit1_earlier", "hit1_later") == (0, 3)
+
+
+@pytest.mark.parametrize("texts,decided,heading,said", [
+    ([f"10:0{index}:00" for index in range(6)], {}, "柜员", True),
+    ([f"100{index}00" for index in range(6)], {}, "交易时刻", True),
+    ([f"100{index}00" for index in range(6)], {}, "柜员", False),
+    (["T1"] * 6, {}, "交易时刻", False), ([None] * 6, {}, "交易时刻", False),
+    # Two date columns: the rules' reading of the clock belongs to neither for certain.
+    ([f"10:0{index}:00" for index in range(6)], {5: "time_part", 6: "trade_time"}, "柜员", True)])
+def test_a_clock_column_the_rules_did_not_read_with_the_date_is_told(texts, decided, heading, said):
+    table = _stamps(["2026-01-01"] * 6, texts, decided=decided, heading=heading)
+    for found in (value_places(table, 4), number_run(table, 3)):
+        assert ("分列的时刻未读" in found.text) is said and "10:0" not in found.text
+    clocked = _stamps([f"2026-01-01 10:0{index}:00" for index in range(6)], texts, decided={}, heading=heading)
+    assert "未读" not in value_places(clocked, 4).text
+
+
+def test_repeats_expected_by_chance_within_the_column_are_told():
+    draw = random.Random(11)
+    numbers = [f"{draw.randrange(10 ** 6):06d}" for _row in range(20_000)]
+    found = value_places(region("m", 1, {1: "甲"}, [(row + 2, {1: text}) for row, text in enumerate(numbers)]), 1)
+    chance = found.numbers["own_by_chance"]
+    assert 150 < chance < 220 and abs(found.numbers["own_earlier"] - chance) < 60
+    assert f"（按位数偶然约{chance}个重复）" in found.text
+    # One number in every row is no repeat by chance, and long numbers meet by none.
+    for column in (["483921"] * 2000, [str(10 ** 15 + row) for row in range(2000)]):
+        table = region("m", 1, {1: "甲"}, [(row + 2, {1: text}) for row, text in enumerate(column)])
+        assert value_places(table, 1).numbers["own_by_chance"] == 0 and "偶然" not in value_places(table, 1).text
