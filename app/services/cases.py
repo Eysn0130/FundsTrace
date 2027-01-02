@@ -57,7 +57,7 @@ _COUNTS = {}
 
 
 def undecided_rows(case_id):
-    """The case's original rows that count nowhere because their direction is open: how many and what amount, by currency."""
+    """The case's original rows that count nowhere because their direction, or whether they count, is open: how many and what amount, by currency."""
     from app import source_ledger
     return source_ledger.open_row_totals(source_ledger.open_rows(case_id))
 
@@ -264,7 +264,7 @@ def stats(case_id):
                 "tmin": bounds["tmin"], "tmax": bounds["tmax"], "time_basis": bounds["time_basis"],
                 "currency_counts": currency_counts,
                 "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
-                "answered_rows": len(source_ledger.answered_rows(cid)), "currency_files": assumed_currency.file_counts(cid),
+                "answered_rows": len(source_ledger.answered_rows(cid)), "counted_rows": len(source_ledger.counted_rows(cid)), "currency_files": assumed_currency.file_counts(cid),
                 "unjudged_files": waiting,
                 # Payments that no file states have no second print to be compared with; their case waits all the same
                 # to be derived after an update, and the page reads it again then.

@@ -7696,7 +7696,7 @@ function sameSideDotEdgeHits(edges, pending, nodes) {
 /* Relations holding a row whose registered question (which way it moved, whether
  * it moved at all) neither the rules nor the decision channel (2+1) answered,
  * counted or not: the yellow dot opens that row's detail, whose note names the
- * original cells and why. No user direction choice is offered (ruling of 2026-12-04). */
+ * original cells and why, and takes the user's answer (``rowQuestionMarkup``). */
 function directionQuestionDotHits(edges) {
   const hits = new Map();
   for (const edge of edges || []) {
@@ -10066,7 +10066,8 @@ function renderCtxRows(rows, picked) {
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
     const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
       user_word: '据您指定', balances: '据余额', amount_sign: '据金额正负' }[fields.book_direction_basis];
-    const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
+    const provisional = direction ? '' : { in: '入账', out: '出账' }[fields.provisional_direction];
+    const directionBasis = direction && basis || provisional ? `<span class="context-ownership">${provisional ? '待认定' : basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
@@ -10078,7 +10079,7 @@ function renderCtxRows(rows, picked) {
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
-      <td>${text(direction)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
+      <td>${text(direction || provisional)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
@@ -10146,7 +10147,8 @@ async function openContextRecord(id, button) {
     const check = record.model_check?.domain === 'trace' ? record.model_check : null;
     $('#ctxDetailContent').innerHTML = rowDescription
       + (check ? '<p class="context-check" id="ctxRecordCheck" role="status"></p>' : '') + fieldReview + raw
-      + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
+      + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + rowQuestionMarkup(record.question) + candidates;
+    bindRowQuestion(selection, record.question, current);
     if (check) watchContextCheck(selection, check, detail);
     if (fieldOriginal && !written) bindContextFieldReview(selection, detail, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
@@ -10155,6 +10157,58 @@ async function openContextRecord(id, button) {
     });
   } catch (error) {
     if (current()) $('#ctxDetailContent').textContent = error.message || '原始记录暂不可用';
+  }
+}
+
+/* The answer a counted row takes: which way it moved, or whether it counts. It is given at the row that asks, which
+ * may be another one of the same table, and holds for every row that goes by it, in that row's currency alone. */
+const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' } };
+
+function rowQuestionMarkup(question) {
+  const names = ROW_ANSWERS[question?.field];
+  if (!names) return '';
+  const unit = question.currency ? `${question.currency} 记录` : '', name = `原第 ${question.source_row} 行${unit ? ` · ${unit}` : ''}${names.title}`;
+  const covers = question.covers ? `，同表另有 ${fmtCount(question.covers)} 行${unit ? ` ${unit}` : ''}随本行认定` : '';
+  const standing = question.value == null && names[question.counted_as] ? `暂按${names[question.counted_as]}计入` : '';
+  return `<section class="context-compare" aria-label="${esc(names.title)}认定">
+    <label>${esc(name)} <select id="ctxRowAnswer"><option value="">待定</option>
+      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value])}</option>`).join('')}</select></label>
+    <p id="ctxRowAnswerStatus" role="status">${esc((standing + covers).replace(/^，/, ''))}</p></section>`;
+}
+
+function bindRowQuestion(selection, question, current) {
+  const choice = $('#ctxRowAnswer');
+  if (!choice) return;
+  choice.onchange = () => { if (current()) void answerRowQuestion(selection, question, choice); };
+}
+
+async function answerRowQuestion(selection, question, choice) {
+  const context = selection.context, operation = beginMirrorSubmission(selection, context);
+  if (!operation) { choice.value = question.value ?? ''; return; }
+  const imports = `/api/v1/cases/${encodeURIComponent(context.caseId)}/imports/`, status = $('#ctxRowAnswerStatus'), before = status.textContent;
+  let answered = false;
+  choice.disabled = true;
+  status.textContent = '正在按所选认定重新入账…';
+  try {
+    const started = await api(`${imports}${question.source_id}/answers`, { method: 'POST', ...jsonOpts({ answers: [
+      { member_path: question.member_path, source_row: question.source_row, field: question.field, value: choice.value || null }] }) });
+    for (let delay = 150; ; delay = Math.min(delay * 1.5, 2000)) {
+      const job = await api(imports + started.import_id);
+      if (job.stage === 'done') break;
+      if (job.stage === 'error') throw Object.assign(new Error(job.error || '认定未能写入，原记录未改动'), { status: 409 });
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    answered = true;
+    if (!operation.canRefresh()) return;
+    // The record may have turned round: the picture and its lists are read anew, and this card belongs to the old one.
+    if (operation.current()) closeContext();
+    await loadGraph(true, context);
+    await refreshMirrorRows(context);
+  } catch (error) {
+    if (operation.current() && choice.isConnected) { choice.disabled = false; choice.value = question.value ?? ''; status.textContent = before; }
+    failedMirrorAnswer(operation, error, answered);
+  } finally {
+    operation.release();
   }
 }
 

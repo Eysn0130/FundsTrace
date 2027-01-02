@@ -224,6 +224,8 @@ class CaseStats(ContractModel):
     undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
     # The rows the user gave a direction.
     answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
+    # Rows that count while their direction, or whether they count, is asked.
+    counted_rows: int = Field(default=0, exclude_if=lambda count: not count)
     # The accounts of files that ask for the currency of their rows, and those the user answered for.
     currency_files: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
     # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
@@ -1041,6 +1043,25 @@ class RowDirection(ContractModel):
     direction: Literal["in", "out"] | None
 
 
+class RowStatusChoice(ContractModel):
+    """Whether a row counts, as the user says; ``value`` null where the row asks. ``against``: what the original, as it is
+    read now, says otherwise. ``reason``: why the row asks."""
+    value: Literal["counted", "not_counted"] | None
+    candidates: list[Literal["counted", "not_counted"]]
+    against: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class RowParty(ContractModel):
+    account: str
+    name: str
+
+
+class RowCell(ContractModel):
+    heading: str
+    raw: str
+
+
 class RowDirectionItem(ContractModel):
     source_id: str
     record_no: int
@@ -1053,10 +1074,18 @@ class RowDirectionItem(ContractModel):
     summary: str
     note: str
     direction: Literal["in", "out"] | None
+    # Who the original names on the other side, and its cells the question rests on.
+    party: RowParty
+    cells: list[RowCell]
+    # Where the original leaves open whether the row counts, and not its direction.
+    row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    # How a row counts while it is asked about, and how many more rows of its table go by the answer.
+    counted_as: Literal["in", "out"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    covers: int = Field(default=0, exclude_if=lambda value: not value)
 
 
 class RowDirectionPage(ContractModel):
-    """The rows whose direction their original leaves open, the ones the user answered among them."""
+    """The rows whose direction their original leaves open, or whether they count, the ones given a direction among them."""
     case_id: Identifier
     page: int
     page_size: int
@@ -2035,6 +2064,7 @@ class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
     row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
     table_account: TableAccountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):

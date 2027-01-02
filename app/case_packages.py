@@ -2301,7 +2301,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
                     or disposition == "non_transaction" and reason not in (
                         "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
                         table_import.table_amount_sign.PAIRED, table_import.table_status.LIMIT_CHANGE,
-                        table_import.table_status.INSTRUCTION,
+                        table_import.table_status.INSTRUCTION, table_import.table_status.LEFT_OUT,
                         table_import.table_structure_reading.FOOTER_REASON,
                         table_import.table_structure_reading.TOTAL_REASON,
                         table_import.table_structure_reading.SUMMARY_ROW_REASON,
