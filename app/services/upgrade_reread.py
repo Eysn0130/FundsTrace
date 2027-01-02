@@ -469,6 +469,8 @@ from .cases import ServiceError
 #      where the steps before and after it close only against its flag.
 #      It reads 操作时间 beside 交易日期 where every row proves it, and names the
 #      clocks that stay open.
+#      A long table in an archive is read as a short one: rows already read can
+#      still be looked back at (read_rows.py).
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

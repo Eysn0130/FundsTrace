@@ -32,6 +32,7 @@ import zipfile
 from .importer import (ENDPOINT_ACCOUNT_SYNONYMS, EXPANDED_NEAR_SYNONYMS, EXPANDED_PLAIN_SYNONYMS, FIELD_SYNONYMS, LATE_SYNONYMS, LATER_SYNONYMS, NEAR_SYNONYMS, ORIGINAL_AMOUNT_SYNONYMS, OWN_IDENTITY_SYNONYMS, PLAIN_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import counterparty, direction_legend, direction_totals, import_progress, money, party_sides
+from .read_rows import ReadRows
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, DEPOSIT_WITHDRAWAL, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -6505,7 +6506,7 @@ def _explained_beside(row, candidates, balance, ledger, rows):
 def _settle_balance_questions(rows, headers, checks, records, start, pool):
     """Only a complete day of usable postings can explain a repeated balance.
 
-    Work by table, ledger and currency. Once a source has released a needed row,
+    Work by table, ledger and currency. Where a source read before structure v39 has released a needed row,
     or the day exceeds the evidence limit, leave the question for review.
     """
     by_line = {records[i]["source_row"]: records[i] for i in range(start, len(records))}
@@ -21723,6 +21724,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # continue it: a later page reprinting it continues it again.
         statement_own = own_account
         spent, spent_rows = None, deque()
+        # A long table is read as a short one: a row let go can still be read where a later row asks for it.
+        keeps_rows = releases_rows and table_structure_reading.payment_time_first()
+        if keeps_rows:
+            raw_rows = ReadRows(raw_rows)
+            if not open_lines:
+                sheet["rows"] = raw_rows
         second_parts, second_heads, printed_again, stands_beside = {}, frozenset(), frozenset(), {}
         # The columns that tell whether a payment went through, those of them whose word a later heading lost, and what
         # the counted rows write there.
@@ -21782,7 +21789,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if spent and document["header_rows"][-1:] != [spent]:
                     spent_rows.append(spent)
                     if len(spent_rows) > _PAGE_GAP:
-                        raw_rows[spent_rows.popleft() - 1] = None
+                        if keeps_rows:
+                            raw_rows.let_go(spent_rows.popleft() - 1)
+                        else:
+                            raw_rows[spent_rows.popleft() - 1] = None
                 spent = index
             if header_no is not None and index == header_no + 1:
                 region_header, since_header = [_text(cell) for cell in row], []
