@@ -228,3 +228,25 @@ def test_path_searches_and_the_playback_say_so_while_the_books_are_not_compared(
     _stop(monkeypatch, copied, "failed")
     assert analysis_snapshot.revision(copied) == revision
     assert said() == [NOTE, NOTE, "failed", "failed"]
+
+
+def test_the_analysis_page_is_told_while_the_books_are_not_compared(client, copied, monkeypatch):
+    def told():
+        header = client.get("/api/stats", params={"case_id": copied}).raise_for_status().json()
+        run = client.post("/api/analysis/run", json={"case_id": copied, "params": {}}).raise_for_status().json()
+        return header, run["source_snapshot"]
+
+    header, run = before = told()
+    assert header["flows"] == run["flows"] == 62 and "certainty" not in header and run["certainty"]["state"] == "settled"
+    with monkeypatch.context() as patch:
+        _stop(patch, copied, "pending", lambda: register(client, copied, FILES["card"]))
+        for why, state in (("pending", "pending"), ("memory", "failed"), ("failed", "failed")):
+            if why != "pending":
+                _stop(patch, copied, why)
+            header, run = told()
+            assert header["flows"] == run["flows"] > 62
+            assert header["certainty"] == run["certainty"] == {"state": state, "confirmed": None, "open": None}
+    _compared()
+    header, run = told()
+    assert (header["flows"], header["amount_totals"]) == (before[0]["flows"], before[0]["amount_totals"])
+    assert "certainty" not in header and run["certainty"] == before[1]["certainty"]

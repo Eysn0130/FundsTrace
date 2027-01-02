@@ -15,6 +15,8 @@ const sourceSummary = stats => {
     ...(sure ? [open.cnt ? `待认定 ${count(open.cnt)} 笔` : '金额待认定', ...amountSummary(open.amount_totals)] : []),
     ...(state === 'settled' ? [] : ['待重新核对'])].join(' · ');
 };
+// A run keeps the state it was calculated in, in the words of the path search and the report.
+const unsettledNote = result => (result?.source_snapshot?.certainty?.state ?? 'settled') === 'settled' ? '' : '各份流水的比对没有完成，笔数和金额尚未确认。';
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
 const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
 // Possible same payments a finding still counts apart; nothing when none is open.
@@ -421,7 +423,7 @@ function renderResultCategory(name) {
   $('#results').dataset.algorithm = name;
   const res = renderedResults, value = res[name];
   const subjects = res.subjects?.length && name !== 'paths' ? ` · 对象：${esc((res.display_subjects || res.subjects).join('、'))}` : '';
-  $('#analysisScopeNote').textContent = `${name === 'paths' ? '按交易段累加，非去重本金。' : ''}`;
+  $('#analysisScopeNote').textContent = `${name === 'paths' ? '按交易段累加，非去重本金。' : ''}${unsettledNote(res)}`;
   let content = '';
   const dateOnly = value.date_only_observations || 0, lacking = (value.unassessed_observations || 0) - dateOnly;
   const deferredNote = (dateOnly ? `${count(dateOnly)} 条流水只写日期或零点，未参与按时刻的分析。` : '')

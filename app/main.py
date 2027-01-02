@@ -265,7 +265,7 @@ def case_totals(case_id):
 
 
 def _stats(case_id):
-    from . import analysis_snapshot, event_resolution, funds_projection
+    from . import analysis_snapshot, confirmed_totals, event_resolution, funds_projection
     from .services import book_scope
     if books := book_scope.active:
         books.require_projection(case_id)
@@ -286,6 +286,8 @@ def _stats(case_id):
         result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
     result["funds"] = funds
     result["amount_totals"] = fields["amount_totals"]
+    if (state := confirmed_totals.state(case_id)) != "settled":
+        result["certainty"] = confirmed_totals.split(state, fields, {})  # copies of one book may count twice
     result["statistics_policy"] = funds_projection.SELECTION_POLICY
     from . import source_ledger
     result["source_ledger"] = source_ledger.summary(case_id)

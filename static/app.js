@@ -746,17 +746,19 @@ async function refreshStats() {
     return true;
   }
   state.stats = stats;
-  noteDataRevision(stats.analysis_revision);
+  noteDataRevision(stats.analysis_revision, (stats.certainty?.state ?? 'settled') === 'settled');
   updateHeader();
 }
 // Every other page keeps what it read until the case changes. An answer on the canvas, a withdrawal or a decision made
 // in the background all show as a later revision here. An import has announced itself already, but not at which
-// revision the pages read after it: they are told again.
-function noteDataRevision(revision) {
+// revision the pages read after it: they are told again. So they are once copied books are compared, which may end
+// without a finding and at the same revision: their figures are marked until then.
+function noteDataRevision(revision, settled) {
   if (!revision) return;
   const seen = state.dataRevision;
-  state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision };
-  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration && seen.revision !== revision) {
+  state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision, settled };
+  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration
+      && (seen.revision !== revision || seen.settled !== settled)) {
     window.FundsAppNavigation?.invalidateCaseData?.();
   }
 }
