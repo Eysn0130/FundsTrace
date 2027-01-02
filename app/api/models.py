@@ -234,6 +234,8 @@ class CaseStats(ContractModel):
     currency_files: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
     # The payments two prints date a day apart whose day is asked, and those the user gave one.
     date_rows: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
+    # What the originals ask of a whole table, as of its unit, and what the user said of one.
+    table_questions: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
     # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
     # file with payments while their books are being compared or could not be.
     unjudged_files: int = Field(default=0, exclude_if=lambda count: not count)
@@ -1158,6 +1160,38 @@ class DateQuestion(ContractModel):
 class DateQuestionList(ContractModel):
     case_id: Identifier
     items: list[DateQuestion]
+
+
+class TableQuestionRow(ContractModel):
+    source_row: int
+    trade_time: str | None
+    amount: Amount | None
+    # The amount cell as the original writes it, of a row that does not count yet.
+    printed: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    currency: str
+
+
+class TableQuestion(ContractModel):
+    """What an original asks of a table, or the user said of it: the row an answer names, why it is asked, and the first of
+    the ``count`` rows it is about, as they count now."""
+    source_id: str
+    filename: str
+    member_path: str
+    sheet: str
+    source_row: int
+    field: Literal["unit", "orientation"]
+    reason: str
+    cells: list[RowCell]
+    candidates: list[str]
+    value: str | None
+    answerable: bool
+    count: int
+    rows: list[TableQuestionRow]
+
+
+class TableQuestionList(ContractModel):
+    case_id: Identifier
+    items: list[TableQuestion]
 
 
 class ImportAnswer(ContractModel):

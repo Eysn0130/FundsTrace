@@ -250,7 +250,7 @@ def stats(case_id):
         row = rows[0]
         row["flows"] = fields["cnt"]
         from app import source_ledger
-        from . import upgrade_reread
+        from . import table_questions, upgrade_reread
         row["source_ledger"] = source_ledger.summary(cid)
         row["accounts"] = account_count(cid)
         coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
@@ -264,7 +264,7 @@ def stats(case_id):
                 "tmin": bounds["tmin"], "tmax": bounds["tmax"], "time_basis": bounds["time_basis"],
                 "currency_counts": currency_counts,
                 "undecided_groups": undecided_groups(cid), "undecided_rows": undecided_rows(cid),
-                "answered_rows": len(source_ledger.answered_rows(cid)), "counted_rows": len(source_ledger.counted_rows(cid)), "currency_files": assumed_currency.file_counts(cid), "date_rows": posting_days.counts(cid),
+                "answered_rows": len(source_ledger.answered_rows(cid)), "counted_rows": len(source_ledger.counted_rows(cid)), "currency_files": assumed_currency.file_counts(cid), "date_rows": posting_days.counts(cid), "table_questions": table_questions.counts(cid),
                 "unjudged_files": waiting,
                 # Payments that no file states have no second print to be compared with; their case waits all the same
                 # to be derived after an update, and the page reads it again then.

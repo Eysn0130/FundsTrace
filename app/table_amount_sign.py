@@ -1888,6 +1888,14 @@ def of_table(asked, header):
 
 
 TWO_ENDED_REASON = "两端式表的负数没有本方一侧作参照，收付方向原据不足"
+# What such a row says once the user told which way the payments with a minus moved.
+TOLD_ORDERS = {"as_listed": "负号按你的认定：仍由原列付款方付给收款方", "reversed": "负号按你的认定：由原列收款方付给付款方"}
+
+
+def asks_order(details):
+    """Whether a row between a named payer and payee leaves open which of them paid."""
+    raw = (details or {}).get(QUESTION)
+    return bool(raw) and valid_question(raw) and json.loads(raw)["field"] == "orientation"
 
 
 def question(candidates, cells, reason, field="direction", table=None):
