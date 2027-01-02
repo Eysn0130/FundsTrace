@@ -294,8 +294,9 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((UNKNOWN, UNKNOWN, "合成丁"))], 2, 1),
     # The receipt names a number nobody explains, the payment the receipt's account.
     ([("10:00:00", "出", B, "300.00")], [_book(B, "", ("10:00:02", "进", "7000000000000", "300.00"))], [], 2, 1),
-    # The receipt names another payer; the amounts differ; both are payments. A receipt later that day waits too (v64).
-    ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "进", D, "300.00"))], [], 2, 0),
+    # The receipt names a number nothing here explains either, two seconds later: it may be another of A's (v96).
+    ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "进", D, "300.00"))], [], 2, 1),
+    # The amounts differ; both are payments. A receipt later that day waits too (v64).
     ([TO_UNKNOWN], [_book(B, "", (*GOT[:3], "300.01"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "出", A, "300.00"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 1),
