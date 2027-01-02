@@ -417,7 +417,7 @@ def main():
 
 
 def knowledge_child(argv):
-    """A frozen backend also runs its isolated workers (knowledge base, PDF text), which read no bootstrap."""
+    """A frozen backend also runs its isolated workers (knowledge base, PDF text, tables of an archive), which read no bootstrap."""
     if argv == ["--knowledge-worker"]:
         from app.services.knowledge import worker
         worker.main()
@@ -425,6 +425,10 @@ def knowledge_child(argv):
     if argv == ["--knowledge-intake"]:
         from app.services.knowledge import intake
         intake.main()
+        return True
+    if argv == ["--table-reader"]:
+        from app import member_readers
+        member_readers.main()
         return True
     if argv == ["--pdf-glyphs"]:
         from app import pdf_glyphs
