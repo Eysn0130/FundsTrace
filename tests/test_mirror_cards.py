@@ -294,8 +294,9 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     ([TO_UNKNOWN], [_book(B, "", GOT)], [_holders((UNKNOWN, UNKNOWN, "合成丁"))], 2, 1),
     # The receipt names a number nobody explains, the payment the receipt's account.
     ([("10:00:00", "出", B, "300.00")], [_book(B, "", ("10:00:02", "进", "7000000000000", "300.00"))], [], 2, 1),
-    # The receipt names another payer; the amounts differ; both are payments. A receipt later that day waits too (v64).
-    ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "进", D, "300.00"))], [], 2, 0),
+    # The receipt names a number nothing here explains either, two seconds later: it may be another of A's (v96).
+    ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "进", D, "300.00"))], [], 2, 1),
+    # The amounts differ; both are payments. A receipt later that day waits too (v64).
     ([TO_UNKNOWN], [_book(B, "", (*GOT[:3], "300.01"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:00:02", "出", A, "300.00"))], [], 2, 0),
     ([TO_UNKNOWN], [_book(B, "", ("10:02:01", *GOT[1:]))], [], 2, 1),
@@ -308,8 +309,8 @@ TO_UNKNOWN = ("10:00:00", "出", UNKNOWN, "300.00")
     ([("10:00:00", "出", "7000********0005", "300.00")], [_book(B, "", GOT)], [], 2, 0),
     # Only the day is written: asked about since v64.
     ([("2041-03-15", *TO_UNKNOWN[1:])], [_book(B, "", ("2041-03-15", *GOT[1:]))], [], 2, 1),
-    # The payment names a person who is not the receipt's.
-    ([(*TO_UNKNOWN, {"对手户名": "合成戊己"})], [_book(B, "", GOT)], [_holders((B, "", "张三丰"))], 2, 0),
+    # The payment names a person who is not the receipt's, but the receipt names the payer's account: asked about since v96.
+    ([(*TO_UNKNOWN, {"对手户名": "合成戊己"})], [_book(B, "", GOT)], [_holders((B, "", "张三丰"))], 2, 1),
 ], ids=["one", "two-minutes", "two-receipts", "two-payments", "registered", "account-registered", "account-and-card-registered", "card-as-account", "card-as-both", "receipt-names-it", "other-payer", "amount", "direction", "late", "check-digit",
         "length", "account-late", "short", "masked", "dates", "two-names"])
 def test_a_payment_to_a_card_nobody_explains_waits_with_a_receipt_from_its_account(
@@ -904,7 +905,7 @@ def test_a_listed_card_that_something_gives_to_another_is_still_asked_about(clie
 
 def test_a_name_with_another_mark_is_the_same_name(client, make_case):
     """A pays 阿里木·买买提 and writes no account; B's book writes the name with another mark. A name that may be cut
-    short is asked about and never folds (v64); another name is another person."""
+    short is asked about and never folds (v64). So is another person's name, where B's row names A's very account (v96)."""
     cid = make_case("SYN middle dot")
     rows = [(f"70000003{at:04d}0001", f"70000003{at:04d}0002", 600 + at, paid, own) for at, (paid, own) in enumerate((
         ("阿里木·买买提", "阿里木·买买提"), ("阿里木•买买提", "阿里木·买买提"), ("阿里木买买提", "阿里木・买买提"),
@@ -913,7 +914,7 @@ def test_a_name_with_another_mark_is_the_same_name(client, make_case):
     _plain(cid, client, "收", [(two, "", "10:00:05", "进", one, "", amount, own) for one, two, amount, _, own in rows])
     paired = {row["amount"] for row in db.q_raw(
         "select f.amount::int amount from mirror_pairs p join flows f on f.id=p.flow_id where p.case_id=?", [cid])}
-    assert _groups(cid).keys() | paired == {600, 601, 602, 603, 604} and 604 not in paired
+    assert _groups(cid).keys() | paired == {600, 601, 602, 603, 604, 605} and paired.isdisjoint({604, 605})
 
 
 def test_python_and_sql_leave_the_same_of_a_name():

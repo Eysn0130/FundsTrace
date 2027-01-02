@@ -546,7 +546,7 @@ test('confirmed report uses frozen parameters and prevents duplicate confirmatio
   const third = h.element('btnReport').click(); await flush(); assert.equal(posts(h, '/api/analysis/report').length, 1);
   assert.deepEqual(paramsOf(posts(h, '/api/analysis/report')[0]), frozen);
   pending.resolve(response({ synthetic: true })); await Promise.all([first, second, third]);
-  assert.equal(h.downloads.length, 1); assert.equal(h.element('cycDays').value, '31'); assert.equal(h.element('btnReport').disabled, false);
+  assert.equal(h.downloads.length, 1); assert.match(h.downloads[0].download || h.downloads[0].filename || '', /_资金分析报告\.html$/); assert.equal(h.element('cycDays').value, '31'); assert.equal(h.element('btnReport').disabled, false);
   for (const timer of [...h.timers]) timer.callback(); assert.deepEqual(h.revokedUrls, h.objectUrls.map(item => item.url));
 });
 
@@ -956,6 +956,13 @@ test('a run on newer data than the header rereads the header instead of calling 
   assert.match(h.element('resultScope').textContent, /历史快照/);
   value.analysis_revision = 'r3'; await h.run('run()'); for (let i = 0; i < 6; i++) await flush();
   assert.equal(h.element('resultScope').textContent, '');
+});
+
+test('a case that gets its first rows no longer says that it has none', async () => {
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 0, accounts: 0, analysis_revision: 'r1' } }); await h.ready();
+  assert.match(h.element('results').textContent, /暂无已导入流水/);
+  h.network(() => ({ flows: 61, accounts: 2, analysis_revision: 'r2' })); await h.run('showStats()');
+  assert.doesNotMatch(h.element('results').textContent, /暂无已导入流水/); assert.match(h.element('results').textContent, /尚未运行分析/);
 });
 
 test('the analysis header shows one count and amount as currently determined, never a range', async () => {

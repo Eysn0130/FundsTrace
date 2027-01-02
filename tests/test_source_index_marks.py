@@ -6,6 +6,7 @@ import re
 import pytest
 
 from app import source_ledger
+from app.services import import_answers, import_column_decision
 from test_import_report import complete
 from test_import_source_refresh import card_payload
 from test_source_ledger_batch import complex_source
@@ -117,5 +118,18 @@ def test_no_statement_rewrites_the_details_of_a_stored_record():
                   for path in sorted((Path(__file__).resolve().parents[1] / "app").rglob("*.py"))
                   for match in re.finditer(r"update\s+import_records\b.*?\bwhere\b|(insert\s+or\s+replace|merge)\s+into\s+import_records\b",
                                            path.read_text(encoding="utf-8"), re.IGNORECASE | re.DOTALL)]
-    assert len(statements) >= 3 and all(re.search(r"\bset disposition=", text) for _, text in statements)
-    assert not [item for item in statements if "details_json" in item[1]]
+    assert len(statements) >= 3 and all(re.search(r"\bset disposition=", text) for name, text in statements if name != "import_answers.py")
+    # One does, within the import that writes the row: the user's answers, which the index does not read (next test).
+    assert {name for name, text in statements if "details_json" in text} == {"import_answers.py"}
+
+
+def test_an_answer_written_into_a_row_changes_nothing_the_index_reads(database, imported, reopen):
+    cid, _other = imported
+    before = projection(database)
+    row = database.q_raw("select source_id,member_path,source_row,details_json from import_records where case_id=? and disposition='imported' limit 1", [cid])[0]
+    given = {"member_path": row["member_path"], "source_row": row["source_row"], "field": "date", "value": "earlier", "at": "2027-01-02T00:00:00Z"}
+    import_answers.write(cid, row["source_id"], {import_column_decision.ROWS: [given]})
+    after = database.q_raw("select details_json from import_records where case_id=? and source_id=? and source_row=?",
+                           [cid, row["source_id"], row["source_row"]])[0]["details_json"]
+    assert import_answers.FIELD in json.loads(after) and import_answers.FIELD not in json.loads(row["details_json"])
+    assert projection(database) == before == rebuilt(database) and reopen() == []

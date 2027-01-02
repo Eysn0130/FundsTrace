@@ -298,9 +298,12 @@ def test_unsampled_values_cannot_supply_a_financial_choice_or_an_account_as_mone
     view = preview(client, case, data)
     assert _decisions(client, case, view) == []
     assert not any("6222000012345678" in text for _, text in seen)
+    # The rule reads the day and 交易时点 (C9) together, so that column is no question; its unreadable time stays a row of its own.
     assert {key: reason for key, (_, reason) in attempts(case).items() if key != "c3"} == {
-        f"c{n}": import_queue.SHAPE_VETO for n in range(7, 10)}
-    assert not any(asked_column(text) == "C10" or "622200001234000" in text for _, text in seen)
+        f"c{n}": import_queue.SHAPE_VETO for n in (7, 8)}
+    read = table_import.parse(data, suffix=".csv", _auto_event_profile=True, _ordinary_source_posting=True, _structure_reading=True, _amount_sign=True)
+    assert [record["reason_code"] for record in read["records"]] == ["missing_direction"] * 3 + ["invalid_time"]
+    assert not any(asked_column(text) in ("C9", "C10") or "622200001234000" in text for _, text in seen)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
 

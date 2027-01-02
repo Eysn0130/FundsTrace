@@ -1433,6 +1433,11 @@ create table if not exists same_side_own_prints (
     case_id integer not null, flow_id bigint not null,
     primary key (case_id, flow_id)
 );
+-- Payments two prints write a day apart: the record of the day shown, one of the other day, and what told (posting_days.py).
+create table if not exists posting_days (
+    case_id integer not null, flow_id bigint not null, other_id bigint not null, why varchar not null,
+    primary key (case_id, flow_id)
+);
 -- Rows whose original states no currency, and the currency it probably is (assumed_currency.py): what they are compared in,
 -- settled where a row that states it counts them, file names the original that asks whether the row is in it.
 create table if not exists assumed_currencies (

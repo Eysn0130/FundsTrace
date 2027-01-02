@@ -61,7 +61,7 @@ def test_no_operation_borrows_for_a_whole_case_and_then_opens_a_plain_transactio
                     found.append(path.name)
                     assert any("case_transaction(" in item for item in entered), (path, entered)
                     assert not any("db.transaction()" in item for item in entered), (path, entered)
-    assert len(found) == 8
+    assert len(found) == 9
 
 
 LARGE_CASE = ("1", {"join_order", "build_side_probe_side"})

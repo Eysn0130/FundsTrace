@@ -1304,7 +1304,7 @@ test('PNG and PDF export complete only within their frozen graph binding', async
     const imageTimer = h.timers.findLast(timer => timer.delay === 400);
     assert.ok(imageTimer); imageTimer.callback(); await pending;
     assert.equal(h.run('imageReads'), 1);
-    assert.equal(h.downloads.length, 1); assert.equal(h.downloads[0].filename, `资金图谱_案件1.${format}`);
+    assert.equal(h.downloads.length, 1); assert.equal(h.downloads[0].filename, `案件1_资金图谱.${format}`);
     const requests = h.requests.filter(request => request.path === `/api/export/graph.${format}`);
     assert.equal(requests.length, 1);
     assert.match(JSON.parse(requests[0].options.body).description, /FundsTrace.*全部图谱/);
@@ -2356,7 +2356,7 @@ test('tracked Excel export downloads a fetched blob without a popup and retains 
   await h.element('#btnExportXlsx').onclick();
   assert.equal(h.requests.at(-1).path,'/api/export/tracked.xlsx?case_id=1&canvas_id=7');
   assert.equal(h.downloads.length,1);
-  assert.equal(h.downloads[0].filename,'资金追踪流水_案件1_画布7.xlsx');
+  assert.equal(h.downloads[0].filename,'Synthetic A_资金追踪流水_画布7.xlsx');
   assert.equal(h.objectUrls[0].blob instanceof Blob,true);
   assert.equal(h.run('exportWorkspace.status().format'),'xlsx');
   assert.match(h.element('#exportFeedback').textContent,/已开始下载/);

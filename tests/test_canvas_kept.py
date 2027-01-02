@@ -271,3 +271,30 @@ def test_what_the_program_alone_read_is_stated_first(told):
     # Both read the same: nothing needs to be said.
     _, _, shown = told("5月付给青石建材多少？", {"payer": "本方", "payee": "测试青石建材", "when": "5月"})
     assert shown.startswith("**付款方：本方；收款方：测试青石建材") or shown.startswith("**收款方：测试青石建材；时间：2026-05-01"), shown
+
+
+@pytest.mark.parametrize("question, given", [
+    ("林甲在2026年6月一共收到多少钱？分别是谁付的？请给出每一笔的原始位置。", {"payee": "本方", "when": "2026年6月"}),
+    ("请把本案全部往来按付款方、收款方汇总，写成一份 Excel 文件，要有笔数和金额合计。", {}),
+    ("请用本案流水做一份 PowerPoint 简报：第一页写本案收入、支出、互转的笔数和合计，第二页按付款方和收款方列表。", {}),
+    ("把本案全部往来写成一份 Word 说明，逐笔列出时间、金额和原件位置。", {}),
+])
+def test_how_the_result_is_to_be_laid_out_is_no_condition_left_out(told, question, given):
+    assert "没有用作查询条件" not in told(question.replace("林甲", "本方"), given)[2]
+
+
+@pytest.mark.parametrize("question, given, word", [
+    ("把本案大额往来写成一份 Word 说明。", {}, "大额"),
+    ("把本案往来写成一份 Word 说明，只要第二笔。", {}, "第二"),
+])
+def test_a_condition_beside_the_layout_is_still_named(told, question, given, word):
+    shown = told(question, given)[2]
+    assert "注意：" in shown and word in shown.split("（本案本方账户")[0], shown
+
+
+@pytest.mark.parametrize("question", ["把海港代理和青石建材之间的往来写成一份 Word 说明，写明每一笔的日期、方向、金额和状态。", "海港代理和青石建材之间有哪些往来？"])
+def test_one_of_two_persons_and_a_month_nobody_asked_for_are_said(told, question):
+    first = told(question, {"party": "测试海港代理", "when": "5月"})[2].split("（本案本方账户")[0]
+    assert "“青石建材”这次没有用作查询条件" in first and "还限定了时间" in first and "状态" not in first, first
+    first = told(question, {"payer": "测试海港代理", "payee": "测试青石建材"})[2].split("（本案本方账户")[0]
+    assert "注意：" not in first, first

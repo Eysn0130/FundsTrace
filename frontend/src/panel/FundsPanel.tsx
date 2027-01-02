@@ -324,8 +324,8 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
           {(unread || coverage.length > 0) && <small>{unread && <span className="files-unread">{unread}</span>}{unread && coverage.length > 0 && ' · '}{coverage.join(' · ')}</small>}</div>
         {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong>
-          {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
-            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || ' 0'}</button>}
+          {!!client.rowDirections && (!!stats.undecided_rows?.length || !!stats.counted_rows || !!stats.answered_rows) && <button ref={directionsLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setDirectionsOpen(true)}>
+            收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || (stats.counted_rows ? '' : ' 0')}{!!stats.counted_rows && `${stats.undecided_rows?.length ? '，' : ' '}已计入 ${count(stats.counted_rows)} 条`}</button>}
           {!!client.currencyQuestions && !!stats.currency_files && <button ref={currenciesLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setCurrenciesOpen(true)}>
             币种待定 {count(stats.currency_files.waiting)} 组</button>}</div>}
         {(!!stats?.unjudged_files || brokeOff) && <div><span>待重新核对</span><strong ref={unjudged} tabIndex={-1}>{stats?.unjudged_files ? `${count(stats.unjudged_files)} 份文件` : '未完成'}</strong>

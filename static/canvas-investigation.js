@@ -475,7 +475,7 @@
     resetPreview(true);
     const token = openDialog(play ? '时间播放' : '时间窗口', 'time', `${hint('按当前画布已追踪流水筛选并按币种汇总。无偏移边界按来源壁钟，带偏移边界按绝对时刻；无区记录不推定时区。空边界不限。')}
       ${windowFields(state.presentation.timeWindow)}<p id="investigationTimeRange" class="muted">正在读取时间范围…</p>
-      <footer>${button('investigationTimePreview','预览范围')}${button('investigationTimeClear','清除时间窗口')}${button('investigationTimeApply','应用窗口',true)}${button('investigationStartPlayback','打开时间播放')}</footer>`);
+      <footer>${button('investigationTimePreview','预览范围')}${button('investigationTimeClear','清除时间窗口')}${button('investigationTimeApply','应用窗口',!play)}${button('investigationStartPlayback','打开时间播放',play)}</footer>`);
     const context = dialogContext, source = dialogSource;
     on('investigationTimePreview', async (_, t) => { const result = await loadProjection(readWindow()); if (currentDialog(t)) { updateTimeRange(result); dialogStatus(summary(result)); } });
     on('investigationTimeClear', async () => { resetPreview(); await edit('清除时间窗口', p => { p.timeWindow = emptyWindow(); }, context, source); });
@@ -542,6 +542,11 @@
   function accountLabel(id) {
     return (state.lastGraph?.nodes || []).find(node => String(node.account) === String(id))?.display_account || id || '';
   }
+  // An account with the name its node shows, so that a path can be read without looking each number up.
+  function namedAccount(id, label = accountLabel(id)) {
+    const name = (state.lastGraph?.nodes || []).find(node => String(node.account) === String(id))?.name;
+    return name && name !== label ? `${name} ${label}` : label;
+  }
   function pathDialog() {
     const ids = selected(), nodes = state.graph.getNodes().map(x => x.getModel());
     const currencies = FundsGraphRelations.currencyChoices(state.lastGraph.edges);
@@ -571,6 +576,7 @@
         if (!currentDialog(t)) return;
         checkBasis(result, dialogContext, dialogSource);
         renderPaths(result, body);
+        el('pathResults').scrollIntoView?.({ block: 'start' });
       } catch (error) {
         if (currentDialog(t) && [404, 409].includes(error.status)) await reconcileCanvasError(error, dialogContext);
         throw error;
@@ -610,7 +616,7 @@
     el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}${parameters.until ? ` · 窗口内累计至 ${esc(pointLabel(parameters.until))}` : ''}${result.summary?.time_of_day_unknown?.cnt ? ` · 另有时刻未知 ${result.summary.time_of_day_unknown.cnt} 笔 · ${esc(amounts(result.summary.time_of_day_unknown.amount_totals))}${esc(days(result.summary.time_of_day_unknown))}，未计入，不作为路径中的一跳` : ''}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
       const hops = path.steps || path.edges || [], accounts = path.accounts || path.nodes || [hops[0]?.source, ...hops.map(h=>h.target)].filter(Boolean);
       return `<section class="investigation-path"><h3>路径 ${index+1} · ${esc(path.currency || '未标注币种')} · ${hops.length} 跳</h3>
-        <p class="investigation-chain">${(path.display_accounts || accounts.map(accountLabel)).map(esc).join(' → ')}</p>${hopChecks(path)}
+        <p class="investigation-chain">${accounts.map((id, at) => esc(namedAccount(id, path.display_accounts?.[at]))).join(' → ')}</p>${hopChecks(path)}
         ${path.principal ? `<details class="investigation-evidence"><summary>核查来源份额与限制</summary><p>${esc(root.FundsFacts?.principal(path.principal) || '本次来源份额尚未确定').replaceAll('\n','<br>')}</p></details>` : ''}
         <div class="investigation-table-scroll"><table><thead><tr><th>有向交易</th><th>金额 / 币种</th><th>交易时间<br><small class="muted">同一笔优先取本次范围内的付款方原行</small></th><th>流水依据</th></tr></thead><tbody>${hops.map(h => `<tr><td>${esc(h.source_display_account || accountLabel(h.source))} → ${esc(h.target_display_account || accountLabel(h.target))}</td><td>${esc(totalLabel([{ amount: h.amount ?? h.total ?? null, currency: h.currency ?? path.currency ?? '' }]))}${h.undecided_groups ? `<br><small class="muted">待认定 ${esc(h.undecided_groups)} 组</small>` : ''}</td><td>${esc(h.trade_time || h.time || `${stamp(h, 'first_time') || h.tmin || '—'} — ${stamp(h, 'last_time') || h.tmax || '—'}`)}</td><td>${evidence(h)}</td></tr>`).join('')}</tbody></table></div>
         <footer><button type="button" class="btn small" data-path-focus="${index}">定位并选中路径账户</button><button type="button" class="btn small" data-path-group="${index}">用路径账户新建分组</button></footer></section>`;

@@ -189,6 +189,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     if (cell.state === 'deciding') return <span className="ft-column-thinking"><i aria-hidden="true" />{name}<span>判断中</span></span>;
     const detail = cell.reason === 'direction_balance_conflict' ? '方向与账面余额增减相反'
       : cell.reason === 'new_column_suggested' ? '建议保留为新增列'
+      : cell.reason === 'model_not_enabled' ? '判断模型未启用，请改选'
       : cell.reason === 'field_rule_only' ? '请确认原列' : cell.reason_class && reasonNames[cell.reason_class];
     return <span className="ft-status-cell ft-column-choice ft-column-pending">
       {name}待核{detail && ` · ${detail}`}
