@@ -101,7 +101,8 @@ async function knowledgeDraftReleased(win) {
   const contents = shells.get(win).contents;
   let timer;
   const silent = new Promise(resolve => { timer = setTimeout(() => resolve(true), KNOWLEDGE_DRAFT_WAIT_MS); });
-  const result = await Promise.race([contents.executeJavaScript('window.FundsKnowledgeSaveDraft?.() ?? true')
+  const result = await Promise.race([contents.executeJavaScript(
+    'Promise.resolve(window.FundsCanvasDrafts?.flush?.()).catch(() => {}).then(() => window.FundsKnowledgeSaveDraft?.() ?? true)')
     .catch(() => contents.isDestroyed() || !workbenchPage(win)), silent]).finally(() => clearTimeout(timer));
   if (result !== 'held') return result === true;
   if (win.isDestroyed()) return true;

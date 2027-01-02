@@ -4151,6 +4151,8 @@ function applyCanvasSnapshot(snap) {
       if (['line', 'polyline', 'quadratic', 'loop'].includes(e.type)) state.edgeTypes[k] = e.type;
     }
   }
+  // What was made since this save comes over it.
+  window.FundsCanvasDrafts?.apply(state.lastGraph);
   state.forceRebuild = true;
   state.forceFit = false;
   window.FundsCanvasEditor?.syncControls?.();
@@ -4300,6 +4302,7 @@ async function readCanvasSnapshot(context) {
   if (String(saved.id) !== String(context.canvasId)) throw new Error('返回的画布与请求不一致');
   if (!saved.snapshot || typeof saved.snapshot !== 'object' || Array.isArray(saved.snapshot)) throw new Error('画布快照无效');
   state.canvasName = saved.name ?? state.canvasName;
+  window.FundsCanvasDrafts?.receive(context, saved.canvas_draft);
   return saved.snapshot;
 }
 
@@ -4336,12 +4339,13 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false, can
     activateCanvas(r.id, { openingCase });
     activated = caseContext();
     state.canvasName = r.name;
+    window.FundsCanvasDrafts?.receive(activated, r.canvas_draft);
     const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
     await openBoundCanvas(activated, () => snapshot);
   }
   if (!isCurrentCase(activated)) return;
   // Reopening where the case was left is not a retrieval the user asked for.
-  if (!quiet) toast(`已调阅画布「${state.canvasName}」（如需继续编辑，记得点「保存」）`);
+  if (!quiet) toast(`已调阅画布「${state.canvasName}」`);
   return activated;
 }
 
@@ -4418,7 +4422,7 @@ function bindCanvases() {
     context: caseContext, isCurrent: isCurrentCase, readName: () => state.canvasName,
     deleteBasis: () => ({ revision: state.lastGraph.analysis_revision, membership: state.lastGraph.membership_digest }),
     ready, canLeave: async context => isCurrentCase(context) && (!hasNodeDrafts() || await leaveNodeDrafts()) && isCurrentCase(context),
-    ask: view.ask, collect: () => window.__collectSnapshot({ scope: 'all', embedPhotos: false }),
+    ask: view.ask, collect: () => window.__collectSnapshot({ scope: 'all', embedPhotos: false }), holdDraft: () => window.FundsCanvasDrafts?.hold(),
     request: caseRequest, notify: toast, onState: sync, rejected: reconcileCanvasError,
     dismiss: view.dismiss, complete: view.complete, failure: view.failure, showStatus: view.showStatus,
     reconciled: async (rows, context) => {
@@ -4943,7 +4947,7 @@ async function loadGraph(retry = true, context = caseContext()) {
       opening.error = error;
       renderGraph();
     }
-  } else if (window.FundsDefaultCanvasLayout?.apply(g)) {
+  } else if (window.FundsCanvasDrafts?.apply(g)) {
     // Reopening the default canvas shows the picture it was left with.
     state.forceRebuild = true; state.forceFit = false;
     renderGraph(null, false, { restoringCanvas: true });
@@ -10931,20 +10935,24 @@ function installCaseWorkspace() {
       if (window.FundsAccountActions?.blocked({caseId:id})) throw new Error('账户操作尚未确认，请先核对后再导出');
       if (window.FundsDataToolsActions?.blocked({ caseId: id })) throw new Error('本案件资料正在更新，请稍后导出');
       if (window.FundsMainAccountsActions?.blocked({ caseId: id })) throw new Error('主账号标记正在更新，请稍后导出');
+      if (await window.FundsCanvasDrafts?.flush(id) === false) throw new Error('画布上的最新改动还没有保存，请稍后再导出');
       return { blob: await caseRequest(`/api/cases/${id}/export`, {}, true), filename: `案件包_${id}.fundcase` };
     },
     saveCanvas: async (context, name) => window.FundsCanvasActions.withWrite(context, async () => {
       if (!isCurrentCase(context)) throw new Error('案件或画布已变化，请重新保存');
       if (layoutJob || state.graphLoading || cancelAnnotationDrag || window.FundsCanvasEditor?.history?.status?.().busy) throw new Error('画布正在处理，请稍后保存');
-      const snapshot = await window.__collectSnapshot({ scope: 'all', embedPhotos: false });
-      if (!isCurrentCase(context) || !snapshot || state.screenFailed || state.firstScreen || state.graphLoading
-          || window.FundsInvestigation?.projectionReady?.() === false) throw new Error('图谱已变化，请重新保存');
+      const draft = await window.FundsCanvasDrafts?.hold();
       let result;
       try {
-        result = await caseRequest(context.canvasId ? '/api/canvases/save' : '/api/canvases/clone', {
-          method: 'POST', ...jsonOpts({ case_id: context.caseId, name, snapshot,
-            ...(context.canvasId ? { canvas_id: context.canvasId } : { from_canvas: 0 }) }) });
-      } catch (error) { error.writeSent = true; throw error; }
+        const snapshot = await window.__collectSnapshot({ scope: 'all', embedPhotos: false });
+        if (!isCurrentCase(context) || !snapshot || state.screenFailed || state.firstScreen || state.graphLoading
+            || window.FundsInvestigation?.projectionReady?.() === false) throw new Error('图谱已变化，请重新保存');
+        try {
+          result = await caseRequest(context.canvasId ? '/api/canvases/save' : '/api/canvases/clone', {
+            method: 'POST', ...jsonOpts({ case_id: context.caseId, name, snapshot,
+              ...(context.canvasId ? { canvas_id: context.canvasId, ...draft?.fields } : { from_canvas: 0 }) }) });
+        } catch (error) { error.writeSent = true; throw error; }
+      } finally { draft?.release(!!result); }
       if (isCurrentCase(context)) {
         if (context.canvasId) state.canvasName = result.name;
         await refreshCanvasList(context.canvasId).catch(() => {
