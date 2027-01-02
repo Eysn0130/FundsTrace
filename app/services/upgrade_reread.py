@@ -460,7 +460,9 @@ from .cases import ServiceError
 #      记账摘要 or Narration is read as the remark of the entry.
 #      Structure v39 also closes a line without a payment on listed wording only
 #      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
-#      or a balance for no payment.
+#      or a balance for no payment. Words alone below the last payment that can
+#      speak of none (*** 以上为全部交易 ***) close the table too, and a record
+#      short of blank cells at its end is read wherever it stands.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

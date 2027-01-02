@@ -20,6 +20,28 @@ def table(line, at, padded):
     return (HEAD + "".join(rows)).encode()
 
 
+CLOSING = ["*** 以上为全部交易 ***", "以上为全部交易", "*** 完 ***", "--- 结束 ---", "==完==", "合成银行股份有限公司", "以上内容由本行提供"]
+
+
+@pytest.mark.parametrize("line", CLOSING)
+def test_words_that_can_hold_no_payment_close_by_their_form(line):
+    assert table_structure_reading.closing_line([line, "", ""]) and not table_structure_reading.closing_line(["", line])
+
+
+@pytest.mark.parametrize("line", [*OPEN[:9], "T0012", "共3笔", "*** 漏打一笔 ***", "以上交易均已作废", "以上交易未成功", "***", "合*甲", "货款", "*** 6222 ***",
+                                  "以下为其他账户", "余额有误", "以上金额均为美元", "*** ONE PAYMENT MISSING ***"])
+def test_words_that_may_speak_of_a_payment_do_not(line):
+    assert line == "合成银行" or not table_structure_reading.closing_line([line])
+
+
+@pytest.mark.parametrize("line", CLOSING[:3])
+def test_such_a_line_closes_only_below_the_last_payment(client, make_case, line):
+    for at, open_rows in ((3, 0), (1, 1)):
+        for padded in (True, False):
+            summary = preview(client, make_case(f"合成{at}{padded}"), table(line, at, padded), filename="a.csv")["table_summary"]
+            assert (summary["accepted"], summary["unresolved"]) == (3, open_rows), summary["reason_counts"]
+
+
 @pytest.mark.parametrize("line", LISTED)
 def test_listed_wording_is_a_note(line):
     with table_structure_reading.reading(True):

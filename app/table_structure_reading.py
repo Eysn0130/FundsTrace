@@ -1757,6 +1757,23 @@ def plain_unit(cells):
     return bool(_PLAIN_UNIT.fullmatch(";".join(plain(cell) for cell in cells)))
 
 
+# A line of words may still speak of a payment the table lacks, of payments that do not count or of how to take them
+# (漏打一笔, 以上交易已作废, 以上金额单位为万元), or lead on to more (以下为美元账户): none of these closes a table.
+_SPEAKS_OF_MORE = re.compile(r"[漏缺错錯误誤少多未没沒无無不非笔筆补補重退冲沖撤废廢消失败敗停另附余餘尚待疑假伪偽异異条條见見续續背下元圆圓币幣万萬亿億港美欧]|单位|單位|["
+                             r"一二两三四五六七八九十百千]")
+
+
+def closing_line(row):
+    """Whether a line can hold no payment by its form (*** 以上为全部交易 ***, 合成银行): words in its first cell alone,
+    without a figure, a masked number or a word that may speak of a payment or of how to take one."""
+    if not row or not row[0].strip() or any(cell.strip() for cell in row[1:]):
+        return False
+    text = plain(row[0]).strip("-=*#_~—–.。,;:!|")
+    return 4 <= len(re.findall("[\u4e00-\u9fff]", text)) <= 40 and not re.search(r"[0-9A-Za-z*]", text) and not _SPEAKS_OF_MORE.search(text) or (
+        bool(text) and text != plain(row[0]) and bool(re.fullmatch("[\u4e00-\u9fff]{1,20}", text))
+        and plain(row[0])[0] == plain(row[0])[-1] and not _SPEAKS_OF_MORE.search(text))
+
+
 # What a bank answers to the query itself: that there is nobody, or nothing, to list.
 _ASKED = r"(?:客户|账户|帐户|账号|帐号|卡号|户名|证件号码?|证件|时间段|时段|区间|期间|查询条件|条件|系统|交易|流水|明细|记录|数据|信息|资料|开户|结果|金融|名下|人|户)"
 _QUERY_ANSWER = re.compile(

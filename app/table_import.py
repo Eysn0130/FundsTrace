@@ -5417,8 +5417,9 @@ def _closing_note(row):
     A line whose first written cell opens with a footer word (合计, 本页合计,
     以下空白, 打印时间 ...) is worded (F19): "total" for a stated total, else
     "note". Since v39 a note is a line made of listed wording alone, wherever it
-    stands; a stated "count", a plain "unit", a "legend" of codes and a
-    bank's "answer" to the query may close the table too, and no other line does. Before that, otherwise one or two
+    stands; a stated "count", a plain "unit", a "legend" of codes, a
+    bank's "answer" to the query and a "closing" line that by its form can hold no payment may close the table too,
+    and no other line does. Before that, otherwise one or two
     written text cells, none of them a time or an amount, are a "note" only where they close the table (F2): a printed time
     or a page note, never a damaged transaction.
     """
@@ -5440,7 +5441,9 @@ def _closing_note(row):
             return "unit", False
         if table_structure_reading.query_answer(texts):
             return "answer", False
-        return ("legend", False) if table_unseen_headings.only_legend(texts) else None
+        if table_unseen_headings.only_legend(texts):
+            return "legend", False
+        return ("closing", False) if table_structure_reading.closing_line([_text(cell) if _cell_present(cell) else "" for cell in row]) else None
     if word:
         return ("total" if table_structure_reading.total_word(word) else "note"), True
     if len(cells) > 2 or any(_time(cell) is not None or _money_cell(cell) for cell in cells):
@@ -9078,6 +9081,57 @@ def _shifted(row, candidates):
 _LIKE_A_TELLING_WORD = re.compile(r"^(?:[0-9A-Za-z]{1,3}|[A-Za-z]+|0[0-9A-Za-z]*|[\W_]+)$|[是否无未]|其他|其它|成功|失败|完成|完毕|正常|异常|有效|无效|入账|记账|处理|撤|冲|交易|[币元圆钞汇]")
 
 
+_NEAR_RECORDS = 8
+
+
+def _short_records(rows, start, skipped, last, profile):
+    """{1-based row: (cells lost, accounts not taken, doubts)} of the records before ``last`` that lost only blank cells at
+    their end; each is made whole. The others stay as they are, and are held.
+
+    Wherever such a record stands it is judged as the last one is (_cut_tail), by the records next to it, and by one
+    record of the table for each way in which a column is written, so that a cell any record writes is never taken for
+    a blank one. A record with none above it is judged by those below, nearest last."""
+    regions, region, candidates = [], start, _boundary_candidates(rows[start], profile)
+    header = [cell.strip() for cell in rows[start]]
+    for index in range(start + 1, len(rows)):
+        if (cells := [cell.strip() for cell in rows[index]]) != header and len(cells) > 1 and _later_header(rows[index], candidates, profile):
+            regions.append((region, index, candidates))
+            region, header, candidates = index, cells, _boundary_candidates(rows[index], profile)
+    regions.append((region, len(rows), candidates))
+    found = {}
+    for region, end, candidates in regions:
+        width = len(rows[region])
+        short = [index for index in range(region + 1, min(end, last - 1)) if index + 1 not in skipped
+                 and 1 < len(rows[index]) < width and any(cell.strip() for cell in rows[index])]
+        if not short:
+            continue
+        own = {item["index"] for field in ("self_account", "self_card") for item in candidates.get(field, ()) if "index" in item}
+        full, ways = [], {}
+        for index in range(region + 1, end):
+            row = rows[index]
+            if index + 1 in skipped or len(row) < width or any(cell.strip() for cell in row[width:]) or row[:width] == rows[region]:
+                continue
+            full.append(index)
+            for column, cell in enumerate(row[:width]):
+                if cell := cell.strip():
+                    kind = _cell_kind(cell)
+                    ways.setdefault((column, cell if column in own else len(cell) if kind == "number" else kind), index)
+        ways = set(ways.values())
+        for index in short:
+            place = bisect_left(full, index)
+            for near in (full[max(0, place - _NEAR_RECORDS):place], full[place:place + _NEAR_RECORDS][::-1]):
+                if not near:
+                    continue
+                shown = [rows[region], *(rows[number] for number in sorted(ways.difference(near))), *(rows[number] for number in near), rows[index]]
+                lost, untaken, doubts = _cut_tail(shown, 0, len(shown) - 1, candidates, ended=True)
+                if lost:
+                    rows[index].extend([""] * lost)
+                    found[index + 1] = lost, untaken, doubts
+                    full.insert(place, index)
+                    break
+    return found
+
+
 def _single_record_lost_its_note(rows, start, last, candidates):
     """Whether the only record of a table lacks one cell, that of a note in the last column, and no cell further left.
 
@@ -9228,6 +9282,11 @@ def _cut_cells(rows, start, last, candidates, *, ended, note=False):
     shown = (bool(joined and joined[-1]) and not repeated and max(money) < min(balances) and in_place and (oldest_first or not telling)
              and not (joined[-1] == "earlier" and "later" in joined))
     if max(entry - statuses) >= len(row) and not shown or not (shown or row[-1].strip()):
+        return 0, {}, ()
+    # A word no record writes as a currency stands there by a cell missing before it.
+    if table_structure_reading.listed_notes() and any(
+            (cell := row[column].strip()) and cell not in {other[column].strip() for other in full} and _source_currency(cell) not in _ISO_CURRENCIES
+            for column in currencies - money if column < len(row)):
         return 0, {}, ()
     # A foreign currency written above and not here is not yuan.
     if any(_source_currency(text) != "CNY" for column in currencies - money if column >= len(row) or not row[column].strip()
@@ -9409,6 +9468,9 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
                     # Totals and printed notes may follow the last transaction.
                     last = max(number for number, row in enumerate(rows, 1)
                                if number not in closing and number not in opened and any(cell.strip() for cell in row))
+                    if table_structure_reading.listed_notes() and any(0 < len(row) < width for row in rows[start + 1:last - 1]):
+                        cut.update(_short_records(rows, start, {*closing, *opened}, last, profile))
+                        last_full = max(last_full, *cut) if cut else last_full
                     region, found = (_last_region(rows, start, last - 1, _boundary_candidates(rows[start], profile), profile)
                                      if len(rows[last - 1]) < width or not text.endswith(("\n", "\r")) else (start, {}))
                     if last < max(opened, default=0):
