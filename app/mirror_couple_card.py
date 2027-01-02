@@ -13,7 +13,7 @@ from __future__ import annotations
 from . import db, mirror_couples, mirror_pairs
 
 # So many pairs stand on one card; the others follow on the next one.
-MOST = 200
+MOST = 2000
 
 
 def _kind(facts):

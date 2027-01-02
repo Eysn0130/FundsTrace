@@ -11196,7 +11196,7 @@
             "items": {
               "$ref": "#/components/schemas/MirrorCouplePair"
             },
-            "maxItems": 200,
+            "maxItems": 2000,
             "minItems": 1,
             "title": "Pairs",
             "type": "array"

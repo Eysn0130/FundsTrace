@@ -57,11 +57,11 @@ def test_two_payments_leave_the_list(client, make_case):
 
 
 @pytest.mark.parametrize("gaps, more, waiting, listed", [
-    ((0,), {}, 2, 0), ((4,), {"ours": ""}, 2, 0), ((30,), {"ours": ""}, 0, 1), ((90,), {}, 0, 1),
+    ((0,), {}, 2, 0), ((4,), {"ours": ""}, 2, 0), ((30,), {"ours": ""}, 0, 1), ((90,), {}, 0, 1), ((30,), {"ours": "", "theirs": ""}, 0, 1),
     ((30,), {"names": ("欧阳戊己", "")}, 0, 0), ((30,), {"names": (NAMES[B], "")}, 2, 0),
     # One account on both rows is a third's.
     ((30,), {"ours": "93000000000000000009", "theirs": "93000000000000000009"}, 0, 0),
-], ids=["same-second-asked", "one-number-asked", "one-number-further-off", "ninety-seconds", "another-name", "holder-named", "one-third-account"])
+], ids=["same-second-asked", "one-number-asked", "one-number-further-off", "ninety-seconds", "nobody-named", "another-name", "holder-named", "one-third-account"])
 def test_a_pair_is_asked_about_or_listed_or_neither_never_both(client, make_case, gaps, more, waiting, listed):
     cid = _case(client, make_case, *_strangers(*gaps, **more))
     assert (_waiting(cid), _list(client, cid)["total"]) == (waiting, listed)

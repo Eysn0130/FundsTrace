@@ -1522,7 +1522,7 @@ class MirrorCoupleDecisionRequest(ContractModel):
     where anything has changed or a pair is not on that card. An answer is
     taken back pair by pair (``MirrorDecisionRequest``, "open")."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
-    pairs: list[MirrorCouplePair] = Field(min_length=1, max_length=200)
+    pairs: list[MirrorCouplePair] = Field(min_length=1, max_length=2000)
     verdict: Literal["same", "separate"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
 

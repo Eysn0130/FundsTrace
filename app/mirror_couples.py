@@ -245,7 +245,8 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), proved={}):
         related |= more
         unlikely.clear()
         fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved, by_chance, unlikely)
-    _list(case_id, unlikely.keys())
+    # Whatever stays without a question is listed: of these, what is asked or joined is left out as the list is read.
+    _list(case_id, {**unlikely, **{(payer["id"], payee["id"]): None for _, payer, payee in fitting if frozenset((payer["id"], payee["id"])) not in apart}}.keys())
     alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related)
              if one["seconds"] <= (LIMITS[1] if bool(one["to_number"]) != bool(one["from_number"]) else AT_ONCE)}
     pairs, waiting = [], set(asked)
