@@ -9012,7 +9012,7 @@ function renderSuggestions(rows) {
   const sourceDestination = selection.mode === 'source' ? '' :
     sourceRecordedDestinationMarkup(review.source_recorded_destination, anchorScope)
     || (completeWindow ? pendingRecordedDestinationMarkup(review.source_recorded_destination_pending) : '');
-  const describeLocation = item => `${item.filename} · ${item.sheet || item.member_path} · 原行 ${item.source_row}`;
+  const describeLocation = item => [item.filename, originalSheetName(item), `原行 ${item.source_row}`].filter(Boolean).join(' · ');
   const checkNames = { ledger_roles: '收付角色', currency_amount: '同币金额', order: '时序',
     own_balance: '本方余额', adjacent_balances: '对侧余额', interval_records: '区间流水' };
   const group = (role, title) => {
@@ -9639,10 +9639,14 @@ function showOriginalRows(trigger, ids, edge = null, citation = null) {
   window.FundsOriginalSheet.open({trigger, ids:[...new Set(ids.map(String))], context, current, api:citation ? read : api, scope});
 }
 
+// A text table has no sheet: the name it is kept under says nothing to a reader.
+function originalSheetName(original) {
+  return original.sheet || (original.member_path === 'table.csv' && /\.(csv|tsv|txt)$/i.test(original.filename || '') ? '' : original.member_path);
+}
 function contextOriginalMarkup(original) {
   return `<article>
-    <p>${[original.filename, original.sheet || original.member_path].filter(Boolean).map(esc).join(' · ')} · 原行 ${esc(original.source_row)}</p>
-    ${original.download_url ? `<a class="btn small" href="${esc(original.download_url)}" download>查看原件</a>` : ''}
+    <p>${[original.filename, originalSheetName(original)].filter(Boolean).map(esc).join(' · ')} · 原行 ${esc(original.source_row)}</p>
+    ${original.download_url ? `<a class="btn small" href="${esc(original.download_url)}" download>保存原件副本</a>` : ''}
     <dl>${(original.cells || []).map(cell => `<dt>${esc(cell.header)}</dt><dd>${esc(cell.value || '—')}</dd>`).join('')}</dl></article>`;
 }
 
@@ -10035,7 +10039,7 @@ function renderContextModelTrial(wrap, selection, detail) {
         link.href = facts.pair_proof_kind ? registered + '/member-file?' + new URLSearchParams({ member_path: original.member_path }) :
           registered + '/file';
         link.download = '';
-        link.textContent = '查看原件';
+        link.textContent = '保存原件副本';
         source.append(link); result.append(source);
       }
     } catch (error) {

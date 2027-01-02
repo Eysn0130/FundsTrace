@@ -1880,3 +1880,12 @@ test('unauthorized, foreign, duplicated and unavailable clock replies cannot aut
     }
   }
 });
+
+test('the original of a text table is named by its file alone, and a sheet or packed file keeps its own name', () => {
+  const h = harness();
+  const line = original => h.run(`contextOriginalMarkup(${JSON.stringify({ source_row: 5, cells: [], ...original })})`);
+  assert.match(line({ filename: '合成甲.csv', member_path: 'table.csv' }), /<p>合成甲\.csv · 原行 5</);
+  assert.match(line({ filename: '合成包.zip', member_path: 'table.csv' }), /合成包\.zip · table\.csv · 原行 5/);
+  assert.match(line({ filename: '合成乙.xlsx', member_path: 'x', sheet: '明细' }), /合成乙\.xlsx · 明细 · 原行 5/);
+  assert.match(line({ filename: '合成甲.csv', member_path: 'table.csv', download_url: '/synthetic' }), />保存原件副本</);
+});
