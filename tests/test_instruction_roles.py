@@ -201,12 +201,15 @@ def test_a_stated_own_identifier_never_waives_the_other_roles(client, database, 
         files = [("second.csv", parts[1]), ("first.csv", parts[0])]
     case = make_case()
     receipts = [_load(client, case, *file) for file in files]
-    n = 2 * len(changes)
-    assert sum(r["ok"] for r in receipts) == n
-    assert all((r["rows_dup"], r["table_summary"]["unresolved"]) == (0, 0) for r in receipts)
-    _check(client, case, n, [1] * n)
+    # Whose statement printed a row is no second payment where both write one payer and one payee (ca3eadf72): the own bank
+    # alone, and the own card of two files. Two own cards in one file count twice and are asked (ruling of 2026-12-25).
+    once = [list(change) in ([["本方开户银行"]] if carrier == "same" else [["本方开户银行"], ["本方卡号"]]) for change in changes]
+    n = 2 * len(changes) - sum(once)
+    assert (sum(r["ok"] for r in receipts), sum(r["rows_dup"] for r in receipts)) == (n, sum(once))
+    assert all(r["table_summary"]["unresolved"] == 0 for r in receipts)
+    _check(client, case, n, [1] * (n - sum(once)) + [2] * sum(once))
     assert [r["n"] for r in database.q_raw("""select count(*) n from effective_flows where case_id=?
-            group by trade_time order by trade_time""", [case])] == [2] * len(changes)
+            group by trade_time order by trade_time""", [case])] == [2 - one for one in once]
 
 
 def test_an_empty_role_neither_contradicts_nor_connects_cards(client, database, make_case):
