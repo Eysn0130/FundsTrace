@@ -331,20 +331,6 @@ class _Window:
         return table._interpret_table_row(row, candidates, mode, profile, reference_policy,
                                           source_contract, sign_contract, **options)
 
-    def proved(self, index, row):
-        """What Rust proved of this row, while nothing it rests on has changed; else None."""
-        pos = index - self.first
-        if (0 <= pos < len(self.lines) and self.lines[pos] is row and (projection := self.projected[pos]) is not None
-                and _same_cells(row, projection[0]) and self._live(self.candidates)):
-            return projection
-        return None
-
-    def take(self, index):
-        """A row filled in from its kind (``plain_rows``) is used up, and counted as Rust's."""
-        self.lines[index - self.first] = self.projected[index - self.first] = None
-        self.accepted = None
-        row_readers.row(row_readers.RUST)
-
     def _passed_over(self, row, number, candidates, options):
         """Why this row is not one of the window's: its own cells, a reading beside the first, or what its table asks."""
         if type(number) is not int or not 0 <= (pos := number - self.first) < len(self.lines) or self.lines[pos] is None:
