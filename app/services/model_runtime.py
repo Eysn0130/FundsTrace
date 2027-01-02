@@ -590,6 +590,9 @@ class ModelRuntime:
         # startup. Missing weights are not a negative hardware probe.
         self._device_pending = (os.name == "nt" and not self._launcher
                                 and self._server.name == "funds-trace-llama-server.exe")
+        # Whether the adapter may be looked for again once the models are unloaded: not after it failed a start or
+        # ended the server.
+        self._device_again = self._device_pending
         self._device_lock = Lock()
 
     def _select_device(self, deadline=None):
@@ -715,7 +718,7 @@ class ModelRuntime:
         # Part of every calibration: the backend and its split, as with the CPU variants. The adapter itself is
         # only recorded, or no measurement would hold on another user's machine.
         profile = {"backend": "vulkan" if device else "cpu",
-                   "offload_layers": qwen_device.LAYERS if device else 0, "prefix": inference_slot.POLICY}
+                   "offload_layers": device.layers if device else 0, "prefix": inference_slot.POLICY}
         if device:
             profile["library"] = qwen_device.DIGEST
         parameters = sha256((_PARAMETERS_SHA256 + json.dumps(profile, sort_keys=True)).encode()).hexdigest()
@@ -884,7 +887,7 @@ class ModelRuntime:
                 if process.device and process.build and not process.yielded and not alive:
                     # It ended by itself while serving on the display adapter (a driver reset, no memory
                     # left): the next load is on the CPU, not on the same adapter again and again.
-                    self._device = None
+                    self._device, self._device_again = None, False
                 process.stop()
             if reason := self._reason(role):
                 raise Unavailable(reason)
@@ -904,10 +907,13 @@ class ModelRuntime:
                     self._select_device(deadline)
                 device = None if role != RECHECK else self._review_device() if lease else self._device
                 if device:
-                    # Recheck free VRAM and device numbering after a long idle.
+                    # Recheck free VRAM and device numbering after a long idle. What fits now is used: fewer
+                    # layers, another number, or the CPU. A review still asks whether it may run there.
                     left = 6 if deadline is None else deadline - monotonic()
-                    if device != qwen_device.probe(self._server, _environment(self._server.parent), left):
-                        self._device = device = None
+                    found = qwen_device.probe(self._server, _environment(self._server.parent), left)
+                    if device != found:
+                        self._device = found
+                        device = self._review_device() if lease else found
                 if deadline is not None and monotonic() >= deadline:
                     raise _StartFailed("deadline")
                 self._starting_on, self._starting_for = device, lease
@@ -920,6 +926,7 @@ class ModelRuntime:
                         raise
                     self._stop(role)
                     self._device = self._starting_on = None
+                    self._device_again = False
                     if self._closed or deadline is not None and monotonic() >= deadline:
                         raise
                     port = self._start(role, deadline)
@@ -1082,6 +1089,10 @@ class ModelRuntime:
                         return
                     processes = list(self._processes.values())
                     self._processes.clear()
+                    if self._device is None and self._device_again:
+                        # Too little was free when it was last looked for. Nothing runs now, so the next choice may
+                        # find it, before any question is bound to a start.
+                        self._device_pending = True
                 for process in processes:
                     process.stop()
             finally:

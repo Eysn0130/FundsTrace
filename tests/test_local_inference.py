@@ -32,12 +32,58 @@ def test_device_is_selected_by_capability_not_ordinal():
     assert args[args.index("--device")+1] == "Vulkan4"
     assert args[args.index("--gpu-layers")+1] == "24"
     assert args[args.index("--cache-ram")+1] == "0"
-    assert qwen_device.select(ADAPTERS.replace("7250", "4000")) is None
+    assert qwen_device.select(ADAPTERS.replace("7250", "3000")) is None
     assert qwen_device.select(ADAPTERS.replace("7250", "9999")) is None
     assert qwen_device.select("no devices") is None
     assert qwen_device.select(ADAPTERS.replace("Vulkan4", "Vulkan0")).name == "Vulkan0"
     pin = json.loads((Path(__file__).parents[1]/"desktop/llama-runtime.json").read_bytes())
     assert pin["files"][qwen_device.LIBRARY]["sha256"] == qwen_device.DIGEST
+
+
+@pytest.mark.parametrize("total,free,layers", [
+    (8018, 7250, 24), (8018, 6400, 24), (8018, 6399, 20), (8018, 4300, 16),
+    (6144, 6144, 20), (6144, 4899, 16), (4096, 3800, 12), (4096, 3300, 8), (4096, 3149, None), (3072, 3072, None)])
+def test_a_smaller_or_busier_card_takes_fewer_layers(total, free, layers):
+    chosen = qwen_device.select(ADAPTERS.replace("8018", str(total)).replace("7250", str(free)))
+    assert (chosen and chosen.layers) == layers
+    if chosen:
+        args = chosen.parameters(model_runtime.PARAMETERS["recheck"])
+        assert args[args.index("--gpu-layers") + 1] == str(layers)
+
+
+def test_every_split_is_a_start_of_its_own(lab):
+    runtime, revisions = lab.runtime(), {}
+    for free in (7250, 5000, 4400, 3800, 3200):
+        runtime._device = qwen_device.select(ADAPTERS.replace("7250", str(free)))
+        revisions[runtime.facts()["offload_layers"]] = runtime_revision(runtime)
+    assert list(revisions) == [24, 20, 16, 12, 8] and len(set(revisions.values())) == 5
+
+
+def test_less_free_memory_at_the_start_takes_what_fits(lab, monkeypatch):
+    runtime = lab.runtime()
+    runtime._device = qwen_device.select(ADAPTERS)
+    less = qwen_device.select(ADAPTERS.replace("7250", "5000"))
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: less)
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    runtime._ensure(model_runtime.RECHECK)
+    assert runtime._processes[model_runtime.RECHECK].device == less and runtime.facts()["offload_layers"] == 20
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_a_card_that_was_full_is_looked_for_again_after_unloading(lab, monkeypatch, failed):
+    """Once the models are unloaded, never in between, and not after the card itself failed."""
+    runtime, found = lab.runtime(), [None]
+    runtime._device_pending = runtime._device_again = True
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: found[0])
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    runtime._ensure(model_runtime.RECHECK)
+    assert runtime.facts()["backend"] == "cpu"
+    found[0] = qwen_device.select(ADAPTERS)
+    assert runtime.facts()["backend"] == "cpu"
+    if failed:
+        runtime._device_again = False
+    runtime._unload_idle()
+    assert runtime.facts()["backend"] == ("cpu" if failed else "vulkan")
 
 
 @pytest.mark.parametrize("stage", ["health", "spawn", "owner", "props"])
