@@ -70,8 +70,8 @@ GAP = ("10:04:00", "出", SHOP, "11.00", {"skip": True})
 
 @pytest.mark.parametrize("members, why", [
     ((_a(PAID), _b(_says(GOT, D)), _c()), None),
-    ((_a(PAID), _b(_says(GOT, ""), _says(_at(GOT, "10:09:00"), OTHER))), "second row"),
-    ((_a(PAID, _at(PAID, "10:09:00")), _b(_says(GOT, ""))), "second row"),
+    ((_a(PAID), _b(_says(GOT, ""), _says(_at(GOT, "10:09:00"), OTHER))), None),
+    ((_a(PAID, _at(PAID, "10:09:00")), _b(_says(GOT, ""))), None),
     ((_a(PAID), _b(_says(GOT, NOTE), GAP)), "balances"),
     ((_a(PAID, GAP), _b(_says(GOT, NOTE))), "balances"),
     ((_a(PAID), _b(_says(GOT, NOTE), **{"交易余额": ""})), "balances"),
@@ -80,10 +80,13 @@ GAP = ("10:04:00", "出", SHOP, "11.00", {"skip": True})
     ((_a(PAID), _b(_says(GOT, NOTE)), _c(C_PAID)), "other row"),
     ((_a(PAID), _b(_says(GOT, NOTE)), _c(_says(C_PAID, OTHER))), "other row"),
     ((_a(PAID), _b(_says(GOT, NOTE, 对手户名="合成丙")), _c(), _holders((D, "", "合成丙"))), "holder of another book"),
+    ((_a(PAID), _b(_says(GOT, NOTE, 对手户名="欧阳戊己")), _holders((A, CA, "合成甲"))), "another name"),
+    # B's clock is twenty minutes slow: the receipt beside the first payment is the second one's.
+    ((_a(PAID, _at(PAID, "10:20:00")), _b(_says(_at(GOT, "09:40:00"), ""), _says(_at(GOT, "10:00:00"), ""))), "clock off"),
     ((_a(PAID), _b(_says(_at(GOT, "10:02:30"), NOTE))), None),
     ((_a(PAID), _b(_says(_at(GOT, "09:59:00"), NOTE))), "order"),
 ], ids=["third-book", "second-receipt", "second-payment", "gap-in-named", "gap-in-naming", "no-balance", "zero-balance", "failed-row",
-        "third-pays-named", "third-unknown", "third-holder", "too-late", "before"])
+        "third-pays-named", "third-unknown", "third-holder", "another-name", "slow-clock", "too-late", "before"])
 def test_what_is_not_proved_is_not_joined(client, make_case, members, why):
     cid = _case(client, make_case, *members)
     found = _why(cid)

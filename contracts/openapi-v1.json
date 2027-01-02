@@ -10001,6 +10001,11 @@
             "default": false,
             "title": "Upgrade Reverted",
             "type": "boolean"
+          },
+          "withdrawn": {
+            "default": false,
+            "title": "Withdrawn",
+            "type": "boolean"
           }
         },
         "required": [

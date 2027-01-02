@@ -165,7 +165,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
   assert.ok(dialog, 'the real page must expose a valid caseActions dialog');
   document.body.innerHTML = withDialogs ? page.match(/<body\b[^>]*>([\s\S]*)<\/body>/)[1]
     : page.match(/<button\b[^>]*id="btnCaseActions"[\s\S]*?<\/button>/)[0] + dialog[0] + page.match(/<input\b[^>]*id="casePkgFile"[^>]*>/)[0];
-  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify', 'stats'].map(name => [name, []]));
+  const downloads = [], timers = [], calls = Object.fromEntries(['summary', 'list', 'canvasList', 'create', 'import', 'delete', 'export', 'save', 'open', 'leave', 'download', 'notify', 'stats', 'certainty'].map(name => [name, []]));
   const states = [];
   const current = { caseId: 2, canvasId: 7, generation: 1, canvasGeneration: 1 };
   const summary = { name: '合成案件 <乙>', canvasName: '合成画布 & 七', flows: 123, accounts: 45, defaultCase: false };
@@ -175,7 +175,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     summary: () => ({ ...summary }), list: async () => cases.map(item => ({ ...item })), canvasList: async () => [{ id: 7, name: '合成画布七' }],
     create: async name => ({ id: 3, name }), import: async () => ({ case_id: 4, name: '合成导入案件', flows: 17 }),
     delete: async () => ({ deleted_flows: 123 }), export: async () => ({ blob: new Blob(['synthetic package']), filename: '合成案件.fundcase' }),
-    stats: async () => ({ flows: 16 }), save: async () => {}, open: async (id, expected) => { if (!isCurrent(expected)) return false; current.caseId = id; current.canvasId = 0; current.generation += 1; current.canvasGeneration += 1; return true; },
+    stats: async () => ({ flows: 16 }), certainty: async () => null, save: async () => {}, open: async (id, expected) => { if (!isCurrent(expected)) return false; current.caseId = id; current.canvasId = 0; current.generation += 1; current.canvasGeneration += 1; return true; },
     leave: async () => true, download: async () => {}, notify: () => {},
   };
   const window = new Element('#window'); window.appendChild(document.root);
@@ -197,7 +197,7 @@ function harness({ withDialogs = false, autoOpenCreated = false, now } = {}) {
     deleteCase: id => invoke('delete', [id]), exportCase: id => invoke('export', [id]),
     saveCanvas: (binding, name) => invoke('save', [binding, name], [clone(binding), name]),
     openCase: (id, binding, flags) => invoke('open', [id, binding, flags], [id, clone(binding), ...(flags ? [clone(flags)] : [])]),
-    caseStats: id => invoke('stats', [id]),
+    caseStats: id => invoke('stats', [id]), caseCertainty: id => invoke('certainty', [id]),
     canLeave: binding => invoke('leave', [binding], clone(binding)),
     download: (blob, filename) => invoke('download', [blob, filename]),
     notify: (message, type) => invoke('notify', [message, type]),
@@ -228,6 +228,22 @@ test('the home summary shows the captured synthetic case and canvas as plain tex
   assert.match(h.element('caseContext').textContent, /合成案件 <乙>/); assert.match(h.element('caseContext').textContent, /合成画布 & 七/);
   assert.match(h.element('caseCounts').textContent, /123/); assert.match(h.element('caseCounts').textContent, /45/);
   assert.equal(!!h.element('caseContext').querySelector('script'), false); assert.equal(writes(h), 0);
+});
+
+test('the window counts confirmed and open payments apart, as the case list does', async () => {
+  const h = harness(), answer = deferred(); h.io('certainty', () => answer.promise); await h.open();
+  assert.match(h.element('caseCounts').textContent, /^流水 123 笔 · /);
+  answer.resolve({ state: 'settled', confirmed: { cnt: 122, amount_totals: [] }, open: { cnt: 1, amount_totals: [] } }); await flush();
+  assert.match(h.element('caseCounts').textContent, /^流水 122 笔、待认定 1 笔 · /);
+  h.switchBinding(); h.io('certainty', () => new Promise(() => {})); await h.open();
+  assert.doesNotMatch(h.element('caseCounts').textContent, /待认定/);
+});
+
+test('a package without originals says how its original rows open again', async () => {
+  for (const view of ['import', 'export']) {
+    const h = harness(); await h.open(); await h.view(view);
+    assert.match(h.element('caseDetailHelp').textContent, /再次添加相同的原件/, view);
+  }
 });
 
 test('blank case names fail validation without a POST', async () => {

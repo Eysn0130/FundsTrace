@@ -20,6 +20,8 @@ What must hold:
   RETURNED or by this payment's number. Where only the payment names the other book, none of its day or the next stands there
   either that names nobody else the case knows, unless the other book paid as much out meanwhile: the payment may have failed,
   and the receipt beside it be a stranger's. Both books look whole then.
+- No one clock that is off by a fixed time reads the two and their neighbours otherwise (``_off_clock``).
+- What the second row writes as a name is not plainly another person's than the first book's holder.
 - No open row of a third book may be the other half of either, and each has this one partner.
 
 It runs after every rule that reads an end by what the two rows say, on records none decided, and only adds pairs. A row joined
@@ -40,6 +42,7 @@ REACH = timedelta(minutes=10)
 # A return that does not write the number of its payment is looked for so long after it.
 RETURNED = mirror_named.REACH
 _REACH_SQL = f"interval {int(REACH.total_seconds())} second"
+_OFF_SQL = f"interval {int(mirror_pairs.WHOLE_REACH.total_seconds())} second"
 # Rows read beyond the nearest one on each side: outer rows of one second that come back to where they began are passed over.
 _BEYOND = 8
 # So many pairs are looked at together.
@@ -57,8 +60,9 @@ def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=N
         return [], {}
     done = {classes.rep(flow_id) for flow_id, peer in peers.items() if peer is not None}
     pairs = _records(case_id, links, classes, met, apart, withheld, census, backed or {})
+    looked_at = {flow_id for key in pairs for flow_id in key}
     for key, (always, unless) in _beside(case_id, links, classes, [pair for pair in pairs.values()], cards).items():
-        if always or unless - done - {flow_id for other in pairs for flow_id in other}:
+        if always or unless - done - looked_at:
             # No pair of this rule can take these rows out of the way.
             census["second row" if always else "other row"] += 1
             del pairs[key]
@@ -79,6 +83,9 @@ def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=N
         whole_ones[key] = pair
     for key in _returned(case_id, links, classes, whole_ones, cards, done):
         census["returned"] += 1
+        del whole_ones[key]
+    for key in _off_clock(case_id, links, classes, whole_ones, cards, done):
+        census["clock off"] += 1
         del whole_ones[key]
     for key, pair in whole_ones.items():
         kept[frozenset(key)] = pair if frozenset(key) not in kept or len(pair["unless"]) < len(kept[frozenset(key)]["unless"]) else kept[frozenset(key)]
@@ -115,8 +122,15 @@ def _met(case_id, links, classes, peers, cards):
     placed, params = _placed(links, classes, cards)
     # In pieces of the tolerance, so that no two rows far apart in time are ever put side by side.
     piece = f"cast(floor(epoch({{}})/{int(mirror_pairs.TOLERANCE.total_seconds())}) as bigint)"
+    # A second row of its book that says nothing else of its other end, this near, settles already that a row joins nothing (_beside):
+    # thousands of equal payments are left out here, before any two are put side by side.
+    near = f"order by epoch(clock) range between {int(REACH.total_seconds())} preceding and {int(REACH.total_seconds())} following"
     return db.q_raw(f"""with {mirror_cards._MOVES},{placed},
-            loose as materialized (select * from placed where not inside and sure is null and id not in (select unnest(?::bigint[]))),
+            counted as materialized (select *,far<>book and not inside and far in (select book from books) names,
+                count(*) filter (far=book or inside or far not in (select book from books)) over (partition by book,amount,currency,paying,bare {near}) blanks,
+                count(*) over (partition by book,amount,currency,paying,bare,far {near}) alike from placed),
+            loose as materialized (select * exclude(names,blanks,alike) from counted where not inside and sure is null and id not in (select unnest(?::bigint[]))
+                and case when names then alike=1 else blanks=1 end),
             naming as materialized (select * from loose where far<>book and far in (select book from books))
         select n.id namer,s.id silent,n.book naming,s.book named,s.number,n.card,s.far=n.book back,cast(n.amount as varchar) amount,n.paying
         from loose s join (select *,unnest([-1,0,1])+{piece.format("clock")} piece from naming) n
@@ -135,7 +149,7 @@ def _records(case_id, links, classes, met, apart, withheld, census, backed):
     rows = {row["id"]: row for row in mirror_cards._read_open(case_id, {one[side]: (None, None, False) for one in met for side in ("namer", "silent")})}
     dated, references = mirror_cards._dated(case_id, list(rows.values())), event_resolution.declared_references(case_id, sorted(rows))
     marked = {classes.rep(flow_id) for flow_id in {*withheld, *set().union(*classes.reversals)}}
-    holders, found = defaultdict(set), {}
+    holders, found, strange = defaultdict(set), {}, mirror_cards._Names(links)
     for account, name in links.named():
         holders[mirror_cards._unmarked(name)].add(classes.one_book.get(account, account))
     for one in met:
@@ -157,6 +171,8 @@ def _records(case_id, links, classes, met, apart, withheld, census, backed):
         elif not one["back"] and (said := (silent["payer_name" if one["paying"] else "payee_name"] or "").strip()) and (
                 whose := holders.get(mirror_cards._unmarked(said))) and one["naming"] not in whose:
             why = "holder of another book"
+        elif not one["back"] and (strange(said, namer) or strange.another(said, namer)):
+            why = "another name"
         else:
             found[key] = {**one, "rows": (payer, payee), "at": 1 if one["paying"] else 0}
             continue
@@ -249,6 +265,48 @@ def _returned(case_id, links, classes, pairs, cards, done):
                        or row["later"] <= RETURNED.total_seconds() and _says_returned(row["summary"]) for row in met[payment["id"]])):
             found.append(key)
     return found
+
+
+def _off_clock(case_id, links, classes, pairs, cards, done):
+    """Those of ``pairs`` that one clock off by a fixed time would read otherwise (``mirror_pairs._crossed``): each receipt is then
+    the next payment's, and a payment and a receipt the two books hold beside them, without a partner, the last one's and the
+    first one's. Such a row names the other book, or writes of it what the pair's own row does."""
+    if not pairs:
+        return []
+    placed, params = _placed(links, classes, cards)
+    # {(the payer's book, the payee's, amount): {payment: its pair}}.
+    groups = defaultdict(dict)
+    for key, pair in pairs.items():
+        books = pair["naming"], pair["named"]
+        groups[(*(books if pair["at"] else books[::-1]), pair["amount"], pair["rows"][0]["currency"])][pair["rows"][0]["id"]] = pair["rows"]
+    beside = defaultdict(lambda: ([], []))
+    for row in db.q_raw(f"""with {mirror_cards._SOME_MOVES},{placed},
+            pairs as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee),
+            sides as materialized (select x.book paid,y.book got,unnest([x.id,y.id]) id,unnest([y.book,x.book]) other
+                from pairs p join placed x on x.id=p.payer join placed y on y.id=p.payee)
+        select distinct s.paid,s.got,cast(r.amount as varchar) amount,r.currency,r.id,r.paying from sides s join placed x on x.id=s.id
+            join placed r on r.book=x.book and r.paying=x.paying and r.amount=x.amount and r.currency=x.currency
+                and not r.inside and (r.far=s.other or r.far=x.far and r.number=x.number) and r.clock between x.clock-{_OFF_SQL} and x.clock+{_OFF_SQL}
+        where r.id not in (select unnest(?::bigint[]))""",
+                        [*mirror_cards._moves_of(case_id, sorted({pair["amount"] for pair in pairs.values()})), *params,
+                         *map(list, zip(*((payer["id"], payee["id"]) for payer, payee in (pair["rows"] for pair in pairs.values())))), sorted(done)]):
+        beside[row["paid"], row["got"], row["amount"], row["currency"]][row["paying"]].append(row["id"])
+    wanted = {}
+    for name, joined in groups.items():
+        receipts = {payee["id"] for _, payee in joined.values()}
+        got, paid = beside[name]
+        if receipts.issuperset(got) or joined.keys() >= set(paid):
+            continue  # No lone receipt, or no lone payment.
+        wanted[name] = [one for one in got if one not in receipts], paid
+    if not wanted:
+        return []
+    read = {row["id"]: row for row in mirror_cards._read_open(
+        case_id, dict.fromkeys((one for both in wanted.values() for side in both for one in side), (None, None, False)))}
+    dated, crossed = mirror_cards._dated(case_id, list(read.values())), set()
+    for name, (got, paid) in wanted.items():
+        payments = [read[one] for one in sorted(paid) if one in read]
+        crossed |= mirror_pairs._crossed(list(groups[name].values()), [read[one] for one in sorted(got) if one in read], lambda _: payments, dated)
+    return [key for key, pair in pairs.items() if pair["rows"][0]["id"] in crossed]
 
 
 def _says_returned(summary):

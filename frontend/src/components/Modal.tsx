@@ -23,7 +23,8 @@ export function Modal({ title, children, onClose, busy = false, className = 'mod
     window.dispatchEvent(new CustomEvent('funds:feedback-modal', { detail: { open: !!document.querySelector('dialog[open]') } }));
     // Start at the title of long verification/import dialogs, keeping the
     // native dialog focus trap and Escape behavior inside this document.
-    const initial = element?.querySelector<HTMLElement>('[autofocus]') || element;
+    // A field asks for the focus by data-initial-focus: React writes no autofocus attribute, and focuses before the dialog is open.
+    const initial = element?.querySelector<HTMLElement>('[data-initial-focus]') || element;
     initial?.focus({ preventScroll: true });
     return () => {
       element?.close();
