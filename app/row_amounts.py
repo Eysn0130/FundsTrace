@@ -64,17 +64,20 @@ def written(item, value):
             "basis": f"{original}，按用户认定的金额 {moved} 计入，" + ("本行余额与上一笔恰好相差此数" if proved else "金额由用户填写")}
 
 
-def _step(held):
-    """By how much the balance moved with the row, signed, or None: the balances beside it, each printed one, go on to it and
-    from it by the movements of the rows that have one, in one reading direction alone."""
+def _step(held, runs):
+    """By how much the balance moved with the row, signed, or None: the balances on both sides of it, each printed one, go on
+    to it and from it by the movements of the rows that have one. ``runs``: how many steps of the whole table go on oldest
+    first, and newest first; the table is read the way more of them do, and where as many do, one of the two alone must."""
     found = set()
-    for older, newer in ((held["before"], held["after"]), (held["after"][::-1], held["before"][::-1])):
+    for older, newer, others in ((held["before"], held["after"], runs[::-1]), (held["after"][::-1], held["before"][::-1], runs)):
+        if others[0] > others[1]:
+            continue
         older, newer = ([(balance, moved if not isinstance(moved, dict) else Decimal(0) if moved["reason_code"] == "zero_amount" else None)
                          for balance, moved in side] for side in (older, newer))
         # An open row moves by its own step: the one after it then tells whether the balances go on.
         run = [*older[-2:], held["here"], *newer[:2 if newer and newer[0][1] is None else 1]]
         at = len(older[-2:])
-        if not at or any(balance is None for balance, _ in run):
+        if not at or not newer or any(balance is None for balance, _ in run):
             continue
         steps = [(run[place][0] - run[place - 1][0], run[place][1]) for place in range(1, len(run)) if place != at]
         known = [(step, moved) for step, moved in steps if moved is not None]
@@ -157,6 +160,7 @@ class Watch:
 
     def __init__(self):
         self.recent, self.waiting, self.held, self.signs, self.moving = {}, {}, [], set(), False
+        self.runs, self.last = [0, 0], {}
 
     def row(self, ledger, record, balance, moved, row, candidates, negative=None):
         """``moved``: the signed movement, None where it is not known. ``balance`` None breaks the run.
@@ -164,6 +168,13 @@ class Watch:
         self.moving |= bool(moved)
         if negative is not None and moved:
             self.signs.add((negative, moved < 0))
+        if balance is not None and ledger in self.last:
+            above, above_moved = self.last[ledger]
+            self.runs[0] += bool(moved) and balance - above == moved
+            self.runs[1] += bool(above_moved) and above - balance == above_moved
+        self.last[ledger] = balance, moved
+        if balance is None:
+            del self.last[ledger]
         # A row of nothing may turn out an open one at the end of the table: until then it is known by its record.
         entry, still = (balance, record if record["reason_code"] == "zero_amount" else moved), []
         for held in self.waiting.get(ledger, ()):
@@ -197,11 +208,11 @@ class Watch:
                     or not set(details.get("validation_issues", "").split(",")) <= _ISSUES
                     or (place := _places(row, candidates, self.signs)) is None):
                 continue
-            step, cells = _step(held), place["cells"]
+            step, cells = _step(held, self.runs), place["cells"]
             way = step and ("in" if step > 0 else "out")
             proved = way and place["flag"] in ("", way) and next((kind for kind in (way, STATED) if kind in cells), None)
             reason = (f"本行金额{'写「' + place['raw'] + '」' if place['raw'] else '空白'}，而余额与上一笔相差 {abs(step):,.2f}，前后余额都接得上："
-                      f"按余额应为{WAYS[way]} {abs(step):,.2f}。认定前不计入" if proved
+                      f"其间没有漏印别的交易的，按余额应为{WAYS[way]} {abs(step):,.2f}。认定前不计入" if proved
                       else (details.get("reason") or table_import.REASONS["missing_amount"]).rstrip("。") + "。可填写原件另处写明的金额")
             facts = json.loads(table_import._open_row_facts(row, candidates, headers, None))
             details.update({

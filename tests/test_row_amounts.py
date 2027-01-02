@@ -180,6 +180,14 @@ def test_a_step_nothing_confirms_names_no_amount():
     assert _questions(turned)[3]["proved"] is None
     # Only the row and the one before it: nothing says that none is missing between them.
     assert _questions(rows[:3])[3]["proved"] is None
+    # The last row, and the first: on one side nothing tells whether the balances go on.
+    edge = [rows[0], rows[1], [*rows[3][:4], "10500.00", *rows[3][5:]], [*rows[2][:2], "2024-03-08 10:00:00", "0", "35500.50", *rows[2][5:]]]
+    assert _questions(edge)[4]["proved"] is None
+    # Newest first, -100 above +100: the first row is not the last of a table read the other way.
+    signed = _signed()
+    first = [signed[0], [*signed[2][:3], "4900.00", *signed[2][4:]], [*signed[1][:2], "-100.00", "4800.00", *signed[1][4:]],
+             [*signed[1][:2], "100.00", "4900.00", *signed[1][4:]], [*signed[1][:2], "200.00", "5100.00", *signed[1][4:]]]
+    assert {row: item["proved"] for row, item in _questions(first).items()} in ({}, {2: None})
     # Another account's row between two of this one breaks no run of balances.
     other = ["", "100000000099", "2024-03-06 11:00:00", "5.00", "99.00", "出", OTHER, "李测试", "货款", "人民币", "成功", "41120009"]
     assert _questions([*rows[:3], other, *rows[3:]])[3]["proved"] == "25000.50"
