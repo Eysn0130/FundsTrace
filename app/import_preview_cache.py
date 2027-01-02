@@ -224,7 +224,10 @@ def unchanged(parsed):
     """Whether a plan given back by ``take`` still is, byte for byte, the one its preview compared with the case."""
     plan = parsed[0].attrs.get("table_plan")
     store = plan.get("_plan_store") if plan is not None else None
-    return store is not None and store.seal is not None and stamp(parsed) == store.seal
+    try:
+        return store is not None and store.seal is not None and stamp(parsed) == store.seal
+    except (OSError, ValueError):
+        return False  # Not proven: the caller compares again.
 
 
 atexit.register(discard)

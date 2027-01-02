@@ -63,11 +63,16 @@ def test_an_empty_case_is_searched_once_and_holds_what_a_second_search_would_lea
     assert found[0] == found[1] and len(found[0][0]) == 30
 
 
-def test_a_file_booked_meanwhile_is_met_in_full(client, database, make_case, searches):
+@pytest.mark.parametrize("earlier", [slice(0, 40), slice(20, 40)])
+def test_a_file_booked_meanwhile_is_met_in_full(client, database, make_case, searches, monkeypatch, earlier):
     case = make_case()
+    monkeypatch.setattr(import_preview_cache, "_roomy", lambda parsed: True)
     waiting = preview(client, case, rows(30), "后.csv")
-    first = preview(client, case, rows(40), "先.csv")
+    with monkeypatch.context() as patch:    # The other file's plan does not take the place of the waiting one.
+        patch.setattr(import_preview_cache, "retain", lambda *given: False)
+        first = preview(client, case, rows(40)[earlier], "先.csv")
     assert book(client, case, first)["stage"] == "done"
+    assert import_preview_cache._slot[0][0] == waiting["import_id"] and import_preview_cache._slot[1][0].attrs["table_plan"]["_plan_store"].met_nothing
     searches.clear()
     book(client, case, waiting)
     assert searches[:1] == [30], "the case is no longer empty"
