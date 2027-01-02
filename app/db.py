@@ -2261,7 +2261,7 @@ def insert_dataframe(table, df, columns):
         _funds_trace_insert_frame = df[columns]
         if c is getattr(_transaction_state, "kept", None):
             # The frame is found only from here, not through the rebuild's stand-in for the connection.
-            c.forget(table.lower())
+            c.forget(None if "." in table or '"' in table else table.lower())
             c = c._shared
         c.execute(f"insert into {table} ({cols}) select {cols} from _funds_trace_insert_frame")
 

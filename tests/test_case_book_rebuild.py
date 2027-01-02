@@ -14,10 +14,9 @@ def _case(rows=2):
     with db._lock:
         [(case_id,)] = db.con().execute("select coalesce(max(id),0)+1 from cases").fetchall()
         db.x("insert into cases(id,name) values (?,?)", [case_id, f"合成案件{case_id}"])
-        for _ in range(rows):
-            db.x("""insert into flows(id,case_id,trade_time,payer_account,payee_account,self_account,amount,
-                    currency) select coalesce(max(id),0)+1,?,timestamp '2030-01-01 08:00:00','A1','B1','A1',
-                    10,'CNY' from flows""", [case_id])
+        db.x("""insert into flows(id,case_id,trade_time,payer_account,payee_account,self_account,amount,currency)
+            select (select coalesce(max(id),0) from flows)+n,?,timestamp '2030-01-01 08:00:00','A1','B1','A1',10,'CNY'
+            from range(1,?) t(n)""", [case_id, rows + 1])
     return case_id
 
 
@@ -192,3 +191,64 @@ def test_every_input_of_the_kept_relations_is_known():
             bound = set(re.findall(r'"table":"(\w+)"', plan)) & {
                 name for name, in db._con.execute("select table_name from duckdb_tables()").fetchall()}
             assert "flows" in bound and bound <= kept._read(name)
+
+
+def test_the_guards_outside_the_statement_rule_drop_the_rows_too():
+    case_id = _case()
+    for table in ("flows", "main.flows"):
+        with db.transaction(), case_book.kept(case_id):
+            count = _total(case_id)["n"]
+            frame = db._con.execute("select * from flows where case_id=? limit 1", [case_id]).fetchdf()
+            [(frame.loc[0, "id"],)] = db._con.execute("select max(id)+1 from flows").fetchall()
+            db.insert_dataframe(table, frame, ["id", "case_id", "trade_time", "payer_account", "payee_account",
+                                               "self_account", "amount", "currency"])
+            assert _total(case_id)["n"] == count + 1
+    with db.transaction(), case_book.kept(case_id):
+        _total(case_id)
+        db._transaction_state.as_written = db._AsWritten(db._con)
+        try:
+            db.x("update flows set amount=7 where case_id=?", [case_id])
+        finally:
+            db._transaction_state.as_written = None
+        assert _total(case_id)["total"] == 28
+
+
+def test_a_semicolon_in_a_remark_keeps_the_rows_and_a_held_stand_in_keeps_none():
+    case_id = _case()
+    with db.transaction(), case_book.kept(case_id):
+        kept = db.con()
+        _total(case_id)
+        db.q_raw(f"select count(*) from {db.case_flows(case_id)} -- once; and again")
+        assert kept._tables
+        db.x("explain analyze update flows set amount=8 where case_id=?", [case_id])
+        assert _total(case_id)["total"] == 16
+    with db.transaction():
+        assert kept.execute(f"select count(*) from {db.case_flows(case_id)}").fetchone() == (2,)
+        assert not kept._tables
+
+
+def test_a_rebuild_reads_kept_rows(monkeypatch):
+    from app import event_resolution
+    case_id, made = _case(), []
+    table = case_book.Kept._table
+    monkeypatch.setattr(case_book.Kept, "_table", lambda self, asked: made.append(asked[0]) or table(self, asked))
+    with db.transaction():
+        event_resolution.rebuild(case_id)
+    assert {f"{VIEW}({case_id})", "ledger_key_flows"} <= set(made)
+
+
+def test_many_rebuilds_in_one_transaction_hold_a_bounded_share_of_the_memory(monkeypatch):
+    """Dropped tables stay in memory until the outer commit, and nothing spills to a disk."""
+    case_id = _case(4000)
+    monkeypatch.setattr(db, "_limit_text", lambda connection: "128 MiB")
+    held = "select coalesce(sum(memory_usage_bytes),0) from duckdb_memory() where tag='IN_MEMORY_TABLE'"
+    with db.transaction():
+        before = db._con.execute(held).fetchone()[0]
+        for number in range(40):
+            with case_book.kept(case_id):
+                assert _total(case_id)["n"] == 4000
+                kept = db._transaction_state.kept
+                assert number or kept._tables
+                db.x("update cases set name=? where id=?", [f"合成{number}", case_id])
+        assert kept._full and not kept._tables
+        assert db._con.execute(held).fetchone()[0] - before < 128 * 1024**2 // case_book._SHARE
