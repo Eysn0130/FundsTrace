@@ -129,6 +129,7 @@ import unicodedata
 # v38 preserves bank roles beside remarks and excludes service footers and transaction currencies from titles.
 # v39 accepts a complete numeric offset or Z on a minute without inventing seconds. 交易时间戳 and its kin go before the posting
 # day beside them, a line of dashes or 查询无结果 is no payment, and a list whose quoted cells end in tabs keeps its commas.
+# 单位：某某公司 above a table names whose book it is, and no unit of the amounts.
 VERSION = 39
 POLICY = "table-structure-reading-v39"
 SESSION_KEY = "_table_structure_reading"
@@ -385,6 +386,11 @@ def explicit_balance_units():
 def minute_offsets():
     """Use the current grammar for source readback and the recorded grammar during replay."""
     return VERSION >= 39 and (not _PARSING.get() or _since(39))
+
+
+def names_whose_book():
+    """单位：某某公司 above a table names whose book it is, and no unit of the amounts."""
+    return _since(39)
 
 
 def open_fixed_currencies():
