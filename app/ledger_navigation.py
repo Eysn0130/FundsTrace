@@ -396,7 +396,8 @@ def _by_balances(case_id, account, anchor, decision, direction):
 
 # A tax rebate, a fee for a return or an unsuccessful return request does
 # not dispute a payment. A separate positive clause must still be considered.
-_NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回票还還]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)")
+_NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回票还還]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)"
+                                 r"|\b(?:tax|vat|not|non|never|un)[\s-]*(?:returned|refund\w*)|\brefund\w*\s+(?:fee|charge|request|failed|rejected)", re.I)
 # What a bank itself writes on money it sends back: it may come from an account of the bank's own, whoever was paid.
 _BANK_SENT_BACK = "退汇|退匯|退回|退票|拒付|失败|失敗|不符|已销户|已銷戶|returned"
 _GIVEN_BACK = "退款|退货|退貨|退还|退還|返还|返還|返回|refund"

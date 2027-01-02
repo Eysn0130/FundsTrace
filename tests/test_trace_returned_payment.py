@@ -84,9 +84,11 @@ EARLIER = (("2026-05-24 08:00:00", D, "进", "100.00", "202509070000000021", "�
 @pytest.mark.parametrize("earlier, received", [
     ((), back("转账")), (EARLIER, back("退汇 原流水" + OTHER, party=E)), (EARLIER, back("退汇 原流水" + OTHER)), (EARLIER, back("退款", party=E)),
     ((), back("上笔转账失败 补款", amount="90.00", balance="90.00")), ((), back("户名不符 补款", party=E, amount="110.00", balance="110.00")),
-    ((), back("货款", party=E)), ((), back("未退汇")), ((), back("退汇手续费", party=""))],
+    ((), back("货款", party=E)), ((), back("未退汇")), ((), back("退汇手续费", party="")),
+    ((), back("Not returned")), ((), back("NON-REFUNDABLE deposit")), ((), back("Tax refund")), ((), back("Refund fee", party=""))],
     ids=["no_return", "another_payments_number", "another_payments_number_same_party", "the_other_party_was_paid", "failed_another_sum",
-         "differs_another_sum", "another_party_no_word", "denied", "a_charge"])
+         "differs_another_sum", "another_party_no_word", "denied", "a_charge",
+         "denied_in_english", "non_refundable", "tax", "a_charge_in_english"])
 def test_a_receipt_that_speaks_of_no_such_return_changes_nothing(client, make_case, earlier, received):
     left = received[-1]
     _, found, detail = step(client, make_case, *earlier, *START, CAME, PAID, received, on(left), END)
