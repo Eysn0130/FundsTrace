@@ -224,7 +224,7 @@ _SOME_MOVES = _MOVES.replace("f.amount>0", "f.amount>0 and cast(f.amount as varc
 def _own_numbers(case_id):
     """(records, numbers, whether the number is read or taken to be the card), side by side: what each record writes as
     its other end where that is its own number or card, which an import leaves out (own_transfers). The card may be
-    another account's too. The cells say it; a restored case and a bank table read by its own rules have none, and there
+    another account's too. The cells say it; a file of an earlier case package and a bank table read by its own rules have none, and there
     the record's own evidence does, or the row its posting kept, whose other end is that cell as written. A table
     that keeps none says only that the number is the row's own: the card printed beside it may be meant."""
     cell = "coalesce(" + ",".join(f"case when {counterparty.sql_given('c.' + name)} then c.{name} end"

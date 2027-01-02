@@ -302,6 +302,9 @@ def install_source_views(connection):
     # where its package was written before the cells above travelled with it.
     connection.execute("""create table if not exists restored_own_cards (
         case_id integer not null,account varchar not null,card varchar not null,primary key(case_id,account,card))""")
+    # And the files of such a package that may have had cells: the case asks for their originals (upgrade_reread).
+    connection.execute("""create table if not exists restored_without_cells (
+        case_id integer not null,source_id varchar not null,primary key(case_id,source_id))""")
     # A counterparty account and card written on the same row, per flow: read
     # through the flows that stand, so a withdrawn source leaves nothing behind.
     # Co-occurrence only: nothing here binds the two numbers.

@@ -1500,7 +1500,7 @@ def test_r2_each_declared_layer_is_checked_on_its_own(client, make_case):
     """A package declares its layers; each brings its own tables or column, at or above its format number."""
     case = make_case()
     complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
-    archive = client.get(f"/api/cases/{case}/export").content
+    archive = without_cells(client.get(f"/api/cases/{case}/export").content)
     for payload, message in ((rewritten_meta(archive, layers=["readings", "synthetic"]), "案件包声明的层无效或高于其格式号"),
                              (rewritten_meta(archive, format=9), "案件包声明的层无效或高于其格式号"),
                              (rewritten_meta(archive, base_format=None), "格式 10 缺少有效的基础格式"),

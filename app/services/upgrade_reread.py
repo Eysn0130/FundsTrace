@@ -2985,7 +2985,8 @@ def status(case_id):
             if "skipped_sources" in summary:
                 summary["skipped_sources"] = _public_reviews(summary["skipped_sources"])
         blocked = _blocked(case_id, row) if state == "current" else None
-        review = [*_still_to_review(case_id, row), *_restored_without_cells(case_id)]
+        review = _still_to_review(case_id, row)
+        review += _restored_without_cells(case_id, {item["source_id"] for item in review if item["reason"] in (UNJUDGED, UNJUDGED_UNREADABLE)})
         message = _message(summary) if summary else _state_message(state)
         if state == "failed" and _memory_failure(row):
             message = "重读时内存不足，案件保持原样。重新尝试时将逐份解析原件，使用单线程写入。"
@@ -3027,21 +3028,36 @@ def _still_to_review(case_id, row):
     return _public_reviews(items)
 
 
-def _restored_without_cells(case_id):
-    """The files a case package brought without the cells its rows print their accounts and cards in (written before they
-    travelled, case_packages.CELL_PKG_COLS), until the original is imported again: what is one account and one payment is
-    then judged by less than the case it came from had."""
+def cell_readers():
+    """The readings whose files may have the cells their rows print accounts and cards in (import_identity_cells)."""
     from .. import table_import
-    rows = db.q_raw("""select s.source_id import_id,s.filename from import_sources s
-        join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active
-        where s.case_id=? and s.origin='package' and s.parser_version in (select unnest(?::varchar[]))
+    return sorted(table_import.READING_PROFILES)
+
+
+def sources_without_cells(case_id):
+    """The standing files that a case package written before those cells travelled brought (case_packages.WITHOUT_CELLS)."""
+    return [row["source_id"] for row in db.q_raw("""select b.source_id from restored_without_cells b
+        join import_source_operations o on o.case_id=b.case_id and o.source_id=b.source_id and o.active
+        where b.case_id=? order by 1""", [case_id])]
+
+
+def _restored_without_cells(case_id, listed):
+    """Those of them whose original has not been imported again, as the same file or with the same tables in another archive:
+    what is one account and one payment is judged by less than in the case they came from. One ``listed`` already is to be
+    imported again for that reason."""
+    if not (bare := sources_without_cells(case_id)):
+        return []
+    rows = db.q_raw("""with again as (select s.source_id,s.sha256,s.size_bytes from import_sources s
+                join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active
+                where s.case_id=$case and s.source_id not in (select unnest($bare::varchar[]))),
+            tables as (select m.source_id,m.sha256 from import_members m where m.case_id=$case and m.role='table')
+        select s.source_id import_id,s.filename from import_sources s where s.case_id=$case and s.source_id in (select unnest($bare::varchar[]))
             and exists(select 1 from flow_sources f where f.case_id=s.case_id and f.source_id=s.source_id)
-            and not exists(select 1 from import_sources alike join import_source_operations kept
-                on kept.case_id=alike.case_id and kept.source_id=alike.source_id and kept.active
-                where alike.case_id=s.case_id and alike.sha256=s.sha256 and alike.size_bytes=s.size_bytes
-                    and exists(select 1 from import_identity_cells c where c.case_id=alike.case_id and c.source_id=alike.source_id))
-        order by s.imported_at,s.source_id""", [case_id, sorted(table_import.READING_PROFILES)])
-    return [_review_item(row, WITHOUT_CELLS) for row in rows]
+            and not exists(select 1 from again a where a.sha256=s.sha256 and a.size_bytes=s.size_bytes)
+            and (not exists(select 1 from tables t where t.source_id=s.source_id) or exists(select 1 from tables t where t.source_id=s.source_id
+                and t.sha256 not in (select sha256 from tables where source_id in (select source_id from again))))
+        order by s.imported_at,s.source_id""", {"case": case_id, "bare": bare})
+    return [_review_item(row, WITHOUT_CELLS) for row in rows if row["import_id"] not in listed]
 
 
 def list_unjudged(case_id, kept, again=()):

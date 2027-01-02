@@ -11,7 +11,7 @@ from pathlib import Path
 import tempfile
 import pytest
 
-from package_formats import uncelled
+from package_formats import uncelled, without_cells
 from test_counterparty_terminals import LI, WANG, ZHANG, statement as terminal_statement
 from test_counterparty_terminals import imported as terminal_imported
 from test_proven_destinations import A, B, C, D, closed, imported, rows_by, statement, trace
@@ -273,7 +273,7 @@ def test_tracing_state_is_a_declared_layer(client, make_case, database):
     assert newer.status_code == 400 and "较新" in newer.json()["detail"]
     assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
     # The layer's own number carries it.
-    assert client.post("/api/cases/import", files={"file": ("ahead.fundcase", rewrite(package, meta_change(format=11)))}).status_code == 200
+    assert client.post("/api/cases/import", files={"file": ("ahead.fundcase", rewrite(without_cells(package), meta_change(format=11)))}).status_code == 200
 
 
 def chain_case(client, make_case, name):

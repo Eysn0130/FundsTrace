@@ -69,12 +69,14 @@ def without_cells(content, *, listed=()):
     from app import case_packages
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         members = {name: archive.read(name) for name in archive.namelist()}
-    del members["import_identity_cells.parquet"]
     meta = json.loads(members["meta.json"])
-    meta["layers"].remove("identity_cells")
-    meta["format"] = max((case_packages.PACKAGE_LAYERS[layer] for layer in meta["layers"]), default=meta["base_format"])
+    meta.pop(case_packages.WITHOUT_CELLS, None)
+    if members.pop("import_identity_cells.parquet", None):
+        meta["layers"].remove("identity_cells")
+    meta["format"], meta["layers"] = uncelled(meta)
     if not meta["layers"]:
-        del meta["layers"], meta["base_format"]
+        del meta["layers"]
+        meta.pop("base_format", None)
     if listed:
         meta["listed_own_cards"] = [list(pair) for pair in listed]
     members["meta.json"] = json.dumps(meta).encode()

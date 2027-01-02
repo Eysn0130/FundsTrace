@@ -150,6 +150,9 @@ OWN_SIDES_KEPT = "own_sides_kept"
 # card is (mirror_cards), so a restored case asks what the case asked.
 LISTED_OWN_CARDS = "listed_own_cards"
 MAX_LISTED_OWN_CARDS = 10000
+# In meta.json: the sources an earlier package brought without their cells. Written, if only empty, wherever no cell travels
+# with a source that could have had one: a package that lacks both was written before the cells travelled.
+WITHOUT_CELLS = "sources_without_cells"
 # In meta.json: the sources that count as they were judged beside a file withdrawn since (upgrade_reread.list_unjudged).
 JUDGED_BESIDE = "judged_beside_withdrawn"
 _PARTIES = tuple(f"{side}_{field}" for side in ("payer", "payee") for field in ("name", "account", "bank"))
@@ -341,6 +344,10 @@ def export_package(case_id):
             from .services import upgrade_reread
             if judged := upgrade_reread.unjudged_sources(case_id):
                 metadata[JUDGED_BESIDE] = judged
+            if (bare := upgrade_reread.sources_without_cells(case_id)) or not has_identity_cells and con.execute(
+                    "select 1 from import_sources where case_id=? and parser_version in (select unnest(?::varchar[])) limit 1",
+                    [case_id, upgrade_reread.cell_readers()]).fetchone():
+                metadata[WITHOUT_CELLS] = bare
             digests = {}
             # The digest has one length whatever the members hold: the budget counts it before it is known.
             encoded_meta = _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)})
@@ -2715,7 +2722,16 @@ def _validation_memory():
     return max(step, min(2 * 1024**3, spare // step * step))
 
 
-def _validate_package(content, directory, unlike=None, *, readbacks=None, judged=None):
+def _listed_sources(meta, key, names, said):
+    """The source ids that meta.json lists under ``key``."""
+    listed = meta.pop(key, [])
+    if not isinstance(listed, list) or not all(isinstance(source, str) for source in listed) \
+            or len(set(listed)) != len(listed) or listed and "import_sources.parquet" not in names:
+        _invalid(said)
+    return listed
+
+
+def _validate_package(content, directory, unlike=None, *, readbacks=None, judged=None, bare=None):
     """Validate and canonicalize every input before opening the database transaction."""
     source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
     source.seek(0, os.SEEK_END)
@@ -2759,10 +2775,9 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None, judged
                     or not all(map(_listed_own_card, listed_cards))
                     or len(set(map(tuple, listed_cards))) != len(listed_cards)):
                 _invalid("本方卡号对照无效")
-            judged_sources = meta.pop(JUDGED_BESIDE, [])
-            if not isinstance(judged_sources, list) or not all(isinstance(source, str) for source in judged_sources) \
-                    or len(set(judged_sources)) != len(judged_sources) or judged_sources and "import_sources.parquet" not in names:
-                _invalid("待重新核对的来源清单无效")
+            judged_sources = _listed_sources(meta, JUDGED_BESIDE, names, "待重新核对的来源清单无效")
+            told = WITHOUT_CELLS in meta or "import_identity_cells.parquet" in names
+            bare_sources = _listed_sources(meta, WITHOUT_CELLS, names, "没有原格的来源清单无效")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
             trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
@@ -2876,7 +2891,7 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None, judged
                        else "source_id,source_row" if table == "flow_sources"
                        else "source_id,member_path" if table == "import_members"
                        else "source_id,record_no" if table == "import_records"
-                       else "source_id,record_no,side" if table in CELL_PKG_COLS
+                       else "source_id,record_no" if table in CELL_PKG_COLS    # of each side
                        else "decision_id" if table in ("mirror_decisions", "same_side_decisions")
                        else "decision_id,flow_id,source_id,source_row" if table == "mirror_decision_members"
                        else "source_id,member_path,source_row,column_index"
@@ -2890,7 +2905,7 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None, judged
                        else "canvas_id,anchor_id,direction" if table == "trace_requests"
                        else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished"
                        else "cell,identity" if table == "trace_party_refusals" else "account")
-                # Two rows a record, each side on its own: a large case holds no more at once than for its records.
+                # Two rows a record, each side on its own: both at once do not fit the memory of a large case.
                 for of in ("where side='self'", "where side is distinct from 'self'") if table in CELL_PKG_COLS else ("",):
                     if check.execute(f"select 1 from {table} {of} group by {key} having count(*) > 1 limit 1").fetchone():
                         _invalid(f"{table} 标识重复")
@@ -2940,9 +2955,14 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None, judged
             for table, query in trace_checks.items():
                 if table in paths and check.execute(query).fetchone():
                     _invalid(f"{table} 内容无效")
-            if judged_sources and check.execute("select 1 from (select unnest(?::varchar[]) one) where one not in (select source_id from import_sources) limit 1",
-                                                [judged_sources]).fetchone():
-                _invalid("待重新核对的来源清单无效")
+            for listed, said in ((judged_sources, "待重新核对的来源清单无效"), (bare_sources, "没有原格的来源清单无效")):
+                if listed and check.execute("select 1 from (select unnest(?::varchar[]) one) where one not in (select source_id from import_sources) limit 1",
+                                            [listed]).fetchone():
+                    _invalid(said)
+            if bare is not None and "import_sources" in paths:
+                from .services import upgrade_reread
+                bare.extend(bare_sources if told else [source for source, in check.execute(
+                    "select source_id from import_sources where parser_version in (select unnest(?::varchar[]))", [upgrade_reread.cell_readers()]).fetchall()])
             if judged is not None:
                 judged.extend(judged_sources)
             if "import_identity_cells" in paths:
@@ -2952,7 +2972,8 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None, judged
                     _invalid("账号原格内容无效")
                 if check.execute("""select 1 from (select unnest(from_json(others_json,'["JSON"]')) one from import_identity_cells
                         where others_json<>'[]') where json_type(one,'$.kind') is distinct from 'VARCHAR'
-                            or json_type(one,'$.value') is distinct from 'VARCHAR' limit 1""").fetchone():
+                            or json_type(one,'$.value') is distinct from 'VARCHAR'
+                            or len(list_filter(json_extract(one,'$.*'),lambda said: json_type(said) in ('ARRAY','OBJECT')))>0 limit 1""").fetchone():
                     _invalid("账号原格内容无效")
                 if check.execute("""select 1 from import_identity_cells c anti join import_records r
                         on r.source_id=c.source_id and r.record_no=c.record_no limit 1""").fetchone():
@@ -3286,8 +3307,8 @@ def _import_package(content, progress):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
         unlike = set()
-        readbacks, judged = [], []
-        name, paths, photos, material_groups, listed_cards = _validate_package(content, Path(tmp), unlike, readbacks=readbacks, judged=judged)
+        readbacks, judged, bare = [], [], []
+        name, paths, photos, material_groups, listed_cards = _validate_package(content, Path(tmp), unlike, readbacks=readbacks, judged=judged, bare=bare)
         progress("writing")
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)
@@ -3372,6 +3393,9 @@ def _import_package(content, progress):
                         if judged:
                             source_mapping = dict(con.execute(f'select old_id,new_id from {mapping}').fetchall())
                             upgrade_reread.list_unjudged(new_cid, [source_mapping[source] for source in judged])
+                        if bare:
+                            con.execute(f"insert into restored_without_cells select ?,new_id from {mapping} where old_id in (select unnest(?::varchar[]))",
+                                        [new_cid, bare])
                         if material_groups:
                             from .services import materials
                             source_mapping=dict(con.execute(f'select old_id,new_id from {mapping}').fetchall())
@@ -3549,7 +3573,7 @@ def delete_package_case(case_id):
                         shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("assumed_currencies", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "canvas_drafts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_projection_versions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("assumed_currencies", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "restored_without_cells", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "canvas_drafts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_projection_versions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

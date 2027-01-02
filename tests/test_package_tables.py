@@ -14,16 +14,18 @@ import pytest
 from app import account_identity, case_packages, db, duckdb_engine, mirror_pairs
 from package_formats import resealed, without_cells
 from test_card_ledger_direction import _import
-from test_cross_source_support import register
+from test_cross_source_support import register, withdraw
 from test_feedback_parser import archive
 from test_mirror_cards import A, B, CB, SHOP, _book, _holders
 from test_mirror_pending_groups import export_import, pending
 
+PAIRS = ("交易时间,付款账号,收款账号,交易金额,交易币种\n"
+         f"2041-03-01 09:00:00,{A},{B},12.00,CNY\n2041-03-02 09:00:00,{B},{A},13.00,CNY\n").encode()
 # Carried in meta.json or as files of the package, not as a table of it.
 IN_META = {
     "account_photos": "the pictures",
     "import_materials": "numbered anew; the name that it had is kept beside", "import_material_groups": "numbered anew",
-    "restored_own_cards": "listed_own_cards", "reversal_readbacks": "what a later reading of the original said of a reversal",
+    "restored_own_cards": "listed_own_cards", "restored_without_cells": "sources_without_cells", "reversal_readbacks": "what a later reading of the original said of a reversal",
 }
 # Worked out again from what the package carries: the restored case holds the same.
 REBUILT = {
@@ -233,6 +235,21 @@ def judged_one_way(client, make_case):
 
 ALWAYS = {"batches", "evidence_sources", "flow_sources", "flows", "import_members", "import_records", "import_source_operations", "import_sources",
           "source_number_members"}
+def answered_step(client, make_case):
+    """Nothing says which of two payments the money that came in paid, and the user chose one."""
+    import test_trace_answer as answers
+    case, anchor, first, *_ = answers.open_step.__wrapped__(client, make_case)
+    answers._answer(client, case, anchor, "chosen", [first])
+    return case
+
+
+def payer_and_payee(client, make_case):
+    """A table that names no own account: its rows have no cells to keep."""
+    case = make_case("SYN payer and payee")
+    register(client, case, ("pairs.csv", PAIRS))
+    return case
+
+
 # What each example must fill, so that equal never means empty.
 EXAMPLES = {
     partly_asked: {"import_identity_cells", "card_accounts", "flow_source_cards", "mirror_card_doubts", "mirror_card_ends", "mirror_group_members",
@@ -246,10 +263,11 @@ EXAMPLES = {
     own_moves: {"event_members", "resolution_entities", "resolution_subject_aliases", "resolved_endpoints"},
     exchanged: {"counterparty_copies", "counterparty_own_prints", "mirror_fold_groups"},
     judged_one_way: {"same_side_decisions", "same_side_decision_members", "source_number_cells"},
+    answered_step: {"trace_judgments"}, payer_and_payee: set(),
 }
 # No example here fills these.
 EMPTY_HERE = {"account_spelling_matches", "covered_payments", "event_observation_cache", "mirror_waiting", "resolved_events", "source_ledger_index",
-              "trace_judgments", "trace_party_refusals", "trace_unfinished"}
+              "trace_party_refusals", "trace_unfinished"}
 
 
 def _compared():
@@ -273,7 +291,13 @@ def test_a_restored_case_holds_what_the_case_held(client, make_case, example):
     wrong = {table: (list((rows - after).items())[:2], list((after - rows).items())[:2])
              for table, rows in before.items() if (after := _contents(int(restored), table)) != rows}
     assert not wrong, "\n".join(f"{table}\n  before {lost}\n  after  {new}" for table, (lost, new) in wrong.items())
+    assert _asked_again(client, case) == _asked_again(client, int(restored)) == []
     assert ALWAYS | EXAMPLES[example] <= {table for table, rows in before.items() if rows}
+
+
+def _asked_again(client, case):
+    """The files whose originals the case asks for."""
+    return [item["filename"] for item in client.get(f"/api/v1/cases/{case}/reread").raise_for_status().json()["needs_review"]]
 
 
 def _said(client, case):
@@ -284,7 +308,7 @@ def _said(client, case):
     return (stats["flows"], [total["amount"] for total in stats["amount_totals"]],
             db.q_raw("select count(*) n from mirror_pairs where case_id=? and flow_id<>kept_id", [case])[0]["n"],
             db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [case])[0]["n"],
-            [item["reason"] for item in client.get(f"/api/v1/cases/{case}/reread").raise_for_status().json()["needs_review"]])
+            _asked_again(client, case))
 
 
 def test_matched_transfers_between_own_accounts_stay_matched(client, make_case):
@@ -300,9 +324,27 @@ def test_matched_transfers_between_own_accounts_stay_matched(client, make_case):
     former = int(client.post("/api/cases/import", files={"file": ("former.fundcase", without_cells(content))}).raise_for_status().json()["case_id"])
     payments, total, matched, asked, files = _said(client, former)
     assert (payments, total, matched) == (40, ["9852.00"], 0) and asked == 16
-    assert files == ["source_restored_without_cells"]
+    assert files == ["books.zip"]
     _import(client, former, "books.zip", original)
     assert _said(client, former) == right
+
+
+def test_a_file_without_cells_is_asked_for_only_where_nobody_knows_why_it_has_none(client, make_case):
+    case = payer_and_payee(client, make_case)
+    content = without_cells(client.get(f"/api/cases/{case}/export").raise_for_status().content)
+    restore = lambda package: int(client.post("/api/cases/import", files={"file": ("former.fundcase", package)}).raise_for_status().json()["case_id"])
+    former = restore(content)
+    # A file imported here does not hide the one the earlier package brought, in this case or in a package of it.
+    register(client, former, ("other.csv", PAIRS.replace(b"12.00", b"14.00").replace(b"2041-03-0", b"2041-04-0")))
+    later = restore(client.get(f"/api/cases/{former}/export").raise_for_status().content)
+    for kept, name, again in ((former, "pairs.csv", PAIRS), (later, "again.zip", archive([("syn/pairs.csv", PAIRS)]).getvalue())):
+        assert _asked_again(client, kept) == ["pairs.csv"]
+        account_identity.ensure_all()
+        before = _said(client, kept)[:4]
+        taken = register(client, kept, (name, again))
+        assert _asked_again(client, kept) == [] and _said(client, kept)[:4] == before == (4, ["52.00"], 0, 0)
+        assert withdraw(client, kept, taken) == 200
+        assert _asked_again(client, kept) == ["pairs.csv"]
 
 
 def _cells_changed(content, change):
@@ -339,6 +381,7 @@ def test_a_package_whose_cells_do_not_fit_its_rows_is_refused_and_a_deleted_case
         "a file the package lacks": "update cells set source_id='synthetic'",
         "a column no sheet has": "update cells set card_column=20000",
         "other numbers that are no list": "update cells set others_json='{}'",
+        "another number within a list": """update cells set others_json='[{"kind":"account","value":"1","more":[1]}]'""",
     }
     for what, change in changes.items():
         answer = client.post("/api/cases/import", files={"file": ("changed.fundcase", _cells_changed(content, change))})
