@@ -112,10 +112,10 @@ async function checkSources(blocks, sources, hinted) {
   }
 }
 
-/** How many payments a text calls confirmed or open: 待认定 1 笔, 其中 2 笔待认定. */
+/** How many payments a text calls confirmed or open: 待认定 1 笔, 其中 2 笔待认定, 待认定两笔. */
 function countsOf(text) {
   const found = [];
-  for (const clause of String(text).normalize('NFKC').split(/[,，。；;\n]/))
+  for (const clause of String(text).normalize('NFKC').replace(/(\d),(?=\d{3})/g, '$1').replace(/(?<![第每这那某另哪任逐同单几数零〇一二两三四五六七八九十百千万])[零〇一二两三四五六七八九十百千万]+(?=\s*笔)/g, words => String(Number(spoken(words)[0] ?? 0))).split(/[,，。；;\n]/))
     for (const match of clause.matchAll(/(已确认|待认定)[^\d笔]{0,6}(\d+)\s*笔|(\d+)\s*笔[^\d笔]{0,6}(已确认|待认定)/g)) found.push([match[0], `${match[1] ?? match[4]} ${+(match[2] ?? match[3])}`]);
   return found;
 }

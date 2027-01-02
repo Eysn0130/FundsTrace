@@ -160,8 +160,10 @@ def validate_details(details, disposition, reason=None):
         return False
     if details.get("balance_basis") == "same_entry_conflict" and disposition != "unresolved":
         return False
-    # A breakpoint never stands where the direction rests on those balances.
-    if details.get("balance_basis") == BREAKPOINT_BASIS and details.get("direction_basis") in {
-            "same_entry_book_balances", "undetermined"}:
+    # A breakpoint never stands where the direction rests on those balances, nor where nothing gave one:
+    # an undetermined original needs the user's answer, which is written in the convention.
+    if details.get("balance_basis") == BREAKPOINT_BASIS and (
+            details.get("direction_basis") == "same_entry_book_balances"
+            or details.get("direction_basis") == "undetermined" and not details.get("sign_convention")):
         return False
     return True

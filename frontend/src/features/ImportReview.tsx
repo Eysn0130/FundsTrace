@@ -37,8 +37,8 @@ function cellText(cell: ImportOriginalCell) {
   return cell.kind==='boolean'?`${cell.value}（Excel布尔值）`:cell.kind==='error'?`${cell.value}（Excel类型异常）`:cell.value;
 }
 function rawValue(row: ImportReviewRecord, field: string, heading: string) {
-  const keys = field === 'counterparty' ? ['counter_name','counter_account'] : [field];
-  const cells = (row.original || []).filter(cell=>cell.fields.some(value=>keys.includes(value)));
+  const keys = field === 'counterparty' ? ['counter_name','counter_account'] : field === 'amount' ? ['amount','income_amt','expense_amt'] : [field];
+  const cells = (row.original || []).filter(cell=>cell.fields.some(value=>keys.includes(value)) && (field !== 'amount' || cell.value.trim()));
   return cells.map(cell=>['amount','balance'].includes(field) && cell.header !== heading ? `${cellText(cell)}（${cell.header}）` : cellText(cell)).join(' / ') || '—';
 }
 function issueText(row: ImportReviewRecord) {
@@ -264,6 +264,9 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
     else timer.current=setTimeout(()=>setPopover({anchor,value:issueText(row)}),240);
   };
   const leave=()=>{clearTimeout(timer.current);if(!pinned.current)timer.current=setTimeout(hide,160);};
+  // What opens the reason of a row, whether it waits or was left out.
+  const explain=(row:ImportReviewRecord)=>({onPointerEnter:(event:React.PointerEvent<HTMLButtonElement>)=>show(event.currentTarget,row),onFocus:(event:React.FocusEvent<HTMLButtonElement>)=>show(event.currentTarget,row),onPointerLeave:leave,
+    onBlur:(event:React.FocusEvent<HTMLButtonElement>)=>{delete event.currentTarget.dataset.ftValueDismissed;if(!(event.relatedTarget as HTMLElement|null)?.closest('.ft-value-popover'))hide();},onClick:(event:React.MouseEvent<HTMLButtonElement>)=>show(event.currentTarget,row,true)});
   const dismissRowHint=(target:EventTarget)=>{if((target as HTMLElement).closest('td:not(.ft-review-row-number)'))hide();};
   return <section ref={section} className="ft-preview-section ft-review-section" aria-label="来源数据阅览" onPointerOver={event=>dismissRowHint(event.target)} onFocus={event=>dismissRowHint(event.target)}>
     <div className="ft-section-heading ft-review-heading"><h4>数据预览</h4><div className="ft-review-filters" role="group" aria-label="来源记录筛选">{(['all','review','accepted'] as const).map(view=><button type="button" key={view} aria-pressed={query.view===view} onClick={()=>setView(view)}>{({all:'全部',review:'待核对',accepted:'已接纳'})[view]} <span>{counts?.[view]??'—'}</span></button>)}</div></div>
@@ -359,7 +362,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
               return <td key="row" className="ft-review-row-number" data-fit-cell="true">{compareEnabled && <input type="checkbox"
                 aria-label={`选择原始第 ${row.source_row} 行核对双侧`} checked={picked}
                 disabled={!row.original?.length || row.disposition === 'removed' || (!picked && pickedRows.length === 2)}
-                onChange={() => pick(row)} />}{bad&&<button type="button" className="ft-row-issue" aria-label={`${originalPlace(row)}：${reasons(row).map(feedbackReason).join('；')}`} onPointerEnter={event=>show(event.currentTarget,row)} onFocus={event=>show(event.currentTarget,row)} onPointerLeave={leave} onBlur={event=>{delete event.currentTarget.dataset.ftValueDismissed;if(!(event.relatedTarget as HTMLElement|null)?.closest('.ft-value-popover'))hide();}} onClick={event=>show(event.currentTarget,row,true)}><ImportIcon name="import-circle-alert"/></button>}<ImportCellValue>{row.source_row}</ImportCellValue>{row.disposition==='duplicate'&&<span className="ft-row-disposition">重复</span>}{!bad&&!['imported','duplicate'].includes(row.disposition)&&<span className="ft-row-disposition">{row.disposition==='removed'?'已移除':'未计入'}</span>}</td>;
+                onChange={() => pick(row)} />}{bad&&<button type="button" className="ft-row-issue" aria-label={`${originalPlace(row)}：${reasons(row).map(feedbackReason).join('；')}`} {...explain(row)}><ImportIcon name="import-circle-alert"/></button>}<ImportCellValue>{row.source_row}</ImportCellValue>{row.disposition==='duplicate'&&<span className="ft-row-disposition">重复</span>}{!bad&&!['imported','duplicate'].includes(row.disposition)&&(row.disposition==='removed'?<span className="ft-row-disposition">已移除</span>:<button type="button" className="ft-row-disposition" aria-label={`${originalPlace(row)}未计入：${reasons(row).map(feedbackReason).join('；')}`} {...explain(row)}>未计入</button>)}</td>;
             }
             if(column.index===-3)return <td key="row_status" className="ft-row-status">{row.row_status?<RowStatusSelect choice={row.row_status} place={originalPlace(row)} disabled={settling} onChange={value=>void settleStatus(row,value)}/>:'—'}</td>;
             if(!values&&!row.original)return index===(columns[1]?.index===-3?2:1)?<td key="unavailable" colSpan={columns.length-index}>原始单元格不可用</td>:null;
@@ -376,6 +379,7 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
       })}
       {data&&!data.items.length&&<tr><td colSpan={columns.length} className="ft-review-message">{query.view==='review'?'没有待核对记录':query.view==='accepted'?'没有已接纳记录':'没有可查询的来源记录'}</td></tr>}
     </tbody></ImportTable>
+    {settling&&<p className="ft-review-settling" role="status"><span className="loading-mark" aria-hidden="true"/>正在重新核对本文件…</p>}
     {refusal&&<p className="ft-review-source-error" role="alert">{refusal}</p>}
     {data?.original_error&&<p className="ft-review-source-error" role="status">{data.original_error}</p>}
     {data&&data.total>data.page_size&&<div className="source-pagination ft-review-pagination"><button className="ft-text-button" disabled={data.page<=1} onClick={()=>setQuery({view:query.view,page:data.page-1})}>上一页</button><span>{data.page} / {Math.ceil(data.total/data.page_size)}</span><button className="ft-text-button" disabled={data.page*data.page_size>=data.total} onClick={()=>setQuery({view:query.view,page:data.page+1})}>下一页</button></div>}

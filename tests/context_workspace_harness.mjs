@@ -150,7 +150,7 @@ function harness() {
   document.root.appendChild(document.body); document.activeElement = document.body;
   const add = (parent, id, tag = 'div') => { const node = new Element(tag); node.id = id; parent.appendChild(node); return node; };
   const modal = add(document.body, 'ctxModal'); modal.style.display = 'none';
-  for (const id of ['ctxCaseName', 'ctxAnchor', 'ctxPos', 'ctxTotal', 'ctxSelected', 'ctxTrackedCount', 'ctxTrackStatus', 'ctxSuggest', 'ctxBody', 'ctxDetail', 'ctxDetailContent']) add(modal, id);
+  for (const id of ['ctxCaseName', 'ctxAnchor', 'ctxPos', 'ctxTotal', 'ctxSelected', 'ctxTrackedCount', 'ctxTrackStatus', 'ctxAnswerStatus', 'ctxSuggest', 'ctxBody', 'ctxDetail', 'ctxDetailContent']) add(modal, id);
   add(modal, 'ctxDetailBack', 'button'); add(modal, 'ctxTraceThis', 'button');
   const tabs = add(modal, 'ctxTabs');
   for (const mode of ['all', 'source', 'target']) { const tab = add(tabs, `ctxMode-${mode}`, 'button'); tab.className = 'stab'; tab.dataset.mode = mode; }
@@ -266,7 +266,7 @@ test('context rows display proved directions and maintain original order, exact 
   assert.match(cells(rows[2])[4].textContent, /之后/);
   assert.equal(cells(rows[0])[2].textContent, 'SYN-PAYEE');
   assert.equal(cells(rows[0])[5].textContent, '入账据收款方'); assert.equal(cells(rows[2])[5].textContent, '出账');
-  for (const [basis, label] of [['user_word', '据您指定'], ['balances', '据余额'], ['source_words', '']]) {
+  for (const [basis, label] of [['user_word', '据您指定'], ['balances', '据余额'], ['amount_sign', '据金额正负'], ['source_words', '']]) {
     const again = harness(), shown = result();
     shown.rows[2].review_fields.book_direction_basis = basis; await opened(again, shown);
     assert.equal(cells(again.rows()[2])[5].textContent, '出账' + label);
@@ -1676,6 +1676,7 @@ test('a late trace answer cannot move focus after navigation or a competing relo
     h.network(async path => path === '/api/track/answer' ? { ok: true } : pending.promise);
     trigger.focus(); await trigger.click(); await flush();
     assert.equal(h.state.ctx.phase, 'loading');
+    assert.equal(h.element('ctxAnswerStatus').textContent, '正在写入认定并更新图谱…');
     if (move === 'away') h.element('ctxCancel').focus();
     if (move === 'reload') { h.network(async () => judged); await h.load(); }
     if (move === 'rebind') { await h.selectCase(2); await h.selectCase(1); await opened(h, data); }
@@ -1683,6 +1684,7 @@ test('a late trace answer cannot move focus after navigation or a competing relo
     pending.resolve(judged); await flush();
     assert.ok(h.document.activeElement === active, move);
     assert.ok(!h.element('ctxSuggest').querySelector('[data-trace-answer]').disabled);
+    assert.equal(h.element('ctxAnswerStatus').textContent, '');
     assert.equal(h.requests.filter(r => r.path === '/api/track/answer').length, 1);
   }
 });
@@ -1887,4 +1889,13 @@ test('unauthorized, foreign, duplicated and unavailable clock replies cannot aut
       assert.equal(h.element('ctxEnd').disabled,true);
     }
   }
+});
+
+test('the original of a text table is named by its file alone, and a sheet or packed file keeps its own name', () => {
+  const h = harness();
+  const line = original => h.run(`contextOriginalMarkup(${JSON.stringify({ source_row: 5, cells: [], ...original })})`);
+  assert.match(line({ filename: '合成甲.csv', member_path: 'table.csv' }), /<p>合成甲\.csv · 原行 5</);
+  assert.match(line({ filename: '合成包.zip', member_path: 'table.csv' }), /合成包\.zip · table\.csv · 原行 5/);
+  assert.match(line({ filename: '合成乙.xlsx', member_path: 'x', sheet: '明细' }), /合成乙\.xlsx · 明细 · 原行 5/);
+  assert.match(line({ filename: '合成甲.csv', member_path: 'table.csv', download_url: '/synthetic' }), />保存原件副本</);
 });

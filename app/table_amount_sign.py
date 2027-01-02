@@ -1018,9 +1018,22 @@ def _stated(text):
     return _NOT_HERE.sub("", text)
 
 
+def _without_holder(cells):
+    """The cells without the name of a company that holds the account: 户名：某小额贷款有限公司 says nothing of the balance."""
+    kept, label = [], False
+    for text in cells:
+        flat = re.sub(r"\s+", "", text) if isinstance(text, str) else ""
+        if not (_COMPANY_HOLDS.fullmatch(flat) or label and _COMPANY.fullmatch(flat)):
+            kept.append(text)
+        label = bool(_HOLDER_LABEL.fullmatch(flat)) if flat else label
+    return kept
+
+
 def balance_kind(cells):
     """What the header or preamble says the balances are: "held", "owed", "unclear" or None. Only a deposit no
     word speaks against is "held": whatever names a debt, wherever it stands (代扣贷款账户), leaves it "unclear"."""
+    if table_structure_reading.payment_time_first():
+        cells = _without_holder(cells)
     texts = [_BANK_NAME.sub("", _stated(text)) for text in cells if isinstance(text, str) and text]
     held = any(_HELD_TABLE.search(_PAID_BY.sub("", _PAID_FROM.sub("", text))) for text in texts)
     owed = any(_OWED_TABLE.search(_PAID_BY.sub("", text)) for text in texts)
@@ -1175,6 +1188,9 @@ _HELD_TABLE = re.compile("储蓄|活期|借记卡")
 _OWED_TABLE = re.compile("(?<!存)贷款|(?<=[一-龥])(?<![借存])贷账?户|贷记卡|信用卡")
 _DEBT = re.compile("贷款|贷记|贷账?户|透支|信用(?!代码)|授信|融资|借款|欠款|垫款|按揭")
 _ANY_INTEREST = re.compile("(?<!信)息")
+_COMPANY = re.compile("[一-龥()（）]{2,40}公司")
+_HOLDER_LABEL = re.compile("(?:本方)?(?:[账帐]户|客户|单位|公司|存款人)?(?:户名|名称|全称)[:：]?")
+_COMPANY_HOLDS = re.compile(f"(?:{_HOLDER_LABEL.pattern[:-1]}){_COMPANY.pattern}")
 _BANK_NAME = re.compile("储蓄(?:银行|所|网点|支行|分行)|信用(?:合作)?(?:联合)?(?:联)?社")
 _NOT_HERE = re.compile("(?:不含|不包括|不包含|除外|非)[^，,。；;、)）]*")
 # The headings of a bank's own classification of a posting: read before its free summary.
@@ -5016,12 +5032,11 @@ def _answered_as_asked(answers, by_key, outcomes_of, asked, folded, marked, grou
                 if any(standing[other][4:5]):
                     outcomes_of(other)[other] = (*standing[other][:4], None)
         if (not reason and fact.get("balance_kind") in {"owed", "unclear"} and not was[5:] and was[2] not in WRITTEN_BASES
-                and (debt_key is _region_of or not fact.get("card_ledger") and was[2] != WITNESS_BASIS)):
+                and (debt_key is _region_of or not fact.get("card_ledger"))):
             reason, region = (DEBT_REASON_V31 if debt_key is _region_of else DEBT_REASON), debt_key(fact)
             debts.add(region)
             following = [other for other, outcome in standing.items() if other != key and debt_key(by_key[other]) == region
-                         and outcome[0] == "direction" and outcome[2] not in WRITTEN_BASES and not any(outcome[4:5]) and not asked.get(other)
-                         and (debt_key is _region_of or outcome[2] != WITNESS_BASIS)]
+                         and outcome[0] == "direction" and outcome[2] not in WRITTEN_BASES and not any(outcome[4:5]) and not asked.get(other)]
         if not reason:
             continue  # The original came to settle it.
         turned = fact["flag"] in ("in", "out") and way != fact["flag"] and str(reason).startswith(BOOK_DOUBT_REASON)
