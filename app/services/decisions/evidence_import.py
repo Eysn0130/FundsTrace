@@ -48,7 +48,9 @@ from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 # to expect by chance; a grouping needs a base.
 # v18: how far the times tell the rows apart, and the rows without one; a clock column of its own; repeats to
 # expect by chance within the column.
-VERSION = "evidence-import-v18"
+# v19: a row with a time told less exactly than most is not said to have none; the repeats to expect by chance are
+# counted as the repeats beside them are.
+VERSION = "evidence-import-v19"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
@@ -402,7 +404,7 @@ class _Places(NamedTuple):
     newest: bool | None
     # How rows of one time are named: as exactly as the times are written.
     unit: str
-    # The rows without a time of their own, and whether the order of the file places them.
+    # The rows without a time as exact as most rows have, and whether the order of the file places them.
     undated: int
     by_file: bool
     # A column of clocks that the rules did not read together with the date.
@@ -410,7 +412,7 @@ class _Places(NamedTuple):
 
     def note(self, *first):
         """What is to be said of the order, in brackets; empty where nothing is."""
-        undated = (f"{self.undated}行无时间" + ("" if self.newest is None else "，按行序" if self.by_file else "，不比先后")
+        undated = (f"{self.undated}行时间不够精确或没有" + ("" if self.newest is None else "，按行序" if self.by_file else "，不比先后")
                    if self.undated and (self.newest is not None or self.undated < len(self.moments)) else "")
         said = [*first, undated, "分列的时刻未读" if self.unread else ""]
         return f"（{'，'.join(item for item in said if item)}）" if any(said) else ""
@@ -505,6 +507,27 @@ def _by_chance(asked, cells):
         if _SOUGHT.fullmatch(bare.strip()):
             there[_shape(bare)] += 1
     return round(sum(count * there[shape] / 10 ** shape[1] for shape, count in asked.items()))
+
+
+def _own_by_chance(sought, moments):
+    """What `value_places` would count within the column itself, earlier, of the same time and of unknown time
+    together, if all numbers of one shape were drawn evenly. Two equal numbers at two known times count once, for
+    the later row; of one time, or where a time is not known, they count for both rows."""
+    shapes = {}
+    for index, key, _splits in sought:
+        numbers, places = shapes.setdefault(_shape(key[1]), (set(), Counter()))
+        numbers.add(key)
+        places[moments[index]] += 1
+    expected = 0
+    for (_chars, digits), (numbers, places) in shapes.items():
+        rows = sum(places.values())
+        if rows < 2:
+            continue
+        timed = rows - places[None]
+        once = timed ** 2 - sum(count ** 2 for place, count in places.items() if place is not None)
+        twice = 1 - once / (rows * (rows - 1))
+        expected += rows * (len(numbers) - 1) / 2 * (1 + twice) / 10 ** digits
+    return round(expected)
 
 
 def _place_key(text):
@@ -617,9 +640,7 @@ def value_places(region, column, *, asked=None, columns=None):
             hits.append((cells, other, same, counts, len(values), example))
     hits.sort(key=lambda hit: (-hit[0], hit[1]))
     shapes = Counter(_shape(key[1]) for _index, key, _splits in sought)
-    # The numbers of one shape meet an earlier one of their own column half as often as those of another column.
-    numbers_of = Counter(_shape(text) for _kind, text in wanted)
-    own_chance = round(sum(count * (numbers_of[shape] - 1) / 2 / 10 ** shape[1] for shape, count in shapes.items()))
+    own_chance = _own_by_chance(sought, moments)
     chances = [_by_chance(shapes, region.cells[hit[1]]) for hit in hits[:MAX_ITEMS]]
     left, alone, skipped = written - len(sought), len(sought) - len(elsewhere), len(others) - len(searched)
     head = (f"{_name(region, column, asked)}共{total}行：有值{written}，空{total - written}。可比号码{len(sought)}格、"
@@ -632,7 +653,7 @@ def value_places(region, column, *, asked=None, columns=None):
     dropped_hits = len(hits) - len(parts)
     none = "" if hits or not wanted else "；可查的列都没有这些号码" if searched else "；没有可查的列"
     own_text = (f"；本列较早行已有{repeated}" + (f"、{order.unit}别行{twin}" if twin else "")
-                + (f"、时间不明{unknown}" if unknown else "") + (f"（按位数偶然约{own_chance}个重复）" if own_chance else "")
+                + (f"、时间不明{unknown}" if unknown else "") + (f"（按位数偶然合计约{own_chance}）" if own_chance else "")
                 + f"，本列别行和可查的列都没有{alone}" + (f"；另{skipped}列未查" if skipped else "")) if wanted else ""
     text, cut, shown = _fit(head, parts, lambda dropped: (
         f"；另{dropped + dropped_hits}列有相同值未列" if dropped + dropped_hits else "") + none + own_text + "。", SHORT)
@@ -729,7 +750,7 @@ def number_run(region, column, *, asked=None, columns=None):
             f"相邻{steps}步：变大{greater}（恰大1的{one}），相同{equal}，变小{smaller}" + (f"（恰小1的{less}）" if less else "")
             + (f"；{places.unit}内另{tied}步按行序：变大{beside[1] + beside[2]}（恰大1的{beside[1]}），相同{beside[0]}，"
                f"变小{beside[-1] + beside[-2]}（恰小1的{beside[-1]}）" if tied else "")
-            + (f"；{untimed}格无时间未计" if untimed else "") + f"；隔开再现{apart}")
+            + (f"；{untimed}格时间不明未计" if untimed else "") + f"；隔开再现{apart}")
     parts = [f"；按{_name(region, other, asked)}分{count}组，组内{inside}步恰大1的{rising}"
              + (f"，{places.unit}内{within}步恰大1的{up}、恰小1的{down}" if within else "")
              for _explained, _covered, other, count, inside, rising, within, up, down in groups[:_RUN_GROUPS]]

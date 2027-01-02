@@ -285,7 +285,7 @@ def test_a_row_without_a_time_is_neither_earlier_nor_later_where_times_repeat():
     assert _counts(found, "hit1_earlier", "hit1_later", "hit1_tied", "hit1_untimed") == (0, 0, 0, 1)
     assert "时间不明1" in found.text
     run = number_run(table, 3)
-    assert run.numbers["untimed"] == 1 and "1格无时间未计" in run.text
+    assert run.numbers["untimed"] == 1 and "1格时间不明未计" in run.text
 
 
 @pytest.mark.parametrize("written,later", [
@@ -380,18 +380,18 @@ def _stamps(written, clocks=None, *, decided=None, numbers=OWN, related=ORIGINAL
 def test_rows_placed_by_the_file_are_numbered_and_few_times_give_no_order():
     newest = [f"2026-01-01 10:0{9 - index}:00" for index in range(6)]
     some = _stamps([*newest[:4], None, None])
-    assert "先后按各行时间（2行无时间，按行序）；" in value_places(some, 3).text
-    assert "按时间由旧到新（本表由新到旧，已倒读，2行无时间，按行序）相邻5步" in number_run(some, 3).text
+    assert "先后按各行时间（2行时间不够精确或没有，按行序）；" in value_places(some, 3).text
+    assert "按时间由旧到新（本表由新到旧，已倒读，2行时间不够精确或没有，按行序）相邻5步" in number_run(some, 3).text
     # Three compared numbers, one of them with a time: no order is claimed, and the rows go by the file.
     few = value_places(_stamps([None, None, None, newest[3], None, newest[5]], related=[OWN[1]] * 3 + [None] * 3), 4)
-    assert "先后按行序（时间先后不明，4行无时间）" in few.text and few.numbers["undated"] == 4
+    assert "先后按行序（时间先后不明，4行时间不够精确或没有）" in few.text and few.numbers["undated"] == 4
     run = number_run(_stamps([*newest[:2], None, None, None, None]), 3)
-    assert "按行序（时间先后不明，4行无时间）相邻5步" in run.text and "newest_first" not in run.numbers
+    assert "按行序（时间先后不明，4行时间不够精确或没有）相邻5步" in run.text and "newest_first" not in run.numbers
     # Half of them is enough.
     assert "先后按各行时间" in value_places(_stamps([*newest[:3], None, None, None]), 3).text
     # Where times repeat, a row without one has no place.
     tied = value_places(_stamps(["2026-01-01"] * 4 + [None] * 2), 3)
-    assert "先后按各行时间（2行无时间，不比先后）" in tied.text
+    assert "先后按各行时间（2行时间不够精确或没有，不比先后）" in tied.text
 
 
 def test_the_column_itself_tells_repeats_whose_order_is_not_known():
@@ -444,8 +444,34 @@ def test_repeats_expected_by_chance_within_the_column_are_told():
     found = value_places(region("m", 1, {1: "甲"}, [(row + 2, {1: text}) for row, text in enumerate(numbers)]), 1)
     chance = found.numbers["own_by_chance"]
     assert 150 < chance < 220 and abs(found.numbers["own_earlier"] - chance) < 60
-    assert f"（按位数偶然约{chance}个重复）" in found.text
+    assert f"（按位数偶然合计约{chance}）" in found.text
     # One number in every row is no repeat by chance, and long numbers meet by none.
     for column in (["483921"] * 2000, [str(10 ** 15 + row) for row in range(2000)]):
         table = region("m", 1, {1: "甲"}, [(row + 2, {1: text}) for row, text in enumerate(column)])
         assert value_places(table, 1).numbers["own_by_chance"] == 0 and "偶然" not in value_places(table, 1).text
+
+
+@pytest.mark.parametrize("day,expected", [
+    (lambda row: f"2026-01-01 {row // 3600:02d}:{row // 60 % 60:02d}:{row % 60:02d}", 192),  # each row its own time
+    (lambda row: "2026-01-01", 385), (lambda row: f"2026-01-0{1 + row // 10_000}", 288),
+    # A third of the rows has no time: only the pairs of two known days count once.
+    (lambda row: None if row % 3 == 0 else f"2026-01-0{1 + row // 10_000}", 342)])
+def test_the_chance_figure_counts_what_the_counts_beside_it_count(day, expected):
+    draw = random.Random(23)
+    rows = [(row + 2, {1: day(row), 2: f"{draw.randrange(10 ** 6):06d}"}) for row in range(20_000)]
+    found = value_places(region("m", 1, {1: "时间", 2: "号"}, rows, decided={1: "trade_time"}), 2)
+    counted = sum(_counts(found, "own_earlier", "own_tied", "own_untimed"))
+    chance = found.numbers["own_by_chance"]
+    # By hand: 19,712 rows are no day of these decades and hold 19,515 numbers, so 19,712 * 19,514 / 2 / 10 ** 6 = 192
+    # pairs; twice that for one day, half as much again for two. Chance spreads the pairs by about the root of 192.
+    assert _counts(found, "compared", "distinct") == (19_712, 19_515)
+    assert abs(chance - expected) <= 1 and abs(counted - chance) <= 4 * 2 * 192 ** .5, (counted, chance)
+
+
+def test_a_row_whose_time_is_told_less_exactly_is_not_said_to_have_none():
+    stamps = [f"2026-01-01 10:0{index}:00" for index in range(3)]
+    for less in ("2026-01-01", "2026-01-01 10:07", "2026-01-01 00:00:00"):
+        table = _stamps([*stamps, stamps[2], less, less])
+        found, run = value_places(table, 3), number_run(table, 3)
+        assert found.numbers["undated"] == 2 and run.numbers["untimed"] == 2
+        assert all("2行时间不够精确或没有" in item.text and "无时间" not in item.text for item in (found, run))
