@@ -20,8 +20,11 @@ _MAY_BE_ITS_OWN = re.compile(r"(?:操作|办理|辦理|经办|經辦)(?:日期)?
 _OF_THE_PRINT = re.compile(r"打印|列印|查询|查詢|导出|導出|下载|下載|生成|制表|起始|开始|開始|截止|截至|结束|結束|到期|print|query|export|download|start|begin|end", re.I)
 _NAMES_TIME = re.compile(r"时间|時間|时刻|時刻|时分|time|clock", re.I)
 _COLON = re.compile(r"\d\s*[:：时時点點]\s*\d")
+_PLAIN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}")  # As most tables write it: read without the slow reader.
 _NOT_ITS_OWN = frozenset(("posting", "receipt", "settlement"))
 LEAST = 3  # Steps from one payment to the next within a day: one or two stand in order by chance.
+SAMPLE = 200  # Payments that show what a column writes.
+RUN = 2000  # Payments that show which way the balances of a table run.
 SPREAD = dt.timedelta(hours=1)  # Clocks closer than this on all days together are those of a batch.
 
 
@@ -71,12 +74,25 @@ def adopt(parser, headers, found, dated):
     if column == day["index"]:
         return
     rows = dated()
-    if _clock_columns(parser, names, found, rows) != [column]:
+    if _clock_columns(parser, names, found, rows[:SAMPLE]) != [column]:
+        return
+    # Nor one that is filled further down alone.
+    placed = {item["index"] for items in found.values() for item in items if "index" in item}
+    others = [index for index, name in enumerate(names) if index != column and index not in placed and _NAMES_TIME.search(name) and not _OF_THE_PRINT.search(name)]
+    if others and any(parser._text(row[index]).strip() for row in rows[SAMPLE:] for index in others):
         return
     owns = [item for field in ("self_account", "self_card") for item in found.get(field, ()) if "index" in item]
     books = {}
     for row in rows:
-        value, stamp = parser._value(row, day), _full(parser, row[column])
+        value, cell = parser._value(row, day), row[column]
+        if type(value) is type(cell) is str and _PLAIN.fullmatch(cell) and cell[:10] == value:
+            try:
+                stamp = dt.datetime.fromisoformat(cell)
+            except ValueError:
+                return
+            books.setdefault(tuple(parser._text(parser._value(row, item)) for item in owns), []).append((stamp, row))
+            continue
+        stamp = _full(parser, cell)
         if stamp is None or not parser._date_only(value) or (written := parser._time(value)) is None or written.date() != stamp.date():
             return
         books.setdefault(tuple(parser._text(parser._value(row, item)) for item in owns), []).append((stamp, row))
@@ -100,6 +116,8 @@ def _in_order(parser, found, books):
     if len(balances) == 1:
         ahead = back = True
         for book in books:
+            if down or up:
+                book = book[:RUN]  # The rows stand in order; the balances only say whether it is the other way round.
             # Payments of one moment stay in the order of the rows.
             ordered = sorted(book[::-1] if up and not down else book, key=lambda line: line[0])
             figures = [(parser._money(parser._value(row, balances[0]), balances[0])[0], abs(parser._movement(row, found)[0])) for _stamp, row in ordered]

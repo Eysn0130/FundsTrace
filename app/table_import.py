@@ -3854,7 +3854,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             table_unseen_headings.read_repeated_minus(sys.modules[__name__], found, dated())
             if table_structure_reading.other_clocks() and found.get("trade_time"):
                 table_other_clocks.adopt(sys.modules[__name__], headers, found, dated)
-                table_other_clocks.beside(sys.modules[__name__], headers, found, dated()[:200])
+                table_other_clocks.beside(sys.modules[__name__], headers, found, dated()[:table_other_clocks.SAMPLE])
     if reading and region_rows is not None and table_structure_reading.clocks_and_parties():
         _bare_party(headers, profile, found, region_rows)
     if reading and region_rows is not None and table_structure_reading.expanded_headings() and (
