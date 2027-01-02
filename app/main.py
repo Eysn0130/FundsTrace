@@ -1419,8 +1419,10 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
     from . import source_ledger
     # The tracked rows whose registered question is open: the same dot, on their edge or subtotal line.
+    questions = source_ledger.open_questions(case_id, tracked)
+    asked = {item["flow_id"] for item in questions}
+    marked = asked - {item["flow_id"] for item in questions if "marked" not in item}
     # So are those the question of another row of their table decides.
-    asked = {item["flow_id"] for item in source_ledger.open_questions(case_id, tracked)}
     asked |= source_ledger.following(case_id).intersection(map(str, tracked))
     # Every two-ended original ID occurs on exactly one source/target edge.
     # The rollup counts original observations, including members folded into
@@ -1503,7 +1505,7 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
         result["trace_pending"] = trace_pending
         # Traced steps waiting for a re-decision (another rule, or one that failed): the canvas says so.
         result["trace_stale"] = tracing.needs_refresh(case_id)
-    source_ledger.attach_questions(result, asked)
+    source_ledger.attach_questions(result, asked - marked)  # Those bear the dot of a possible reversal.
     source_ledger.attach_reversal_suspects(case_id, result)
     # Tracked payments with nothing to draw are counted, never silently lost (B1); a window counts its own.
     undrawn = funds_projection.undrawn_records(

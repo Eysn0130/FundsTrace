@@ -306,6 +306,7 @@ MARK_UNMOVED = "冲正标志列写明已冲正，余额也没有变动，不计�
 MARK_NOTE = "写明已冲正，冲正行未找到"
 MARK_ALONE = "冲正标志列写明已冲正，但没有找到冲正行，余额也没有显示未动账"
 MARK_NUMBERED = "冲正标志列写“1”，没有说明本行是冲正还是被冲正，也没有找到唯一对应的另一行"
+OTHER_PURPOSE = "写明冲正，但冲正后写的款项与该行所写的不同"
 OFFSET_PARTY = "写明冲账，余额退回原数或流水号相同，但两行写的对方不同"
 RETURNED_PARTY = "余额正好退回该行付款之前，但冲正写的对方不同"
 NAMED_BESIDE = "{}冲正写的对方与本行相同，按余额却与一笔没写对方的付款配对，被冲正的可能是本行"
@@ -659,6 +660,33 @@ def customers_sentence(heading, text):
 _OBLIGATION = re.compile(r"借款|借支|借据|贷款|押金|备用金|保证金|担保|投资款|货款|工资|诉讼|重开(?:电子)?发票")
 _RETRY = re.compile(r"(?:后|重新|另行|再次|另|重)(?:重[新]?)?(?:付|支[付出]|下单|转[账帐]|[汇发])|补(?:上次|上笔|差额)|上[月次笔]|冲正器")
 _CHOICE = re.compile("[/／、或]")
+# What a bank adds beside its own word without naming the payment.
+_BESIDE_THE_WORD = re.compile(r"记[账帐]|記[賬帳]|入[账帐]|[账帐]务|[賬帳]務|更正|调整|调[账帐]|差额|错误|失误|重复|红字|紅字|退款|退回|退还|返还|隔日|次日|日终|批量|联机|柜员|终端|银联|渠道|全额|部分|ATM|POS|CRS|EPAY", re.I)
+
+
+def _purpose(text, *names):
+    """What is left of a cell once the words every posting may bear, and the names of its parties, are taken out."""
+    for name in names:
+        if name:
+            text = text.replace(name, " ")
+    return re.sub(r"[\W_]", "", _NEUTRAL.sub(" ", _BESIDE_THE_WORD.sub(" ", text)))
+
+
+def other_purpose(back, original):
+    """Whether a reversal names, after the bank's word, something else than the payment before it says of itself
+    (冲正-酒店房费 after 货款): the bank then does not say that this payment came back. A payment that says nothing, one
+    number on both rows and the number of the original in the text leave no such doubt."""
+    said, paid = back.get("said") or "", original.get("said") or ""
+    if not paid.strip() or not table_structure_reading.reversal_words() or back.get("original_number") or _one_number(back, original):
+        return False
+    names = {row.get("counter_name") for row in (back, original)}
+    for cell in reversal_spelling.words(said).split("；"):
+        if (head := _BANKS_WORD.match(cell)) and (rest := _purpose(cell[head.end():], *names)):
+            whole = re.sub(r"[\W_]", "", cell[head.end():]).casefold()
+            own = re.sub(r"[\W_]", "", paid).casefold()
+            return not (rest.casefold() in own or whole in own or any(
+                (left := _purpose(part, *names)) and left.casefold() in whole for part in paid.split("；")))
+    return False
 
 
 def uncertain_word(heading, text):
@@ -2677,6 +2705,11 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         original = min((other for other in copies[_book(original), _says(original), _printed(original)]
                         if (other["path"], other["row"]) not in taken and other is not back),
                        key=lambda other: abs(other["row"] - back["row"]))
+        if back.get("reversal") and other_purpose(back, original):
+            # It counts beside the payment, and asks.
+            apart_from[back["path"], back["row"]] = original["row"]
+            taken.add((back["path"], back["row"]))
+            return
         for one, other in ((original, back), (back, original)):
             found[one["path"], one["row"]] = other["row"]
             taken.add((one["path"], one["row"]))
@@ -3861,13 +3894,9 @@ def _mentioned_beside(facts, paired, ledgers, *, check_steps):
                 other = prior.get((fact["amount"], _turned(way)))
                 if other and _days(other, fact) <= ADJACENT_DAYS and not (
                         other.get("sub") and fact.get("sub") and other["sub"] != fact["sub"]):
-                    # A bare accounting offset is also an ordinary movement.
-                    # Do not create a question from adjacency alone when the
-                    # two rows actually state different payment references.
+                    # A bare 冲账 beside an equal opposite payment asks (ruling of 2027-01-02). Every posting has a
+                    # number of its own, so two different numbers do not say that the two have nothing to do with each other.
                     if fact.get("offset") and not fact.get("uncertain_word") and not fact.get("original_number"):
-                        if (not placeholder_number(fact["number"]) and not placeholder_number(other["number"])
-                                and _another_number(fact["number"], other["number"])):
-                            continue
                         # Opposite flags alone cannot suggest a return if the two
                         # consecutive balances each moved by the amount the same
                         # way. A shared issued number is independent evidence.
@@ -4042,6 +4071,8 @@ def _unmatched_marks(facts, paired, outcomes, included, posting, doubts=None):
                   for fact in facts if fact.get("numbered") and (fact["path"], fact["header"]) in telling and not fact.get("reversal") and fact["amount"] and Decimal(fact["amount"])
                   and (fact["path"], fact["row"]) not in paired and included(fact)})
 
+    by_key = {(fact["path"], fact["row"]): fact for fact in facts} if doubts else {}
+
     def undirected(fact):
         outcome = outcomes.get((fact["path"], fact["row"]))
         return outcome[0] == "question" if outcome else fact["status"] != DECIDED
@@ -4061,7 +4092,8 @@ def _unmatched_marks(facts, paired, outcomes, included, posting, doubts=None):
             # Counted or waiting, an unmatched reversal is dotted and counted
             # in exports (review of be8b34c), with its neighbour when unique.
             mark = {"role": "reversal", "note": UNMATCHED_NOTE,
-                    "suspect": (doubts[key], RETURNED_PARTY) if doubts and key in doubts else (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定"),
+                    "suspect": (doubts[key], OTHER_PURPOSE if (named := by_key.get((key[0], doubts[key]))) and other_purpose(fact, named)
+                                else RETURNED_PARTY) if doubts and key in doubts else (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定"),
                     "posting": posting(fact)}
             marks[key] = mark
             for item in beside:

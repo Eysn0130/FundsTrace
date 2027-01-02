@@ -402,6 +402,7 @@ def joined(rows):
             if len(values) == 1:
                 [said[field]] = values
     if said.get("still") and (told := {row["balance"] for row in others if row["balance"] is not None and not row.get("still")}):
+        said["book"] = next(row.get("book") for row in others if row["balance"] is not None and not row.get("still"))
         said["balance"], said["still"] = told.pop() if len(told) == 1 else None, False
     said["texts"] = tuple(text or next(filter(None, (row["texts"][at] for row in others)), "") for at, text in enumerate(first["texts"]))
     return said
@@ -409,9 +410,13 @@ def joined(rows):
 
 def balances(one, other):
     """The balances two rows write. One that differs from the other's is blank where it stands still (``still``: its file
-    prints one balance after every payment of the account): it was never the balance after the payment."""
+    prints one balance after every payment of the account): it was never the balance after the payment. ``agree`` tells
+    whether the two files list the same payments; where they do not, both balances may be true."""
     left, right = one["balance"], other["balance"]
     if None in (left, right) or left == right:
+        return left, right
+    agree = one.get("agree") or other.get("agree")
+    if agree and (one.get("still") or other.get("still")) and not agree(one.get("book"), other.get("book")):
         return left, right
     return None if one.get("still") else left, None if other.get("still") else right
 

@@ -147,6 +147,8 @@ def _instant(row):
 
 
 STILL = "_still"
+# The file a row stands in, its own account and its currency (``_Agreement``).
+BOOK = "_book"
 
 
 def _stand_still(rows):
@@ -171,20 +173,72 @@ class Rows(dict):
     """The rows of an upload by position, and in ``still`` those whose balance stands still in their file: beside another
     file's balance it is a blank cell (``posting_prints.balances``)."""
     still = frozenset()
+    books, agree = {}, None
 
 
 class _Accounts(set):
-    """``still_accounts``, and the positions of ``Rows.still``."""
+    """``still_accounts``, and the positions of ``Rows.still`` with the books of its rows."""
     rows = frozenset()
+    books, agree = {}, None
 
 
-def by_position(plan, rows):
+def _local_day(row):
+    """The day of a payment as the bank's clock showed it."""
+    if (utc := row.get("trade_time_utc")) is None:
+        return importer._tkey(row["trade_time"])[:10]
+    return importer._tkey((utc if isinstance(utc, dt.datetime) else dt.datetime.fromisoformat(utc)) + dt.timedelta(hours=8))[:10]
+
+
+class _Agreement:
+    """Whether two books (one own account and currency in one file) list the same payments, one to one, on the days both
+    cover, and more than one of them. Only then is a balance that stands still in one of them told to be no balance: an
+    excerpt that leaves out the payments between shows an emptied account the same way, and its payments are its own."""
+    def __init__(self, case, rows, excluded):
+        self.case, self.excluded, self.days, self.known = case, sorted(excluded), defaultdict(Counter), {}
+        for book, row in rows:
+            self.days[book][_local_day(row), Decimal(str(row["amount"])), _own_side(row) == "payer"] += 1
+        self.loaded = set()
+
+    def _load(self, own):
+        self.loaded.add(own)
+        for row in db.q_raw("""
+                select f.source_id,r.member_path,v.self_account own,coalesce(v.currency,'CNY') currency,
+                       strftime(coalesce(v.trade_time_utc+interval 8 hour,v.trade_time),'%Y-%m-%d') as on_day,
+                       v.amount,v.payer_account=v.self_account paid,count(*) n
+                from flows v join flow_sources f on f.case_id=v.case_id and f.flow_id=v.id
+                join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+                join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
+                where v.case_id=? and v.self_account=? and v.amount<>0 and r.disposition in ('imported','duplicate')
+                  and f.source_id not in (select unnest(?::varchar[])) group by all""", [self.case, own, self.excluded]):
+            self.days[row["source_id"], row["member_path"], row["own"], row["currency"]][row["on_day"], row["amount"], row["paid"]] += row["n"]
+
+    def __call__(self, one, other):
+        if one is None or other is None or one == other:
+            return False
+        pair = frozenset((one, other))
+        if pair not in self.known:
+            for own in {one[2], other[2]} - self.loaded:
+                self._load(own)
+            left, right = self.days.get(one), self.days.get(other)
+            if not left or not right:
+                self.known[pair] = False
+                return False
+            first = max(min(day for day, *_ in book) for book in (left, right))
+            last = min(max(day for day, *_ in book) for book in (left, right))
+            left, right = (Counter({key: n for key, n in book.items() if first <= key[0] <= last}) for book in (left, right))
+            self.known[pair] = left == right and left.total() > 1
+        return self.known[pair]
+
+
+def by_position(case, plan, rows, excluded=()):
     """``rows`` as ``Rows``."""
     found = Rows((row["_source_row"], row) for row in rows)
     group = lambda pos, row: (plan["records"][pos - 1]["member_path"], row.get("self_account"), row.get("currency") or "CNY")
     paying = [(pos, row) for pos, row in sorted(found.items()) if row.get("self_account") and Decimal(str(row["amount"] or 0))]
     if still := _stand_still((group(pos, row), _posting(row), same_ledger_repeat.decimal(row.get("balance"))) for pos, row in paying):
         found.still = frozenset(pos for pos, row in paying if row.get("balance") is not None and group(pos, row) in still)
+    found.books = {pos: (None, *group(pos, row)) for pos, row in paying}
+    found.agree = _Agreement(case, ((found.books[pos], row) for pos, row in paying), excluded)
     return found
 
 
@@ -264,7 +318,8 @@ def still_accounts(by_position, accounts, case, excluded=()):
                 utc, stamp, amount, paid = posting.values() if isinstance(posting, dict) else posting
                 moved[row["account"]].add((utc, importer._tkey(stamp), amount, paid))
     found = _Accounts(account for account, balances in seen.items() if len(balances) == 1 and (len(moved[account]) > 1 or balances == {0}))
-    found.rows = getattr(by_position, "still", frozenset())
+    if isinstance(by_position, Rows):
+        found.rows, found.books, found.agree = by_position.still, by_position.books, by_position.agree
     return found
 
 
@@ -1246,6 +1301,7 @@ def _written(row, still=frozenset()):
             "number": number, "digits": overlap._merged(number), "account": _party_account(row), "name": name if counterparty.given(name, name=True) else "",
             "balance": None if balance is None or balance == "" or row.get("self_account") in still else Decimal(str(balance)), "moves": bool(Decimal(str(row["amount"]))),
             "still": bool(row.get(STILL)) or row.get("_source_row") in getattr(still, "rows", ()),
+            "book": row.get(BOOK) or getattr(still, "books", {}).get(row.get("_source_row")), "agree": getattr(still, "agree", None),
             "texts": (row.get("summary") or "", row.get("channel") or "", row.get(other + "_bank") or "")}
 
 
@@ -1549,7 +1605,7 @@ def _stating(case, priors, rows, excluded):
     found = {flow: [] for flow in priors}
     # The journal stands on the left: an import holds the right side of a join in memory (mirror_pairs._pair_sources).
     for entry in db.q_raw(f"""
-            select f.flow_id,f.source_id,f.source_row,{overlap.INSTRUCTION_SQL} instruction_fields,
+            select f.flow_id,f.source_id,f.source_row,r.member_path,{overlap.INSTRUCTION_SQL} instruction_fields,
                    json_extract_string(json_extract_string(r.details_json,
                        '$.{table.table_structure_reading.DETAIL_FIELD}'),'$.duplicate_support') support
             from import_records r
@@ -1572,6 +1628,7 @@ def _stating(case, priors, rows, excluded):
             row["self_name"] = support[OWN_NAME]
         if support.get(STANDS_STILL):
             row[STILL] = True
+        row[BOOK] = entry["source_id"], entry["member_path"], row.get("self_account"), row.get("currency") or "CNY"
         found[entry["flow_id"]].append(((entry["source_id"], entry["source_row"]), row))
     return {flow: stating for flow, stating in found.items() if flow in rows and stating}
 
