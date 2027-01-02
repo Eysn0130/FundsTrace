@@ -204,10 +204,34 @@ def beside(facts, holds, text):
     return canvas_flows.presented(facts, result) if canvas_library.current(facts) else LIBRARY_CHANGED
 
 
+_FIGURE = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}|\d+(?=\s*(?:笔|条|元|万元|美元)))(?![\d]|[.,]\d)")
+
+
+def _borne_out(text, shown):
+    """The model's words without the lines and tables whose counts or amounts the program does not show."""
+    known = {one.replace(",", "") for one in re.findall(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?(?![\d]|[.,]\d)", shown)}
+    known |= {one.removesuffix(".00") for one in known}
+
+    def fits(block):
+        return all(one.replace(",", "") in known for one in _FIGURE.findall(block))
+    kept, table = [], []
+    for line in [*text.split("\n"), None]:
+        if line is not None and line.lstrip().startswith("|"):
+            table.append(line)
+            continue
+        if table and fits("\n".join(table)):
+            kept += table
+        table = []
+        if line is not None and fits(line):
+            kept.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
 def _beside(facts, holds, text):
     """The contents of the files that were made, then what else was read, without what was read for a file, then the model's words."""
     cited, text = {int(number) for number in _CITED.findall(text)}, _words(_CITED.sub("", text)).strip()
     results = _results(facts, cited, True) if facts.used or facts.unfinished or facts.unread else NOTHING
+    text = _borne_out(text, f"{holds}\n{results}") if holds else text
     return "\n\n".join(filter(None, [holds, results != NOTHING and results, text and f"**其他部分**（不是查账结果）\n\n{text}"]))
 
 
