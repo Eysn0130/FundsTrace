@@ -14,7 +14,8 @@ struct Plan {
     width: usize,
     time: usize,
     amount: usize,
-    currency: usize,
+    /// None: the table has no column of the currency, and counts as yuan (DEFAULT_CNY_BASIS).
+    currency: Option<usize>,
     direction: usize,
     own: usize,
     other: usize,
@@ -38,7 +39,7 @@ fn index(value: &Bound<'_, PyAny>) -> PyResult<usize> {
 impl Plan {
     fn compile(columns: &Bound<'_, PyDict>, width: usize) -> PyResult<Self> {
         if !(6..=LIMIT).contains(&width)
-            || !(6..=14).contains(&columns.len())
+            || !(5..=14).contains(&columns.len())
             || columns.keys().iter().any(|k| !k.is_exact_instance_of::<PyString>())
         {
             return declined();
@@ -59,7 +60,7 @@ impl Plan {
             width,
             time: column("trade_time")?.map_or_else(declined, Ok)?,
             amount: column("amount")?.map_or_else(declined, Ok)?,
-            currency: column("currency")?.map_or_else(declined, Ok)?,
+            currency: column("currency")?,
             direction: column("direction")?.map_or_else(declined, Ok)?,
             own: column("self_account")?.map_or_else(declined, Ok)?,
             other: column("counter_account")?.map_or_else(declined, Ok)?,
@@ -161,7 +162,7 @@ impl Plan {
             }
             Some(after)
         };
-        let currency = cells.get_item(self.currency)?;
+        let currency = self.currency.map_or_else(|| Ok(pyo3::intern!(py, "CNY").clone().into_any()), |k| cells.get_item(k))?;
         let code = currency.cast::<PyString>()?.to_str()?;
         if code.len() != 3 || !code.bytes().all(|c| c.is_ascii_uppercase()) {
             return Ok(None);

@@ -62,6 +62,8 @@ ROWS = {
     "a hold in the text": _ledger(("摘要", "余额"), (PEER, "出", "100.00", "资金冻结", ""), (PEER, "出", "31.00", "消费", "")),
     "a balance carried over": CARRIED,
     "a row short of a cell": CASES["status, a row short of a cell"][0],
+    "an opening balance beside a word for a deposit": CARRIED.replace("结转", "账户存款余额"),
+    "an opening row that may be either": CARRIED.replace("结转", "3月货款余额"),
 }
 
 

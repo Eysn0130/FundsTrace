@@ -189,6 +189,17 @@ describe('a re-read that waits for the user', () => {
     expect(screen.queryByText(/没有自动重读/)).toBeNull();
   });
 
+  it('lists the files an earlier case package brought without the cells of their rows, and no upgrade', async () => {
+    const { container } = render(<UpgradeRereadPanel client={client({ reviewRereadSource: vi.fn(), reread: async () => status({ state: 'none', summary: null,
+      message: null, revert_available: false, needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 甲.csv', reason: 'source_restored_without_cells' }] }) })}
+      caseId="7" scopeSignal={new AbortController().signal} onReview={vi.fn()} />);
+    expect((await screen.findByRole('region', { name: '待重新核对的文件' })).textContent).toContain('没有各行账号与卡号的原格');
+    expect([...container.querySelectorAll('li')].map(node => node.textContent)).toEqual(['合成 甲.csv · 请重新导入这份原件，已有流水不会重复计入']);
+    expect(screen.queryByText(/曾与已撤回的文件/)).toBeNull();
+    expect(screen.queryByRole('region', { name: '升级后重读' })).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   it('finishes a review whose originals were all handled, saying what it reads again', async () => {
     const applyReread = vi.fn(async () => status({ state: 'none', summary: null, message: null }));
     const { container } = render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'review', summary: null,

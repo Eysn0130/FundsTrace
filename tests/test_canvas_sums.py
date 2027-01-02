@@ -1408,7 +1408,10 @@ def test_the_words_beside_a_file_keep_only_what_the_program_shows(two):
     ("待认定 15 笔。", False), ("其中 15 笔待认定。", False), ("待认定两笔。", True), ("待认定三笔。", False), ("已确认两笔。", False),
     ("| 状态 | 笔数 |\n| --- | --- |\n| 待认定 | 15 笔 |", False),
     ("| 已确认笔数 | 待认定笔数 |\n| --- | --- |\n| 2 | 15 |", False), ("| 状态 | 笔数 |\n| --- | --- |\n| 待认定 | 2 笔 |", True), ("一共十七笔。", True), ("一共十八笔。", False),
-    ("已确认 15 笔，待认定 2 笔。", True), ("**待认定** 15 笔。", False), ("每一笔都写了原件位置。", True), ("最后一笔在五月。", True), ("待认定一笔。", False)])
+    ("已确认 15 笔，待认定 2 笔。", True), ("**待认定** 15 笔。", False), ("每一笔都写了原件位置。", True), ("最后一笔在五月。", True), ("待认定一笔。", False),
+    ("待判定 15 笔。", False), ("未确认 15 笔。", False), ("未定的有 15 笔。", False), ("还有 15 笔没有认定。", False), ("不确定的 15 笔。", False), ("待核实 15 笔。", False),
+    ("待认定 1,200.00 元。", False), ("待认定 600,000.00 元。", False), ("已确认 37,300.00 元。", False), ("600,000.00 元尚未认定。", False),
+    ("未确认 2 笔。", True), ("还有 2 笔没有认定。", True), ("待认定 37,300.00 元。", True), ("待认定 2 笔，37,300.00 元。", True), ("已经认定 15 笔，CNY 600,000.00。", True), ("其中 37,300.00 元未认定。", True)])
 def test_a_right_number_under_the_wrong_name_is_dropped_as_well(words, kept):
     holds = "文件已存好：往来.xlsx。\n\n共 17 笔，已确认 15 笔 CNY 600,000.00，待认定 2 笔 CNY 37,300.00。"
     assert bool(canvas_answer._borne_out(words, holds)) is kept

@@ -40,14 +40,14 @@ from .table_mapping import (
 from . import balance_chain, flow_remarks, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
-from . import original_currency, reversal_spelling, table_quotes, table_row_doubts, table_structure_reading
+from . import original_currency, reversal_spelling, row_readers, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement, table_unseen_headings
+from . import identity_complement, table_pinyin_headings, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
-    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
+    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, luhn as _luhn, masked as _masked_number, spelling_key as _spelling_key,
 )
 from . import same_ledger_repeat
 
@@ -631,9 +631,20 @@ class _RecognizedCSVWidthMismatch(_CSVWidthMismatch):
     """A recognized CSV layout failed its existing strict row-width check."""
 
 
+# Looked up for every cell of every row, so each is built once.
+_HEADING_GAPS = re.compile(r"[\s_\-]+")
+_ONLY_DASHES = re.compile(r"[-\u2010-\u2015\u2212_/\\.·\s]+")
+_COMPACT_TIME = re.compile(r"\d{8}|\d{14}|\d{8} \d{6}")
+
+
+@lru_cache(maxsize=4096)
+def _plain_spelling(text):
+    return _HEADING_GAPS.sub("", unicodedata.normalize("NFKC", text).strip().lower())
+
+
 def _norm(value):
-    value = unicodedata.normalize("NFKC", str(value)).strip().lower()
-    value = re.sub(r"[\s_\-]+", "", value)
+    # A table asks for its few headings on every row. Only an exact, short str is a key; the version is read each time.
+    value = _plain_spelling(value) if type(value) is str and len(value) <= 64 else _plain_spelling.__wrapped__(str(value))
     # 帐 and 账 are one word: a heading written 对方帐户 is read as 对方账户 wherever headings are compared.
     return value.replace("帐", "账") if "帐" in value and table_structure_reading.exported_codes() else value
 
@@ -878,6 +889,19 @@ def _worded_cny(value):
 
 def _source_currency(value):
     """The currency code a bound currency cell names: ¥, ￥, 人民幣 or a CNY spelling is CNY, else the parsed name or the value itself."""
+    if type(value) is not str or len(value) > 32:
+        return _read_currency(value)
+    # Asked several times for every row of a table that writes one or two. Everything its reading depends on is in the key.
+    return _kept_currency(value, _read_spelling(2), table_structure_reading.fixed_headings(), table_structure_reading.exported_codes(),
+                          table_structure_reading.expanded_headings(), unit_statement_reading.version())
+
+
+@lru_cache(maxsize=512)
+def _kept_currency(value, *_readings):
+    return _read_currency(value)
+
+
+def _read_currency(value):
     if _aliased_cny(value) and _read_spelling(2) or _worded_cny(value):
         return "CNY"
     if table_structure_reading.exported_codes() and (code := _worded_currency(value)):
@@ -2686,6 +2710,8 @@ def _text_field_cell(value):
 
 
 def _cell_present(value):
+    if type(value) is str:
+        return bool(value.strip())
     return (isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type)) or bool(_text(value))
 
 
@@ -3475,6 +3501,26 @@ def _region_payments(rows, first, width):
             yield row
 
 
+def _spelled_out(headers, region_rows):
+    """The headings, with those written in pinyin as the Chinese heading they spell (table_pinyin_headings)."""
+    names = [_norm(text) if (text := _text(header)) else "" for header in headers]
+    if not table_structure_reading.pinyin_headings() or not any(name.isascii() and name.isalpha() for name in names):
+        return headers
+    paid = []
+
+    def cells(index):
+        if region_rows is None:
+            return None
+        if not paid:
+            paid.append(list(_region_payments(*region_rows[:2], len(headers))))
+        return [row[index] for row in paid[0] if _cell_present(row[index])]
+    plain = {"factor": Decimal(1), "unit": "元/默认基础单位"}
+    meant = table_pinyin_headings.translate(
+        names, cells, lambda cell: _time(cell) is not None, lambda cell: _money(cell, plain)[0] is not None,
+        _names_currency, lambda cell: _no_entry(_text(cell)), _luhn)
+    return [meant.get(index, header) for index, header in enumerate(headers)] if meant else headers
+
+
 def _as_defined(headers, region_rows, profile):
     """The headings, with those the administrator's templates define written as the heading of that meaning (2026-12-29).
 
@@ -3665,6 +3711,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     defined = profile in READING_PROFILES and table_structure_reading.active() and table_structure_reading.expanded_headings()
     written = headers
     if defined:
+        headers = _spelled_out(headers, region_rows)
         headers = _as_defined(headers, region_rows, profile)
     found = {}
     # F79: one suffix naming the other side makes every suffixed split heading of the row the user's.
@@ -5259,6 +5306,8 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
                        | (_reading_time_headings() if table_structure_reading.active() and profile in READING_PROFILES
                           else frozenset())
                        | (table_unseen_headings.time_names() if table_structure_reading.active() and table_structure_reading.expanded_headings()
+                          and profile in READING_PROFILES else frozenset())
+                       | (table_pinyin_headings.TIME_NAMES if table_structure_reading.active() and table_structure_reading.pinyin_headings()
                           and profile in READING_PROFILES else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
@@ -5456,14 +5505,25 @@ _NOTHING_FOUND = re.compile(
     r"(?:查询)?(?:数据|记录|结果|交易|流水|明细|信息)+[。.!]?|查询无结果[。.!]?|no (?:data|records?|results?|transactions?)(?: found)?[.!]?", re.I)
 
 
+def _no_word(text):
+    return bool(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)))
+
+
 def _says_nothing(row):
     """Whether a line below a header holds no word of a payment: every filled cell is a dash or says 无, or one says that
     the query found nothing. Masked cells (***) may hide a payment and are not among them."""
     cells = [_text(cell).strip() for cell in row or () if _cell_present(cell)]
-    if cells and all(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)) for text in cells):
+    if cells and all(map(_no_word, cells)):
         return True
     return (0 < len(cells) <= 2 and any(_NOTHING_FOUND.fullmatch(text) for text in cells)
             and not any(_time(text) is not None or re.search(r"\d\.\d", text) for text in cells))
+
+
+def _answered(row, candidates):
+    """Whether the bank's answer in its own column closes the line by itself, and is read beside the payments about it: an
+    answer in words, or whatever stands there where the rest of the line is blank."""
+    answers = [text for item in candidates.get("feedback_reason", ()) if (text := _text(_value(row, item)).strip())]
+    return bool(answers) and (not all(map(_no_word, answers)) or sum(_cell_present(cell) for cell in row) == len(answers))
 
 
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
@@ -5501,11 +5561,13 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     counterparty or number, is a total when its amount is the sum of the rows
     it closes (``sums``); a real transfer is never read so.
     """
-    if table_structure_reading.expanded_headings() and (table_unseen_headings.carried_page(
+    # A carried balance and a named day fill two cells or one.
+    few = sum(map(bool, map(_text, row or ()))) <= 2
+    if few and table_structure_reading.expanded_headings() and (table_unseen_headings.carried_page(
             sys.modules[__name__], row, candidates, previous or bound.get("page_before"))
             or table_unseen_headings.names_the_day_above(sys.modules[__name__], row)):
         return "note"
-    if table_structure_reading.payment_time_first() and _says_nothing(row):
+    if table_structure_reading.payment_time_first() and _says_nothing(row) and not _answered(row, candidates):
         return "note"
     found = _closing_note(row)
     if table_structure_reading.expanded_headings() and table_unseen_headings.english_total(sys.modules[__name__], row):
@@ -5749,6 +5811,12 @@ def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):
 
     ``says`` tells another such word (table_structure_reading.running_total_cell: 总计, 累计).
     """
+    try:
+        # Every such word holds 计, and its tests refuse a text without it. Cells of another type are read one by one.
+        if "计" not in (written := "".join(row or ())) and "計" not in written:
+            return None
+    except TypeError:
+        pass
     taken = {item["index"] for field in ("trade_time", "time_part", *_FOOTER_MONEY_FIELDS, "balance")
              for item in candidates.get(field, ())}
     return next((_text(cell) for index, cell in enumerate(row or ())
@@ -5955,6 +6023,14 @@ def _watch_balances(order, row, candidates, previous):
 _ZERO_HOLDS = frozenset(("unknown_status", "missing_direction"))
 
 
+@lru_cache(maxsize=1024)
+def _names_money(heading):
+    """Whether a heading names an amount that is no balance. It is asked for every row."""
+    # _norm turns 帐 into 账 by reading version; neither word looked for here holds one, so the answer has no version.
+    name = _norm(heading)
+    return bool(_MONEY_WORD.search(name)) and "余额" not in name
+
+
 def _balance_entry(row, candidates, headers):
     """What a row's neighbours need of it: ledger, clock, balance, movement and whether every amount it writes is zero. None if unclear."""
     items = candidates.get("balance", ())
@@ -5970,9 +6046,7 @@ def _balance_entry(row, candidates, headers):
     zero, read = True, 0
     known = {item["index"]: item for field in _FOOTER_MONEY_FIELDS for item in candidates.get(field, ()) if "index" in item}
     for index, header in enumerate(headers):
-        name = _norm(_text(header))
-        if index != items[0].get("index") and _text(row[index]) and (
-                index in known or _MONEY_WORD.search(name) and "余额" not in name):
+        if index != items[0].get("index") and _text(row[index]) and (index in known or _names_money(_text(header))):
             value = _money(row[index], known.get(index, {"factor": Decimal(1)}))[0]
             zero, read = zero and value == 0, read + (index in known)
     return {"ledger": ledger, "time": times.pop(), "balance": balance, "movement": _movement(row, candidates), "zero": zero and read > 0}
@@ -6532,6 +6606,25 @@ def _balance_movement_agrees(change, posting, row, candidates):
     return _moves_by(change, _movement(row, candidates))
 
 
+def _telling_cells(row, columns):
+    """The cells that say what a row is: its kind, its summary, its remark."""
+    return [text for at in columns if (text := _text(_value(row, {"index": at})))]
+
+
+def _telling_columns(candidates, headers):
+    return sorted({*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
+                   *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))})
+
+
+def _balance_beside_posting(row, candidates, columns):
+    """Whether the amount of a row is its balance and a cell writes a balance word beside other words (账户存款余额)."""
+    items = candidates.get("balance", ())
+    if len(items) != 1 or not any(map(table_row_doubts.mixed_line, _telling_cells(row, columns))):
+        return False
+    balance = _money(_value(row, items[0]), items[0])[0]
+    return balance is not None and _movement(row, candidates)[0] in (balance, -balance)
+
+
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(),
                   *, posting_row=None):
     """Why a row that reads like a payment states only a balance, a sum or what was carried over; None where it counts.
@@ -6569,12 +6662,21 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
     if kind is None and not table_structure_reading.ask_balance_lookalikes():
         return ("本行的金额等于余额，余额与更早的一行相同，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
                 if balance is not None and abs(balance) == amount and before == balance else None)
-    says = [_text(_value(row, {"index": at})) for at in {*_posting_kind_columns(headers), *(item["index"] for item in candidates.get("summary", ()) if item.get("index") is not None),
-                                                         *(at for at, name in enumerate(headers) if table_row_doubts.TELLING_HEADING.search(_text(name)))}]
+    says = _telling_cells(row, _telling_columns(candidates, headers))
     posting = any(map(table_row_doubts.names_posting, says))
     if kind is None:
         if balance is None or abs(balance) != amount:
             return None
+        # 取款 or 结息 in a column of its own says what the row is; what another says of a 余额 is no line's word.
+        if table_structure_reading.balance_beside_posting() and not (len(set(says)) > 1 and any(
+                table_row_doubts.names_posting(said) and not table_row_doubts.mixed_line(said) for said in says)):
+            mixed = {table_row_doubts.mixed_line(said): said for said in says}
+            opens = before is None and (below is None if newest_first else first)
+            # 旧卡余额转入 says that money came: on the first row it may be the first payment onto a new card.
+            if said := mixed.get("balance") if opens else mixed.get("balance") or mixed.get("moved") if before == balance else None:
+                return f"本行写「{said}」，金额等于余额，也没有写对方，像结余行，不像一笔交易。本行未计入资金统计，待核。"
+            if opens and ("unclear" in mixed or "moved" in mixed):
+                return table_row_doubts.LIKE_OPENING_REASON
         if when and len(str(when)) == 10 and when in (above_time, below_time):
             # Two indistinguishable anonymous credits leave only the extra one in doubt.
             # With a named neighbour the anonymous one is the uncertain row in either order.
@@ -6606,6 +6708,8 @@ def _balance_line(word, row, candidates, headers, previous, first, rows_below, r
                     "像结余行，不像一笔交易。本行未计入资金统计，待核。")
         if not (below is None if newest_first else first):
             return None
+        if table_structure_reading.balance_beside_posting() and table_row_doubts.moved_in(text):
+            return table_row_doubts.LIKE_OPENING_REASON if before is None else None
         return (f"“{heading}”只写「{text}」，本行是这个账户最早的一行，金额等于余额，也没有写对方，"
                 "可能只是转来的余额，不是一笔交易。本行未计入资金统计，待核。")
     if balance is not None and before is not None and abs(balance - before) == amount:
@@ -7139,11 +7243,14 @@ def _beside(lines, headers, mapped, core, own):
     One column of figures, whatever they are, is no table: row numbers, codes, a balance.
     ``lines``: ``[(index, cells)]`` below the heading; ``core``: the columns of the time, the sums, the direction and
     the own account, ``own`` those of them that a second table would repeat."""
-    width, filled = max([len(headers), *(len(row) for _, row in lines)], default=0), Counter()
+    width = max([len(headers), *(len(row) for _, row in lines)], default=0)
+    filled, blank = Counter(), [place for place in range(width) if place not in mapped]  # Whether a column writes anything, not how often.
     for _, row in lines:
-        for place, cell in enumerate(row):
-            if place not in mapped and _cell_present(cell):
-                filled[place] += 1
+        if found := [place for place in blank if place < len(row) and _cell_present(row[place])]:
+            filled.update(found)
+            blank = [place for place in blank if place not in filled]
+        if not blank:
+            break
     if not filled:
         return {}
     names = [_text(headers[place]) if place < len(headers) else "" for place in range(width)]
@@ -10998,7 +11105,8 @@ def _token_window():
         _WINDOW.reset(token)
 
 
-def _prime_window(rows, start, candidates):
+def _prime_window(rows, start, candidates, lines=None):
+    """``lines``: these rows as plain texts where cells of a workbook have a type (statement_field_plan.plain_lines)."""
     module = _statement_native.module
     slot = _WINDOW.get()
     if not slot:
@@ -11012,7 +11120,7 @@ def _prime_window(rows, start, candidates):
     if not 1 <= len(fields) <= 12:
         return
     try:
-        clocks, money = batch(rows[start:start + _TOKEN_LIMIT], fields)
+        clocks, money = batch(rows[start:start + _TOKEN_LIMIT] if lines is None else [line for line in lines if line], fields)
     except (module.Declined, MemoryError):
         return
     # Only bind the immutable spelling to its value. Validate Gregorian
@@ -11102,6 +11210,8 @@ def _time(value, *, compact_dated_clock=False, day_month=None):
     A cell a source keeps is read after its import by the current rules, as an import would read it now: without
     them 2026年3月2日10:00:00 was the 21st at midnight to whatever read it again.
     """
+    if type(value) is str and (slot := _WINDOW.get()) and (ready := slot[0].get(value)) is not None:
+        return ready  # The clock every version reads first (_historical_time).
     if not table_structure_reading.parsing():
         with table_structure_reading.reading(True):
             return _time(value, compact_dated_clock=compact_dated_clock, day_month=day_month)
@@ -11156,7 +11266,7 @@ def _historical_time(value, *, compact_dated_clock=False):
         except ValueError:
             return None
     for fmt in ("%Y%m%d%H%M%S", "%Y%m%d %H%M%S", "%Y%m%d"):
-        if re.fullmatch(r"\d{8}|\d{14}|\d{8} \d{6}", raw):
+        if _COMPACT_TIME.fullmatch(raw):
             try:
                 return dt.datetime.strptime(raw, fmt)
             except ValueError:
@@ -11284,7 +11394,7 @@ def _no_entry(text):
     if counterparty.export_null(text):
         return table_structure_reading.exported_nulls()
     word = unicodedata.normalize("NFKC", text).strip().casefold()
-    return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
+    return word in _NO_ENTRY or bool(_ONLY_DASHES.fullmatch(word))
 
 
 def _printed_header(row):
@@ -14220,7 +14330,7 @@ def _certain_times(row, candidates):
             for item in kept[field]:
                 text = _text(_value(row, item))
                 if (item.get("time_format") or not text or _marked_clock(item, text) or _unsafe_clock_tail(text)
-                        or not (_NO_CLOCK.fullmatch(text) or expanded and _UNREAD_CLOCK.fullmatch(text)) or table_financial.clock(text) or _plain_clock(text)
+                        or not (_NO_CLOCK.fullmatch(text) or table_structure_reading.clocks_left_out() and counterparty.export_null(text) or expanded and _UNREAD_CLOCK.fullmatch(text)) or table_financial.clock(text) or _plain_clock(text)
                         or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
                     continue
                 # Eight figures are a day, unless the column shows them to be clocks to the hundredth (10203045); an amount
@@ -15844,8 +15954,12 @@ def _headed_at(raw_rows, header, candidates, headers, cache, path, at):
 def _silent_notes(raw_rows, header, candidates, headers, cache, path, current, at_row, *, legends=None):
     """{row: why it is asked about} from the columns that tell of a cancellation or an original in a way no rule
     settles (table_amount_sign.silent_notes), over the timed rows below this heading and its reprints."""
-    names = [_norm(_text(heading)) for heading in headers]
-    kinds = {index: kind for index, name in enumerate(names) if (kind := table_amount_sign.silent_heading(name))}
+    written = "headings", tuple(_text(heading) for heading in headers)
+    if written not in cache:
+        names = [_norm(heading) for heading in written[1]]
+        cache[written] = names, {index: kind for index, name in enumerate(names)
+                                 if (kind := table_amount_sign.silent_heading(name))}
+    names, kinds = cache[written]
     # Only definitions actually bound to this flag in this section qualify.
     flags = legends.explanations.flags.get((path, header)) if legends is not None else None
     key = path, tuple(names), header if flags else None
@@ -21288,7 +21402,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     separate_books = sign_reading and table_amount_sign.separate_books(amount_sign)
-    project_csv = suffix == ".csv" and amount_sign is True and sign_reading and statement_field_plan.enabled()
+    project_rows = amount_sign is True and sign_reading and statement_field_plan.enabled()
+    project_csv = project_rows and suffix in {".csv", ".tsv", ".txt"}  # A single sheet of plain texts.
     collect_units = statement_field_plan.movement_units if project_csv else table_movement_units.collect
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
@@ -21884,11 +21999,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         for index, row in enumerate(raw_rows, start=1):
             if not (index - 1) % _TOKEN_LIMIT:
                 selected_rows = raw_rows if included is None else ()
-                _prime_window(selected_rows, index - 1, candidates)
+                lines = None if project_csv or not project_rows else statement_field_plan.plain_lines(
+                    selected_rows, index - 1, candidates, headers, profile)
+                _prime_window(selected_rows, index - 1, candidates, lines)
                 # The token window and projection share one span. Never reuse a
                 # prior window after a decline, sheet switch or row restriction.
-                projection = (statement_field_plan.prepare(selected_rows, index - 1, candidates, headers, profile)
-                              if project_csv else None)
+                projection = (statement_field_plan.prepare(selected_rows, index - 1, candidates, headers, profile, lines)
+                              if project_rows else None)
+                if not project_rows:
+                    row_readers.refused("off" if amount_sign is True and sign_reading else "earlier_reading")
             owner_scope = None
             balance_question = None
             one_code = counts = stands = None
@@ -22626,6 +22745,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         reading = _with_cell(reading, column, word)
                     if own_cells := merged_own.get(index):
                         reading = [own_cells.get(column, cell) for column, cell in enumerate(reading)]
+                    if projection is None:
+                        row_readers.row()
                     return (projection or _interpret_table_row)(
                         reading, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                         sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
@@ -23188,14 +23309,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 doubt = None
                 if structure and table_structure_reading.clocks_and_parties() and result is not None and disposition == "accepted":
                     if last_entry.get("words", (None,))[0] is not candidates:
-                        last_entry["words"] = candidates, _balance_word_columns(candidates, headers)
+                        last_entry["words"] = candidates, _balance_word_columns(candidates, headers), _telling_columns(candidates, headers)
                     books, book = last_entry.get("book_rows", {}), _book_key(own_account, region_header, row, candidates)
                     word = _balance_line_word(row, last_entry["words"][1], lambda: _line_figures(row, candidates))
                     if (not word or word[0] == "carried") and not candidates.get("balance"):
                         # A table without a balance column has nothing else to tell it by (账户余额, 可用余额, Bal.).
                         word = next((("balance", at, said) for at in last_entry["words"][1][0]
                                      if (said := _text(_value(row, {"index": at}))) and table_row_doubts.names_balance(said)), word)
-                    if word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1])):
+                    if (word or _balance_stands(row, candidates, (books.get(book), *raw_rows[index:index + 1]))
+                            or table_structure_reading.balance_beside_posting() and _balance_beside_posting(row, candidates, last_entry["words"][2])):
                         doubt = _balance_line(word, row, candidates, headers, books.get(book), book not in books,
                                               _following_in_book(raw_rows, index, candidates, book[-1], region_header,
                                                                  last_entry.setdefault("following", {}))
@@ -23203,7 +23325,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                               else islice(raw_rows, index, None), region_header, last_entry.get("order"),
                                               own_names(document["header_rows"][0]) if own_account or not candidates.get("self_name") else (),
                                               posting_row=result)
-                if doubt == table_row_doubts.LIKE_BALANCE_REASON:
+                if doubt in (table_row_doubts.LIKE_BALANCE_REASON, table_row_doubts.LIKE_OPENING_REASON):
                     balance_question = table_amount_sign.question(
                         {"counted", "not_counted"}, _question_cells(row, candidates), doubt, field="status")
                     doubt = None

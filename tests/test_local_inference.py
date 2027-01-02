@@ -13,6 +13,7 @@ from app.services.decisions import calibration
 from app.services.decisions.queue import runtime_revision
 from app.services.decisions.review import REVIEW_VERSION
 from app.services.desktop_model_trial import ProviderError
+import test_decision_claims as reviewed
 from test_agent_model import channel, chat, lab, request
 from test_canvas_query import binding, books, desktop, register, send
 from test_decisions_queue import Domain, Runtime, make_queue, receipt, run
@@ -32,12 +33,110 @@ def test_device_is_selected_by_capability_not_ordinal():
     assert args[args.index("--device")+1] == "Vulkan4"
     assert args[args.index("--gpu-layers")+1] == "24"
     assert args[args.index("--cache-ram")+1] == "0"
-    assert qwen_device.select(ADAPTERS.replace("7250", "4000")) is None
+    assert qwen_device.select(ADAPTERS.replace("7250", "3000")) is None
     assert qwen_device.select(ADAPTERS.replace("7250", "9999")) is None
     assert qwen_device.select("no devices") is None
     assert qwen_device.select(ADAPTERS.replace("Vulkan4", "Vulkan0")).name == "Vulkan0"
     pin = json.loads((Path(__file__).parents[1]/"desktop/llama-runtime.json").read_bytes())
     assert pin["files"][qwen_device.LIBRARY]["sha256"] == qwen_device.DIGEST
+
+
+@pytest.mark.parametrize("total,free,layers", [
+    (8018, 7250, 24), (8018, 6400, 24), (8018, 6399, 20), (8018, 4300, 16),
+    (6144, 6144, 20), (6144, 4899, 16), (4096, 3800, 12), (4096, 3300, 8), (4096, 3149, None), (3072, 3072, None)])
+def test_a_smaller_or_busier_card_takes_fewer_layers(total, free, layers):
+    chosen = qwen_device.select(ADAPTERS.replace("8018", str(total)).replace("7250", str(free)))
+    assert (chosen and chosen.layers) == layers
+    if chosen:
+        args = chosen.parameters(model_runtime.PARAMETERS["recheck"])
+        assert args[args.index("--gpu-layers") + 1] == str(layers)
+
+
+def test_every_split_is_a_start_of_its_own(lab):
+    runtime, revisions = lab.runtime(), {}
+    for free in (7250, 5000, 4400, 3800, 3200):
+        runtime._device = qwen_device.select(ADAPTERS.replace("7250", str(free)))
+        revisions[runtime.facts()["offload_layers"]] = runtime_revision(runtime)
+    assert list(revisions) == [24, 20, 16, 12, 8] and len(set(revisions.values())) == 5
+
+
+@pytest.mark.parametrize("free,layers", [(7250, 24), (5000, 20), (4400, 16), (3800, 12), (3200, 8)])
+def test_only_the_measured_split_writes_a_review_back(lab, client, make_case, monkeypatch, free, layers):
+    """A review held out at 24 layers opens nothing at another split, however sure the answer: it is a suggestion there."""
+    runtime = lab.runtime()
+
+    def on(free):
+        runtime._device = qwen_device.select(ADAPTERS.replace("7250", str(free)))
+        return calibration._model(runtime._facts(runtime._device), REVIEW_VERSION)
+
+    entry, here = reviewed._unit_entry(model=on(7250), review_threshold=.5), on(free)
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    monkeypatch.setattr(reviewed, "UNIT", (*reviewed.UNIT[:2], here))
+    assert runtime.facts()["offload_layers"] == layers
+    assert calibration.reviews_measured(*reviewed.UNIT) is (layers == 24)
+    decision = reviewed._ask_split(client, make_case, lambda code: reviewed.HELD if code == "C7" else "insufficient", 1.0)
+    assert decision.investigation.choice == "C7"
+    assert (decision.review_gate.passed, decision.review_gate.reason) == (
+        (True, None) if layers == 24 else (False, "review_vote_unmeasured"))
+    assert (decision.payload is not None) is (layers == 24)
+    # Measured on the processor as well: the reviews of a split without its own run go there instead.
+    on_cpu = entry._replace(model=calibration._model(runtime._facts(None), REVIEW_VERSION))
+    monkeypatch.setattr(calibration, "ENTRIES", (on_cpu,))
+    assert runtime._review_device() is None
+
+
+@pytest.mark.parametrize("second_free,outcome", [(7250, "stale"), (None, "adopted")])
+def test_a_split_that_changed_and_came_back_inside_one_review_leaves_no_answer(
+        lab, make_case, make_queue, monkeypatch, second_free, outcome):
+    """Bound at 24 layers, begun at 20, ended at 24: the same revision before and after, and no answer of 24."""
+    runtime, domain = lab.runtime(), Domain(make_case())
+    full, less = (qwen_device.select(ADAPTERS.replace("7250", str(free))) for free in (7250, 5000))
+    runtime._split, runtime._device = True, full
+    found = iter([less, full] if second_free else [full, full])
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: next(found))
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    before, used = runtime_revision(runtime), []
+
+    def review():
+        for role in (model_runtime.RECHECK, model_runtime.FIRST[0], model_runtime.RECHECK):
+            runtime._ensure(role, lease=runtime._lease)
+            if role == model_runtime.RECHECK:
+                used.append(_serving(runtime).device.layers)
+
+    domain.during_answer = review
+    run(make_queue(runtime), domain.item())
+    assert used == ([20, 24] if second_free else [24, 24]) and runtime_revision(runtime) == before
+    assert receipt(domain)["outcome"] == outcome and bool(domain.adopted) is (outcome == "adopted")
+    # The next lease starts with nothing remembered.
+    with runtime.lease([model_runtime.FIRST[0]]):
+        assert runtime.review_facts() == []
+
+
+def test_less_free_memory_at_the_start_takes_what_fits(lab, monkeypatch):
+    runtime = lab.runtime()
+    runtime._device = qwen_device.select(ADAPTERS)
+    less = qwen_device.select(ADAPTERS.replace("7250", "5000"))
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: less)
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    runtime._ensure(model_runtime.RECHECK)
+    assert runtime._processes[model_runtime.RECHECK].device == less and runtime.facts()["offload_layers"] == 20
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_a_card_that_was_full_is_looked_for_again_after_unloading(lab, monkeypatch, failed):
+    """Once the models are unloaded, never in between, and not after the card itself failed."""
+    runtime, found = lab.runtime(), [None]
+    runtime._device_pending = runtime._device_again = True
+    monkeypatch.setattr(qwen_device, "probe", lambda *args: found[0])
+    monkeypatch.setattr(qwen_device.Device, "parameters", lambda self, defaults: defaults)
+    runtime._ensure(model_runtime.RECHECK)
+    assert runtime.facts()["backend"] == "cpu"
+    found[0] = qwen_device.select(ADAPTERS)
+    assert runtime.facts()["backend"] == "cpu"
+    if failed:
+        runtime._device_again = False
+    runtime._unload_idle()
+    assert runtime.facts()["backend"] == ("cpu" if failed else "vulkan")
 
 
 @pytest.mark.parametrize("stage", ["health", "spawn", "owner", "props"])

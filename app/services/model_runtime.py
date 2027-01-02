@@ -548,6 +548,7 @@ class ModelRuntime:
         self._state = Lock()
         self._processes = {}
         self._lease = None
+        self._review_starts = []  # The device of every start the review model served this lease on, None for the CPU.
         self._idle = None
         self._closed = False
         self._failed_starts = 0
@@ -590,6 +591,9 @@ class ModelRuntime:
         # startup. Missing weights are not a negative hardware probe.
         self._device_pending = (os.name == "nt" and not self._launcher
                                 and self._server.name == "funds-trace-llama-server.exe")
+        # Whether the adapter may be looked for again once the models are unloaded: not after it failed a start or
+        # ended the server.
+        self._device_again = self._device_pending
         self._device_lock = Lock()
 
     def _select_device(self, deadline=None):
@@ -693,6 +697,19 @@ class ModelRuntime:
         return ({**facts, "unchecked": self._facts(self._review_device(False), False)}
                 if "answers_differ" in facts else facts)
 
+    def _note_start(self, role, lease, process):
+        # Under self._state.
+        if role == RECHECK and lease is not None and lease is self._lease and process is not None:
+            if process.device not in self._review_starts:
+                self._review_starts.append(process.device)
+
+    def review_facts(self):
+        """`facts` for every start the review model served the latest lease on. With little memory the models take
+        turns, so one review can load it more than once, and each load takes the split that fits then."""
+        with self._state:
+            starts = list(self._review_starts)
+        return [self._facts(device) for device in starts]
+
     def _review_device(self, checked=True):
         """The display adapter a review runs on, or None for the CPU. The conversation always has the adapter;
         a review leaves it as soon as a measurement holds on the CPU and not on the adapter's backend."""
@@ -715,7 +732,7 @@ class ModelRuntime:
         # Part of every calibration: the backend and its split, as with the CPU variants. The adapter itself is
         # only recorded, or no measurement would hold on another user's machine.
         profile = {"backend": "vulkan" if device else "cpu",
-                   "offload_layers": qwen_device.LAYERS if device else 0, "prefix": inference_slot.POLICY}
+                   "offload_layers": device.layers if device else 0, "prefix": inference_slot.POLICY}
         if device:
             profile["library"] = qwen_device.DIGEST
         parameters = sha256((_PARAMETERS_SHA256 + json.dumps(profile, sort_keys=True)).encode()).hexdigest()
@@ -760,6 +777,7 @@ class ModelRuntime:
                         # A mark the last item left unread is not about this one: a conversation that came
                         # after its last model call must not turn this item's own timeout into "gave way".
                         self._lease, self._preempted, self._was_preempted = token, None, False
+                        self._review_starts = []
                         break
                 sleep(0.2)
             try:
@@ -877,6 +895,7 @@ class ModelRuntime:
                 alive = process is not None and process.alive()
                 # Where a review stays on the CPU, Qwen is loaded again when it passes to or from the conversation.
                 if alive and process.device == wanted:
+                    self._note_start(role, lease, process)
                     return process.port
                 # Taken out in the same step, so no conversation gets a port that is about to be stopped.
                 self._processes.pop(role, None)
@@ -884,7 +903,7 @@ class ModelRuntime:
                 if process.device and process.build and not process.yielded and not alive:
                     # It ended by itself while serving on the display adapter (a driver reset, no memory
                     # left): the next load is on the CPU, not on the same adapter again and again.
-                    self._device = None
+                    self._device, self._device_again = None, False
                 process.stop()
             if reason := self._reason(role):
                 raise Unavailable(reason)
@@ -904,10 +923,13 @@ class ModelRuntime:
                     self._select_device(deadline)
                 device = None if role != RECHECK else self._review_device() if lease else self._device
                 if device:
-                    # Recheck free VRAM and device numbering after a long idle.
+                    # Recheck free VRAM and device numbering after a long idle. What fits now is used: fewer
+                    # layers, another number, or the CPU. A review still asks whether it may run there.
                     left = 6 if deadline is None else deadline - monotonic()
-                    if device != qwen_device.probe(self._server, _environment(self._server.parent), left):
-                        self._device = device = None
+                    found = qwen_device.probe(self._server, _environment(self._server.parent), left)
+                    if device != found:
+                        self._device = found
+                        device = self._review_device() if lease else found
                 if deadline is not None and monotonic() >= deadline:
                     raise _StartFailed("deadline")
                 self._starting_on, self._starting_for = device, lease
@@ -920,6 +942,7 @@ class ModelRuntime:
                         raise
                     self._stop(role)
                     self._device = self._starting_on = None
+                    self._device_again = False
                     if self._closed or deadline is not None and monotonic() >= deadline:
                         raise
                     port = self._start(role, deadline)
@@ -940,6 +963,7 @@ class ModelRuntime:
                 raise Unavailable("runtime_failed") from None
             with self._state:
                 self._failed_starts = 0
+                self._note_start(role, lease, self._processes.get(role))
             return port
         finally:
             self._start_lock.release()
@@ -1082,6 +1106,10 @@ class ModelRuntime:
                         return
                     processes = list(self._processes.values())
                     self._processes.clear()
+                    if self._device is None and self._device_again:
+                        # Too little was free when it was last looked for. Nothing runs now, so the next choice may
+                        # find it, before any question is bound to a start.
+                        self._device_pending = True
                 for process in processes:
                     process.stop()
             finally:

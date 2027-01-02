@@ -112,11 +112,15 @@ async function checkSources(blocks, sources, hinted) {
   }
 }
 
-/** How many payments a text calls confirmed or open: 待认定 1 笔, 其中 2 笔待认定, 待认定两笔. */
+const OPEN = '(?:待|未|没有?|尚未|不)(?:能|经|曾|予|作)?(?:认定|确认|确定|判定|核实|核对|核|定|决)|存疑|有疑问', SURE = '(?:已经?|均|都)(?:确认|认定|判定|确定|核实)', NEAR = '[^\\d笔元]{0,8}?';
+const STATED = [new RegExp(`(?:(?<open>${OPEN})|${SURE})${NEAR}(?<number>\\d+)\\s*(?<unit>笔)|(?<before>\\d+)\\s*(?<kind>笔)${NEAR}(?:(?<after>${OPEN})|${SURE})`, 'g'),
+  new RegExp(`(?:(?<open>${OPEN})|${SURE})${NEAR}(?:\\d+\\s*笔${NEAR})?(?<number>\\d+(?:\\.\\d+)?)(?!\\s*[笔\\d.])|(?<before>\\d+(?:\\.\\d+)?)\\s*(?:元|[A-Z]{3})${NEAR}(?:(?<after>${OPEN})|${SURE})`, 'g')];
+/** How many payments, and how much, a text calls confirmed or open: 待认定 1 笔, 其中 2 笔待认定, 未确认两笔, 待认定 1,200.00 元. */
 function countsOf(text) {
   const found = [];
   for (const clause of String(text).normalize('NFKC').replace(/(\d),(?=\d{3})/g, '$1').replace(/(?<![第每这那某另哪任逐同单几数零〇一二两三四五六七八九十百千万])[零〇一二两三四五六七八九十百千万]+(?=\s*笔)/g, words => String(Number(spoken(words)[0] ?? 0))).split(/[,，。；;\n]/))
-    for (const match of clause.matchAll(/(已确认|待认定)[^\d笔]{0,6}(\d+)\s*笔|(\d+)\s*笔[^\d笔]{0,6}(已确认|待认定)/g)) found.push([match[0], `${match[1] ?? match[4]} ${+(match[2] ?? match[3])}`]);
+    for (const form of STATED) for (const {0: words, groups: one} of clause.matchAll(form))
+      found.push([words, `${one.open || one.after ? '待认定' : '已确认'} ${+(one.number ?? one.before)}${one.unit || one.kind ? ' 笔' : ''}`]);
   return found;
 }
 /** Beside payments that the program has written, the model's own words cannot count the confirmed and the open ones otherwise. */
@@ -125,7 +129,7 @@ function checkCounts(blocks) {
   if (!program.trim()) return;
   const known = new Set(countsOf(program).map(([, count]) => count));
   for (const one of blocks) if (one.kind !== 'table' && !one.program) for (const [words, count] of countsOf(one.text)) if (!known.has(count))
-    throw new OfficeFileError(`文字里的“${words}”和程序写进文件的已确认、待认定笔数不一致。请删去这句，笔数由程序写。`);
+    throw new OfficeFileError(`文字里的“${words}”和程序写进文件的已确认、待认定的笔数或金额不一致。请删去这句，这些数由程序写。`);
 }
 
 /** The conditions that the refusal of a table of the model's own gives as the example: of the person that the file, the
