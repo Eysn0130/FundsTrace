@@ -83,8 +83,7 @@
   function restore() {
     const draft = drafts.get(state.caseId,state.canvasId);
     if (!draft || state.graphLoading) return false;
-    // Another window worked on this canvas since: what it kept is on screen and stays, with this window's query.
-    if (window.FundsCanvasDrafts?.newer()) Object.assign(draft, window.FundsCanvasEditor.captureDisplay());
+    window.FundsCanvasDrafts?.renew(draft);
     restoring = true;
     try {
       cancelGraphLayout();

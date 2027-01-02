@@ -1620,6 +1620,7 @@ def canvas_draft(body: CanvasDraftIn):
     """Keep what the user made on a canvas without a save of his own, so that it opens again as it was left."""
     try:
         text = json.dumps(body.draft, ensure_ascii=False, allow_nan=False)
+        text.encode()  # Half a character pair cannot be stored.
     except ValueError:
         raise HTTPException(422, "画布内容无效") from None
     if len(text) > MAX_DRAFT_CHARACTERS:

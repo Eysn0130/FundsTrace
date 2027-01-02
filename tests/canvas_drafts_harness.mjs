@@ -60,6 +60,10 @@ function page(server = service()) {
   };
   return view;
 }
+// What static/workspace-session.js kept of an earlier visit, perhaps before the newest work.
+const session = (one, { notes, x }) => ({ ...plain(one.state), edgeLabels: [], graphView: { labelMode: 'auto' }, autoRoutes: {},
+  positions: { 'SYN-A': { x, y: 20 }, ['__proto__']: { x: x + 1, y: 20 } },
+  presentation: plain(one.env.newGraphPresentation({ annotations: notes.map(text => ({ id: text, text })), hiddenAccounts: ['SYN-A'] })) });
 const plain = value => JSON.parse(JSON.stringify(value));
 
 { // Notes, groups, fixed accounts, positions and lines of the default canvas are there for the next window.
@@ -120,9 +124,10 @@ const plain = value => JSON.parse(JSON.stringify(value));
   assert.deepEqual(plain(one.server.rows.get('7:0').draft.work.annotations.map(item => item.text)), ['SYN 一']);
   assert.equal(two.told.length, 1); assert.match(two.told[0], /另一个窗口/); assert.equal(one.server.sent.length, 3);
   // Opened again it shows the newest, tells the session draft so, and may write.
-  two.env.selectCase(7); two.open(); assert.deepEqual([two.notes(), two.drafts.newer()], [['SYN 一'], true]);
+  two.env.selectCase(7); two.open(); assert.deepEqual(two.notes(), ['SYN 一']);
+  const older = session(two, { notes: ['SYN 三'], x: 99 }); two.drafts.renew(older);
+  assert.deepEqual([older.presentation.annotations.length, older.positions['SYN-A'].x, plain(older.presentation.hiddenAccounts)], [1, 10.12, ['SYN-A']]);
   two.note('SYN 四'); await two.settle(); assert.equal(one.server.rows.get('7:0').draft.work.annotations.length, 2);
-  two.env.selectCase(7); two.open(); assert.equal(two.drafts.newer(), false, 'its own work is not another window\'s');
   // A window in which nothing was made is not told of a picture it may not write.
   const three = page(one.server); three.open(); two.note('SYN 五'); await two.settle(); three.place(70); three.env.savePositions(); await three.settle();
   assert.equal(three.told.length, 0);
@@ -133,6 +138,23 @@ const plain = value => JSON.parse(JSON.stringify(value));
   assert.deepEqual(['7:0', '8:0'].map(id => one.server.rows.get(id).draft.work.annotations[0].text), ['SYN 甲', 'SYN 乙']);
   assert.equal(one.server.rows.has('8:5'), false);
   one.open(); assert.deepEqual(one.notes(), ['SYN 甲']);
+}
+{ // The session draft of an earlier visit gives its filters and camera, never older work. The same picture stays as it was.
+  const one = page(); one.open(); one.place(); one.note('SYN 新'); one.env.selectCase(7); one.open();
+  const draft = session(one, { notes: [], x: 10.123 }); one.drafts.renew(draft);
+  assert.deepEqual([plain(draft.presentation.annotations).map(item => item.text), draft.positions['SYN-A'].x, plain(draft.presentation.hiddenAccounts)], [['SYN 新'], 10.123, ['SYN-A']]);
+  const moved = session(one, { notes: [], x: 40 }); one.drafts.renew(moved); assert.equal(moved.positions['SYN-A'].x, 10.12);
+}
+for (const saved of [true, false]) { // A write that fails while a named save waits for it never comes back over newer work.
+  const one = page(); one.env.activateCanvas(3); one.open(); one.place(); one.env.savePositions(); await one.settle();
+  let release; one.server.hold = new Promise(done => { release = done; }); one.server.fail = 409;
+  one.note('SYN 先'); for (const [id, run] of [...one.timers]) { one.timers.delete(id); void run(); }
+  one.note('SYN 后'); const held = one.drafts.hold(); release(); const draft = await held;
+  one.server.fail = 0; one.server.hold = null; const before = one.server.sent.length;
+  if (saved) one.server.rows.set('7:3', { draft: null, revision: draft.fields.draft_revision });
+  draft.release(saved); await one.settle(); await one.settle();
+  assert.equal(one.server.sent.length - before, saved ? 0 : 1);
+  if (!saved) assert.equal(one.server.rows.get('7:3').draft.work.annotations.length, 2);
 }
 { // Returning before the write has arrived shows the work of this window, not the older answer.
   const one = page(); one.open(); one.place(); one.env.savePositions(); await one.settle();
@@ -156,6 +178,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
   one.state.lastGraph = { nodes: [{ account: 'SYN-A' }], edges: [] }; one.place(); one.note('SYN'); one.listeners.pagehide(); await one.settle();
   assert.equal(one.server.sent.length, 0);
   one.open(); one.note('SYN 关'); one.listeners.pagehide(); assert.equal(one.server.sent.length, 1);
+  one.note('SYN 又'); one.listeners.pagehide(); assert.equal(one.server.sent.length, 2, 'beside the one under way');
 }
 { // Kept positions that are no positions, or foreign, leave the usual picture.
   for (const draft of [{}, { positions: { 'SYN-A': ['1', null], OTHER: [1, 2] } }, { positions: null }, null]) {

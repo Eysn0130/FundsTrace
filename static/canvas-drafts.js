@@ -11,14 +11,15 @@
   const LIMIT = 2000, DELAY = 600, SOON = 100, AGAIN = 30000, KEEPALIVE = 60000;
   const LAYOUTS = ['auto', 'force', 'structural', 'dagre', 'partition'], TYPES = ['line', 'polyline', 'quadratic', 'loop'];
   const WORK = ['annotations', 'groups', 'pinnedAccounts', 'nodeStyles', 'nodeLabels', 'edgeLabels', 'edgeStyles', 'amountWidth'];
-  const ELSEWHERE = '这张画布在另一个窗口有更新的内容，本窗口之后的改动不会自动保存。请重新打开画布查看，或另存为新画布。';
+  const ELSEWHERE = '这张画布在另一个窗口有更新的内容，本窗口之后的改动不会自动保存。重新打开画布可查看更新的内容；要留下本窗口的改动，请另存为新画布。';
+  const DROPPED = '这张画布在另一个窗口有更新的内容，已按更新的内容显示。本窗口最后的改动没有保存。';
   const UNSAVED = '画布上的改动暂时没有保存，稍后会自动重试。';
   const finite = value => typeof value === 'number' && Number.isFinite(value);
   const point = value => finite(value?.x) && finite(value?.y);
   const round = value => Math.round(value * 100) / 100;
   // By case and canvas: what this window last read or handed over for writing, and the revisions it knows.
   const books = new Map(), waiting = new Map();
-  let timer = null, due = 0, opened = '', received = null, writing = null;
+  let timer = null, due = 0, opened = '', taken = null, received = null, writing = null;
 
   const binding = (context = caseContext()) => [context.caseId, context.canvasId || 0, context.generation, context.canvasGeneration].join();
   const key = () => `${state.caseId}:${state.canvasId || 0}`;
@@ -28,24 +29,24 @@
     positions: ordered(kept.positions), lines: ordered(kept.lines) }) : '';
 
   /* The arrangement on screen, '' where none is kept (an empty or a very large canvas), or null while there is none. */
-  function arrangement() {
-    if (layoutJob) return null;
+  const arrangement = () => layoutJob ? null : pictureOf(state);
+  function pictureOf(view) {
     const { nodes, edges } = state.lastGraph;
     if (!nodes.length || nodes.length > LIMIT) return '';
     const positions = [], lines = [];  // Pairs, so that any account text stays an ordinary key.
     for (const { account } of nodes) {
-      const at = state.positions[account];
+      const at = view.positions[account];
       if (!point(at)) return null;  // Not arranged yet.
       positions.push([account, [round(at.x), round(at.y)]]);
     }
     for (const edge of edges) {
       const id = edgeKey(edge), line = {};
-      if (state.edgeBendPos[id]?.length) line.bend = state.edgeBendPos[id].map(p => [round(p.x), round(p.y)]);
-      if (finite(state.edgeLabelPos[id])) line.label = state.edgeLabelPos[id];
-      if (state.edgeTypes[id]) line.type = state.edgeTypes[id];
+      if (view.edgeBendPos[id]?.length) line.bend = view.edgeBendPos[id].map(p => [round(p.x), round(p.y)]);
+      if (finite(view.edgeLabelPos[id])) line.label = view.edgeLabelPos[id];
+      if (view.edgeTypes[id]) line.type = view.edgeTypes[id];
       if (Object.keys(line).length) lines.push([id, line]);
     }
-    return arrangementText({ layout: state.layout, direction: state.layoutDirection,
+    return arrangementText({ layout: view.layout, direction: view.layoutDirection,
       positions: Object.fromEntries(positions), lines: Object.fromEntries(lines) });
   }
   const workText = () => JSON.stringify({
@@ -85,19 +86,19 @@
     if (response.status !== 409 || entry.again) say(book, UNSAVED);
     return false;
   }
+  // Gives the write up, or puts it back for later where it failed and nothing newer waits.
+  async function attempt(id, entry) {
+    waiting.delete(id);
+    if (await write(entry) || waiting.has(id) || entry.book.held) return;
+    waiting.set(id, { ...entry, later: true, again: true });
+    setTimeout(() => { const kept = waiting.get(id); if (kept?.later) { kept.later = false; void send(); } }, AGAIN);
+  }
   const next = () => [...waiting].find(([, entry]) => !entry.book.held && !entry.later);
   // One request at a time, the newest content last.
   async function send() {
     if (writing) return;
     try {
-      for (let found; (found = next());) {
-        const [id, entry] = found;
-        waiting.delete(id);
-        writing = write(entry);
-        if (await writing || waiting.has(id)) continue;
-        waiting.set(id, { ...entry, later: true, again: true });
-        setTimeout(() => { const kept = waiting.get(id); if (kept?.later) { kept.later = false; void send(); } }, AGAIN);
-      }
+      for (let found; (found = next());) await (writing = attempt(...found));
     } finally { writing = null; }
   }
   const settled = async () => { while (writing) { await writing; await null; } };
@@ -106,7 +107,8 @@
     clearTimeout(timer); timer = null;
     const book = books.get(key());
     if (!book || opened !== binding()) return undefined;  // Never what a failed or unfinished opening shows.
-    const work = workText(), shown = state.graphLoading || state.firstScreen || state.screenFailed || state.screenRefreshRequired
+    // While another page covers it, a canvas has its work but no picture to go by.
+    const work = workText(), shown = document.querySelector('#graphPage')?.inert || state.graphLoading || state.firstScreen || state.screenFailed || state.screenRefreshRequired
       || state.pendingCanvasRestore ? null : arrangement();
     // Opening a named canvas that had to be arranged is no change to it.
     if (book.unsettled && shown !== null) { book.unsettled = false; book.arrangement = shown; }
@@ -174,9 +176,9 @@
       // This window wrote the newest, or is about to: the answer may be older than that.
       kept = { ...(before.arrangement ? JSON.parse(before.arrangement) : {}), ...(before.work ? { work: JSON.parse(before.work) } : {}) };
     } else {
-      if (waiting.delete(id)) refused(before, before.work);
+      if (waiting.delete(id)) say(before, DROPPED);
       kept = answer?.draft || {};
-      book = { known: answer?.revision ? [answer.revision] : [], newer: !!before };
+      book = { known: answer?.revision ? [answer.revision] : [] };
       books.set(id, book);
     }
     const shown = place(kept, graph);
@@ -189,10 +191,22 @@
         const picture = arrangement();
         book.unsettled = picture === null; book.arrangement = picture ?? '';
       }
-    } else book.newer = false;
-    opened = at;
+    }
+    opened = at; taken = { newer: !own, shown };
     window.FundsCanvasEditor?.syncControls?.();
     return shown;
+  }
+
+  /* A session draft is how this window last showed the canvas, perhaps some work ago: what is kept of the canvas comes
+   * from what this opening took over. The draft gives its filters, camera, selection and query. */
+  function renew(draft) {
+    if (opened !== binding()) return;
+    for (const name of WORK) draft.presentation[name] = state.presentation[name];
+    for (const name of ['edgeType', 'showIds', 'showPhotos']) draft[name] = state[name];
+    draft.edgeLabels = [...state.edgeLabels]; draft.graphView.labelMode = state.graphView.labelMode;
+    if (!taken.newer && (!taken.shown || pictureOf(draft) === pictureOf(state))) return;
+    for (const name of ['positions', 'edgeBendPos', 'edgeLabelPos', 'edgeTypes', 'edgeSnapshotLabels', 'layout', 'layoutDirection']) draft[name] = state[name];
+    draft.autoRoutes = state.graphView.autoRoutes;
   }
 
   /* A named save takes the place of the draft. Nothing is written beside it, and it is refused like a draft where
@@ -210,7 +224,7 @@
     return { fields: { draft_known: known, draft_revision: revision },
       release(saved) {
         book.held = false;
-        if (saved) { book.known.splice(0, book.known.indexOf(revision)); book.stopped = false; }
+        if (saved) { book.known.splice(0, book.known.indexOf(revision)); book.stopped = false; book.said = ''; }
         else if (!waiting.has(id) && !book.stopped) waiting.set(id, entry);
         void send(); schedule(SOON);
       } };
@@ -234,9 +248,11 @@
   const originalSelect = selectCase, originalActivate = activateCanvas;
   selectCase = function (...args) { save(); return originalSelect.apply(this, args); };
   activateCanvas = function (...args) { save(); return originalActivate.apply(this, args); };
-  window.addEventListener('pagehide', save);
+  // The page may not live until a write under way has answered: what follows it is sent beside it.
+  window.addEventListener('pagehide', () => {
+    save();
+    for (const [id, entry] of [...waiting]) if (!entry.book.held) void attempt(id, entry);
+  });
   document.addEventListener?.('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
-  window.FundsCanvasDrafts = Object.freeze({ apply, receive, save, schedule: () => schedule(SOON), hold, flush,
-    // True where this opening shows work another window made since this one last had the canvas.
-    newer: () => opened === binding() && !!books.get(key())?.newer });
+  window.FundsCanvasDrafts = Object.freeze({ apply, receive, save, schedule: () => schedule(SOON), hold, flush, renew });
 })();
