@@ -4,7 +4,7 @@ import io
 
 import pytest
 
-from app import balance_chain, db, table_import
+from app import balance_chain, db, importer, table_import
 from test_cross_source_support import register
 
 OWN, PEER = "6217000000000000011", "6217000000000000033"
@@ -48,17 +48,32 @@ def test_one_wrong_flag_is_read_alike(language):
     assert (flows, records) == _read(_table("chinese", wrong)) and flows[3][1:3] == (PEER, OWN)
 
 
-@pytest.mark.parametrize("language", HEADINGS)
+@pytest.mark.parametrize("language", [*HEADINGS, "余额/元", "交易后余额元"])
 def test_a_row_printed_twice_counts_once_and_two_equal_payments_twice(client, make_case, language):
     """On the 8th two payments of 5.00, each with a balance of its own; on the 9th one, printed twice with the same balance."""
     moves = [*MOVES, ("08 10:00", "付", "5.00", "435.00"), ("08 10:00", "付", "5.00", "430.00"), ("09 10:00", "付", "5.00", "425.00"), ("09 10:00", "付", "5.00", "425.00")]
     case = make_case(f"SYN headings {language}")
-    register(client, case, (f"{language}.csv", _table(language, moves)))
+    body = _table(language, moves) if language in HEADINGS else _table("chinese", moves).replace("交易后余额".encode(), language.encode())
+    register(client, case, ("book.csv", body))
     assert db.q_raw("select count(*) n,sum(amount)::varchar total from effective_flows where case_id=?", [case]) == [{"n": 10, "total": "595.00"}]
 
 
 @pytest.mark.parametrize("heading,runs", [
-    ("zhanghuyue", True), ("Zhang Hu Yu E", True), ("JYHYE", True), ("ye", True), ("RUNNING-BALANCE(CNY)", True), ("closing_balance", True),
+    ("zhanghuyue", True), ("余额/元", True), ("余额/单位：元", True), ("账户余额万元", True), ("可用余额/元", False), ("余额/笔", False), ("Zhang Hu Yu E", True), ("JYHYE", True), ("ye", True), ("RUNNING-BALANCE(CNY)", True), ("closing_balance", True),
     ("keyongyue", False), ("KYYE", False), ("Available_Balance", False), ("yue", False), ("可用余额", False)])
 def test_only_a_running_balance_feeds_the_chain(heading, runs):
     assert balance_chain.eligible_heading(heading) is runs
+
+
+def test_every_spelling_read_as_a_running_balance_proves_something():
+    """The reader and the chain clean a heading alike; a deposit account's balance and the amount after a payment prove nothing."""
+    names = {name for words in vars(importer).values() if isinstance(words, dict) for name in words.get("balance", ())}
+    wide = str.maketrans({chr(code): chr(code + 0xFEE0) for code in range(0x21, 0x7F)})
+    silent = set()
+    for name in sorted(names - {"存款账户余额", "交易后金额"}):
+        for heading in (name, name + "（元）", name + "/元", name + "元", name + "万元", name[:1] + "_" + name[1:], " ".join(name), name.upper(), name.translate(wide)):
+            body = _table("chinese", MOVES).decode("utf-8-sig").replace("交易后余额", heading).encode("utf-8-sig")
+            if any(row["balance"] is not None for row in table_import.parse(body, suffix=".csv", _amount_sign=True, _structure_reading=True)["rows"]):
+                if not balance_chain.eligible_heading(heading):
+                    silent.add(heading)
+    assert len(names) > 20 and not silent

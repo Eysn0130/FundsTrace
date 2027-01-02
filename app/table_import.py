@@ -2518,6 +2518,7 @@ _UNIT = {
     "千元": Decimal(1000), "thousandyuan": Decimal(1000),
     "万元": Decimal(10000), "tenthousandyuan": Decimal(10000),
 }
+UNIT_NAMES = tuple(sorted(_UNIT, key=len, reverse=True))  # Written after a heading; the longest first.
 _SIGNED = {_norm(x) for x in ("signed amount", "带符号金额", "带符号交易金额")}
 _IN = frozenset(("c", "cr", "crdt", "credit", "in", "income", "收", "入", "进", "贷", "收入", "转入", "收款", "贷方", "贷记", "收方", "存入", "入账", "进账", "存现"))
 _OUT = frozenset(("d", "dr", "dbit", "debit", "out", "expense", "支", "出", "付", "借", "支出", "转出", "付款", "借方", "借记", "付方", "取现", "取款", "出账", "支取", "提现"))
@@ -2811,7 +2812,7 @@ def _header_parts(value, profile=IDENTITY_PROFILE):
             if malformed_slash and _norm(malformed_slash[1]) in money_headers:
                 return _norm(malformed_slash[1]), None, _unit_token(malformed_slash[2])
         normalized = _unit_token(value)
-        for unit in sorted(_UNIT, key=len, reverse=True):
+        for unit in UNIT_NAMES:
             if not normalized.endswith(unit):
                 continue
             base = _norm(normalized[:-len(unit)])
@@ -2831,7 +2832,7 @@ def _header_parts(value, profile=IDENTITY_PROFILE):
             return base, _UNIT.get(unit), unit
     # Explicit unit suffix, such as amount_cents and 交易金额万元.
     normalized = _norm(value)
-    for unit in sorted(_UNIT, key=len, reverse=True):
+    for unit in UNIT_NAMES:
         if normalized.endswith(unit) and normalized[:-len(unit)] in (_ALIASES["amount"] | _ALIASES["balance"] | _ALIASES["income_amt"] | _ALIASES["expense_amt"]):
             return normalized[:-len(unit)], _UNIT[unit], unit
     return normalized, Decimal(1), "元/默认基础单位"
