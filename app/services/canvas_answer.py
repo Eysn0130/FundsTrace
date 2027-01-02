@@ -6,6 +6,7 @@ month, side or "largest" reads as well as a right one, and checking free text fo
 """
 from decimal import Decimal
 import re
+import unicodedata
 
 from ..money import money_decimal
 from . import canvas_asked, canvas_free, canvas_claims, canvas_dates, canvas_flows, canvas_hours, canvas_kept, canvas_library, canvas_limits, canvas_named, case_database
@@ -204,10 +205,64 @@ def beside(facts, holds, text):
     return canvas_flows.presented(facts, result) if canvas_library.current(facts) else LIBRARY_CHANGED
 
 
+_FIGURE = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{2}|\d+(?=\s*(?:笔|条|元|万元|美元)))(?![\d]|[.,]\d)")
+
+
+_DIGITS = {digit: value for value, digits in enumerate(("零〇", "一壹", "二两贰", "三叁", "四肆", "五伍", "六陆", "七柒", "八捌", "九玖")) for digit in digits}
+# 两笔. 每一笔, 另一笔 and a mere 一笔 count nothing, 待认定一笔 and 共一笔 do.
+_IN_WORDS = re.compile(r"(?<![第每这那某另哪任逐同单几数一二三四五六七八九十百千万])(?!(?<!认定)(?<!确认)(?<!共)(?<!有)一\s*[笔条])([零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+)(?=\s*[笔条])")
+_STATES = re.compile(r"(已确认|已认定|待认定|未认定|待确认|待核)[^\d笔条，,。；;\n]{0,8}?(\d+)\s*[笔条]|(\d+)\s*[笔条][^\d笔条，,。；;\n]{0,8}?(已确认|已认定|待认定|未认定|待确认|待核)")
+
+
+def _written_out(match):
+    """两 is 2 and 一百零三 is 103. A count beyond that is no count the program shows."""
+    total = part = 0
+    for sign in match[1]:
+        if sign in _DIGITS:
+            part = part * 10 + _DIGITS[sign]
+        else:
+            total, part = total + (part or 1) * {"十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000}.get(sign, 10 ** 9), 0
+    return f"{total + part} "
+
+
+def _states(text):
+    """{(confirmed or open, how many payments)}"""
+    return {("已" in (match[1] or match[4]), int(match[2] or match[3])) for match in _STATES.finditer(re.sub(r"(?<=\d),(?=\d{3})", "", text))}
+
+
+def _unnamed(block):
+    """Whether a table names the confirmed or the open ones beside a count without its unit: whose it is depends on the heading."""
+    return block.lstrip().startswith("|") and re.search(r"确认|认定|待核", block) and re.search(r"\|\s*\d+\s*(?=\|)", block)
+
+
+def _borne_out(text, shown):
+    """The model's words without the lines and tables whose counts or amounts the program does not show,
+    or shows under another name: 待认定 15 笔 where 15 are confirmed."""
+    said = _states(shown)
+    known = {one.replace(",", "") for one in re.findall(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?(?![\d]|[.,]\d)", shown)}
+    known |= {one.removesuffix(".00") for one in known}
+
+    def fits(block):
+        block = _IN_WORDS.sub(_written_out, unicodedata.normalize("NFKC", block))
+        return not _unnamed(block) and all(one.replace(",", "") in known for one in _FIGURE.findall(block)) and _states(re.sub(r"[*_`|]", " ", block)) <= said
+    kept, table = [], []
+    for line in [*text.split("\n"), None]:
+        if line is not None and line.lstrip().startswith("|"):
+            table.append(line)
+            continue
+        if table and fits("\n".join(table)):
+            kept += table
+        table = []
+        if line is not None and fits(line):
+            kept.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
 def _beside(facts, holds, text):
     """The contents of the files that were made, then what else was read, without what was read for a file, then the model's words."""
     cited, text = {int(number) for number in _CITED.findall(text)}, _words(_CITED.sub("", text)).strip()
     results = _results(facts, cited, True) if facts.used or facts.unfinished or facts.unread else NOTHING
+    text = _borne_out(text, f"{holds}\n{results}") if holds else text
     return "\n\n".join(filter(None, [holds, results != NOTHING and results, text and f"**其他部分**（不是查账结果）\n\n{text}"]))
 
 

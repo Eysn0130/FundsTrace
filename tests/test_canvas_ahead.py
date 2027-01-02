@@ -107,6 +107,13 @@ def test_a_named_party_is_looked_up_where_the_contract_is_missing(ask, filed, mo
     assert "知识库现在读不了" in asked.answer("") and not asked.facts.nowhere
 
 
+def test_a_question_beside_the_one_with_a_number_is_named_as_not_looked_up(ask, filed):  # noqa: F811
+    filed([HEAD, PRICE])
+    said = looked(ask, "合成甲和合成丁的合同借款金额是多少？项目代号 QH-HT-99 的预算是多少？").answer("")
+    assert "没有出现 QH-HT-99" in said and "没有去查“合成甲和合成丁的合同借款金额是多少”，请单独再问" in said
+    assert "没有去查" not in looked(ask, "合同 QH-HT-99 约定付给合成丙物流多少，实际付了多少？请标出处。").answer("")
+
+
 def test_what_is_not_about_money_is_not_asked_of_the_books(ask, filed):  # noqa: F811
     filed([HEAD, PRICE, "第四条 交货地点为合成市一号库。"])
     said = looked(ask, "合同 QH-HT-21 约定在哪里交货？").answer("")

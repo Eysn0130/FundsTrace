@@ -694,6 +694,10 @@ class Edge(str):
     """An amount the model searched by the same figure, and only the figure itself is in or out: 一万以下 by 不到 10,000."""
 
 
+class Extra(str):
+    """A kind of condition that every search was made with and nobody asked for."""
+
+
 class Twice(str):
     """What the program and the model read in two ways."""
 
@@ -778,6 +782,10 @@ def read(facts):
         rest = "本方付款" if requested.side == "payer" else "本方收款"
     for clause in _clauses(facts, rest if requested.side or requested.drawing or requested.currency or requested.days else words):
         ask = _clause(facts, clause, True)
+        if (found and {"people", "way"} & found[-1].held.keys() and "way" not in ask.held and not ask.unread
+                and (whom := _BY_WHOM.match(one := re.sub(r"[\s，,。？！；?!;]", "", clause))) and not _PLAIN.sub("", one[whom.end():])
+                and facts.searches and all("payee" in one.given for one in facts.searches)):
+            ask.either = False
         if facts.within and "way" not in ask.held:
             side = facts.within
             ask.add(Condition("way", "上一次的收付方向", lambda one, side=side: one.given.get(side) == "本方", {side: "本方"}))
@@ -905,8 +913,27 @@ def _clauses(facts, question):
             yield clause
 
 
+# What is to be made of the result, and how it is to be laid out, chooses no payment.
+_DOCUMENT = r"(?:(?:word|excel|powerpoint|pptx?|docx?|xlsx?|幻灯片|演示文稿)\s*(?:文件|文档|表格|表|说明|简报|报告)?|(?:书面)?(?:说明|简报|报告)(?![了书]))"
+# 写明每一笔的日期、方向、金额和状态。 The columns of the result, when nothing else is said of them.
+_COLUMN = "(?:原始位置|原件位置|出处|来源|日期|时间|付款方|收款方|对方|收付方向|方向|金额|币种|摘要|状态|是否待核|流水号|余额|笔数|合计)"
+_MAKE = re.compile("|".join((
+    rf"(?:写明|列出|列明|给出|写出|标出|注明|附上|包括|带上?)(?:每一?[笔条](?:流水|交易|往来)?的?)?{_COLUMN}(?:(?:、|和|与|及|以及|还有){_COLUMN})*(?=\s*(?:[，,。；;]|$))",
+    rf"(?:请)?(?:用|把|将|根据)(?=(?:本案|全案)(?:的?(?:全部|所有))?(?:的)?(?:流水|往来|账目)(?:做|写|制作|生成|整理)成?一[份个张]\s*{_DOCUMENT})",
+    rf"(?:做|写|制作|生成|整理|导出|汇总)成?(?:一[份个张])?\s*{_DOCUMENT}", rf"一[份个张]\s*{_DOCUMENT}",
+    r"第[一二三四五六七八九十\d]{1,2}页(?:上|里)?(?:写|放|列出?|是|为)?", r"(?:给出|列出|写出|写明|标出|附上|带上?)每一?[笔条](?:流水|交易|往来)?的?(?=原始位置|原件位置|出处|来源|时间|金额|日期)")), re.I)
+# 周测试收到多少？分别是谁付的？ The second asks who stands on the other side of the same payments.
+_BY_WHOM = re.compile(r"(?:这些|这几笔|它们|钱)?(?:分别|都|各)?(?:是|由)?(?:谁|哪些人|哪几个人)(?:付|转|打|汇|给)(?:款|钱|来)?的?")
+
+
 def _ledger_words(facts, file):
     """Apply the same mask when reading the conditions and when checking the remaining numbers."""
+    from .canvas_flows import COUPLES
+    # Income, spending and 互转 named together are the whole, which every total tells apart.
+    return re.sub("((?:收入|支出|付出)[、和与及](?:收入|支出|付出))[、和与及](?:内部)?互转", r"\1", COUPLES.sub("汇总", _MAKE.sub(" ", _shared_words(facts, file))))
+
+
+def _shared_words(facts, file):
     names = [name for name, _, output in canvas_asked._files(facts) if output]
     if file:
         names.append(file)
@@ -1253,6 +1280,11 @@ def told(facts):
                 near = [_figures(one.given) for one in plain if _missing(facts, ask, one) == best]
                 words += [(Edge if kind == "amount" and _figures(condition.fill) and _figures(condition.fill) in near else str)(condition.words)
                           for kind in best for condition in ask.held[kind]]
+                # 把甲和乙之间的往来写成说明: both persons, and not only those of May.
+                words += [condition.words for some in ask.held.values() if len(some) > 1 for condition in some if not any(condition.fits(one) for one in plain)]
+                beyond = set.intersection(*(_differs(facts, ask, one) & _made_with(facts, one) - ask.held.keys() for one in plain)) - {"people", "way"}
+                if not ask.unread and ask.held:
+                    words += [Extra(word) for kind, word in _KINDS.items() if kind in beyond]
             elif not facts.flows:
                 continue
         else:
@@ -1311,10 +1343,12 @@ def said(words, shown):
     joint = "”“".join(word for word in words if isinstance(word, Alone) and word.none)
     alone = "”“".join(word for word in words if isinstance(word, Alone))
     edges = "、".join(f"“{word}”" for word in words if isinstance(word, Edge))
-    words = [f"“{word}”" for word in words if not isinstance(word, (Vague, Twice, Weekday, Alone, Edge))]
+    extra = "、".join(word for word in words if isinstance(word, Extra))
+    words = [f"“{word}”" for word in words if not isinstance(word, (Vague, Twice, Weekday, Alone, Edge, Extra))]
     return "\n\n".join(filter(None, [
         *(f"注意：问话里的“{word}”按星期{word[-1]}查，没有按本案里叫“{word}”的人查。" for word in days),
         f"注意：问话里的{'、'.join(words)}这次没有用作查询条件，以下结果没有按它筛选或计算，不能直接当作答案。" if words else "",
+        f"注意：以下结果还限定了{extra}，问话里没有提到，所以不是问话要的全部。限定的内容见结果的标题。" if extra else "",
         f"注意：问话里的{edges}是按标题写的金额查的，和程序的读法不同：正好等于这个数的算不算在内，两边不一样。" if edges else "",
         f"注意：问话里的{'、'.join(f'“{word}”' for word in vague)}没有说明是多少，以下按标题写的金额查，其他金额的没有列出。" if vague else "",
         f"注意：对问话里的{twice}，程序和模型的读法不同。" + (

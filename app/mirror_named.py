@@ -80,55 +80,70 @@ def _met(case_id, links, classes, peers, cards):
     first, third = classes.one_book, "far in (select book from books) and r.far<>r.book"
     done = sorted(flow_id for flow_id, peer in peers.items() if peer is not None)
     near = f"cast(floor(epoch({{}})/{int(_FEE_REACH.total_seconds())}) as bigint)"
-    return db.q_raw(f"""with {mirror_cards._MOVES},
+    met = db.q_raw(f"""with {mirror_cards._MOVES},
             tied as (select unnest(?::varchar[]) card,unnest(?::varchar[]) account),
             head as (select unnest(?::varchar[]) number,unnest(?::varchar[]) book),
             copies as (select unnest(?::bigint[]) copy,unnest(?::bigint[]) kept),
             carded as (select unnest(?::varchar[]) card,unnest(?::varchar[]) book),
-            placed as materialized (select m.id,coalesce(c.kept,m.id) posting,coalesce(h.book,m.own) book,coalesce(g.book,k.book,m.other,'') far,
+            owns as materialized (select distinct own from moves),
+            -- The case's rows are kept once, in ``moves``; what is read of them is worked out as they stream past.
+            placed as not materialized (select m.id,coalesce(c.kept,m.id) posting,coalesce(h.book,m.own) book,coalesce(g.book,k.book,m.other,'') far,
                     coalesce(m.number,'') number,m.inside,m.sure,m.paying,m.amount,m.currency,m.clock
                 from moves m left join copies c on c.copy=m.id left join head h on h.number=m.own left join head g on g.number=m.other
-                    left join carded k on k.card=m.number and m.other not in (select own from moves)),
-            books as (select distinct book from placed),
-            loose as materialized (select * from placed where posting=id and not inside and sure is null and id not in (select unnest(?::bigint[]))),
+                    left join carded k on k.card=m.number and m.other not in (select own from owns)),
+            books as materialized (select distinct book from placed),
+            loose as not materialized (select * from placed where posting=id and not inside and sure is null and id not in (select unnest(?::bigint[]))),
             met as materialized (select n.id namer,s.id silent,s.number,n.book,s.book named,s.amount,s.currency,s.clock,s.paying,n.clock namer_clock
-                from loose n join loose s on s.book=n.far and s.book<>n.book and s.amount=n.amount and s.currency=n.currency and s.paying<>n.paying
+                from loose s join (select * from loose where far in (select book from books)) n on s.book=n.far and s.book<>n.book and s.amount=n.amount and s.currency=n.currency and s.paying<>n.paying
                     and s.clock between n.clock-{mirror_cards._AROUND} and n.clock+{mirror_cards._AROUND}
                 where s.far not in (select book from books) and (not regexp_matches(s.number,'[0-9]') or regexp_full_match(s.number,'[0-9]{{{account_keys.ACCOUNT_DIGITS},}}')
                     and s.number not in (select unnest(?::varchar[])))),
-            open as (select * from placed where posting not in (select unnest(?::bigint[]))),
+            open as not materialized (select * from placed where posting not in (select unnest(?::bigint[]))),
+            -- An import joins as written and holds the right side: the few rows that met stand there, and the case's stream past.
             around as (
-                select m.namer,m.silent,'rival' kind from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
+                select m.namer,m.silent,'rival' kind from open r join met m on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying=m.paying and r.posting<>m.silent and r.clock between m.clock-{reach} and m.clock+{reach}
                     where not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book and not r.inside,false)
-                union select m.namer,m.silent,'back' from met m join open r on r.book=m.named and r.amount=m.amount and r.currency=m.currency
+                union select m.namer,m.silent,'back' from open r join met m on r.book=m.named and r.amount=m.amount and r.currency=m.currency
                     and r.paying<>m.paying and r.clock between m.clock-{reach} and m.clock+{reach}
                     where not r.inside and not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book,false)
                 -- The payment came back to the payer: the receipt beside it may be a stranger's.
-                union select m.namer,m.silent,'returned' from met m join open r on r.book=m.book and r.amount=m.amount and r.currency=m.currency
+                union select m.namer,m.silent,'returned' from open r join met m on r.book=m.book and r.amount=m.amount and r.currency=m.currency
                     and not m.paying and not r.paying and r.clock between m.namer_clock and m.namer_clock+{reach}
                     where not r.inside and not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.named,false)
-                union select m.namer,m.silent,'claim' from met m join (
+                union select m.namer,m.silent,'claim' from (
                         select posting,book,far,amount,currency,paying,clock from open where not inside
                         union select o.posting,o.book,coalesce(h.book,t.account),o.amount,o.currency,o.paying,o.clock from open o join tied t on t.card=o.number
                             left join head h on h.number=t.account where not o.inside) r
-                    on r.far=m.named and r.book<>m.named and r.amount=m.amount and r.currency=m.currency and r.paying<>m.paying and r.posting<>m.namer
+                    join met m on r.far=m.named and r.book<>m.named and r.amount=m.amount and r.currency=m.currency and r.paying<>m.paying and r.posting<>m.namer
                     and r.clock between m.clock-{reach} and m.clock+{reach}
-                union select m.namer,m.silent,'fee' from (select *,unnest([-1,0,1])+{near.format("clock")} piece from met) m
-                    join (select *,{near.format("clock")} piece from open) r on r.book=m.named and r.piece=m.piece and r.currency=m.currency and r.paying=m.paying
+                union select m.namer,m.silent,'fee' from (select *,{near.format("clock")} piece from open) r
+                    join (select *,unnest([-1,0,1])+{near.format("clock")} piece from met) m on r.book=m.named and r.piece=m.piece and r.currency=m.currency and r.paying=m.paying
                     and case when m.paying then r.amount-m.amount else m.amount-r.amount end between 0.01 and least({_MOST_FEE},m.amount/100+{_FIXED_FEE})
                     and abs(epoch(r.clock)-epoch(m.clock))<={_FEE_REACH.total_seconds()}
-                    where not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book and not r.inside,false)
-                -- A list of payers and payees that has no book of its own and says of this payment whose it was.
-                union select m.namer,m.silent,'listed' from met m join ledger_key_flows l on l.case_id=? and l.amount=m.amount and l.currency=m.currency
-                    and coalesce(l.self_account,'')='' and m.named=case when m.paying then l.payer_account else l.payee_account end
-                    and coalesce(l.trade_time_utc,l.trade_time) between m.clock-{mirror_cards._AROUND} and m.clock+{mirror_cards._AROUND}
-                    where coalesce(case when m.paying then l.payee_account else l.payer_account end,'') not in ('',m.number,m.book))
-        select m.namer,m.silent,m.number,m.named,m.amount,m.currency,m.paying,list(distinct a.kind) filter (where a.kind is not null) against
+                    where not coalesce({third.replace("far", "r.far", 1)} and r.far<>m.book and not r.inside,false))
+        select m.namer,m.silent,m.number,m.book,m.named,m.amount,m.currency,m.clock,m.paying,list(distinct a.kind) filter (where a.kind is not null) against
         from met m left join around a using (namer,silent) group by all order by all""",
                     [*mirror_cards._moves_of(case_id), [card for card, _ in tied], [account for _, account in tied], list(first), list(first.values()),
                      list(classes.kept), list(classes.kept.values()), list(cards), [first.get(book, book) for book in cards.values()],
-                     sorted(peers), sorted(links.known), done, case_id])
+                     sorted(peers), sorted(links.known), done])
+    listed = _listed(case_id, met)
+    return [{**one, "against": [*(one["against"] or ()), "listed"]} if (one["namer"], one["silent"]) in listed else one for one in met]
+
+
+def _listed(case_id, met):
+    """The (namer, silent) of which a list of payers and payees that has no book of its own says whose payment it was: somebody else's.
+    Asked by itself: every reading of the case's keys holds them whole until its statement ends, and the rows that met took one."""
+    if not met:
+        return set()
+    columns = {"namer": "bigint", "silent": "bigint", "number": "varchar", "book": "varchar", "named": "varchar", "amount": "varchar", "currency": "varchar", "clock": "timestamp", "paying": "boolean"}
+    return {(row["namer"], row["silent"]) for row in db.q_raw(f"""select distinct m.namer,m.silent from ledger_key_flows l
+        join (select * replace(cast(amount as decimal(38,10)) as amount) from (select {",".join(f"unnest(?::{kind}[]) {name}" for name, kind in columns.items())})) m
+            on l.amount=m.amount and l.currency=m.currency and m.named=case when m.paying then l.payer_account else l.payee_account end
+            and coalesce(l.trade_time_utc,l.trade_time) between m.clock-{mirror_cards._AROUND} and m.clock+{mirror_cards._AROUND}
+        where l.case_id=? and coalesce(l.self_account,'')=''
+            and coalesce(case when m.paying then l.payee_account else l.payer_account end,'') not in ('',m.number,m.book)""",
+                    [*([str(one[name]) if name == "amount" else one[name] for one in met] for name in columns), case_id])}
 
 
 def _possible(met):
