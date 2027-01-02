@@ -9,9 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from app import native, plain_rows, table_amount_sign, table_archive
+from app import plain_rows, table_amount_sign, table_archive
 
-pytestmark = pytest.mark.skipif(native.module is None, reason="build the enabled module with scripts/build_native.py")
 HEADERS = ["交易流水号", "交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收支标志", "交易金额", "交易后余额", "币种", "摘要"]
 NUMBER, TIME, OWN, OWN_NAME, OTHER, NAME, FLAG, AMOUNT, BALANCE, CURRENCY, REMARK = range(11)
 ROWS = 160
@@ -116,15 +115,94 @@ def test_a_line_between_plain_rows(read, line):
 
 
 @pytest.mark.parametrize("heading, cell, filled", [
-    *((heading, cell, True) for heading, cell in (("本方开户行", "合成银行"), ("对方开户行", "合成银行"), ("交易渠道", "网银"), ("交易网点", "A"), ("柜员号", "77"))),
-    # Read in full: two columns of one field, a status, a unit, a fee, or a party nobody has settled.
+    *((heading, cell, True) for heading, cell in (
+        ("本方开户行", "合成银行"), ("对方开户行", "合成银行"), ("交易渠道", "网银"), ("交易网点", "A"), ("柜员号", "77"), ("备注", "已核"), ("备注", ""),
+        ("交易状态", "成功"), ("是否冲正", "否"), ("本方卡号", "6222000000000099"))),
+    # Read in full: a payment that failed, a unit, a fee, a second day, or a balance before the payment.
     *((heading, cell, False) for heading, cell in (
-        ("备注", "已核"), ("备注", "冲正"), ("交易状态", "成功"), ("交易状态", "失败"), ("手续费", "0.50"), ("单位", "元"), ("单位", "万元"), ("是否冲正", "否"), ("本方卡号", "6222000000000099"),
-        ("交易前余额", "5.00"), ("入账日期", "2031-03-09"), ("户名", "合成丙"), ("凭证号", "123"))),
+        ("交易状态", "失败"), ("是否冲正", "是"), ("手续费", "0.50"), ("单位", "万元"), ("交易前余额", "5.00"), ("入账日期", "2031-03-09"))),
+    *((heading, cell, None) for heading, cell in (("备注", "冲正"), ("单位", "元"), ("户名", "合成丙"), ("凭证号", "123"))),
     *((heading, cell, None) for heading, cell in (("交易对手", "合成乙"), ("借贷标志", "借"), ("账户", "6222000000000077"), ("相关账号", "6222000000000077")))])
 def test_a_further_column(read, heading, cell, filled):
     found = read([[*row, cell] for row in ledger()], [*HEADERS, heading])
     assert filled is None or (found > ROWS / 2) is filled
+
+
+COMMON = ["交易流水号", "凭证号", "交易日期", "交易时间", "本方账号", "本方卡号", "本方户名", "对方账号", "对方户名", "收入金额", "支出金额", "交易后余额", "币种", "摘要", "备注"]
+
+
+def common(compact=False, blank=""):
+    """The form most statements have: day and clock apart, a card, two numbers, two amount columns and two remarks."""
+    out = []
+    for i, row in enumerate(ledger()):
+        day, clock = row[TIME].split(" ")
+        sides = [blank, row[AMOUNT]] if row[FLAG] == "支出" else [row[AMOUNT], blank]
+        out.append([row[NUMBER], f"{7_100_000_000 + i}", day.replace("-", "") if compact else day, clock.replace(":", "") if compact else clock, row[OWN],
+                    "6217000000000011", row[OWN_NAME], row[OTHER], row[NAME], *sides, row[BALANCE], row[CURRENCY], row[REMARK], f"单{i}" if i % 2 else ""])
+    return out
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("blank", ["", "0.00", "0"])
+def test_the_common_form(read, compact, blank):
+    assert read(common(compact, blank), COMMON) > ROWS / 2
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("heading, text", [
+    *(("凭证号", text) for text in ("", "0", "00000000", "SYN0000000003", "12345", "6217000000000011", "凭证1")),
+    *(("交易日期", text) for text in ("", "2031-3-2", "2031-02-30", "20310302", "2031/03/02", "450302")),
+    *(("交易时间", text) for text in ("", "00:00:00", "000000", "10:11", "25:00:00", "80507", "030231", "310302", "020331", "310301", "0.5", "10:11:12.5", "不详")),
+    *(("本方卡号", text) for text in ("", "6217000000000022", "6222000000000011", "6.217E+15", "****0011")),
+    *(("收入金额", text) for text in ("", "0.00", "5.00", "-5.00", "1,000.00", "x")), *(("支出金额", text) for text in ("", "0.00", "5.00", "-5.00")),
+    *(("备注", text) for text in ("冲正", "取消", "订单取消退款", "合计", "10:11:12", "2031-03-02 10:11:12", "第70批货款", "合成甲", "美元", "余额5.00",
+                                "本文件交易时间表示受理时间，不是交易完成时间或记账时间。")),
+    *(("摘要", text) for text in ("", "冲正", "取消", "合计", "撤销"))])
+def test_one_unusual_cell_in_the_common_form(read, compact, heading, text):
+    rows = common(compact)
+    for at in (70, 71, 130):
+        rows[at][COMMON.index(heading)] = text
+    read(rows, COMMON)
+
+
+@pytest.mark.parametrize("day, clock", [("20310127", "012631"), ("20310101", "311230"), ("20311231", "010132"), ("20310302", "020331")])
+def test_a_clock_that_may_be_a_day_is_left_to_the_full_reader(read, day, clock):
+    """012631 beside 27 January 2031 may be the day before, written a second time."""
+    rows = common(compact=True)
+    for row in rows[40:]:
+        row[2] = day
+    rows[100][3] = clock
+    read(rows, COMMON)
+
+
+def test_remarks_beside_a_day_without_a_clock(read):
+    rows = common()
+    for i, row in enumerate(rows[60:]):
+        row[3], row[14] = "00:00:00", f"{10 + i % 9}:11:12" if i % 5 == 0 else ""
+    read(rows, COMMON)
+
+
+def test_an_own_card_that_contradicts_the_line_above(read):
+    read(common(), COMMON, above=[["账号：6222000000000022", "户名：合成甲"]])
+    read(common(), COMMON, above=[["账号：6222000000000011", "户名：合成甲"]])
+
+
+def test_a_reversal_word_in_one_remark_still_finds_its_payment(read):
+    rows = common()
+    rows[100][9:11], rows[101][9:11], rows[101][7:9] = ["", "77.00"], ["77.00", ""], rows[100][7:9]
+    rows[101][14] = "取消"
+    assert read(rows, COMMON) > ROWS / 2
+
+
+def test_a_row_below_a_line_whose_cells_moved(read):
+    rows = ledger()
+    for at in (60, 90, 120):
+        rows[at] = ["", *rows[at][:-1]]
+    read(rows)
+    rows = common()
+    for at in (60, 90, 120):
+        rows[at] = [*rows[at][1:], ""]
+    read(rows, COMMON)
 
 
 @pytest.mark.parametrize("above", [[["账号：6222000000000011", "户名：合成甲"]], [["单位：元"]], [["单位：万元"]], [["币种：美元"]], [["信用卡账单"]], [["合成银行交易明细"], []]])
@@ -148,7 +226,7 @@ def test_two_books_repeated_rows_and_another_order(read):
 
 def test_a_wrong_filling_is_noticed(read, monkeypatch):
     fill = plain_rows._Kind.fill
-    monkeypatch.setattr(plain_rows._Kind, "fill", lambda self, *args: (lambda made: ({**made[0], "source_row": "1"}, made[1]))(fill(self, *args)))
+    monkeypatch.setattr(plain_rows._Kind, "fill", lambda self, *args: (lambda made: made and (made[0], {**made[1], "source_row": "1"}, made[2]))(fill(self, *args)))
     with pytest.raises(AssertionError):
         read(ledger())
 
