@@ -12,6 +12,7 @@ What the heading says decides, never a guess:
 
 Without proof the payment keeps its day, the clock stays open, and the table says so once (``beside``)."""
 import datetime as dt
+import json
 import re
 
 BASIS = "operation_time_proved_by_its_rows"
@@ -159,3 +160,73 @@ def note(plan, seen):
     for (path, header_row, column, heading), rows in sorted(seen.items()):
         if path in documents:
             documents[path].setdefault(OPEN, []).append({"header_row": header_row, "column": column, "heading": heading, "rows": rows})
+
+
+def give(case_id, source_id):
+    """Let the payments these rows joined take the clock proved here where they stand at their day alone: the same rows in a
+    file too short to prove it may have been imported first, and the order of the files decides nothing."""
+    from . import db
+    given = []
+    for row in db.q_raw("""select fs.flow_id,f.trade_time,r.details_json from flow_sources fs
+            join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where fs.case_id=? and fs.source_id=? and fs.disposition='duplicate' and f.trade_time_utc is null
+              and f.trade_time=date_trunc('day',f.trade_time) and contains(r.details_json,?)""", [case_id, source_id, BASIS]):
+        if (stamp := proved(json.loads(row["details_json"]))) is not None and stamp.date() == row["trade_time"].date():
+            given.append((row["flow_id"], stamp))
+    _set(case_id, given)
+
+
+def held_by(case_id, batch_id):
+    """The payments this import proves the clock of and another import holds too."""
+    from . import db
+    return [row["flow_id"] for row in db.q_raw("""
+            with own as (select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs join import_source_operations op
+                   on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active where fs.case_id=? and op.batch_id=?),
+                 shared as (select distinct fs.flow_id from flow_sources fs join import_source_operations op
+                   on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+                   where fs.case_id=? and op.batch_id<>? and fs.flow_id in (select flow_id from own))
+            select distinct own.flow_id from own join shared using (flow_id)
+              join import_records r on r.case_id=? and r.source_id=own.source_id and r.record_no=own.source_row
+              where contains(r.details_json,?)""", [case_id, batch_id, case_id, batch_id, case_id, BASIS])]
+
+
+def take_back(case_id, flow_ids):
+    """After a withdrawal: a payment whose remaining rows all write its day alone stands at its day again."""
+    from . import db
+    if not flow_ids:
+        return
+    dated, clocked = {}, set()
+    for row in db.q_raw("""select fs.flow_id,f.trade_time,r.details_json from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""", [case_id, flow_ids]):
+        if day_alone(json.loads(row["details_json"])):
+            dated[row["flow_id"]] = dt.datetime.combine(row["trade_time"].date(), dt.time.min)
+        else:
+            clocked.add(row["flow_id"])
+    _set(case_id, [(flow_id, day) for flow_id, day in dated.items() if flow_id not in clocked])
+
+
+def proved(details):
+    """The clock a record's own table proves, else None."""
+    from . import table_import
+    stamps = {table_import._time(value["raw"]) for value in _written(details) if not table_import._date_only(value["raw"])}
+    return stamps.pop() if details.get(BASIS) and len(stamps) == 1 else None
+
+
+def day_alone(details):
+    from . import table_import
+    return bool(values := _written(details)) and all(table_import._date_only(value["raw"]) for value in values)
+
+
+def _written(details):
+    return json.loads(details.get("source_time_evidence") or "{}").get("values", ())
+
+
+def _set(case_id, times):
+    from . import db
+    if times:
+        db.x("""update flows set trade_time=t.stamp from (select unnest(?::bigint[]) id,unnest(?::timestamp[]) stamp) t
+            where flows.case_id=? and flows.id=t.id""", [[item[0] for item in times], [item[1] for item in times], case_id])

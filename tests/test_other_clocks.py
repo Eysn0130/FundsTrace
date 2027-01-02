@@ -1,7 +1,10 @@
 """A full time beside a payment's day counts as the payment's only with proof; else the day stands and the table says so once. Synthetic tables."""
+import json
+
 import pytest
 
 from app import db, time_precision
+from app.services import imports
 from test_automatic_table_import import complete, preview
 
 OWN = "6222000000000018"
@@ -117,3 +120,41 @@ def test_a_day_alone_joins_two_books_by_proof_and_asks_for_the_rest(client, make
     assert len(rows) == 2 * len(MOVES) and len(folded) == joined
     assert all((row["amount"], row["trade_time"][:10]) == ((peer := rows[row["mirror_peer_id"]])["amount"], peer["trade_time"][:10]) for row in folded)
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["undecided_groups"] == [{"currency": "CNY", "count": asked}]
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["long first", "short first"])
+@pytest.mark.parametrize("withdrawn", ["long", "short"])
+def test_a_clock_one_file_proves_shows_in_every_order_and_leaves_with_it(client, make_case, order, withdrawn):
+    """Two rows alone prove nothing. Beside the whole table they are the same rows, and their clock is known."""
+    cid, batches = make_case("orders"), {}
+    shown = lambda: sorted(str(stamp) for stamp in stamps(cid).values())
+    for name, moves in (("long", MOVES), ("short", MOVES[:2]))[::order]:
+        done = complete(client, cid, preview(client, cid, table("操作时间", full, moves)))
+        assert done["stage"] == "done"
+        batches[name] = done["result"]["batch_id"]
+    assert shown() == TIMES and not time_precision.day_only(int(cid), stamps(cid))
+    client.delete(f"/api/batches/{batches[withdrawn]}", params={"case_id": cid}).raise_for_status()
+    assert shown() == (TIMES if withdrawn == "short" else DAYS[:2])
+    assert len(time_precision.day_only(int(cid), stamps(cid))) == (0 if withdrawn == "short" else 2)
+
+
+def test_a_clock_taken_from_another_file_stands_through_a_repeat_an_upgrade_and_a_package(client, make_case):
+    from app import case_packages
+    from app.services import upgrade_reread
+    cid = make_case("kept")
+    shown = lambda case: sorted(str(stamp) for stamp in stamps(case).values())
+    for raw, added in ((table("操作时间", full, MOVES[:2]), 2), (table("操作时间", full), 4), (table("操作时间", full, MOVES[:2]), 0)):
+        done = complete(client, cid, preview(client, cid, raw))
+        assert (done["stage"], done["result"]["ok"]) == ("done", added)
+    assert shown(cid) == TIMES
+    client.delete(f"/api/batches/{done['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert shown(cid) == TIMES
+    copy = case_packages.import_package(case_packages.export_package(cid)[0])
+    assert shown(copy["case_id"] if isinstance(copy, dict) else copy) == TIMES
+    for session in db.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
+        request = {key: value for key, value in json.loads(session["request_json"]).items() if key != imports.GENERATION_KEY}
+        db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    db.x("update case_rereads set generation=0 where case_id=?", [cid])
+    upgrade_reread.run_pending()
+    assert client.get(f"/api/v1/cases/{cid}/reread").json()["needs_review"] == []
+    assert shown(cid) == TIMES

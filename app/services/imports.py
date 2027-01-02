@@ -33,7 +33,7 @@ import anyio
 from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import case_derivation, diagnostics, disk_space, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import owed_tables, table_amount_sign
-from app import table_question_scope, table_structure_reading
+from app import table_other_clocks, table_question_scope, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
 from app import return_interval, statement_evidence, unit_statement_reading
@@ -4478,6 +4478,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 import_validation.verify_table_write(
                     session["case_id"], import_id, table_plan["profile"], manifest,
                     *((reading_links,) if reading_links else ()))
+                table_other_clocks.give(session["case_id"], import_id)
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s
                         on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and s.source_id=?
@@ -5704,6 +5705,7 @@ def _withdraw_facts(case_id, batch_id, *, defer_projection):
     # the links this operation is about to remove, inside this transaction.
     from . import import_posting_overlap
     import_posting_overlap.reattribute_withdrawn_ledgers(case_id, batch_id, _source)
+    clocked = table_other_clocks.held_by(case_id, batch_id)
     # Withdraw this operation's support first. A retained source metadata
     # row alone is not support: require a live operation and its flow link.
     db.x("update import_source_operations set active=false where case_id=? and batch_id=?", [case_id, batch_id])
@@ -5743,6 +5745,7 @@ def _withdraw_facts(case_id, batch_id, *, defer_projection):
               source_id in (select source_id from import_source_operations where case_id=? and batch_id=?))""",
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
+    table_other_clocks.take_back(case_id, clocked)
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
     return None if defer_projection else (changed_sources, removed, touched, changed, batch_id, ties)
 

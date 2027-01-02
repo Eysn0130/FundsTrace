@@ -2590,7 +2590,7 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             printed_figures.FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings", flow_remarks.FIELD})
-TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
+TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited", table_other_clocks.BASIS})
 FLOW_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary", "channel")
 STORED_FLOW_FIELDS = (*FLOW_FIELDS, "trade_time_utc", "trade_time_original", "trade_time_offset")
 
@@ -23070,6 +23070,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         ensure_ascii=False, separators=(",", ":"))
                     if limited:
                         details["source_time_evidence_limited"] = "true"
+                    if result is not None and any(item.get("basis") == table_other_clocks.BASIS for item in row_candidates.get("trade_time", ())):
+                        details[table_other_clocks.BASIS] = "true"
                     # Only the original clock can distinguish a timestamp that ends
                     # in :00 from a whole minute. Preserve that one bit for the
                     # interval check without holding a second copy of the cells.
