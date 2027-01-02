@@ -172,14 +172,14 @@ def _plain(cell):
     return table._text(cell) if type(value) in (int, float) else None
 
 
-def plain_lines(rows, start, candidates):
+def plain_lines(rows, start, candidates, headers, profile):
     """The next rows of a workbook as lists of plain texts; None for a row that only the full reader reads.
 
     A typed cell stands for its text in the columns of the time and of the money, as ``_time`` and ``_money`` read
     it there, and outside the mapped columns. A number in an account, a flag or a name has rules of its own.
     """
-    if native.module is None or type(rows) is not list or type(candidates) is not dict:
-        return None
+    if native.module is None or type(rows) is not list or not _current(profile) or _layout(headers, candidates) is None:
+        return None  # ``prepare`` takes no row of such a table.
     roles, bound = {}, None
     for field, items in candidates.items():
         for item in items:

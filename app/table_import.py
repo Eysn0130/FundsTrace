@@ -21587,7 +21587,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         for index, row in enumerate(raw_rows, start=1):
             if not (index - 1) % _TOKEN_LIMIT:
                 selected_rows = raw_rows if included is None else ()
-                lines = None if project_csv or not project_rows else statement_field_plan.plain_lines(selected_rows, index - 1, candidates)
+                lines = None if project_csv or not project_rows else statement_field_plan.plain_lines(
+                    selected_rows, index - 1, candidates, headers, profile)
                 _prime_window(selected_rows, index - 1, candidates, lines)
                 # The token window and projection share one span. Never reuse a
                 # prior window after a decline, sheet switch or row restriction.

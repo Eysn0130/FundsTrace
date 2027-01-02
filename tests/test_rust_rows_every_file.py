@@ -198,3 +198,26 @@ def test_cells_that_say_more_than_their_text_are_left_to_the_full_reader(seen, m
     assert not seen["unlike"]
     assert seen["python"] == {*CARE, 19, 21, *([31] if suffix == ".xlsx" else [])} and seen["rust"]
     assert after == read(content, suffix, 0, monkeypatch)
+
+
+def told(value):
+    """Everything a plan holds, with its packed notes opened."""
+    if hasattr(value, "items"):
+        return {repr(key): told(item) for key, item in value.items() if key != "_details_pool"}
+    return [type(value).__name__, *map(told, value)] if isinstance(value, (list, tuple)) else repr(value)
+
+
+@pytest.mark.parametrize("suffix", (".csv", ".tsv", ".xlsx", ".xls"))
+def test_the_whole_plan_is_the_same_without_the_fast_reader(monkeypatch, suffix):
+    """Nothing watches the rows here: a count beside them could do what the fast reader left undone."""
+    typed = ledger()
+    content = {".csv": lambda: delimited(text(typed)), ".tsv": lambda: delimited(text(typed), "\t"),
+               ".xlsx": lambda: workbook(typed), ".xls": lambda: old_workbook(typed)}[suffix]()
+    plans = []
+    for on in "1", "0":
+        monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", on)
+        archive = io.BytesIO(packed({"a" + suffix: content}))
+        plans.append(told(table_archive.parse(
+            archive, structure_reading=True, amount_sign=True, profile=table_archive.evidence_profile(archive),
+            member_isolation=table_archive.MEMBER_ISOLATION_POLICY, member_retention=table_archive.MEMBER_RETENTION_POLICY)))
+    assert plans[0] == plans[1] and plans[0]["'rows'"][1:]
