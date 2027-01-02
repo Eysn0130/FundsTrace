@@ -40,9 +40,9 @@ def text(rows):
              else cell for cell in row] for row in rows]
 
 
-def delimited(rows, separator=",", encoding="utf-8-sig", above=""):
+def delimited(rows, separator=",", encoding="utf-8-sig", above="", headers=HEADERS):
     out = io.StringIO()
-    csv.writer(out, delimiter=separator, lineterminator="\r\n").writerows([HEADERS, *rows])
+    csv.writer(out, delimiter=separator, lineterminator="\r\n").writerows([headers, *rows])
     return (above + out.getvalue()).encode(encoding)
 
 
@@ -176,11 +176,10 @@ def test_the_diagnostics_say_how_many_rows_went_to_each_reader_and_why(client, m
     monkeypatch.setenv("FUNDS_TRACE_READERS", readers)
     case, ordinary, refund = make_case(), text(ledger()), text(ledger())
     refund[7][11] = "退款手续费冲正"
-    unpriced = [row[:10] + row[11:] for row in ordinary]  # No column of the currency.
-    no_currency = "\r\n".join(",".join(row) for row in [HEADERS[:10] + HEADERS[11:], *unpriced]).encode("utf-8-sig")
+    no_account = delimited([row[:2] + row[3:] for row in ordinary], headers=HEADERS[:2] + HEADERS[3:])
     preview = upload(client, case, "三.zip", packed({
-        "a.csv": delimited(ordinary), "b.csv": no_currency, "c.csv": delimited(ordinary[:20])}))
-    assert rows_read()[preview["import_id"]] == {row_readers.RUST: ROWS, "no_currency": ROWS, "few_rows": 20}
+        "a.csv": delimited(ordinary), "b.csv": no_account, "c.csv": delimited(ordinary[:20])}))
+    assert rows_read()[preview["import_id"]] == {row_readers.RUST: ROWS, "no_self_account": ROWS, "few_rows": 20}
     # A reversal is left to the full reader, and the table is read once more for it.
     preview = upload(client, case, "one.csv", delimited(refund))
     counts = rows_read()[preview["import_id"]]
@@ -212,6 +211,25 @@ def test_without_the_fast_reader_the_diagnostics_say_so(client, make_case, monke
     monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", "0")
     preview = upload(client, make_case(), "one.csv", delimited(text(ledger())))
     assert rows_read()[preview["import_id"]] == {"off": ROWS}
+
+
+def without(rows, *columns):
+    """The rows and headings of a table that does not have these columns."""
+    left = [index for index, heading in enumerate(HEADERS) if heading not in columns]
+    return [[row[index] for index in left] for row in rows], [HEADERS[index] for index in left]
+
+
+@pytest.mark.parametrize("above", ("", "合成银行交易明细\r\n", "币种：人民币\r\n", "币种：美元\r\n", "单位：万元\r\n"))
+def test_a_table_without_a_currency_column_is_on_the_fast_reader(client, make_case, seen, monkeypatch, above):
+    """It counts as yuan, unless the sheet names another currency: that is held against the row after either reader."""
+    rows, headers = without(text(ledger()), "币种")
+    content = delimited(rows, headers=headers, above=above)
+    preview = upload(client, make_case(), "one.csv", content)
+    assert not seen["unlike"] and sum(seen["rows"].values()) >= ROWS
+    if "万元" not in above:  # A unit of its own is read by Python.
+        assert seen["rust"] == seen["rows"]
+    assert read(content, ".csv", 1, monkeypatch) == read(content, ".csv", 0, monkeypatch)
+    assert preview["import_id"]
 
 
 def read(content, suffix, on, monkeypatch):

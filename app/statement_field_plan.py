@@ -14,8 +14,8 @@ from . import (identity_complement, long_number_reading, native, return_interval
                table_import as table, table_movement_units, table_status, table_structure_reading as structure,
                unit_captions, unit_statement_reading)
 
-_REQUIRED = {"trade_time", "amount", "currency", "direction", "self_account", "counter_account"}
-_FIELDS = _REQUIRED | {"trade_no", "balance", "self_name", "counter_name", "counter_bank",
+_REQUIRED = {"trade_time", "amount", "direction", "self_account", "counter_account"}
+_FIELDS = _REQUIRED | {"currency", "trade_no", "balance", "self_name", "counter_name", "counter_bank",
                        "summary", "channel", "status"}
 _COMMON = {"index", "source_name", "basis", "factor", "unit", "unit_currency", "signed",
            "same_entry_before", "same_entry_after"}
@@ -415,8 +415,12 @@ class _Window:
             return "direction"
         notes["source_account_column"] = "mapped_self_account"
         notes.update(basis)
+        named = "currency" in self.columns
+        if not named:
+            # What the sheet says of its currency elsewhere is held against this basis by the caller, for either reader.
+            notes["currency_basis"] = table.DEFAULT_CNY_BASIS
         snapshot = source_ledger.capture(
-            fields, amount=amount, balance=balance, currency=currency, source_currency=currency, stamp=stamp,
+            fields, amount=amount, balance=balance, currency=currency, source_currency=currency if named else "", stamp=stamp,
             direction=direction, raw_direction=flag, card="", issues=issues, signed=False, mode="B",
             reported_status=notes.get("reported_status"), original_direction=flag)
         if not snapshot:
