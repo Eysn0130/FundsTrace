@@ -132,7 +132,7 @@ import json
 import re
 import threading
 
-from . import counterparty, foreground, ledger_sequences
+from . import counterparty, foreground, ledger_sequences, table_pinyin_headings
 
 POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
@@ -160,6 +160,9 @@ _ORDINARY = frozenset(("余额", "账户余额", "合约账户余额", "交易�
                        "currentbalance", "accountbalance",
                        # Read since table-structure-reading-v25 (importer.UNSEEN_SYNONYMS).
                        "结存", "结余", "账户结余", "帐户结余", "期后余额", "帐面余额", "結存", "結餘", "賬戶結餘", "賬面餘額", "餘額", "账户余額"))
+# The same headings as the reader of pinyin reads them: zhanghuyue, jiaoyihouyue and the initials.
+_ORDINARY |= table_pinyin_headings.spellings(_ORDINARY)
+_JOINTS = re.compile(r"[_\-]+")  # as the reader of headings leaves them out (table_import._HEADING_GAPS)
 _UNIT_TAIL = re.compile(r"[(（\[【<《][^()（）\[\]【】<>《》]*[)）\]】>》]$")
 _CACHE, _CACHE_LIMIT, _CACHE_LOCK = OrderedDict(), 512, threading.Lock()
 
@@ -169,7 +172,7 @@ def eligible_heading(heading):
     text = "".join(str(heading or "").split()).casefold()
     while (stripped := _UNIT_TAIL.sub("", text)) != text:
         text = stripped
-    return text in _ORDINARY
+    return text in _ORDINARY or _JOINTS.sub("", text) in _ORDINARY
 
 
 def clock(stamp, utc=False, *, minute=False):
