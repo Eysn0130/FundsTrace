@@ -23,6 +23,9 @@ The very clock, exactly one day apart (``_next_day``)  one payment where a long 
                                                        are asked. Two balances, two long or issued numbers or two
                                                        counterparties: two payments, nothing is asked. No number
                                                        and no balance in common: asked where each file covers both days
+More than one day apart (``_far_apart``)               both count, and are asked, where each file lists the payment once
+                                                       and both write one long or issued number with one balance, or, each
+                                                       covering both days, that number alone or one balance at one clock
 One clock, and only one of them writes an offset       one payment where the bank's number or the balance proves it;
 (``_one_clock``)                                       else both count, and are asked
 =====================================================  ================================================================
@@ -58,6 +61,8 @@ CLOSE = timedelta(minutes=15)
 # Rows of one number or balance that are weighed against each row, and pairs of rows that are weighed in every order; what
 # is more is paired in the order of time.
 WEIGHED, ORDERED = 200, 250_000
+# The digits of a number that two rows more than a day apart may be asked by (ruling of 2027-01-02).
+FAR_DIGITS = 6
 
 NUMBER, BALANCE, TIME = "number", "balance", "time"
 BOTH = "number and balance"
@@ -147,6 +152,36 @@ def _day_legs(case_id):
             ), filed as materialized ({_FILES})
             select l.*,f.files from wanted l join (select id,list(file order by file) files from filed group by id) f on f.id=l.id""",
                     [*map(list, zip(*((row["member"], row["ledger"]) for row in books))), case_id, case_id, case_id])
+    return legs, {row["id"]: set(row.pop("files")) for row in legs}
+
+
+def _far_legs(case_id):
+    """``(rows, {id: files})``: the flows with another of their book, side, amount and currency more than a day before or after
+    that bears their number, or their balance at their clock."""
+    from .same_side_pairs import _book, _spelled, _standing_flows
+    legs = db.q_raw(f"""
+            with members as (select member,ledger from standing_ledger_identities where case_id=?
+              union select ledger,ledger from standing_ledger_identities where case_id=?),
+            legs as materialized (
+              select id,coalesce(m.ledger,f.self_account) book,self_account own,coalesce(currency,'') currency,payer_account=self_account paid,amount,balance,
+                     trade_time_utc is not null utc,{_MOMENT} moment,trade_time wall,trim(coalesce(trade_no,'')) number,
+                     coalesce(case when payer_account=self_account then payee_account else payer_account end,'') other,
+                     coalesce(trim(case when payer_account=self_account then payee_name else payer_name end),'') called,
+                     trim(coalesce(summary,'')) summary
+              from {_spelled(case_id, _book(case_id))} f left join members m on m.member=f.self_account
+              where case_id=? and coalesce(self_account,'')<>'' and amount<>0 and trade_time is not null and self_account in (payer_account,payee_account)
+                and coalesce(payer_account,'')<>coalesce(payee_account,'')
+                and id in (select id from {_standing_flows(case_id)} where case_id=?)
+            ), wanted as materialized (
+              select id from legs where length(regexp_replace(number,'[^0-9]','','g'))>={FAR_DIGITS}
+                window same as (partition by book,currency,paid,amount,number)
+                qualify max(moment) over same-min(moment) over same>interval 1 day
+              union select id from legs where balance<>0
+                window same as (partition by book,currency,paid,amount,balance,moment::time)
+                qualify max(moment) over same-min(moment) over same>interval 1 day
+            ), filed as materialized ({_FILES})
+            select l.*,f.files from legs l join (select id,list(file order by file) files from filed group by id) f on f.id=l.id""",
+                    [case_id] * 5)
     return legs, {row["id"]: set(row.pop("files")) for row in legs}
 
 
@@ -431,6 +466,40 @@ def _tell(one, other, books, files):
     return kind, False
 
 
+def _far_apart(slot, books):
+    """``_matched`` for rows more than a day apart: nothing proves them one, and nobody is told that they may be."""
+    files, met, chosen, alike = slot.files, set(), [], defaultdict(list)
+    for row in slot.rows:
+        digits = re.sub(r"\D", "", row["number"]).lstrip("0")
+        if len(digits) >= FAR_DIGITS and (not row["counter"] or books.alone(row, files)):
+            alike[NUMBER, row["number"].lstrip("0")].append(row)
+        if row["balance"] and books.moving(row, files) and not _clockless(row):
+            alike[BALANCE, row["balance"], row["moment"].time()].append(row)
+    for (kind, *_), listed in sorted(alike.items(), key=lambda item: item[0][0] != NUMBER):
+        for at, one in enumerate(listed):
+            weighed = 0
+            for other in islice(listed, at + 1, None):
+                if other["moment"] - one["moment"] <= WITHIN:
+                    continue
+                weighed += 1
+                if weighed > WEIGHED:
+                    break
+                balances = [row["balance"] if books.moving(row, files) else None for row in (one, other)]
+                even = None not in balances and balances[0] == balances[1] != 0
+                if (any((row["id"], file) in met for row, beside in ((one, other), (other, one)) for file in files[beside["id"]])
+                        or not slot.loose(one, other) or None not in balances and not even
+                        or kind == BALANCE and one["number"] and other["number"] and one["number"].lstrip("0") != other["number"].lstrip("0")
+                        and (all(books.alone(row, files) for row in (one, other)) or not _counted(one, other))
+                        or not (kind == NUMBER and even) and not books.both_days(one, other, files)
+                        or _vouched_apart(one, other) or _party((one["other"], one["called"]), (other["other"], other["called"])) == "apart"
+                        or _taken_back(slot, books, one, other)):
+                    continue
+                met.update((row["id"], file) for row, beside in ((one, other), (other, one)) for file in files[beside["id"]])
+                chosen.append((one, other, kind, False))
+                break
+    return chosen
+
+
 def _matched(slot, books, days=False):
     """``(one, other, kind, whether it is proved)``: of the rows of a slot each one's partner in each other file: those
     that share most first, the nearest of them; rows that share the time alone in its order, so that a clock that is late
@@ -603,17 +672,19 @@ def _backs(case_id, rows):
 def pairs(case_id, bank=None):
     """Every ``Pair`` of the case. A book under two own numbers is compared as one where its prints date a payment a day
     apart: the ledger comparison (``account_identity``) joins only two of three days."""
-    return [*_paired(case_id, *_legs(case_id), bank), *_paired(case_id, *_day_legs(case_id), bank, days=True)]
+    return [*_paired(case_id, *_legs(case_id), bank), *_paired(case_id, *_day_legs(case_id), bank, days=True),
+            *_paired(case_id, *_far_legs(case_id), bank, far=True)]
 
 
-def _paired(case_id, legs, files, bank, days=False):
-    """The ``Pair``s of these rows. ``days``: of the rows of one ``book`` one day apart those of two own numbers alone."""
+def _paired(case_id, legs, files, bank, days=False, far=False):
+    """The ``Pair``s of these rows. ``days``: of the rows of one ``book`` one day apart those of two own numbers alone. ``far``:
+    of the rows of one ``book`` those more than a day apart."""
     from .same_side_pairs import _BankNumbers, _filled, _number_text, _vouched, _zeros_alone
     listed = defaultdict(list)
     for row in legs:
         # Told below, for the rows that are left: until then a number that differs makes no twin.
         row["counter"] = False
-        listed[row["book" if days else "own"], row["currency"], row["paid"], row["amount"]].append(row)
+        listed[row["book" if days or far else "own"], row["currency"], row["paid"], row["amount"]].append(row)
     slots = [slot for rows in listed.values() if (slot := _Slot(rows, files)).open()]
     if not slots:
         return []
@@ -643,7 +714,8 @@ def _paired(case_id, legs, files, bank, days=False):
     return [Pair(min(one["id"], other["id"]), max(one["id"], other["id"]), kind, proved, other["moment"] - one["moment"],
                  _number_text(one["stated"], other["stated"]) == "distinct" and (_counted(one, other) or not bank.of_a_kind(one["id"], other["id"])),
                  _party((one["other"], one["called"]), (other["other"], other["called"])) == "same")
-            for slot in slots for one, other, kind, proved in _matched(slot, books, days) if not days or one["own"] != other["own"]]
+            for slot in slots for one, other, kind, proved in (_far_apart(slot, books) if far else _matched(slot, books, days))
+            if not days or one["own"] != other["own"]]
 
 
 def own_prints(case_id):

@@ -314,3 +314,51 @@ def test_two_payments_one_file_lists_two_days_apart_stay_two_beside_one_dated_be
     # No payment stands between the two days, so the balances close with either: the day of this one is asked, no other.
     [asked], [shown] = posting_days.questions(case), db.q_raw("select f.trade_time at_ from posting_days a join flows f on f.id=a.flow_id where a.case_id=?", [case])
     assert shown == {"at_": at} and [item["fact"] for item in source_ledger.open_questions(case)] == [str(asked["flow_id"])]
+
+
+def _week(day, number="2024S000000777", back=False):
+    """Fourteen payments of March and one of 44.40 dated on ``day``; its true day is the 22nd. ``back``: 44.40 came in on the 24th."""
+    ordinary = [(_at(1 + 2 * n, f"09:{7 * n % 60:02d}:11"), Decimal(f"{100 + 7 * n}.37"), "进" if n % 3 == 0 else "出") for n in range(14) if 1 + 2 * n not in (23, 25)]
+    asked, held, rows = (_at(22, "12:00:00"), Decimal("44.40"), "出"), Decimal("50000.00"), []
+    returned = [(_at(24, "12:00:00"), Decimal("44.40"), "进")] if back else []
+    for place, (at, amount, way) in enumerate(sorted([*ordinary, asked, *returned])):
+        held += amount if way == "进" else -amount
+        rows.append((_at(day, "12:00:00") if (at, amount, way) == asked else at, amount, held, way, number if (at, amount, way) == asked else f"2024S{place:09d}"))
+    return rows
+
+
+@pytest.mark.parametrize("first,second,asked", [
+    ((CARD, 22, "2024S000000777"), (CARD, 25, "2024S000000777"), 2), ((CARD, 25, "2024S000000777"), (CARD, 22, "2024S000000777"), 2),
+    ((CARD, 22, "0"), (CARD, 25, "0"), 2), ((CARD, 22, "2024S000000777"), (CARD, 25, "0"), 2),
+    ((CARD, 22, "2024S000000777"), (CARD, 25, "2024S000000888"), 0)],
+    ids=["one number", "one number, the later first", "the balance alone", "one of them without a number", "two numbers"])
+def test_two_files_that_date_a_payment_days_apart_count_both_and_are_asked(client, make_case, first, second, asked):
+    """More than a day apart nothing proves one payment, and counting it twice is no more silent (ruling of 2027-01-02)."""
+    case = make_case("days apart")
+    for own, day, number in (first, second):
+        _commit(client, case, preview(client, case, _book(own, _week(day, number))))
+    shown, waiting = _state(client, case)
+    assert waiting == asked and [(at, amount) for at, amount in shown if amount == Decimal("44.40")] == [(_at(day, "12:00:00"), Decimal("44.40")) for day in (22, 25)]
+    assert len(shown) == len(_week(22)) + 1
+
+
+def test_two_own_numbers_that_date_a_payment_days_apart_are_no_proved_book_and_stay_asked(client, make_case):
+    """Each lists a payment the other lacks, so the two tables are not joined: every row counts and the tables are asked about."""
+    at, rows, _ = _three(ONE)
+    case = make_case("days apart, two own numbers")
+    for own, late in ((CARD, 0), (ACCOUNT, 3)):
+        _commit(client, case, preview(client, case, _book(own, [(one + late * DAY if one == at else one, *rest) for one, *rest in rows])))
+    shown, waiting = _state(client, case)
+    assert len(shown) == 2 * len(rows) and waiting == 2 * (len(rows) - 1)
+
+
+def test_payments_days_apart_that_both_files_list_are_two_and_nothing_is_asked(client, make_case):
+    """A payment, its return and the payment made again under one number reach one balance twice."""
+    rows = _week(22, back=True)
+    again = [*rows, (_at(25, "12:00:00"), Decimal("44.40"), next(row[2] for row in rows if row[0] == _at(22, "12:00:00")), "出", "2024S000000777")]
+    rows = [row for row in again if row[0] <= _at(25, "12:00:00")]   # Balances end with the last payment of the two.
+    case = make_case("both list two")
+    for raw in (_book(CARD, rows), _book(CARD, rows) + b"\n"):
+        _commit(client, case, preview(client, case, raw))
+    shown, waiting = _state(client, case)
+    assert waiting == 0 and len(shown) == len(rows)
