@@ -6,7 +6,7 @@ import pytest
 from test_proven_destinations import A, B, C, D, E, NAMES, imported, rows_by, trace
 
 HEADER = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,币种,交易流水号,摘要,余额"
-SENT, OTHER = "202509078691705804", "202509078691705999"
+SENT, OTHER = "202509070000004804", "202509070000004999"
 
 
 def book(*rows):

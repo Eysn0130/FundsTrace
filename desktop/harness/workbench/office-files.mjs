@@ -112,6 +112,22 @@ async function checkSources(blocks, sources, hinted) {
   }
 }
 
+/** How many payments a text calls confirmed or open: 待认定 1 笔, 其中 2 笔待认定. */
+function countsOf(text) {
+  const found = [];
+  for (const clause of String(text).normalize('NFKC').split(/[,，。；;\n]/))
+    for (const match of clause.matchAll(/(已确认|待认定)[^\d笔]{0,6}(\d+)\s*笔|(\d+)\s*笔[^\d笔]{0,6}(已确认|待认定)/g)) found.push([match[0], `${match[1] ?? match[4]} ${+(match[2] ?? match[3])}`]);
+  return found;
+}
+/** Beside payments that the program has written, the model's own words cannot count the confirmed and the open ones otherwise. */
+function checkCounts(blocks) {
+  const program = blocks.filter(one => one.program).map(one => one.text).join('\n');
+  if (!program.trim()) return;
+  const known = new Set(countsOf(program).map(([, count]) => count));
+  for (const one of blocks) if (one.kind !== 'table' && !one.program) for (const [words, count] of countsOf(one.text)) if (!known.has(count))
+    throw new OfficeFileError(`文字里的“${words}”和程序写进文件的已确认、待认定笔数不一致。请删去这句，笔数由程序写。`);
+}
+
 /** The conditions that the refusal of a table of the model's own gives as the example: of the person that the file, the
  * section or the table itself names, with the side the request names. None where it cannot be told whose it is: the name of
  * another would lead the model astray. */
@@ -642,6 +658,7 @@ export async function createOfficeFile(spec, deps) {
   if (pages && count && count !== pages && !(count === pages - 1 && spec.title)) throw new OfficeFileError(`用户要 ${pages} 页，sections 要正好写 ${pages} 节，每节一页，现在是 ${count} 节。`);
   const place = await placeFile(deps.root, spec.file, {said: deps.said}), {blocks, sheets, notes, missing, told} = await readSections(spec, format, {...deps, pages});
   await checkSources(blocks.filter(one => !one.program), deps.sources, rightly(deps));
+  checkCounts(blocks);
   await checkWay(blocks, deps);
   let bytes, summary;
   if (format === 'xlsx') {

@@ -1,4 +1,6 @@
 """The review of a record names what its direction rests on. Synthetic originals only."""
+import json
+
 import pytest
 
 from app import db
@@ -6,8 +8,14 @@ from app.services.trace_review import _booked_direction
 from test_automatic_table_import import preview
 from test_direction_values import reread, table, values
 from test_folder_evidence import complete
+from test_questions_can_be_answered import _answer
 from test_trace_review import review
 from test_trace_turned_flags import _bases, _case
+
+
+def _ways(case):
+    return {int(row["amount"]): "out" if row["self_account"] == row["payer_account"] else "in" for row in db.q_raw(
+        "select amount,self_account,payer_account from effective_flows where case_id=?", [case])}
 
 
 def shown(client, case, anchor):
@@ -30,13 +38,45 @@ def test_the_review_says_who_gave_the_direction(client, make_case, words, basis)
 
 
 def test_two_words_the_balances_explain_rest_on_the_balances(client, make_case):
-    # 甲 raises the balance and 乙 lowers it.
+    """甲 raises the balance and 乙 lowers it. The table does not say that the balance is the account's own money: a book of
+    what is owed chains as well, read the other way. So one row asks, every other row names it, and none is settled before
+    the answer. The answer "the other way" turns them all, which is why no row may say before it that the balances decided."""
     case = make_case()
     complete(client, case, preview(client, case, table(["甲", "乙", "甲", "乙", "甲"], [100, 80, 110, 100, 140], amounts=[50, 20, 30, 10, 40])), ready=True)
     client.post("/api/main-accounts", json={"case_id": case, "account": "SYN-A"}).raise_for_status()
     assert _bases(case) == {"source_code_balance_chain", "source_running_balance"}
     [first] = db.q_raw("select id from flows where case_id=? and amount=50", [case])  # Only its word's meaning says its way.
-    assert shown(client, case, first["id"])[0] == ("in", "balances")
+    assert set(shown(client, case, first["id"])) == {(None, None)}
+    as_counted = {50: "in", 20: "out", 30: "in", 10: "out", 40: "in"}
+    assert _ways(case) == as_counted
+    for answer, after in (("out", as_counted), ("in", {amount: {"in": "out", "out": "in"}[way] for amount, way in as_counted.items()})):
+        [question] = client.get(f"/api/v1/cases/{case}/row-directions").json()["items"]
+        assert question["source_row"] == 3
+        _answer(client, db, case, {**question, "field": "direction"}, answer)
+        assert _ways(case) == after
+        if answer == "out":   # What the balances said is confirmed.
+            [first] = db.q_raw("select id from flows where case_id=? and amount=50", [case])
+            assert shown(client, case, first["id"])[0] == ("in", "balances")
+
+
+def test_a_question_about_the_account_leaves_the_direction_of_the_balances(client, make_case):
+    """Only the name of the file writes the account, and one row asks for the table whether it is the own one. The other
+    rows name that row, as they do for a question about the direction. Their direction is not what is asked."""
+    from test_an_own_account_only_in_a_name import OWN, rows
+    from test_signed_amount_direction import _csv, _import
+    case = make_case()
+    view, _ = _import(client, case, f"{OWN}.csv", _csv(["存款账户交易明细", "", "", ""], [
+        ["交易时间", "交易金额", "对方账号", "账户余额"], *([when, amount, other, left] for when, amount, _, other, left in rows())]))
+    records = [json.loads(row["details_json"]) for row in db.q_raw(
+        "select details_json from import_records where case_id=? and disposition='imported' order by record_no", [case])]
+    asking, *following = [record.get("amount_sign_question") for record in records]
+    assert json.loads(asking)["field"] == "account" and following == [None] * 4
+    assert len({record.get("direction_asked_by") for record in records[1:]} - {None}) == 1
+    client.post("/api/main-accounts", json={"case_id": case, "account": OWN}).raise_for_status()
+    [anchor] = db.q_raw("select id from flows where case_id=? and amount=104", [case])
+    found = {row["amount"]: (row["review_fields"]["book_direction"], row["review_fields"]["book_direction_basis"])
+             for row in review(client, case, anchor["id"])["rows"]}
+    assert found["104.00"] == ("in", "balances") and {basis for _, basis in found.values()} == {"balances"}
 
 
 def test_flags_the_whole_ledger_turns_rest_on_the_balances(client, make_case):
