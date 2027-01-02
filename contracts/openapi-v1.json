@@ -9523,7 +9523,8 @@
               "serial",
               "card",
               "number",
-              "named"
+              "named",
+              "both_books"
             ],
             "title": "Rule",
             "type": "string"

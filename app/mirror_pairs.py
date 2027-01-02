@@ -169,7 +169,9 @@ from .table_import import _ISO_CURRENCIES
 # is enough for the two books to be asked about.
 # v98: a card that two accounts print means the other account also where the rows bear the holder's name, and the last row of a book
 # is shown by the balance before it (mirror_cards._shared_cards, _outermost).
-POLICY = "ledger-mirror-pairs-v98"
+# v99: a row that names the other book and one that does not say otherwise are one transfer where the balances of both books close
+# around them (mirror_whole_stretch).
+POLICY = "ledger-mirror-pairs-v99"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -3283,7 +3285,7 @@ def _unresolved_movements(case_id):
     return _movement_counts(spans)
 
 
-def _unposted_rows(case_id, unnamed=False):
+def _unposted_rows(case_id, unnamed=False, failed=False):
     """[(amount, (own account, currency, whether in UTC), (first, last) instant, whether it names the account)] of the
     active, unposted rows of the ledgers. ``amount``: None where the row has none that can be read.
 
@@ -3294,6 +3296,7 @@ def _unposted_rows(case_id, unnamed=False):
     ledger of, may be of any ledger of its source member.
     A row counted in a currency nobody knows is among them too ("posted" its last
     field): it is in no ledger that could show it, and may be of any currency's.
+    ``failed``: the rows that say they failed too.
     """
     from . import account_keys, balance_chain
     found, strangers = [], []
@@ -3304,14 +3307,14 @@ def _unposted_rows(case_id, unnamed=False):
     for own, raw in known.items():
         spelled[account_keys.spelling_key(raw)].add(own)
     spelled.pop(None, None)
-    with db.raw_rows("""select r.source_id,r.member_path,
+    with db.raw_rows(f"""select r.source_id,r.member_path,
             json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
             json_extract_string(r.details_json,'$.balance_chain_row') facts,
             json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
             json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
         from import_records r left join import_source_operations o
           on o.case_id=r.case_id and o.source_id=r.source_id
-        where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
+        where r.case_id=? and (r.disposition in ('unresolved','review'){" or r.reason_code='failed_transaction'" if failed else ''}) and o.active is distinct from false""",
             [case_id]) as records:
         for record in records:
             data = json.loads(record["evidence"] or "{}")
@@ -6525,7 +6528,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则", "mutual": "双方互写规则", "mutual_name": "双方互写规则", "mutual_later": "双方互写规则",
-              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则", "named": "一方写明规则"}
+              "serial": "同流水号规则", "card": "卡号对应规则", "number": "号码对应规则", "named": "一方写明规则", "both_books": "双方余额规则"}
 # Folded by count alone (mirror_fold_groups): kept_id and peer_id of such a pair only keep a transfer from being counted
 # twice, and never say which receipt is whose.
 GROUP_RULE = "mutual_group"
@@ -6587,6 +6590,8 @@ def rule_pairs(case_id, flow_ids):
             basis += "，几本账写同一个号码的付款或收款，在本案只有这一本账各有一笔同额、两分钟内、互写对方的对应，这一笔是其中之一"
         elif row["rule"] == "named":
             basis += "，一本账写明另一本账的账号，两分钟内一付一收；被写明的那本账余额连续、没有缺行，前后 15 天同额同向只有这一笔可能是它"
+        elif row["rule"] == "both_books":
+            basis += "，至少一本账写明另一本账，两分钟内一付一收；前后 10 分钟两本账的余额都连续、没有缺行，同额只有这一对可能对上"
         elif row["rule"] == "serial":
             ends = "其中有一行没写对方账号" if row["blank_end"] else "各写明对方账号"
             basis += f"，两本账所记的流水号、时刻、金额都相同，{ends}，本案没有别的流水用这个号码，据此"
