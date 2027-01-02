@@ -1525,7 +1525,7 @@ def _of_flow(flow, link, keys):
                  midnight=stamp.time().isoformat() == "00:00:00" and not flow["trade_time_utc"],
                  balance=None if flow["balance"] is None else format(flow["balance"], ".2f"), number=flow["trade_no"] or "",
                  counter=keys.get(account, account), counter_name=(name or "").strip(), sub=sign.subaccount(flow["card"]),
-                 refund=sign.refund(flow["summary"] or ""), position=_position(link), record=(link["source_id"], link["record_no"]))
+                 said=flow["summary"] or "", refund=sign.refund(flow["summary"] or ""), position=_position(link), record=(link["source_id"], link["record_no"]))
 
 
 def _held_disputes(printed, copies, settled, other_clocks):
@@ -1850,8 +1850,9 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
             # A 冲账 that only the party speaks against counts, and is asked about with the row it may take back.
             fact, other = printed[mark[1]], printed[row]
             if mark not in paired and not fact["kept"] and not _answered(fact, other):
+                role = "other_purpose" if fact["reversal"] and sign.other_purpose(fact, other) else "reversal"
                 for row in fact["rows"]:
-                    found[row] = ("reversal", False, *other["record"], _flows(fact) | _flows(other))
+                    found[row] = (role, False, *other["record"], _flows(fact) | _flows(other))
     # Only an unspent payment can dispute the held pair. No local proof
     # propagates to another document before this check has finished.
     if originals:
@@ -2102,6 +2103,8 @@ def note(case_id, flow_id):
                 "两条都保留原行，不计入统计和画布。")
     if row["role"] == "possibly_reversed":
         return sign.NAMED_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
+    if row["role"] == "other_purpose":
+        return f"本行可能冲正{file}第 {row['source_row']} 行：{sign.OTHER_PURPOSE}；两行照常计入，待判定。"
     if row["role"] == "equal_beside":
         return sign.EQUAL_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if row["role"] == "print_beside":

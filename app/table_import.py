@@ -16204,7 +16204,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "offset": not opposed and mark != "reversed" and table_amount_sign.offset(text),
         "reversed": mark == "reversed" and not table_amount_sign.reversal(text),
         "numbered": numbered and not mark and not table_amount_sign.reversal(text),
-        "original_number": table_amount_sign.original_number(text),
+        "original_number": table_amount_sign.original_number(text), "said": sys.intern(text) if text and len(text) <= 128 else text,
         "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "charged": table_amount_sign.charged(text), "card_ledger": card, "code": sign.get("code") if sign else None,
         "letter": sign.get("letter") if sign else None,
