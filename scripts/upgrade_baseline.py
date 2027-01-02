@@ -994,25 +994,27 @@ def _validate_formats(report, backend):
                 f"Installed formats backend differs: {key}")
     _validate_format_inputs(report)
     # installed-formats-smoke.cjs exports each case, then restores and reimports it.
-    # The offsetting source rows survive in the raw packages of both chains.
+    # The offsetting source rows survive in the raw packages of both chains. ``reversed``: the six rows the ordinary
+    # table pairs by itself, beside those the archive settles by a cancellation reference.
     expected = {
-        "four-formats": (3, 3, {"CNY": "125.48", "USD": "4.56"}, 4, 0, 0, 0),
-        "chain": (8, 2, {"CNY": "3.00"}, 2, 0, 6, 3),
-        "chain-conflict": (8, 2, {"CNY": "3.00"}, 1, 5, 2, 3),
-        "suffixless": (1, 1, {"USD": "2.03"}, 1, 0, 0, 0),
+        "four-formats": (3, 3, {"CNY": "125.48", "USD": "4.56"}, 4, 0, 0, 0, 0),
+        "chain": (8, 2, {"CNY": "3.00"}, 2, 0, 6, 6, 3),
+        "chain-conflict": (8, 2, {"CNY": "3.00"}, 1, 5, 2, 6, 3),
+        "suffixless": (1, 1, {"USD": "2.03"}, 1, 0, 0, 0, 0),
     }
     cases = report.get("cases")
     require(isinstance(cases, list) and len(cases) == len(expected), "Incomplete installed formats cases")
     for case in cases:
         label = case.get("label") if isinstance(case, dict) else None
         require(isinstance(label, str) and label in expected, "Duplicate or unknown installed formats case")
-        raw, effective, money, replay, unresolved, cancelled, excluded = expected.pop(label)
+        raw, effective, money, replay, unresolved, cancelled, reversed_rows, excluded = expected.pop(label)
         totals = [{"currency": currency, "amount": amount} for currency, amount in money.items()]
         facts = {
             "rawFlows": raw, "effectiveFlows": effective, "rawAmountTotals": totals, "effectiveAmountTotals": totals,
             "restoredFactsAndSources": True, "reimportAddsZero": True, "replayCount": replay,
             "coverage": {"scope": "source_reported_flows", "unresolved_records": unresolved,
                          "non_monetary_records": 0, "cancelled_records": cancelled, "excluded_flows": excluded,
+                         **({"reversed_records": reversed_rows} if reversed_rows else {}),
                          "financial_interpretation_complete": unresolved == 0},
         }
         for key, value in facts.items():

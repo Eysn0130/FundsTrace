@@ -1415,6 +1415,16 @@ test('one refuted original does not erase an independent contribution to another
   assert.match(texts[1], /0.00–20.00/);
 });
 
+test('a record folded into another of its own side is greyed and said to be the same transfer', async () => {
+  const h = harness(), card = result();
+  card.rows[0].same_side_role = 'kept'; card.rows[3].same_side_role = 'folded';
+  await opened(h, card); await h.mode('all');
+  const drawn = [11, 14].map(id => h.box(id));
+  const [kept, folded] = drawn.map(box => box.closest('tr'));
+  assert.equal(folded.classList.contains('mirror-folded'), true); assert.match(drawn[1].getAttribute('aria-label'), /与另一行为同一笔/);
+  assert.equal(kept.classList.contains('mirror-folded'), false); assert.doesNotMatch(drawn[0].getAttribute('aria-label'), /同一笔/);
+});
+
 test('a mirrored observation needs its own two-sided receipt, matching peers and original group', async () => {
   for (const corrupt of [false, true]) {
     const h = harness(), previous = result(), card = result();

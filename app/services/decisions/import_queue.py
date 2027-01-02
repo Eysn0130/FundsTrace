@@ -353,7 +353,7 @@ def _live(case_id, import_id, revision, source_sha256=None):
 
 def _layout(case_id, import_id, preview):
     """The preview's askable regions and their open fields, from the preview and its ready manifest only."""
-    from .. import import_ready_evidence
+    from .. import import_column_decision, import_ready_evidence
 
     summary = preview.get("table_summary") or {}
     ready = preview.get("ready_evidence") or {}
@@ -373,7 +373,9 @@ def _layout(case_id, import_id, preview):
                # Tiered headings are not in the measured material yet.
                if entry["scope"]["header_rows"] == [entry["scope"]["header_row"]]
                and not entry["document"].get("tier_parent_rows")
-               and entry["scope"]["member_path"] in members}
+               and entry["scope"]["member_path"] in members
+               # A file whose columns the user chose asks nothing, as one mapped by hand alone does.
+               and entry["scope"]["member_path"] not in (import_column_decision.member_mappings(request) or ())}
     # The first preview samples need not reach the next physical table.
     # Use the bound layout, never a header inferred from another member.
     every = {(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]}

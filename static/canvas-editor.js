@@ -120,6 +120,7 @@
     || !!window.FundsImportWorkflow?.externalStatus?.(caseContext())?.length || !!window.FundsAccountActions?.blocked(caseContext()) || !!window.FundsMainAccountsActions?.blocked(caseContext());
 
   function update(status = history.status()) {
+    window.FundsCanvasDrafts?.schedule();
     const unavailable = status.busy || state.graphLoading || !state.caseId || !!layoutJob || !!gesture || editsBlocked();
     for (const [selector, available, label, name, shortcut] of [
       ['#btnUndo', status.canUndo, status.undoLabel, '撤销', 'Ctrl+Z / ⌘Z'], ['#btnRedo', status.canRedo, status.redoLabel, '重做', 'Ctrl+Shift+Z / ⇧⌘Z'],

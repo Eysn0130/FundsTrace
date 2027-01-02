@@ -476,7 +476,7 @@ function renderResultCategory(name) {
       ? `${esc(label)}（户名匹配 ${esc(accounts.length)} 个账号）` : esc(label);
     content = card(`${matched(value.src_name || value.src_display_account || value.src, value.src_accounts)} → ${matched(value.dst_name || value.dst_display_account || value.dst, value.dst_accounts)} · 最大 ${esc(value.max_hops)} 跳 · ${timeOrder ? '时间优先' : '金额优先'}`, boundedScope,
       value.paths.length ? tbl(headings, value.paths.map((item, index) => {
-        const span = `${esc(FundsTime.text(item, 'start_time') || '—')} → ${esc(FundsTime.text(item, 'end_time') || '—')}${timeOrder ? (item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）') + hopChecks(item) : ''}`;
+        const span = `${esc(FundsTime.text(item, 'start_time') || '—')} → ${esc(FundsTime.text(item, 'end_time') || '—')}${item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）'}${hopChecks(item)}`;
         const legs = item.path.map(leg => `<span class="analysis-path-leg">${esc(leg.from_name || leg.from_display_account || leg.from)}<span class="hint"> —${settledMoney(leg.amount, leg.currency)}→ </span>${esc(leg.to_name || leg.to_display_account || leg.to)}</span>`).join('');
         const cells = [
           ['analysis-sequence', String(index + 1).padStart(2, '0')],

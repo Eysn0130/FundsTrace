@@ -259,14 +259,14 @@ def test_public_chain_under_the_current_amount_sign_reading(client, make_case, f
     coverage = stats['import_coverage']
     if conflict:
         assert stats['accounts'] == 3
-        assert (coverage['unresolved_records'], coverage['cancelled_records'], coverage['excluded_flows']) == (5, 2, 3)
+        assert (coverage['unresolved_records'], coverage['cancelled_records'], coverage['reversed_records'], coverage['excluded_flows']) == (5, 2, 6, 3)
         assert coverage['financial_interpretation_complete'] is False
         assert _journal_counts(client, cid, view['import_id']) == {
             'unresolved/conflicting_field': 1, 'non_transaction/reversal_pair': 6, 'duplicate/transaction_valid': 1}
         assert _journal_counts(client, cid, zipped['import_id']) == {
             'imported/transaction_valid': 2, 'cancelled/matched_cancellation': 6}
     else:
-        assert (coverage['cancelled_records'], coverage['excluded_flows']) == (6, 3)
+        assert (coverage['cancelled_records'], coverage['reversed_records'], coverage['excluded_flows']) == (6, 6, 3)
         assert _journal_counts(client, cid, view['import_id']) == {
             'imported/transaction_valid': 2, 'non_transaction/reversal_pair': 6}
         assert _journal_counts(client, cid, zipped['import_id']) == {

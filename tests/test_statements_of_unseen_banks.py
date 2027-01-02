@@ -1036,7 +1036,7 @@ def test_a_sentence_on_an_order_a_ticket_or_a_debt_asks_only_beside_an_equal_pay
     if heading in ("摘要", "备注"):  # The payment itself taken back is no such sentence.
         for said in ("订单支付撤销", "冲正机票款", "交易撤销 订单退回"):
             counted, waits, records = upload(*two_ways(heading, said))
-            assert not waits and (sums(counted) == {3: "-10.00"} or 2 in asked(records) or "possible_reversal_reason" in str(records[2]["details"])), said
+            assert not waits and (sums(counted) == {3: "-10.00"} or 2 in asked(records) or 2 in asked(records, "possible_reversal_reason")), said
 
 
 def ended(days, clocks, apart=True):

@@ -1214,6 +1214,7 @@ def _facts(case_id, keys, accounts, kept, alone, idle):
                 limited=row["limited"],
                 counter=keys.get(row["counter"], row["counter"]), own=own, rows=[] if row["kept"] or _failed(row) else [(record, None)],
                 sources={_file(row)}, told={_file(row)}, position=_position(row), record=record, reversal=row["role"] == "reversal" and not row["offset"], offset=row["offset"], reversed=row["reversed"],
+                uncertain_word="；".join(filter(None, (row.get("uncertain") and "冲正",))),
                 support=row.get("support"), opaque=row["opaque"] and not row.get("support"),
                 doubt="asked" if row.get("support") and row["support"]["pending"] else None,
                 partner=(row["source_id"], row.get("partner")), kept=row["role"] if row["kept"] else None, idle=_failed(row)))
@@ -1384,6 +1385,7 @@ def _of_class(rows, flows, own, keys, said, eligible):
                 reversal=any(row["role"] == "reversal" and not row["offset"] for row in words),
                 reversed=any(row["reversed"] for row in words), offset=any(row["offset"] for row in words),
                 proposed=any(row["proposed"] for row in words),
+                uncertain_word=(fact["said"] or "冲正") if any(row.get("uncertain") for row in words) else "",
                 original_number=next((row["original_number"] for row in words if row["original_number"]), ""))
     # Whether every print of it went through is asked: it may not be what a reversal takes back.
     fact["doubt"] = "asked" if all(link["asked"] for link in rows) else None
@@ -1743,6 +1745,7 @@ def _unplaced_rival(back, paid, rivals, ledgers):
 
 def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
     """{(record, its flow): (role, paired, partner's source, partner's record, flows of the pair)} of one book."""
+    facts = sign.evidence_first(facts)
     printed = _in_order(facts)
     facts, idle = [fact for fact in printed if not fact["idle"]], [fact for fact in printed if fact["idle"]]
     known, found = [fact for fact in facts if fact["kept"]], {}
@@ -1853,6 +1856,12 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
                 role = "other_purpose" if fact["reversal"] and sign.other_purpose(fact, other) else "reversal"
                 for row in fact["rows"]:
                     found[row] = (role, False, *other["record"], _flows(fact) | _flows(other))
+        for (_, at), row in sign._mentioned_beside(facts, paired, ledgers, check_steps=True, idle=idle):
+            # 冲账 beside an equal opposite payment of another file asks as it does in one file (2027-01-02).
+            fact, other = printed[at], printed[row]
+            if not fact["kept"] and not other["kept"] and ("", row) not in paired and not _answered(fact, other):
+                for record in fact["rows"]:
+                    found.setdefault(record, ("mentioned", False, *other["record"], _flows(fact) | _flows(other)))
     # Only an unspent payment can dispute the held pair. No local proof
     # propagates to another document before this check has finished.
     if originals:
@@ -1949,7 +1958,7 @@ def _certain_print(reversal, fact):
     return _printed_whole(reversal, fact) or bool(
         reversal["time"] == fact["time"] and not reversal["midnight"] and not fact["midnight"]
         and None not in (reversal["balance"], fact["balance"]) and Decimal(reversal["balance"]) and reversal["balance"] == fact["balance"]
-        and not (reversal["number"] and fact["number"]) and reversal["counter"] and reversal["counter"] == fact["counter"]
+        and not (reversal["number"] and fact["number"]) and reversal["counter"] == fact["counter"]
         and sign._read(reversal, {}) == sign._read(fact, {}))
 
 
@@ -2115,6 +2124,8 @@ def note(case_id, flow_id):
         return sign.NAMED_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if row["role"] == "other_purpose":
         return f"本行可能冲正{file}第 {row['source_row']} 行：{sign.OTHER_PURPOSE}；两行照常计入，待判定。"
+    if row["role"] == "mentioned":
+        return f"本行的文字可能提到冲正或另一次收付，不能确定是否冲回{file}第 {row['source_row']} 行；两行照常计入，待判定。"
     if row["role"] == "equal_beside":
         return sign.EQUAL_BESIDE.format(f"{file}第 {row['source_row']} 行") + "；本行照常计入，待判定。"
     if row["role"] == "print_beside":

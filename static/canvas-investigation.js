@@ -375,7 +375,7 @@
   }
   function manageGroups(id = groups()[0]?.id) {
     const group = groups().find(g => g.id === id);
-    openDialog('分组管理', 'groups', `${hint('分组随画布保存。删除分组只移除人工分类；取消成员勾选后保存即可移出分组。')}
+    openDialog('分组管理', 'groups', `${hint('分组自动保存在本案件的这张画布中。删除分组只移除人工分类；取消成员勾选后保存即可移出分组。')}
       ${groups().length ? `<label class="investigation-field">当前分组<select id="groupTarget">${groupOptions()}</select></label>` : '<p>尚无分组。先在图上选择账户，再点击“新建分组”。</p>'}
       ${group ? `<div class="investigation-form"><label>名称<input id="groupName" maxlength="60" value="${esc(group.name)}"></label><label>颜色<input id="groupColor" type="color" value="${esc(group.color)}"></label><label class="wide">研判备注<textarea id="groupNotes" rows="3" maxlength="500">${esc(group.notes)}</textarea></label></div>
       ${memberList(group.members,true)}<footer>${button('groupSelect','选中图内成员')}${button('groupOnly','仅看分组账户')}${button('groupDelete','删除分组')}${button('groupSave','保存分组',true)}</footer>` : ''}`);

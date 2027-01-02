@@ -384,7 +384,7 @@ async function run(options) {
       const zip = await upload(ready, cid, `${prefix}.zip`, 'nested.zip'); assert.equal(zip.view.table_summary.cancelled, 6);
       const zipJournalBefore = await json(ready, `/api/v1/cases/${cid}/sources/${zip.view.import_id}/report`);
       if (conflict) await complete(ready, cid, view);
-      const expected = { unresolved_records: conflict ? 5 : 0, cancelled_records: conflict ? 2 : 6,
+      const expected = { unresolved_records: conflict ? 5 : 0, cancelled_records: conflict ? 2 : 6, reversed_records: 6,
         excluded_flows: 3, financial_interpretation_complete: !conflict };
       const state = await stats(ready, cid, 2, [{ currency: 'CNY', amount: '3.00' }], expected); assert.equal(state.accounts, 3);
       const ordinary = await json(ready, `/api/v1/cases/${cid}/sources/${view.import_id}/report`);
