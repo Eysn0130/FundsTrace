@@ -766,6 +766,23 @@ def _whole_book(facts, given):
             and bool(_PARTIES.fullmatch(re.sub(r"\s+", "", facts.question))))
 
 
+def _received(ask, clause):
+    """Whether 周测试收到多少, before 是谁付的, is of what one side received. A person who stands first and receives is then the
+    payee, also where the case has several accounts of its own and the sentence alone would leave the side open."""
+    if ask.either or ask.unread or ask.combined or "without" in ask.held or not _IN.search(clause) or _OUT.search(clause):
+        return False
+    if "way" in ask.held:
+        return len(ask.held["way"]) == 1
+    who, = ask.held["people"] if len(ask.held["people"]) == 1 else (None,)
+    if who is None or not who.fill.get("party") or not clause.startswith(who.words):
+        return False
+    # 周测试那里收到 and 周测试的钱收到 may be of what came from that person.
+    if re.search("[的给向从被由和跟与、]|[那这](?:里|边|儿|家)|处", clause[len(who.words):_IN.search(clause).start()]):
+        return False
+    ask.held["people"] = [Condition("people", who.words, lambda one, fits=who.fits: fits(one, "payee"), {"payee": who.fill["party"]})]
+    return True
+
+
 def read(facts):
     """[Ask] for each sentence of the question that asks for something, or [] where there is nothing to hold to."""
     from .canvas_answer import of_documents
@@ -780,12 +797,16 @@ def read(facts):
     requested, rest = canvas_scope.read(words, memo=bool(facts.literal_memo), known=facts.known, exclusions=facts.exclusions)
     if requested.side:
         rest = "本方付款" if requested.side == "payer" else "本方收款"
+    clause_before = ""
     for clause in _clauses(facts, rest if requested.side or requested.drawing or requested.currency or requested.days else words):
         ask = _clause(facts, clause, True)
+        before, clause_before = clause_before, clause
         if (found and {"people", "way"} & found[-1].held.keys() and "way" not in ask.held and not ask.unread
-                and (whom := _BY_WHOM.match(one := re.sub(r"[\s，,。？！；?!;]", "", clause))) and not _PLAIN.sub("", one[whom.end():])
-                and facts.searches and all("payee" in one.given for one in facts.searches)):
-            ask.either = False
+                and (whom := _BY_WHOM.match(one := re.sub(r"[\s，,。？！；?!;]", "", clause))) and not _PLAIN.sub("", one[whom.end():])):
+            if _received(found[-1], before):
+                continue  # The same payments: every result names who paid each of them.
+            if facts.searches and all("payee" in one.given for one in facts.searches):
+                ask.either = False
         if facts.within and "way" not in ask.held:
             side = facts.within
             ask.add(Condition("way", "上一次的收付方向", lambda one, side=side: one.given.get(side) == "本方", {side: "本方"}))

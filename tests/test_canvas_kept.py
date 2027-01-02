@@ -5,10 +5,13 @@ import re
 
 import pytest
 
-from app.services import canvas_answer, canvas_dates, canvas_kept
+from app import analysis_snapshot
+from app.services import canvas_answer, canvas_dates, canvas_kept, case_database
 from test_canvas_hours import books, results  # noqa: F401
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_questions import SECOND_ROWS
+from test_event_import import csv_rows
+from test_folder_evidence import accepted
 
 OUT = {number for number, row in enumerate(SECOND_ROWS, 1) if row[3] == "出"}
 IN = {*range(1, 23)} - OUT
@@ -281,6 +284,47 @@ def test_what_the_program_alone_read_is_stated_first(told):
 ])
 def test_how_the_result_is_to_be_laid_out_is_no_condition_left_out(told, question, given):
     assert "没有用作查询条件" not in told(question.replace("林甲", "本方"), given)[2]
+
+
+@pytest.fixture
+def two_holders(client, make_case):
+    """Two persons of the case, and payers and payees of one of them."""
+    cid, files = make_case("Synthetic holders"), {}
+    people = {"周测试": "6222000000000011", "林合成": "6222000000000012", "赵样例": "6222000000000013", "钱样例": "6222000000000014", "孙样例": "6222000000000015"}
+    for number, (own, day, payer, payee, amount) in enumerate([
+            ("周测试", "2026-03-06", "赵样例", "周测试", "300.00"), ("周测试", "2026-03-08", "钱样例", "周测试", "500.00"),
+            ("周测试", "2026-03-09", "周测试", "孙样例", "70.00"), ("林合成", "2026-03-07", "赵样例", "林合成", "999.00")], 1):
+        files.setdefault(own + ".csv", []).append({
+            "交易流水号": f"SYN{number:04}", "交易时间": day + " 10:00:00", "本方账号": people[own], "本方户名": own,
+            "付款账号": people[payer], "付款人名称": payer, "收款账号": people[payee], "收款人名称": payee,
+            "交易金额": amount, "交易币种": "CNY", "摘要": "往来"})
+    _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    assert result["ok"] == 4
+    yield {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}
+    case_database.release(cid)
+
+
+@pytest.mark.parametrize("given", [{"party": "周测试"}, {"payee": "周测试"}, {"payee": "本方"}, {"payer": "周测试"}, {}])
+def test_who_paid_what_one_of_several_holders_received_is_one_question(two_holders, client, desktop, given):  # noqa: F811
+    grant = register(desktop, binding(client, two_holders))
+    question = "周测试在2026年3月一共收到多少钱？分别是谁付的？"
+    for name, arguments in [("case_db_summary", {**given, "when": "2026年3月"}), ("case_db_answer", {"text": "[[R1]]"}), ("case_db_answer", {"text": "[[R1]]"})]:
+        reply = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})
+        if name == "case_db_answer" and "again" not in reply:
+            break
+    shown = reply["content"][0]["text"]
+    assert "没有用作查询条件" not in shown, shown
+    head, first = shown.split("（本案本方账户")[:2]
+    assert "收款方：周测试" in head.splitlines()[-1] and "2026-03-01 至 2026-03-31" in head.splitlines()[-1], shown
+    assert "共 2 笔，合计 CNY 800.00" in first and "赵样例" in first and "钱样例" in first, shown
+
+
+@pytest.mark.parametrize("question", [
+    "周测试那里在2026年3月一共收到多少钱？分别是谁付的？", "从周测试一共收到多少钱？分别是谁付的？", "周测试一共付了多少钱？分别是谁付的？"])
+def test_who_received_stays_open_where_the_words_leave_it_open(question):
+    person = canvas_kept.Condition("people", "周测试", lambda one, side=None: True, {"party": "周测试"})
+    ask = canvas_kept.Ask(held={"people": [person]})
+    assert not canvas_kept._received(ask, question.split("？")[0]) and ask.held["people"] == [person]
 
 
 @pytest.mark.parametrize("question, given, word", [
