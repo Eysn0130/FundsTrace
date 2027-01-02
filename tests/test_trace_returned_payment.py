@@ -56,10 +56,12 @@ BANK = "6222000099990009"
     back("退汇", party=""), back("退汇", party=BANK), back("退汇 20260525"), back("退汇 2026-05-25 10:00:00"), back("退汇 账号" + C),
     back("退汇 业务编号8801234567"), back("退还款项"), back("户名账号不符"), back("转账失败入账"), back("转账失败入账", party=BANK),
     back("户名账号不符", party=""), back("退款", party=BANK), back("退款", party=""), back("汇出退回", party=""), back("未知原因退票", party=BANK),
-    back("退汇 " + SENT, party=E, amount="60.00", balance="60.00")],
+    back("退汇 " + SENT, party=E, amount="60.00", balance="60.00"),
+    back("退 汇"), back("Returned payment"), back("交易未成功 资金返回"), back("收款账户已销户")],
     ids=["unknown_number", "longer_number", "no_sender", "the_bank", "date", "date_and_time", "its_account", "batch", "given_back",
          "name_differs", "failed", "failed_from_the_bank", "name_differs_no_sender", "refund_through_another",
-         "refund_no_sender", "sent_out_and_back", "returned_note", "a_part_by_its_bare_number"])
+         "refund_no_sender", "sent_out_and_back", "returned_note", "a_part_by_its_bare_number",
+         "set_apart", "in_english", "money_back", "account_closed"])
 def test_whatever_may_be_the_return_is_asked_about(client, make_case, sent_back):
     cid, _, detail = step(client, make_case, *START, CAME, PAID, sent_back, on(sent_back[-1]), END)
     assert len(rows_by(client, cid)) >= 6

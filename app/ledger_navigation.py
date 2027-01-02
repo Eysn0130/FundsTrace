@@ -41,7 +41,7 @@ SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
 PAYMENT_RETURNED = "payment_returned"
 # A cheap superset of the return memos below, also used when a credit arrives or goes.
 RETURN_CREDIT = """f.self_account=f.payee_account and f.payer_account is distinct from f.payee_account
-    and regexp_matches(f.summary,'[退原返拒败敗符冲沖撤抹红紅]')"""
+    and regexp_matches(f.summary,'(?i)[退原返拒败敗符冲沖撤抹红紅销銷]|returned|refund')"""
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -398,8 +398,9 @@ def _by_balances(case_id, account, anchor, decision, direction):
 # not dispute a payment. A separate positive clause must still be considered.
 _NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回票还還]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)")
 # What a bank itself writes on money it sends back: it may come from an account of the bank's own, whoever was paid.
-_BANK_SENT_BACK = "退汇|退匯|退回|退票|拒付|失败|失敗|不符"
-_GIVEN_BACK = "退款|退货|退貨|退还|退還|返还|返還"
+_BANK_SENT_BACK = "退汇|退匯|退回|退票|拒付|失败|失敗|不符|已销户|已銷戶|returned"
+_GIVEN_BACK = "退款|退货|退貨|退还|退還|返还|返還|返回|refund"
+_SPLIT_WORD = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")  # A statement may set its words apart: 退 汇.
 _NOT_GIVEN_BACK = re.compile(f"(?:[未非不没沒无無]|没有|沒有|未经|未經|未被)\\s*(?:{_BANK_SENT_BACK}|{_GIVEN_BACK})")
 _NUMBER_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Za-z]*[0-9])[0-9A-Za-z]{6,}(?![0-9A-Za-z])")
 
@@ -417,10 +418,10 @@ def _return_index(case_id, account):
     flows, credits = _flows(case_id, account), []
     for credit in db.q_raw(f"""select f.id,f.currency,f.payer_account,f.amount,f.summary,f.trade_time,f.trade_time_utc
             from {flows} f where f.case_id=? and f.self_account=? and {RETURN_CREDIT}""", [case_id, account]):
-        memo = _NOT_PAYMENT_RETURN.sub(" ", credit["summary"])
+        memo = _NOT_PAYMENT_RETURN.sub(" ", _SPLIT_WORD.sub("", credit["summary"]))
         text = _NOT_GIVEN_BACK.sub(" ", reversal_spelling.words(memo))
-        bank = bool(re.search(_BANK_SENT_BACK, text)) or table_amount_sign.reversal(memo)
-        if not (bank or re.search(_GIVEN_BACK, text) or table_amount_sign.came_back(memo)):
+        bank = bool(re.search(_BANK_SENT_BACK, text, re.I)) or table_amount_sign.reversal(memo)
+        if not (bank or re.search(_GIVEN_BACK, text, re.I) or table_amount_sign.came_back(memo)):
             continue
         numbers = {number for part in re.split("(?=原)", memo) if (number := table_amount_sign.original_number(part))}
         credits.append({**credit, "bank": bank, "numbers": numbers | set(_NUMBER_IN_TEXT.findall(memo)),
