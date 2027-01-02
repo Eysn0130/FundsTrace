@@ -467,6 +467,8 @@ from .cases import ServiceError
 #      or a balance for no payment. It reads known headings in pinyin, whole
 #      (duifangzhanghao) or by initials (DFZH) where the cells bear them out.
 #      单位：某某公司 above a table names whose book it is, and no unit.
+#      A line that writes only a balance is no payment where the balances of the
+#      payments beside it prove it; any other such line asks.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
