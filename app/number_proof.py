@@ -406,6 +406,18 @@ class Case:
             return tuple(sorted((pair.writer, pair.other) if pair.paying else (pair.other, pair.writer) for pair in pairs))
         return Answer(True, proof, ordered(pairs), ordered(pair for pair, _ in met if pair.open))
 
+    def backed(self):
+        """{number: the books that as many pairs speak for as prove one}, whatever speaks against them: no proof of a book, but
+        enough to keep a row that writes the number from being read as another's."""
+        found = defaultdict(set)
+        for number, met in self.pairs.items():
+            for book in {pair.book for pair, _ in met}:
+                pairs = [pair for pair, _ in met if pair.book == book and pair.free and not pair.in_sum]
+                if (len({pair.own for pair in pairs}) >= BOOKS and len({pair.day for pair in pairs}) >= DAYS
+                        and len({pair.amount for pair in pairs}) >= AMOUNTS):
+                    found[number].add(book)
+        return found
+
     def _own(self):
         if not hasattr(self, "_books"):
             self._books = set().union(*(self.links.books or mirror_cards._books(self.case_id)).values())
@@ -477,7 +489,7 @@ def confirm(case_id, number, book, *, witness=None):
 
 def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset(), written=None):
     """([(payment, receipt)] the open numbers' proofs by payments show to be one transfer each, {(record, role): (account,
-    basis)} of the ends they are read by, {number: the book it is proved for}). What the pairs of the older rules must pass,
+    basis)} of the ends they are read by, {number: the book it is proved for}, ``Case.backed``). What the pairs of the older rules must pass,
     these must too. ``written``: the ends the case reads already; the caller stores what is returned with them. ``settled``: as ``Case`` takes it. A payment decided
     already counts for its book, and against another one, but is not returned; one a model decided comes without its
     counterpart (``mirror_pairs.rebuild``), so it does not count, and another book's receipt of it is still heard."""
@@ -494,10 +506,10 @@ def folds(case_id, links, classes, settled, apart, serials, withheld=frozenset()
             break
         less |= against
     else:
-        return [], {}, {}
+        return [], {}, {}, case.backed()
     proved = dict(proved.keys())
     joined, more = _joined(case, proved, settled.keys() | {row["id"] for pair in found for row in pair}, classes, serials, {**written, **ends})
-    return found + joined, {**ends, **more}, proved
+    return found + joined, {**ends, **more}, proved, case.backed()
 
 
 def _joined(case, proved, settled, classes, serials, ends):

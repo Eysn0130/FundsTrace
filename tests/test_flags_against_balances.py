@@ -201,14 +201,13 @@ def test_a_refund_in_a_short_debt_is_not_read_as_a_deposits(client, make_case, w
 
 
 def test_a_stretch_written_wrong_in_a_long_right_ledger_is_asked_row_by_row(client, make_case):
-    """Eight rows running in sixty, every balance closing: no rows left out explain them, and the others are right."""
+    """Eight rows running in sixty, every balance closing: each counts as its balances say, and asks (2027-01-02)."""
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(60)]
     rows = _book(A, movements)
     for row, (way, _, _) in list(zip(rows, movements))[20:28]:
         row[4] = FLAG[OTHER[way]]
     case_id, records = _read(client, make_case, rows)
-    assert _money_flows(client, case_id) == _flows(A, [*movements[:20], *((OTHER[way], *rest) for way, *rest in movements[20:28]),
-                                                       *movements[28:]])
+    assert _money_flows(client, case_id) == _flows(A, movements)
     assert not _undecided(records) and _asked(records) == list(range(22, 30))
 
 
@@ -378,25 +377,26 @@ def test_cash_drawn_from_a_debt_never_turns_it(client, make_case, kind, cash):
     assert _money_flows(client, case_id) in ([_flows(A, movements)] if kind == "available" else [[], _flows(A, movements)])
 
 
-def test_one_row_against_its_flag_in_a_right_ledger_counts_as_written(client, make_case):
-    """A row left out of the export explains it: the flag stands, and the breakpoint is kept."""
+def test_one_row_against_its_flag_in_a_right_ledger_counts_as_its_balances_say(client, make_case):
+    """The steps before and after it close only so. A row of twice its amount left out would look the same, so it asks."""
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(12)]
     rows = _book(A, movements)
     rows[5][4] = FLAG[OTHER[movements[5][0]]]
     case_id, records = _read(client, make_case, rows)
-    way, amount, text = movements[5]
-    assert _money_flows(client, case_id) == _flows(A, [*movements[:5], (OTHER[way], amount, text), *movements[6:]])
-    assert not _undecided(records) and records[7]["details"].get("balance_chain_breakpoint")
+    assert _money_flows(client, case_id) == _flows(A, movements)
+    assert not _undecided(records) and _asked(records) == [7]
 
 
 @pytest.mark.parametrize("wrong", [(2, 4, 7, 9), (2, 3, 4, 5, 6, 7, 8)], ids=["third", "most"])
-def test_a_ledger_half_against_its_flags_counts_as_written_and_asks_the_rows_against(client, make_case, wrong):
+def test_a_ledger_partly_against_its_flags_asks_the_rows_against(client, make_case, wrong):
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(12)]
     rows = _book(A, movements)
     for number in wrong:
         rows[number][4] = FLAG[OTHER[movements[number][0]]]
     case_id, records = _read(client, make_case, rows)
-    assert _money_flows(client, case_id) == _flows(A, [(OTHER[way] if number in wrong else way, *rest)
+    # Where most rows deny their flag, the ledger may be a debt: as written.
+    as_written = wrong if len(wrong) > 6 else ()
+    assert _money_flows(client, case_id) == _flows(A, [(OTHER[way] if number in as_written else way, *rest)
                                                        for number, (way, *rest) in enumerate(movements)])
     assert not _undecided(records) and _asked(records) == [number + 2 for number in wrong]
 
@@ -700,12 +700,15 @@ def test_a_deposit_named_as_the_account_that_pays_a_card_is_not_the_ledger(clien
     assert _money_flows(client, case_id) == _flows(A, movements)
 
 
-def test_refund_wording_does_not_turn_a_payment_the_flag_states(client, make_case):
-    """A shop refunds 30.00; the receipt of 60.00 before it is not in the export."""
-    movements = [("in", "80.00", "货款"), ("in", "45.00", "货款"), ("in", "60.00", "货款"), ("out", "30.00", "退款"),
+@pytest.mark.parametrize("word", ["退款", "转账"])
+def test_a_payment_after_a_receipt_of_twice_its_amount_left_out_is_never_silent(client, make_case, word):
+    """A shop pays 30.00; the receipt of 60.00 before it is not in the export. The balances read 30.00 received, so it
+    asks, whatever its wording (ruling of 2027-01-02)."""
+    movements = [("in", "80.00", "货款"), ("in", "45.00", "货款"), ("in", "60.00", "货款"), ("out", "30.00", word),
                  ("in", "25.00", "货款"), ("out", "10.00", "转账")]
-    case_id, _ = _read(client, make_case, _without(movements, [0, 1, 3, 4, 5]))
-    assert _money_flows(client, case_id) == _flows(A, [item for number, item in enumerate(movements) if number != 2])
+    case_id, records = _read(client, make_case, _without(movements, [0, 1, 3, 4, 5]))
+    assert _money_flows(client, case_id) == _flows(A, [*movements[:2], ("in", "30.00", word), *movements[4:]])
+    assert _asked(records) == [4]
 
 
 @pytest.mark.parametrize("exception", ["退汇", "手续费"])
@@ -1144,9 +1147,9 @@ def test_three_rows_against_their_flag_are_asked_about_unless_printed_latest_fir
     assert bool(_asked(records)) == asked
 
 
-@pytest.mark.parametrize("word", ["退款", "退货"])
+@pytest.mark.parametrize("word", ["退款", "转账"])
 @pytest.mark.parametrize("flag", ["进", "出"])
-def test_a_refund_its_own_two_balances_prove_keeps_their_direction(client, make_case, flag, word):
+def test_a_row_its_own_two_balances_turn_keeps_their_direction_and_asks(client, make_case, flag, word):
     headers = [*HEADERS[:5], "交易前账面余额", "交易后账面余额", *HEADERS[6:]]
     balance, rows, sign = Decimal(9000), [], 1 if flag == "进" else -1
     for number, amount in enumerate((300, 57, 41, 60, 11, 25, 130, 19, 72, 88, 31, 44)):
@@ -1155,7 +1158,23 @@ def test_a_refund_its_own_two_balances_prove_keeps_their_direction(client, make_
                      word if number == 4 else "转账"])
     case_id, records = _read(client, make_case, rows, body=_csv(headers, rows))
     back = (A, B, "11.00") if flag == "进" else (B, A, "11.00")
-    assert _undecided(records) == [] and back in _money_flows(client, case_id)
+    assert _undecided(records) == [] and back in _money_flows(client, case_id) and _asked(records) == [6]
+
+
+@pytest.mark.parametrize("flag", ["进", "出"])
+@pytest.mark.parametrize("right,wrong,turned", [(0, 1, 0), (0, 2, 0), (1, 1, 0), (2, 2, 0), (2, 1, 1), (3, 2, 2)])
+def test_rows_are_turned_only_where_more_rows_of_their_book_bear_the_flag_out(client, make_case, flag, right, wrong, turned):
+    # A loan, or two columns exchanged, denies every flag of a short book too.
+    headers = [*HEADERS[:5], "交易前账面余额", "交易后账面余额", *HEADERS[6:]]
+    balance, rows, sign = Decimal(9000), [], 1 if flag == "进" else -1
+    for number, amount in enumerate((300, 57, 41, 60, 11)[:right + wrong]):
+        before, balance = balance, balance + (sign if number < right else -sign) * amount
+        rows.append([f"2030-01-{number + 1:02d} 09:00:00", A, B, f"{amount}.00", flag, f"{before:.2f}", f"{balance:.2f}", "CNY", "转账"])
+    case_id, records = _read(client, make_case, rows, body=_csv(headers, rows))
+    against = {(B, A) if flag == "进" else (A, B)}
+    flows = _money_flows(client, case_id)
+    assert sum((payer, payee) not in against for payer, payee, _ in flows) == turned, (flows, _undecided(records))
+    assert turned == 0 or len(_asked(records)) == turned
 
 
 @pytest.mark.parametrize("flag,way", [("出", "out"), ("进", "in")])

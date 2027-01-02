@@ -75,6 +75,7 @@ function revokeAnalysisFeedback(detail) {
 }
 window.addEventListener('funds:feedback-ready', bindAnalysisFeedback);
 window.addEventListener('DOMContentLoaded', bindAnalysisFeedback);
+window.addEventListener('funds:possible-pairs-answered', event => { if (!embeddedAnalysis() && event.detail?.caseId === caseId) void showStats(); });
 
 function analysisSubjectToken(input) {
   const value = input.value, separator = /[,，;；\s]/u;
@@ -329,6 +330,7 @@ async function showStats() {
     splitAwaited = !stats.certainty && !empty ? () => showSplit(context, request, stats) : null;
     setPageShown(pageShown ?? !embeddedAnalysis());
     watchLedgers(context, request);
+    void window.FundsPossiblePairs?.refresh(context, isCurrentAnalysis);
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncResultScope();

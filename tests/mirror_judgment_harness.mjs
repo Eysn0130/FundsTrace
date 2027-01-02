@@ -774,3 +774,30 @@ for (const [where, open, sameCase, shown] of [['card open', true, true, true], [
     assert.equal(selection.mirrorSubmitting, false);
   });
 }
+
+test('the card of two books lists every question with its originals, leaves out what the user unmarked, and posts each pair', async () => {
+  const row = (id, source_row) => ({ id, trade_time: `2041-03-0${source_row} 10:00:00`, amount: '47.00', currency: 'CNY', summary: '', source_file: '甲.csv', source_sheet: null, source_row });
+  const items = [1, 2, 3].map(n => ({ group_key: `g${n}`, payer: row(`${n}1`, n), payee: row(`${n}2`, n) }));
+  const group = { group_key: 'g1', payer_ids: ['11'], payee_ids: ['12'], member_ids: ['11', '12'], score_same: 50, verdict: null,
+    facts: { payer_count: 1, payee_count: 1, amount: '47.00', currency: 'CNY', pairs: [{ gap_seconds: 0 }], pair_count: 1 }, couple: { total: 3, moment: true, items } };
+  const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('function closeContext(', from);
+  const sent = [], state = { caseId: 1, search: { page: 1 }, graphLoading: false, graphView: {}, lastGraph: {}, ctx: null }, decided = new Set();
+  const selection = { context: { caseId: 1 }, flowId: '11', coupleLeft: new Set(['g2']), data: { analysis_revision: 'r1', mirror_groups: [group] } };
+  state.ctx = selection;
+  const context = vm.createContext({ state, console, mirrorJudgment: { decided }, FundsTime: { text: value => value.trade_time },
+    fmtTradeTime: value => value?.trade_time || '', esc: value => String(value), moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String,
+    $: () => ({ scrollTop: 0 }), $$: () => [], syncContextSelection() {}, jsonOpts: body => ({ body }), toast() {},
+    api: async (url, options) => { sent.push(JSON.parse(JSON.stringify([url, options.body]))); return { decisions: options.body.pairs.length }; },
+    contextIsCurrent: () => true, isCurrentCase: () => true, loadGraph: async () => {}, doSearch: async () => {}, loadContext: async () => {} });
+  vm.runInContext(moneySource, context);
+  vm.runInContext(app.slice(from, to), context);
+  const html = context.mirrorGroupMarkup(selection, new Set(['11', '12']));
+  assert.match(html, /同类待认定 3 笔 · 大概率为同一笔 · 同一时刻、同一金额/);
+  assert.deepEqual([...html.matchAll(/type="checkbox"( checked)? data-couple-pick="(\w+)"/g)].map(([, on, key]) => [key, !!on]), [['g1', true], ['g2', false], ['g3', true]]);
+  assert.match(html, /已选 2 笔/);
+  assert.equal([...html.matchAll(/甲\.csv · 原行 \d/g)].length, 6);
+  assert.equal(context.mirrorCoupleMarkup({ ...group, verdict: 'same' }), '');
+  const picked = [items[0], items[2]].map(item => ({ group_key: item.group_key, payer_id: item.payer.id, payee_id: item.payee.id }));
+  await context.submitMirrorDecision(selection, 'g1', 'same', null, picked);
+  assert.deepEqual(sent, [['/api/v1/cases/1/mirror-couple-decisions', { group_key: 'g1', pairs: picked, verdict: 'same', analysis_revision: 'r1' }]]);
+});
