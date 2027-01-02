@@ -5,6 +5,7 @@ import datetime as dt
 import io
 import random
 import re
+import time
 import symtable
 import sys
 import zipfile
@@ -13,7 +14,7 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from app import plain_rows, table_amount_sign, table_archive, table_import
+from app import db, plain_rows, table_amount_sign, table_archive, table_import
 
 HEADERS = ["交易流水号", "交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收支标志", "交易金额", "交易后余额", "币种", "摘要"]
 NUMBER, TIME, OWN, OWN_NAME, OTHER, NAME, FLAG, AMOUNT, BALANCE, CURRENCY, REMARK = range(11)
@@ -50,14 +51,19 @@ def read(monkeypatch):
     def one(raw, mode):
         monkeypatch.setenv("FUNDS_TRACE_PLAIN_ROWS", mode)
         facts.clear(), made.clear()
+        # As the service calls it (services.imports._parse_read): a reading called otherwise proves nothing of an upload.
         plan = dict(table_archive.parse(
-            io.BytesIO(raw), structure_reading=True, amount_sign=True, _stage=False, _operation_scopes=True,
-            profile=table_archive.evidence_profile(io.BytesIO(raw)), member_isolation=table_archive.MEMBER_ISOLATION_POLICY,
-            member_retention=table_archive.MEMBER_RETENTION_POLICY))
+            io.BytesIO(raw), structure_reading=True, amount_sign=True, long_numbers=True, _stage=True, _operation_scopes=True,
+            ordinary_source_posting=True, source_name="合成.zip", profile=table_archive.evidence_profile(io.BytesIO(raw)),
+            member_isolation=table_archive.MEMBER_ISOLATION_POLICY))
         plan.pop("_details_pool", None)
         plan["records"] = [{**record, "details": list(dict(record["details"]).items())} for record in plan["records"]]
         plan["rows"] = [list(row.items()) for row in plan["rows"]]
-        return {name: repr(value) for name, value in plan.items()}, [list(found) for found in facts], sum(kinds.filled for kinds in made)
+        store = plan.pop("_plan_store", None)  # Its values are read below; the place they are kept in differs each time.
+        shown_plan = {name: repr(list(value) if type(value).__name__ == "StagedSequence" else value) for name, value in plan.items()}
+        if store is not None:
+            store.close()
+        return shown_plan, [list(found) for found in facts], sum(kinds.filled for kinds in made)
 
     def both(rows, headers=HEADERS, above=(), modes=("1",)):
         """How many rows were filled in, after the whole result was compared with the full reading and row by row."""
@@ -257,6 +263,57 @@ def test_a_remark_beside_a_column_that_says_whether_it_is_a_reversal(read, says,
     for at in (70, 90, 130):
         rows[at][REMARK], rows[at][-1] = text, says
     read(rows, [*HEADERS, "是否冲正"])
+
+
+ANEW = {"id", "case_id", "batch_id", "created_at"}
+
+
+def stored_rows(case):
+    """Every column kept of a case: {(table, column): its values in the order of all columns}; random numbers are blanked."""
+    kept = {}
+    for table in db.q_raw("""select table_name as name, list(column_name order by column_index) as columns from duckdb_columns()
+                             where not internal and schema_name='main' group by 1 order by 1"""):
+        if "case_id" not in table["columns"]:
+            continue
+        wanted = ",".join(f'cast("{name}" as varchar) "{name}"' for name in table["columns"])
+        found = [{name: re.sub("(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", "#", str(value)) for name, value in row.items()}
+                 for row in db.q_raw(f"select {wanted} from {table['name']} where case_id=? order by all", [int(case)])]
+        kept.update({(table["name"], name): sorted(row[name] for row in found) for name in table["columns"]})
+    return kept
+
+
+@pytest.mark.parametrize("make, headers", [(ledger, HEADERS), (common, COMMON)])
+def test_an_upload_fills_rows_in_and_stores_the_same(client, make_case, monkeypatch, make, headers):
+    """Through the server, to the stored rows: the reading alone was fast once while no upload filled in a single row."""
+    made, start = [], plain_rows.Kinds.__init__
+    monkeypatch.setattr(plain_rows.Kinds, "__init__", lambda self, *args: (start(self, *args), made.append(self))[0])
+    monkeypatch.setenv("FUNDS_TRACE_READERS", "0")
+    rows, stored = make(), []
+    rows[90][headers.index("摘要")] = "冲正"
+    for mode in ("0", "0", "1"):
+        monkeypatch.setenv("FUNDS_TRACE_PLAIN_ROWS", mode)
+        made.clear()
+        case = make_case(f"SYN {len(stored)}")
+        view = client.post("/api/import/preview", params={"case_id": case}, files={"file": ("合成.zip", package(rows, headers), "application/zip")})
+        assert view.status_code == 200, view.text
+        assert sum(kinds.filled for kinds in made) > (ROWS / 2 if mode == "1" else -1)
+        view = view.json()
+        done = client.post("/api/import/commit", json={"case_id": case, "import_id": view["import_id"], "mode": view["mode"],
+                                                       "mapping": view["mapping"], "mark_accounts": ""})
+        assert done.status_code == 200, done.text
+        for _ in range(600):
+            if (now := client.get("/api/import/progress", params={"case_id": case, "import_id": view["import_id"]}).json())["stage"] in ("done", "error"):
+                break
+            time.sleep(.1)
+        assert now["stage"] == "done"
+        stored.append(stored_rows(case))
+    first, again, filled = stored
+    assert len(first["flows", "amount"]) > ROWS - 10
+    # Row numbers, moments and digests over them differ between two imports with the switch off too.
+    anew = {place for place in first if first[place] != again[place]}
+    assert not {place for place in anew if place[0] in {"flows", "import_records"} and place[1] not in ANEW}, anew
+    assert {place: [pair for pair in zip(again[place], filled[place]) if pair[0] != pair[1]][:2] for place in first.keys() - anew
+            if again[place] != filled[place]} == {}
 
 
 @pytest.mark.parametrize("line", ["港币流水", "原币：美元", "（美元）", "(USD)", "【日元】", "以上为美元交易", "人民币流水"])
