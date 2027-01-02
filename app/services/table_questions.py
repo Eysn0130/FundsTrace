@@ -1,12 +1,12 @@
 """What an original asks of a whole table and the user answers once for its rows, listed with the rows it is about.
 
-The unit of its amounts (``table_question_scope.unit_question``), and which way the payments with a minus between a named
-payer and payee moved. ``import_answers`` keeps the answers. The tables of one sheet or file that ask the same under the
+The unit of its amounts (``table_question_scope.unit_question``), which way the payments with a minus between a named
+payer and payee moved, and which currency it writes so that nobody can read it (``table_currency_answer``). ``import_answers`` keeps the answers. The tables of one sheet or file that ask the same under the
 same headings, as on every page of a print, are one question.
 """
 import json
 
-from app import analysis_snapshot, db, source_ledger, table_amount_sign, table_question_scope
+from app import analysis_snapshot, db, source_ledger, table_amount_sign, table_currency_answer, table_import, table_question_scope, unit_statement_reading
 
 from . import import_answers, import_column_decision
 
@@ -29,7 +29,7 @@ def _waiting(case_id):
     """The questions no answer and no other book settles, as ``listed`` gives them; of the rows, what ``_about`` needs."""
     asked = {}
     for item in source_ledger.open_questions(case_id):
-        if item["field"] in import_answers.TABLES:
+        if item["field"] in import_answers.TABLES.values():
             asked.setdefault(item["source_id"], {})[item["record_no"]] = item
     sessions = _sessions(case_id, asked)
     found = {}
@@ -43,7 +43,8 @@ def _waiting(case_id):
                 if question := import_answers.table_question(field, details, number, lines.get(path) or ((0,) if source_id not in sessions else ())):
                     item = found.setdefault((source_id, path, field, import_answers.alike(question)), {
                         "source_id": source_id, "member_path": path, "source_row": number, "field": field, "reason": question["reason"], "value": None,
-                        "candidates": question["choices"], "cells": question["cells"], "answerable": source_id in sessions, "tables": [], "asked": []})
+                        "candidates": question["choices"], "cells": question["cells"], "answerable": source_id in sessions, "tables": [], "asked": [],
+                        "key": question.get("key")})
                     item["tables"].append(str(question["table"]))
                     item["asked"].append(records[row["record_no"]])
     return list(found.values())
@@ -59,7 +60,7 @@ def _answered(case_id):
                 continue
             item = found.setdefault((source_id, given["member_path"], given["field"], given["with"]), {
                 "source_id": source_id, "member_path": given["member_path"], "source_row": given["source_row"], "field": given["field"], "reason": given["reason"],
-                "value": given["value"], "candidates": given["choices"], "cells": given["cells"], "answerable": True, "spans": []})
+                "value": given["value"], "candidates": given["choices"], "cells": given["cells"], "answerable": True, "spans": [], "key": given.get("key")})
             item["spans"].append((given["table"] + 1, next((row for row in lines.get(given["member_path"], ()) if row > given["table"]), 2 ** 62) - 1))
     return list(found.values())
 
@@ -76,21 +77,60 @@ def counts(case_id):
     return held[1]
 
 
+# What tells the rows one answer holds for: how each states its currency, and the account or the line beside the table it is open for.
+_STATED = f"""concat_ws(chr(31),json_extract_string(r.details_json,'$.currency_basis'),
+    case when starts_with(json_extract_string(r.details_json,'$.currency_basis'),'{table_import.TOLD_OPEN_CURRENCY_BASIS[:5]}')
+      then json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.self_account') else '' end,
+    case when json_extract_string(r.details_json,'$.currency_basis')='{table_import.UNBOUND_CURRENCY_BASIS}'
+      then coalesce(json_extract_string(r.details_json,'$.{unit_statement_reading.CURRENCY_QUESTION_FIELD}'),json_extract_string(r.details_json,'$.reason'),'')
+      else '' end)"""
+
+
+def _open_alike(case_id, item):
+    """Every ``_STATED`` of the member that leaves the currency open as the asking row does."""
+    found = []
+    for row in db.q_raw(f"""select distinct {_STATED} stated from import_records r where r.case_id=? and r.source_id=? and r.member_path=?
+            and r.disposition in ('imported','duplicate')""", [case_id, item["source_id"], item["member_path"]]):
+        basis, own, line = (row["stated"].split("\x1f") + ["", ""])[:3]
+        details = {"currency_basis": basis, "source_ledger_evidence": {"row": {"self_account": own}},
+                   **({unit_statement_reading.CURRENCY_QUESTION_FIELD: line} if line.startswith("{") else {"reason": line})}
+        if table_currency_answer.key(details) == item["key"]:
+            found.append(row["stated"])
+    return found
+
+
+def _scope(case_id, item):
+    """(SQL on a counted row ``r`` of the member, its parameters): whether the question or its answer is about it."""
+    if "tables" in item:
+        if item["field"] == import_answers.UNIT:
+            return f"json_extract_string(r.details_json,'$.{table_question_scope.SCALE}') in (select unnest(?::varchar[]))", [item["tables"]]
+        if item["field"] in table_currency_answer.FIELDS and item["key"][0] not in ("row", "original"):
+            return f"{_STATED} in (select unnest(?::varchar[]))", [_open_alike(case_id, item)]
+        return "r.record_no in (select unnest(?::bigint[]))", [[row["record_no"] for row in item["asked"]]]
+    within = "exists (select 1 from (select unnest(?::bigint[]) low,unnest(?::bigint[]) high) s where r.source_row between s.low and s.high)"
+    spans = [[low for low, _ in item["spans"]], [high for _, high in item["spans"]]]
+    if item["field"] in _TOLD:
+        detail, said = _TOLD[item["field"]](item["value"])
+        return f"{within} and json_extract_string(r.details_json,'$.{detail}')=?", [*spans, said]
+    if item["field"] in table_currency_answer.FIELDS:
+        told = "json_extract_string(r.details_json,'$.currency_basis')=?"
+        said = table_currency_answer.basis(item["key"], item["value"])
+        if item["key"][0] == "original":
+            return f"{within} and {told}", [*spans, said]
+        if item["key"][0] == "account":
+            return told + " and json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.self_account')=?", [said, item["key"][1]]
+        return told, [said]
+    return within, spans
+
+
 def _about(case_id, item):
     """How many rows a question is about, and the first of them."""
-    if item["field"] == import_answers.ORIENTATION and "asked" in item:
+    if "asked" in item and (item["field"] == import_answers.ORIENTATION or item["key"] and item["key"][0] == "row"):
         rows = [{**row, "trade_time": row["written_time"]} for row in source_ledger._stated_rows(case_id, item["asked"][:SHOWN])]
         return {"count": len(item["asked"]), "rows": [
             {**{key: row[key] for key in ("source_row", "trade_time", "amount", "currency")},
-             "printed": next((cell["raw"] for cell in row["cells"] if cell["role"] == "amount"), None)} for row in rows]}
-    if "tables" in item:
-        scope, given = f"json_extract_string(r.details_json,'$.{table_question_scope.SCALE}') in (select unnest(?::varchar[]))", [item["tables"]]
-    else:
-        scope = "exists (select 1 from (select unnest(?::bigint[]) low,unnest(?::bigint[]) high) s where r.source_row between s.low and s.high)"
-        given = [[low for low, _ in item["spans"]], [high for _, high in item["spans"]]]
-        detail, said = _TOLD[item["field"]](item["value"])
-        scope += f" and json_extract_string(r.details_json,'$.{detail}')=?"
-        given.append(said)
+             "printed": next((cell["raw"] for cell in row["cells"] if cell["role"] in ("amount", "income", "expense") and cell["raw"]), None)} for row in rows]}
+    scope, given = _scope(case_id, item)
     rows = db.q_raw(f"""select r.source_row,f.trade_time,f.amount,f.currency,count(*) over () n from import_records r
         join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
         join flows f on f.case_id=l.case_id and f.id=l.flow_id
@@ -109,7 +149,7 @@ def listed(case_id):
     sheets = {(row["source_id"], row["member_path"]): row["sheet"] or "" for row in db.q_raw("""select source_id,member_path,
         any_value(json_extract_string(details_json,'$.sheet')) sheet from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
         group by all""", [case_id, sources])} if sources else {}
-    return [{**{key: value for key, value in item.items() if key not in ("tables", "spans", "asked")}, **_about(case_id, item),
+    return [{**{key: value for key, value in item.items() if key not in ("tables", "spans", "asked", "key")}, **_about(case_id, item),
              "filename": names.get(item["source_id"], ""), "sheet": sheets.get((item["source_id"], item["member_path"]), ""),
              "cells": [{"heading": cell["heading"], "raw": cell["raw"]} for cell in item["cells"]]}
             for item in sorted(items, key=lambda item: (item["value"] is not None, names.get(item["source_id"], ""), item["source_id"],
@@ -120,22 +160,18 @@ def question_of(case_id, flow_id):
     """What the table of a counted record asks, or was told, as ``import_answers.question_of`` gives a row's own, or None."""
     if not counts(case_id):
         return None
-    places = db.q_raw("""select r.source_id,r.member_path,r.source_row,json_extract_string(r.details_json,'$.' || ?) asked,
-            r.details_json from flow_sources l
+    places = db.q_raw("""select r.source_id,r.member_path,r.record_no from flow_sources l
         join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
         join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
-        where l.case_id=? and l.flow_id=? order by r.source_id,r.record_no""", [table_question_scope.SCALE, case_id, int(flow_id)])
-    items = [*_waiting(case_id), *_answered(case_id)]
+        where l.case_id=? and l.flow_id=? order by r.source_id,r.record_no""", [case_id, int(flow_id)])
+    items = [item for item in (*_waiting(case_id), *_answered(case_id)) if item["answerable"]]
     for place in places:
         for item in items:
-            if (item["source_id"], item["member_path"]) != (place["source_id"], place["member_path"]) or not item["answerable"]:
+            if (item["source_id"], item["member_path"]) != (place["source_id"], place["member_path"]):
                 continue
-            if "tables" in item:
-                about = item["field"] == import_answers.UNIT and place["asked"] in item["tables"]
-            else:
-                about = (any(low <= place["source_row"] <= high for low, high in item["spans"])
-                         and json.loads(place["details_json"]).get((told := _TOLD[item["field"]](item["value"]))[0]) == told[1])
-            if about:
+            scope, given = _scope(case_id, item)
+            if db.q_raw(f"select 1 from import_records r where r.case_id=? and r.source_id=? and r.record_no=? and {scope}",
+                        [case_id, place["source_id"], place["record_no"], *given]):
                 return {**{key: item[key] for key in ("source_id", "member_path", "source_row", "field", "value", "candidates")},
                         "counted_as": None, "covers": max(0, _about(case_id, item)["count"] - 1), "currency": None}
     return None
