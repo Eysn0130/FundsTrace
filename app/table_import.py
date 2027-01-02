@@ -15030,7 +15030,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             direction = witness
             split_direction = None
             notes["sign_convention"] = table_amount_sign.OPENED_CONVENTION if opened else table_amount_sign.WITNESS_CONVENTION
-        elif (witness and sign["status"] == table_amount_sign.DECIDED and witness != sign["direction"]):
+        elif (witness and sign["status"] == table_amount_sign.DECIDED and witness != sign["direction"]
+              and sign["basis"] not in {table_amount_sign.ANSWER_BASIS, table_amount_sign.FOLLOWED_BASIS}):
             # D4 item 6: a written, consistent direction stands; the balances
             # only record a breakpoint.
             notes[table_amount_sign.BREAKPOINT] = table_amount_sign.BREAKPOINT_NOTE
@@ -15065,6 +15066,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # The original could not settle the direction. The user decision
             # is recorded separately in sign_convention and row_direction_answer.
             notes["direction_basis"] = "undetermined"
+            if witness:
+                # The pair closes with the amount; the user said which way a balance of this kind counts. No break.
+                notes["balance_basis"] = "same_entry_exact"
         elif sign_decided and not contract_issues and flag_code in table_amount_sign.PINYIN_CODES:
             notes["direction_basis"] = "explicit_direction"
         if sign is not None and witness:
