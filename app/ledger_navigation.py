@@ -705,14 +705,24 @@ def _proven(case_id, account, anchor, direction):
     mixed_in = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
     own = own_anchor(case_id, account, anchor) if mixed_in else None
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + [own["id"]]) if own else {}
+    # The printed order is no evidence where the balances printed beside it contradict it. The balances of the closed
+    # ledger then place the records, as they do those no source orders.
+    beside = [row for row in today if _overlap(anchor_span, _clock_span(row, dated, minutes))]
+    misprinted = bool(own) and _misprinted(case_id, account, ledger, own, anchor_span)
+
+    @lru_cache(maxsize=None)
+    def book():
+        spans = [anchor_span, *(_clock_span(row, dated, minutes) for row in beside)]
+        return None if before else _closed_book(ledger, min(low for low, _ in spans), max(high for _, high in spans), [anchor, *beside])
     placed, unplaced = [], []
     for row in today:
         clock = transaction_time.clock(row)
         if _overlap(anchor_span, _clock_span(row, dated, minutes)):
-            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own else None
-            if pair is None:
+            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own and not misprinted else None
+            side = ("before" if pair[0]["id"] == str(row["id"]) else "after") if pair else book() and book().order(int(row["id"]), int(anchor["id"]))
+            if side not in ("before", "after"):
                 unplaced.append(row)
-            elif (pair[0]["id"] == str(row["id"])) == before:
+            elif (side == "before") == before:
                 placed.append(row)
         elif (clock < at) if before else (clock > at):
             placed.append(row)
@@ -804,6 +814,36 @@ def _proven(case_id, account, anchor, direction):
     # A currency break in any possible ordering also vetoes a balance
     # proposal, even when every ordering has the same public pending code.
     return next((item for item in decisions if item.get("_currency_break")), decisions[0])
+
+
+def _misprinted(case_id, account, ledger, own, span):
+    """Whether the records that may share the anchor's time run on from the balance before them, but not in the order
+    their source prints them: a payment listed above the receipt it was paid from, where only days are written.
+
+    A printed run is taken for posting order because its balances run on inside it. Upside down it may do so too (out
+    to 0, in 100 to 100), and only the balance before it says that nothing was there to pay from."""
+    from . import balance_chain
+    low, high = datetime.combine(span[0].date(), time.min), datetime.combine(span[1].date(), time.max)
+    rows = {int(row["id"]): row for row in [*ledger.records("any", ">=", low, until=high, full=True), own]}
+    dated, minutes = _dated(case_id, list(rows.values())), _minutes(case_id, list(rows.values()))
+    beside = [key for key, row in rows.items() if _overlap(span, _clock_span(row, dated, minutes))]
+    clocks, known = _once(("own", case_id, account, ledger.currency), lambda: _own_ledger(case_id, account, ledger.currency))
+    if not (place := bisect_left(clocks, low)):
+        return False
+    held = {row["balance"] for row in known[bisect_left(clocks, clocks[place - 1]):place]}
+    moves = {row["id"]: row for row in db.q_raw("select id,payee_account,amount,balance from effective_flows_among(?,?)", [case_id, beside])}
+    if None in held or len(moves) != len(beside) or any(row["balance"] is None for row in moves.values()):
+        return False
+    steps = [(row["id"], row["balance"] - (row["amount"] if row["payee_account"] == account else -row["amount"]), row["balance"])
+             for row in moves.values()]
+    printed = principal_ledger.source_order([{"id": str(key)} for key in beside], event_resolution.ledger_metadata(case_id, beside))
+    if printed is None or dict((str(key), found) for key, found, _ in steps)[printed[0]["id"]] in held:
+        return False
+
+    def runs_on(balance, left):
+        return not left or any(found == balance and runs_on(after, left - {item}) for item in left for _, found, after in [steps[item]])
+    # Past a handful of records no order is looked for: the print does not join, and nothing is taken from it.
+    return len(steps) > 8 or any(runs_on(balance, frozenset(range(len(steps)))) for balance in held)
 
 
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in
