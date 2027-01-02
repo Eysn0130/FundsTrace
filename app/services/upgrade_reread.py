@@ -448,7 +448,8 @@ from .cases import ServiceError
 #      ambiguous posting serials and explicit CNY balance units intact.
 # 128  Amount sign v35 defers an unsigned amount when the sign convention
 #      of that currency in its region is contradicted and the book shows
-#      no step. Structure v39 preserves a minute with an explicit offset.
+#      no step. Structure v39 preserves a minute with an explicit offset,
+#      and reads 交易时间戳 and its kin before the posting day beside them.
 #      unit-statement-reading-v11 takes no currency from the letters of a
 #      customer's or a voucher's number. A column no rule knows holds no row
 #      whose own currency column names its currency.
