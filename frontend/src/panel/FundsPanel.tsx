@@ -222,7 +222,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const count = (value: number) => value.toLocaleString('zh-CN');
   const currencyCount = (currency: string | null) => stats?.currency_counts?.find(item => item.currency === (currency ?? ''))?.count;
   const cover = stats?.import_coverage;
-  const coverage = cover ? [['未解读', cover.unresolved_records - (cover.unread_file_records ?? 0)], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
+  const coverage = cover ? [['未解读', cover.unresolved_records - (cover.unread_file_records ?? 0)], ['非资金', cover.non_monetary_records], ['已撤销', (cover.cancelled_records ?? 0) + (cover.reversed_records ?? 0)], ['未成功', cover.failed_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
     .filter((item): item is [string, number] => Number(item[1]) > 0).map(([label, value]) => `${label} ${count(value)}`) : [];
   const unread = unreadText(cover?.unread_files, cover?.unread_sheets);
   // What the list holds beside the payments counted, so that its number follows from theirs.

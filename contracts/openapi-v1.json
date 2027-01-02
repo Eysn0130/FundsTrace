@@ -4450,12 +4450,22 @@
             "title": "Excluded Flows",
             "type": "integer"
           },
+          "failed_records": {
+            "default": 0,
+            "title": "Failed Records",
+            "type": "integer"
+          },
           "financial_interpretation_complete": {
             "title": "Financial Interpretation Complete",
             "type": "boolean"
           },
           "non_monetary_records": {
             "title": "Non Monetary Records",
+            "type": "integer"
+          },
+          "reversed_records": {
+            "default": 0,
+            "title": "Reversed Records",
             "type": "integer"
           },
           "scope": {
