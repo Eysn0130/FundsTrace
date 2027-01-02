@@ -4107,7 +4107,7 @@ def _read_committed(session, request):
                              and not overrides and layout is None and not request.get("reference_policy")
                              and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx"}
                              and type(saved := _session_reading(request, table_amount_sign.RECEIPT_KEY)) is int
-                             and saved in (31, 32, 33, 34))
+                             and saved >= 31)  # Every later reading pairs them too: a list of versions lost v35 here.
             if select_events:
                 run_options.update(table_profile=table_import.VOUCHER_REFERENCE_PROFILE, _auto_event_profile=True,
                                    retain_physical_csv=session["surface"] == "v1" and not request.get(_INTAKE_KEY))

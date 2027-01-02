@@ -21099,7 +21099,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # profile pauses structural changes, retaining the fixed field roles.
     # v31 already recorded both endpoints. Its saved integer selector
     # must keep them when a newer reading becomes current.
-    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign in (31, 32, 33, 34)
+    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign >= 31
     fixed = table_structure_reading._FIXED.get()
     event_ends = (profile == VOUCHER_REFERENCE_EVIDENCE_PROFILE and
                   (fixed is True or type(fixed) is int and 33 <= fixed < table_structure_reading.VERSION))
