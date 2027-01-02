@@ -11,8 +11,10 @@ DIGEST = "22d0933e7a1b7f03cad2e3f9992b437b8af611a9fc12f1b98bb61fe4dc7247c4"
 # Keep space for the desktop, driver and transient graph allocations.
 LAYERS = 24
 # What a card must hold for each split, most layers first: (layers, total MiB, free MiB). Each split is a start of its
-# own (`model_runtime._facts`), so a measurement at 24 layers never authorizes another one. The smaller ones take
-# about 1390 MiB and 144 MiB a layer and leave 600 MiB free.
+# own (`model_runtime._facts`), so a measurement at 24 layers never authorizes another one. Measured with b12548 on an
+# RTX 3070 Ti Laptop, 32k context: 24 layers take 4817 MiB, 20 take 4172, 16 take 3542, 12 take 2912 and 8 take 2270;
+# a long prompt takes no more. Too little free memory is no failed start: Windows moves a part to ordinary memory, and
+# the same answer is written at about an eighth of the speed. These limits keep that from happening.
 SPLITS = ((LAYERS, 7500, 6400), (20, 3500, 4900), (16, 3500, 4300), (12, 3500, 3750), (8, 3500, 3150))
 _DEVICE = re.compile(r"\s*(Vulkan[0-9]+): (.+) \(([0-9]+) MiB, ([0-9]+) MiB free\)\s*")
 
