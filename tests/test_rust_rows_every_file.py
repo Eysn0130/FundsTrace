@@ -1,0 +1,200 @@
+"""Rows of every file type go to the Rust field reader, and each says what the full Python reading says.
+
+The counts are part of the test: a change that quietly sends ordinary rows back to Python fails here.
+"""
+import csv
+import datetime as dt
+import io
+import os
+import time
+import zipfile
+
+import openpyxl
+import pytest
+
+from app import native, statement_field_plan, table_archive, table_import as table
+
+pytestmark = pytest.mark.skipif(native.module is None, reason="build the enabled module with scripts/build_native.py")
+
+HEADERS = ["交易流水号", "交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "对方开户行", "收支标志", "交易金额",
+           "交易后余额", "币种", "摘要", "交易渠道"]
+TIME, OTHER, AMOUNT, BALANCE = 1, 4, 8, 9
+ROWS = 80  # More than the 64 rows from which a table is read in windows.
+
+
+def ledger():
+    """(typed, text) rows of one book whose balances add up."""
+    balance, typed = 50000, []
+    for i in range(ROWS):
+        amount, out = 100 + i * 7 % 50 + (i % 4) * .25, i % 3
+        balance += -amount if out else amount
+        typed.append([f"SYN{i:06d}", dt.datetime(2031, 3, 1 + i // 20, 9, i % 60, 7), "6222000000000011", "合成甲",
+                      f"62220000000{i % 9 + 1:05d}", "合成乙", "合成银行", "支出" if out else "收入", amount, balance, "CNY",
+                      "货款", "网银"])
+    return typed
+
+
+def text(rows):
+    return [[cell.isoformat(sep=" ") if isinstance(cell, dt.datetime) else f"{cell:.2f}" if type(cell) in (int, float)
+             else cell for cell in row] for row in rows]
+
+
+def delimited(rows, separator=",", encoding="utf-8-sig", above=""):
+    out = io.StringIO()
+    csv.writer(out, delimiter=separator, lineterminator="\r\n").writerows([HEADERS, *rows])
+    return (above + out.getvalue()).encode(encoding)
+
+
+def workbook(rows, change=lambda sheet: None):
+    book = openpyxl.Workbook()
+    sheet = book.active
+    for row in [HEADERS, *rows]:
+        sheet.append(row)
+    change(sheet)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def old_workbook(rows, change=lambda sheet, style: None):
+    xlwt = pytest.importorskip("xlwt")
+    book = xlwt.Workbook(encoding="gbk")
+    sheet, clock = book.add_sheet("流水"), xlwt.easyxf(num_format_str="yyyy-mm-dd hh:mm:ss")
+    for number, row in enumerate([HEADERS, *rows]):
+        for column, cell in enumerate(row):
+            sheet.write(number, column, cell, *([clock] if isinstance(cell, dt.datetime) else []))
+    change(sheet, lambda shown: xlwt.easyxf(num_format_str=shown))
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def packed(files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return out.getvalue()
+
+
+@pytest.fixture
+def seen(monkeypatch):
+    """What the import read: rows per table, rows the Rust reader answered, and answers unlike the full Python reading."""
+    monkeypatch.setenv("FUNDS_TRACE_READERS", "0")
+    found = {"rows": {}, "rust": {}, "python": set(), "unlike": []}
+    call, full, inside = statement_field_plan._Window.__call__, table._interpret_table_row, []
+
+    def count(kind):
+        place = os.path.basename(table._MEMBER_SCOPE.get() or "")
+        found[kind][place] = found[kind].get(place, 0) + 1
+
+    def offered(window, row, *args, **options):
+        inside.append(True)
+        try:
+            answer = call(window, row, *args, **options)
+        finally:
+            inside.pop()
+        count("rows")
+        if window.accepted is not None:
+            count("rust")
+            other = full(row, *args, **options)
+            if repr((answer[:3], answer[4])) != repr((other[:3], other[4])) or answer[3] is not other[3]:
+                found["unlike"].append(options["source_row"])
+        else:
+            found["python"].add(options["source_row"])
+        return answer
+
+    def whole(*args, **options):
+        if not inside:
+            count("rows")
+        return full(*args, **options)
+
+    monkeypatch.setattr(statement_field_plan._Window, "__call__", offered)
+    monkeypatch.setattr(table, "_interpret_table_row", whole)
+    return found
+
+
+def upload(client, case, name, content):
+    answer = client.post("/api/import/preview", params={"case_id": case}, files={"file": (name, content)})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def test_an_old_workbook_in_an_archive_leaves_every_table_on_the_fast_reader(client, make_case, seen):
+    """One .xls gives the whole archive another profile, which once sent the rows of every table to Python."""
+    typed = ledger()
+    plain = text(typed)
+    kinds = {"a.csv": delimited(plain), "b.csv": delimited(plain, encoding="gb18030"), "c.tsv": delimited(plain, "\t"),
+             "d.txt": delimited(plain), "e.csv": delimited(plain, above="合成银行交易明细\r\n"), "f.xlsx": workbook(plain),
+             "g.xlsx": workbook(typed), "h.xls": old_workbook(plain), "i.xls": old_workbook(typed)}
+    case = make_case()
+    preview = upload(client, case, "混合.zip", packed(kinds))
+    assert not seen["unlike"]
+    assert sum(seen["rows"].values()) >= ROWS * len(kinds)
+    assert seen["rust"] == seen["rows"]
+    client.post("/api/import/commit", json={"case_id": case, "import_id": preview["import_id"], "mode": preview["mode"],
+                                            "mapping": preview["mapping"], "mark_accounts": ""}).raise_for_status()
+    for _ in range(600):
+        now = client.get("/api/import/progress", params={"case_id": case, "import_id": preview["import_id"]}).json()
+        if now["stage"] in ("done", "error"):
+            break
+        time.sleep(.1)
+    assert now["stage"] == "done"
+
+
+@pytest.mark.parametrize("name", ("one.csv", "one.tsv", "one.xlsx", "one.xls"))
+def test_a_file_alone_is_on_the_fast_reader(client, make_case, seen, name):
+    typed = ledger()
+    content = {"csv": lambda: delimited(text(typed)), "tsv": lambda: delimited(text(typed), "\t"),
+               "xlsx": lambda: workbook(typed), "xls": lambda: old_workbook(typed)}[name.split(".")[1]]()
+    upload(client, make_case(), name, content)
+    assert not seen["unlike"]
+    assert sum(seen["rust"].values()) == sum(seen["rows"].values()) >= ROWS
+
+
+def read(content, suffix, on, monkeypatch):
+    monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", str(on))
+    profile = table.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table.VOUCHER_REFERENCE_PROFILE
+    plan = table.parse(io.BytesIO(content), suffix=suffix, profile=profile, _structure_reading=True, _amount_sign=True)
+    return ([(record["source_row"], record["disposition"], record["reason_code"], repr(dict(record["details"])))
+             for record in plan["records"]], repr(plan["rows"]), repr(plan["stats"]))
+
+
+# line of the sheet -> what its cell brings that a text does not; each is left to the full reader.
+CARE = {
+    5: (TIME, dt.datetime(2031, 3, 1), "yyyy-mm-dd hh:mm:ss"),  # a clock at midnight may be a day alone
+    9: (AMOUNT, 103.004, "0.00"),  # shown as a cent, held as less
+    11: (AMOUNT, 120, '0!.0,"万"'),  # shown as another number
+    13: (OTHER, 6222000000000012, "0"),  # an account held as a number
+    15: (OTHER, 6222000000000012345, "0"),  # more digits than Excel keeps
+    17: (AMOUNT, True, "General"),
+}
+
+
+@pytest.mark.parametrize("suffix", (".xlsx", ".xls"))
+def test_cells_that_say_more_than_their_text_are_left_to_the_full_reader(seen, monkeypatch, suffix):
+    def newer(sheet):
+        for number, (column, value, shown) in CARE.items():
+            cell = sheet.cell(number, column + 1, value)
+            cell.number_format = shown
+        sheet.cell(19, AMOUNT + 1, "=100+1")  # a formula without a stored result
+        sheet.cell(21, AMOUNT + 1, "#N/A").data_type = "e"
+        sheet.cell(7, TIME + 1).number_format = "yyyy-mm-dd"  # shows the day alone; the clock it holds is read all the same
+        # Merged and hidden cells are read by the sheet, before its rows: the reader sees what the full one sees (31: no account).
+        sheet.merge_cells(start_row=30, end_row=31, start_column=OTHER + 1, end_column=OTHER + 1)
+        sheet.row_dimensions[33].hidden = True
+        sheet.column_dimensions["D"].hidden = True
+
+    def older(sheet, style):
+        xlwt = pytest.importorskip("xlwt")
+        sheet._cell_overwrite_ok = True
+        for number, (column, value, shown) in CARE.items():
+            sheet.write(number - 1, column, value, style(shown))
+        sheet.write(18, AMOUNT, xlwt.Formula("100+1"))
+        sheet.write(20, AMOUNT, xlwt.Formula("1/0"))
+
+    content = workbook(ledger(), newer) if suffix == ".xlsx" else old_workbook(ledger(), older)
+    after = read(content, suffix, 1, monkeypatch)
+    assert not seen["unlike"]
+    assert seen["python"] == {*CARE, 19, 21, *([31] if suffix == ".xlsx" else [])} and seen["rust"]
+    assert after == read(content, suffix, 0, monkeypatch)
