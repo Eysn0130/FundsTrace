@@ -59,7 +59,8 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
     counts = {**dict.fromkeys(sql_counts.values(), 0),
               "review_schema_reads": 0, "review_sql_originals": 0, "review_sql_refused": 0,
               "review_sql_truncated": 0, "review_source_reads": 0}
-    database = case_database_review.for_question(scope, active) if scope.get("analysis_revision") else {}
+    database = case_database_review.for_question(
+        scope, active, options=(*options, *options.values())) if scope.get("analysis_revision") else {}
     tools = {**tools, **database}
     schemas = {**schemas, **{name: tool.target_schema for name, tool in database.items()}}
 

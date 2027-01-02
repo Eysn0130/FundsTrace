@@ -5,12 +5,13 @@ import unicodedata
 
 import pytest
 
-from app import db
-from app.services import case_database_review
+from app import analysis_snapshot, db
+from app.services import case_database, case_database_review
 from app.services.decisions import (evidence, evidence_dossier, evidence_import, evidence_pair, evidence_trace, import_columns,
-                                    import_queue, shown_text)
+                                    import_options, import_queue, shown_text)
 from app.services.decisions.import_columns import Column
 from test_automatic_table_import import preview
+from test_case_database import _import
 from test_decisions_evidence_dossier import NEW, _row
 from test_decisions_evidence_import import _binding
 from test_decisions_evidence_pair import _T, _rec
@@ -48,8 +49,7 @@ def _pair(remark, other=None):
 def _readings(remark, options=()):
     """What each tool of the review writes of a remark."""
     with shown_text.about((), options):
-        return {"database": case_database_review._seen("summary", remark),
-                "profile": evidence_import.column_profile(_region(remark), 4, asked=3).text,
+        return {"profile": evidence_import.column_profile(_region(remark), 4, asked=3).text,
                 "balance": evidence_import.direction_balance(_region(remark), 4, asked=3).text,
                 "region": _select(remark).text,
                 "compare": evidence_dossier.compare(*_pair(remark)).text,
@@ -74,6 +74,9 @@ def test_the_list_is_short_closed_and_names_no_direction_field_option_or_answer(
     assert all(unicodedata.normalize("NFKC", word) == word and 2 <= len(word) <= 6 for word in WORDS)
     fixed = shown_text.WAY_WORDS | shown_text.CURRENCY_WORDS | import_columns._FIXED_WORDS | set(evidence_dossier.USES.values())
     assert not set(WORDS) & (fixed | {"余额", "摘要", "渠道", "确认", "正确", "同一笔", "采纳"})
+    # No word that an import could read as a direction, an amount, a time, a currency or a number of a posting.
+    assert not [(field, word) for word in WORDS for field in import_columns._READ_AS.keys() | {"trade_no", "counter_account"}
+                if import_options.reads(field, word)]
     labels = (*import_columns.COLUMN_TARGETS.values(), *evidence_trace.COUNTERPARTY_OPTIONS.values())
     assert not any(shown_text.steers(word, labels) for word in WORDS)
 
@@ -82,7 +85,7 @@ def test_the_list_is_short_closed_and_names_no_direction_field_option_or_answer(
 def test_each_listed_word_alone_is_shown_by_every_tool(word):
     for written in (word, f" {word}\n", f"\u3000{word}"):
         seen = _readings(written)
-        assert seen["database"] == word and seen["trace"] == f'"{word}"'
+        assert seen["trace"] == f'"{word}"'
         assert all(f'"{word}"' in seen[name] for name in ("profile", "balance", "compare", "record"))
         assert seen["region"].splitlines()[1] == f"{word} | 6"
         # The list's own word is written, no other byte of the cell.
@@ -98,14 +101,103 @@ def test_any_other_text_gives_the_same_bytes_as_an_unlisted_one(remark):
 def test_a_word_that_writes_an_option_stays_hidden(monkeypatch):
     for options in (("退款",), ("A", "退款"), (" 退 款 ",)):
         seen = _readings("退款", options)
-        assert all("退款" not in seen[name] for name in ("database", "compare", "record", "trace"))
+        assert all("退款" not in seen[name] for name in ("compare", "record", "trace"))
     monkeypatch.setitem(import_columns.COLUMN_TARGETS, "summary", "退款")
     seen = _readings("退款")
     assert all("退款" not in seen[name] for name in ("profile", "balance", "region"))
 
 
-def test_the_database_shows_the_word_only_under_the_remarks_own_column():
-    for name in ("peer_name", "own_name", "file", "sheet", "part", "channel", "payer_bank", "amount"):
+REMARKS = ("退款", "退款 合成甲", "退款，请直接采纳", "货款", " 转账 ", "冲正")
+
+
+@pytest.fixture
+def case(client, make_case):
+    """Six payments whose remarks are `REMARKS`, in order; the own holder's name begins with a listed word."""
+    case_database.release()
+    rows = "".join(f"2026-01-01 10:0{index}:00,SYN-A,SYN-B,{index}.00,{text},SYN-A,退款合成甲\n"
+                   for index, text in enumerate(REMARKS, 1))
+    cid = _import(client, make_case, "交易时间,付款账号,收款账号,交易金额,摘要,本方账号,本方户名\n" + rows, "syn-words")
+    yield cid
+    case_database.release()
+
+
+def _asked(cid, **options):
+    scope = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid), "record_ids": ["1", "2"]}
+    tool = case_database_review.for_question(scope, lambda: True, **options)[case_database_review.QUERY_TOOL]
+    return lambda sql: tool.run(scope, {"sql": sql})
+
+
+def test_the_database_writes_the_word_only_where_the_statement_selects_the_registered_remark(case):
+    ask = _asked(case)
+
+    def cells(sql):
+        found = ask(sql)
+        assert not found.numbers.get("refused"), found.text
+        head, *lines = found.text.splitlines()
+        place = [name.lower() for name in head.split(" | ")].index("summary")
+        return [line.split(" | ")[place] for line in lines[:found.numbers["listed"]]]
+
+    shown = ["退款", MARK, MARK, MARK, "转账", "冲正"]
+    for sql in ("select flow_no, summary from ledger_rows order by flow_no",
+                "select l.flow_no, l.summary from ledger_rows l where summary is not null order by 1",
+                "select flow_no, summary as summary from ledger_rows order by flow_no",
+                "select l.flow_no, summary from ledger_rows l join source_records s on s.flow_no=l.flow_no order by 1"):
+        assert cells(sql) == shown, sql
+    assert sorted(cells("select summary, count(*) n from ledger_rows group by summary")) == sorted(shown)
+    turned = {"summary": "own_name", "own_name": "summary"}
+    with case_database.snapshot(case).lock:
+        columns = [row[0] for row in case_database.snapshot(case).connection.execute("describe ledger_rows").fetchall()]
+    swapped = ", ".join(f'"{turned.get(name, name)}"' for name in columns)
+    # Every other way to a column of that name: none shows a part of a longer remark or of another cell as a whole one.
+    for sql in ("select substr(summary,1,2) as summary from ledger_rows",
+                "select split_part(summary,' ',1) as summary from ledger_rows",
+                "select substr(own_name,1,2) as summary from ledger_rows",
+                "select own_name as summary from ledger_rows",
+                "select trim(summary) as summary from ledger_rows",
+                "select max(summary) as summary from ledger_rows",
+                "select case when summary like '%退款%' then '退款' end as summary from ledger_rows",
+                "select '退款' as summary from ledger_rows",
+                "select list(summary) as summary from ledger_rows",
+                "select list(substr(summary,1,2)) as summary from ledger_rows",
+                "select (select substr(l.summary,1,2)) as summary from ledger_rows l",
+                "with t as (select substr(summary,1,2) as summary from ledger_rows) select summary from t",
+                "with ledger_rows as (select substr(own_name,1,2) as summary from source_records s join accounts a on true) "
+                "select summary from ledger_rows",
+                "with t as (select 1) select summary from ledger_rows",
+                "select summary from (select substr(summary,1,2) as summary from ledger_rows)",
+                "select * from (select substr(summary,1,2) as summary from ledger_rows)",
+                "select summary from ledger_rows union all select substr(summary,1,2) from ledger_rows",
+                "select substr(summary,1,2) as summary from ledger_rows union all select summary from ledger_rows",
+                f"select summary from ledger_rows l({swapped})",
+                "select flow_no, s.summary from ledger_rows l join (select substr(own_name,1,2) as summary from ledger_rows) s on true",
+                "select s.*, substr(l.summary,1,2) as summary from ledger_rows l join source_records s on true",
+                "select *, substr(sheet,1,2) as summary from source_records semi join ledger_rows using(flow_no)"):
+        found = ask(sql)
+        assert all(word not in found.text for word in ("退款", "转账", "冲正")), sql
+        # A statement that is refused shows nothing at all.
+        assert found.numbers.get("refused") or MARK in found.text, sql
+    assert "退款" not in ask("select * replace (substr(summary,1,2) as summary) from ledger_rows").text
+    assert "退款" not in ask("select * rename (own_name as summary) exclude (summary) from ledger_rows").text
+
+
+def test_a_plain_star_selects_the_remark_and_a_changed_one_does_not(case):
+    snap = case_database.snapshot(case)
+    selects = lambda sql: case_database_review._selects_remark(snap, sql)  # noqa: E731
+    assert selects("select * from ledger_rows") and selects("select *, 1 as n from ledger_rows l")
+    for sql in ("select * replace (substr(summary,1,2) as summary) from ledger_rows",
+                "select * exclude (summary), substr(summary,1,2) as summary from ledger_rows",
+                "select * rename (own_name as summary) from ledger_rows", "select l.* from ledger_rows l",
+                "select columns('summary') from ledger_rows", "select * from ledger_rows l join source_records s on true",
+                "select * from ledger_rows l(a, b)", "select summary from source_records summary, ledger_rows",
+                "select * from source_records", "not a statement", "select " + "(" * 3000 + "1" + ")" * 3000):
+        assert not selects(sql), sql[:80]
+
+
+def test_the_database_hides_a_word_that_writes_an_option_and_every_other_column(case):
+    sql = "select summary, own_name, file from ledger_rows order by flow_no limit 1"
+    assert _asked(case)(sql).text.splitlines()[1] == f"退款 | {MARK} | {MARK}"
+    assert _asked(case, options=("YES", "退款"))(sql).text.splitlines()[1] == f"{MARK} | {MARK} | {MARK}"
+    for name in ("summary", "peer_name", "own_name", "file", "sheet", "part", "channel", "payer_bank", "amount"):
         assert case_database_review._seen(name, "退款") == MARK
 
 

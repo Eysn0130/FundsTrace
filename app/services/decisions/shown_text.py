@@ -75,10 +75,10 @@ CURRENCY_WORDS = frozenset("""人民币 人民币元 美元 港币 港元 欧元
 WAY_WORDS = frozenset("""出 入 进 借 贷 收 支 收入 支出 转入 转出 来 去 存 取 借方 贷方 收款 付款 汇入 汇出 借记 贷记 支取
 存入 入账 出账 进账""".split())
 # What a ledger commonly writes as a whole remark, shown by the review's tools alone (`business`). Closed and short:
-# no word that names a party, a bank or a product, none that is a direction, a field's name, an option or an
-# answer, and none that judges. A word here is a lead, never evidence.
+# no word that names a party, a bank or a product, none that is a direction (or that an import could read as one:
+# 取款, 存款, 提现), a field's name, an option or an answer, and none that judges. A word here is a lead, never evidence.
 BUSINESS_WORDS = frozenset("""转账 跨行转账 网银转账 汇款 退汇 消费 快捷支付 扫码支付 退款 退货 冲正 冲账 冲销 撤销 抹账
-取现 取款 现金支取 存款 现金存入 提现 充值 利息 结息 手续费 服务费 工本费 年费 工资 代发工资 贷款 还款 收单 结算
+充值 利息 结息 手续费 服务费 工本费 年费 工资 代发工资 贷款 还款 收单 结算
 缴费 代扣""".split())
 # The characters an amount, a unit or a time may be written with beside digits: a cell made of them alone, which
 # the rules' own reader of its column reads as that amount or time, says nothing else.

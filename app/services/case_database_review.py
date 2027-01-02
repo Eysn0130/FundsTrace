@@ -3,10 +3,11 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 
+import duckdb
 from fastapi import HTTPException
 
 from .. import analysis_snapshot, db
-from . import canvas_answer, canvas_flows, canvas_library, canvas_pairs, canvas_paths, case_database, case_database_drill as drill
+from . import canvas_answer, canvas_flows, canvas_library, canvas_pairs, canvas_paths, case_database, case_database_check, case_database_drill as drill
 from .decisions import evidence, shown_text
 
 SCHEMA_TOOL = "case_db_schema"
@@ -21,7 +22,8 @@ EXPORT_TOOL = "case_db_export"
 # v3: the task lists the tables (`BRIEF`), so a query needs no schema call first; a result that is not listed
 # whole says how to ask for the next page.
 # v4: a result shows a remark, a name or a file's name as one marker (`_seen`).
-# v5: a remark that is one whole business word is written as that word (`shown_text.business`).
+# v5: a remark that is one whole business word is written as that word (`shown_text.business`), where the
+# statement selects the registered column itself (`_selects_remark`).
 VERSION = "case-tools-v5"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
@@ -39,7 +41,7 @@ pairs_known 已认定的同笔：flow_no 并入 kept_flow_no，另有 kind、bas
 pending_members 待核组成员：flow_no、kind、group_key、side。
 accounts 本方账户：account、name、cards、records。
 source_records 每个登记位置一行：source_id、record_no、flow_no、disposition、reason_code。
-查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。摘要、户名、文件名这类文字在结果里记作〔有文字，未展示〕，仍可用来筛选。整格只是一个常见业务词（如退款、转账）的摘要照写，本题其他工具也这样，单凭它不作依据。全部的列和说明在 case_db_schema，可以不查。"""
+查询结果至多 50 行，篇幅不够时更少。没列完时结果末尾写明下一页的 LIMIT 和 OFFSET。摘要、户名、文件名这类文字在结果里记作〔有文字，未展示〕，仍可用来筛选。整格只是一个常见业务词（如退款、转账）的摘要，直接选 summary 列时照写，改名、截取或经子查询的不照写。本题其他工具也照写，case_db_drill 和 original_role_cells 除外。单凭它不作依据。全部的列和说明在 case_db_schema，可以不查。"""
 
 _NO_ARGUMENTS = {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
 _QUERY = {"type": "object", "additionalProperties": False, "required": ["sql"],
@@ -111,9 +113,8 @@ def _seen(name, text, evidence=()):
     any single written number; every other text (a remark, a name, a file's name) as one marker, the same
     whatever it says (`shown_text`). A filter may still test such a text; the result never shows it. A
     column the question is about (`evidence`, the other party's name of a trace) is shown without a sentence
-    that talks about the review. A remark under its own column name that is one whole business word is written
-    as that word, unless it writes one of the options given (`shown_text.about`). The person's own
-    questions on the canvas read the registered text."""
+    that talks about the review. One whole business word is written only by `_with_words`. The
+    person's own questions on the canvas read the registered text."""
     if name in evidence:
         return shown_text.kept(text)[0]
     if name == "cards":
@@ -121,8 +122,53 @@ def _seen(name, text, evidence=()):
     if (name in _NUMBER_COLUMNS and shown_text.token(text) or name in _CODE_COLUMNS and shown_text.code(text)
             or name in _FIGURE_FIELDS and shown_text.typed(text)):
         return text
-    seen = shown_text.shown(text, words=_OWN_WORDS)
-    return shown_text.business(text, seen, shown_text.options()) if name == "summary" else seen
+    return shown_text.shown(text, words=_OWN_WORDS)
+
+
+def _selects_remark(snap, sql):
+    """Whether the accepted statement's result column `summary` is the registered remark itself, by the tree the
+    check reads: one plain SELECT of `summary` from the case's own tables, or a bare `*` of `ledger_rows` alone. The statement names
+    its columns as it likes, so a cut, a derived table, a common table expression, a union or an alias list could
+    put part of a longer remark, or another column, under that name. Names of one result are all different
+    (`case_database_check.execute`), so the one item found here is the column shown."""
+    try:
+        with snap.lock:
+            node = case_database_check._parsed(snap.connection, sql)["statements"][0]["node"]
+    except (duckdb.Error, RecursionError, KeyError):
+        return False
+    if node["type"] != "SELECT_NODE" or node["cte_map"]["map"]:
+        return False
+    tables, left = [], [node["from_table"]]
+    while left:
+        table = left.pop()
+        if table["type"] == "JOIN":
+            left += [table["left"], table["right"]]
+        elif table["type"] != "BASE_TABLE" or table["column_name_alias"] or table["alias"].lower() == "summary":
+            return False
+        else:
+            tables.append(table["table_name"].lower())
+    return "ledger_rows" in tables and any(
+        item["class"] == "COLUMN_REF" and item["column_names"][-1].lower() == "summary"
+        and item["alias"].lower() in ("", "summary")
+        or item["class"] == "STAR" and len(tables) == 1 and not any(item[key] for key in (
+            "relation_name", "exclude_list", "qualified_exclude_list", "replace_list", "rename_list", "columns", "expr"))
+        for item in node["select_list"])
+
+
+def _with_words(seen, snap, sql, options):
+    """`seen` for the result of one statement: a registered remark that is one whole business word is written as
+    that word (`shown_text.business`), unless it writes one of the question's `options`."""
+    registered = None
+
+    def shown(name, text):
+        nonlocal registered
+        value = seen(name, text)
+        if name != "summary" or value != shown_text.MARK:
+            return value
+        if registered is None:
+            registered = _selects_remark(snap, sql)
+        return shown_text.business(text, value, options) if registered else value
+    return shown
 
 
 def _engine(error):
@@ -202,9 +248,10 @@ _CANVAS_GUIDE = """问合同、协议、笔录写了什么，用 case_library_se
 原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。"""
 
 
-def for_question(scope, active, *, text_columns=()):
+def for_question(scope, active, *, text_columns=(), options=()):
     """The review may query the case, but reread cells only for the records of this question. `text_columns`
-    names the text columns the question is about (`_seen`); every other text is named, not shown."""
+    names the text columns the question is about (`_seen`); every other text is named, not shown.
+    `options` are its options by code and wording, which no business word shown may write."""
     _case(scope)
     ids = [scope[key] for key in ("anchor_id", "record_id") if key in scope]
     for key in ("member_ids", "record_ids"):
@@ -217,7 +264,7 @@ def for_question(scope, active, *, text_columns=()):
         raise evidence.Unavailable("binding_invalid")
     permitted = set(map(str, ids))
     return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=None,
-                  text_columns=frozenset(text_columns))
+                  text_columns=frozenset(text_columns), options=tuple(options))
 
 
 @dataclass(frozen=True)
@@ -390,7 +437,7 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
     return (*(lent[name] for name in (SUMMARY_TOOL, DRILL_TOOL)), library_tool, *(lent[name] for name in (QUERY_TOOL, SCHEMA_TOOL)))
 
 
-def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
+def _bound(scope, active, permitted, *, canvas, text_columns=frozenset(), options=()):
     expected = deepcopy(scope)
     case_id = _case(expected)
     revision = expected.get("analysis_revision")
@@ -442,7 +489,8 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
                                             CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT)
                 result = evidence.Finding(text, {}, (), cut)
             elif name == QUERY_TOOL:
-                result = _query_result(snap, target, bound=True, canvas=canvas, shown=seen)
+                result = _query_result(snap, target, bound=True, canvas=canvas,
+                                       shown=_with_words(seen, snap, target["sql"], options))
             elif canvas and name == SUMMARY_TOOL:
                 result = evidence.Finding(canvas.read(snap, target), {}, (), False)
             elif canvas and name == EXPORT_TOOL:
