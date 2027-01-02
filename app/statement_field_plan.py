@@ -30,6 +30,7 @@ _ROW_OPTIONS = {"source_row", "check_direction", "combined_column", "transaction
 _SIGN_OPTIONS = {"off", "card", "book", "pairing", "receipt", "status_unexplained", "balances",
                  "status_columns", "report_columns", "used", "plus_written", "report_codes", "letters",
                  "pinyin", "word_pair", "stated_flags", "status_override", "asked", "override", "role", "mark",
+                 "told",  # What the user answered for this row: only the full reader follows an answer.
                  "legend", "opened", "numbered", "separate_books", "posted_balance",
                  # It only adds to a card's row (notes of BOOK_NAMED_FIELD), and _read leaves those to the full reader.
                  "card_side"}
@@ -316,7 +317,7 @@ class _Window:
                 or type(reading.get("report_columns", ())) is not tuple
                 or any(reading.get(key) for key in ("pairing", "receipt", "plus_written", "report_codes",
                                                     "letters", "pinyin", "word_pair", "stated_flags"))
-                or any(reading.get(key) is not None for key in ("status_override", "asked", "override", "role", "mark"))
+                or any(reading.get(key) is not None for key in ("status_override", "asked", "override", "role", "mark", "told"))
                 or type(book := reading.get("book")) is not dict or book.get("type") or book.get("card")):
             return None
         # v32 carries the book flags on both the row and its region.
