@@ -2771,7 +2771,8 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
                         [case_id, case_id, sorted(found)]):
         legs[row["leg"]] |= {row["flow_id"], row["leg"]}
     extra = sorted({flow_id for leg in legs.values() for flow_id in leg} - found.keys())
-    held = {**_rows(case_id, extra), **found} if extra else found
+    # A record of an older import may have no row of a table.
+    held = {**dict.fromkeys(extra, ()), **_rows(case_id, extra), **found} if extra else found
     for leg in legs.values():
         first, *others = sorted(leg)
         for other in others:

@@ -292,13 +292,13 @@ def test_a_day_is_proved_only_where_no_other_combination_of_days_closes():
     day = lambda number, clock: _at(number, clock)  # noqa: E731
     agreed = [(day(20, "09:00:00"), 90, 100, "before"), (day(28, "09:00:00"), 50, 40, "after")]
     q, p = ([day(22, "18:00:00"), day(23, "18:00:00")], 100, 80), ([day(number, "12:00:00") for number in (22, 23, 24)], 80, 50)
-    assert posting_days._sides(agreed, {"p": p, "q": q}) == {"p": [1, 2], "q": [0, 1]}
+    assert posting_days._sides(agreed, {"p": p, "q": q}) == ({"p": [1, 2], "q": [0, 1]}, set())
     # A payment of the 23rd after P leaves one combination.
     agreed[1:] = [(day(23, "15:00:00"), 50, 45, "between"), (day(28, "09:00:00"), 45, 40, "after")]
-    assert posting_days._sides(agreed, {"p": p, "q": q}) == {"p": [1], "q": [0]}
+    assert posting_days._sides(agreed, {"p": p, "q": q}) == ({"p": [1], "q": [0]}, set())
     # Two days each: both take the one or the other.
     agreed = [(day(20, "09:00:00"), 90, 100, "before"), (day(28, "09:00:00"), 50, 40, "after")]
-    assert posting_days._sides(agreed, {"p": (p[0][:2], *p[1:]), "q": q}) == {}
+    assert posting_days._sides(agreed, {"p": (p[0][:2], *p[1:]), "q": q}) == ({}, set())
 
 
 @pytest.mark.parametrize("own", [CARD, ACCOUNT], ids=["one number", "two numbers"])
@@ -362,3 +362,31 @@ def test_payments_days_apart_that_both_files_list_are_two_and_nothing_is_asked(c
         _commit(client, case, preview(client, case, raw))
     shown, waiting = _state(client, case)
     assert waiting == 0 and len(shown) == len(rows)
+
+@pytest.mark.parametrize("clock", ["12:00:00", "22:10:00"])
+def test_one_payment_of_three_days_opens_no_question_about_the_nights_after_it(clock):
+    """Thirty nights of two days each, the first of three. A payment of both files stands between them, so each has one day."""
+    night, held, agreed, shifted = _at(2, clock), 1000, [(_at(1, "09:00:00"), 1010, 1000, "before")], {}
+    for number in range(30):
+        days = [night + (number + shift) * DAY for shift in range(2 if number else 3)]
+        shifted[f"night {number:02d}"] = days, held, held - 7
+        agreed.append((days[0] + timedelta(hours=6), held - 7, held - 10, f"day {number:02d}"))
+        held -= 10
+    assert posting_days._sides(agreed, shifted) == (dict.fromkeys(shifted, [0]), set())
+    # Without the payments between them there are too many combinations to try: nothing is called proved.
+    assert posting_days._sides(agreed[:1], shifted)[1] == shifted.keys()
+
+
+def test_a_record_without_a_row_of_a_table_does_not_stop_the_comparison(client, make_case):
+    """As records of an older import are kept: the ledger comparison joined it, and no table row states it."""
+    at, rows, files = _three(BETWEEN)
+    case = make_case("without a row")
+    for raw in files:
+        _commit(client, case, preview(client, case, raw))
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    [first] = db.q_raw("select id from flows where case_id=? and trade_time=?", [case, at])
+    with db.transaction():
+        db.x("delete from flow_sources where case_id=? and flow_id=?", [case, first["id"]])
+        same_side_pairs.rebuild(case)
+    assert _count(client, case) == len(rows)
