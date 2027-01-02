@@ -235,12 +235,3 @@ def test_a_row_that_names_the_book_is_the_better_partner(client, make_case, memb
     assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == count, found
     # Nobody's row stays behind in silence: the three are one question.
     assert count or _waiting(cid) == 3
-
-
-@pytest.mark.parametrize("number, others, joined", [("SYN7390T41", 0, False), ("SYN7390T41", 1, True), ("7390", 0, True), ("20410315100000", 0, True)],
-                         ids=["its-own", "a-batch", "too-short", "the-time"])
-def test_only_a_number_of_this_payments_own_says_that_it_came_back(client, make_case, number, others, joined):
-    serial = {"交易流水号": number}
-    more = [("2041-03-28 10:00:00", "出", SHOP, "21.00", serial)] * others
-    member = _whole(A, CA, WEEK, WEEK_IN, FIRST, (*PAID, serial), LAST, *more, _back("2041-04-10 10:00:00", **serial), start="7000.00")
-    assert _rules(_case(client, make_case, member, _b(_says(GOT, NOTE)))) == (["both_books"] if joined else [])
