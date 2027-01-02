@@ -14,7 +14,7 @@ import json
 import re
 import unicodedata
 
-from . import counterparty, db, transaction_time
+from . import case_book, counterparty, db, transaction_time
 from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
@@ -281,6 +281,7 @@ def declared_references(case_id, flow_ids):
     return found
 
 
+@case_book.kept_for_rebuild
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False, _settle=2):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 

@@ -60,6 +60,8 @@ ROWS = {
     "two columns that disagree": _ledger(("交易状态", "交易结果"), (PEER, "出", "100.00", "成功", "失败"), (PEER, "出", "31.00", "成功", "成功")),
     "a hold in the text": _ledger(("摘要", "余额"), (PEER, "出", "100.00", "资金冻结", ""), (PEER, "出", "31.00", "消费", "")),
     "a balance carried over": CARRIED,
+    "an opening balance beside a word for a deposit": CARRIED.replace("结转", "账户存款余额"),
+    "an opening row that may be either": CARRIED.replace("结转", "3月货款余额"),
 }
 
 

@@ -2228,7 +2228,11 @@ def con():
                 raise
             _start_ckpt()
             _read_ready = (_con, DB_PATH)
-        written = getattr(_transaction_state, "as_written", None)
+        written, kept = getattr(_transaction_state, "as_written", None), getattr(_transaction_state, "kept", None)
+        if kept is not None and kept._shared is _con:
+            if written is None:
+                return kept
+            kept.forget()  # What passes by it from here on could write unseen.
         return written if written is not None and written._shared is _con else _con
 
 
@@ -2255,6 +2259,10 @@ def insert_dataframe(table, df, columns):
                      ["_funds_trace_insert_frame"]).fetchone():
             raise ValueError("Bulk scan name is already in use")
         _funds_trace_insert_frame = df[columns]
+        if c is getattr(_transaction_state, "kept", None):
+            # The frame is found only from here, not through the rebuild's stand-in for the connection.
+            c.forget(None if "." in table or '"' in table else table.lower())
+            c = c._shared
         c.execute(f"insert into {table} ({cols}) select {cols} from _funds_trace_insert_frame")
 
 

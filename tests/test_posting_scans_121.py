@@ -209,9 +209,9 @@ def test_page_heads_share_the_layout_only_within_one_binding(client, database, m
 
     reads, layout = [], import_reprints._tables_of
 
-    def measure(plan, positions):
+    def measure(plan, positions, *noted):
         reads.append(len(positions))
-        return layout(plan, positions)
+        return layout(plan, positions, *noted)
 
     monkeypatch.setattr(import_reprints, "_tables_of", measure)
     case = make_case()
