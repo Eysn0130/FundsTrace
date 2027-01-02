@@ -7135,11 +7135,14 @@ def _beside(lines, headers, mapped, core, own):
     One column of figures, whatever they are, is no table: row numbers, codes, a balance.
     ``lines``: ``[(index, cells)]`` below the heading; ``core``: the columns of the time, the sums, the direction and
     the own account, ``own`` those of them that a second table would repeat."""
-    width, filled = max([len(headers), *(len(row) for _, row in lines)], default=0), Counter()
+    width = max([len(headers), *(len(row) for _, row in lines)], default=0)
+    filled, blank = Counter(), [place for place in range(width) if place not in mapped]  # Whether a column writes anything, not how often.
     for _, row in lines:
-        for place, cell in enumerate(row):
-            if place not in mapped and _cell_present(cell):
-                filled[place] += 1
+        if found := [place for place in blank if place < len(row) and _cell_present(row[place])]:
+            filled.update(found)
+            blank = [place for place in blank if place not in filled]
+        if not blank:
+            break
     if not filled:
         return {}
     names = [_text(headers[place]) if place < len(headers) else "" for place in range(width)]

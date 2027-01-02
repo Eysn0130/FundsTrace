@@ -418,7 +418,10 @@ def amount_only(row, unit):
 # (x1000000, USD1000000) has seven digits.
 # Keep the sheet's raw _MAY check, including 000, and never remove a cell
 # from a row: e.g. 1000 *beside* 单位 is a question about the table.
-_PLAIN_FIGURES = re.compile(r"[0-9.,:/+ -]*|[0-9]*[A-Za-z]{1,3}(?:-[0-9]+|[0-9]{8,})")
+# A serial number in letters and digits that ends in eight digits or more (SYN-B-000000767): no test of this module or of
+# table_movement_units finds a unit in it, however many noughts it writes.
+_SERIAL = re.compile(r"(?!(?i:.*(?:unit|amount|currency|denominat|scale|thousand|million|billion|cent)))(?:[A-Za-z0-9]+-)*[A-Za-z0-9]*[0-9]{8,}")
+_PLAIN_FIGURES = re.compile(r"[0-9.,:/+ -]*|[0-9]*[A-Za-z]{1,3}(?:-[0-9]+|[0-9]{8,})|" + _SERIAL.pattern)
 
 
 def scan_rows(rows, possible, *, restricted=False, lookahead=0):
@@ -435,14 +438,19 @@ def scan_rows(rows, possible, *, restricted=False, lookahead=0):
             or source.table_structure_reading.active() is not True or source.statement_evidence.active() is not True
             or source.unit_statement_reading.version() != source.unit_statement_reading.VERSION):
         spellings = None
-    end, silent = 0, None
+    end, silent, told = 0, None, {}
     for number, row in enumerate(rows, 1):
         if spellings is not None and number > end:
             stop = number - 1 + source._TOKEN_LIMIT
             end = stop - lookahead
             try:
-                silent = {value for value in spellings(rows[number - 1:stop])
-                          if _PLAIN_FIGURES.fullmatch(value) or not possible(value)}
+                words = spellings(rows[number - 1:stop])
+                # Names and remarks come back in every window: each text is asked once.
+                if len(told) > 65536:
+                    told = {}
+                for value in words.keys() - told.keys():
+                    told[value] = bool(_PLAIN_FIGURES.fullmatch(value)) or not possible(value)
+                silent = {value for value in words if told[value]}
             except (module.Declined, MemoryError):
                 silent = None
         # Check the actual cells again. A replacement or a str subclass
@@ -533,8 +541,8 @@ def collect(rows, first, boundaries, maps, names, included, speaks, records, sum
     read, captions = set(), {region: [] for region in boundaries}
     above = {region: [] for region in boundaries}
     for number, row, check in scan_rows(rows, _caption_cue, restricted=included is not None):
-        if not row or number in captions or included is not None and number not in included:
-            continue
+        if not check or not row or number in captions or included is not None and number not in included:
+            continue  # A silent row writes no caption: nothing below would be found or kept of it.
         if not any(isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row):
             continue
         below = next((rows[at] for at in range(number, min(number + 3, len(rows))) if at + 1 not in captions
@@ -542,7 +550,7 @@ def collect(rows, first, boundaries, maps, names, included, speaks, records, sum
         region = boundaries[max(bisect_right(boundaries, number) - 1, 0)]
         # Only the caption reading is empty. Keep the original lookahead,
         # record checks and heading/filename scope even on those lines.
-        words = of_row(row, below).items() if check else ()
+        words = of_row(row, below).items()
         found = {column: said for column, said in words if number < region or speaks(number, column, region)}
         read.update((number, column) for column in found)
         following = boundaries[at] if (at := bisect_right(boundaries, number)) < len(boundaries) else None

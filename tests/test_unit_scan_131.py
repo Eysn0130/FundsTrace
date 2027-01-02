@@ -215,3 +215,24 @@ def test_declining_a_middle_batch_keeps_the_last_claim_and_calendar():
     assert actual == expected
     assert declined and not actual["rows"]
     assert "unknown_unit" in {r["reason_code"] for r in actual["records"]}
+
+
+def test_a_long_serial_number_is_silent_only_where_no_test_finds_a_unit_in_it():
+    """Serial numbers are passed over unread, whatever noughts they write; a unit's word or a round factor never is."""
+    import random
+    chance = random.Random(131)
+    parts = ("usd", "cny", "rmb", "k", "mm", "mn", "in", "x", "1000", "000", "1000000", "unit", "amount", "currency", "scaled", "denominat",
+             "thousand", "million", "cents", "fee", "balance", "SYN", "B", "2031", "100000000", "3w")
+    taken = 0
+    with structure.reading(True), unit_statement_reading.reading(True), statement_evidence.reading(True):
+        for _ in range(12000):
+            code = "".join(chance.choice(parts) + chance.choice(("", "", "-")) for _ in range(chance.randint(1, 4))) + "".join(
+                chance.choice("0000123") for _ in range(chance.choice((0, 3, 8, 12))))
+            code = code.upper() if chance.random() < .3 else code
+            if captions._SERIAL.fullmatch(code):
+                taken += 1
+                assert not captions._caption_cue(code) and not units.declaration_cue(code) and not captions.unread_beside((code,), ()), code
+    assert taken > 1000
+    for text in ("x1000000", "USD1000", "CNY1000000", "SYN-USD10,000", "unit-100000000", "AMOUNT-00000000", "金额00000000", "SYN-1000"):
+        assert not captions._SERIAL.fullmatch(text), text
+    assert captions._SERIAL.fullmatch("SYN-B-000000767") and captions._SERIAL.fullmatch("ABCD0000000001")
