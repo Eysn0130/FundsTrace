@@ -1,10 +1,11 @@
 """Stable v1 routes; the legacy /api endpoints remain independently mounted."""
 import logging
+import sqlite3
 from types import SimpleNamespace
 from typing import Annotated, Literal
 
 import duckdb
-from fastapi import APIRouter, Depends, File, Path, Query, Request, Response, UploadFile
+from fastapi import APIRouter, File, Path, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -41,8 +42,8 @@ def error_response(status, code, message):
 
 
 def http_error_response(error):
-    if isinstance(error, disk_space.DiskFull):
-        return error_response(error.status_code, error.code, error.detail)
+    if explained := disk_space.explain(error):  # A body that could not be spooled comes as a plain 400.
+        return error_response(*explained)
     if error.headers and error.headers.get("X-FundsTrace-Case") == "waits":
         return error_response(error.status_code, "case_waits", error.detail)
     messages = {400: "请求无效，请检查输入", 403: "系统未激活，请先完成激活", 404: "资源不存在，请重新选择",
@@ -62,7 +63,19 @@ def install_error_handlers(app):
     async def versioned_http_exception(request, error):
         if request.url.path == "/api/v1" or request.url.path.startswith("/api/v1/"):
             return http_error_response(error)
+        if explained := disk_space.explain(error):
+            return JSONResponse(status_code=explained[0], content={"detail": explained[2]})
         return await fallback(request, error)
+
+    @app.middleware("http")
+    async def room_to_write(request, call_next):
+        if not disk_space.refuses(request.method, request.url.path):
+            return await call_next(request)
+        async for _ in request.stream():  # Read to its end and not kept, or the sender sees a broken connection.
+            pass
+        if request.url.path.startswith("/api/v1/"):
+            return error_response(409, "disk_low", disk_space.REFUSED)
+        return JSONResponse(status_code=409, content={"detail": disk_space.REFUSED})
 
     # The older routes: what a full disk broke says so, and any other failure stays the server's.
     async def failed_write(request, error):
@@ -72,7 +85,7 @@ def install_error_handlers(app):
         diagnostics.record("api_failed", error=error, method=request.method, route=getattr(request.scope.get("route"), "path", None))
         return JSONResponse(status_code=status, content={"detail": message})
 
-    for failure in (duckdb.Error, OSError):
+    for failure in (duckdb.Error, sqlite3.Error, OSError):
         app.add_exception_handler(failure, failed_write)
 
 
@@ -114,7 +127,6 @@ ERROR_RESPONSES = {status: {"model": ApiError, "description": description} for s
     405: "HTTP method is not supported", 409: "State conflict or source unavailable", 422: "Invalid parameters or mapping",
     500: "Operation failed safely",
 }.items()}
-ROOM = [Depends(disk_space.require)]
 router = APIRouter(prefix="/api/v1", tags=["v1"], route_class=ContractRoute, responses=ERROR_RESPONSES)
 CaseId = Annotated[str, Path(pattern=r"^[1-9][0-9]{0,18}$")]
 ImportId = Annotated[str, Path(pattern=r"^[0-9a-f]{12,32}$")]
@@ -373,7 +385,7 @@ async def intake_store(case_id: CaseId, entry_id: IntakeEntryId, request: Reques
 
 
 @router.post("/cases/{case_id}/imports/selections/{entry_id}/preview", response_model=ImportPreview,
-             operation_id="v1_import_selection_preview", dependencies=ROOM)
+             operation_id="v1_import_selection_preview")
 async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Request):
     """Preview an entry from its kept copy, exactly as the same files uploaded now would be."""
     entry, kept = await run_in_threadpool(import_intake_queue.claim, case_id, entry_id)
@@ -393,8 +405,13 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         else:
             await run_in_threadpool(import_intake_queue.unclaim, entry_id)
         raise
-    except OSError:
+    except (OSError, duckdb.Error, sqlite3.Error) as error:
+        if disk_space.explain(error):  # The copy is not at fault and is kept.
+            await run_in_threadpool(import_intake_queue.unclaim, entry_id)
+            raise
         await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+        if not isinstance(error, OSError):
+            raise
         raise cases.ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择") from None
     except Exception:
         # A copy the reading fails on is not tried by itself a second time.
@@ -445,7 +462,7 @@ def reread_revert(case_id: CaseId, body: RereadRevertRequest):
     return upgrade_reread.revert(int(case_id), expected_revision=body.expected_revision)
 
 
-@router.post("/cases/{case_id}/reread/apply", response_model=RereadStatus, operation_id="v1_reread_apply", dependencies=ROOM)
+@router.post("/cases/{case_id}/reread/apply", response_model=RereadStatus, operation_id="v1_reread_apply")
 def reread_apply(case_id: CaseId, body: RereadApplyRequest | None = None):
     return upgrade_reread.apply(int(case_id), force_large=bool(body and body.force_large))
 
@@ -463,7 +480,7 @@ def resolution(case_id: CaseId):
     return evidence_resolution.registry(case_id)
 
 
-@router.post("/cases/{case_id}/imports/directory/preview", response_model=ImportPreview, operation_id="v1_directory_preview", dependencies=ROOM)
+@router.post("/cases/{case_id}/imports/directory/preview", response_model=ImportPreview, operation_id="v1_directory_preview")
 async def directory_upload(case_id: CaseId, request: Request, files: list[UploadFile] = File(...)):
     preview_id = request.headers.get("X-FundsTrace-Preview-Id")
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
@@ -548,7 +565,7 @@ def _mark_trial_preview(value, request):
     return value
 
 
-@router.post("/cases/{case_id}/imports/preview", response_model=ImportPreview, operation_id="v1_upload_preview", dependencies=ROOM)
+@router.post("/cases/{case_id}/imports/preview", response_model=ImportPreview, operation_id="v1_upload_preview")
 async def upload(case_id: CaseId, request: Request, file: UploadFile = File(...)):
     preview_id = request.headers.get("X-FundsTrace-Preview-Id")
     if getattr(request.app.state, "desktop_model_trial", None) is None:
@@ -627,7 +644,7 @@ def review_pdf_cell(case_id: CaseId, import_id: ImportId, request: Request, resp
     return grant.observe(str(case_id), import_id)
 
 
-@router.post("/cases/{case_id}/imports/{import_id}/preview", response_model=ImportPreview, operation_id="v1_repreview", dependencies=ROOM)
+@router.post("/cases/{case_id}/imports/{import_id}/preview", response_model=ImportPreview, operation_id="v1_repreview")
 def repreview(case_id: CaseId, import_id: ImportId, body: RepreviewRequest, request: Request):
     value = _mark_trial_preview(imports.repreview(case_id, import_id, body,
                                                   request.headers.get("X-FundsTrace-Preview-Id")), request)
@@ -1113,7 +1130,7 @@ def trial_receipt(case_id: CaseId, receipt_id: Annotated[str, Path(pattern=r"^[0
     return trial_review_receipts.read(case_id, receipt_id)
 
 
-@router.post("/cases/{case_id}/imports/{import_id}/commit", response_model=CommitStarted, operation_id="v1_commit_import", dependencies=ROOM)
+@router.post("/cases/{case_id}/imports/{import_id}/commit", response_model=CommitStarted, operation_id="v1_commit_import")
 def commit(case_id: CaseId, import_id: ImportId, body: CommitRequest, request: Request):
     started = imports.commit(case_id, import_id, body, trial_roles=True) \
         if getattr(request.app.state, "desktop_model_trial", None) is not None else imports.commit(case_id, import_id, body)

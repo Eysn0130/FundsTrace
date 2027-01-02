@@ -561,7 +561,7 @@ export function createImportWorkflow(options) {
               catch (failure) {
                 if (!current(item, token)) return;
                 // Without a file of its own in this window, or stopped by the user, it is not read another way.
-                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 ? failure.message : OWED_MESSAGE); continue; }
+                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 || failure?.code?.startsWith('disk_') ? failure.message : OWED_MESSAGE, failure?.code?.startsWith('disk_')); continue; }
                 if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
               }
             }
@@ -779,11 +779,11 @@ export function createImportWorkflow(options) {
   }
   // A file that cannot go on from its copy and has no file in this window waits to be chosen again, and so does
   // every kept file behind it: none is imported past it.
-  function awaitChoice(item, message = OWED_MESSAGE) {
+  function awaitChoice(item, message = OWED_MESSAGE, forAll = false) {
     for (const row of items.slice(items.indexOf(item))) {
       if (row !== item && !(row.kept && row.phase === 'queued')) continue;
       row.kept = false;
-      Object.assign(row, { phase: 'failed', owed: true, error: row === item ? message : OWED_MESSAGE });
+      Object.assign(row, { phase: 'failed', owed: true, error: row === item || forAll ? message : OWED_MESSAGE });
     }
     publish();
   }

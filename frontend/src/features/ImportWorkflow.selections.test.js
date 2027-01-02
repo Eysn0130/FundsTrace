@@ -421,6 +421,27 @@ test('a kept file that cannot be read from its copy waits to be chosen again, wi
   } finally { again.dispose(); }
 });
 
+test('kept files the disk has no room for say so, each of them, and are not given up', async () => {
+  const { client, calls } = keeping();
+  const first = open(client);
+  const commit = client.commit;
+  client.commit = async (...args) => { const value = await commit(...args); first.dispose(); return value; };
+  await first.start();
+  await first.upload(() => [file('a.csv', 1), file('b.csv', 2), file('c.csv', 3)]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  client.commit = commit;
+  calls.length = 0;
+  client.selections.preview = async () => { throw Object.assign(new Error('磁盘剩余空间不足'), { code: 'disk_low', status: 409 }); };
+  const again = open(client);
+  try {
+    await again.start();
+    expect(again.snapshot().items.map(item => [item.filename, item.phase, item.error])).toEqual([
+      ['b.csv', 'failed', '磁盘剩余空间不足'], ['c.csv', 'failed', '磁盘剩余空间不足']]);
+    expect(kinds(calls)).not.toContain('forget');
+    expect(kinds(calls)).not.toContain('commit');
+  } finally { again.dispose(); }
+});
+
 test('what another window of the running program listed is not gone on with', async () => {
   const { client, calls } = keeping({ sameProcess: true });
   const first = open(client);

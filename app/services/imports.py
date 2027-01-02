@@ -469,7 +469,9 @@ def _source(session, *, snapshot=False):
                         verified.write(block)
         except FileNotFoundError:
             raise ServiceError(409, "source_missing", _errors["source_missing"]) from None
-        except OSError:
+        except OSError as error:
+            if explained := disk_space.explain(error):  # Its checked copy did not fit.
+                raise ServiceError(*explained) from error
             raise ServiceError(503, "source_unreadable", "暂时无法读取原件，请稍后重试") from None
         if size != session["size_bytes"] or digest.hexdigest() != session["sha256"]:
             raise ServiceError(409, "source_changed", _errors["source_changed"])
@@ -4672,7 +4674,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             raise
         code = ("import_memory_limit" if isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)) else
                 "import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
-                "disk_full" if disk_space.explain(error) else
+                "disk_full" if (disk_space.explain(error) or ("", ""))[1] == "disk_full" else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         if request.get(_RESUMED_AFTER_RESTART) and isinstance(error, ServiceError):
             code = _replacement_read_error(request, error.code) or code
