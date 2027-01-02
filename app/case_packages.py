@@ -112,9 +112,16 @@ DRAFT_PKG_COLS = {"canvas_drafts": "canvas_id, draft, updated_at"}
 DRAFT_FORMAT = 13
 MAX_DRAFT_CHARACTERS = 4 * 1024 ** 2
 PACKAGE_LAYERS = {**PACKAGE_LAYERS, "canvas_drafts": DRAFT_FORMAT}
+# Which cells a row prints its own and its other account, card and joined number in: the "identity_cells" layer, of the
+# same format. What is one account, one payment or a payment inside an account is read from them, and a restored case has
+# no originals to read them from again. The files of a package without it are listed in the case (upgrade_reread.WITHOUT_CELLS).
+CELL_PKG_COLS = {"import_identity_cells": "source_id, record_no, side, account_column, account_value, card_column, card_value, "
+                                          "joined_column, joined_value, joined_shape, key_from, others_json"}
+CELL_FORMAT = 13
+PACKAGE_LAYERS = {**PACKAGE_LAYERS, "identity_cells": CELL_FORMAT}
 LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
-                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS, **TRACE_PKG_COLS, **DRAFT_PKG_COLS}
+                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS, **TRACE_PKG_COLS, **DRAFT_PKG_COLS, **CELL_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
     "id": "bigint", "flow_id": "bigint", "anchor_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
@@ -127,6 +134,7 @@ _TYPES = {
     "seq": "bigint", "score_same": "bigint", "created_at_utc": "timestamp",
     "header_row": "bigint", "header_width": "bigint", "column_index": "bigint", "source_size": "bigint",
     "chosen_id": "bigint", "judged_at": "timestamp", "stale": "boolean",
+    "account_column": "bigint", "card_column": "bigint", "joined_column": "bigint",
 }
 _BIGINT_MIN, _BIGINT_MAX = -(2**63), 2**63 - 1
 
@@ -142,9 +150,15 @@ OWN_SIDES_KEPT = "own_sides_kept"
 # card is (mirror_cards), so a restored case asks what the case asked.
 LISTED_OWN_CARDS = "listed_own_cards"
 MAX_LISTED_OWN_CARDS = 10000
+# In meta.json: the sources an earlier package brought without their cells. Written, if only empty, wherever no cell travels
+# with a source that could have had one: a package that lacks both was written before the cells travelled.
+WITHOUT_CELLS = "sources_without_cells"
+# In meta.json: the sources that count as they were judged beside a file withdrawn since (upgrade_reread.list_unjudged).
+JUDGED_BESIDE = "judged_beside_withdrawn"
 _PARTIES = tuple(f"{side}_{field}" for side in ("payer", "payee") for field in ("name", "account", "bank"))
 MAX_PACKAGE_MEMBERS = 10_000
-MAX_PACKAGE_ROWS = 10_000_000
+# Of all tables together. The identity cells are two rows a record.
+MAX_PACKAGE_ROWS = 16_000_000
 # Rows per Parquet group, written and checked: a default group of wide
 # journal strings can exceed a database budget that may not spill. Members
 # are zstd-compressed: a large case's journals exceed the member limit as snappy.
@@ -299,6 +313,7 @@ def export_package(case_id):
                       and source_id not in (select unnest(?::varchar[])) limit 1""",
                                                          [case_id, case_id, readers]).fetchone())
             has_drafts = bool(con.execute("select 1 from canvas_drafts where case_id=? and draft is not null limit 1", [case_id]).fetchone())
+            has_identity_cells = bool(con.execute("select 1 from import_identity_cells where case_id=? limit 1", [case_id]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
                 "format": 9 if same_side or has_cells else 8 if decisions else base_format,
@@ -309,8 +324,9 @@ def export_package(case_id):
             # Each layer the case has is declared; the number is the highest layer's.
             layers = [*(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
                       *(("readings",) if has_readings else ()), *(("unnamed_numbers",) if has_unnamed else ()),
-                      *(("trace_state",) if verifications else ()), *(("canvas_drafts",) if has_drafts else ())]
-            if has_readings or has_unnamed or verifications or has_drafts:
+                      *(("trace_state",) if verifications else ()), *(("canvas_drafts",) if has_drafts else ()),
+                      *(("identity_cells",) if has_identity_cells else ())]
+            if has_readings or has_unnamed or verifications or has_drafts or has_identity_cells:
                 metadata.update(format=max(PACKAGE_LAYERS[layer] for layer in layers), base_format=base_format, layers=layers)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
@@ -325,6 +341,13 @@ def export_package(case_id):
                     metadata[reversal_support.META] = verified
             if has_table_records and (kept := _own_sides_kept(con, case_id)):
                 metadata[OWN_SIDES_KEPT] = kept
+            from .services import upgrade_reread
+            if judged := upgrade_reread.unjudged_sources(case_id):
+                metadata[JUDGED_BESIDE] = judged
+            if (bare := upgrade_reread.sources_without_cells(case_id)) or not has_identity_cells and con.execute(
+                    "select 1 from import_sources where case_id=? and parser_version in (select unnest(?::varchar[])) limit 1",
+                    [case_id, upgrade_reread.cell_readers()]).fetchone():
+                metadata[WITHOUT_CELLS] = bare
             digests = {}
             # The digest has one length whatever the members hold: the budget counts it before it is known.
             encoded_meta = _encoded_meta({**metadata, CONTENT_DIGEST: _content_digest(metadata, digests)})
@@ -374,7 +397,7 @@ def export_package(case_id):
                     continue
                 if table in TRACE_PKG_COLS and (not verifications or table not in traced):
                     continue
-                if table in DRAFT_PKG_COLS and not has_drafts:
+                if table in DRAFT_PKG_COLS and not has_drafts or table in CELL_PKG_COLS and not has_identity_cells:
                     continue
                 path = Path(tmp) / f"{table}.parquet"
                 if table in DRAFT_PKG_COLS:
@@ -462,12 +485,13 @@ def _own_sides_kept(con, case_id):
 
 
 def _listed_own_cards(con, case_id):
-    """The pairs of LISTED_OWN_CARDS, those whose card another record names first."""
+    """The pairs of LISTED_OWN_CARDS, those whose card another record names first: what a package written without its
+    identity cells brought. The cells say their own (CELL_PKG_COLS)."""
     from . import mirror_cards
     from .evidence_resolution import sql_key
     printed = set(con.execute(f"select distinct own_account,{sql_key('own_card')} from flow_source_cards where case_id=? and own_card<>own_account",
                               [case_id]).fetchall())
-    return [list(pair) for pair in mirror_cards.listed_cards(case_id, unnamed=True)
+    return [list(pair) for pair in mirror_cards.listed_cards(case_id, unnamed=True, celled=False)
             if pair not in printed and _listed_own_card(pair)][:MAX_LISTED_OWN_CARDS]
 
 
@@ -554,6 +578,10 @@ def _package_layers(meta, names, mirror_members, same_side_members, trace_member
         _invalid("追踪状态层的各表须随声明全部提供，未声明时不得提供")
     if ("canvas_drafts" in layers) != ("canvas_drafts.parquet" in names):
         _invalid("画布内容层须随声明提供")
+    if ("identity_cells" in layers) != ("import_identity_cells.parquet" in names):
+        _invalid("账号原格层须随声明提供")
+    if "identity_cells" in layers and not {"import_sources.parquet", "import_records.parquet"} <= set(names):
+        _invalid("账号原格须与来源日志一同提供")
     return frozenset(layers)
 
 
@@ -2694,7 +2722,16 @@ def _validation_memory():
     return max(step, min(2 * 1024**3, spare // step * step))
 
 
-def _validate_package(content, directory, unlike=None, *, readbacks=None):
+def _listed_sources(meta, key, names, said):
+    """The source ids that meta.json lists under ``key``."""
+    listed = meta.pop(key, [])
+    if not isinstance(listed, list) or not all(isinstance(source, str) for source in listed) \
+            or len(set(listed)) != len(listed) or listed and "import_sources.parquet" not in names:
+        _invalid(said)
+    return listed
+
+
+def _validate_package(content, directory, unlike=None, *, readbacks=None, judged=None, bare=None):
     """Validate and canonicalize every input before opening the database transaction."""
     source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
     source.seek(0, os.SEEK_END)
@@ -2738,6 +2775,9 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
                     or not all(map(_listed_own_card, listed_cards))
                     or len(set(map(tuple, listed_cards))) != len(listed_cards)):
                 _invalid("本方卡号对照无效")
+            judged_sources = _listed_sources(meta, JUDGED_BESIDE, names, "待重新核对的来源清单无效")
+            told = WITHOUT_CELLS in meta or "import_identity_cells.parquet" in names
+            bare_sources = _listed_sources(meta, WITHOUT_CELLS, names, "没有原格的来源清单无效")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
             trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
@@ -2763,6 +2803,8 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
                 _invalid("无列名原格层须随声明提供")
             if layers is None and "canvas_drafts.parquet" in names:
                 _invalid("画布内容层须随声明提供")
+            if layers is None and "import_identity_cells.parquet" in names:
+                _invalid("账号原格层须随声明提供")
             source_members = {f"{table}.parquet" for table in PROVENANCE_PKG_COLS} & set(names)
             if source_members and (meta["format"] not in (2, 3, 4, 5, 6, 7) or len(source_members) != 2):
                 _invalid("来源追溯表必须在格式 2、3、4 中成对提供")
@@ -2849,6 +2891,7 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
                        else "source_id,source_row" if table == "flow_sources"
                        else "source_id,member_path" if table == "import_members"
                        else "source_id,record_no" if table == "import_records"
+                       else "source_id,record_no" if table in CELL_PKG_COLS    # of each side
                        else "decision_id" if table in ("mirror_decisions", "same_side_decisions")
                        else "decision_id,flow_id,source_id,source_row" if table == "mirror_decision_members"
                        else "source_id,member_path,source_row,column_index"
@@ -2862,8 +2905,10 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
                        else "canvas_id,anchor_id,direction" if table == "trace_requests"
                        else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished"
                        else "cell,identity" if table == "trace_party_refusals" else "account")
-                if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
-                    _invalid(f"{table} 标识重复")
+                # Two rows a record, each side on its own: both at once do not fit the memory of a large case.
+                for of in ("where side='self'", "where side is distinct from 'self'") if table in CELL_PKG_COLS else ("",):
+                    if check.execute(f"select 1 from {table} {of} group by {key} having count(*) > 1 limit 1").fetchone():
+                        _invalid(f"{table} 标识重复")
                 required = key.split(",")
                 if check.execute(f"select 1 from {table} where " + " or ".join(f"{c} is null" for c in required) + " limit 1").fetchone():
                     _invalid(f"{table} 标识为空")
@@ -2910,6 +2955,29 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
             for table, query in trace_checks.items():
                 if table in paths and check.execute(query).fetchone():
                     _invalid(f"{table} 内容无效")
+            for listed, said in ((judged_sources, "待重新核对的来源清单无效"), (bare_sources, "没有原格的来源清单无效")):
+                if listed and check.execute("select 1 from (select unnest(?::varchar[]) one) where one not in (select source_id from import_sources) limit 1",
+                                            [listed]).fetchone():
+                    _invalid(said)
+            if bare is not None and "import_sources" in paths:
+                from .services import upgrade_reread
+                bare.extend(bare_sources if told else [source for source, in check.execute(
+                    "select source_id from import_sources where parser_version in (select unnest(?::varchar[]))", [upgrade_reread.cell_readers()]).fetchall()])
+            if judged is not None:
+                judged.extend(judged_sources)
+            if "import_identity_cells" in paths:
+                columns = " or ".join(f"{column} not between 1 and 16384" for column in ("account_column", "card_column", "joined_column"))
+                if check.execute(f"""select 1 from import_identity_cells where side not in ('self','counter') or {columns}
+                        or others_json is null or not json_valid(others_json) or json_type(others_json)<>'ARRAY' limit 1""").fetchone():
+                    _invalid("账号原格内容无效")
+                if check.execute("""select 1 from (select unnest(from_json(others_json,'["JSON"]')) one from import_identity_cells
+                        where others_json<>'[]') where json_type(one,'$.kind') is distinct from 'VARCHAR'
+                            or json_type(one,'$.value') is distinct from 'VARCHAR'
+                            or len(list_filter(json_extract(one,'$.*'),lambda said: json_type(said) in ('ARRAY','OBJECT')))>0 limit 1""").fetchone():
+                    _invalid("账号原格内容无效")
+                if check.execute("""select 1 from import_identity_cells c anti join import_records r
+                        on r.source_id=c.source_id and r.record_no=c.record_no limit 1""").fetchone():
+                    _invalid("账号原格引用无效")
             if "mirror_decisions" in paths:
                 with_sources = "import_sources" in paths
                 checks = [
@@ -3239,8 +3307,8 @@ def _import_package(content, progress):
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
         unlike = set()
-        readbacks = []
-        name, paths, photos, material_groups, listed_cards = _validate_package(content, Path(tmp), unlike, readbacks=readbacks)
+        readbacks, judged, bare = [], [], []
+        name, paths, photos, material_groups, listed_cards = _validate_package(content, Path(tmp), unlike, readbacks=readbacks, judged=judged, bare=bare)
         progress("writing")
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)
@@ -3313,10 +3381,21 @@ def _import_package(content, progress):
                             if table in paths:
                                 cols = [field.strip() for field in fields.split(",") if field.strip() != "source_id"]
                                 con.execute(f"insert into {table}(case_id,source_id,{','.join(cols)}) select ?,s.new_id,{','.join('p.'+field for field in cols)} from read_parquet(?) p join {mapping} s on p.source_id=s.old_id", [new_cid, str(paths[table])])
+                        if "import_identity_cells" in paths:
+                            cols = [field.strip() for field in CELL_PKG_COLS["import_identity_cells"].split(",")][1:]
+                            con.execute(f"""insert into import_identity_cells(case_id,source_id,{','.join(cols)})
+                                select ?,s.new_id,{','.join('p.'+field for field in cols)} from read_parquet(?) p join {mapping} s on p.source_id=s.old_id""",
+                                        [new_cid, str(paths["import_identity_cells"])])
                         if readbacks:
                             source_mapping = dict(con.execute(f'select old_id,new_id from {mapping}').fetchall())
                             con.executemany("insert into reversal_readbacks values (?,?,?,?,?,?)",
                                             [(new_cid, source_mapping[source], *entry) for source, *entry in readbacks])
+                        if judged:
+                            source_mapping = dict(con.execute(f'select old_id,new_id from {mapping}').fetchall())
+                            upgrade_reread.list_unjudged(new_cid, [source_mapping[source] for source in judged])
+                        if bare:
+                            con.execute(f"insert into restored_without_cells select ?,new_id from {mapping} where old_id in (select unnest(?::varchar[]))",
+                                        [new_cid, bare])
                         if material_groups:
                             from .services import materials
                             source_mapping=dict(con.execute(f'select old_id,new_id from {mapping}').fetchall())
@@ -3494,7 +3573,7 @@ def delete_package_case(case_id):
                         shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("assumed_currencies", "posting_days", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "canvas_drafts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("assumed_currencies", "posting_days", "lent_currencies", "reversal_readbacks", "import_intake_entries", "import_intake_files", "import_intake_sessions", "trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_party_refusals", "counterparty_copies", "counterparty_own_prints", "same_side_own_prints", "trace_requests", "trace_status", "trace_unfinished", "restored_own_cards", "restored_without_cells", "own_transfers", "own_transfer_marks", "source_ledger_index", "source_index_marks", "flow_source_cards", "import_identity_cells", "canvas_drafts", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_fold_groups", "covered_payments", "mirror_waiting", "mirror_state", "mirror_card_aliases", "mirror_card_ends", "mirror_card_doubts", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "case_reversals", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_projection_versions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "card_accounts", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
