@@ -65,6 +65,8 @@ def _case(seed):
         spans.append((*KEY, start, end))
     gaps = [rng.choice(times) for _ in range(rng.choice([0, 0, 1, 3]))]
     unread = lambda number, low, high: any(low <= gap <= high for gap in gaps) and number % 3 > 0
+    if rng.random() < .1:  # A ledger taken for the other kind.
+        owed = not owed
     return spans, index, unread, {KEY} if owed else set()
 
 
@@ -87,6 +89,33 @@ def test_windows_of_one_ledger_answer_as_each_on_its_own(monkeypatch):
         kinds.update(together)
         kinds.update(f"followed {answer}" for answer in given)
     assert min(kinds[True], kinds[False], kinds["followed True"], kinds["followed False"]) > 200
+
+
+def test_a_debt_read_as_money_held_lacks_a_row_in_each_window():
+    """The balances rise with each payment out: kept as a debt they follow, kept as money held they do not."""
+    rows = [dict(id=day, amount="5", trade_time=START + timedelta(days=day),
+                 written="second", self_account=OWN, currency="CNY") for day in range(12)]
+    balance = Decimal(1000)
+    for row in rows:
+        row["payer_account"], row["payee_account"] = (OWN, "SYN-OTHER") if row["id"] % 3 else ("SYN-OTHER", OWN)
+        balance += 5 if row["id"] % 3 else -5
+        row["balance"] = balance
+    index = ({KEY: ([row["trade_time"] for row in rows], rows)}, {}, set(), set(), _reach)
+    spans = [(*KEY, START + timedelta(days=3), START + timedelta(days=8))] * 3
+    assert balance_chain.broken_by_time(spans, index, lambda *_: False, owed={KEY}) == [False] * 3
+    assert balance_chain.broken_by_time(spans, index, lambda *_: False, owed=set()) == [True] * 3
+
+
+def test_a_record_without_an_amount_stops_only_a_window_that_reaches_it():
+    rows = [dict(id=day, amount="5", balance=Decimal(1000 - 5 * day), trade_time=START + timedelta(days=day), written="second",
+                 self_account=OWN, currency="CNY", payer_account=OWN, payee_account="SYN-OTHER") for day in range(12)]
+    rows[0]["amount"] = None  # As a package of an old case may hold.
+    index = ({KEY: ([row["trade_time"] for row in rows], rows)}, {}, set(), set(), _reach)
+    ask = lambda first: balance_chain.broken_by_time(
+        [(*KEY, START + timedelta(days=first), START + timedelta(days=first + 5))] * 5, index, lambda *_: False, owed=set())
+    assert ask(5) == [False] * 5
+    with pytest.raises(TypeError):
+        ask(1)
 
 
 def test_a_row_missing_from_a_long_ledger_is_found_by_the_windows_around_it_alone():

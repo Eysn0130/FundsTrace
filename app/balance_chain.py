@@ -1395,11 +1395,13 @@ class _Followed:
         # the plain run before them, up to it.
         self.runs, self.orderless, self.apart = {}, [0], [0]
         place, at = 0, None
-        for run in _runs(ordered, reach):
+        for run in foreground.steps(_runs(ordered, reach)):
             self.runs[place] = len(self.runs)
             place += len(run)
             orderless = apart = False
-            if _plain(run, withheld):
+            if any(row["amount"] is None for row in run):
+                orderless, at = True, None  # Old cases hold some. Only a window that reaches one has to read it.
+            elif _plain(run, withheld):
                 steps = [(row["balance"] - way * _moves(row)[0], row["balance"]) for row in run]
                 end = _walked(steps, at)
                 if end is None and at is not None:
