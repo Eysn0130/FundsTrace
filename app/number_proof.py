@@ -166,10 +166,13 @@ class Case:
         of = {row["id"]: row["book"] for row in db.q_raw("""select f.id,coalesce(i.ledger,f.self_account) book from ledger_key_flows f
                 left join standing_ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
             where f.case_id=? and f.id in (select unnest(?::bigint[]))""",
-            [self.case_id, sorted({other for one in payments.values() for other in peers.get(one, ()) if other not in (None, one)})])}
+            [self.case_id, sorted({*payments.values(), *(other for one in payments.values() for other in peers.get(one, ()) if other is not None)})])}
         whose, twins = defaultdict(set), self._twins({row["id"] for row in rows})
         for row in rows:
-            whose[row["number"]] |= {of[other] for other in peers.get(payments[row["id"]], ()) if other in of} | set(twins.get(row["id"], {}).values())
+            payment = payments[row["id"]]
+            # A book delivered under two names meets its own rows again: what stands in the payment's own book is nobody else's.
+            whose[row["number"]] |= ({of[other] for other in peers.get(payment, ()) if other in of and other != payment}
+                                     | set(twins.get(row["id"], {}).values()) - {of.get(payment)})
         return whose
 
     def _twins(self, ids):
