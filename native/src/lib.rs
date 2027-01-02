@@ -10,6 +10,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple};
 
+mod ledger_evidence;
 mod ledger_reuse;
 mod sheet;
 mod source_rows;
@@ -24,7 +25,8 @@ fn declined<T>() -> PyResult<T> {
 
 /// Runs the body of an exported function. A panic (PyO3 also panics when Python has no
 /// memory for a new object) becomes `Declined`, so the counterpart runs and reports its
-/// own error. The caller drops an object that declined, so a broken state cannot be seen later.
+/// own error. The caller drops an object that declined, or the object begins each
+/// call anew (`StagedReader::open`), so a broken state cannot be seen later.
 fn guarded<T>(body: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| declined())
 }
@@ -103,6 +105,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // The digest of native/ this binary was built from (scripts/build_native.py).
     m.add("SOURCES", env!("FUNDS_TRACE_NATIVE_SOURCES"))?;
     m.add_function(wrap_pyfunction!(edge_overlay, m)?)?;
+    ledger_evidence::register(m)?;
     ledger_reuse::register(m)?;
     source_rows::register(m)?;
     staged::register(m)?;

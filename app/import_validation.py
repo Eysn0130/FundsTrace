@@ -242,6 +242,7 @@ class _Manifest(MutableMapping):
 def _staged_manifest(plan, rows, members, standalone_csv_keys):
     from . import reversal_support
     from .import_staging import StagedSequence, record_map
+    from .services.import_posting_overlap import is_placeholder
     from itertools import groupby
     records = plan["records"]
     joined = isinstance(rows, StagedSequence) and isinstance(records, StagedSequence)
@@ -258,18 +259,38 @@ def _staged_manifest(plan, rows, members, standalone_csv_keys):
         if members is not None:
             _check_archive_csv_identity(record, members, position, standalone_csv_keys)
 
-    accepted = 0
+    accepted = read = 0
+    # An archive's own identity and cancellation evidence are read from the whole record.
+    plain = members is None and plan["profile"] not in table_archive.CANCELLATION_PROFILES
+    proofs = [table_import.table_amount_sign.ENDS_FIELD, reversal_support.FIELD]
+
+    def agreed(position, found):
+        """Keep the facts of a pair the module read, where its fingerprint is the record's own; else Python reads it."""
+        nonlocal accepted, read
+        if position != read + 1:
+            return False
+        if found is not None:
+            digest, fingerprint, facts, own, number = found
+            if hashlib.sha256(fingerprint).hexdigest() != digest or number and is_placeholder(number):
+                return False
+            facts = hashlib.sha256(facts).digest()
+            manifest[position] = facts, hashlib.sha256(own).digest(), facts
+            accepted += 1
+        read = position
+        return True
 
     def checked_records():
-        nonlocal accepted, paired
-        pairs = records.journal_with_rows(rows) if joined else ((record, None) for record in records)
-        for number, (record, row) in enumerate(pairs, 1):
-            if record["record_no"] != number:
+        nonlocal accepted, paired, read
+        pairs = (records.journal_with_rows(rows, agreed=agreed if plain else None, proofs=proofs) if joined
+                 else ((record, None) for record in records))
+        for record, row in pairs:
+            read += 1
+            if record["record_no"] != read:
                 raise IntegrityError("non-consecutive source records")
             is_accepted = record["disposition"] == "accepted"
             accepted += is_accepted
             if proof := record["details"].get(table_import.table_amount_sign.ENDS_FIELD) or record["details"].get(reversal_support.FIELD):
-                manifest[-number] = _hash([record["member_path"], proof])
+                manifest[-read] = _hash([record["member_path"], proof])
                 paired += 1
             if joined:
                 if is_accepted != (row is not None):

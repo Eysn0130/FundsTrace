@@ -778,6 +778,22 @@ class PlanStore:
         dict.__getitem__(item, "details").update(self._member_details[dict.__getitem__(item, "member_path")])
         item._staged_details_version = self._details_version
 
+    def _plain_reader(self, details_version, binding, *payloads):
+        """The module's reader for an item that is all in its payload: no note of its member or its own lies over it."""
+        if (_native is None or binding or details_version < self._details_version
+                or any(type(payload) is not bytes for payload in payloads)):
+            return None
+        if self._reader is None:
+            try:
+                self._reader = _native.StagedReader()
+            except _native.Declined:
+                return None
+        return self._reader
+
+    def _counted(self, size, calls):
+        self.decoded_bytes += size
+        self.decode_calls += calls
+
     def _track(self, kind, position, payload, details_version=0, binding=None):
         identity = kind, position
         cached = self._live.get(identity)
@@ -1185,8 +1201,37 @@ class StagedSequence(Sequence):
         finally:
             cursor.close()
 
-    def journal_with_rows(self, rows):
-        """Read every journal entry and its possibly absent financial row."""
+    def journal_texts(self, columns, taken, added):
+        """Every journal entry as it is stored: ``(values of columns, notes as JSON text, its bytes, the note taken)``.
+
+        The module writes the text from the staged one; where it declines, the record itself is read, and the notes
+        are written here. ``added``: a note the caller may add, which no text may hold already."""
+        store = self.store
+        if self.kind != "records":
+            raise ValueError("only journal entries have notes")
+        query = "select position,payload,details_version,binding from items where kind=?"
+        for position, payload, version, binding in self._scan(query, (self.kind,)):
+            reader = store._plain_reader(version, binding, payload)
+            if reader is not None:
+                try:
+                    size, *entry = reader.journal(payload, MAX_SPOOL_BYTES, columns, taken, added)
+                except _native.Declined:
+                    pass
+                else:
+                    store._counted(size, 1)
+                    yield entry
+                    continue
+            record = store._track(self.kind, position, payload, version, binding)
+            notes = dict(record["details"])
+            cells = notes.pop(taken, None)
+            text = json.dumps(notes, ensure_ascii=False, separators=(",", ":"), default=json_default)
+            yield [record[name] for name in columns], text, len(text.encode("utf-8")), cells
+
+    def journal_with_rows(self, rows, *, agreed=None, proofs=()):
+        """Read every journal entry and its possibly absent financial row.
+
+        ``agreed``: asked first, with the position and what the module found of a pair it can tell alike
+        (``StagedReader.agreed``); what it accepts is not read here. Entries with a note of ``proofs`` are."""
         store = self.store
         if self.kind != "records" or rows.store is not store or rows.kind != "rows":
             raise ValueError("financial rows belong to another staged plan")
@@ -1198,6 +1243,18 @@ class StagedSequence(Sequence):
         matched_rows = 0
         try:
             for position, payload, version, binding, row_position, row_payload, row_version, row_binding in cursor:
+                if agreed is not None and not row_binding and (reader := store._plain_reader(
+                        version if row_position is None else min(version, row_version), binding,
+                        *((payload,) if row_position is None else (payload, row_payload)))) is not None:
+                    try:
+                        size, found = reader.agreed(position, payload, row_payload, MAX_SPOOL_BYTES, proofs)
+                    except _native.Declined:
+                        pass
+                    else:
+                        if (found is None) == (row_position is None) and agreed(position, found):
+                            store._counted(size, 1 + (row_position is not None))
+                            matched_rows += row_position is not None
+                            continue
                 record = store._track("records", position, payload, version, binding)
                 if record["record_no"] != position:
                     raise ValueError("non-consecutive staged source records")

@@ -240,6 +240,20 @@ def validate(encoded):
     return value
 
 
+def _ordinary(encoded):
+    """Whether the module finds ordinary evidence of a payment that counts, which ``validate`` accepts.
+
+    False says nothing: ``validate`` judges it. The words of direction and currency are looked up here."""
+    from . import native, table_import
+    if native.module is None:
+        return False
+    try:
+        flag, direction, currency = native.module.ordinary_evidence(encoded, POLICY, MAX_BYTES)
+    except (native.module.Declined, TypeError, UnicodeError):
+        return False
+    return (not currency or currency in table_import._ISO_CURRENCIES) and states_direction(flag, direction)
+
+
 def _profiles(*, unoriented=False, extended=False):
     from . import table_import
     profiles = table_import.SOURCE_OBSERVATION_PROFILES if extended else table_import.UNORIENTED_PROFILES if unoriented else table_import.SOURCE_LEDGER_PROFILES
@@ -953,6 +967,8 @@ def commit(case_id, source_id, batch_id):
             positions.clear()
     with _commit_snapshot(case_id, source_id) as records:
         for record in records:
+            if record["disposition"] != "cancelled" and _ordinary(record["ledger_evidence"]):
+                continue
             try:
                 evidence = validate(record.pop("ledger_evidence"))
             except (ValueError, TypeError, ArithmeticError):
