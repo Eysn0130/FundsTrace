@@ -172,7 +172,7 @@ def _left_out(case_id):
             select source_id,member_path,source_row,false failed from halves group by all
               having not coalesce(bool_or(flow_id in (select unnest(?::bigint[]))),false)
             union select r.source_id,r.member_path,r.source_row,false {standing}
-              and exists (select 1 from case_reversals x where x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no and x.paired)
+              and r.disposition<>'unresolved' and exists (select 1 from case_reversals x where x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no and x.paired)
             union all select r.source_id,r.member_path,r.source_row,true {standing}
               and r.disposition='non_transaction' and r.reason_code='failed_transaction'
             union all select r.source_id,r.member_path,r.source_row,null {standing} and r.disposition='cancelled'
