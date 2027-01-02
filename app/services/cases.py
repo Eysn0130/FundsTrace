@@ -7,7 +7,7 @@ from functools import wraps
 
 import duckdb
 
-from app import analysis_snapshot, assumed_currency, db, foreground, time_precision, transaction_time
+from app import analysis_snapshot, assumed_currency, db, flow_remarks, foreground, time_precision, transaction_time
 from app.import_coverage import import_coverage
 from app.money import money_decimal
 
@@ -352,8 +352,8 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
                 or {entities})""")
             params += [f"%{account.strip()}%"] * 8 + [cid, f"%{account.strip()}%"] * 2 + entity_params
         if kw.strip():
-            conditions.append("(summary ilike ? or trade_no ilike ?)")
-            params += [f"%{kw.strip()}%"] * 2
+            conditions.append(f"(summary ilike ? or trade_no ilike ? or {flow_remarks.SEARCH})")
+            params += [f"%{kw.strip()}%"] * 2 + [cid, f"%{kw.strip()}%"]
         filters, bindings, zoned = _flow_filters(time_from, time_to, min_amount, max_amount, currency)
         from app import confirmed_totals, funds_projection, source_ledger
         if zoned and not source_ledger.any_zoned(cid, " and ".join(conditions), params):
@@ -380,9 +380,10 @@ def flows(case_id, account, kw, page, page_size, granularity="events", *, time_f
                      else confirmed_totals.selected(certain, financial.selection, chosen_params, selected))
         waiting = {row["id"] for row in rows if confirmed_totals.is_open(certain, row["id"])}
         time_precision.show_midnights(cid, rows)
+        flow_remarks.add(cid, rows)
     return {"case_id": case_id, "total": listing.total, "page": page, "page_size": page_size, "funds": funds, "analysis_revision": revision,
             "cnt": selected["cnt"], "amount_totals": selected["amount_totals"], **_with_support(certain, certainty, rows=bool(rows)),
-            "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "id": str(row["id"]), "case_id": str(row["case_id"]),
+            "items": [{**preview_flow(row), **({"undecided": True} if row["id"] in waiting else {}), "source_remarks": row.get("source_remarks", ""), "id": str(row["id"]), "case_id": str(row["case_id"]),
                        "analysis_revision": revision, "observation_count": row.get("observation_count", 1),
                        "observation_ids": row.get("observation_ids", [str(row["id"])]),
                        "source_ledger": row.get("source_ledger"),

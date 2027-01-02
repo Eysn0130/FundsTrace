@@ -387,6 +387,11 @@ def minute_offsets():
     return VERSION >= 39 and (not _PARSING.get() or _since(39))
 
 
+def open_fixed_currencies():
+    """A currency nobody knows keeps no payment of a fixed bank layout out either."""
+    return _since(39)
+
+
 def payment_time_first():
     return _since(39)
 
@@ -1766,6 +1771,12 @@ _QUERY_ANSWER = re.compile(
 def query_answer(cells):
     """Whether each text says only that the bank found nobody or nothing to list (无此客户, 未查到交易明细)."""
     return bool(cells) and all(len(text := plain(cell).replace("，", ",")) <= 40 and _QUERY_ANSWER.fullmatch(text) for cell in cells)
+
+
+def kept_remarks():
+    """Whether a record keeps the text of the remark columns beside a bank's declared summary (flow_remarks)."""
+    fixed = _FIXED.get()  # A dedicated bank profile pauses the rest (bank_remark_extensions).
+    return VERSION >= 39 and (_since(39) or fixed is True or type(fixed) is int and fixed >= 39)
 
 
 def listed_notes():

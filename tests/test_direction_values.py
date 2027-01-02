@@ -89,14 +89,18 @@ def test_words_on_a_card_whose_balance_is_owed_are_never_turned(client, make_cas
         balance += amounts[n] if flag == "甲" else -amounts[n]
         lines.append(f"2026-01-{n + 1:02d} 10:00:00,6200000000000701,合成甲,{flag},{amounts[n]}.00,SYN-B{n},合成乙{n},{kinds[n]},{balance}.00")
     for rows in (8, 5):  # Three classes or more prove the debt; fewer leave the book open.
+        # Until 2027-01-02 the short table counted its three rows, each the wrong way round: a purchase as income, two repayments as payments.
         case = make_case(f"SYN-{rows}")
         view = preview(client, case, "\n".join(lines[:rows]).encode())
         complete(client, case, view, ready=True)
         kept = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
         for row in kept:
             paid = row["payer_account"] == "6200000000000701"
-            assert rows == 5 or paid == (int(row["trade_time"][8:10]) in (1, 3, 5, 6, 7))
-        assert view["table_summary"]["accepted"] == rows - 2
+            assert paid == (int(row["trade_time"][8:10]) in (1, 3, 5, 6, 7))
+        assert view["table_summary"]["accepted"] == (rows - 2 if rows == 8 else 0)
+        asked = db.q_raw("""select count(*) n from import_records where case_id=? and disposition='unresolved' and reason_code='missing_direction'
+            and contains(details_json,'amount_sign_question')""", [case])[0]["n"]
+        assert asked == (0 if rows == 8 else rows - 1)
 
 
 @pytest.mark.parametrize("flags, kind", [("甲乙甲乙甲甲甲", "消费"), ("乙甲乙甲乙乙乙", "还款"),

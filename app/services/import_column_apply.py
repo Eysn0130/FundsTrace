@@ -35,7 +35,7 @@ from .decisions import import_queue
 # Every request key that records a user's own decision belongs here: the entry cannot replay one.
 _USER_DECISIONS = ("_source_column_edits_v1", "_owner_selected_posting_rows_v1", "_ordinary_book_direction_receipt",
                    "_confirmed_layout_v1", "_trial_layout_decision_v1", "reference_policy",
-                   "_source_posting_holds_v1", "_manual_mapping_evidence_v1")
+                   "_source_posting_holds_v1", "_manual_mapping_evidence_v1", "_member_mappings_v1")
 
 
 def _old(case_id, import_id):
