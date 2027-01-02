@@ -73,7 +73,9 @@ def expected(clock, says):
     if clock == "the same" or says == "both" and clock != "a day":
         return 4, 0
     if clock == "a day":
-        return 8, 0
+        # Ruling of 2027-01-02: what one clock a day apart leaves unproved is asked. Number and balance prove one payment
+        # only where both files cover both days, which is so for the second of the four alone; there even the clock alone asks.
+        return {"both": (7, 3), "neither": (8, 1)}.get(says, (8, 4))
     if clock == "thousandths":
         return 4, 0
     return (8, 4) if says != "neither" or clock not in ("90 min", "past midnight") else (8, 0)
