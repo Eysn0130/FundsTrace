@@ -2049,6 +2049,19 @@ def _instruction_values(columns, cells):
                         if own or field not in ("payer_account", "payee_account") or len(set(items)) > 1))
 
 
+def _turned_by_user(details):
+    """Whether the user said of this row that the one printed as payee paid (``table_amount_sign.TOLD_ORDERS``)."""
+    from app import table_amount_sign
+    return details.get("sign_convention") == table_amount_sign.TOLD_ORDERS["reversed"]
+
+
+def _as_told(values):
+    """``_instruction_values`` of such a row, as a file would give them that prints the one who paid as payer."""
+    swap = {"payer": "payee", "payee": "payer"}
+    return tuple(sorted((f"{swap[side]}_{rest}" if (side := field.partition("_")[0]) in swap and (rest := field.partition("_")[2]) else field, digest)
+                        for field, digest in values))
+
+
 _OWN_ROLES = frozenset(("self_account", "self_card", "self_name", "self_bank"))
 
 
@@ -2699,6 +2712,7 @@ class _CollisionRecord(NamedTuple):
     event: bool
     profile: str | None
     clock: object
+    turned: bool = False   # its payer and payee stand the other way round (``_turned_by_user``)
 
 
 def _collision_records(plan, positions, by_position):
@@ -2724,7 +2738,7 @@ def _collision_records(plan, positions, by_position):
             profile = details.get(table.TRIAL_MEMBER_PROFILE_FIELD)
         records[pos] = _CollisionRecord(member, number, table.VERIFIED_REFERENCE_OCCURRENCE in details,
                                         event_resolution.DETAIL_FIELD in details, profile,
-                                        import_reprints.second(by_position[pos], details))
+                                        import_reprints.second(by_position[pos], details), _turned_by_user(details))
         wanted[member].add(number)
     return records, wanted
 
@@ -3042,7 +3056,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
         for record in plan["records"]:
             if (record["disposition"] == "accepted" and record["member_path"] in complete
                     and (values := checks.get((record["member_path"], record["source_row"])))):
-                _keep_instruction_evidence(record["details"], values)
+                _keep_instruction_evidence(record["details"], _as_told(values) if _turned_by_user(record["details"]) else values)
     plan[NUMBER_MEMBERS] = sorted(complete)
     plan[NUMBER_CELLS] = read
 
@@ -4608,7 +4622,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         record = collision_records.get(pos)
         if not instructions or not record:
             return ()
-        return instruction_evidence(actual.get((record.member, record.number)), record.member) or ()
+        values = instruction_evidence(actual.get((record.member, record.number)), record.member) or ()
+        return _as_told(values) if record.turned else values
 
     def registered_evidence(entry):
         # v27 combined bank headings. For a new comparison use the verified
