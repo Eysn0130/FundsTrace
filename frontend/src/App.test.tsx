@@ -493,6 +493,7 @@ describe('FundsTrace case workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建案件' }));
     await screen.findByText(/无法确认案件是否已创建/);
     const dialog = screen.getByRole('dialog', { name: '新建案件' });
+    expect(document.activeElement).toBe(screen.getByLabelText('案件名称'));
     fireEvent.submit(dialog.querySelector('form')!);
     expect(api.createCase).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: '核对案件列表' }));
