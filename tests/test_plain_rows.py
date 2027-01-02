@@ -111,6 +111,19 @@ def test_sums_keep_two_decimals_however_they_are_written(read, amount, balance):
     read(rows)
 
 
+def test_what_the_first_rows_have_alike_is_not_taken_for_a_constant(read):
+    """Forty payments of one minute to one party teach nothing about another day, hour, party or amount."""
+    for make, headers in ((ledger, HEADERS), (common, COMMON)):
+        rows = make()
+        for row in rows[:40]:
+            for at, name in enumerate(headers):
+                if name not in {"交易流水号", "交易后余额", "凭证号"}:
+                    row[at] = rows[0][at]
+        rows[120][headers.index("交易时间" if headers is HEADERS else "交易日期")] = "2032-04-05 21:22:23"[:19 if headers is HEADERS else 10]
+        assert read(rows, headers, modes=("check", "1")) > ROWS / 2
+        workbooks(read, workbook(rows, headers))
+
+
 def test_a_balance_that_equals_the_amount(read):
     rows = ledger()
     rows[90][BALANCE] = rows[90][AMOUNT]

@@ -5,7 +5,8 @@ their time, amount, balance, numbers, remark and the other party: no rule answer
 each row gets a *kind*: its cells as they stand, except that these free cells enter only by how they are written
 (``Form``). The first rows of a kind are read in full, and ``_Kind`` learns from them which parts of a result are the
 same for the whole kind and which repeat a free cell. A part two explanations still fit is settled by the next row
-where they differ, and that row is read in full. The rules that take a word from a remark or a name are asked of each
+where they differ, and that row is read in full; so is the first row that differs in a cell, a year, a month, a day or an
+hour in which all rows before it were alike. The rules that take a word from a remark or a name are asked of each
 new text (``_Kind.worded``). The checks between neighbouring rows stay with the row loop.
 
 FUNDS_TRACE_PLAIN_ROWS: 0 reads every row in full; check fills in and reads in full, and stops at the first difference.
@@ -164,7 +165,8 @@ class Form:
         return value, (found[1], "," in text, len(found[2] or ""), value == 0)
 
     def read(self, row):
-        """(the kind, the values of the free cells, the texts they may be repeated as) of a plain row, else None."""
+        """(the kind, the values of the free cells, the texts they may be repeated as, the parts that may differ) of a plain row,
+        else None."""
         if type(row) is not list or len(row) != self.width:
             return None
         line, one, typed = list(row), self.one, None
@@ -223,8 +225,10 @@ class Form:
             said.append(text)
             line[at] = True
             shown.append(text)
-        shown.append("；".join(dict.fromkeys(filter(None, (row[at] for at in self.remarks)))))
-        return (tuple(line), typed), (stamp, amount, balance), shown
+        shown += "；".join(dict.fromkeys(filter(None, (row[at] for at in self.remarks)))), stamp.date().isoformat()
+        other = row[one["counter_account"]] if "counter_account" in one else ""
+        return (tuple(line), typed), (stamp, amount, balance), shown, (
+            stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute, stamp.second, other[:6], *shown)
 
     def _typed(self, row):
         """(the texts of a workbook's cells, the cells as they belong to the kind, their types and number formats)."""
@@ -339,7 +343,7 @@ class _Kind:
 
     def learn(self, table, read, candidates, options, row, index, result, details, fact, identity):
         """Take in a row the full reader read. ValueError where it does not fit the rows before it."""
-        _key, (stamp, amount, balance), shown = read
+        _key, (stamp, amount, balance), shown, differs = read
         fields = {name: value for name, value in result.items() if name not in _PRIVATE}
         if (tuple(result) != self.names or tuple(details) != self.labels or result.keys() - fields.keys() != _PRIVATE or identity != self.identity
                 or type(result["amount"]) is not Decimal or repr((result["trade_time"], result["amount"], result["balance"])) != repr((stamp, amount, balance))
@@ -357,6 +361,9 @@ class _Kind:
         made = self.worded(table, row, fields, candidates, options, details, fact)
         if made is None or (made := self.facts(made, index, row, fields)) != fact or list(made) != list(fact):
             raise ValueError("fact")
+        # A text that two rows of one day share may repeat that day. So each part of a row must have differed among the rows
+        # read in full before it may differ in a row that is filled in.
+        self.alike = dict(enumerate(differs)) if not self.seen else {at: part for at, part in self.alike.items() if differs[at] == part}
         self.seen += 1
 
     def worded(self, table, row, fields, candidates, options, details, like):
@@ -393,7 +400,9 @@ class _Kind:
         """(the result, the details, the facts) as the full reader writes them, or None: read in full."""
         if self.seen < SAMPLES:
             return None
-        _key, (stamp, amount, balance), shown = read
+        _key, (stamp, amount, balance), shown, differs = read
+        if any(differs[at] != part for at, part in self.alike.items()):
+            return None
         quoted = [json.dumps(text, ensure_ascii=False) for text in shown]
         written = {}
         for name, text in self.texts.items():
