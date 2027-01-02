@@ -265,20 +265,20 @@ def test_a_remark_beside_a_column_that_says_whether_it_is_a_reversal(read, says,
     read(rows, [*HEADERS, "是否冲正"])
 
 
-ANEW = {"id", "case_id", "batch_id", "created_at"}
+# What two imports never share, the switch apart: row numbers, moments, and digests and names made from them.
+ANEW = {"id", "case_id", "batch_id", "batch_no", "flow_id", "created_at", "updated_at", "expires_at", "imported_at", "revision",
+        "inputs", "outputs", "material_name", "sources_json"}
 
 
-def stored_rows(case):
-    """Every column kept of a case: {(table, column): its values in the order of all columns}; random numbers are blanked."""
+def stored_rows(case, import_id):
+    """Every row kept of a case, table by table: {table: [{column: text}]}; the import's own random number is blanked."""
     kept = {}
     for table in db.q_raw("""select table_name as name, list(column_name order by column_index) as columns from duckdb_columns()
                              where not internal and schema_name='main' group by 1 order by 1"""):
-        if "case_id" not in table["columns"]:
-            continue
-        wanted = ",".join(f'cast("{name}" as varchar) "{name}"' for name in table["columns"])
-        found = [{name: re.sub("(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", "#", str(value)) for name, value in row.items()}
-                 for row in db.q_raw(f"select {wanted} from {table['name']} where case_id=? order by all", [int(case)])]
-        kept.update({(table["name"], name): sorted(row[name] for row in found) for name in table["columns"]})
+        if "case_id" in table["columns"]:
+            wanted = ",".join(f'cast("{name}" as varchar) "{name}"' for name in table["columns"])
+            kept[table["name"]] = [{name: re.sub('"(batch_id|_committed_at)":"[^"]*"', "", str(value)).replace(import_id, "#") for name, value in row.items()} for row in
+                                   db.q_raw(f"select {wanted} from {table['name']} where case_id=? order by all", [int(case)])]
     return kept
 
 
@@ -290,11 +290,12 @@ def test_an_upload_fills_rows_in_and_stores_the_same(client, make_case, monkeypa
     monkeypatch.setenv("FUNDS_TRACE_READERS", "0")
     rows, stored = make(), []
     rows[90][headers.index("摘要")] = "冲正"
+    raw = package(rows, headers)
     for mode in ("0", "0", "1"):
         monkeypatch.setenv("FUNDS_TRACE_PLAIN_ROWS", mode)
         made.clear()
         case = make_case(f"SYN {len(stored)}")
-        view = client.post("/api/import/preview", params={"case_id": case}, files={"file": ("合成.zip", package(rows, headers), "application/zip")})
+        view = client.post("/api/import/preview", params={"case_id": case}, files={"file": ("合成.zip", raw, "application/zip")})
         assert view.status_code == 200, view.text
         assert sum(kinds.filled for kinds in made) > (ROWS / 2 if mode == "1" else -1)
         view = view.json()
@@ -306,14 +307,14 @@ def test_an_upload_fills_rows_in_and_stores_the_same(client, make_case, monkeypa
                 break
             time.sleep(.1)
         assert now["stage"] == "done"
-        stored.append(stored_rows(case))
+        stored.append(stored_rows(case, view["import_id"]))
     first, again, filled = stored
-    assert len(first["flows", "amount"]) > ROWS - 10
-    # Row numbers, moments and digests over them differ between two imports with the switch off too.
-    anew = {place for place in first if first[place] != again[place]}
-    assert not {place for place in anew if place[0] in {"flows", "import_records"} and place[1] not in ANEW}, anew
-    assert {place: [pair for pair in zip(again[place], filled[place]) if pair[0] != pair[1]][:2] for place in first.keys() - anew
-            if again[place] != filled[place]} == {}
+    assert len(first["flows"]) > ROWS - 10
+    for other in (again, filled):  # The first pair shows that nothing else differs with the switch off.
+        whole = [{table: sorted(tuple(item for item in row.items() if item[0] not in ANEW) for row in rows) for table, rows in run.items()}
+                 for run in (first, other)]
+        assert {table: [pair for pair in zip(rows, whole[1][table]) if pair[0] != pair[1]][:2] or len(rows)
+                for table, rows in whole[0].items() if rows != whole[1][table]} == {}
 
 
 @pytest.mark.parametrize("line", ["港币流水", "原币：美元", "（美元）", "(USD)", "【日元】", "以上为美元交易", "人民币流水"])
@@ -368,6 +369,16 @@ def test_what_a_cell_says_of_the_posting(read, heading, text):
         rows[at][-1] = text
     read(rows, [*HEADERS, heading])
     read([*rows[:100], ["以上交易均未入账"], *rows[100:]], [*HEADERS, heading])
+
+
+@pytest.mark.parametrize("above", [True, False])
+def test_rows_that_differ_from_a_line_about_all_postings(read, above):
+    """Every row says 成功 and one line says that nothing was booked: only what each row handed over keeps all of them open."""
+    rows, line = [[*row, "成功"] for row in ledger()], "本表交易未入账"
+    if above:
+        assert read(rows, [*HEADERS, "交易状态"], [[line]]) > ROWS / 2
+    else:
+        assert read([*rows[:100], [line] + [""] * len(HEADERS), *rows[100:]], [*HEADERS, "交易状态"]) > ROWS / 2
 
 
 @pytest.mark.parametrize("line", ["营业机构：花呗", "本流水由系统自动生成", "本明细仅供参考", "流水到此结束", "以上为全部明细", "合计"])
