@@ -51,7 +51,10 @@ _SIDES_SQL = f"""select id,{_NAME_ONLY['payer']},{_NAME_ONLY['payee']},self_acco
     from effective_flows where case_id={case}""") + ")"
 _CARDS_SQL = "select id,self_source_card,payer_bank,payee_bank from effective_flows where case_id={case}"
 _WRITTEN_SQL = """select id,coalesce(trade_time,trade_time_utc) "time",trade_time_utc utc_time,amount,balance,currency,self_account own_account,
-    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,summary,channel,trade_no,trade_time from flows where case_id={case}"""
+    self_name own_name,payer_account,payer_name,payer_bank,payee_account,payee_name,payee_bank,
+    summary,remark,channel,trade_no,trade_time
+    from flows left join (select flow_id,string_agg(remark,'；' order by remark) remark from flow_remarks where case_id={case} group by flow_id) on flow_id=id
+    where case_id={case}"""
 # Reuse the product's per-observation fact partition: only records in an event, a fold or a pending link come out of
 # it, every other one is a payment of its own.
 _FACTS_SQL = funds_projection.cte("select case_id,id,amount,currency,balance from flows where case_id={case}", unique=True, totals=True) + (
@@ -120,7 +123,7 @@ _LEDGER_SQL = """insert into ledger_rows by name select c.source_id,c.record_no,
     case when k.pays then case when k.payee_booked then w.payee_account end
         when k.gets then case when k.payer_booked then w.payer_account end end peer_account,
     case when k.own_transfer is not null then '本人账户内划转' when k.pays then w.payee_name when k.gets then w.payer_name end peer_name,
-    w.summary,w.channel,w.trade_no,w.utc_time,
+    w.summary,w.remark,w.channel,w.trade_no,w.utc_time,
     case when m.status='conflict' then null when f.fact_event_id is not null then 'event:'||e.member_no
          else 'flow:'||coalesce(f.fact_rep_id,k.id) end fact_key,
     case when m.status is distinct from 'conflict' then case when f.id is null then w.amount else f.fact_amount end end fact_amount,
@@ -213,7 +216,7 @@ _SCHEMA = {
         payer_account varchar, payer_name varchar, payer_bank varchar, payer_bank_basis varchar,
         payee_account varchar, payee_name varchar, payee_bank varchar, payee_bank_basis varchar,
         peer_account varchar, peer_name varchar,
-        summary varchar, channel varchar, trade_no varchar,
+        summary varchar, remark varchar, channel varchar, trade_no varchar,
         utc_time timestamp, fact_key varchar, fact_amount decimal(18,2), fact_currency varchar,
         event_status varchar, event_reason varchar, primary key (source_id, record_no))""",
     "source_records": """create table source_records (
@@ -238,7 +241,7 @@ DESCRIPTIONS = {
         "payer_bank": "付款方开户行，原件所写，没写才由账户资料补", "payer_bank_basis": "原件没写付款方开户行时记“由账户资料补”，否则为空", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
         "payee_bank": "收款方开户行，原件所写，没写才由账户资料补", "payee_bank_basis": "原件没写收款方开户行时记“由账户资料补”，否则为空",
         "peer_account": "对方账号，出取收款方、入取付款方。几份原件写的对方不一致时为空", "peer_name": "对方户名，取法同上",
-        "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
+        "summary": "摘要", "remark": "原件另有的备注栏，前面是原表头，没有为空", "channel": "渠道", "trade_no": "交易流水号",
         "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
         "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",
         "event_status": "事件判定，多数为空，conflict 为冲突。剔除冲突写 fact_key IS NOT NULL，这不等于去重", "event_reason": "判定原因码"}),

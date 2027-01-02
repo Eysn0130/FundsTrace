@@ -604,10 +604,18 @@ def test_a_break_on_one_page_explains_no_subtotal_of_another():
 
 def test_a_break_on_a_row_that_is_no_payment_is_told_beside_it():
     items = chained([5000, -3000, 0, -2000, 0, 7700, -900])
-    ledger, rows = signed_book([item for index, item in enumerate(items) if index != 3])
+    kept = [item for index, item in enumerate(items) if index != 3]
+    ledger, rows = signed_book(kept)
     plan = plan_of(ledger.raw(rows))
-    counted, _waiting = broken_at(plan)
-    assert len(flows(plan)) == 4 and len(counted) == 1 and "第 1 页第 4 笔与上一笔的余额相差 20.00" in counted[0]
+    counted = broken_at(plan)[0]
+    waiting = [record["details"]["reason"] for record in plan["records"] if record["disposition"] == "unresolved"]
+    # A zero beside a balance that moved is no row to pass over: it waits itself, and says so on its own line.
+    assert len(flows(plan)) == 4 and not counted and len(waiting) == 1 and "第 1 页第 4 笔与上一笔的余额相差 20.00" in waiting[0]
+    # One the bank calls failed is no payment: the break is told on the counted row beside it.
+    ledger, rows = signed_book(kept, extra=("交易状态", ["成功", "成功", "成功", "失败", "成功", "成功"]))
+    plan = plan_of(ledger.raw(rows))
+    counted, waiting = broken_at(plan)
+    assert len(flows(plan)) == 4 and not waiting and len(counted) == 1 and "第 1 页第 4 笔与上一笔的余额相差 20.00" in counted[0]
 
 
 def test_a_side_only_the_balance_tells_waits_at_a_break():

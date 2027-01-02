@@ -1804,6 +1804,22 @@
             ],
             "title": "Material Group Id"
           },
+          "member_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MemberMapping"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Mappings"
+          },
           "mode": {
             "enum": [
               "A",
@@ -3028,6 +3044,11 @@
               }
             ],
             "title": "Source Record No"
+          },
+          "source_remarks": {
+            "default": "",
+            "title": "Source Remarks",
+            "type": "string"
           },
           "source_row": {
             "anyOf": [
@@ -9718,6 +9739,22 @@
             ],
             "title": "Material Group Id"
           },
+          "member_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MemberMapping"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Mappings"
+          },
           "mode": {
             "enum": [
               "A",
@@ -11079,6 +11116,47 @@
         "title": "MainAccountBasis",
         "type": "object"
       },
+      "MemberMapping": {
+        "additionalProperties": false,
+        "description": "The columns the user chose for one file of an archive, as the whole mapping of that file alone; a null\nmapping returns it to the automatic reading. Files not named keep what was chosen for them before.",
+        "properties": {
+          "mapping": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapping"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "A",
+              "B"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "mode",
+          "mapping"
+        ],
+        "title": "MemberMapping",
+        "type": "object"
+      },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
         "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
@@ -12075,6 +12153,22 @@
             },
             "title": "Mapping",
             "type": "object"
+          },
+          "member_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MemberMapping"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Mappings"
           },
           "mode": {
             "enum": [

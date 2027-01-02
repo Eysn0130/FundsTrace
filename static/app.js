@@ -114,6 +114,8 @@ function certainHtml(certainty, count, totals, fallback) {
 function fmtTime(s) { return s ? String(s).replace('T', ' ') : ''; }   // 保留来源小数秒
 // 一笔的交易时间。没有时区的零点只证明到日（FundsTime.day，与 time_precision.day_only 同一口径）。
 const CLOCK_UNPROVED = '时刻未证';
+// The summary, then what the original writes in a remark column of its own (备注：…).
+const flowSummary = row => [row.summary, row.source_remarks].filter(Boolean).join('；');
 function fmtTradeTime(row) { const day = FundsTime.day(row); return day ? `${day} ${CLOCK_UNPROVED}` : fmtTime(row?.trade_time); }
 // 操作时间（非交易时间）：服务按 UTC 记的，按本机时区显示。
 function fmtLocalStamp(utc, seconds = true) {
@@ -917,7 +919,7 @@ function renderFlows(rows) {
       <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
       <td title="${esc([r.payee_name,r.payee_display_account || r.payee_account].filter(Boolean).join('\n'))}">${partyCell(r.payee_name, r.payee_display_account || r.payee_account)}</td>
       <td class="amt">${r.undecided ? '<i class="undecided-dot" role="img" aria-label="待认定" title="待认定"></i>' : ''}<span class="flow-amount-value">${moneyHtml(r.amount, r.currency)}</span>${r.source_ledger ? sourceLedgerHtml(r) : ''}</td>
-      <td class="sum" title="${esc(r.summary)}"><span class="flow-summary">${esc(r.summary || '')}</span></td>
+      <td class="sum" title="${esc(flowSummary(r))}"><span class="flow-summary">${esc(flowSummary(r))}</span></td>
       <td class="acts"><span class="flow-row-actions">
         <button class="btn tiny${flowObservationIds(r).some(id => tracked.has(String(id))) ? '' : ' primary'} act-track">${flowObservationIds(r).some(id => tracked.has(String(id))) ? '移出' : '上图'}</button>
         ${'payer_account' in r && 'payee_account' in r && !r.payer_account && !r.payee_account && r.own_transfer !== 'unknown'
@@ -7150,7 +7152,7 @@ function renderEdgeTraceRows(workspace, rows) {
       `${esc(row.payer_name || '未提供户名')}<span class="mono">${esc(row.payer_display_account || row.payer_account || '—')}</span>`,
       `${esc(row.payee_name || '未提供户名')}<span class="mono">${esc(row.payee_display_account || row.payee_account || '—')}</span>`,
       moneyHtml(row.amount, row.currency),
-      esc(row.summary || '—') + (row.source_ledger ? '<span class="source-ledger-note">来源记账资金影响未确定或已抵销，不能追踪资金。</span>' : ''),
+      esc(flowSummary(row) || '—') + (row.source_ledger ? '<span class="source-ledger-note">来源记账资金影响未确定或已抵销，不能追踪资金。</span>' : ''),
     ];
     for (const [index, html] of cells.entries()) {
       const td = document.createElement('td'); td.innerHTML = html;
@@ -7340,7 +7342,7 @@ function renderEdgeRows(workspace) {
     return `<tr data-flow-id="${id}"${foldedRow(flow) ? ' class="mirror-folded"' : ''}>
       <td class="edge-time"><time>${esc(date || '—')}<span>${esc(clock.join(' '))}</span></time></td>
       <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td>
-      <td class="edge-summary">${pending ? '<strong>待核</strong> ' : ''}${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}<span>${esc(flow.summary || '—')}</span>
+      <td class="edge-summary">${pending ? '<strong>待核</strong> ' : ''}${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}<span>${esc(flowSummary(flow) || '—')}</span>
         ${note ? `<span class="edge-row-names">${esc(note.slice(1))}</span>` : ''}</td>
       <td class="edge-row-actions"><div class="edge-actions">
         <button type="button" class="btn small edge-original" data-id="${id}" aria-haspopup="dialog" aria-label="展开核对流水 ${id} 的原行${count > 1 ? `，${count} 条观察` : ''}"><img class="ui-icon" src="/static/ui-icons/list.svg" alt="">展开核对${count > 1 ? `（${count} 条）` : ''}</button>

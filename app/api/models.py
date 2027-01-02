@@ -299,6 +299,8 @@ class PreviewFlow(ContractModel):
 class Flow(PreviewFlow):
     # Whether it and another payment may be one, or its own row asks something: the question is open.
     undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
+    # What its originals write in a remark column beside the summary, each under its heading (备注：…).
+    source_remarks: str = Field(default="", exclude_if=lambda text: not text)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
@@ -1038,6 +1040,14 @@ class PartyColumn(ContractModel):
     use: Literal["account", "name", "both", "none"]
 
 
+class MemberMapping(ContractModel):
+    """The columns the user chose for one file of an archive, as the whole mapping of that file alone; a null
+    mapping returns it to the automatic reading. Files not named keep what was chosen for them before."""
+    member_path: ReadyMember
+    mode: Literal["A", "B"]
+    mapping: dict[str, str] | None
+
+
 class RowDirection(ContractModel):
     """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
     member_path: ReadyMember
@@ -1120,6 +1130,8 @@ class RepreviewRequest(ContractModel):
     direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
     # Repreview only: every open column the user has explained, so that leaving one out withdraws it.
     party_columns: list[PartyColumn] | None = Field(default=None, max_length=64)
+    # Repreview only: the columns chosen for single files of an archive.
+    member_mappings: list[MemberMapping] | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
