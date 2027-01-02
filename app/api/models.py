@@ -133,7 +133,9 @@ class ImportCoverage(ContractModel):
     non_monetary_records: int
     cancelled_records: int = 0
     excluded_flows: int = 0
-    # Rows whose original says the payment did not go through.
+    # Rows of the files that stand: the halves of reversal pairs found from the rows themselves, beside those
+    # ``cancelled_records`` holds by a cancellation reference, and payments whose original says they did not go through.
+    reversed_records: int = Field(default=0, exclude_if=lambda count: not count)
     failed_records: int = Field(default=0, exclude_if=lambda count: not count)
     # Files and sheets that were not read. Each of ``unread_file_records``, counted in unresolved_records, stands for a whole one.
     unread_files: int = Field(default=0, exclude_if=lambda count: not count)

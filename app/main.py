@@ -3842,7 +3842,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 *((name, coverage[key]) for name, key in (("未导入的文件数", "unread_files"), ("未导入的工作表数", "unread_sheets")) if coverage.get(key)),
                 ("资金效果未确定记录数", coverage["unresolved_records"] - coverage.get("unread_file_records", 0)),
                 ("非资金事件记录数", coverage["non_monetary_records"]),
-                ("已匹配冲正撤销记录数", coverage.get("cancelled_records", 0)),
+                ("已匹配冲正撤销记录数", coverage.get("cancelled_records", 0) + coverage.get("reversed_records", 0)),
                 ("来源标记未成功的记录数", coverage.get("failed_records", 0)),
                 ("保留原始流水中退出分析的笔数", coverage.get("excluded_flows", 0)),
                 ("已导入来源资金语义是否完整", "是" if coverage["financial_interpretation_complete"] else "否"),

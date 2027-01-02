@@ -37,7 +37,8 @@ def reported(client, case):
     book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case}).raise_for_status().content))
     notes = dict(book["统计口径"].iter_rows(min_row=2, values_only=True))
     report = client.post("/api/analysis/report", json={"case_id": case, "params": {"algorithms": ["cycles"]}}).raise_for_status().text
-    back, failed = coverage["cancelled_records"], coverage.get("failed_records", 0)
+    assert coverage["cancelled_records"] == 0  # Only a cancellation reference gives these.
+    back, failed = coverage.get("reversed_records", 0), coverage.get("failed_records", 0)
     assert (notes["已匹配冲正撤销记录数"], notes["来源标记未成功的记录数"]) == (back, failed)
     assert f"已匹配冲正／撤销记录 {back} 条，来源标记未成功 {failed} 条" in report
     assert notes["保留原始流水中退出分析的笔数"] == coverage["excluded_flows"]
@@ -48,6 +49,12 @@ def test_a_reversal_pair_and_a_failed_payment_of_one_file_are_reported(client, m
     case = make_case("SYN left out")
     register(client, case, ("a.csv", table(FIRST, PAID, BACK, FAILED, LAST)))
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2
+    assert reported(client, case) == (2, 1, 0)
+    # Printed once more, each row is still one. Of a withdrawn file nothing is left out of the case.
+    again = register(client, case, ("b.csv", table(FIRST, PAID, BACK, FAILED, LAST)))
+    assert reported(client, case) == (2, 1, 0)
+    register(client, case, ("c.csv", table(line("2026-03-01 08:00:00", OTHER, "贷", "5.00", "805.00", "AX83921777"))))
+    withdraw(client, case, again)
     assert reported(client, case) == (2, 1, 0)
 
 
@@ -73,7 +80,8 @@ def test_a_second_upload_that_is_withdrawn_leaves_the_pair_reported(client, make
 def test_a_pair_another_file_opens_again_is_not_reported(client, make_case):
     case, rows = make_case("SYN pair opened again"), shared_support.ledger()
     shared_support.upload(client, case, rows, "SR")
-    assert client.get(f"/api/v1/cases/{case}/stats").json()["import_coverage"]["cancelled_records"] == 2
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["import_coverage"]["reversed_records"] == 2
+    withdraw(client, case, shared_support.upload(client, case, rows, "SR"))
     shared_support.upload(client, case, rows, "PR")
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 3
     assert reported(client, case) == (0, 0, 0)

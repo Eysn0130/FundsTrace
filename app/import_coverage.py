@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from . import db, table_amount_sign, table_import, table_archive, table_cancellation_links, table_status
+from . import db, table_import, table_archive, table_cancellation_links
 
 
 def _table_cancellation_conflicts(case_id):
@@ -131,16 +131,6 @@ def _header_resolution_pairs(case_id):
 _SHEET = r"regexp_matches(m.member_path,'(^|/)worksheets/[0-9]{4}$')"
 
 
-# Why a row that is a statement's own is no payment to count. ``cancelled`` stays what a cancellation proof wrote.
-# The pair one file showed may have been opened again by another file: its rows then count as any.
-_PAIRED = f"r.disposition='non_transaction' and r.reason_code='{table_amount_sign.PAIRED}'"
-_LEFT_OUT = f"""case when x.record_no is not null and r.disposition in ('imported','duplicate') then 'taken_back'
-                when {_PAIRED} then case when again.record_no is null then 'taken_back' else 'imported' end
-                when r.disposition='non_transaction' and r.reason_code='failed_transaction' then 'failed'
-                when r.disposition='non_transaction' and r.reason_code in ('{table_status.LIMIT_CHANGE}','{table_status.INSTRUCTION}') then 'non_monetary'
-                else r.disposition end"""
-
-
 def _unread(records, attachment):
     """2 for the one record that stands for a file that could not be read, 1 for a row of a table under unknown headings."""
     return (f"case when {records}.disposition<>'unresolved' then 0 when {attachment} then 2 "
@@ -160,6 +150,45 @@ def unread_by_batch(case_id):
           count(*) filter (where u.reason in ('{table_archive.UNREADABLE_REASON}','unsupported_attachment','non_business_attachment')) kept
         from unread u join import_source_operations o on o.case_id=? and o.source_id=u.source_id and o.active
         group by o.batch_id""", [case_id] * 2)}
+
+
+def _left_out(case_id):
+    """How many printed rows of the files that stand are no payment now: (the halves of a reversal pair, payments the
+    original says failed), beside the rows a cancellation reference settles. One row printed again in an equal file is one.
+
+    The pair one file showed may have been opened again by another: a row that counts is not left out. Few rows are
+    asked for, and the flows of those alone: a large case cannot hold its effective view beside its journal."""
+    from . import table_amount_sign
+    standing = """from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+        where r.case_id=? and coalesce(o.active,true)"""
+    paired = f"r.disposition='non_transaction' and r.reason_code='{table_amount_sign.PAIRED}'"
+
+    def count(opened):
+        return db.q_raw(f"""with halves as (
+            select r.source_id,r.record_no,r.member_path,r.source_row,f.flow_id
+            {standing.replace("where", "left join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no where")}
+              and {paired}
+        ), rows as (
+            select source_id,member_path,source_row,false failed from halves group by all
+              having not coalesce(bool_or(flow_id in (select unnest(?::bigint[]))),false)
+            union select r.source_id,r.member_path,r.source_row,false {standing}
+              and exists (select 1 from case_reversals x where x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no and x.paired)
+            union all select r.source_id,r.member_path,r.source_row,true {standing}
+              and r.disposition='non_transaction' and r.reason_code='failed_transaction'
+            union all select r.source_id,r.member_path,r.source_row,null {standing} and r.disposition='cancelled'
+        ), places as (
+            select r.member_path,r.source_row,coalesce(m.sha256,r.source_id) content,bool_or(r.failed is null) referred,
+              coalesce(bool_or(r.failed),false) failed
+            from rows r left join import_members m on m.case_id=? and m.source_id=r.source_id and m.member_path=r.member_path group by all
+        ) select count(*) filter (where not referred and not failed) paired,count(*) filter (where not referred and failed) failed,
+            (select list(distinct flow_id) filter (where flow_id is not null) from halves) held from places""",
+                        [case_id, opened, case_id, case_id, case_id, case_id])[0]
+
+    found = count([])
+    if not found["held"]:
+        return found
+    counted = db.q_raw("select id from case_source_effective_flows(?) where id in (select unnest(?::bigint[]))", [case_id, found["held"]])
+    return count([row["id"] for row in counted]) if counted else found
 
 
 def import_coverage(case_id, *, known_excluded=None):
@@ -428,13 +457,8 @@ def import_coverage(case_id, *, known_excluded=None):
                 json_extract_string(try_cast(r.details_json as json),'$.validation_basis') validation_basis
               from import_records r semi join sources s on s.source_id=r.source_id
               where r.case_id=? and r.disposition='unresolved'
-            ), opened_again as materialized (
-              select distinct r.source_id,r.record_no from import_records r join flow_sources f
-                on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
-              semi join source_effective_flows e on e.case_id=f.case_id and e.id=f.flow_id
-              where r.case_id=? and {_PAIRED}
             ), source_classifications as (
-              select p.place,r.source_row,r.record_no,r.source_id,{_LEFT_OUT} disposition,s.standing,x.record_no is not null paired,
+              select p.place,r.source_row,r.record_no,r.source_id,r.disposition,s.standing,
                 {_unread('r', 'p.attachment')} as unread,
                 case when s.parser_version in ('funds-trace-bank-feedback-v1',
                                                   'funds-trace-bank-feedback-v2',
@@ -457,11 +481,9 @@ def import_coverage(case_id, *, known_excluded=None):
               join sources s on s.source_id=r.source_id
               join places p on p.source_id=r.source_id and p.member_path=r.member_path
               left join unresolved u on u.source_id=r.source_id and u.record_no=r.record_no
-              left join case_reversals x on x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no and x.paired
-              left join opened_again again on again.source_id=r.source_id and again.record_no=r.record_no
               where r.case_id=?
             ), classified as (
-              select r.place,r.source_row,r.record_no,r.standing,r.unread,r.paired,
+              select r.place,r.source_row,r.record_no,r.standing,r.unread,
                 case when n.record_no is not null then 'resolved_cancellation' else r.disposition end disposition,
                 case when r.direct_conflict=1 or r.header_conflict=1 and h.record_no is null
                           or c.source_row is not null then 1 else 0 end row_conflict
@@ -470,8 +492,7 @@ def import_coverage(case_id, *, known_excluded=None):
               left join resolved h on h.source_id=r.source_id and h.record_no=r.record_no
               left join a02_resolved_negative n on n.case_id=? and n.source_id=r.source_id and n.record_no=r.record_no
             ), assessed as (
-              select max(row_conflict) identity_conflict,-- The pair of a source that stands decides, also beside a later upload of the row that was withdrawn.
-                case when bool_or(paired) then 'taken_back' else arg_min(disposition,(standing,record_no)) end disposition,min(standing) standing,
+              select max(row_conflict) identity_conflict,arg_min(disposition,(standing,record_no)) disposition,min(standing) standing,
                 place,arg_min(unread,(standing,record_no)) unread
               from classified group by place,source_row
             ), evaluations as (
@@ -489,17 +510,16 @@ def import_coverage(case_id, *, known_excluded=None):
                    count(*) filter (where not unsupported_rule and identity_conflict=0
                                           and disposition='non_monetary') non_monetary_records,
                    count(*) filter (where not unsupported_rule and identity_conflict=0
-                                          and disposition in ('cancelled','taken_back')) cancelled_records,
-                   count(*) filter (where not unsupported_rule and identity_conflict=0 and disposition='failed') failed_records,
+                                          and disposition='cancelled') cancelled_records,
                    count(*) filter (where unread=2) unread_file_records,
                    (select count(*) from missing where not sheet) unread_files,(select count(*) from missing where sheet) unread_sheets,
                    ? excluded_flows
             from evaluations
         """, [case_id] + [value for key in conflicts for value in key] + [value for key in resolution_pairs for value in key]
-              + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, case_id, table_import.ROLE_CONFLICT_BASIS,
+              + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, table_import.ROLE_CONFLICT_BASIS,
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
               table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, excluded])[0]
-    from . import source_ledger
+    from . import source_ledger, table_amount_sign
     with db.read_lock():
         # Counted apart: beside the classified records, the projected flows of a large case exceed its budget.
         excluded = source_ledger.excluded_count(case_id) if known_excluded is None else known_excluded
@@ -516,6 +536,7 @@ def import_coverage(case_id, *, known_excluded=None):
                 where r.case_id=? and coalesce(o.active,true) and contains(r.details_json,?)
                   and r.source_id not in (select import_id from import_sessions where case_id=? and import_id is not null)) beside""",
             [case_id, case_id, case_id, table_amount_sign.OTHER_TABLE_REASON, case_id])[0]
+        left_out = _left_out(case_id)
         if row["table_proofs"]:
             conflicts = _table_cancellation_conflicts(case_id)
             if conflicts:
@@ -524,7 +545,7 @@ def import_coverage(case_id, *, known_excluded=None):
             "unresolved_records": row["unresolved_records"],
             "non_monetary_records": row["non_monetary_records"],
             "cancelled_records": row["cancelled_records"], "excluded_flows": row["excluded_flows"],
-            **({"failed_records": row["failed_records"]} if row["failed_records"] else {}),
+            **{key: count for key, count in (("reversed_records", left_out["paired"]), ("failed_records", left_out["failed"])) if count},
             # Files and sheets that were not read; a file kept as one unresolved record is among those too.
             **{key: row[key] for key in ("unread_files", "unread_sheets", "unread_file_records") if row[key]},
             "financial_interpretation_complete": row["unresolved_records"] == 0 and apart["event_conflicts"] == 0 and not apart["beside"]}

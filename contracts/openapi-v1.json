@@ -4463,6 +4463,11 @@
             "title": "Non Monetary Records",
             "type": "integer"
           },
+          "reversed_records": {
+            "default": 0,
+            "title": "Reversed Records",
+            "type": "integer"
+          },
           "scope": {
             "const": "source_reported_flows",
             "title": "Scope",
