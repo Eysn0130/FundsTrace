@@ -18,7 +18,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, disk_space, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, disk_space, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_other_clocks, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -530,6 +530,14 @@ def _content_digest(meta, digests):
 
 def _invalid(message):
     raise HTTPException(400, f"案件包无效：{message}")
+
+
+def _proves_clock(details, stamp):
+    """Whether a record's own table proves this clock of its flow (table_other_clocks)."""
+    try:
+        return table_other_clocks.proved(json.loads(details)) == stamp
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 def _package_layers(meta, names, mirror_members, same_side_members, trace_members=frozenset()):
@@ -1555,6 +1563,10 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
         "select flow_id from flow_sources group by flow_id having bool_and(disposition='duplicate')").fetchall()}
     flow_fields = tuple(field.strip() for field in ZONED_FLOW_COLS.split(",")
                         if field.strip() not in ("id", "batch_id"))
+    # The flows whose clock a linked table proves: a record may hold such a flow at its day.
+    clocked = {flow: stamp for flow, stamp, details in check.execute("""select f.flow_id,v.trade_time,r.details_json from import_records r
+            join flow_sources f on f.source_id=r.source_id and f.source_row=r.record_no join flows v on v.id=f.flow_id
+            where contains(r.details_json,?)""", [table_other_clocks.BASIS]).fetchall() if _proves_clock(details, stamp)}
     batches = _ordered_records(check, """select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,
             r.disposition,r.reason_code,r.details_json,f.disposition,f.flow_id,"""
             + ",".join(f"v.{field}" for field in flow_fields) + """
@@ -1654,6 +1666,11 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
             if not isinstance(details_json, str) or len(details_json.encode("utf-8")) > (source_ledger.MAX_BYTES + 8192 if ledger_rule else 8192):
                 _invalid("自动表格语义元数据过大或无效")
             details = json.loads(details_json)
+            if flow_id in clocked and isinstance(details, dict):
+                # The record joined the payment, or wrote it, while it stood at its day alone.
+                dated = {**dict(zip(flow_fields, facts)), "trade_time": datetime.datetime.combine(clocked[flow_id].date(), datetime.time.min)}
+                if import_validation.duplicate_digest_matches(details.get("flow_sha256"), dated, import_validation.stated_trade_numbers(details)):
+                    facts[flow_fields.index("trade_time")] = dated["trade_time"]
             replay = None
             # Withdrawing a reopened observation retires its link just
             # like any other. Check the unchanged historical pair below.
