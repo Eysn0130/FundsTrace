@@ -2763,6 +2763,19 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
     if not found:
         return set(), set(), {}
     beside, joined = defaultdict(set), _Classes()
+    # What the ledger comparison joined belongs together here too: a print it holds may stand in the file of the next.
+    legs = defaultdict(set)
+    for row in db.q_raw("""select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null
+            and leg in (select leg from standing_ledger_leg_folds where case_id=? and flow_id in (select unnest(?::bigint[])))""",
+                        [case_id, case_id, sorted(found)]):
+        legs[row["leg"]] |= {row["flow_id"], row["leg"]}
+    extra = sorted({flow_id for leg in legs.values() for flow_id in leg} - found.keys())
+    held = {**_rows(case_id, extra), **found} if extra else found
+    for leg in legs.values():
+        first, *others = sorted(leg)
+        for other in others:
+            joined.union(first, other)
+    leg_of = {flow_id: leg for leg, flow_ids in legs.items() for flow_id in flow_ids}
     pairs = {*one_payment, *linked, *((left, right) for group in groups if not found.keys().isdisjoint(group["members"]) for left in group["members"]
                      for right in group["members"] if left != right and (group["signature"][left], group["signature"][right]) in group["relation"])}
     for left, right in pairs:
@@ -2776,8 +2789,8 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
     for pair in sorted(once | asked, key=lambda pair: (pair not in once, sorted((order[flow_id], flow_id) for flow_id in pair))):
         left, right = pair
         if not (beside[left].isdisjoint(_files(found, [right])) and beside[right].isdisjoint(_files(found, [left]))
-                and joined.find(left) != joined.find(right)
-                and _files(found, joined.members(left)).isdisjoint(_files(found, joined.members(right)))):
+                and (left in leg_of and leg_of[left] == leg_of.get(right) or joined.find(left) != joined.find(right)
+                     and _files(held, joined.members(left)).isdisjoint(_files(held, joined.members(right))))):
             continue
         joined.union(left, right)
         (full if pair in once else partial).add(pair)

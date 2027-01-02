@@ -8,24 +8,29 @@ shown follows from the balances, never from which of the two rows is the fuller 
 The balances close                  The day
 ==================================  =======================================================================
 with one of the two days            that day; beside a real clock of the evening the later day is also asked
-with both, the clock 21:00-24:00    the earlier: a bank posts late payments on the next day, never before
+with both, the clock 21:00-24:00    the earlier: a bank posts late payments on the next day, never before (two days only)
 with both, any other clock          the earlier one is shown, and asked
 with neither                        the earlier one is shown, and asked
 ==================================  =======================================================================
 
 Three files may write three days that follow each other: the earliest day the balances close with goes first, and "both" is
 then two days or more. Only rows whose day both prints write alike are neighbours here, or the one row two files of one own number state. Rows that follow each other with two days each are
-settled together: they all take the one day or the other. 00:00:00 and 23:59:59 are no clock, so they choose no day.
+settled together: they all take the one day or the other. Where one of them has three days or more, every combination of their days
+is tried, and a day counts as proved only where no combination closes with another. 00:00:00 and 23:59:59 are no clock, so they choose no day.
 Both records keep the day their file prints; only which of them stands for the payment is decided."""
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import time, timedelta
-from itertools import groupby
+from itertools import groupby, product
+from math import prod
 
 from . import db
 
 DAY = timedelta(days=1)
 NO_CLOCK, EVENING = (time(0), time(23, 59, 59)), time(21)
 CHAIN, LATE, OPEN = "chain", "evening", "open"
+# Combinations of days tried for payments without an agreed one between them, and agreed rows read on either side.
+COMBINED, BESIDE = 729, 50
 
 
 def _in_chain(rows):
@@ -52,6 +57,35 @@ def _closing(rows, asked):
                 closed |= {row[3] for row in ordered[start:end]}
         start = end
     return closed
+
+
+def _sides(agreed, shifted):
+    """``{class: [the sides of its days the balances close with]}`` of ``shifted`` as ``{class: (days, before, after)}``."""
+    agreed = sorted(agreed, key=lambda row: (row[0], str(row[3])))
+    stamps, runs, found = [row[0] for row in agreed], [], {}
+    for kept in sorted(shifted, key=lambda kept: (shifted[kept][0], kept)):
+        days = shifted[kept][0]
+        if runs and bisect_left(stamps, days[0]) == bisect_left(stamps, runs[-1][1]):
+            runs[-1] = [*runs[-1][0], kept], max(runs[-1][1], days[-1])
+        elif runs and days[0] <= runs[-1][1]:
+            runs[-1] = [*runs[-1][0], kept], max(runs[-1][1], days[-1])
+        else:
+            runs.append(([kept], days[-1]))
+    for run, last in runs:
+        counts = [len(shifted[kept][0]) for kept in run]
+        whole = max(counts) == 2 or prod(counts) <= COMBINED
+        tried = (sorted(product(*map(range, counts)), key=lambda sides: (sum(sides), sides)) if max(counts) > 2 and whole
+                 else [tuple(min(side, count - 1) for count in counts) for side in range(max(counts))])
+        near = agreed[max(bisect_left(stamps, shifted[run[0]][0][0]) - BESIDE, 0):bisect_right(stamps, last) + BESIDE]
+        for sides in tried:
+            rows = [(shifted[kept][0][side], *shifted[kept][1:], kept) for kept, side in zip(run, sides)]
+            for kept, side in ((kept, side) for kept, side in zip(run, sides) if kept in _closing([*near, *rows], set(run))):
+                if side not in found.setdefault(kept, []):
+                    found[kept].append(side)
+        if not whole:
+            # Too many to try: none of them is proved.
+            found.update({kept: [*found.get(kept, []), None] for kept in run})
+    return found
 
 
 def _stated_twice(case_id, flow_ids):
@@ -113,18 +147,18 @@ def settle(case_id, folds, rank):
             first["stamp"], first["balance"] + (first["amount"] if first["paid"] else -first["amount"]), first["balance"], alone[row["id"]]))
     chosen, told = {}, []
     for book, shifted in asked.items():
-        closed = [_closing([*agreed[book], *((moments[min(side, len(moments) - 1)], before, after, kept) for kept, (moments, before, after) in shifted.items())],
-                           shifted.keys()) for side in range(max(len(moments) for moments, *_ in shifted.values()))]
+        closed = _sides(agreed[book], shifted)
         for kept, (moments, _, _) in shifted.items():
             evening = moments[0].time() >= EVENING and moments[0].time() not in NO_CLOCK
-            sides = [side for side in range(len(moments)) if kept in closed[side]]
+            # The first is that of the earliest combination, so that payments shown beside each other fit together.
+            sides = closed.get(kept, [])
             if not sides or evening and sides[0]:
                 why = OPEN
             elif len(sides) > 1:
-                why = LATE if evening else OPEN
+                why = LATE if evening and len(moments) == 2 else OPEN
             else:
                 why = CHAIN
-            chosen[kept] = moments[sides[0] if sides else 0], why
+            chosen[kept] = moments[sides[0] if sides and sides[0] else 0], why
     order = rank(sorted({flow_id for kept in chosen for flow_id in classes[kept]}))
     moved = {}
     for kept, (moment, why) in chosen.items():

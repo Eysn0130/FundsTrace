@@ -122,8 +122,8 @@ def test_one_book_that_lists_a_payment_on_two_days_has_two(client, make_case):
 LATE = [(_at(3, "23:27:08"), Decimal("107.68"), "出"), (_at(3, "23:41:30"), Decimal("55.10"), "出"), (_at(7, "22:10:00"), Decimal("81.25"), "进")]
 
 
-def _shift(rows, moments):
-    return [(at + DAY if at in moments else at, *rest) for at, *rest in rows]
+def _shift(rows, moments, days=1):
+    return [(at + days * DAY if at in moments else at, *rest) for at, *rest in rows]
 
 
 def _state(client, case):
@@ -248,16 +248,57 @@ def test_three_files_that_date_a_payment_on_three_days_count_it_once_in_every_or
         assert all(f"2024-03-{day}" in posting_days.note(case, row["id"]) for day in (22, 23, 24))
 
 
-@pytest.mark.parametrize("own,order,prints", [(ONE, (2, 0, 1), 3), (BETWEEN, (0, 1, 2), 2), (LAST, (0, 1, 2), 2)],
-                         ids=["one number", "two numbers", "the other dated last"])
-def test_three_days_without_a_number_count_and_are_asked_about(client, make_case, own, order, prints):
+@pytest.mark.parametrize("own,order,days", [(ONE, (2, 0, 1), (22, 23, 24)), (BETWEEN, (0, 1, 2), (22, 24)), (BETWEEN, (2, 1, 0), (22, 24)), (LAST, (0, 1, 2), (22, 23))],
+                         ids=["one number", "two numbers", "two numbers, backwards", "the other dated last"])
+def test_three_days_without_a_number_count_and_are_asked_about(client, make_case, own, order, days):
     """Two prints of two own numbers are one where the balances close (``account_identity``); what nothing proves is asked."""
-    _, rows, files = _three(own, numbered=False)
+    at, rows, files = _three(own, numbered=False)
     case = make_case("bare")
     for place in order:
         _commit(client, case, preview(client, case, files[place]))
     shown, waiting = _state(client, case)
-    assert len(shown) == len(rows) + prints - 1 and waiting == 3
+    assert waiting == 3 and shown == sorted([(one, amount) for one, amount, *_ in rows if one != at] + [(_at(day, f"{at:%H:%M:%S}"), Decimal("44.40")) for day in days])
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2, 3), (2, 0, 3, 1)], ids=["in turn", "mixed"])
+def test_four_files_that_date_a_payment_on_four_days_count_it_once_in_every_order(client, make_case, order):
+    at, rows, _ = _three(ONE)
+    case = make_case("four")
+    for place in order:
+        _commit(client, case, preview(client, case, _book((CARD, ACCOUNT)[place % 2], [(one + place * DAY if one == at else one, *rest) for one, *rest in rows])))
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120) and _count(client, case) == len(rows) and same_side_pairs.undecided_groups(case) == []
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0)], ids=["in turn", "mixed"])
+def test_two_payments_of_one_file_stay_two_where_another_dates_the_second_between_them(client, make_case, order):
+    """One number used twice and one balance reached twice: the print between them is one of the two, never what joins them."""
+    at = _at(22, "12:00:00")
+    rows = _rows([(at, Decimal("44.40"), "出"), (_at(22, "18:00:00"), Decimal("20.00"), "进"), (_at(23, "16:00:00"), Decimal("24.40"), "进"),
+                  (at + 2 * DAY, Decimal("44.40"), "出"), (_at(25, "10:00:00"), Decimal("12.00"), "出"), (_at(29, "10:00:00"), Decimal("13.00"), "出")])
+    second = next(row for row in rows if row[0] == at + 2 * DAY)
+    files = [_book(CARD, [(*row[:4], second[4]) if row[0] == at else row for row in rows]),
+             _book(ACCOUNT, _shift([row for row in rows if row[0] != at], {at + 2 * DAY}, -1)),
+             _book(CARD, [row for row in rows if row[0] > at + timedelta(hours=1)])]
+    case = make_case("two of one file")
+    for place in order:
+        _commit(client, case, preview(client, case, files[place]))
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120) and _count(client, case) == len(rows)
+
+
+def test_a_day_is_proved_only_where_no_other_combination_of_days_closes():
+    """P, 12:00, is dated on three days and Q, 18:00, on two. The balances run Q, then P: on the 22nd and 23rd, or on the 22nd and 24th."""
+    day = lambda number, clock: _at(number, clock)  # noqa: E731
+    agreed = [(day(20, "09:00:00"), 90, 100, "before"), (day(28, "09:00:00"), 50, 40, "after")]
+    q, p = ([day(22, "18:00:00"), day(23, "18:00:00")], 100, 80), ([day(number, "12:00:00") for number in (22, 23, 24)], 80, 50)
+    assert posting_days._sides(agreed, {"p": p, "q": q}) == {"p": [1, 2], "q": [0, 1]}
+    # A payment of the 23rd after P leaves one combination.
+    agreed[1:] = [(day(23, "15:00:00"), 50, 45, "between"), (day(28, "09:00:00"), 45, 40, "after")]
+    assert posting_days._sides(agreed, {"p": p, "q": q}) == {"p": [1], "q": [0]}
+    # Two days each: both take the one or the other.
+    agreed = [(day(20, "09:00:00"), 90, 100, "before"), (day(28, "09:00:00"), 50, 40, "after")]
+    assert posting_days._sides(agreed, {"p": (p[0][:2], *p[1:]), "q": q}) == {}
 
 
 @pytest.mark.parametrize("own", [CARD, ACCOUNT], ids=["one number", "two numbers"])
