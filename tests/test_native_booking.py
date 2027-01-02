@@ -312,3 +312,78 @@ def test_an_amount_with_a_leading_zero_is_read_by_python(monkeypatch):
         store._clear_reads()
         assert found == _python(monkeypatch, lambda: _manifest(plan, staged))
         assert len(read) == 2  # The altered row is the one Python reads.
+
+
+def _bank39(count):
+    """A workbook of a bank's 39 registered columns, every cell a text, as the interface uploads it."""
+    import io
+
+    from openpyxl import Workbook
+    columns = sorted(table_import.BANK_FEEDBACK_39_COLUMNS)
+    book = Workbook()
+    sheet = book.active
+    sheet.append(columns)
+    for i in range(count):
+        row = {"交易卡号": "0000500000005", "交易账号": "0000300000003", "主户名": "合成户名", "交易日期": "2026-03-04",
+               "交易时间": f"2026-03-04 09:{i // 60:02d}:{i % 60:02d}", "交易金额": f"{i + 1}.25", "交易余额": f"{100000 + i * 7}.50",
+               "收付标志": "出" if i % 2 else "进", "交易对手账卡号": f"00004000000{i % 9 + 1:02d}", "对手户名": f"合成对手{i % 9}",
+               "摘要说明": "合成用途", "交易币种": "CNY", "交易是否成功": "01", "交易流水号": f"SYN{i:05d}"}
+        sheet.append([row.get(name, "") for name in columns])
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _single_csv(count):
+    lines = ["交易流水号,交易时间,本方账号,对方账号,收支标志,交易金额,交易后余额,币种"]
+    lines += [f"SYN{i:05d},2026-03-04 09:{i // 60:02d}:{i % 60:02d},0000300000003,00004000000{i % 9 + 1:02d},"
+              f"{'支出' if i % 2 else '收入'},{i + 1}.25,{100000 + i * 7}.50,CNY" for i in range(count)]
+    return "\n".join(lines).encode("utf-8-sig")
+
+
+@pytest.mark.parametrize("name,make", [("合成.xlsx", _bank39), ("合成.csv", _single_csv)])
+def test_a_file_uploaded_as_the_interface_does_is_booked_by_the_module(client, make_case, monkeypatch, name, make):
+    """Every row of an ordinary single file takes the module in all three steps; none quietly goes back to Python."""
+    import time
+    from collections import Counter
+    taken, count, module = Counter(), 90, native.module
+    reader, ordinary = module.StagedReader, module.ordinary_evidence
+
+    class Counting:
+        MAX_SIZE = reader.MAX_SIZE
+
+        def __init__(self):
+            self.reader = reader()
+
+        def __getattr__(self, name):
+            return getattr(self.reader, name)
+
+        def agreed(self, *given):
+            found = self.reader.agreed(*given)
+            taken["plan"] += 1
+            return found
+
+        def journal(self, *given):
+            found = self.reader.journal(*given)
+            taken["journal"] += 1
+            return found
+
+    def evidence(*given):
+        found = ordinary(*given)
+        taken["sources"] += 1
+        return found
+
+    case_id = make_case("合成：原件逐行由模块入账")
+    shown = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": (name, make(count))})
+    assert shown.status_code == 200, shown.text
+    shown = shown.json()
+    monkeypatch.setattr(module, "StagedReader", Counting)
+    monkeypatch.setattr(module, "ordinary_evidence", evidence)
+    path = f"/api/v1/cases/{case_id}/imports/{shown['import_id']}"
+    sent = client.post(path + "/commit", json={key: shown[key] for key in ("mode", "mapping", "ready_revision") if key in shown})
+    assert sent.status_code in (200, 202), sent.text
+    until = time.monotonic() + 60
+    while (job := client.get(path).json()).get("stage") not in ("done", "error") and time.monotonic() < until:
+        time.sleep(.05)
+    assert job["stage"] == "done", job
+    assert taken["journal"] == count and taken["sources"] == count and taken["plan"] >= count, taken
