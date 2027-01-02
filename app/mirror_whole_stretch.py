@@ -24,7 +24,8 @@ What must hold:
 - No row further off is the better partner (``_better``): one of either book that names the other book, by the end of the next day,
   and has no other half of its own.
 - No one clock that is off by a fixed time reads the two and their neighbours otherwise (``_off_clock``).
-- What the second row writes as a name is not plainly another person's than the first book's holder (``_named_apart``). The name of
+- What the second row writes as a name is not plainly another person's than the first book's holder (``_named_apart``). Where it is a
+  firm's and he a person, or the other way round, no other row of its book, by the end of the next day, writes his name or none. The name of
   the holder of another book speaks against the pair only where the first book's holder is known; where it is not, an equal open row
   of that other book holds the pair back.
 - No open row of a third book may be the other half of either, and each has this one partner.
@@ -111,7 +112,7 @@ def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=N
         # Once only, when all else is joined: what a late clock joins speaks for no further pair.
         if not late:
             break
-        shown = _late_clock(classes, found, [kept[key] for key in late if kept[key]["unless"] <= free])
+        shown = _late_clock(case_id, classes, peers, found, [kept[key] for key in late if kept[key]["unless"] <= free])
         census["order"] += len(late - shown)
         kept, late = {key: pair for key, pair in kept.items() if key not in late - shown}, set()
     census["other row"] += len(kept)
@@ -124,22 +125,43 @@ def _ahead(payer, payee):
     return int((mirror_pairs._clock(payer) - mirror_pairs._clock(payee)).total_seconds())
 
 
-def _late_clock(classes, found, late):
+def _late_clock(case_id, classes, peers, found, late):
     """The keys of those of ``late``, whose receipts are written before their payments, where the clock of the one book is shown to be late
-    against the other's: LATE_PAIRS such pairs of the two books, this way, on as many days, and all of them as far apart but for LATE_SPREAD
-    seconds. Two rows that only chance brings together do not keep their distance. ``found``: the pairs joined, of which those that
-    stand the same way round by less count too."""
+    against the other's: LATE_PAIRS such pairs of the two books, this way, on as many days, and every pair of theirs this way from the first
+    of these days to the last, whatever rule joined it (``found``, ``peers``), as far apart but for LATE_SPREAD seconds. Two rows that only
+    chance brings together do not keep their distance, and a clock that is right for one transfer is not late for the next."""
+    couple = lambda payer, payee: tuple(classes.one_book.get(row["self_account"], row["self_account"]) for row in (payer, payee))
     couples = defaultdict(list)
-    for pair in (*found, *late):
-        payer, payee = pair["rows"]
-        if _ahead(payer, payee) >= LATE:
-            couples[tuple(classes.one_book.get(row["self_account"], row["self_account"]) for row in (payer, payee))].append(pair)
+    for pair in late:
+        couples[couple(*pair["rows"])].append(pair)
+    joined = defaultdict(list)
+    for rows in (*(pair["rows"] for pair in found), *_joined(case_id, classes, peers, couples)):
+        if (books := couple(*rows)) in couples:
+            joined[books].append((_ahead(*rows), mirror_pairs._clock(rows[0]).date()))
     shown = set()
-    for pairs in couples.values():
-        apart = [_ahead(*pair["rows"]) for pair in pairs]
-        if max(apart) - min(apart) <= LATE_SPREAD and len({mirror_pairs._clock(pair["rows"][0]).date() for pair in pairs}) >= LATE_PAIRS:
-            shown |= {frozenset((pair["namer"], pair["silent"])) for pair in pairs if pair["late"]}
+    for books, pairs in couples.items():
+        said = [(_ahead(*pair["rows"]), mirror_pairs._clock(pair["rows"][0]).date()) for pair in pairs] + [one for one in joined[books] if one[0] >= LATE]
+        days = {day for _, day in said}
+        apart = [ahead for ahead, _ in said] + [ahead for ahead, day in joined[books] if min(days) <= day <= max(days)]
+        if max(apart) - min(apart) <= LATE_SPREAD and len(days) >= LATE_PAIRS:
+            shown |= {frozenset((pair["namer"], pair["silent"])) for pair in pairs}
     return shown
+
+
+def _joined(case_id, classes, peers, couples):
+    """[(payment, receipt)] of the pairs the rules before this one joined (``peers``) between two books of ``couples``, written to the time
+    of day and within TOLERANCE: a transfer that took longer says nothing of the clocks."""
+    books = set().union(*couples)
+    if not books:
+        return []
+    accounts = books | {account for account, book in classes.one_book.items() if book in books}
+    rows = {row["id"]: row for row in db.q_raw("""select f.id,f.self_account,f.payer_account=f.self_account paying,f.trade_time,f.trade_time_utc
+        from ledger_key_flows f join (select unnest(?::bigint[]) id) p on p.id=f.id where f.case_id=? and f.self_account in (select unnest(?::varchar[]))""",
+        [sorted(one for one, other in peers.items() if other is not None), case_id, sorted(accounts)])}
+    pairs = [(row, rows[peers[flow_id]]) for flow_id, row in rows.items() if row["paying"] and peers[flow_id] in rows]
+    return [(payer, payee) for payer, payee in pairs if (payer["trade_time_utc"] is None) == (payee["trade_time_utc"] is None)
+            and all(mirror_pairs._clock(row).time() != mirror_pairs.time.min for row in (payer, payee))
+            and abs(_ahead(payer, payee)) <= mirror_pairs.TOLERANCE.total_seconds()]
 
 
 def _placed(links, classes, cards):
@@ -217,12 +239,16 @@ def _records(case_id, links, classes, met, apart, withheld, census, backed):
         elif not one["back"] and (said := (silent["payer_name" if one["paying"] else "payee_name"] or "").strip()) and (
                 whose := holders.get(mirror_cards._unmarked(said), set()) - {one["named"]}) and one["naming"] not in whose and _held_by_another(links, one, namer, said):
             why = "holder of another book"
-        elif not one["back"] and (why := _named_apart(links, strange, said, namer)):
+        elif not one["back"] and (why := _named_apart(links, strange, said, namer) or (
+                "another person" if _two_persons(links, said, namer, key)
+                or _two_persons(links, (namer["payee_name" if one["paying"] else "payer_name"] or "").strip(), silent, key) else None)):
             if why == "another person":
                 classes.strangers.add(frozenset(key))
         else:
             found[key] = {**one, "rows": (payer, payee), "at": 1 if one["paying"] else 0, "late": late,
-                          "whose": set() if one["back"] or one["naming"] in whose else whose}
+                          "whose": set() if one["back"] or one["naming"] in whose else whose,
+                          # Joined though the two names differ (_named_apart).
+                          "differs": not one["back"] and bool(strange(said, namer) or strange.another(said, namer))}
             continue
         census[why] += 1
     return found
@@ -237,21 +263,36 @@ def _held_by_another(links, one, namer, said):
     return bool(called) and mirror_cards._unmarked(said) not in set(map(mirror_cards._unmarked, called))
 
 
-def _named_apart(links, strange, said, namer):
-    """Why the name one row writes for the holder of the other's book speaks against the two, or None. Where the account table alone says
-    who holds that book, a firm written for a person or a person for a firm is one of its people or its till, and no other party; a
-    second person may have paid for the first, which only the user knows."""
-    if not (strange(said, namer) or strange.another(said, namer)):
+def _named_apart(links, strange, said, row):
+    """Why the name the silent row writes for the holder of the other's book, that of ``row``, speaks against the two, or None. Where the
+    account table alone says who holds that book, a firm written for a person or a person for a firm is one of its people or its till,
+    and no other party; a second person may have paid for the first, which only the user knows."""
+    if not (strange(said, row) or strange.another(said, row)):
         return None
-    stated = mirror_cards._holders(links.names[namer["self_account"]])
-    own = {namer["self_name"], namer["payer_name" if mirror_cards._paying(namer) else "payee_name"]}
+    stated = mirror_cards._holders(links.names[row["self_account"]])
+    own = {row["self_name"], row["payer_name" if mirror_cards._paying(row) else "payee_name"]}
     links.holders("")
-    if not stated or mirror_cards._holders(links._held[namer["self_account"]] | own - {None}):
+    if not stated or mirror_cards._holders(links._held[row["self_account"]] | own - {None}):
         return "another name"
     kinds = {_kind_of_name(name) for name in stated}
     if kinds == {"person"}:
         return {"firm": None, "person": "another person"}.get(_kind_of_name(said), "another name")
     return None if (kinds, _kind_of_name(said)) == ({"firm"}, "person") else "another name"
+
+
+def _two_persons(links, said, row, ids):
+    """Whether a name written for the holder of ``row``'s book is plainly another person's than everyone who is said to hold it: by its own
+    rows or the account table, or, where these are silent, by the rest of the case but for the two (``ids``). A firm, a shop, a platform
+    (美团, which no surname begins) or an account money waits in, on either side, is no second person."""
+    from .table_import import _ONE_SURNAME
+    from .table_structure_reading import _THIRD_PARTY_NAMES
+    person = lambda name: (_kind_of_name(name) == "person" and bool(re.match(_ONE_SURNAME, mirror_cards._unmarked(name)))
+                           and not _THIRD_PARTY_NAMES.search(name))
+    if not person(said) or not mirror_cards._holders({said}):
+        return False
+    own = {row["self_name"], row["payer_name" if mirror_cards._paying(row) else "payee_name"]} - {None}
+    known = mirror_cards._holders(links.holders(row["self_account"]) | own) or links.called(row["self_account"], set(ids))
+    return bool(known) and all(person(name) and mirror_cards._another_person(said, name) for name in known)
 
 
 _FIRM = re.compile(r"(?:公司|有限|集团|企业|厂|店|商行|车行|超市|商场|经营部|服务部|营业部|工作室|合作社|合伙|中心|个体工商户)(?:[(（][^()（）]*[)）])?$")
@@ -294,10 +335,11 @@ def _beside(case_id, links, classes, pairs, cards):
     near = lambda row, other, within: number_proof._meets(f"{row}.clock", f"{row}.bare", f"{other}.clock", f"{other}.bare", within)
     found = {(pair["namer"], pair["silent"]): (False, set()) for pair in pairs}
     whose = [(*key, book) for key, pair in zip(found, pairs) for book in sorted(pair["whose"])]
+    named = []
     for row in db.q_raw(f"""with {mirror_cards._SOME_MOVES},{placed},
-            pairs as (select unnest(?::bigint[]) namer,unnest(?::bigint[]) silent,unnest(?::boolean[]) back),
+            pairs as (select unnest(?::bigint[]) namer,unnest(?::bigint[]) silent,unnest(?::boolean[]) back,unnest(?::boolean[]) differs),
             whose as (select unnest(?::bigint[]) namer,unnest(?::bigint[]) silent,unnest(?::varchar[]) book),
-            met as materialized (select n.id namer,s.id silent,p.back,n.book naming,s.book named,n.amount,n.currency,n.paying,
+            met as materialized (select n.id namer,s.id silent,p.back,p.differs,n.book naming,s.book named,n.amount,n.currency,n.paying,
                     n.clock namer_clock,n.bare namer_bare,s.clock silent_clock,s.bare silent_bare
                 from placed s join pairs p on p.silent=s.id join placed n on n.id=p.namer),
             -- Every book a row names, a card of several among them.
@@ -321,6 +363,11 @@ def _beside(case_id, links, classes, pairs, cards):
                 on r.book=m.theirs and r.amount=m.amount and r.currency=m.currency and r.paying=m.paying
             where not r.inside and ({near("r", "m_silent", number_proof._WITHIN)}
                 or (r.far=m.named or r.far not in (select book from books)) and case when r.paying then {_follows("r.clock", "m.silent_clock")} else {_follows("m.silent_clock", "r.clock")} end)
+        -- Where the silent row's name differs from the holder's, a row of its book that may be meant as well, as far off as a transfer may be
+        -- booked. What name that one writes is asked below.
+        union select m.namer,m.silent,r.id,null from placed r join met m on r.book=m.named and r.amount=m.amount and r.currency=m.currency
+            where m.differs and r.paying<>m.paying and r.id<>m.silent and not r.inside and (r.far=m.naming or r.far not in (select book from books))
+                and case when r.paying then {_follows("r.clock", "m.namer_clock")} else {_follows("m.namer_clock", "r.clock")} end
         -- A list of payers and payees that has no book of its own and says of this payment whose it was.
         union select m.namer,m.silent,l.id,true from ledger_key_flows l join met m on l.amount=m.amount and l.currency=m.currency
             where l.case_id=? and coalesce(l.self_account,'')='' and m.named=case when m.paying then l.payee_account else l.payer_account end
@@ -328,11 +375,22 @@ def _beside(case_id, links, classes, pairs, cards):
                 and coalesce(case when m.paying then l.payer_account else l.payee_account end,'') not in ('',m.naming)
         """.replace("m_silent.", "m.silent_").replace("m_namer.", "m.namer_"),
             [*mirror_cards._moves_of(case_id, sorted({pair["amount"] for pair in pairs})), *params,
-             [pair["namer"] for pair in pairs], [pair["silent"] for pair in pairs], [pair["back"] for pair in pairs],
+             [pair["namer"] for pair in pairs], [pair["silent"] for pair in pairs], [pair["back"] for pair in pairs], [pair["differs"] for pair in pairs],
              *([row[at] for row in whose] for at in range(3)),
              sorted(links.known), case_id]):
+        if row["always"] is None:
+            named.append(row)
+            continue
         always, unless = found[row["namer"], row["silent"]]
         found[row["namer"], row["silent"]] = always or row["always"], unless | {row["id"]}
+    if named:
+        namers, strange = {pair["namer"]: pair["rows"][1 - pair["at"]] for pair in pairs}, mirror_cards._Names(links)
+        writes = {row["id"]: (row["name"] or "").strip() for row in db.q_raw("""select id,case when payer_account=self_account then payee_name else payer_name end as name
+            from ledger_key_flows where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({row["id"] for row in named})])}
+        for row in named:
+            name, namer = writes[row["id"]], namers[row["namer"]]
+            if not (strange(name, namer) or strange.another(name, namer)):
+                found[row["namer"], row["silent"]][1].add(row["id"])
     return found
 
 
