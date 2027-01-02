@@ -25,7 +25,7 @@ def _rows(extra):
 
 
 def _book(own, rows):
-    return ("\n".join([HEAD, *(f"{own},虚构甲,{at},{amount},{held},{way},6222000000001{int(amount) % 900:03d},虚构乙,CNY,转账,货款,{number},成功"
+    return ("\n".join([HEAD, *(f"{own},虚构甲,{at},{amount},{held},{way},{f'6222000000001{int(amount) % 900:03d},虚构乙' if number != '0' else ','},CNY,转账,货款,{number},成功"
                                for at, amount, held, way, number in rows)]) + "\n").encode()
 
 
@@ -37,8 +37,9 @@ def _at(day, clock):
     return datetime.fromisoformat(f"2024-03-{day:02d} {clock}")
 
 
+@pytest.mark.parametrize("bare", [False, True], ids=["numbered", "no number and no party"])
 @pytest.mark.parametrize("order", [1, -1], ids=["as made", "turned"])
-def test_the_balances_choose_the_day_of_a_payment_two_prints_write_a_day_apart(client, make_case, order):
+def test_the_balances_choose_the_day_of_a_payment_two_prints_write_a_day_apart(client, make_case, order, bare):
     late = [(_at(3, "23:27:08"), Decimal("107.68"), "出"), (_at(3, "23:41:30"), Decimal("55.10"), "出"),  # Two of one evening keep their order.
             (_at(7, "22:10:00"), Decimal("81.25"), "进"),
             (_at(9, "12:00:05"), Decimal("19.90"), "出"),  # Around noon only its own day closes.
@@ -47,6 +48,8 @@ def test_the_balances_choose_the_day_of_a_payment_two_prints_write_a_day_apart(c
             (_at(26, "22:10:00"), Decimal("66.60"), "出")]  # Both close, and the clock is of the evening.
     rows = _rows([*late, (_at(25, "10:00:00"), Decimal("12.00"), "出"), (_at(29, "10:00:00"), Decimal("13.00"), "出")])
     moments = {at for at, *_ in late}
+    if bare:  # As most such rows are in real tables: 0 for a number, and nobody named. The books prove the payment.
+        rows = [(at, amount, held, way, "0" if at in moments else number) for at, amount, held, way, number in rows]
     shifted = [(at + DAY if at in moments else at, *rest) for at, *rest in rows]
     case = make_case("late")
     for raw in (_book(CARD, rows), _book(ACCOUNT, shifted))[::order]:
