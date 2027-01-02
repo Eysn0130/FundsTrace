@@ -213,10 +213,13 @@ def valid_position(details, header, path, member_digest, source_digest):
     return True
 
 
+_YUAN = re.compile("[元圆圓]")
+
+
 def possible_total(rows):
     """A cheap caption check. Only the accepted transactions can prove a match."""
     from . import unit_captions
-    return any(isinstance(cell, str) and re.search("[元圆圓]", cell)
+    return any(isinstance(cell, str) and _YUAN.search(cell)
                and unit_captions._TOTAL.search(unit_captions._flat(cell)) for row in rows for cell in row or ())
 
 

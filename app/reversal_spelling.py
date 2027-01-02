@@ -63,10 +63,13 @@ def pattern(expression):
     return _WORD.sub(lambda match: SPELLINGS[match[0]], expression)
 
 
+_GAP = re.compile(r"\s")
+
+
 def words(text, *, later=False):
     """For grammar only, close a gap inside a word, never between unrelated cells."""
     if not (later or table_structure_reading.reversal_words()):
         return text or ""
-    if text and re.search(r"\s", text):
+    if text and _GAP.search(text):
         return _WRITTEN.sub(lambda match: (match[0][0] + match[0][-1]).translate(_LETTERS), text)
     return plain(text)

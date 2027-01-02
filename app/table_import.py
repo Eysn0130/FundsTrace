@@ -630,9 +630,15 @@ class _RecognizedCSVWidthMismatch(_CSVWidthMismatch):
     """A recognized CSV layout failed its existing strict row-width check."""
 
 
+# Looked up for every cell of every row, so each is built once.
+_HEADING_GAPS = re.compile(r"[\s_\-]+")
+_ONLY_DASHES = re.compile(r"[-\u2010-\u2015\u2212_/\\.·\s]+")
+_COMPACT_TIME = re.compile(r"\d{8}|\d{14}|\d{8} \d{6}")
+
+
 def _norm(value):
     value = unicodedata.normalize("NFKC", str(value)).strip().lower()
-    value = re.sub(r"[\s_\-]+", "", value)
+    value = _HEADING_GAPS.sub("", value)
     # 帐 and 账 are one word: a heading written 对方帐户 is read as 对方账户 wherever headings are compared.
     return value.replace("帐", "账") if "帐" in value and table_structure_reading.exported_codes() else value
 
@@ -5864,6 +5870,13 @@ def _watch_balances(order, row, candidates, previous):
 _ZERO_HOLDS = frozenset(("unknown_status", "missing_direction"))
 
 
+@lru_cache(maxsize=1024)
+def _names_money(heading):
+    """Whether a heading names an amount that is no balance. It is asked for every row."""
+    name = _norm(heading)
+    return bool(_MONEY_WORD.search(name)) and "余额" not in name
+
+
 def _balance_entry(row, candidates, headers):
     """What a row's neighbours need of it: ledger, clock, balance, movement and whether every amount it writes is zero. None if unclear."""
     items = candidates.get("balance", ())
@@ -5879,9 +5892,7 @@ def _balance_entry(row, candidates, headers):
     zero, read = True, 0
     known = {item["index"]: item for field in _FOOTER_MONEY_FIELDS for item in candidates.get(field, ()) if "index" in item}
     for index, header in enumerate(headers):
-        name = _norm(_text(header))
-        if index != items[0].get("index") and _text(row[index]) and (
-                index in known or _MONEY_WORD.search(name) and "余额" not in name):
+        if index != items[0].get("index") and _text(row[index]) and (index in known or _names_money(_text(header))):
             value = _money(row[index], known.get(index, {"factor": Decimal(1)}))[0]
             zero, read = zero and value == 0, read + (index in known)
     return {"ledger": ledger, "time": times.pop(), "balance": balance, "movement": _movement(row, candidates), "zero": zero and read > 0}
@@ -10933,7 +10944,7 @@ def _historical_time(value, *, compact_dated_clock=False):
         except ValueError:
             return None
     for fmt in ("%Y%m%d%H%M%S", "%Y%m%d %H%M%S", "%Y%m%d"):
-        if re.fullmatch(r"\d{8}|\d{14}|\d{8} \d{6}", raw):
+        if _COMPACT_TIME.fullmatch(raw):
             try:
                 return dt.datetime.strptime(raw, fmt)
             except ValueError:
@@ -11061,7 +11072,7 @@ def _no_entry(text):
     if counterparty.export_null(text):
         return table_structure_reading.exported_nulls()
     word = unicodedata.normalize("NFKC", text).strip().casefold()
-    return word in _NO_ENTRY or bool(re.fullmatch(r"[-\u2010-\u2015\u2212_/\\.·\s]+", word))
+    return word in _NO_ENTRY or bool(_ONLY_DASHES.fullmatch(word))
 
 
 def _printed_header(row):
@@ -15567,8 +15578,12 @@ def _headed_at(raw_rows, header, candidates, headers, cache, path, at):
 def _silent_notes(raw_rows, header, candidates, headers, cache, path, current, at_row, *, legends=None):
     """{row: why it is asked about} from the columns that tell of a cancellation or an original in a way no rule
     settles (table_amount_sign.silent_notes), over the timed rows below this heading and its reprints."""
-    names = [_norm(_text(heading)) for heading in headers]
-    kinds = {index: kind for index, name in enumerate(names) if (kind := table_amount_sign.silent_heading(name))}
+    written = "headings", tuple(_text(heading) for heading in headers)
+    if written not in cache:
+        names = [_norm(heading) for heading in written[1]]
+        cache[written] = names, {index: kind for index, name in enumerate(names)
+                                 if (kind := table_amount_sign.silent_heading(name))}
+    names, kinds = cache[written]
     # Only definitions actually bound to this flag in this section qualify.
     flags = legends.explanations.flags.get((path, header)) if legends is not None else None
     key = path, tuple(names), header if flags else None
