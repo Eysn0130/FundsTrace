@@ -4161,6 +4161,54 @@ def _plain_party(fact):
     return bool(_CARD.fullmatch(number))
 
 
+def _across_clocks(facts, paired, ledgers):
+    """{key: the other row} of the pairs of one file whose halves write their time with a zone and without one (ruling of
+    2027-01-02, fault 40): the two clocks are never compared, but one page prints both rows. A written reversal takes back the one
+    payment of its amount that stands before it on the page, where its balance follows from the row before it and it moves the money
+    the other way. Two such payments, a balance that does not follow or another party: nothing is paired, and the 冲正 asks."""
+    books = defaultdict(list)
+    for fact in facts:
+        if fact["own"] and fact["time"]:
+            books[_book(fact)[:3]].append(fact)
+    found = {}
+    for rows in books.values():
+        if len({_instant_clock(fact) for fact in rows}) < 2:
+            continue
+        rows = sorted(rows, key=lambda fact: fact["row"])
+        free = [at for at, fact in enumerate(rows) if (fact["path"], fact["row"]) not in paired and _pairable(fact)]
+        for at in free:
+            back = rows[at]
+            if not back.get("reversal") or back.get("offset") or not _read_now(back) or (back["path"], back["row"]) in found:
+                continue
+            ways = []
+            for step in (-1, 1):  # The page runs down or up in time.
+                if not 0 <= at + step < len(rows):
+                    continue
+                now, before = ledgers.balance(back), ledgers.balance(rows[at + step])
+                if None in (now, before) or now == before or abs(now - before) != Decimal(back["amount"]):
+                    continue
+                day = date.fromisoformat((back.get("printed_time") or back["time"])[:10])
+
+                def near(fact):
+                    days = (day - date.fromisoformat((fact.get("printed_time") or fact["time"])[:10])).days
+                    return 0 <= days <= ADJACENT_DAYS
+                paid = [rows[other] for other in free if (other - at) * step > 0 and not _says(rows[other])
+                        and (rows[other]["path"], rows[other]["row"]) not in found and rows[other]["amount"] == back["amount"] and near(rows[other])]
+                ways.append((now - before, paid))
+            if len(ways) != 1 or len(ways[0][1]) != 1:
+                continue
+            (moved, [original]) = ways[0]
+            # Money in raises a balance, and lowers what is owed.
+            if (ledgers.change(original, ledgers.way(original)) != -moved if ledgers.way(original) in {"in", "out"} else True):
+                continue
+            if (_instant_clock(original) == _instant_clock(back) or _of_another(original, back) or not _may_be_one(original, back)
+                    or original.get("sub") and back.get("sub") and original["sub"] != back["sub"]):
+                continue
+            found[back["path"], back["row"]] = original["row"]
+            found[original["path"], original["row"]] = back["row"]
+    return found
+
+
 def _of_another(original, back, ledgers=None):
     """Whether a reversal names a party of its own who is not the one of the payment, or whom the payment does not name
     (rulings of 2027-01-02): it never takes that payment back, whatever its word and however the balances run, for an equal amount paid right
@@ -6926,6 +6974,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         watched_rows.update({(fact["path"], fact["row"]): False for fact in back})
         refused = [fact for fact in refused if (fact["path"], fact["row"]) not in undone]
     status_final.update({(fact["path"], fact["row"]): "refused" if fact.get("success") == "no" else "taken_back" for fact in refused})
+    if PAIRS and table_structure_reading.reversal_words() and any(fact.get("comparison_utc") for fact in facts):
+        paired.update(_across_clocks([fact for fact in facts if not watched_rows.get((fact["path"], fact["row"]))], {**paired, **held_never}, ledgers))
     # Money that came back in a row writing the payment's direction again. A row the table prints twice is one
     # posting: it is looked for among the first prints, and every copy takes the answer of its first. The strict
     # pairing reads its originals and the rows before them as the table writes them.
