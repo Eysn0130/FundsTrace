@@ -45,6 +45,13 @@ _WAYS = frozenset(("收", "付", "支", "借", "贷", "进", "出", "收入", "�
 _OWN = re.compile(r"(?:本方|交易|客户)?(?:账号|卡号|账户)|bf[zk]h|[zk]h|(?:benfang)?(?:zhanghao|zhanghu|kahao)")
 _BANK = re.compile(r"银行|信用社|信用联社|[支分]行|营业部|支付宝|财付通|清算中心")
 _ACCOUNT = re.compile(r"(?=(?:\D*\d){4})[\d*]{8,34}")
+
+
+def spellings(names):
+    """Every spelling read as one of these Chinese headings, whole or by initials."""
+    return frozenset(spelling for known in (_WHOLE, _INITIALS) for spelling, name in known.items() if name in names)
+
+
 LEAST = 4  # Headings by initials that make a row one written in them.
 
 

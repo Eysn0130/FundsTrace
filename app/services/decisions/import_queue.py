@@ -368,14 +368,14 @@ def _layout(case_id, import_id, preview):
     if request.get("_table_overrides"):
         return None
     members = [member["member_path"] for member in summary.get("members", ())]
+    # A file whose columns the user chose asks nothing, as one mapped by hand alone does.
+    chosen = import_column_decision.member_mappings(request) or ()
     regions = {(entry["scope"]["member_path"], entry["scope"]["header_row"]): entry
                for entry in manifest["regions"]
                # Tiered headings are not in the measured material yet.
                if entry["scope"]["header_rows"] == [entry["scope"]["header_row"]]
                and not entry["document"].get("tier_parent_rows")
-               and entry["scope"]["member_path"] in members
-               # A file whose columns the user chose asks nothing, as one mapped by hand alone does.
-               and entry["scope"]["member_path"] not in (import_column_decision.member_mappings(request) or ())}
+               and entry["scope"]["member_path"] in members and entry["scope"]["member_path"] not in chosen}
     # The first preview samples need not reach the next physical table.
     # Use the bound layout, never a header inferred from another member.
     every = {(entry["scope"]["member_path"], entry["scope"]["header_row"]) for entry in manifest["regions"]}
@@ -389,7 +389,7 @@ def _layout(case_id, import_id, preview):
     for entry in manifest.get(import_ready_evidence.FURTHER, ()):
         key = entry["scope"]["member_path"], entry["scope"]["header_row"]
         every.add(key)
-        if key[0] in members:
+        if key[0] in members and key[0] not in chosen:
             regions.setdefault(key, entry)
     unique = _unique_fields(summary)
     reasons = _region_reasons(summary, every, len(every) == 1 and manifest.get("all_regions_sampled"))
@@ -714,7 +714,8 @@ _NO_SAMPLES = "本题没有附样值，可用工具查看各列的原格。身�
 
 def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, asked=None):
     """Return omitted first-packet samples or one selected ledger cell of an open column. `asked` is the column
-    the question is about: only its cells are text the question needs (`import_columns.column_line`)."""
+    the question is about: only its cells are text the question needs (`import_columns.column_line`). Another
+    column's cell that is one whole business word is written as that word and is still no original content read."""
     from .. import import_ready_evidence, imports
     from . import evidence, evidence_import
 
@@ -758,7 +759,7 @@ def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False, a
         if not item or _private_identity(item.heading) and item.column != asked or tuple(physical_rows) != rows:
             raise evidence.Unavailable("stale")
         check(binding)
-        text = import_columns.column_line(item, "参照", header, rows, asked=asked)
+        text = import_columns.column_line(item, "参照", header, rows, asked=asked, words=asked is not None)
         if len(text) > import_columns.MAX_MATERIAL_CHARS:
             raise evidence.Unavailable("outside_limits")
         places = tuple((member, row, column) for row in (header, *rows))
@@ -808,7 +809,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         reviews_calibrated = calibration.reviews_measured(*unit)
 
     # The whole-column check of each answer that reached it, and the calibrated entry it passed.
-    checks, granted = {}, {}
+    checks, granted, barred = {}, {}, set()  # barred: measured fields whose basis allows an offer only
     settled_by = {}  # the judges' own answer, where only `always` asks for a review
     unit = calibrated = reviews_calibrated = None
     rebind()
@@ -853,6 +854,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         return import_assessed.check(case_id, region, field, target_column, policy)
 
+    def may_adopt(result):
+        """Whether what the review rests on allows more than an offer (`evidence_lines.adoptable`)."""
+        return evidence_lines.adoptable(result.verdict.basis if result.verdict else (), any(
+            result.counts.get(code) for code in ("review_handed_back_basis_unsupported", "review_basis_added")))
+
     def reviewed(result):
         """Whether the reviewer's answer may stand: its unit's own review threshold, the target column
         read in the investigation and the program's whole-column check. Otherwise the answer keeps the
@@ -865,6 +871,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return check
         found = calibration.checked_unit(DOMAIN, check, *unit[1:])
         if found is None or found.review_threshold is None or result.confidence < found.review_threshold:
+            return False
+        if not may_adopt(result):
+            barred.add(result.answer)
             return False
         granted[result.answer] = found
         return True
@@ -1023,8 +1032,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             result = investigate.left_unread(result)
             reason, counts = result.reason, {**counts, **result.counts}
         if not reason and gate.passed and not decision.gate.passed and not named_as["recovered"]:
-            granted[PARTY_FIELD] = entry_
+            if may_adopt(result):
+                granted[PARTY_FIELD] = entry_
+            else:
+                barred.add(PARTY_FIELD)
         accepts = heading_meaning.HELD_OUT and heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
+        if accepts and not may_adopt(result):  # what the path would write, and this it would only offer
+            accepts, counts = False, {**counts, "review_path_offer_only": 1}
         return path_ended(decision, reason, counts, accepts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
                           else import_columns.ABSTAIN)
 
@@ -1216,6 +1230,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # A question cut after its answers is asked again: what an earlier attempt passed is not this one's.
         checks.clear()
         granted.clear()
+        barred.clear()
         settled_by.clear()
         decision = answered(provider, evidence)
         if isinstance(decision, str):
@@ -1288,6 +1303,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         decision = replace(decision, counts={**decision.counts, **claims.counts(check),
                                              "claim_supported": int(check.supported)})
         payload = {**decision.payload, "assessed_reason": check.reason or (
+            "review_basis_offer_only" if field in barred and not decision.gate.passed else
             "first_vote_unmeasured" if decision.gate.passed or not scope.get("second_book") else "review_vote_unmeasured")}
         entry_ = granted.get(field)
         if entry_ is None and decision.gate.passed and decision.gate.choice == field:

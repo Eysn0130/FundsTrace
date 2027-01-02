@@ -184,6 +184,20 @@ def test_another_column_that_closes_speaks_against_a_balance_and_the_order_of_th
     assert told._broken(region, "balance", 3).stands == UNKNOWN
 
 
+@pytest.mark.parametrize("field,column,heading,stands", [
+    ("summary", 6, None, UNKNOWN), ("channel", 7, "交易渠道", UNKNOWN),
+    # Any other use keeps the line: what could be read as its like is rare.
+    ("balance", 5, None, FOR), ("trade_time", 1, None, FOR)])
+def test_that_no_other_column_has_the_use_says_nothing_for_a_column_of_words(field, column, heading, stands):
+    from test_import_assessed import PROFILE, region
+
+    table = region(asked={column}, extra=[(heading, ["柜面", "网银", "手机银行"])] if heading else [])
+    lines = told.use_lines(0, table, field, column, PROFILE)
+    assert import_assessed.verify(table, field, column, PROFILE).supported
+    assert [line.stands for line in lines if line.code == "ONLY"] == [stands]
+    assert ("ONLY" in evidence_lines.spec({field: lines}, told.needs).citable[field]) is (stands == FOR)
+
+
 OWN = "6222000000000018"
 
 
@@ -217,3 +231,11 @@ def test_the_name_lines_follow_the_proof_in_force(monkeypatch, split, stands):
     lines = {line.code: line.stands for line in told.party_lines(0, region, 1)}
     assert lines["PAIRS"] == stands and lines["NAMES"] == UNKNOWN
     assert (stands == AGAINST) == told.party.names_against(region, 1, {})
+
+
+@pytest.mark.parametrize("basis,corrected,allowed", [
+    (("HEADING",), False, False), ((), False, False), (("HEADING", "BALANCE"), False, True), (("BALANCE",), False, True),
+    (("HEADING", "BALANCE"), True, False)])
+def test_the_heading_alone_carries_an_offer_but_nothing_adopted_without_the_user(basis, corrected, allowed):
+    assert evidence_lines.refusal(LINES[1:], ("HEADING",), ("HEADING",)) is None
+    assert evidence_lines.adoptable(basis, corrected) is allowed

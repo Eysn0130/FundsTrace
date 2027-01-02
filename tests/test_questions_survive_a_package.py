@@ -109,6 +109,12 @@ def _workbook(*sheets):
     return held.getvalue()
 
 
+def _short_row():
+    """The third payment lacks a cell: USD stands where the remarks stand, or the remark itself is missing."""
+    return _ledger(("余额", "备注", "币种"), (PEER, "出", "10.00", "90.00", "", "CNY"), (PEER, "出", "11.00", "79.00", "货款", "CNY"),
+                   (PEER, "出", "12.00", "67.00", "USD"), (PEER, "出", "13.00", "54.00", "", "CNY"), (PEER, "出", "14.00", "40.00", "货款", "CNY"))
+
+
 # What is imported, one file after the other: a text or a workbook.
 CASES = {
     "direction": [_ledger((), (PEER, "", "7.00"), (PEER, "出", "5.00"))],
@@ -133,6 +139,7 @@ CASES = {
     "status, a balance carried over": [_lines(("交易时间", "本方账号", "摘要", "收付标志", "交易金额", "余额"),
                                               ("2030-01-01 08:00:00", OWN, "结转", "进", "1000.00", "1000.00"),
                                               ("2030-01-02 09:00:00", OWN, "消费", "出", "100.00", "900.00"))],
+    "status, a row short of a cell": [_short_row()],
     "direction, a debt": ["\n".join(["贷款账户明细", *loans._table()]) + "\n"],
     "account": [_accounts()],
     "account, printed above a ledger": [_lines(("供应商往来明细账", *[""] * 4), (f"开户银行：中国银行  账号：{OWN}", *[""] * 4),

@@ -357,7 +357,8 @@ def test_a_column_outside_the_region_is_refused(call):
 
 def test_tools_are_registered_with_their_limits_and_descriptions():
     assert {name: tool.limit for name, tool in evidence_import.TOOLS.items()} == {
-        "column_profile": 300, "compare_columns": 300, "declarations": 300, "direction_balance": 300}
+        "column_profile": 300, "compare_columns": 300, "declarations": 300, "direction_balance": 300,
+        "value_places": 300, "number_run": 300}
     assert evidence_import.DESCRIPTIONS.keys() == evidence_import.TOOLS.keys()
 
 
@@ -378,7 +379,7 @@ def test_schema_closes_each_column_key_to_the_question_candidates():
     ("compare_columns", {"column": 2}, [5, 2], 'compare_columns 参数只要 column、other，例：{"column": 2, "other": 5}。'),
     ("compare_columns", {"column": 2, "other": 5}, [2], "本题可查的列不足2列，不能用 compare_columns。"),
     ("declarations", {"column": 2}, [5, 2], "declarations 不带参数，传 {}。"),
-    ("lookup", {}, [5, 2], "没有这个工具，可用：column_profile、compare_columns、declarations、direction_balance。"),
+    ("lookup", {}, [5, 2], "没有这个工具，可用：column_profile、compare_columns、declarations、direction_balance、value_places、number_run。"),
 ])
 def test_a_wrong_call_gets_one_line_saying_what_to_send(name, target, columns, message):
     with pytest.raises(evidence_import.ArgumentError) as raised:

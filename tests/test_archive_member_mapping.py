@@ -7,6 +7,8 @@ import zipfile
 import pytest
 
 from app import db
+from app.services import import_ready_evidence
+from app.services.decisions import import_queue
 from test_automatic_table_import import preview
 from test_direction_values import reread
 from test_folder_evidence import complete
@@ -99,6 +101,29 @@ def test_a_recognised_column_can_be_taken_out_and_the_choice_withdrawn(client, m
     assert names == {"甲.csv": "合成", "乙.csv": "合成对手"}
     back = reread(client, case, again, member_mappings=[{**choice, "mapping": None}]).raise_for_status().json()
     assert documents(back) == documents(view) and back["preview"] == view["preview"]
+
+
+def test_a_file_whose_columns_the_user_chose_is_not_asked_about_again(client, make_case):
+    """Also a later file of a long archive, which the preview shows no row of and lists among the further regions."""
+    case, head = make_case(), [*HEAD, "说明栏"]
+    files = {f"件{number:02d}_csv": [head, *([*row, "合成说明"] for row in book(FIRST, [
+        (f"2026-11-{number + 1:02d} 10:{minute:02d}:00", "红", f"{number * 100 + minute + 1}.00", "51000.00")
+        for minute in range(40)])[1:])] for number in range(12)}
+    view = preview(client, case, package(**files), "合成.zip")
+
+    def asked(view):
+        layout = import_queue._layout(case, view["import_id"], view)
+        return layout[1], {key[0] for key, *_ in layout[6]}, {key[0] for key in layout[4]}
+
+    manifest, before, _regions = asked(view)
+    sampled, later = "件00.csv", "件11.csv"
+    further = {entry["scope"]["member_path"] for entry in manifest[import_ready_evidence.FURTHER]}
+    assert later in further and sampled not in further and before == {f"件{number:02d}.csv" for number in range(12)}
+    for member, left in ((later, before - {later}), (sampled, before - {later, sampled})):
+        # The direction stays open in the chosen file, so without the choice it would be asked.
+        view = reread(client, case, view, member_mappings=chosen(view, member, channel="说明栏")).raise_for_status().json()
+        _manifest, now, regions = asked(view)
+        assert now == left and member not in regions
 
 
 @pytest.mark.parametrize("change", [{"direction": "没有这一列"}, {"trade_no": "摘要"}, {"没有这一项": "标记"}])
