@@ -462,7 +462,8 @@ from .cases import ServiceError
 #      states a balance and no payment; 3月货款余额 there counts and asks.
 #      Structure v39 also closes a line without a payment on listed wording only
 #      (漏打一笔，见凭证 stays open), and takes 0.00 without a time, an account
-#      or a balance for no payment.
+#      or a balance for no payment. It reads known headings in pinyin, whole
+#      (duifangzhanghao) or by initials (DFZH) where the cells bear them out.
 #      单位：某某公司 above a table names whose book it is, and no unit.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of

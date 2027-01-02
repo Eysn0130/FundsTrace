@@ -1791,6 +1791,11 @@ def kept_remarks():
     return VERSION >= 39 and (_since(39) or fixed is True or type(fixed) is int and fixed >= 39)
 
 
+def pinyin_headings():
+    """Whether a heading written in pinyin is read (table_pinyin_headings)."""
+    return VERSION >= 39 and _since(39)
+
+
 def listed_notes():
     """Whether a line without a payment closes on listed wording only, and then anywhere in the table."""
     return VERSION >= 39 and _since(39)
