@@ -79,7 +79,7 @@ test('the dot sits on the line midpoint of a label-less source relation and merg
     [['funds-mirror-dot-target', 50, 40, 'rgba(0,0,0,0)'], ['funds-mirror-dot', 50, 40, '#ffb81c']]);
 });
 
-test('clicking the dot opens the row and its detail, never a direction choice', async () => {
+test('clicking the dot opens the row and its detail, where its answer is given', async () => {
   const h = harness();
   await h.openDirectionQuestion('7');
   assert.deepEqual(JSON.parse(JSON.stringify(h.opened)), [['context', '7'], ['record', '7']]);
@@ -101,4 +101,40 @@ test('a place in an answer opens that record as the canvas does, and says so whe
   h.openContext = async () => { throw Error('gone'); };
   click('ftrow:42'); await new Promise(setImmediate);
   assert.equal(h.told.length, 1);
+});
+
+// The answer given where the dot opens (rowQuestionMarkup, answerRowQuestion), against a stubbed interface.
+function answering(reply) {
+  const calls = [], choice = { value: 'out', disabled: false, isConnected: true }, status = { textContent: '暂按收入计入' };
+  const context = vm.createContext({ calls, encodeURIComponent, setTimeout, esc: value => String(value), fmtCount: String,
+    $: id => (id === '#ctxRowAnswer' ? choice : status), jsonOpts: body => ({ body }),
+    beginMirrorSubmission: () => ({ current: () => true, canRefresh: () => true, release: () => calls.push('release') }),
+    api: async (path, options) => { calls.push([path, options?.body]); return reply(path); },
+    closeContext: () => calls.push('close'), loadGraph: async () => calls.push('graph'), refreshMirrorRows: async () => calls.push('rows'),
+    failedMirrorAnswer: (_, error) => calls.push(['failed', error.message]) });
+  vm.runInContext(slice('const ROW_ANSWERS', 'function contextFieldReviewLabel('), context);
+  return { context, calls, choice, status };
+}
+const asks = { source_id: 's1', member_path: 'table.csv', source_row: 4, field: 'direction', value: null, candidates: ['in', 'out'],
+  counted_as: 'in', covers: 1, currency: 'USD' };
+
+test('the question takes an answer that names its row, its currency and the rows that go by it', () => {
+  const { context } = answering();
+  const markup = context.rowQuestionMarkup(asks);
+  for (const words of ['原第 4 行 · USD 记录收付方向', '暂按收入计入，同表另有 1 行 USD 记录随本行认定', '>收入<', '>支出<']) assert.ok(markup.includes(words), markup);
+  assert.ok(!context.rowQuestionMarkup({ ...asks, currency: null }).includes('USD'));
+  assert.ok(context.rowQuestionMarkup({ ...asks, value: 'out' }).includes('value="out" selected'));
+  assert.equal(context.rowQuestionMarkup(undefined), '');
+});
+
+test('an answer is written, waited for and redrawn; one the server refuses leaves the question as it stood', async () => {
+  const done = answering(path => (path.endsWith('/answers') ? { import_id: 'n1' } : { stage: 'done' }));
+  await done.context.answerRowQuestion({ context: { caseId: 3 } }, asks, done.choice);
+  assert.deepEqual(JSON.parse(JSON.stringify(done.calls)), [['/api/v1/cases/3/imports/s1/answers', { answers: [
+    { member_path: 'table.csv', source_row: 4, field: 'direction', value: 'out' }] }], ['/api/v1/cases/3/imports/n1', null],
+    'close', 'graph', 'rows', 'release']);
+  const refused = answering(path => (path.endsWith('/answers') ? { import_id: 'n1' } : { stage: 'error', error: '原记录未改动' }));
+  await refused.context.answerRowQuestion({ context: { caseId: 3 } }, asks, refused.choice);
+  assert.deepEqual(JSON.parse(JSON.stringify(refused.calls.slice(-2))), [['failed', '原记录未改动'], 'release']);
+  assert.deepEqual([refused.choice.value, refused.choice.disabled, refused.status.textContent], ['', false, '暂按收入计入']);
 });
