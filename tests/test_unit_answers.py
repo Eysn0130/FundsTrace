@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import source_ledger
+from app import event_resolution, evidence_resolution, source_ledger
 from test_confirmed_totals import read
 from test_cross_source_support import withdraw
 from test_mirror_pending_groups import export_import
@@ -87,8 +87,9 @@ def test_the_answer_survives_a_package_and_goes_with_its_file(client, database, 
     _, restored = export_import(client, case)
     cold(database, restored)
     assert _booked(database, restored) == counted and not source_ledger.open_questions(int(restored))
-    from app import same_side_pairs
-    same_side_pairs.after_answer(case)
+    with database._lock:
+        evidence_resolution.rebuild(case)
+        event_resolution.rebuild(case, force_full=True)
     assert _booked(database, case) == counted
     job = read(client, f"/api/v1/cases/{case}/imports/{_source(database, case)}")["result"]
     assert withdraw(client, case, job) == 200
