@@ -743,8 +743,11 @@ def detail(notes):
                       separators=(",", ":"), default=str)
 
 
+_GAPS = re.compile(r"\s+")
+
+
 def plain(text):
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+    return _GAPS.sub("", unicodedata.normalize("NFKC", text or ""))
 
 
 # F3 own account above the header ----------------------------------------
