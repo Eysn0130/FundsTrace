@@ -182,3 +182,18 @@ def _strangers(*gaps, ours=X, theirs=Y, names=("", ""), clock="10:00:00"):
 def test_books_with_nothing_but_an_amount_and_a_time_in_common(client, make_case, gaps, more, rows):
     cid = _case(client, make_case, *_strangers(*gaps, **more))
     assert _rules(cid) == [] and _waiting(cid) == rows and {group["score_same"] for group in _open(cid)} <= {50}
+
+
+@pytest.mark.parametrize("gap", [4, 30, 59])
+@pytest.mark.parametrize("link", [{"theirs": A}, {"ours": B}, {"names": (NAMES[B], "")}, {"names": ("", NAMES[A])}],
+                         ids=["receipt-names-the-book", "payment-names-the-book", "payment-names-the-holder", "receipt-names-the-holder"])
+def test_one_pair_within_a_minute_is_asked_where_anything_links_the_books(client, make_case, link, gap):
+    """One transfer alone. What one row writes of the other book links the two: it is asked, never counted twice in silence."""
+    cid = _case(client, make_case, *_strangers(gap, **link))
+    assert _rules(cid) == [] and _waiting(cid) == 2
+
+
+@pytest.mark.parametrize("gap", [4, 30, 59])
+def test_one_pair_of_books_nothing_links_stays_silent(client, make_case, gap):
+    cid = _case(client, make_case, *_strangers(gap))
+    assert _rules(cid) == [] and _waiting(cid) == 0
