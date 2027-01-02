@@ -85,7 +85,6 @@ def test_the_two_records_wait_together_until_answered(client, make_case, ours, t
     ([BEFORE, PAID, AFTER], [_blank(GOT, _6="43.01"), SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(GOT, _8="USD"), SPENT]),
     ([BEFORE, PAID, AFTER], [_blank(PAID, _1=B, _2=NAMES[B]), SPENT]),  # Both pay.
-    ([BEFORE, PAID, AFTER], [_blank(GOT, "合成别人", **LATER), SPENT]),  # Another's name, another number.
     ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, **LATER), SPENT]),  # Nothing names either, and two numbers.
     ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _0="2041-03-15 10:02:01"), SPENT]),
     ([BEFORE, _blank(PAID), AFTER], [_blank(GOT, _6="43.01"), SPENT]),
@@ -94,6 +93,12 @@ def test_the_two_records_wait_together_until_answered(client, make_case, ours, t
 def test_records_that_do_not_meet_ask_nothing(client, make_case, ours, theirs):
     cid = _case(client, make_case, ours, theirs)
     assert _rules(cid) == [] and _groups(cid) == []
+
+
+def test_a_receipt_from_another_name_waits_beside_a_payment_to_its_very_account(client, make_case):
+    """A's row writes B's account. That B's row writes another person's name leaves it open, not silent (v96)."""
+    cid = _case(client, make_case, [BEFORE, PAID, AFTER], [_blank(GOT, "合成别人", **LATER), SPENT])
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)]
 
 
 @pytest.mark.parametrize("answer", [None, "same", "separate"])
@@ -158,7 +163,8 @@ def test_the_question_says_whether_two_that_name_nobody_share_a_number(client, m
 
 @pytest.mark.parametrize("payee,payer,groups", [
     (NAMES[B], NAMES[A], 1),  # Each writes the other's holder, and each bank a number of its own.
-    (NAMES[B], "", 0), ("", NAMES[A], 0), (NAMES[B], "合成别人", 0), ("合成别人", "合成别人", 0),
+    (NAMES[B], "", 1), ("", NAMES[A], 1),  # One of them alone is asked about as well (v96); before, both counted in silence.
+    (NAMES[B], "合成别人", 0), ("合成别人", "合成别人", 0),
 ])
 def test_two_that_write_only_each_others_names_wait_together(client, make_case, payee, payer, groups):
     cid = _case(client, make_case, [BEFORE, _blank(PAID, payee), AFTER], [_blank(GOT, payer, _9="SYN-Z105"), SPENT])
@@ -167,11 +173,13 @@ def test_two_that_write_only_each_others_names_wait_together(client, make_case, 
     assert [group["facts"]["unnamed"] for group in pending] == ["different_numbers"] * groups
 
 
-@pytest.mark.parametrize("number", [PAID[9], ""])
-def test_two_that_name_nobody_and_write_no_time_of_day_ask_nothing(client, make_case, number):
+@pytest.mark.parametrize("number,waits", [("", False), (PAID[9], True)], ids=["nothing-links-them", "one-bank-number"])
+def test_two_that_name_nobody_and_write_no_time_of_day_wait_only_by_one_number(client, make_case, number, waits):
+    """One amount on one day is no reason to ask. Where both rows write the same bank number, that number links the two
+    books, and the pair waits (v96). Until then it counted twice in silence."""
     cid = _case(client, make_case, [BEFORE, _blank(PAID, _0="2041-03-15", _9=number), AFTER],
                 [_blank(GOT, _0="2041-03-15", _9=number), SPENT])
-    assert _rules(cid) == [] and _groups(cid) == []
+    assert _rules(cid) == [] and _groups(cid) == [_flows(cid)] * waits
 
 
 def test_a_word_in_the_number_cell_never_joins_records_that_name_a_third_account(client, make_case):

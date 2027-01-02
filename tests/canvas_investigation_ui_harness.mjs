@@ -523,6 +523,7 @@ test('path step displays one amount as currently decided and names open same-pay
   await search;
   assert.match(h.element('pathResults').innerHTML, /200\.00<br><small class="muted">待认定 1 组</);
   assert.doesNotMatch(h.element('pathResults').innerHTML, /–200\.00|（待核）/);
+  assert.match(h.element('pathResults').innerHTML, /investigation-chain">Synthetic A A → Synthetic B B</);
 });
 
 test('strict paths print each compared credit and debit time and count the steps left open or found debit first', async () => {

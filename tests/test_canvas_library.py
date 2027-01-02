@@ -149,6 +149,24 @@ def test_a_base_that_is_missing_or_unreadable_is_said(ask, monkeypatch):  # noqa
     assert "现在读不了" in text and "| 付款方 | 收款方 |" in asked.answer("")
 
 
+def test_a_library_waiting_for_another_case_says_so(ask, monkeypatch):  # noqa: F811
+    def refused(case):
+        raise lookup.Unavailable("Case binding changed")
+    monkeypatch.setattr(lookup, "bind", refused)
+
+    class Owner:  # The registry holds weak references, which a plain namespace does not allow.
+        task, active = {"busy": True, "case": {"id": "another"}}, {"case": {"id": "another"}}
+    owner = Owner()
+    monkeypatch.setitem(lookup.owners, lookup.paths.knowledge_root(), owner)
+    assert "正在整理另一案件的资料" in _asked(ask)[1]
+    # A question in another case holds nothing up, and this case's own task is no other case's.
+    for task in ({"busy": True, "home_id": "q", "case": {"id": "another"}}, {"busy": False}):
+        owner.task = task
+        assert "现在读不了" in _asked(ask)[1] and "另一案件" not in _asked(ask)[1]
+    owner.task = {"busy": True, "case": {"id": "1"}}
+    assert not lookup.busy_elsewhere(1)
+
+
 def test_a_question_on_both_is_not_ended_with_one(ask, filed):  # noqa: F811
     from app.services import canvas_answer
     filed([HEAD, PRICE])

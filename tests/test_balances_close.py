@@ -220,8 +220,9 @@ def test_a_disproved_direction_does_not_come_back_through_a_second_number(client
 @pytest.mark.parametrize("cells,total,questions", [
     ([("SYNPAID0004", 700, 700)], [700], 0),
     ([("SYNPAID0004", 700, 700), ("SYNPAID0005", 50, 750)], [700, 50], 0),
-    # A file that writes the number beside another payment too does not prove by it.
-    ([("SYNPAID0004", 700, 700), ("SYNPAID0004", 50, 750)], [700, 700, 50, 50], 2),
+    # Both files list the same payments one to one, in account, second, amount, side, party and number: 0.00 throughout tells
+    # as little as an empty column, where they always counted once (commit 08881ddeb, ruling of 2027-01-02).
+    ([("SYNPAID0004", 700, 700), ("SYNPAID0004", 50, 750)], [700, 50], 0),
 ], ids=["one row", "two rows", "a repeated number"])
 def test_a_file_of_zero_balances_repeats_no_payment(client, database, make_case, cells, total, questions):
     """A table that writes 0.00 in every row states no balance: its numbers tell, as beside a blank one."""
@@ -233,6 +234,25 @@ def test_a_file_of_zero_balances_repeats_no_payment(client, database, make_case,
             load(client, case, upload)
         assert sorted(amount for *_, amount in payments(database, client, case)) == sorted(total)
         assert asked(client, case) == questions
+
+
+@pytest.mark.parametrize("empty", [0, None], ids=["zeros", "no balance"])
+def test_one_number_on_two_payments_proves_none_where_the_files_list_others(client, database, make_case, empty):
+    """Files that do not list the same payments one to one: what only one of them writes stays, and nothing leaves in silence."""
+    def read(*files):
+        case = make_case(f"SYN other lists {files}"[:90] + str(hash(str(files))))
+        for n, cells in enumerate(files):
+            load(client, case, (f"{n}.csv", table([row(at, "进", amount, balance, number="SYNPAID0004") for at, amount, balance in cells])))
+        return sorted(amount for *_, amount in payments(database, client, case)), asked(client, case)
+    # Another payment of the number in the second file.
+    counted, _ = read([("2030-06-01 10:00:00", 700, 700), ("2030-06-01 11:00:00", 50, 750)], [("2030-06-01 10:30:00", 700, empty), ("2030-06-01 11:30:00", 60, empty)])
+    assert counted == [50, 60, 700, 700]
+    # Rows that print the day alone.
+    counted, questions = read([("2030-06-01 10:00:00", 700, 700), ("2030-06-01 11:00:00", 700, 1400)], [("2030-06-01", 700, empty), ("2030-06-01", 50, empty)])
+    assert sum(counted) >= 1450 and (counted == [50, 700, 700] and questions or len(counted) == 4)
+    # One payment twice in one file and once in the other.
+    counted, questions = read([("2030-06-01 10:00:00", 700, 700), ("2030-06-01 10:00:00", 700, 1400)], [("2030-06-01 10:00:00", 700, empty), ("2030-06-01 11:00:00", 50, empty)])
+    assert counted in ([50, 700, 700], [50, 700, 700, 700]) and (questions or counted == [50, 700, 700])
 
 
 def _second(*cells, credit=True, level=1000, balances=True):

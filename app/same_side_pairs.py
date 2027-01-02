@@ -3127,7 +3127,7 @@ def _run_alike(case_id, bank, asked):
             )"""
     pair = f"""select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number,b.number number2,a.peer,a.called,b.peer peer2,
                    b.called called2,a.paid,a.amount,a.balance,a.moment,b.moment moment2
-            from shared join legs a using ({{keys}}) join legs b using ({{keys}})
+            from legs b join (select a.* from legs a join shared using ({{keys}})) a using ({{keys}})  -- The few stand right, where an import holds them.
             where a.own<b.own and (a.currency=b.currency or a.currency='' or b.currency='') and {{near}}
             qualify count(distinct {{told}}) over (partition by a.own,b.own)>={{least}}"""
     settled = _settled_books(case_id)
@@ -3136,7 +3136,7 @@ def _run_alike(case_id, bank, asked):
               having count(distinct own) between 2 and {account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
             ) """ + pair.format(keys="paid,utc,amount,balance", near="abs(epoch(a.moment)-epoch(b.moment))<86400", told="a.balance", least=RUN_BALANCES),
                           [case_id, case_id])
-    by_time = db.q_raw(base.replace("with legs", "with clocked").rstrip() + f""", legs as materialized (
+    by_time = db.q_raw(base.replace("with legs as materialized", "with clocked as not materialized").rstrip() + f""", legs as materialized (
               select *,date_trunc('minute',moment) minute_of from clocked where utc or moment<>date_trunc('day',moment)
             ), shared as (
               select paid,utc,amount,minute_of from legs group by all

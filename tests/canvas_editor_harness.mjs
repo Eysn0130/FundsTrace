@@ -448,6 +448,17 @@ test('a membership response cannot undo shell expansion performed while its grap
   assert.deepEqual(f.tracked.get('1:0'), [1, 2]);
 });
 
+test('a canvas command that takes long says that it is running, and a quick one shows nothing', async () => {
+  const f = editor(), read = deferred(), status = f.h.element('#canvasCommandStatus'); status.hidden = true;
+  f.intercept(path => path.startsWith('/api/graph') ? read.promise : null);
+  const operation = f.env.trackFlows([2]);
+  await new Promise(resolve => setTimeout(resolve, 300)); assert.equal(status.hidden, true);
+  await new Promise(resolve => setTimeout(resolve, 700));
+  assert.equal(status.hidden, false); assert.equal(status.textContent, '正在处理：流水上图…');
+  read.resolve(response({ tracked_ids: [1, 2], nodes: [{ account: 'SYN-A' }, { account: 'SYN-B' }], edges: [] }));
+  await operation; assert.equal(status.hidden, true); assert.equal(status.textContent, '');
+});
+
 test('rollback after a failed graph publication restores geometry without undoing pending shell compensation', async () => {
   const f = editor(), chrome = cameraChrome(f), read = deferred(), started = deferred(), render = f.env.renderGraph;
   f.matrix = [0.65, 0, 0, 0, 0.65, 0, 160, 90, 1];

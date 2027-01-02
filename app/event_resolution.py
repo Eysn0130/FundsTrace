@@ -663,7 +663,6 @@ def _cache_inputs_stable(case_id):
     # endpoints/types instead, so an unrelated append does not force replay.
     profiles = ",".join("?" for _ in PROFILES)
     changed = db.q_raw(f"""select 1 from event_observation_cache c
-        left join effective_flows f on f.case_id=c.case_id and f.id=c.flow_id
         left join flow_sources fs on fs.case_id=c.case_id and fs.source_id=c.source_id and fs.source_row=c.record_no
         left join import_records r on r.case_id=c.case_id and r.source_id=c.source_id and r.record_no=c.record_no
         left join import_sources s on s.case_id=c.case_id and s.source_id=c.source_id
@@ -672,14 +671,16 @@ def _cache_inputs_stable(case_id):
             r.record_no is null or r.disposition='removed' or s.parser_version not in ({profiles}) or b.active is distinct from true
             or fs.flow_id is distinct from c.flow_id
             or sha256(c.evidence)<>c.reference_key
-            or c.effective is distinct from (f.id is not null)
-            or (c.payer_account,c.payee_account,c.self_account,c.currency,c.amount,c.trade_time,c.trade_time_utc)
-               is distinct from (f.payer_account,f.payee_account,f.self_account,f.currency,f.amount,f.trade_time,f.trade_time_utc)
             or c.typed_accounts is distinct from (c.source_typed and
                 (select count(*)=3 and bool_and(ep.state='resolved' and entity.kind in ('account','subaccount'))
                  from resolved_endpoints ep join resolution_entities entity on entity.case_id=ep.case_id and entity.entity_id=ep.entity_id
                  where ep.case_id=c.case_id and ep.flow_id=c.flow_id))) limit 1""", [case_id, *sorted(PROFILES)])
-    return not changed
+    # An import joins as written and holds the right side: that is what the cache states, not the case's rows.
+    stated = "payer_account,payee_account,self_account,currency,amount,trade_time,trade_time_utc"
+    f, c = (",".join(f"{side}.{name}" for name in stated.split(",")) for side in "fc")
+    return not changed and not db.q_raw(f"""select 1 from (select id,{stated} from effective_flows where case_id=?) f
+        right join (select flow_id,effective,{stated} from event_observation_cache where case_id=?) c on f.id=c.flow_id
+        where c.effective is distinct from (f.id is not null) or ({c}) is distinct from ({f}) limit 1""", [case_id, case_id])
 
 
 def _incremental(case_id, source_ids):
