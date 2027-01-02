@@ -672,4 +672,4 @@ def test_an_old_complete_cache_with_no_cross_file_return_is_rebuilt_on_open(clie
         _settle(cid)
         _paired(client, cid, debit, back)
         assert database.q_raw("select policy from mirror_state where case_id=?", [cid]) == [
-            {"policy": "ledger-mirror-pairs-v95"}]
+            {"policy": "ledger-mirror-pairs-v96"}]

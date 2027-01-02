@@ -380,3 +380,25 @@ def test_what_keeps_a_named_card_from_settling_it(client, make_case, members):
     cid = _case(client, make_case, *members)
     rules, _, waiting = _facts(client, cid)
     assert rules == [] and waiting >= 1
+
+
+BACK = ("10:00:40", "进", "", "300.00")
+SILENT = _whole(B, "", FIRST, ("10:00:02", "进", "", "300.00"), LAST)
+
+
+@pytest.mark.parametrize("back,joined", [
+    (None, True), (BACK, False), ((*BACK[:2], B, "300.00"), False), (("2041-03-25 10:00:00", *BACK[1:]), False),
+    # Another sum is no return of it, nor what another book here sent.
+    ((*BACK[:3], "299.00"), True), ((*BACK[:2], D, "300.00"), True),
+], ids=["none", "from-nobody", "from-the-book", "ten-days-later", "another-sum", "from-a-third-book"])
+def test_a_payment_that_came_back_to_its_payer_is_asked_about(client, make_case, back, joined):
+    """The receipt beside it may be a stranger's: three payments, where a join would count two."""
+    days = [move for move in ([("10:00:00", "出", B, "300.00")] + ([back] if back else []))]
+    days.sort(key=lambda move: move[0] if len(move[0]) > 8 else "2041-03-15 " + move[0])
+    last = ("2041-03-28 09:00:00", *LAST[1:])
+    members = [_whole(A, CA, FIRST, *days, last), SILENT]
+    if back and back[2] == D:
+        members.append(_book(D, "", ("10:00:38", "出", A, "300.00")))
+    cid = _case(client, make_case, *members)
+    rules, count, waiting = _facts(client, cid)
+    assert ("named" in rules) is joined and (joined or waiting == 1 and _why(cid) == {"returned": 1})
