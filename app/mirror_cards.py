@@ -934,6 +934,21 @@ class _Step:
             found[of[row["flow_id"]]].add(_whole(row["own_card"]))
         return found
 
+    @lazy_value
+    def _turned(self):
+        """The records that write their own card or account, and beside which their book moves the same amount the other way with such
+        a number too: each may be a move inside that account, and no transfer to the card's other one."""
+        inside, found = defaultdict(list), set()
+        for row in self.rows:
+            if row["own"] or row["inside"] or row["other"] == row["self_account"]:
+                inside[row["self_account"], row["amount"], row["currency"]].append(row)
+        for rows in inside.values():
+            for paid in filter(_paying, rows):
+                for got in rows:
+                    if not _paying(got) and mirror_pairs._may_meet(paid, got, self.dated):
+                        found |= {paid["id"], got["id"]}
+        return found
+
     @staticmethod
     def _one_card(row, other):
         """Whether both rows write, as the other end, the card their own books print: one card of two accounts, whomever
@@ -992,7 +1007,7 @@ class _Step:
         if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
             return False
         # A third account of that card may be the one meant.
-        if self._one_card(payer, payee) and len(self._bearing(payer["card"])) > 2:
+        if self._one_card(payer, payee) and (len(self._bearing(payer["card"])) > 2 or not self._turned.isdisjoint((payer["id"], payee["id"]))):
             return False
         ids = payer["id"], payee["id"]
         tied = self._tied(payer, payee), self._tied(payee, payer)

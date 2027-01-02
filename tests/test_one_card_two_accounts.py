@@ -79,6 +79,17 @@ def test_what_else_may_be_meant_is_asked_in_either_layout(client, make_case, lay
     assert _state(client, cid) == after
 
 
+@pytest.mark.parametrize("order", [(A, B), (B, A)], ids=["payer-first", "payee-first"])
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("turned", [(A,), (B,), (A, B)], ids=["payer", "payee", "both"])
+def test_a_move_that_may_be_inside_an_account_is_asked(client, make_case, layout, order, turned):
+    """300 out and in again at one moment, both naming the card, is a move inside the account as well as it is half of a transfer."""
+    back = {A: ("2041-03-02 10:00:00", "进", CB, 300), B: ("2041-03-02 10:00:02", "出", CB, 300)}
+    cid = _case(client, make_case, layout, *((own, _rows(own, 1, closes=True, more=[back[own]] if own in turned else [])) for own in order))
+    rules, count, waiting = _state(client, cid)
+    assert (rules, count) == ([], 2 + len(turned)) and waiting
+
+
 def test_a_move_without_its_other_half_stays_inside_the_account(client, make_case):
     """B's book has no such row: A's keeps the reading it has, asks nothing, and is B's transfer once B's file brings the row."""
     cid = _case(client, make_case, "general", (A, _rows(A, 1, closes=True)), (B, _rows(B, 0, closes=True)))
