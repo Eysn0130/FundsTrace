@@ -62,7 +62,7 @@ class Book:
         return dict(found)
 
 
-TURNED, AS_WRITTEN = (True, False), (False, True)
+TURNED, AS_WRITTEN, ASKED = (True, False), (False, True), (True, True)    # ASKED: as the balances say, with a question
 
 
 def _refunds(count=LEAST, way="in", seed=1, **options):
@@ -92,8 +92,17 @@ def test_the_clock_and_not_the_printed_order_is_followed(order):
     assert book.outcome(order=places) == {TURNED: LEAST}
 
 
-def test_one_amount_too_few_stays_as_written_and_asks():
-    assert _refunds(LEAST - 1).outcome() == {AS_WRITTEN: LEAST - 1}
+def test_one_amount_too_few_asks_about_each():
+    assert _refunds(LEAST - 1).outcome() == {ASKED: LEAST - 1}
+
+
+def test_more_than_ten_of_few_amounts_stay_as_written():
+    book = Book()
+    book.plain(20)
+    for n in range(12):
+        book.put("in", 10 + n % 4, wrong=True)
+        book.plain(6)
+    assert book.outcome() == {AS_WRITTEN: 12}
 
 
 def test_equal_amounts_are_no_further_proof():
@@ -122,7 +131,7 @@ def test_each_flag_needs_its_own_proof():
 
 def test_rows_left_out_at_random():
     """A gap for every five amounts at most: the same rows in a torn ledger ask."""
-    for lost, expected in ((1, TURNED), (4, AS_WRITTEN)):
+    for lost, expected in ((1, TURNED), (4, ASKED)):
         book = Book()
         book.plain(20)
         for n in range(LEAST):
@@ -184,7 +193,7 @@ def test_rows_printed_again_prove_nothing_more():
     twice = [*book.rows, *book.rows]
     read = book.read(rows=twice)
     wrong = [seen for seen, bad in zip(read, book.wrong * 2) if bad and seen]
-    assert wrong and not any(came for came, *_ in wrong)
+    assert wrong and all(came for came, *_ in wrong) and sum(asks for _, asks, _ in wrong) >= LEAST - 1
     book = _refunds()
     read = book.read(rows=[*book.rows, *book.rows])
     first, again = read[:len(book.rows)], read[len(book.rows):]
@@ -205,7 +214,7 @@ def test_a_written_reversal_keeps_its_own_rule_and_is_no_proof():
         book.plain(4)
     read = book.read()
     others = [seen for row, seen, bad in zip(book.rows, read, book.wrong) if bad and row[-1] != "冲正"]
-    assert [seen[:2] for seen in others] == [AS_WRITTEN] * (LEAST - 1)
+    assert [seen[:2] for seen in others] == [ASKED] * (LEAST - 1)
 
 
 def test_a_minus_beside_the_flag_keeps_its_own_rule():
@@ -215,7 +224,7 @@ def test_a_minus_beside_the_flag_keeps_its_own_rule():
     book.plain(10)
     read = book.read()
     ways = [(row[3].startswith("-"), seen[0]) for row, seen, bad in zip(book.rows, read, book.wrong) if bad]
-    assert Counter(ways) == {(False, False): LEAST - 1, (True, True): 1}
+    assert Counter(ways) == {(False, True): LEAST - 1, (True, True): 1}
 
 
 def test_a_row_without_a_balance_stays_as_written():
@@ -273,14 +282,19 @@ def test_dates_without_a_clock(seed):
     assert found.get(TURNED, 0) >= LEAST and (False, False) not in found
 
 
-def test_right_flags_in_any_torn_ledger_stand():
-    """Round amounts, and one row in ten left out: twice the next amount is missing now and then, and nothing turns."""
+def test_right_flags_in_any_torn_ledger_never_turn_in_silence():
+    """Round amounts, and one row in ten left out: twice the next amount is missing now and then. The flag gives way
+    there, and asks; of 2,700 rows one in a hundred at most."""
+    turned = 0
     for seed in range(12):
         book = Book(seed)
         for _ in range(250):
             way = "in" if book.random.random() < .5 or book.level < 20000 else "out"
             book.put(way, book.random.choice((100, 200, 400, 500, 1000, 2000, 4000)), printed=book.random.random() > .1)
-        book.outcome()
+        gave_way = [seen for row, seen in zip(book.rows, book.read()) if seen[0] != (row[4] == "进")]
+        assert all(asks for _, asks, _ in gave_way)
+        turned += len(gave_way)
+    assert turned <= 27
 
 
 # ------------------------------------------------------------------ what the first review found

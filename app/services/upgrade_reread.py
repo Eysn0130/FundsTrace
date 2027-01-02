@@ -465,6 +465,8 @@ from .cases import ServiceError
 #      A loan or debt table with a balance before and after each payment takes
 #      the answer to its question which way it moved, and the name of a company
 #      that holds the account (某小额贷款有限公司) no longer counts as a debt.
+#      Amount sign v35 also counts a row as its balances say, with a question,
+#      where the steps before and after it close only against its flag.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
