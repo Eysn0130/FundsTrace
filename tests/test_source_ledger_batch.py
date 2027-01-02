@@ -249,6 +249,15 @@ def test_existing_support_skips_publication_after_validating_the_complete_source
         validated.append(encoded)
         return validate(encoded)
     monkeypatch.setattr(source_ledger, "validate", observed)
+    ordinary = source_ledger._ordinary
+    def told(encoded):
+        # Evidence the native module accepts is checked as well; the rest goes on to validate.
+        accepted = ordinary(encoded)
+        if accepted:
+            assert validate(encoded)["kind"] == "financial"
+            validated.append(encoded)
+        return accepted
+    monkeypatch.setattr(source_ledger, "_ordinary", told)
     with database.import_transaction():
         assert source_ledger.commit(cid, view["import_id"], job["result"]["batch_id"]) == {"added": 0, "duplicates": 0}
     assert len(validated) == 13
