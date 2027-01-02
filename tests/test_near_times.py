@@ -203,7 +203,7 @@ def test_an_existing_case_is_compared_again_without_reading_its_files_and_a_with
         truth[own] = want
     with monkeypatch.context() as old:
         old.setattr(same_side_pairs, "POLICY", "same-side-pending-v24")
-        old.setattr(near_times, "compared", lambda *_: (set(), set(), {}))
+        old.setattr(near_times, "compared", lambda *_: (set(), {}, {}))
         brought(client, case, *files)
         assert set(counted(case).values()) == {(8, 0)}
     assert int(case) in same_side_pairs.stale()

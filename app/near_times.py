@@ -481,10 +481,15 @@ def _far_apart(slot, books):
     files, found, alike, nights = slot.files, {}, defaultdict(list), {(row["moment"], row["balance"]) for row in slot.rows}
     places = {file for row in slot.rows for file in files[row["id"]]}
 
+    def covered(one, other, how):
+        """Whether a file of both rows, or of any, covers the time of the other and lacks it: a shorter copy of one says nothing."""
+        return how(any((span := books.spans.get((row["own"], file))) and span[0] <= beside["moment"] <= span[1] for file in files[row["id"]])
+                   for row, beside in ((one, other), (other, one)))
+
     def nightly(one, other):
         """Whether a payment of this balance stands at this clock on every day between: one file dates the whole run a day later,
         so that of each night but the first and the last both files have a row."""
-        return one["balance"] and not _clockless(one) and one["moment"].time() == other["moment"].time() and all(
+        return one["balance"] and one["moment"].time() == other["moment"].time() and all(
             (one["moment"] + day * timedelta(days=1), one["balance"]) in nights for day in range(1, (other["moment"] - one["moment"]).days))
 
     for row in slot.rows:
@@ -505,13 +510,15 @@ def _far_apart(slot, books):
                 if ((one["id"], other["id"]) in found or None not in balances and not even
                         or kind == BALANCE and one["number"] and other["number"] and one["number"].lstrip("0") != other["number"].lstrip("0")
                         and (all(books.alone(row, files) for row in (one, other)) or not _counted(one, other))
-                        or not (kind == NUMBER and even) and not books.both_days(one, other, files) and not (even and nightly(one, other))
+                        or not (kind == NUMBER and even) and not covered(one, other, all) and not (
+                            even and covered(one, other, any) and nightly(one, other))
                         or _vouched_apart(one, other) or _party((one["other"], one["called"]), (other["other"], other["called"])) == "apart"
                         or _taken_back(slot, books, one, other)):
                     continue
                 found[one["id"], other["id"]] = one, other, BOTH if kind == NUMBER and even else kind
     rank, met, chosen = {BOTH: 0, NUMBER: 1, BALANCE: 2}, set(), []
-    for one, other, kind in sorted(found.values(), key=lambda entry: (rank[entry[2]], entry[1]["moment"] - entry[0]["moment"],
+    # A whole run of nights goes before a nearer row: after a Friday the print of Saturday is no print of Monday's payment.
+    for one, other, kind in sorted(found.values(), key=lambda entry: (rank[entry[2]], not nightly(*entry[:2]), entry[1]["moment"] - entry[0]["moment"],
                                                                       entry[0]["moment"], entry[0]["id"], entry[1]["id"])):
         ends = {(row["id"], file) for row, beside in ((one, other), (other, one)) for file in files[beside["id"]]}
         if met.isdisjoint(ends):

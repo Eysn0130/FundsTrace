@@ -383,28 +383,60 @@ def test_days_apart_the_nearest_row_is_asked(client, make_case, first, second, l
     assert [(row["at_"].month, row["at_"].day) for row in found] == asked
 
 
-@pytest.mark.parametrize("order", [1, -1], ids=["as made", "turned"])
-@pytest.mark.parametrize("nights", [2, 9])
-@pytest.mark.parametrize("ends", [False, True], ids=["inside both files", "up to the end of one file"])
-def test_equal_nights_that_one_file_dates_a_day_later_are_asked_in_one_question(client, make_case, nights, ends, order):
-    """Without a number, each leaving one balance: of every night but the first and the last both files have a row of one second."""
-    first, held, rows = _at(10, "22:10:00"), Decimal("900.00"), []
-    given = [(_at(1, "09:00:00"), Decimal("5.00"), "出"), (_at(3, "09:00:00"), Decimal("7.00"), "出")]
-    for night in range(nights):
-        given += [(first + night * DAY - timedelta(hours=9), Decimal("44.40"), "进"), (first + night * DAY, Decimal("44.40"), "出")]
-    given += [] if ends else [(first + (nights + 3) * DAY - timedelta(hours=9), Decimal("6.00"), "出")]
+def _nights(days, clock="22:10:00", last=None):
+    """44.40 in by day and out at ``clock`` on these days of March without a number, so that each night leaves one balance."""
+    held, rows, hour = Decimal("900.00"), [], int(clock[:2])
+    given = [(_at(1, "09:00:00"), Decimal("5.00"), "出"), (_at(2, "09:00:00"), Decimal("7.00"), "出")]
+    for day in days:
+        given += [(_at(day, clock) - timedelta(hours=9), Decimal("44.40"), "进"), (_at(day, clock), Decimal("44.40"), "出")]
+    given += [(_at(last, "09:00:00"), Decimal("6.00"), "出")] if last else []
     for place, (at, amount, way) in enumerate(given):
         held += amount if way == "进" else -amount
-        rows.append((at, amount, held, way, "0" if at.hour == 22 else f"2024S{place:09d}"))
-    late = [(at + DAY if at.hour == 22 else at, *rest) for at, *rest in rows]
+        rows.append((at, amount, held, way, "0" if at.hour == hour and way == "出" else f"2024S{place:09d}"))
+    return rows
+
+
+def _later(rows):
+    return [(row[0] + DAY, *row[1:]) if row[4] == "0" else row for row in rows]
+
+
+def _pairs_asked(case):
+    """The days of the two rows of each question."""
+    moments = {row["id"]: row["trade_time"] for row in db.q_raw("select id,trade_time from flows where case_id=?", [case])}
+    return sorted(sorted(moments[int(flow)].day for flow in group["member_ids"]) for group in same_side_pairs.undecided_groups(case))
+
+
+WORKDAYS = [day for day in range(4, 23) if day % 7 not in (2, 3)]  # The 1st of March 2024 is a Friday.
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["as made", "turned"])
+@pytest.mark.parametrize("days,clock,last,asked", [
+    (range(10, 12), "22:10:00", 15, [[10, 12]]), (range(10, 19), "22:10:00", 25, [[10, 19]]), (range(10, 19), "22:10:00", None, [[10, 19]]),
+    (range(10, 19), "00:00:00", None, [[10, 19]]), (WORKDAYS, "22:10:00", None, [[4, 9], [11, 16], [18, 23]])],
+    ids=["two nights", "inside both files", "up to the end of one file", "without a clock", "working days"])
+def test_equal_nights_that_one_file_dates_a_day_later_are_asked_in_one_question(client, make_case, days, clock, last, asked, order):
+    """Of every night but the first and the last both files have a row of one second, so these two stand alone."""
+    rows = _nights(days, clock, last)
     case = make_case("equal nights")
-    for raw in [_book(CARD, listed) for listed in (rows, late)][::order]:
+    for raw in [_book(CARD, listed) for listed in (rows, _later(rows))][::order]:
         _commit(client, case, preview(client, case, raw))
-    assert _count(client, case) == len(rows) + 1
-    [group] = same_side_pairs.undecided_groups(case)
-    found = db.q_raw("""select f.trade_time at_ from same_side_group_members m join flows f on f.case_id=m.case_id and f.id=m.flow_id
-        where m.case_id=? order by 1""", [case])
-    assert [row["at_"] for row in found] == [first, first + nights * DAY]
+    assert _count(client, case) == len(rows) + len(asked) and _pairs_asked(case) == asked
+
+
+def test_equal_nights_of_two_statements_that_overlap_raise_no_question(client, make_case):
+    rows = _nights(range(3, 26))
+    case = make_case("overlapping statements")
+    for listed in ([row for row in rows if row[0] < _at(20, "23:00:00")], [row for row in rows if row[0] > _at(12, "00:00:00")]):
+        _commit(client, case, preview(client, case, _book(CARD, listed)))
+    assert _count(client, case) == len(rows) and _pairs_asked(case) == []
+
+
+def test_a_shorter_copy_of_one_file_silences_no_question(client, make_case):
+    first = _week(22, "0")
+    case = make_case("a cut copy")
+    for listed in (first, _week(25, "0"), [row for row in first if row[0] < _at(24, "00:00:00")]):
+        _commit(client, case, preview(client, case, _book(CARD, listed)))
+    assert _count(client, case) == len(first) + 1 and _pairs_asked(case) == [[22, 25]]
 
 
 def test_two_own_numbers_that_date_a_payment_days_apart_are_no_proved_book_and_stay_asked(client, make_case):
