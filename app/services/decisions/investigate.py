@@ -52,7 +52,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # v14: a hand-in with text before any original was read, or on a basis that doesn't carry it, is given back once.
 # v15: what the first hand-in named is kept however it came back: an answer or a basis named later is an offer at most.
 # v16: the tools write a cell that is one whole business word as that word, so the reviewer reads other material.
-VERSION = "investigate-v16"
+# v17: an import review may ask where a column's numbers stand elsewhere and how they run.
+VERSION = "investigate-v17"
 # The opening of an investigation whose first answers the program formed (`desktop_model_trial.FormedFirst`): the
 # question is called this question's, not a first request, and no first answer is shown or to be checked.
 FORMED_VERSION = "formed-v1"
