@@ -5,9 +5,9 @@ import { displayTradeTime, formatMoney } from '../lib/format';
 import { placeName, useImportAnswers } from './import-answers';
 
 type Question = TableQuestionList['items'][number];
-const SUBJECTS: Record<Question['field'], string> = { unit: '金额单位', orientation: '付收方向' };
+const SUBJECTS: Record<Question['field'], string> = { unit: '金额单位', orientation: '付收方向', written_currency: '币种', booked_currency: '入账币种' };
 /** What an answer is called that is no word of the original. */
-const NAMES: Record<string, string> = { as_listed: '按原列付款', reversed: '与原列相反' };
+const NAMES: Record<string, string> = { as_listed: '按原列付款', reversed: '与原列相反', as_written: '照原文另计', as_original: '按原币金额计' };
 
 /** What an original asks of a whole table: one answer holds for every row it is about; the answered ones stay to be changed. */
 export function TableQuestionsDialog({ client, scopeSignal, onSettled, onClose }: {

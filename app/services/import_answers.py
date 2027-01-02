@@ -6,7 +6,9 @@ One kind of thing with several fields: ``{member_path, source_row, field, value}
 ("statement") or another party's ("dealings"), whose rows then wait for want of an own account. And so is ``status``: whether
 one row counts ("counted", "not_counted"). And ``unit``: what the amounts of a table count in, where a sheet beside it, a
 line above it or its own total names a larger unit (``table_question_scope.UNITS``). And ``orientation``: whether the rows
-with a minus under named payers and payees moved as listed or the other way. Every other field is a ``Field`` that its own module registers: its answer changes
+with a minus under named payers and payees moved as listed or the other way. And ``written_currency``: which currency it is
+that a table writes so that nobody can read it, or leaves open, as ``booked_currency`` of the amount beside a 原币金额
+(``table_currency_answer``). Every other field is a ``Field`` that its own module registers: its answer changes
 nothing in the import, is kept and is read by ``told``. All stand in one list of the import's request
 (``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
 details of the row it was given at (``FIELD``), so that a case package holds it.
@@ -17,7 +19,7 @@ import importlib
 import json
 from typing import Callable, NamedTuple
 
-from app import db, table_question_scope, table_status
+from app import db, table_currency_answer, table_question_scope, table_status
 from app.table_amount_sign import ANSWER, ANSWER_AGAINST, DIRECTION_ASKED_BY, QUESTION, TOLD_ORDERS, USER_ANSWERS as FIELD, choice, valid_question
 
 from . import import_column_decision, import_row_direction_answer, imports
@@ -28,9 +30,11 @@ ACCOUNT = import_column_decision.ACCOUNT
 STATUS = import_column_decision.STATUS
 UNIT = import_column_decision.UNIT
 ORIENTATION = import_column_decision.ORIENTATION
+WRITTEN_CURRENCY, BOOKED_CURRENCY = table_currency_answer.FIELDS
 READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings"), STATUS: ("counted", "not_counted"),
-              UNIT: tuple(table_question_scope.UNITS), ORIENTATION: ("as_listed", "reversed")}
-TABLES = (UNIT, ORIENTATION)   # asked of a whole table, answered once for it (``table_questions``)
+              UNIT: tuple(table_question_scope.UNITS), ORIENTATION: ("as_listed", "reversed"), WRITTEN_CURRENCY: (), BOOKED_CURRENCY: ()}   # of these two the question says which answers it takes
+# {answered once for a whole table (``table_questions``): what its rows call the question}
+TABLES = {UNIT: "unit", ORIENTATION: "orientation", WRITTEN_CURRENCY: "currency", BOOKED_CURRENCY: "currency"}
 
 
 class Field(NamedTuple):
@@ -76,7 +80,7 @@ def answer(case_id, source_id, items, accounts=None):
         raise ServiceError(422, "answer_invalid", "一次只能回答同一类问题，同一原行只能回答一次")
     [field] = fields
     if field not in READ_AGAIN and field not in FIELDS or any(item["value"] is not None and not (
-            item["value"] in READ_AGAIN[field] if field in READ_AGAIN else FIELDS[field].valid(item["value"])) for item in items):
+            not READ_AGAIN[field] or item["value"] in READ_AGAIN[field] if field in READ_AGAIN else FIELDS[field].valid(item["value"])) for item in items):
         raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
     if accounts is not None and (field != DIRECTION or len(items) != 1):
         raise ServiceError(422, "answer_invalid", "只有一行的收付方向可以同时回答本表其他账号")
@@ -193,6 +197,12 @@ def table_question(field, details, row, headings):
     from as ``choices``, or None. The unit is asked at one row; which way a minus turns a payment, at every row with one."""
     if field == UNIT:
         return table_question_scope.unit_question(details)
+    if field in table_currency_answer.FIELDS:
+        if (asked := table_currency_answer.question(details)) is None or asked["answers"] != field:
+            return None
+        # Only which of two amounts was booked is a question of one table; a writing means the same in all of its member.
+        table = heading_row(row, headings) if asked["key"] == ["original"] else 0
+        return None if table is None else {**asked, "table": table}
     asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
     if asked.get("field") != field or (table := heading_row(row, headings)) is None:
         return None
@@ -201,6 +211,8 @@ def table_question(field, details, row, headings):
 
 def alike(asked):
     """Tables of one member that ask the same under the same headings, as on every page of a print, are one question."""
+    if "key" in asked and asked["key"] != ["original"]:
+        return tuple(asked["key"])
     return asked["reason"], tuple(asked["choices"]), tuple((cell["role"], cell["heading"]) for cell in asked["cells"])
 
 
@@ -216,7 +228,7 @@ def _table_rows(case_id, source_id, field, members, lines):
             where case_id=? and source_id=? and member_path in (select unnest(?::varchar[]))
               and (json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field')=?
                 or ?='{UNIT}' and contains(details_json,'"{table_question_scope.ALSO_SCALE}"')) order by source_row""",
-            [case_id, source_id, sorted(members), field, field])
+            [case_id, source_id, sorted(members), TABLES[field], field])
             if (asked := table_question(field, json.loads(row["details_json"]), int(row["source_row"]), lines.get(row["member_path"], ())))}
 
 
@@ -248,14 +260,14 @@ def _answer_table(case_id, source_id, field, given):
         for (path, row), value in given.items():
             if before := kept.get((path, row)):
                 said, lead = before, before[_ALIKE]
-                tables = {place: {key: item[key] for key in ("table", "cells", "about") if key in item} for place, item in kept.items()
+                tables = {place: {key: item[key] for key in ("table", "cells", "about", "key") if key in item} for place, item in kept.items()
                           if place[0] == path and item[_ALIKE] == lead}
             elif said := asking.get((path, row)):
                 tables, held = {}, set()
                 for place, asked in asking.items():
                     if place[0] == path and alike(asked) == alike(said) and asked["table"] not in held:
                         held.add(asked["table"])
-                        tables[place] = {"table": asked["table"], "cells": asked["cells"], **(
+                        tables[place] = {"table": asked["table"], "cells": asked["cells"], **({"key": asked["key"]} if "key" in asked else {}), **(
                             {"about": _asked_about(case_id, source_id, path, asked["table"])} if field == UNIT else {})}
                 lead = min(row for _, row in tables)
             else:
@@ -419,12 +431,15 @@ def _counts_elsewhere(case_id, source_id, places):
 
 
 def said_to_count(case_id, source_id, request):
-    """The rows an answer that is just being written lets count: one said to, or those of a table told which way they moved."""
-    turned = [item for item in request.get(import_column_decision.ROWS, ()) if item.get("field") == ORIENTATION
+    """The rows an answer that is just being written lets count: one said to, those of a table told which way they moved,
+    or those told which currency they are in."""
+    turned = [item for item in request.get(import_column_decision.ROWS, ()) if item.get("field") in (ORIENTATION, *table_currency_answer.FIELDS)
               and [item["member_path"], item["source_row"], ""] in request.get(import_column_decision.ANSWERING, ())]
+    said = [table_currency_answer.basis(item["key"], item["value"]) for item in turned if item["field"] in table_currency_answer.FIELDS]
     moved = db.q_raw("""select member_path,source_row from import_records where case_id=? and source_id=? and member_path in (select unnest(?::varchar[]))
-        and json_extract_string(details_json,'$.sign_convention') in (select unnest(?::varchar[]))""",
-        [case_id, source_id, sorted({item["member_path"] for item in turned}), sorted(TOLD_ORDERS.values())]) if turned else ()
+        and (json_extract_string(details_json,'$.sign_convention') in (select unnest(?::varchar[]))
+          or json_extract_string(details_json,'$.currency_basis') in (select unnest(?::varchar[])))""",
+        [case_id, source_id, sorted({item["member_path"] for item in turned}), sorted(TOLD_ORDERS.values()), said]) if turned else ()
     return {place for place, value in _just_said(request).items() if value == "counted"} | {(row["member_path"], int(row["source_row"])) for row in moved}
 
 
