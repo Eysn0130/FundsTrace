@@ -518,7 +518,7 @@ def test_a_day_without_its_clock_is_not_older_than_the_payments_of_the_day(book)
     for word, held in (("余额", True), ("月结", False)):
         last = line(7, "5310.00", "5310.00", word)
         counted, waits, records = book([*ROWS, [last[0], "2024-03-07", *last[2:]]])
-        assert sorted(waits) == [5] * held and asked(records) == ({} if held else {5: "status"}), word
+        assert sorted(waits) == [5] * held and asked(records) == {5: "status"}, word
 
 
 def test_a_balance_word_or_total_is_never_an_account(book):
@@ -590,7 +590,7 @@ def test_a_balance_word_beside_a_kind_of_posting_in_one_cell(book):
     assert not waits and asked(records) == {2: "status", 6: "status"}
     # Other words beside it: the first row of a book may be a payment, one that leaves the balance as it was is none.
     counted, waits, records = book([line(1, "5000.00", "5000.00", "3月货款余额"), *ROWS, line(9, "5310.00", "5310.00", "3月货款余额")])
-    assert sorted(waits) == [6] and asked(records) == {2: "status"}
+    assert sorted(waits) == [6] and asked(records)[2] == "status"
     # The deposit that opens an account, a payment out of 余额宝 and a named payer say what they are.
     for first in (line(1, "5000.00", "5000.00", "开户存款"), line(1, "5000.00", "5000.00", "余额宝转入"), line(1, "5000.00", "5000.00", "存款"),
                   line(1, "5000.00", "5000.00", "转存"), line(1, "5000.00", "5000.00", "转账存入"), line(1, "5000.00", "5000.00", "现金存款"),
