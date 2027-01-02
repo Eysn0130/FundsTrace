@@ -192,6 +192,22 @@ def test_an_ordinary_table_is_read_by_rust_alone(client, make_case):
     assert rows_read()[preview["import_id"]] == {row_readers.RUST: ROWS}
 
 
+def test_typed_cells_do_not_hide_why_a_table_is_left_to_python(client, make_case):
+    def unclaimed(sheet):
+        sheet.cell(1, OTHER + 1, "没有用途的列")
+    preview = upload(client, make_case(), "one.xlsx", workbook(ledger(), unclaimed))
+    assert rows_read()[preview["import_id"]] == {"no_counter_account": ROWS}
+
+
+def test_a_second_preview_leaves_its_counts_too(client, make_case):
+    case = make_case()
+    preview = upload(client, case, "one.csv", delimited(text(ledger())))
+    lines = len(diagnostics.path().read_text().splitlines())
+    again = client.post("/api/import/repreview", json={"case_id": case, "import_id": preview["import_id"], "mode": preview["mode"], "mapping": preview["mapping"]})
+    assert again.status_code == 200, again.text
+    assert len(diagnostics.path().read_text().splitlines()) == lines + 1
+
+
 def test_without_the_fast_reader_the_diagnostics_say_so(client, make_case, monkeypatch):
     monkeypatch.setenv("FUNDS_TRACE_STATEMENT_FIELDS", "0")
     preview = upload(client, make_case(), "one.csv", delimited(text(ledger())))

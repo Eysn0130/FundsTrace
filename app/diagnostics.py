@@ -1,4 +1,4 @@
-"""Value-free diagnostics for failures a user reports later.
+"""Value-free diagnostics for failures a user reports later, and how each preview read its rows.
 
 A record names the event, a few whitelisted identifiers and, for an error,
 the exception's class and the code locations it passed through (module,

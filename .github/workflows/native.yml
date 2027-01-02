@@ -13,6 +13,14 @@ on:
       - app/importer.py
       - app/statement_field_plan.py
       - app/row_readers.py
+      - app/member_readers.py
+      - app/services/imports.py
+      - app/source_ledger.py
+      - app/table_contracts.py
+      - app/identity_complement.py
+      - app/long_number_reading.py
+      - app/return_interval.py
+      - app/statement_evidence.py
       - app/diagnostics.py
       - app/statement_currency.py
       - app/table_import.py
