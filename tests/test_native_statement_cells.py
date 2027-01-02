@@ -39,7 +39,7 @@ def test_scale_sign_bound_and_old_errors_are_unchanged(monkeypatch, limited):
 def test_thousands_groups_are_read_as_before(monkeypatch):
     """Every short string of digits, commas and a point, and long groups at the limits: same value or same refusal."""
     cells = ["".join(parts) for size in range(1, 5) for parts in product(("1", "23", "456", "000", ",", ".", "，"), repeat=size)]
-    cells += ["9,999,999,999,999,999.99", "99,999,999,999,999,999.00", "1,234,567,890,123.45", "0,001.50", "1,234.5", "1,234.567",
+    cells += ["9,999,999,999,999,999.99", "99,999,999,999,999,999", "10,000,000,000,000,000", "1,234,567,890,123.45", "0,001.50", "1,234.5", "1,234.567",
               "1,234.", "12,34.00", "1234,567.00", "1,2345", "1 234.00", "1,234 .00", "1.234,56", "1'234.00", "(1,234.00)", "1,234e2"]
     inputs = [(mark + cell, Decimal(1)) for mark, cell in product(("", "-", "+", "￥", "￥-", "-￥", "¥+"), cells)]
     with monkeypatch.context() as ref:
@@ -50,7 +50,8 @@ def test_thousands_groups_are_read_as_before(monkeypatch):
     assert outcome("12,34.00", Decimal(1)) == (None, "invalid_amount")
     if native.module is not None:
         assert native.module.statement_amount("-1,234,567.8") == "-1234567.80"
-        assert [native.module.statement_amount(text) for text in ("1,234.", "12,34.00", ",234", "1,,234", "1234,567", "1.1,234")] == [None] * 6
+        assert [native.module.statement_amount(text) for text in ("1,234.", "12,34.00", ",234", "1,,234", "1234,567", "1.1,234",
+                                                                       "99,999,999,999,999,999")] == [None] * 7
 
 
 def test_calendar_boundaries_and_unqualified_time_are_unchanged(monkeypatch):
