@@ -454,7 +454,10 @@ from .cases import ServiceError
 #      customer's or a voucher's number. A column no rule knows holds no row
 #      whose own currency column names its currency.
 #      posting-identity-v29: a balance that stays the same while money moves
-#      is no balance beside another file's. It reads like an empty column.
+#      is no balance beside another file's. It reads like an empty column,
+#      where the two files list the same payments on the days both cover.
+#      A written reversal nobody could pair stays open with its payment, and
+#      记账摘要 or Narration is read as the remark of the entry.
 REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

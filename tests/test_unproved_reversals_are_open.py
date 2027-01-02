@@ -82,3 +82,30 @@ def test_an_open_reversal_stays_open_after_a_restart_from_its_package(client, ma
     before = state(client, case), questions(case)
     _, again = export_import(client, case)
     assert (state(client, again), questions(again)) == before == ((3, 2), [(5, "status", "counted")])
+
+
+@pytest.mark.parametrize("heading", ["记账摘要", "入账附言", "Narration", "摘要"])
+def test_a_reversal_in_the_remark_of_the_ledger_pairs(client, make_case, heading):
+    """Fault 16: under 记账摘要 or Narration a written 冲正 was no summary, and no pair was found."""
+    case = make_case("heading")
+    _commit(client, case, preview(client, case, table(between("冲正")).decode().replace(",摘要,", f",{heading},", 1).encode()))
+    assert questions(case) == [] and state(client, case) == (3, 0)
+
+
+@pytest.mark.parametrize("heading", ["交易状态", "处理结果"])
+@pytest.mark.parametrize("word,expected", [("失败", (4, 0)), ("已撤销", (4, 0)), ("", (5, 0)), ("余额不足", (4, 1)), ("已退汇", (4, 1)), ("REVERSED", (3, 2)), ("预授权", (4, 1))])
+def test_only_a_written_failure_leaves_and_another_status_asks(client, make_case, heading, word, expected):
+    """Fault 17, in a file without balances."""
+    lines = table(between(""), balances=False).decode().splitlines()
+    lines = [line + "," + (heading if at == 0 else word if at == 2 else "成功") for at, line in enumerate(lines)]
+    case = make_case("status")
+    _commit(client, case, preview(client, case, ("\n".join(lines) + "\n").encode()))
+    assert state(client, case) == expected
+
+
+@pytest.mark.parametrize("word", ["退汇", "他行退汇", "还款失败退回", "拒付退款", "预授权完成", "撤单退款", "交易关闭退款"])
+def test_words_of_the_remark_take_no_row_out(client, make_case, word):
+    """In the real files 848 payments say 退汇, and none of them is undone by that word."""
+    case = make_case("words")
+    _commit(client, case, preview(client, case, table(between(word, paid="货款"))))
+    assert sum(state(client, case)) == 5

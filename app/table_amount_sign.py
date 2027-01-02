@@ -660,7 +660,7 @@ _OBLIGATION = re.compile(r"借款|借支|借据|贷款|押金|备用金|保证�
 _RETRY = re.compile(r"(?:后|重新|另行|再次|另|重)(?:重[新]?)?(?:付|支[付出]|下单|转[账帐]|[汇发])|补(?:上次|上笔|差额)|上[月次笔]|冲正器")
 _CHOICE = re.compile("[/／、或]")
 # What a bank adds beside its own word without naming the payment.
-_BESIDE_THE_WORD = re.compile(r"记[账帐]|記[賬帳]|入[账帐]|[账帐]务|[賬帳]務|更正|调整|调[账帐]|差额|错误|失误|重复|红字|紅字|隔日|次日|日终|批量|联机|柜员|终端|银联|渠道|全额|部分|ATM|POS|CRS|EPAY", re.I)
+_BESIDE_THE_WORD = re.compile(r"记[账帐]|記[賬帳]|入[账帐]|[账帐]务|[賬帳]務|更正|调整|调[账帐]|差额|错误|失误|重复|红字|紅字|退款|退回|退还|返还|隔日|次日|日终|批量|联机|柜员|终端|银联|渠道|全额|部分|ATM|POS|CRS|EPAY", re.I)
 
 
 def _purpose(text, *names):
