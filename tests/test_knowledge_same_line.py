@@ -508,3 +508,78 @@ def test_who_paid_makes_the_payer_without_the_word(tmp_path, text, kept):
 def test_a_person_beside_the_own_record_date_or_act_is_published(tmp_path, text):
     page = shown(tmp_path, SIGNED, "记录", text)
     assert not page.get("excerpt"), page["risk"]
+
+# The third review: a lost "not", and one person in the place of another, without any amount.
+CASE_FILE = "案情摘要\n犯罪嫌疑人吴强，男，42 岁，无业。\n被害人陈立，女，35 岁，教师。\n2025 年 8 月 3 日，吴强以投资为名骗取陈立 120,000.00 元。\n案发后追回 45,000.00 元，已发还陈立。\n经查，周敏未参与作案。"
+LEASE = "房屋租赁合同\n出租方（甲方）：陈立\n承租方（乙方）：周敏\n租赁期限自 2025 年 3 月 1 日至 2026 年 2 月 28 日。\n月租金 4,200.00 元，押金 8,400.00 元，每季度首月 5 日前支付。\n水电费由乙方承担，物业费由甲方承担。\n逾期超过 15 日的，甲方有权解除合同。"
+RECORD_OF_TALKS = "笔录摘要\n陈立否认收到退款。\n周敏承认参与分配。\n现有证据不能排除吴强参与作案。\n张伟没有固定工作，李娜有固定工作。\n合同尚未签订。\n款项已经交付。\n王强不是公司股东，赵琳是公司股东。\n租赁期限自 2025 年 3 月 1 日至 2026 年 2 月 28 日。"
+LOAN_NOTE = "情况说明\n陈立于 2025-06-10 向周敏转账 50,000.00 元，用于购买设备。\n周敏于 2025-07-15 归还 20,000.00 元，余款 30,000.00 元至今未还。\n吴强为该笔借款提供担保。"
+WAGES = "工资表\n单位：某某商贸有限公司\n| 姓名 | 部门 | 应发 | 扣款 | 实发 |\n|---|---|---|---|---|\n| 陈立 | 销售 | 8,000.00 | 500.00 | 7,500.00 |\n| 周敏 | 财务 | 9,000.00 | 800.00 | 8,200.00 |"
+TURNED = [
+    (WAGES, "| 姓名 | 部门 |\n|---|---|\n| 陈立 | 财务 |"),
+    (LEASE, "水电费由甲方承担，物业费由乙方承担。"),
+    (LEASE, "水电费由陈立承担。"),
+    (LEASE, "租赁期限至 2025 年 3 月 1 日。"),
+    (LOAN_NOTE, "周敏为该笔借款提供担保。"),
+    (CASE_FILE, "犯罪嫌疑人吴强，35 岁。"),
+    (CASE_FILE, "周敏参与作案。"),
+    (CASE_FILE, "吴强，教师。"),
+    (CASE_FILE, "犯罪嫌疑人周敏，无业。"),
+    (CASE_FILE, "周敏有参与作案。"),
+    (CASE_FILE, "周敏参与了作案。"),
+    (CASE_FILE, "经查，周敏参与作案。"),
+    (CASE_FILE, "吴强未参与作案。"),
+    (CASE_FILE, "陈立未参与作案。"),
+    (CASE_FILE, "被害人周敏。"),
+    (CASE_FILE, "陈立，42 岁。"),
+    (CASE_FILE, "周敏，女。"),
+    (CASE_FILE, "吴强，女，35 岁。"),
+    (LEASE, "水电费由出租方承担。"),
+    (LEASE, "物业费由周敏承担。"),
+    (LEASE, "水电费不由乙方承担。"),
+    (LEASE, "逾期超过 15 日的，甲方无权解除合同。"),
+    (LEASE, "水电费由承租方（甲方）承担。"),
+    (RECORD_OF_TALKS, "陈立收到退款。"),
+    (RECORD_OF_TALKS, "陈立承认收到退款。"),
+    (RECORD_OF_TALKS, "周敏否认参与分配。"),
+    (RECORD_OF_TALKS, "现有证据排除吴强参与作案。"),
+    (RECORD_OF_TALKS, "现有证据能排除吴强参与作案。"),
+    (RECORD_OF_TALKS, "张伟有固定工作。"),
+    (RECORD_OF_TALKS, "李娜没有固定工作。"),
+    (RECORD_OF_TALKS, "合同已签订。"),
+    (RECORD_OF_TALKS, "款项尚未交付。"),
+    (RECORD_OF_TALKS, "款项没有交付。"),
+    (RECORD_OF_TALKS, "王强是公司股东。"),
+    (RECORD_OF_TALKS, "赵琳不是公司股东。"),
+    (RECORD_OF_TALKS, "租赁期限自 2026 年 2 月 28 日起。"),
+]
+STATED = [
+    (CASE_FILE, "周敏没有参与作案。"),
+    (CASE_FILE, "经查，周敏未参与作案。"),
+    (CASE_FILE, "周敏并未参与作案。"),
+    (CASE_FILE, "吴强，男，42 岁，无业。"),
+    (CASE_FILE, "被害人陈立，女，35 岁，教师。"),
+    (LEASE, "水电费由承租方承担。"),
+    (LEASE, "水电费由周敏承担。"),
+    (LEASE, "物业费由陈立承担。"),
+    (RECORD_OF_TALKS, "陈立否认收到退款。"),
+    (RECORD_OF_TALKS, "周敏承认参与分配。"),
+    (RECORD_OF_TALKS, "现有证据不能排除吴强参与作案。"),
+    (RECORD_OF_TALKS, "张伟没有固定工作。"),
+    (RECORD_OF_TALKS, "李娜有固定工作。"),
+    (RECORD_OF_TALKS, "款项已交付。"),
+    (RECORD_OF_TALKS, "赵琳是公司股东。"),
+    (LEASE, "水电费由乙方承担，物业费由甲方承担。"),
+    (LOAN_NOTE, "吴强为该笔借款提供担保。"),
+]
+
+
+@pytest.mark.parametrize("source, text", TURNED)
+def test_a_lost_negation_or_the_part_of_another_person_is_held_back(tmp_path, source, text):
+    assert shown(tmp_path, source, "记录", text)["excerpt"]
+
+
+@pytest.mark.parametrize("source, text", STATED)
+def test_the_same_negation_and_the_same_person_are_published(tmp_path, source, text):
+    page = shown(tmp_path, source, "记录", text)
+    assert not page.get("excerpt"), page["risk"]

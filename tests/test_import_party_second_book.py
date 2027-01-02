@@ -567,7 +567,7 @@ def test_a_row_that_counts_is_turned_after_a_column_was_adopted_and_back(client,
                           *(rows.line(day, "进", amount) for day, amount in ((4, "-334.95"), (5, "-646.49"), (6, "-747.86")))))
         row, way = 5, "out"
     else:
-        text, row, way = rows._marked_ledger().decode().strip(), 223, "in"
+        text, row, way = rows._marked_ledger().decode().strip(), 223, "out"
     lines = text.split("\n")
     column = len(lines[0].split(",")) + 1
     answers({f"C{column}": "channel"}, "channel__whole_column")

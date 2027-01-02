@@ -15,6 +15,8 @@ const sourceSummary = stats => {
     ...(sure ? [open.cnt ? `待认定 ${count(open.cnt)} 笔` : '金额待认定', ...amountSummary(open.amount_totals)] : []),
     ...(state === 'settled' ? [] : ['待重新核对'])].join(' · ');
 };
+// A run keeps the state it was calculated in, in the words of the path search and the report.
+const unsettledNote = result => certaintyState(result?.source_snapshot) === 'settled' ? '' : '各份流水的比对没有完成，笔数和金额尚未确认。';
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
 const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
 // Possible same payments a finding still counts apart; nothing when none is open.
@@ -73,6 +75,7 @@ function revokeAnalysisFeedback(detail) {
 }
 window.addEventListener('funds:feedback-ready', bindAnalysisFeedback);
 window.addEventListener('DOMContentLoaded', bindAnalysisFeedback);
+window.addEventListener('funds:possible-pairs-answered', event => { if (!embeddedAnalysis() && event.detail?.caseId === caseId) void showStats(); });
 
 function analysisSubjectToken(input) {
   const value = input.value, separator = /[,，;；\s]/u;
@@ -268,6 +271,49 @@ async function loadCases() {
     analysisError('案件读取未完成：' + error.message); clearResults('案件读取未完成', '可重试读取案件');
   }
 }
+const showHeader = (stats, missing = '') => { $('#caseStats').textContent = `流水 ${sourceSummary(stats)}${missing} · ${count(stats.accounts)} 个账户`; };
+// What is confirmed and what is open takes longer to read than the count, which stands until then. The answer is shown
+// whole: count, sums and split are of one reading. Where it fails the count does not stand as if it were confirmed.
+// The header says that it is being read once that takes a moment. The canvas keeps this page loaded: while the page is not
+// shown the reading waits, and a newer count takes its place.
+let pageShown = null, splitAwaited = null;
+function setPageShown(shown) {
+  pageShown = shown;
+  if (!shown || !splitAwaited) return;
+  const read = splitAwaited; splitAwaited = null; void read();
+}
+async function showSplit(context, request, counted) {
+  const current = () => isCurrentAnalysis(context) && request === statsRequest;
+  if (!current()) return;
+  let reading = true;
+  setTimeout(() => { if (reading && current()) showHeader(counted, ' · 待认定部分读取中'); }, 300);
+  try {
+    const stats = await getJson(`/api/v1/cases/${encodeURIComponent(context.caseId)}/stats`);
+    if (!current()) return;
+    if (!stats?.certainty) throw new Error('统计格式不正确');
+    currentStats = stats; showHeader(stats); syncResultScope();
+    watchLedgers(context, request);
+  } catch (_) {
+    if (!current()) return;
+    showHeader(counted, ' · 待认定部分读取未完成'); $('#statsRetry').hidden = false;
+  } finally { reading = false; }
+}
+const certaintyState = stats => stats?.certainty?.state ?? 'settled';
+// While copied books are compared, or after that broke off, the header is read again once they stand otherwise. The canvas
+// watches its own graph alone, which an import on another page withdraws.
+function watchLedgers(context, request) {
+  if (certaintyState(currentStats) === 'settled') return;
+  setTimeout(async () => {
+    const current = () => isCurrentAnalysis(context) && request === statsRequest;
+    if (!current()) return;
+    let status;
+    try { status = await getJson(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch (_) { /* The next turn asks again. */ }
+    if (!current()) return;
+    const state = status?.ledgers_unread ? status.ledgers_unread === 'pending' ? 'pending' : 'failed' : 'settled';
+    if (status && (state !== certaintyState(currentStats) || status.analysis_revision !== currentStats.analysis_revision)) void showStats();
+    else watchLedgers(context, request);
+  }, 10000);
+}
 async function showStats() {
   if (!caseId) return;
   const context = analysisContext(), request = ++statsRequest;
@@ -276,11 +322,15 @@ async function showStats() {
     const stats = await getJson(`/api/stats?case_id=${context.caseId}`);
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = stats;
-    $('#caseStats').textContent = `流水 ${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`;
+    showHeader(stats);
     const empty = String(stats.flows) === '0';
     if (!lastRun && analysisPhase !== 'running' && (empty || shownEmpty)) clearResults(empty ? '当前案件暂无已导入流水' : '尚未运行分析');
     shownEmpty = empty;
     syncResultScope();
+    splitAwaited = !stats.certainty && !empty ? () => showSplit(context, request, stats) : null;
+    setPageShown(pageShown ?? !embeddedAnalysis());
+    watchLedgers(context, request);
+    void window.FundsPossiblePairs?.refresh(context, isCurrentAnalysis);
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncResultScope();
@@ -348,8 +398,9 @@ async function run() {
     if (narrowAnalysis?.matches && !$('#panel').hidden) showAnalysisConfig(null);
     publishAnalysisFeedback(feedback, 'success', '分析已完成，可在全案分析页面查看本次结果。');
     $('#resultScope').textContent = '';
-    // A run on newer data than the header shows means the header is the stale one: read it again before judging the result.
-    if (currentStats?.analysis_revision && result.analysis_revision && currentStats.analysis_revision !== result.analysis_revision) void showStats();
+    // A run on newer data than the header shows, or in another state, means the header is the stale one: read it again before judging the result.
+    if (currentStats?.analysis_revision && result.analysis_revision && (currentStats.analysis_revision !== result.analysis_revision
+      || certaintyState(currentStats) !== certaintyState(result.source_snapshot))) void showStats();
   } catch (error) {
     if (!current()) return;
     lastResults = lastRun = renderedResults = null; renderedAlgorithms = [];
@@ -424,7 +475,7 @@ function renderResultCategory(name) {
   $('#results').dataset.algorithm = name;
   const res = renderedResults, value = res[name];
   const subjects = res.subjects?.length && name !== 'paths' ? ` · 对象：${esc((res.display_subjects || res.subjects).join('、'))}` : '';
-  $('#analysisScopeNote').textContent = `${name === 'paths' ? '按交易段累加，非去重本金。' : ''}`;
+  $('#analysisScopeNote').textContent = `${name === 'paths' ? '按交易段累加，非去重本金。' : ''}${unsettledNote(res)}`;
   let content = '';
   const dateOnly = value.date_only_observations || 0, lacking = (value.unassessed_observations || 0) - dateOnly;
   const deferredNote = (dateOnly ? `${count(dateOnly)} 条流水只写日期或零点，未参与按时刻的分析。` : '')
@@ -506,7 +557,7 @@ function hopChecks(item) {
   }).join('');
 }
 function detailTable(rows) {
-  return `<table class="analysis-table workbench-table mini"><thead><tr>${['时间', '付款方', '收款方', '金额', '余额', '摘要'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><td class="nowrap">${esc(FundsTime.text(row))}</td><td>${esc(row.payer_name || '')}<br><span class="mono">${esc(row.payer_display_account || row.payer_account)}</span></td><td>${esc(row.payee_name || '')}<br><span class="mono">${esc(row.payee_display_account || row.payee_account)}</span></td><td class="amt">${money(row.amount, row.currency)}</td><td class="amt">${row.balance != null ? money(row.balance, row.currency) : '—'}</td><td>${esc(row.summary || '')}</td></tr>`).join('')}</tbody></table>`;
+  return `<table class="analysis-table workbench-table mini"><thead><tr>${['时间', '付款方', '收款方', '金额', '余额', '摘要'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><td class="nowrap">${esc(FundsTime.text(row))}</td><td>${esc(row.payer_name || '')}<br><span class="mono">${esc(row.payer_display_account || row.payer_account)}</span></td><td>${esc(row.payee_name || '')}<br><span class="mono">${esc(row.payee_display_account || row.payee_account)}</span></td><td class="amt">${money(row.amount, row.currency)}</td><td class="amt">${row.balance != null ? money(row.balance, row.currency) : '—'}</td><td>${row.undecided ? '<strong>待认定</strong> ' : ''}${esc(row.summary || (row.undecided ? '—' : ''))}</td></tr>`).join('')}</tbody></table>`;
 }
 async function toggleAnalysisDetail(button) {
   if (button.disabled || analysisBusy() || confirmation || !lastRun || !isCurrentAnalysis(lastRun) || analysisPhase !== 'done') return;

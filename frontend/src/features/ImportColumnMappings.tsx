@@ -15,6 +15,8 @@ type OpenFlag = { value: string; rows: number; waiting: number; direction: 'in' 
 type OpenFlags = { header_row: number; column: number; values: OpenFlag[] };
 type OpenParty = { header_row: number; column: number; heading: string; waiting: number; use: PartyColumn['use'] | null;
   suggested?: { use: PartyColumn['use']; numbers: number } };
+type OpenClock = { heading: string; rows: number };
+const openClocks = (document: Document) => (document.open_clocks ?? []) as OpenClock[];
 const openParties = (document: Document) => (document.party_columns ?? []) as OpenParty[];
 const partyUses: Record<PartyColumn['use'], string> = { account: '对方账号', name: '对方户名', both: '对方账号和户名', none: '不是对方' };
 const openFlags = (document: Document) => (document.direction_values ?? []) as OpenFlags[];
@@ -85,6 +87,9 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       ? [{ document: { ...document, header_row: document.heading_without_money.row }, column, index: index + 1 }] : [])
     : Array.isArray(document.columns)
     ? document.columns.flatMap((column, index) => typeof column === 'string' ? [{ document, column, index: index + 1 }] : []) : []);
+  // A clock the table writes that nothing proves to be the payment's: said once for each table.
+  const clocks = documents.flatMap(document => openClocks(document).length ? [{ headings: openClocks(document).map(clock => `“${clock.heading}”`).join('、'),
+    rows: Math.max(...openClocks(document).map(clock => clock.rows)) }] : []);
   const unpaid = documents.filter(headingWithoutMoney).length;
   if (!rows.length && !classified) {
     item.preview?.columns.forEach((column, index) => rows.push({ document: {}, column, index: index + 1 }));
@@ -233,6 +238,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
     {unpaid > 0 && <p role="status" data-tone="warning">{documents.length > 1 ? `${unpaid} 张表` : ''}未识别到交易金额列，整表未计入，这类表暂不能手工指定列。</p>}
     {editable && amountUnread(summary) && !namesAmount(item.preview?.columns ?? []) && <p role="status" data-tone="warning">未识别到交易金额列，整表未计入，这类表暂不能手工指定列。</p>}
+    {clocks.map(({ headings, rows }, index) => <p key={index} role="status" data-tone="warning">{headings}不能证明是交易时刻，{rows} 笔按交易日期计入，时刻未证。</p>)}
     {!!lacking.length && <p role="status" data-tone="warning">尚缺{lacking.join('、')}，整表未计入。请指出所在的列；原件没有写明时不能入账。</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}
     {item.columnHistory && <p role="status">原件曾变化或缺失，原字段记录仅供查看。请重新核对字段后再确认。</p>}

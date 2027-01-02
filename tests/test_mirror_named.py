@@ -401,4 +401,6 @@ def test_a_payment_that_came_back_to_its_payer_is_asked_about(client, make_case,
         members.append(_book(D, "", ("10:00:38", "出", A, "300.00")))
     cid = _case(client, make_case, *members)
     rules, count, waiting = _facts(client, cid)
-    assert ("named" in rules) is joined and (joined or waiting == 1 and _why(cid) == {"returned": 1})
+    # Ten days on it is no return to the rule of both balances, which shows that B's book holds this one receipt (ruling of 2027-01-02).
+    later = bool(back) and back[0] > "2041"
+    assert ("named" in rules) is joined and (joined or _why(cid) == {"returned": 1} and (rules, waiting) == ((["both_books"], 0) if later else ([], 1)))

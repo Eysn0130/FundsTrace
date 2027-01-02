@@ -74,7 +74,7 @@ def _reject_float_scale(client, database, make_case, wrong_version):
     request = json.loads(row["request_json"])
     saved = request[imports.READINGS_KEY]
     assert type(saved[units.RECEIPT_KEY]) is int
-    assert saved[units.RECEIPT_KEY] == units.VERSION == 10
+    assert saved[units.RECEIPT_KEY] == units.VERSION == 11
     saved[units.RECEIPT_KEY] = wrong_version
     database.x("update import_sessions set request_json=? where case_id=? and import_id=?", [json.dumps(request), cid, key])
     job = complete(client, cid, view)

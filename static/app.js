@@ -746,17 +746,19 @@ async function refreshStats() {
     return true;
   }
   state.stats = stats;
-  noteDataRevision(stats.analysis_revision);
+  noteDataRevision(stats.analysis_revision, (stats.certainty?.state ?? 'settled') === 'settled');
   updateHeader();
 }
 // Every other page keeps what it read until the case changes. An answer on the canvas, a withdrawal or a decision made
 // in the background all show as a later revision here. An import has announced itself already, but not at which
-// revision the pages read after it: they are told again.
-function noteDataRevision(revision) {
+// revision the pages read after it: they are told again. So they are once copied books are compared, which may end
+// without a finding and at the same revision: their figures are marked until then.
+function noteDataRevision(revision, settled) {
   if (!revision) return;
   const seen = state.dataRevision;
-  state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision };
-  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration && seen.revision !== revision) {
+  state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision, settled };
+  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration
+      && (seen.revision !== revision || seen.settled !== settled)) {
     window.FundsAppNavigation?.invalidateCaseData?.();
   }
 }
@@ -3701,14 +3703,16 @@ const LEDGER_WATCH_MS=10000;
 let ledgerWatch=0;
 function watchLedgers(context) {
   clearTimeout(ledgerWatch);ledgerWatch=0;
-  if(state.lastGraph?.ledgers_unread!=='pending')return;
+  // Where the comparison broke off the user may start it again from the overview.
+  const unread=state.lastGraph?.ledgers_unread;
+  if(!unread)return;
   ledgerWatch=setTimeout(async()=>{
     ledgerWatch=0;
     let status;
     try { status=await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch(_) { /* The next turn asks again. */ }
     if(!isCurrentCase(context))return;
     // Compared without a finding, no figure changes and none is waiting any more: read again all the same.
-    if(status&&(status.analysis_revision!==state.lastGraph?.analysis_revision||status.ledgers_unread!=='pending')) {
+    if(status&&(status.analysis_revision!==state.lastGraph?.analysis_revision||status.ledgers_unread!==unread)) {
       if(!graphInUse())try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next turn asks again. */ }
     }
     // The graph just drawn has begun a watch of its own.
@@ -8092,6 +8096,25 @@ function mirrorPairsMarkup(group) {
     <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
 }
 
+/* The questions like this one between the same two books (mirror_couple_card): every payment with its two original rows,
+ * all marked but those the user has left out (``left``); the answer is given for those still marked, and stored for each by itself. */
+function mirrorCoupleMarkup(group, left = new Set()) {
+  const couple = group.verdict ? null : group.couple;
+  if (!couple?.items?.length) return '';
+  const key = esc(group.group_key);
+  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(fmtTradeTime(row) || '—')}</time>
+    · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}${row.source_file && row.source_row != null
+      ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : ''}</span>`;
+  const items = couple.items.map(item => `<li class="sg-pair"><label class="sg-couple-pair"><input type="checkbox"${left.has(item.group_key) ? '' : ' checked'} data-couple-pick="${esc(item.group_key)}"
+    data-group="${key}" data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}"><span>${record('付', item.payer)}${record('收', item.payee)}</span></label></li>`).join('');
+  const count = couple.items.length, reason = couple.moment ? '大概率为同一笔 · 同一时刻、同一金额' : '相隔不超过两分钟、同一金额';
+  const answer = (verdict, label) => `<button type="button" class="btn small" data-couple-verdict="${verdict}" data-group="${key}">${label}</button>`;
+  return `<div class="sg-pairs sg-couple" role="group" aria-label="两本账之间同类待认定"><p class="sg-pairs-head">这两本账之间同类待认定 ${fmtCount(couple.total)} 笔${
+    couple.total > count ? ` · 先列 ${fmtCount(count)} 笔` : ''} · ${reason}</p>
+    <span class="sg-pair-actions sg-group-actions"><span data-couple-count="${key}" aria-live="polite">已选 ${fmtCount(couple.items.filter(item => !left.has(item.group_key)).length)} 笔</span>${answer('same', '都是同一笔')}${answer('separate', '都是两笔')}</span>
+    <ol class="sg-pair-list">${items}</ol></div>`;
+}
+
 /* same-side-pending-v8: rows of one number are one payment or align as
  * multisets by rule and never reach the user (ruling D3); a related number
  * naming another row's own number with the other facts matching only in part
@@ -8303,7 +8326,7 @@ function mirrorGroupMarkup(selection, visible) {
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi && !group.facts?.lead?.payer ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
-        dormant ? `<p class="sg-judgment" id="${noteId}">原答：${group.verdict === 'same' ? '同一笔' : '两笔'}。${esc(dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
+        dormant ? `<p class="sg-judgment" id="${noteId}">原答：${group.verdict === 'same' ? '同一笔' : '两笔'}。${esc(dormant)}</p>` : ''}${mirrorPairsMarkup(group)}${mirrorCoupleMarkup(group, selection.coupleLeft)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
@@ -8377,26 +8400,31 @@ function failedMirrorAnswer(operation, error, answered) {
     : '上一次认定是否完成未知，请重新打开追踪核对', 'err');
 }
 
-/* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
-async function submitMirrorDecision(selection, key, verdict, pair = null) {
+/* With ``pair`` ([payer id, payee id]) the answer is about that pair only, with ``couple`` ([{group_key, payer_id, payee_id}])
+ * about each of these questions of the group's card. */
+async function submitMirrorDecision(selection, key, verdict, pair = null, couple = null) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
   const operation = group && beginMirrorSubmission(selection, context);
   if (!operation) return;
   let answered = false;
-  if (!pair && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
+  if (!pair && !couple && group.verdict === verdict && mirrorAnswered(group)) verdict = 'open';
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
       : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
-    const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
+    const result = couple ? await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-couple-decisions`, {
+      method: 'POST', ...jsonOpts({ group_key: key, pairs: couple, verdict, analysis_revision: selection.data.analysis_revision }) })
+      : await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
       method: 'POST', ...jsonOpts(body) });
     answered = true;
-    if (result?.group_key !== key || !operation.canRefresh()) return;
+    if ((couple ? result?.decisions !== couple.length : result?.group_key !== key) || !operation.canRefresh()) return;
     if (!operation.current()) {
       await loadGraph(); await refreshMirrorRows(context);
       return;
     }
-    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided[verdict === 'open' ? 'delete' : 'add'](key);
+    if (mirrorJudgment.round === operation.round) for (const one of couple ? [key, ...couple.map(item => item.group_key)] : [key]) {
+      mirrorJudgment.decided[verdict === 'open' ? 'delete' : 'add'](one);
+    }
     // Counts change: refresh the graph, then reload this modal in place with
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
@@ -8501,7 +8529,7 @@ function syncContextSelection() {
       || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
   });
   $$('#ctxSuggest [data-trace-answer], #ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
-    + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
+    + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict], #ctxSuggest [data-couple-pick], #ctxSuggest [data-couple-verdict]').forEach(button => {
     button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
   $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
@@ -9148,6 +9176,25 @@ function renderSuggestions(rows) {
       void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorPair, [button.dataset.payer, button.dataset.payee]);
     };
   });
+  const couplePicks = key => [...wrap.querySelectorAll('[data-couple-pick]')].filter(box => box.dataset.group === key && box.checked);
+  wrap.querySelectorAll('[data-couple-pick]').forEach(box => {
+    box.onchange = () => {
+      // Kept with the window: drawing the column again must not mark what was left out.
+      (selection.coupleLeft ||= new Set())[box.checked ? 'delete' : 'add'](box.dataset.couplePick);
+      const count = couplePicks(box.dataset.group).length;
+      wrap.querySelectorAll('[data-couple-count]').forEach(node => {
+        if (node.dataset.coupleCount === box.dataset.group) node.textContent = `已选 ${fmtCount(count)} 笔`;
+      });
+    };
+  });
+  wrap.querySelectorAll('[data-couple-verdict]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      const picked = couplePicks(button.dataset.group).map(box => ({ group_key: box.dataset.couplePick, payer_id: box.dataset.payer, payee_id: box.dataset.payee }));
+      if (!picked.length) { toast('请至少勾选一笔', 'err'); return; }
+      void submitMirrorDecision(selection, button.dataset.group, button.dataset.coupleVerdict, null, picked);
+    };
+  });
   wrap.querySelectorAll('[data-mirror-page]').forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
@@ -9460,9 +9507,12 @@ function confirmedContextPair(previous, card, position) {
 
 // Why a check ended without a result. A review that read the originals to the end and could not tell is finished,
 // whatever class its reason has: it must not read as if it were still to come.
+// That the case's books are not compared says more than how the question ended.
+const contextCheckEnded = (ended, item) => item?.reason?.startsWith('ledgers_') ? item : ended || item;
 function contextCheckWhy(row) {
   return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号',
-    pair_reopened: '已撤回认定，由你判定' }[row?.reason]
+    pair_reopened: '已撤回认定，由你判定', ledgers_pending: '等待后台核对完本案流水',
+    ledgers_uncompared: '本案流水未能核对完成，可在“案件与导入”页点“重新核对”' }[row?.reason]
     || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
 }
 
@@ -9476,7 +9526,7 @@ function watchContextCheck(selection, check, detail = null) {
   const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
   const label = (subject, state, why, result) => {
-    return state === 'pending' ? subject + '核对中…'
+    return state === 'pending' ? subject + (result?.reason === 'ledgers_pending' ? '待核 · ' + contextCheckWhy(result) : '核对中…')
       : state === 'verified' && result?.domain === 'trace' && result.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
       : state === 'unavailable' && result?.retryable
@@ -9492,7 +9542,7 @@ function watchContextCheck(selection, check, detail = null) {
   const showBoth = (pair, trace, status, stopped) => {
     const describe = (name, item) => {
       const matches = row => row.domain === item.domain && row.position === item.position;
-      const why = contextCheckWhy(status?.ended?.find(matches) || item);
+      const why = contextCheckWhy(contextCheckEnded(status?.ended?.find(matches), item));
       if (item.state !== 'pending') return label(name, item.state, why, item);
       // A queue ending can explain a refusal. Only the card can verify a result.
       if (status?.pending && !status.pending.some(matches)) {
@@ -9500,7 +9550,7 @@ function watchContextCheck(selection, check, detail = null) {
         if (stopped !== 'unavailable') return name + '结果待回查。';
       }
       if (stopped === 'unavailable') return name + '结果暂时无法读取。';
-      return stopped ? name + '尚未查完。' : label(name, item.state);
+      return stopped ? name + '尚未查完。' : label(name, item.state, '', item);
     };
     output.dataset.state = stopped || ([pair, trace].some(item => item.state === 'pending') ? 'pending'
       : pair.state === 'verified' && trace.state === 'verified' ? 'verified' : 'unresolved');
@@ -9510,7 +9560,8 @@ function watchContextCheck(selection, check, detail = null) {
   };
   if (secondary) showBoth(check, secondary);
   else show(check.state, contextCheckWhy(check), check);
-  if (check.state !== 'pending' && secondary?.state !== 'pending') return;
+  const held = () => [check, secondary].filter(item => item?.reason === 'ledgers_pending');
+  if (check.state !== 'pending' && secondary?.state !== 'pending' && !held().length) return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
   const current = () => !signal.aborted && output.isConnected && contextIsCurrent(selection, context)
@@ -9548,6 +9599,15 @@ function watchContextCheck(selection, check, detail = null) {
     if (!current()) return;
     if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
     try {
+      if (held().length) {
+        const books = await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`, { signal });
+        if (!current()) return;
+        // A large case is compared for longer than the reads below allow for: this one does not count.
+        if (books.ledgers_unread === 'pending') { timer = setTimeout(poll, 3000); return; }
+        for (const item of held()) delete item.reason;
+        if (secondary) showBoth(check, secondary);
+        else show(check.state, contextCheckWhy(check), check);
+      }
       const status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, { signal });
       if (!current()) return;
       if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
@@ -9623,7 +9683,7 @@ function watchContextCheck(selection, check, detail = null) {
           return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
         }
         if (next.state === 'pending') return unfinished();
-        show(next.state, contextCheckWhy(ended || next), next);
+        show(next.state, contextCheckWhy(contextCheckEnded(ended, next)), next);
       }
     } catch (error) {
       if (!current()) return;
@@ -10993,7 +11053,7 @@ function installCaseWorkspace() {
   return window.FundsCaseWorkspace.create({
     document, context: caseContext, isCurrent: isCurrentCase, autoOpenCreated: true, onState: operationFeedbackChanged,
     readSummary: () => ({ name: state.cases.find(item => item.id === state.caseId)?.name || String(state.caseId || '未选择'),
-      canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds,
+      canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds, certainty: state.stats.certainty, revision: state.stats.analysis_revision,
       accounts: state.stats.accounts || 0, defaultCase: state.caseId === 1 }),
     listCases: refreshManagedCases,
     listCanvases: async context => {
@@ -11022,7 +11082,7 @@ function installCaseWorkspace() {
       if (window.FundsDataToolsActions?.blocked({ caseId: id })) throw new Error('本案件资料正在更新，请稍后导出');
       if (window.FundsMainAccountsActions?.blocked({ caseId: id })) throw new Error('主账号标记正在更新，请稍后导出');
       if (await window.FundsCanvasDrafts?.flush(id) === false) throw new Error('画布上的最新改动还没有保存，请稍后再导出');
-      return { blob: await caseRequest(`/api/cases/${id}/export`, {}, true), filename: `案件包_${id}.fundcase` };
+      return { blob: await caseRequest(`/api/cases/${id}/export`, {}, true), filename: `${exportFileName('案件包', { caseId: id })}.fundcase` };
     },
     saveCanvas: async (context, name) => window.FundsCanvasActions.withWrite(context, async () => {
       if (!isCurrentCase(context)) throw new Error('案件或画布已变化，请重新保存');

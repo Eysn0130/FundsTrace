@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app import db
+from app import account_identity, db
 from app.services.decisions import queue as decision_queue
 
 
@@ -50,6 +50,9 @@ def told():
                 flows = db.q_raw("select count(*) n from flows where case_id=?", [int(case_id)])[0]["n"]
             calls.append((int(case_id), open_now, flows))
 
+        def feed(self, case_id):
+            pass  # the books are compared
+
     queue = Queue()
     decision_queue._queues.add(queue)
     yield calls
@@ -63,9 +66,9 @@ def test_an_import_and_its_withdrawal_tell_the_queue_after_they_committed(client
     deadline = time.monotonic() + 10
     while not told and time.monotonic() < deadline:
         time.sleep(.01)
-    assert told == [(case, 0, 1)]
+    assert account_identity.wait_idle(60) and told == [(case, 0, 1)]
     assert client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": case}).status_code == 200
-    assert told == [(case, 0, 1), (case, 0, 0)]
+    assert account_identity.wait_idle(60) and told == [(case, 0, 1), (case, 0, 0)]
 
 
 def test_a_withdrawal_that_fails_tells_nothing(client, make_case, told):

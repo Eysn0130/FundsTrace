@@ -3514,6 +3514,35 @@ def _booked(case, excluded, *, detail=None, value=None, numbers=(), beside=None,
                     [case, *values, list(excluded)])
 
 
+class _Directions:
+    """The rows that go by their balances, those the user answered, and those an answer turned (``balanced_otherwise``)."""
+    def __init__(self):
+        self.mine, self.answered, self.said = set(), set(), set()
+
+    def __call__(self, number, notes):
+        from app import table_amount_sign as sign
+        if notes.get("direction_basis") == sign.RUNNING_BASIS:
+            self.mine.add(number)
+        if (given := notes.get(sign.ANSWER)) and sign.answered(given):
+            self.answered.add(number)
+        if notes.get("sign_convention") == sign.TURNED_ANSWER_CONVENTION:
+            self.said.add(number)
+
+
+class NothingMet(frozenset):
+    """No row of the upload to hold, for none meets another or a registered flow: ``held_rows`` changed nothing.
+
+    ``rows`` and ``directions`` are what it read of them, true of the plan while its count of edits is ``edits``.
+    ``booked``: whether the case holds anything of another import."""
+    rows, directions, edits, booked = (), None, None, True
+
+
+def anything_booked(case):
+    """Whether the case holds a payment or any import, active or withdrawn."""
+    return db.q_raw("""select exists(select 1 from flows where case_id=?) or exists(select 1 from import_sources where case_id=?)
+                         or exists(select 1 from import_source_operations where case_id=?) booked""", [case] * 3)[0]["booked"]
+
+
 def _posting_notes(plan, rows):
     """Read an occurrence's live direction evidence together.
 
@@ -3593,29 +3622,34 @@ def _or_unwritten(row, other):
         None in (row.get("balance"), other.get("balance")) and _one_number(row, other) and not _told_apart(row, other))
 
 
-def balanced_otherwise(case, plan, rows, excluded=(), held=()):
+def balanced_otherwise(case, plan, rows, excluded=(), held=(), met=None):
     """{row: reason} of the rows another import, or another table of this one, prints as well, with the same balance after
     them or without one, and counts the other way, where either of the two goes by its balances and not by its flag: a shorter export of
     the same ledger may not bear that out. Counted as well, the one payment would be money in and out. Of two tables of
     one import the row that goes by its balances counts, or by the user's answer that it does. ``held``: rows that wait
-    already, and count nothing."""
+    already, and count nothing. ``met``: what ``held_rows`` found; the rows are read again unless nothing changed since."""
     from app import table_amount_sign as sign
     # Read again after any adoption or user answer. In the common unheld
     # case keep compact facts instead of pinning every live staged row.
-    if not held and isinstance(rows, import_staging.StagedSequence):
+    known = (not held and isinstance(met, NothingMet) and met.directions is not None
+             and isinstance(rows, import_staging.StagedSequence) and met.edits == rows.store.edits)
+    if known:
+        rows = met.rows
+    elif not held and isinstance(rows, import_staging.StagedSequence):
         rows = import_staging.row_facts(rows)
     else:
         rows = [row for row in rows if row["_source_row"] not in held]
-    counted, found = _by_posting(rows), set()
-    mine, answered, said = set(), set(), set()
-    for row, notes in _posting_notes(plan, rows):
-        number = row["_source_row"]
-        if notes.get("direction_basis") == sign.RUNNING_BASIS:
-            mine.add(number)
-        if (given := notes.get(sign.ANSWER)) and sign.answered(given):
-            answered.add(number)
-        if notes.get("sign_convention") == sign.TURNED_ANSWER_CONVENTION:
-            said.add(number)
+    found = set()
+    if known:
+        directions = met.directions
+    else:
+        directions = _Directions()
+        for row, notes in _posting_notes(plan, rows):
+            directions(row["_source_row"], notes)
+    mine, answered, said = directions.mine, directions.answered, directions.said
+    if known and not met.booked and not mine and not said:
+        return {}  # No posting elsewhere, and none here whose direction another row could speak against.
+    counted = _by_posting(rows)
     theirs = _by_posting(_booked(case, excluded, detail="direction_basis", value=sign.RUNNING_BASIS,
                                  own={row["self_account"] for row in rows}))
     turned = [row for row in rows if row["_source_row"] in mine and _way(row)]
@@ -3731,13 +3765,14 @@ def counted_otherwise(case, plan, rows, excluded=(), given=()):
     return None
 
 
-def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
+def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False, met_nothing=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
     cells for the case (a preview compares registered rows by theirs).
     ``excluded``: registered sources this upload is about to replace (an
     upgrade re-read, app/services/upgrade_reread.py); their rows are not met.
+    ``met_nothing``: the preview found ``NothingMet`` for this very plan in a case as empty as it is now.
     """
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
@@ -3797,6 +3832,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         # a later import or the same-side analysis compares (M5, review
         # item 9): a restored package then reads as the originals did.
         _capture_numbers(plan, session, snapshot, decoded)
+    if met_nothing:
+        return NothingMet()
+    edits = rows.store.edits if isinstance(rows, import_staging.StagedSequence) else None
     rows = import_staging.row_facts(rows)
     incoming = defaultdict(list)
     for row in rows:
@@ -3824,9 +3862,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
 
     readings = table.source_readings(plan)
     bound = plan.get("_trial_occurrence_links", {}).keys()
+    directions = None if bound else _Directions()
     with read_as():
         unbound = {row["_source_row"]: row for row in rows if row["_source_row"] not in bound}
-        twice, reprinted, page_questions = import_reprints.table_prints(plan, unbound, sheets_of)
+        twice, reprinted, page_questions = import_reprints.table_prints(plan, unbound, sheets_of, directions)
         del unbound  # Release this temporary index before building the registered-flow query.
         # An answer of the user's is not taken back: both count as answered, and the row says what speaks against it.
         # A row that three pages print is told of the second's; the answer may name the first's.
@@ -3847,7 +3886,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             incoming[key] = [row for row in group if row["_source_row"] not in twice]
     if not incoming:
         return set()
-    args = [list(x) for x in zip(*incoming)]
+    others_here = anything_booked(case)
+    args = [list(x) for x in zip(*incoming)] if others_here else None
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
     select = ",".join("v." + name for name in fields)
     # Preserve the active source link: neither an unlinked legacy display
@@ -3888,7 +3928,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         join import_sources s on s.case_id=v.case_id and s.source_id=v.source_id
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path and m.role='table'
         where r.case_id=? and r.disposition in ('imported','duplicate')""",
-        [*args, case, *([sorted(excluded)] if excluded else []), case])
+        [*args, case, *([sorted(excluded)] if excluded else []), case]) if others_here else None
     del args  # The six column lists are used only to bind this query.
     history = defaultdict(list)
     previous = {}
@@ -3908,7 +3948,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     repeat_flows = set()
     linkable = table_archive.SUPPORTED_PROFILES | table.SUPPORTED_PROFILES
     precedence = {profile: index for index, profile in enumerate(table_archive.PROFILE_PRECEDENCE)}
-    while batch := cursor.fetchmany(1024):
+    while cursor is not None and (batch := cursor.fetchmany(1024)):
         for fid, *values in batch:
             prior = dict(zip(fields, values[:len(fields)]))
             (src, version, member, sha, number, alternate,
@@ -3950,8 +3990,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
     replays_here = set()
-    by_position = import_reprints.by_position(case, plan, rows, excluded)
-    similar = import_reprints.candidates(case, incoming, history, replays_here, by_position.still, excluded)
+    by_position, similar = import_reprints.by_position(rows), {}
+    if others_here:
+        import_reprints.read_books(case, plan, by_position, excluded)
+        similar = import_reprints.candidates(case, incoming, history, replays_here, by_position.still, excluded)
 
     def file_of(member):
         """The physical file a member belongs to (H2): every sheet of one workbook is one file."""
@@ -3966,7 +4008,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     sheets = import_reprints.sheets(plan, incoming, file_of)
     moment_groups = import_reprints.at_one_moment(plan, incoming)
     if not twice and not page_questions and not collisions and not similar and not shared and not restated and not moment_groups and not sheets and not import_reprints.read_otherwise(case, plan, excluded):
-        return set()
+        met = NothingMet()
+        met.rows, met.directions, met.edits, met.booked = rows, directions, edits, others_here
+        return met
+    if not others_here:
+        import_reprints.read_books(case, plan, by_position, excluded)
     # As this upload writes them: a row may take the facts of the posting it prints below.
     written_here = {pos: stated_trade_no(row) for pos, row in by_position.items()}
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}

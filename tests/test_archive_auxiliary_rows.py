@@ -176,10 +176,11 @@ def test_duplicate_auxiliary_header_keeps_predecessor_unknown_interpretation(old
                 plan["_details_pool"].close()
 
 
-def test_auxiliary_width_allowance_keeps_column_limit(monkeypatch):
-    monkeypatch.setattr(table_import, "MAX_COLUMNS", len(FREEZE_HEADER))
+def test_auxiliary_width_allowance_keeps_column_limit():
+    wide = [*FREEZE_ROW, *[""] * (table_import.MAX_COLUMNS + 1 - len(FREEZE_ROW))]
+    payload = archive([("freeze.csv", csv_bytes([FREEZE_HEADER, FREEZE_ROW, wide]))])
     with pytest.raises(table_import.TableImportError, match="记录数或列数超出安全处理范围"):
-        table_archive.parse(io.BytesIO(source()), profile="funds-trace-table-archive-v60")
+        table_archive.parse(io.BytesIO(payload), profile="funds-trace-table-archive-v60")
 
 
 @pytest.mark.parametrize("branch,old", [("ordinary", "funds-trace-table-archive-v57"),

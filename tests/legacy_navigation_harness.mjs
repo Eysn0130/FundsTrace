@@ -496,7 +496,7 @@ test('the real app binding exports a case package through its shared blob downlo
   await h.element('#caseSubmit').onclick();
   assert.equal(h.run('caseWorkspace.status().phase'), 'done');
   assert.equal(h.downloads.length, 1);
-  assert.equal(h.downloads[0].filename, '案件包_2.fundcase');
+  assert.equal(h.downloads[0].filename, 'Synthetic B_案件包.fundcase');
   assert.equal(h.objectUrls[0].blob instanceof Blob, true);
   assert.equal(h.run('state.caseId'), 2);
 });
@@ -1291,6 +1291,20 @@ test('temporal projection exports visible facts but full canvas snapshots retain
   const fullSnapshot=await h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})');
   assert.equal(windowSnapshot.view.amount_width.max_amount,'0.01');
   assert.equal(fullSnapshot.view.amount_width.max_amount,'10000000000000000.01');
+});
+
+test('a case package is saved under the name of its case, with characters a file name cannot hold replaced', async () => {
+  const h = harness('app.js'); const asked = [];
+  h.network(path => { asked.push(path); return { ...response({}), blob: async () => new Blob(['package']) }; });
+  const names = await h.run(`(async () => {
+    let options; const create = window.FundsCaseWorkspace;
+    window.FundsCaseWorkspace = { ...create, create: value => { options = value; return { refresh() {} }; } };
+    try { installCaseWorkspace(); } finally { window.FundsCaseWorkspace = create; }
+    state.cases = [{ id: 7, name: '合成/甲案' }];
+    return JSON.stringify([(await options.exportCase(7)).filename, (await options.exportCase(8)).filename]);
+  })()`);
+  assert.deepEqual(JSON.parse(names), ['合成_甲案_案件包.fundcase', '案件8_案件包.fundcase']);
+  assert.deepEqual(asked, ['/api/cases/7/export', '/api/cases/8/export']);
 });
 
 test('PNG and PDF export complete only within their frozen graph binding', async () => {
