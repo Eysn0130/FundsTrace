@@ -30,7 +30,9 @@ _ROW_OPTIONS = {"source_row", "check_direction", "combined_column", "transaction
 _SIGN_OPTIONS = {"off", "card", "book", "pairing", "receipt", "status_unexplained", "balances",
                  "status_columns", "report_columns", "used", "plus_written", "report_codes", "letters",
                  "pinyin", "word_pair", "stated_flags", "status_override", "asked", "override", "role", "mark",
-                 "legend", "opened", "numbered", "separate_books", "posted_balance"}
+                 "legend", "opened", "numbered", "separate_books", "posted_balance",
+                 # It only adds to a card's row (notes of BOOK_NAMED_FIELD), and _read leaves those to the full reader.
+                 "card_side"}
 _ACCOUNTS = {"self_account": {"本方账号", "交易账号"},
              "counter_account": {"对方账号", "对手账号", "交易对方账号", "交易对手账号"}}
 

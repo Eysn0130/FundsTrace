@@ -6,6 +6,7 @@ import json
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation, localcontext
 from unittest.mock import patch
+import zipfile
 
 import pytest
 
@@ -326,6 +327,43 @@ def test_csv_reader_retains_order_and_all_details_across_a_declined_middle_windo
         assert batches == [256, 256, 5]
         assert taken == [number for number in (*range(2, 257), *range(513, 518)) if number not in (20, 514)]
     assert table._WINDOW.get() is None
+
+
+@needs_native
+def test_an_uploaded_ordinary_ledger_keeps_the_fast_reader_for_every_row(client, make_case, monkeypatch):
+    """A new option of the row reading that the fast reader does not know would send every row back unnoticed."""
+    raw = io.StringIO(newline="")
+    writer = csv.writer(raw)
+    writer.writerow(HEADERS)
+    writer.writerows(line(i, 交易金额=f"{i + 1}.03", 交易后余额="", 币种="CNY") for i in range(300))
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("合成.csv", raw.getvalue().encode("utf-8-sig"))
+    read_row, taken, unknown = plan._Window.__call__, [], set()
+
+    def read(window, *args, **options):
+        value = read_row(window, *args, **options)
+        unknown.update(options.keys() - plan._ROW_OPTIONS, options["amount_sign"].keys() - plan._SIGN_OPTIONS)
+        taken.append(window.accepted is not None)
+        return value
+
+    monkeypatch.setattr(plan._Window, "__call__", read)
+    for name, data in (("SYN.csv", raw.getvalue().encode("utf-8-sig")), ("SYN.zip", packed.getvalue())):
+        taken.clear()
+        response = client.post("/api/import/preview", params={"case_id": make_case("SYN " + name)}, files={"file": (name, data)})
+        assert response.status_code == 200, response.text
+        assert not unknown, "decide for each option whether the fast reader may take the row"
+        assert taken == [True] * 300
+
+
+@needs_native
+def test_a_card_side_reading_leaves_only_a_cards_rows_to_the_full_reader():
+    for card, book in ((False, {}), (True, {}), (True, {"card": "SYN card"}), (False, {"card": "SYN card"})):
+        with window([line(0, 摘要="消费")]) as (rows, columns, reader):
+            sign = dict(card_side=True, card=card, book=dict(names=str(HEADERS), type="", kinds=[], table=2, **book))
+            got = call(reader, rows[0], columns, 1, overrides=sign)
+            assert (reader.accepted is not None) == (not card and not book)
+            assert exact(got) == exact(python_result(rows[0], columns, 1, overrides=sign))
 
 
 def test_minimal_ledger_all_supported_flags_and_no_synthetic_currency():
