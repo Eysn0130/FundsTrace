@@ -92,8 +92,10 @@ class _Task:
                     raise HTTPException(409)
                 revision = analysis_snapshot.revision(cid, owner["revision"])
                 case_database.give_way(cid)
-        except case_database.SnapshotError:
-            raise HTTPException(503) from None  # Main asks again, and then says so.
+        except case_database.SnapshotError as error:
+            if error.code != "uncompared":
+                raise HTTPException(503) from None  # Main asks again, and then says so.
+            # Waiting does not help: the question is taken, and every read of the ledger answers with the reason.
         except HTTPException:
             raise HTTPException(409) from None
         self.revision = revision

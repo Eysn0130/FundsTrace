@@ -143,6 +143,8 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
            "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
            "row_direction_settled": "这张表里提同一问题的账号已有变化，请刷新后核对",
+           "answer_unread": "这一行另有内容读不出，按所选答案仍不能计入，原记录未改动",
+           "answer_still_counted": "按所选答案仍会计入这一行，原记录未改动",
            "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
@@ -1768,6 +1770,12 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
     store = plan.get("_plan_store") if plan is not None else None
+    # The preview compared these rows with one another and with an empty case. Where the plan is proven to be the same and
+    # the case is still empty, the same comparison would say the same.
+    met_nothing = False
+    if commit and store is not None and store.met_nothing and not (excluded_sources or retained_holds or retained_reasons or reviewed):
+        from .import_posting_overlap import anything_booked
+        met_nothing = not anything_booked(case_id) and import_preview_cache.unchanged(parsed)
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
         matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources, reviewed=reviewed)
         if (case_id is not None and plan is not None
@@ -1777,12 +1785,16 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
             if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
                 preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
-                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
+                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2,
+                                                     met_nothing=met_nothing)
+            nothing = isinstance(fresh, import_posting_overlap.NothingMet) and not fresh.booked
+            met = fresh
             if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
                 fresh = fresh | answered
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
             plan.pop(import_posting_overlap.BALANCED_HERE, None)
-            if balanced := import_posting_overlap.balanced_otherwise(case_id, plan, rows, excluded_sources, fresh | set(retained_holds)):
+            if not met_nothing and (balanced := import_posting_overlap.balanced_otherwise(
+                    case_id, plan, rows, excluded_sources, fresh | set(retained_holds), met)):
                 fresh = fresh | set(balanced)
                 plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(balanced)
             if commit:
@@ -1791,6 +1803,8 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retaine
                 # (item 2). Only the commit reads it; a preview's plan stays as
                 # the preview cache stamped it.
                 plan[import_posting_overlap.FRESH_HOLD] = sorted(fresh)
+            elif store is not None:
+                store.met_nothing = nothing and met.edits == store.edits and not fresh and not plan.get(import_posting_overlap.BALANCED_HERE)
             holds = fresh | set(retained_holds)
             reasons = {number: code for number, code in (retained_reasons or {}).items() if number in holds - fresh}
             if reasons:    # Held by the preview alone: for the reason it showed.
@@ -2370,13 +2384,19 @@ IDENTITY_COLUMNS = ["case_id", "source_id", "record_no", "side", "account_column
 
 def _write_feedback_journal(cid, source_id, plan):
     """Persist disposition metadata; original cells stay in the uploaded file."""
-    refs = plan["_plan_store"].mapping() if plan.get("_plan_store") is not None else {}
+    # One byte for each record, by its number: what its link says, or nothing. A journal is up to millions of records.
+    dispositions = None, "imported", "duplicate"
+    refs, linked = bytearray(len(plan["records"]) + 1), 0
     cursor = db.con().execute("select source_row,disposition from flow_sources where case_id=? and source_id=?", [cid, source_id])
     while batch := cursor.fetchmany(4096):
         for position, disposition in batch:
             if disposition not in {"imported", "duplicate"}:
                 raise importer.ImportError("反馈包来源关联处置无效")
-            refs[position] = "imported" if disposition == "imported" else "duplicate"
+            if not 0 < position < len(refs):
+                linked += 1  # A link to no record of this journal: the count below never agrees.
+                continue
+            linked += not refs[position]
+            refs[position] = dispositions.index(disposition)
     columns = ["case_id", "source_id", "member_path", "role", "sha256", "size_bytes", "encoding", "row_count"]
     members = [[cid, source_id, *[member[key] for key in columns[2:]]] for member in plan["members"]]
     if members:
@@ -2386,7 +2406,6 @@ def _write_feedback_journal(cid, source_id, plan):
     values, encoded_bytes = [], 0
     identity_rows = []
     from .. import counterparty_copies
-    disposition_of = lambda record: refs.get(record["record_no"], record["disposition"])
 
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
@@ -2406,16 +2425,17 @@ def _write_feedback_journal(cid, source_id, plan):
         if record["record_no"] != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
         if record["disposition"] == "accepted":
-            if record["record_no"] not in refs:
+            if not refs[number]:
                 raise importer.ImportError("反馈包来源关联不完整")
             accepted_count += 1
+        disposition = dispositions[refs[number]] or record["disposition"]
         # A staged record hands out copies: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
             found = table_import.identity_cell_rows(cells)
             identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
             # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
-            if disposition_of(record) in ("imported", "duplicate"):
+            if disposition in ("imported", "duplicate"):
                 record_details.update(counterparty_copies.card_of(found))
         details = _json(record_details)
         size = len(details.encode("utf-8"))
@@ -2425,9 +2445,9 @@ def _write_feedback_journal(cid, source_id, plan):
             write_batch()
             encoded_bytes = 0
         values.append([cid, source_id, record["record_no"], record["member_path"], record["source_row"], record["record_key"],
-                       refs.get(record["record_no"], record["disposition"]), record["reason_code"], details])
+                       disposition, record["reason_code"], details])
         encoded_bytes += size
-    if accepted_count != len(refs):
+    if accepted_count != linked:
         raise importer.ImportError("反馈包来源关联不完整")
     if values:
         write_batch()
@@ -2802,6 +2822,20 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
                              if suffix in rar_archive.ARCHIVE_SUFFIXES else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             if suffix in rar_archive.ARCHIVE_SUFFIXES and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
+            # An isolated upload over a package limit continues as batches of whole members.
+            batched = batch is None and surface == "v1" and member_isolation and financial_scope is None
+            if batched and suffix == ".zip" and table_archive.listed_over_limit(source, table_profile):
+                # Reading up to the limit first would only be thrown away.
+                try:
+                    return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
+                                           intake_trial, trial_members, None, table_profile)
+                except ServiceError as error:
+                    if cancelled.is_set():
+                        raise _PreviewCancelled() from None
+                    if error.status != 400:
+                        raise
+                    # The file cannot be read so: the reading below names what is wrong, as for every other archive.
+                    source.seek(0)
             try:
                 with pdf_glyphs.cancellable(cancelled):
                     parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
@@ -2824,10 +2858,8 @@ def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence
             except ServiceError as error:
                 if cancelled.is_set():
                     raise _PreviewCancelled() from None
-                # An isolated upload over a package limit continues as batches
-                # of whole members; a batch reports its limit to its caller.
-                if (batch is None and surface == "v1" and member_isolation and financial_scope is None
-                        and error.message in table_archive.BATCH_LIMIT_ERRORS):
+                # A batch reports its limit to its caller.
+                if batched and error.message in table_archive.BATCH_LIMIT_ERRORS:
                     return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
                                            intake_trial, trial_members, error, table_profile)
                 raise
@@ -4579,8 +4611,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             if request.get(import_column_decision.ANSWERING):
-                from . import import_row_direction_answer
+                from . import import_answers, import_row_direction_answer
                 import_row_direction_answer.require_counted(session["case_id"], import_id, request)
+                import_answers.require_status(session["case_id"], import_id, request)
                 import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
@@ -4623,7 +4656,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # Which numbers are one ledger is read from the whole case, in a transaction of its own
             # that cannot undo the import, before the tracing below and the completion report.
             from .. import account_identity
-            account_identity.read_now(session["case_id"])
+            account_identity.read_now(session["case_id"], tell=False)  # told below, after the tracing
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -6088,6 +6121,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                     item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
                 if (whose := import_answers.account_choice(item['details'])) is not None:
                     item['table_account'] = whose
+                if (counted := import_answers.status_choice(item['details'], item['disposition'])) is not None:
+                    item['row_status'] = counted
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}
@@ -6358,6 +6393,8 @@ def _list_sessions(case_id, limit, import_id):
                             order by created_at desc,import_id desc limit ?""", [cid, limit])
     else:
         rows = db.q_raw(f"select * from import_sessions where case_id=? and import_id=? and {_NOT_PROBE}", [cid, import_id])
+    withdrawn = {row["source_id"] for row in db.q_raw(
+        "select source_id from import_source_operations where case_id=? and not active", [cid])}
     items = []
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
@@ -6386,6 +6423,7 @@ def _list_sessions(case_id, limit, import_id):
                       "upgrade_reread": bool(request.get(UPGRADE_REREAD_KEY)),
                       "upgrade_reverted": bool(request.get(UPGRADE_REVERTED_KEY)),
                       **({"replaces_source_id": replacing} if replacing else {}),
+                      **({"withdrawn": True} if row["stage"] == "done" and row["import_id"] in withdrawn else {}),
                       "request": saved,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}

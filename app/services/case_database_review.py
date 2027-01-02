@@ -71,11 +71,12 @@ def _snapshot(case_id, facts=None):
             with db._loans:  # Nobody waits for a review in the background: it goes on after the write.
                 pass
     except case_database.SnapshotError as error:
-        if facts is not None and error.code in ("memory", "busy"):
+        if facts is not None and error.code in ("memory", "busy", "comparing", "uncompared"):
             # A question is told so. It is no reason to break off without a word.
-            facts.unread = str(error)
+            facts.unread, facts.uncompared = str(error), facts.uncompared or error.code == "uncompared"
             raise case_database.QueryError("memory", str(error)) from None
-        raise evidence.Unavailable(error.code) from None
+        # A review in the background does not wait for the books to be compared: its question is listed anew then.
+        raise evidence.Unavailable("stale" if error.code in ("comparing", "uncompared") else error.code) from None
 
 
 def _schema(binding, target):
@@ -366,7 +367,7 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
             found = canvas_library.look(scope["case_id"], query, flows.facts)
         except (canvas_library.lookup.Unavailable, ValueError, OSError):
             # Not the same as finding nothing, and no reason to end the question.
-            found, unread = "**本案知识库现在读不了**，合同、笔录等文字内容没有查到。", True
+            found, unread = canvas_library.unread(scope["case_id"]), True
             flows.facts.absent = set()
         if flows.facts.pieces and not unread and "**资料" not in found and (
                 canvas_paths.only(query, flows.facts) or not canvas_answer.of_documents(flows.facts)):
@@ -466,8 +467,8 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
         except (case_database.SnapshotError, case_database.QueryError) as error:
             if error.code in ("snapshot_closed", "io"):
                 raise evidence.Unavailable(error.code) from None
-            if canvas and error.code == "busy":
-                canvas.facts.unread = str(error)
+            if canvas and error.code in ("busy", "comparing", "uncompared"):
+                canvas.facts.unread, canvas.facts.uncompared = str(error), error.code == "uncompared"
             if canvas and name not in (SUMMARY_TOOL, EXPORT_TOOL) and error.code in ("memory", "timeout"):
                 canvas.facts.unfinished.add(asked)  # The summary keeps its own.
             text, cut = evidence.render(str(error) if canvas else _engine(error), limit)

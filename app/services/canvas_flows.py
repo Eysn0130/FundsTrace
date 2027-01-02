@@ -23,6 +23,8 @@ OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", 
 GROUPS = {"不分组": (), "对方": ("peer_key",), "月份": ("month",), "摘要": ("summary",),
           "本方账户": ("own_account", "own_name")}
 RETURNED = "同额往返"
+COUPLES = re.compile(r"按(?:照)?(?:每个?|各个?)?付款(?:方|人)(?:[、，,和与及]|以及)?(?:每个?|各个?)?(?:收款|对)(?:方|人)|按(?:照)?收款(?:方|人)(?:[、，,和与及]|以及)?付款(?:方|人)"
+                      r"|(?:付款|收款)(?:方|人)[、和与及](?:付款|收款)(?:方|人)(?:分别)?(?:汇总|分组|统计|列表|列出|合计)")
 ORDERS = {"不列明细": None, "金额从大到小": "amount desc nulls last", "金额从小到大": "amount nulls last",
           "时间从早到晚": '"time" nulls last', "时间从晚到早": '"time" desc nulls last'}
 # The own side's part in words that read one way only, whoever the question is put from.
@@ -195,6 +197,7 @@ class Facts:
     lost: list = field(default_factory=list)  # Those queries, as DuckDB reads them.
     unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
     unread: str = ""  # Why the case could not be read for questions at all.
+    uncompared: bool = False  # That is a comparison of its books that broke off: asking again does not help.
     unfinished: set = field(default_factory=set)  # What ran out of memory or time and was not asked again with success.
     empties: int = 0
     most: dict = field(default_factory=dict)  # Who of everyone paid or received the most, by the conditions. Told before all results.
@@ -2010,7 +2013,8 @@ class Flows:
         return f"当前画布上显示 {sum(count for count, _ in here.values())} 笔" + ("，合计 " + "、".join(
             f"{_text(currency or '未写')} {_money(amount)}" for currency, (_, amount) in here.items()) + "。" + self._undecided(db, inside, values, given)[0] if {"payer", "payee"} & given.keys() else "。")
 
-    def _grouped(self, db, by, where, params):
+    def _grouped(self, db, by, where, params, apart=False):
+        """`apart` keeps every payer with every payee, also the several accounts of the own side."""
         rows, mine = {}, {row[0] for row in db.execute("select key from own_alike").fetchall()}
         for one, payer, payee in self._edges(db, where, params, {"月份": "month", "摘要": "summary"}.get(by)):
             kind = "内" if payer.own and payee.own else "出" if payer.own else "入" if payee.own else "外" if one.payer or one.payee else None
@@ -2019,7 +2023,7 @@ class Flows:
             own, peer = (payer, payee) if kind != "入" else (payee, payer)
             # Between two own accounts, or two others, there is no one side to sum on: each relation stands by itself.
             sides = (payer.party, payee.party) if kind in ("内", "外", "名") else (
-                own.party if by == "本方账户" else None, peer.party if by == "对方" else None)
+                own.party if apart or by == "本方账户" else None, peer.party if apart or by == "对方" else None)
             key = kind, one.label, one.currency, *sides
             if key not in rows:
                 rows[key] = Sum(kind, one.label, one.currency)
@@ -2352,8 +2356,13 @@ class Flows:
     def _totals(self, db, given, where, params, notes):
         by = given.get("by", "不分组")
         rows, whole = self._grouped(db, by, where, params), self._grouped(db, "不分组", where, params)
-        lines, alike = [], _alike(rows)
-        for one in rows[:GROUP_ROWS]:
+        listed = rows
+        if by in ("不分组", "对方") and COUPLES.search(self.facts.question):
+            # Asked by payer and payee, 2 个对方 is no name to read in a table or a file.
+            by = "对方"
+            rows, listed = self._grouped(db, by, where, params), self._grouped(db, by, where, params, apart=True)
+        lines, alike = [], _alike(listed)
+        for one in listed[:GROUP_ROWS]:
             sides = self._shown(one, alike, by) if one.kind else ("方向未定", "方向未定")
             extra = [_text(one.label)] if by in ("月份", "摘要") else []
             lines.append([*extra, *sides, _text(one.currency or "未写"), str(one.stated), _money(one.amount)])
@@ -2378,9 +2387,9 @@ class Flows:
             notes.append("同名的不同账户分开列，没有合并。")
         head = [*([by] if by in ("月份", "摘要") else []), "付款方", "收款方", "币种", "笔数", "合计"]
         table = _table(head, lines)
-        if len(rows) > GROUP_ROWS:
+        if len(listed) > GROUP_ROWS:
             self.facts.unlisted = True
-            table += f"\n\n另有 {len(rows) - GROUP_ROWS} 组未列。"
+            table += f"\n\n另有 {len(listed) - GROUP_ROWS} 组未列。"
         return "\n\n".join([self._lead(db, given, where, params, whole) + "。" + clash + self._undecided(db, where, params, given)[0] + self._waits(db, given)
                             + self._drawn(db, given, where, params)
                             + ("\n\n" if said else "") + "；".join(said) + ("。" if said else ""), table])

@@ -420,6 +420,15 @@ const BOOKS = { title: '付款方：林合成', head: ['付款方', '收款方',
 const PAYEES = { columns: ['收款方', '笔数', '金额'], rows: [['周样本', '', ''], ['吴样本', '', ''], ['郑样本', '', '']], total: ['笔数', '金额'] };
 const flows = (more = {}) => ({ sources: { given: '', books: '合计 184,000.00', asked: [{ party: '林合成' }] }, carry: async () => BOOKS, ...more });
 
+test('the words of a file cannot count the confirmed and the open payments otherwise than the program', async t => {
+  const { createOfficeFile, deps } = await setup(t), notes = ['已确认 6 笔 CNY 176,000.00，待认定 1 笔 CNY 8,000.00。'];
+  const make = text => createOfficeFile({ file: '往来.docx', sections: [{ heading: '往来', text, case_flows: { payer: '林合成', show: 'sums' } }] },
+    deps('把林合成的付款写成 Word 说明', flows({ carry: async () => ({ ...BOOKS, notes }) })));
+  for (const text of ['其中 2 笔待认定。', '待认定 2 笔，已确认 6 笔。', '已确认 7 笔。', '待认定 6 笔。', '待认定两笔。', '未确认 6 笔。', '还有 6 笔没有认定。', '不确定的 6 笔。']) await assert.rejects(make(text), /不一致/, text);
+  await assert.rejects(make('待认定 176,000.00 元。'), /不一致|找不到/);
+  await assert.rejects(make('已确认 6 笔，其中 1 笔待认定，请核对原件。'), /^Error: stub$/);  // The words are right, and it goes on to the engine.
+});
+
 test('a table on the case has its amounts from the program, also where the model left them empty', async t => {
   const { createOfficeFile, root, read, deps, cells } = await setup(t), said = '把林合成的付款按收款方汇总，做成 Excel 表，保存为 付款汇总.xlsx';
   const make = (table, more) => createOfficeFile({ file: '付款汇总.xlsx', sections: [{ heading: '付款汇总', table }] }, deps(said, flows(more)));

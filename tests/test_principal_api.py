@@ -196,3 +196,16 @@ def test_exact_string_input_boundary(client,database,make_case,field,value):
     request=body(case_id,ids)
     request[field]=value
     assert client.post("/api/analysis/principal",json=request).status_code == 422
+
+
+def test_while_the_books_are_not_compared_the_analysis_and_its_file_say_so(client, database, make_case, monkeypatch):
+    from app import account_identity
+    note = "各份流水的比对没有完成，笔数和金额尚未确认"
+    case_id = make_case()
+    request = body(case_id, ledger(database, case_id, [("in", "100", "100"), ("out", "40", "60")]))
+    for why, told in ((None, False), ("pending", True), ("failed", True)):
+        monkeypatch.setattr(account_identity, "unread", lambda case_id: why)
+        result = run(client, request)
+        file = client.post("/api/analysis/principal/export", json={**request, "expected_revision": result["revision"]})
+        assert file.status_code == 200, file.text
+        assert (note in {item["message"] for item in result["assessment"]}, f"<p>{note}。</p>" in file.text) == (told, told)

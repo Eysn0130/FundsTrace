@@ -230,16 +230,19 @@ class _Agreement:
         return self.known[pair]
 
 
-def by_position(case, plan, rows, excluded=()):
-    """``rows`` as ``Rows``."""
-    found = Rows((row["_source_row"], row) for row in rows)
+def by_position(rows):
+    """``rows`` as ``Rows``, their books not yet read (``read_books``)."""
+    return Rows((row["_source_row"], row) for row in rows)
+
+
+def read_books(case, plan, found, excluded=()):
+    """What ``Rows`` tells of its books. Before any row takes the facts of another."""
     group = lambda pos, row: (plan["records"][pos - 1]["member_path"], row.get("self_account"), row.get("currency") or "CNY")
     paying = [(pos, row) for pos, row in sorted(found.items()) if row.get("self_account") and Decimal(str(row["amount"] or 0))]
     if still := _stand_still((group(pos, row), _posting(row), same_ledger_repeat.decimal(row.get("balance"))) for pos, row in paying):
         found.still = frozenset(pos for pos, row in paying if row.get("balance") is not None and group(pos, row) in still)
     found.books = {pos: (None, *group(pos, row)) for pos, row in paying}
     found.agree = _Agreement(case, ((found.books[pos], row) for pos, row in paying), excluded)
-    return found
 
 
 def still_flows(case, flows, excluded=()):
@@ -349,13 +352,16 @@ def _blocks(groups, by_position, actual, records):
     return found
 
 
-def _tables_of(plan, by_position):
-    """``{(member, header row): [position]}`` of the upload's tables, ``{member: [header row]}`` and ``{position: row}``."""
+def _tables_of(plan, by_position, noted=None):
+    """``{(member, header row): [position]}`` of the upload's tables, ``{member: [header row]}`` and ``{position: row}``.
+    ``noted`` is told each position with its record's details, which are read here anyway."""
     headed = {document["member_path"]: sorted(document.get("header_rows") or ()) for document in plan["documents"]}
     tables, lines = defaultdict(list), {}
     for pos in sorted(by_position):
         entry = plan["records"][pos - 1]
         lines[pos] = entry["source_row"]
+        if noted is not None:
+            noted(pos, entry["details"])
         headers = headed.get(entry["member_path"], ())
         if index := bisect_left(headers, entry["source_row"]):
             tables[entry["member_path"], headers[index - 1]].append(pos)
@@ -379,9 +385,9 @@ def _ordinals(rows, header, numbers):
             if table._norm(name) in overlap._ROW_ORDINAL}
 
 
-def table_prints(plan, by_position, sheets_of):
+def table_prints(plan, by_position, sheets_of, noted=None):
     """Whole tables and repeated page heads of this one reading of the journal."""
-    layout = _tables_of(plan, by_position)
+    layout = _tables_of(plan, by_position, noted)
 
     def originals(members):
         nonlocal layout

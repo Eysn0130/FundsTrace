@@ -14,16 +14,15 @@ DAY = datetime(2026, 5, 19)
 @pytest.fixture
 def read(monkeypatch):
     """The two readings over given records of A's ledger, without a database."""
-    monkeypatch.setattr(tracing.scoped_flows, "of", lambda case_id, accounts: "flows")
-
     def steps(rows):
-        ledger = [{**row, "_clock": str(row["trade_time"])} for row in sorted(rows, key=lambda row: (row["trade_time"], row["id"]))]
-        monkeypatch.setattr(tracing.ledger_navigation, "_query", lambda sql, params: ledger)
+        ledger = [{**row, "self_account": A} for row in rows]
+        monkeypatch.setattr(tracing.scoped_flows, "found_of", lambda case_id, accounts, queries: [dict(row) for row in ledger])
         return tracing._possible_steps(1, {row["id"]: row for row in rows if row["payee_account"] == A}, [A, B])
 
     def last(rows):
         inflows = [{**row, "_precise_time": row["trade_time"]} for row in rows if row["payee_account"] == A]
-        monkeypatch.setattr(tracing.db, "q", lambda sql, params: [dict(row) for row in inflows])
+        monkeypatch.setattr(tracing.scoped_flows, "found_of", lambda case_id, accounts, queries: [dict(row) for row in inflows])
+        monkeypatch.setattr(tracing.db, "q", lambda sql, params: [dict(row) for row in inflows if row["id"] in params[1]])
         return set(tracing._last_inflows(1, [row for row in rows if row["payer_account"] == A]))
     return steps, last
 

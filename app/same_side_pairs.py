@@ -102,7 +102,8 @@ from .services.import_posting_overlap import vector_relation
 # nor does the other party's book (``lent_currencies``); one proven row makes its file ask for the rest.
 # v52: a time with an offset is compared with one without (``near_times._one_clock``); a row whose own print stands some
 # seconds away is asked beside that, not beside another counterparty of its second (``_two_named``).
-POLICY = "same-side-pending-v52"
+# v53: of two prints that date one payment a day apart the balances choose the day (``posting_days``), no longer the fuller row.
+POLICY = "same-side-pending-v53"
 # The share of either listing's rows that has to stand in the other for one answer to hold for all of them (``_alike_listed``).
 ALIKE_SHARE = Decimal("0.9")
 # Number cells read from the originals of rows imported before the cells
@@ -3126,7 +3127,7 @@ def _run_alike(case_id, bank, asked):
             )"""
     pair = f"""select a.id one,b.id other,a.own,b.own own2,a.holder,b.holder holder2,a.number,b.number number2,a.peer,a.called,b.peer peer2,
                    b.called called2,a.paid,a.amount,a.balance,a.moment,b.moment moment2
-            from shared join legs a using ({{keys}}) join legs b using ({{keys}})
+            from legs b join (select a.* from legs a join shared using ({{keys}})) a using ({{keys}})  -- The few stand right, where an import holds them.
             where a.own<b.own and (a.currency=b.currency or a.currency='' or b.currency='') and {{near}}
             qualify count(distinct {{told}}) over (partition by a.own,b.own)>={{least}}"""
     settled = _settled_books(case_id)
@@ -3135,7 +3136,7 @@ def _run_alike(case_id, bank, asked):
               having count(distinct own) between 2 and {account_identity.PAIR_FAN} and count(*)<={GROUP_LIMIT}
             ) """ + pair.format(keys="paid,utc,amount,balance", near="abs(epoch(a.moment)-epoch(b.moment))<86400", told="a.balance", least=RUN_BALANCES),
                           [case_id, case_id])
-    by_time = db.q_raw(base.replace("with legs", "with clocked").rstrip() + f""", legs as materialized (
+    by_time = db.q_raw(base.replace("with legs as materialized", "with clocked as not materialized").rstrip() + f""", legs as materialized (
               select *,date_trunc('minute',moment) minute_of from clocked where utc or moment<>date_trunc('day',moment)
             ), shared as (
               select paid,utc,amount,minute_of from legs group by all
@@ -4424,6 +4425,15 @@ def rebuild(case_id):
         copies = [(a, b) for a, b in repeated if a not in fixed and b not in fixed and not apart.proved(a, b)]
         folds = _with_copies(case_id, folds, copies, apart)
     folds = _with_ledger_legs(case_id, folds, apart)
+    from . import posting_days
+    folds, days = posting_days.settle(case_id, folds, lambda ids: {
+        flow_id: (found[0].get("lesser", (False, False)), _stable(found)) if found else ((True, True), ()) for read in (_rows(case_id, ids),)
+        for flow_id in ids for found in (read.get(flow_id),)})
+    days_before = [tuple(row.values()) for row in db.q_raw("select flow_id,other_id,why from posting_days where case_id=? order by all", [case_id])]
+    db.x("delete from posting_days where case_id=?", [case_id])
+    if days:
+        db.x("insert into posting_days(case_id,flow_id,other_id,why) select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[])",
+             [case_id, *map(list, zip(*days))])
     assumed_currency.settle(case_id, unstated.assumed, folds)
     # The ledger may count two rows once by what was judged of the same posting under its other number: nothing is left to ask.
     # Stored as such, never as judged: the ledger is read again from what was judged alone (``ledger_parts``). A row
@@ -4471,7 +4481,7 @@ def rebuild(case_id):
         # Records judged one payment inside an account share the way one of them states.
         from . import own_transfers
         own_transfers.refresh(db.con(), case_id)
-    return lent or before != after
+    return lent or before != after or days != days_before
 
 
 def backfill(case_id):

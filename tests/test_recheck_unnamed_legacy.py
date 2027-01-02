@@ -20,6 +20,7 @@ no readings (``readings_json``, format 10, came later).
 """
 import pytest
 
+from package_formats import uncelled
 from test_identity_dedup_p0 import PAYMENT_HEAD, PAYMENT_ROW, _table
 from test_mirror_pending_groups import export_import, package_meta
 from test_recheck_carriers import _paid
@@ -105,6 +106,6 @@ def test_a_former_package_keeps_the_unnamed_text_unknown(client, database, make_
     _open_on_this_build()
     content, restored = export_import(client, case_id)
     meta, names = package_meta(content)
-    assert meta["format"] == 9 and "source_number_members.parquet" in names
+    assert uncelled(meta)[0] == 9 and "source_number_members.parquet" in names
     _upload(client, restored, *later)
     assert _paid(client, restored) == expected

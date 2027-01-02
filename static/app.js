@@ -746,17 +746,19 @@ async function refreshStats() {
     return true;
   }
   state.stats = stats;
-  noteDataRevision(stats.analysis_revision);
+  noteDataRevision(stats.analysis_revision, (stats.certainty?.state ?? 'settled') === 'settled');
   updateHeader();
 }
 // Every other page keeps what it read until the case changes. An answer on the canvas, a withdrawal or a decision made
 // in the background all show as a later revision here. An import has announced itself already, but not at which
-// revision the pages read after it: they are told again.
-function noteDataRevision(revision) {
+// revision the pages read after it: they are told again. So they are once copied books are compared, which may end
+// without a finding and at the same revision: their figures are marked until then.
+function noteDataRevision(revision, settled) {
   if (!revision) return;
   const seen = state.dataRevision;
-  state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision };
-  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration && seen.revision !== revision) {
+  state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision, settled };
+  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration
+      && (seen.revision !== revision || seen.settled !== settled)) {
     window.FundsAppNavigation?.invalidateCaseData?.();
   }
 }
@@ -3701,14 +3703,16 @@ const LEDGER_WATCH_MS=10000;
 let ledgerWatch=0;
 function watchLedgers(context) {
   clearTimeout(ledgerWatch);ledgerWatch=0;
-  if(state.lastGraph?.ledgers_unread!=='pending')return;
+  // Where the comparison broke off the user may start it again from the overview.
+  const unread=state.lastGraph?.ledgers_unread;
+  if(!unread)return;
   ledgerWatch=setTimeout(async()=>{
     ledgerWatch=0;
     let status;
     try { status=await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch(_) { /* The next turn asks again. */ }
     if(!isCurrentCase(context))return;
     // Compared without a finding, no figure changes and none is waiting any more: read again all the same.
-    if(status&&(status.analysis_revision!==state.lastGraph?.analysis_revision||status.ledgers_unread!=='pending')) {
+    if(status&&(status.analysis_revision!==state.lastGraph?.analysis_revision||status.ledgers_unread!==unread)) {
       if(!graphInUse())try { await reloadGraphAfterAnswer(context); } catch(_) { /* The next turn asks again. */ }
     }
     // The graph just drawn has begun a watch of its own.
@@ -7718,7 +7722,7 @@ function sameSideDotEdgeHits(edges, pending, nodes) {
 /* Relations holding a row whose registered question (which way it moved, whether
  * it moved at all) neither the rules nor the decision channel (2+1) answered,
  * counted or not: the yellow dot opens that row's detail, whose note names the
- * original cells and why. No user direction choice is offered (ruling of 2026-12-04). */
+ * original cells and why, and takes the user's answer (``rowQuestionMarkup``). */
 function directionQuestionDotHits(edges) {
   const hits = new Map();
   for (const edge of edges || []) {
@@ -8478,7 +8482,9 @@ function syncContextSelection() {
   $('#ctxTrackedCount').textContent = blocked ? '' : `已上图 ${fmtCount(visible.filter(row => trackedIds.has(String(row.id))).length)} 条记录`;
   $('#ctxTrack').disabled = !ready || detail || !picked.length;
   $('#ctxTrackLabel').textContent = tracking ? '正在上图…' : picked.length ? `加入图谱（${fmtCount(picked.length)}）` : '加入图谱';
-  $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking || !!selection?.range?.pending));
+  const answering = !!selection?.mirrorSubmitting && !selection.closed;
+  if ($('#ctxAnswerStatus')) $('#ctxAnswerStatus').textContent = answering ? '正在写入认定并更新图谱…' : '';
+  $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking || answering || !!selection?.range?.pending));
   $$('#ctxTabs .stab').forEach(button => { button.disabled = !ready || !!selection?.edge && button.dataset.mode !== 'all'; });
   $('#ctxStart').disabled = !editable; $('#ctxEnd').disabled = !editable; $('#ctxX').disabled = tracking || selection?.phase === 'stale';
   $('#ctxTraceThis').disabled = !ready;
@@ -9032,7 +9038,7 @@ function renderSuggestions(rows) {
   const sourceDestination = selection.mode === 'source' ? '' :
     sourceRecordedDestinationMarkup(review.source_recorded_destination, anchorScope)
     || (completeWindow ? pendingRecordedDestinationMarkup(review.source_recorded_destination_pending) : '');
-  const describeLocation = item => `${item.filename} · ${item.sheet || item.member_path} · 原行 ${item.source_row}`;
+  const describeLocation = item => [item.filename, originalSheetName(item), `原行 ${item.source_row}`].filter(Boolean).join(' · ');
   const checkNames = { ledger_roles: '收付角色', currency_amount: '同币金额', order: '时序',
     own_balance: '本方余额', adjacent_balances: '对侧余额', interval_records: '区间流水' };
   const group = (role, title) => {
@@ -9087,7 +9093,7 @@ function renderSuggestions(rows) {
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
       : settled && step.ledger_end ? ledgerEndText(step.ledger_end, role)
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
-        ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
+        ? `本案没有${role === 'source' ? '付款方' : '收款方'}的本方账簿，或其中没有可核实的本笔记录。` : '当前范围没有相应流水。';
     const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'
       ? review.recorded_destination_absence : null;
     const scoped = absence && anchorScope.has(String(selection.data.anchor.id)) ? `<section>
@@ -9458,9 +9464,12 @@ function confirmedContextPair(previous, card, position) {
 
 // Why a check ended without a result. A review that read the originals to the end and could not tell is finished,
 // whatever class its reason has: it must not read as if it were still to come.
+// That the case's books are not compared says more than how the question ended.
+const contextCheckEnded = (ended, item) => item?.reason?.startsWith('ledgers_') ? item : ended || item;
 function contextCheckWhy(row) {
   return { review_abstained: '已核对完，原件写的内容不足以判定', pair_nothing_written: '两行都没写对方是谁，也没有流水号',
-    pair_reopened: '已撤回认定，由你判定' }[row?.reason]
+    pair_reopened: '已撤回认定，由你判定', ledgers_pending: '等待后台核对完本案流水',
+    ledgers_uncompared: '本案流水未能核对完成，可在“案件与导入”页点“重新核对”' }[row?.reason]
     || { improvable: '核对依据不足', undecidable: '原件无法确定', unfinished: '尚未查完' }[row?.reason_class];
 }
 
@@ -9474,7 +9483,7 @@ function watchContextCheck(selection, check, detail = null) {
   const subject = detail ? '原行对手账号或卡号列' : route ? '资金去向' : '同笔';
   const scope = detail ? '资金去向和本金归属需另行判断。' : '';
   const label = (subject, state, why, result) => {
-    return state === 'pending' ? subject + '核对中…'
+    return state === 'pending' ? subject + (result?.reason === 'ledgers_pending' ? '待核 · ' + contextCheckWhy(result) : '核对中…')
       : state === 'verified' && result?.domain === 'trace' && result.result === 'range' ? '已核算资金区间，去向仍待确认。'
       : state === 'verified' ? subject + '已通过原件核证。' + scope
       : state === 'unavailable' && result?.retryable
@@ -9490,7 +9499,7 @@ function watchContextCheck(selection, check, detail = null) {
   const showBoth = (pair, trace, status, stopped) => {
     const describe = (name, item) => {
       const matches = row => row.domain === item.domain && row.position === item.position;
-      const why = contextCheckWhy(status?.ended?.find(matches) || item);
+      const why = contextCheckWhy(contextCheckEnded(status?.ended?.find(matches), item));
       if (item.state !== 'pending') return label(name, item.state, why, item);
       // A queue ending can explain a refusal. Only the card can verify a result.
       if (status?.pending && !status.pending.some(matches)) {
@@ -9498,7 +9507,7 @@ function watchContextCheck(selection, check, detail = null) {
         if (stopped !== 'unavailable') return name + '结果待回查。';
       }
       if (stopped === 'unavailable') return name + '结果暂时无法读取。';
-      return stopped ? name + '尚未查完。' : label(name, item.state);
+      return stopped ? name + '尚未查完。' : label(name, item.state, '', item);
     };
     output.dataset.state = stopped || ([pair, trace].some(item => item.state === 'pending') ? 'pending'
       : pair.state === 'verified' && trace.state === 'verified' ? 'verified' : 'unresolved');
@@ -9508,7 +9517,8 @@ function watchContextCheck(selection, check, detail = null) {
   };
   if (secondary) showBoth(check, secondary);
   else show(check.state, contextCheckWhy(check), check);
-  if (check.state !== 'pending' && secondary?.state !== 'pending') return;
+  const held = () => [check, secondary].filter(item => item?.reason === 'ledgers_pending');
+  if (check.state !== 'pending' && secondary?.state !== 'pending' && !held().length) return;
   const controller = selection.checkWatch = new AbortController(), { signal } = controller;
   const { context, load, data, flowId, x } = selection, { token } = data.review;
   const current = () => !signal.aborted && output.isConnected && contextIsCurrent(selection, context)
@@ -9546,6 +9556,15 @@ function watchContextCheck(selection, check, detail = null) {
     if (!current()) return;
     if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
     try {
+      if (held().length) {
+        const books = await api(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`, { signal });
+        if (!current()) return;
+        // A large case is compared for longer than the reads below allow for: this one does not count.
+        if (books.ledgers_unread === 'pending') { timer = setTimeout(poll, 3000); return; }
+        for (const item of held()) delete item.reason;
+        if (secondary) showBoth(check, secondary);
+        else show(check.state, contextCheckWhy(check), check);
+      }
       const status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, { signal });
       if (!current()) return;
       if (selection.phase !== 'ready' || selection.mirrorSubmitting) return schedule();
@@ -9621,7 +9640,7 @@ function watchContextCheck(selection, check, detail = null) {
           return showBoth(next, trace, { ended: status.ended }, pending ? 'unresolved' : undefined);
         }
         if (next.state === 'pending') return unfinished();
-        show(next.state, contextCheckWhy(ended || next), next);
+        show(next.state, contextCheckWhy(contextCheckEnded(ended, next)), next);
       }
     } catch (error) {
       if (!current()) return;
@@ -9659,10 +9678,14 @@ function showOriginalRows(trigger, ids, edge = null, citation = null) {
   window.FundsOriginalSheet.open({trigger, ids:[...new Set(ids.map(String))], context, current, api:citation ? read : api, scope});
 }
 
+// A text table has no sheet: the name it is kept under says nothing to a reader.
+function originalSheetName(original) {
+  return original.sheet || (original.member_path === 'table.csv' && /\.(csv|tsv|txt)$/i.test(original.filename || '') ? '' : original.member_path);
+}
 function contextOriginalMarkup(original) {
   return `<article>
-    <p>${[original.filename, original.sheet || original.member_path].filter(Boolean).map(esc).join(' · ')} · 原行 ${esc(original.source_row)}</p>
-    ${original.download_url ? `<a class="btn small" href="${esc(original.download_url)}" download>查看原件</a>` : ''}
+    <p>${[original.filename, originalSheetName(original)].filter(Boolean).map(esc).join(' · ')} · 原行 ${esc(original.source_row)}</p>
+    ${original.download_url ? `<a class="btn small" href="${esc(original.download_url)}" download>保存原件副本</a>` : ''}
     <dl>${(original.cells || []).map(cell => `<dt>${esc(cell.header)}</dt><dd>${esc(cell.value || '—')}</dd>`).join('')}</dl></article>`;
 }
 
@@ -10055,7 +10078,7 @@ function renderContextModelTrial(wrap, selection, detail) {
         link.href = facts.pair_proof_kind ? registered + '/member-file?' + new URLSearchParams({ member_path: original.member_path }) :
           registered + '/file';
         link.download = '';
-        link.textContent = '查看原件';
+        link.textContent = '保存原件副本';
         source.append(link); result.append(source);
       }
     } catch (error) {
@@ -10081,8 +10104,9 @@ function renderCtxRows(rows, picked) {
     const uncertainTime = day ? '<span class="context-ownership">时刻未证</span>' : '';
     const direction = { in: '入账', out: '出账' }[fields.book_direction];
     const basis = { source_own_endpoint: fields.book_direction === 'in' ? '据收款方' : '据付款方',
-      user_word: '据您指定', balances: '据余额' }[fields.book_direction_basis];
-    const directionBasis = direction && basis ? `<span class="context-ownership">${basis}</span>` : '';
+      user_word: '据您指定', balances: '据余额', amount_sign: '据金额正负' }[fields.book_direction_basis];
+    const provisional = direction ? '' : { in: '入账', out: '出账' }[fields.provisional_direction];
+    const directionBasis = direction && basis || provisional ? `<span class="context-ownership">${provisional ? '待认定' : basis}</span>` : '';
     const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
       <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
@@ -10094,7 +10118,7 @@ function renderCtxRows(rows, picked) {
     return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
-      <td>${text(direction)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
+      <td>${text(direction || provisional)}${directionBasis}</td><td class="amt">${moneyHtml(row.amount, row.currency)}</td>
       <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
@@ -10162,7 +10186,8 @@ async function openContextRecord(id, button) {
     const check = record.model_check?.domain === 'trace' ? record.model_check : null;
     $('#ctxDetailContent').innerHTML = rowDescription
       + (check ? '<p class="context-check" id="ctxRecordCheck" role="status"></p>' : '') + fieldReview + raw
-      + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
+      + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + rowQuestionMarkup(record.question) + candidates;
+    bindRowQuestion(selection, record.question, current);
     if (check) watchContextCheck(selection, check, detail);
     if (fieldOriginal && !written) bindContextFieldReview(selection, detail, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
@@ -10171,6 +10196,58 @@ async function openContextRecord(id, button) {
     });
   } catch (error) {
     if (current()) $('#ctxDetailContent').textContent = error.message || '原始记录暂不可用';
+  }
+}
+
+/* The answer a counted row takes: which way it moved, or whether it counts. It is given at the row that asks, which
+ * may be another one of the same table, and holds for every row that goes by it, in that row's currency alone. */
+const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' } };
+
+function rowQuestionMarkup(question) {
+  const names = ROW_ANSWERS[question?.field];
+  if (!names) return '';
+  const unit = question.currency ? `${question.currency} 记录` : '', name = `原第 ${question.source_row} 行${unit ? ` · ${unit}` : ''}${names.title}`;
+  const covers = question.covers ? `，同表另有 ${fmtCount(question.covers)} 行${unit ? ` ${unit}` : ''}随本行认定` : '';
+  const standing = question.value == null && names[question.counted_as] ? `暂按${names[question.counted_as]}计入` : '';
+  return `<section class="context-compare" aria-label="${esc(names.title)}认定">
+    <label>${esc(name)} <select id="ctxRowAnswer"><option value="">待定</option>
+      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value])}</option>`).join('')}</select></label>
+    <p id="ctxRowAnswerStatus" role="status">${esc((standing + covers).replace(/^，/, ''))}</p></section>`;
+}
+
+function bindRowQuestion(selection, question, current) {
+  const choice = $('#ctxRowAnswer');
+  if (!choice) return;
+  choice.onchange = () => { if (current()) void answerRowQuestion(selection, question, choice); };
+}
+
+async function answerRowQuestion(selection, question, choice) {
+  const context = selection.context, operation = beginMirrorSubmission(selection, context);
+  if (!operation) { choice.value = question.value ?? ''; return; }
+  const imports = `/api/v1/cases/${encodeURIComponent(context.caseId)}/imports/`, status = $('#ctxRowAnswerStatus'), before = status.textContent;
+  let answered = false;
+  choice.disabled = true;
+  status.textContent = '正在按所选认定重新入账…';
+  try {
+    const started = await api(`${imports}${question.source_id}/answers`, { method: 'POST', ...jsonOpts({ answers: [
+      { member_path: question.member_path, source_row: question.source_row, field: question.field, value: choice.value || null }] }) });
+    for (let delay = 150; ; delay = Math.min(delay * 1.5, 2000)) {
+      const job = await api(imports + started.import_id);
+      if (job.stage === 'done') break;
+      if (job.stage === 'error') throw Object.assign(new Error(job.error || '认定未能写入，原记录未改动'), { status: 409 });
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    answered = true;
+    if (!operation.canRefresh()) return;
+    // The record may have turned round: the picture and its lists are read anew, and this card belongs to the old one.
+    if (operation.current()) closeContext();
+    await loadGraph(true, context);
+    await refreshMirrorRows(context);
+  } catch (error) {
+    if (operation.current() && choice.isConnected) { choice.disabled = false; choice.value = question.value ?? ''; status.textContent = before; }
+    failedMirrorAnswer(operation, error, answered);
+  } finally {
+    operation.release();
   }
 }
 
@@ -10833,6 +10910,13 @@ function installExportWorkspace(options) {
     context: context ? { ...context } : null, dialogOpen: dialog.open }) };
 }
 
+// A saved file carries the name of its case, and of its canvas where that is not the default one.
+function exportFileName(kind, context, suffix = '') {
+  const plain = value => String(value || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/[. ]+$/, '').slice(0, 60);
+  const name = plain(state.cases?.find(item => String(item.id) === String(context.caseId))?.name) || `案件${context.caseId}`;
+  const canvas = context.canvasId ? `_${plain(state.canvasName) || `画布${context.canvasId}`}` : '';
+  return `${name}_${kind}${canvas}${suffix}`;
+}
 function downloadBlob(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -10926,7 +11010,7 @@ function installCaseWorkspace() {
   return window.FundsCaseWorkspace.create({
     document, context: caseContext, isCurrent: isCurrentCase, autoOpenCreated: true, onState: operationFeedbackChanged,
     readSummary: () => ({ name: state.cases.find(item => item.id === state.caseId)?.name || String(state.caseId || '未选择'),
-      canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds,
+      canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds, certainty: state.stats.certainty, revision: state.stats.analysis_revision,
       accounts: state.stats.accounts || 0, defaultCase: state.caseId === 1 }),
     listCases: refreshManagedCases,
     listCanvases: async context => {
@@ -10942,6 +11026,7 @@ function installCaseWorkspace() {
     importCase: file => { const data = new FormData(); data.append('file', file);
       return caseRequest('/api/cases/import', { method: 'POST', body: data }); },
     caseStats: id => caseRequest(`/api/stats?case_id=${id}`),
+    caseCertainty: id => caseRequest(`/api/v1/cases/${id}/stats`).then(stats => stats?.certainty),
     deleteCase: async id => {
       if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite({caseId:id})) throw new Error('流水导入尚未结束，请先核对');
       if (window.FundsAccountActions?.blocked({caseId:id})) throw new Error('账户操作尚未确认，请先核对后再删除案件');
@@ -11765,7 +11850,7 @@ function bindUI() {
       if (!task.isCurrent()) return;
       const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}${membership?`&membership_digest=${encodeURIComponent(membership)}`:''}`);
       const blob = await exportResponse(response, task.isCurrent, context);
-      if (blob && task.isCurrent()) downloadBlob(blob, `资金追踪流水_案件${context.caseId}_画布${context.canvasId || 0}.xlsx`);
+      if (blob && task.isCurrent()) downloadBlob(blob, `${exportFileName('资金追踪流水', context)}.xlsx`);
       return;
     }
     const graph = state.graph, view = state.graphView, revision = view.revision, layoutRevision = layoutSequence;
@@ -11773,7 +11858,7 @@ function bindUI() {
       && revision === view.revision && layoutRevision === layoutSequence;
     const assertGraph = () => { if (task.isCurrent() && !current()) throw new Error('图谱已变化，请重新导出'); return current(); };
     const suffix = view.visibleIds ? `_邻域${graph.getNodes().length}-${state.lastGraph.nodes.length}` : '';
-    const filename = `资金图谱_案件${context.caseId}${suffix}`;
+    const filename = exportFileName('资金图谱', context, suffix);
     if (format === 'html') {
       task.setPhase('generating');
       const snapshot = await window.__collectSnapshot();

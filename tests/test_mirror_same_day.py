@@ -124,8 +124,6 @@ def test_a_holder_only_the_account_table_names(client, make_case, monkeypatch):
 
 
 @pytest.mark.parametrize("payment,receipts,day", [
-    ((PAID, X, "王五", True), [(GOT, A, "张三", False)], True),  # Another person's name.
-    ((PAID, B, "李四", True), [(GOT, "", "王五", False)], True),
     ((PAID, B, "李四", True), [("2041-03-15 09:40:00", "", "", False)], False),  # Booked before the payment.
     ((PAID, B, "李四", True), [("2041-03-16 10:00:00", "", "", False)], True),  # Another day.
     ((PAID, B, "李四", True), [(GOT, "", "", False, "4300.18")], True),
@@ -158,23 +156,35 @@ def test_what_speaks_against_it_or_says_too_little_asks_nothing(client, make_cas
     _check(client, cid, "4300.17", positions, 1, 2)
 
 
-def test_two_unrelated_candidates_cannot_be_offered_as_one(client, make_case):
+@pytest.mark.parametrize("payment,receipt", [((PAID, X, "王五", True), (GOT, A, "张三", False)), ((PAID, B, "李四", True), (GOT, "", "王五", False))])
+def test_another_persons_name_beside_a_row_that_names_the_book_is_asked_about(client, make_case, payment, receipt):
+    """One book names the other's very account. That the other writes somebody else's name leaves it open, not silent (v96)."""
+    cid = make_case("Synthetic other name")
+    book(client, cid, A, [payment])
+    book(client, cid, B, [receipt], day=True)
+    assert folded(cid) == 0 and groups(cid) == [moved(cid)]
+
+
+def test_two_unrelated_candidates_are_asked_about_together(client, make_case):
     # With different source precision these two receipts are not an open
-    # same-side pair. Amount, date and the account alone cannot pick either.
+    # same-side pair. Amount, date and the account alone cannot pick either: all three count, and since v96 (mirror_couples)
+    # the question shows both receipts, where nothing was said of it before.
     cid = make_case("Synthetic unmatched receipts")
     book(client, cid, A, [(PAID, B, "李四", True)])
     book(client, cid, B, [(GOT, "", "", False), ("2041-03-15", "", "", False)], day=True)
     assert not db.q_raw("select 1 from same_side_group_pairs where case_id=?", [cid])
-    assert len(moved(cid)) == 3 and folded(cid) == 0 and groups(cid) == []
+    assert len(moved(cid)) == 3 and folded(cid) == 0 and groups(cid) == [moved(cid)]
 
 
 @pytest.mark.parametrize("third", [("2041-03-15 10:30:00", B, "李四", True), ("2041-03-15 10:30:00", "", "", True)])
-def test_a_second_payment_that_may_be_the_receipts_leaves_it_unasked(client, make_case, third):
+def test_a_second_payment_that_may_be_the_receipts_is_asked_about_as_well(client, make_case, third):
     cid = make_case("Synthetic two payments")
     book(client, cid, A, [(PAID, B, "李四", True)])
     book(client, cid, C, [third])
     book(client, cid, B, [(GOT, "", "", False)], day=True)
-    assert groups(cid) == []
+    # Counted, and asked since v96. The question holds every row that names the book; C's row that names nobody is in none.
+    one, two, got = moved(cid)
+    assert folded(cid) == 0 and groups(cid) == [[one, two, got] if third[1] else [one, got]]
 
 
 @pytest.mark.parametrize("in_b,in_c", [(1, 1), (1, 9), (9, 1)])
@@ -196,8 +206,8 @@ def test_the_book_that_names_the_payer_is_not_hidden_behind_another(client, make
     if names_back:
         book(client, cid, C, [(GOT, A, "张三", False)], day=True, holder="")
     found = groups(cid)
-    # Two may be it, and neither is offered as the only one.
-    assert found == ([] if names_back else [moved(cid)])
+    # Two may be it, and neither is offered as the only one: the question holds both (v96).
+    assert found == [moved(cid)]
 
 
 def test_a_pair_that_waits_already_is_asked_about_once(client, make_case):

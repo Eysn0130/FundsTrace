@@ -602,7 +602,10 @@ def _take(folder, case_id):
     book = source_ledger.settled_flows_sql(case_id, every=True)
     for name, sql in _PARTS.items():
         if name in ("written", "facts"):
-            sql = sql.replace(" from flows where", f" from {counterparty_copies.filled(book) if name == 'written' else book} where", 1)
+            before, found, after = sql.partition(" from flows ")
+            if not found or " from flows " in after:
+                raise RuntimeError(f"case database part {name} does not read the postings once")
+            sql = f"{before} from {counterparty_copies.filled(book) if name == 'written' else book} {after}"
         path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
         reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
         parts[name] = f"read_parquet('{path}')"
@@ -784,13 +787,21 @@ def _lock(connection):
 BUSY = "后台正在核对流水，现在不能查账。请稍后再问一次。"
 
 
+def compared(case_id):
+    """In a read of the case: refuse it while its books are not compared, for the copies of one book would count twice.
+    ``comparing``: asked again shortly it may be read. ``uncompared``: it broke off, and the text says what helps."""
+    from .. import account_identity, case_derivation
+    why = account_identity.unread(case_id)
+    if why is not None:
+        raise SnapshotError("comparing", BUSY) if why == "pending" else SnapshotError("uncompared", case_derivation.message(why))
+
+
 def give_way(case_id):
-    """In a read of the case: a large one leaves the memory to a write that borrowed it (analysis_snapshot.beside_writes says
-    why). A loan never starts during a read, so what this lets through is through."""
-    from .. import case_derivation
+    """In a read of the case: one whose books are not compared is not read (``compared``), and a large one leaves the memory
+    to a write that borrowed it (analysis_snapshot.beside_writes says why). A loan never starts during a read, so what this
+    lets through is through."""
     from .upgrade_reread import large_write
-    if case_derivation.waits(case_id):
-        raise SnapshotError("busy", BUSY)
+    compared(case_id)
     if db._active_headroom is not None and db._headroom_thread != threading.get_ident() and large_write(case_id):
         raise SnapshotError("busy", BUSY)
 
@@ -884,7 +895,9 @@ def snapshot(case_id, *, store=None):
     """The case's snapshot at its current revision: reused within a revision, rebuilt when it or a registered name changes."""
     from .. import analysis_snapshot
     store = store or ("file" if _large(case_id) else "memory")
-    current = _now(case_id)
+    with committed(case_id):
+        compared(case_id)  # also where the books are compared again and the revision is still the same
+        current = _now(case_id)
     key = case_id, store
     with _cache_lock:
         found = _cache.get(key)

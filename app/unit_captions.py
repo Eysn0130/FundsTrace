@@ -5,6 +5,7 @@ Each was passed over unless one cell wrote 单位：万元, and the amounts coun
 A caption with 单位 beside or above its word is the unit of the table below it; every other one makes the rows wait
 with the question about the unit. 元 changes no figure and holds nothing.
 """
+import functools
 import re
 import unicodedata
 from bisect import bisect_right
@@ -79,6 +80,12 @@ def _flat(cell):
 def word(text, stated=False):
     """The unit a text names and nothing else, as the reader of unit columns writes it; "" for any other. ``stated``:
     单位 stands beside or above it, and 人民币 is then the yuan."""
+    return (_word if len(text) <= 64 else _word.__wrapped__)(
+        text, stated, unit_statement_reading.version(), source._read_spelling(1))
+
+
+@functools.lru_cache(4096)
+def _word(text, stated, _version, _spelling):
     text = re.sub(r"\s", "", text).rstrip("。.")
     text = text[1:-1] if re.fullmatch(r"[(\[【].+[)\]】]", text) else text
     text, labels = re.subn("^(?:" + _LEAD + ")[:=]?", "", text)
