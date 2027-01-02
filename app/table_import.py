@@ -44,10 +44,10 @@ from . import original_currency, reversal_spelling, table_quotes, table_row_doub
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
-from . import identity_complement, table_unseen_headings
+from . import identity_complement, table_pinyin_headings, table_unseen_headings
 from . import printed_figures
 from .account_keys import (
-    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, masked as _masked_number, spelling_key as _spelling_key,
+    CURRENCY_CODES as _CURRENCY_CODES, full_number as _full_number, luhn as _luhn, masked as _masked_number, spelling_key as _spelling_key,
 )
 from . import same_ledger_repeat
 
@@ -3475,6 +3475,26 @@ def _region_payments(rows, first, width):
             yield row
 
 
+def _spelled_out(headers, region_rows):
+    """The headings, with those written in pinyin as the Chinese heading they spell (table_pinyin_headings)."""
+    names = [_norm(text) if (text := _text(header)) else "" for header in headers]
+    if not table_structure_reading.pinyin_headings() or not any(name.isascii() and name.isalpha() for name in names):
+        return headers
+    paid = []
+
+    def cells(index):
+        if region_rows is None:
+            return None
+        if not paid:
+            paid.append(list(_region_payments(*region_rows[:2], len(headers))))
+        return [row[index] for row in paid[0] if _cell_present(row[index])]
+    plain = {"factor": Decimal(1), "unit": "元/默认基础单位"}
+    meant = table_pinyin_headings.translate(
+        names, cells, lambda cell: _time(cell) is not None, lambda cell: _money(cell, plain)[0] is not None,
+        _names_currency, lambda cell: _no_entry(_text(cell)), _luhn)
+    return [meant.get(index, header) for index, header in enumerate(headers)] if meant else headers
+
+
 def _as_defined(headers, region_rows, profile):
     """The headings, with those the administrator's templates define written as the heading of that meaning (2026-12-29).
 
@@ -3665,6 +3685,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     defined = profile in READING_PROFILES and table_structure_reading.active() and table_structure_reading.expanded_headings()
     written = headers
     if defined:
+        headers = _spelled_out(headers, region_rows)
         headers = _as_defined(headers, region_rows, profile)
     found = {}
     # F79: one suffix naming the other side makes every suffixed split heading of the row the user's.
@@ -5259,6 +5280,8 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
                        | (_reading_time_headings() if table_structure_reading.active() and profile in READING_PROFILES
                           else frozenset())
                        | (table_unseen_headings.time_names() if table_structure_reading.active() and table_structure_reading.expanded_headings()
+                          and profile in READING_PROFILES else frozenset())
+                       | (table_pinyin_headings.TIME_NAMES if table_structure_reading.active() and table_structure_reading.pinyin_headings()
                           and profile in READING_PROFILES else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
@@ -5453,14 +5476,25 @@ _NOTHING_FOUND = re.compile(
     r"(?:查询)?(?:数据|记录|结果|交易|流水|明细|信息)+[。.!]?|查询无结果[。.!]?|no (?:data|records?|results?|transactions?)(?: found)?[.!]?", re.I)
 
 
+def _no_word(text):
+    return bool(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)))
+
+
 def _says_nothing(row):
     """Whether a line below a header holds no word of a payment: every filled cell is a dash or says 无, or one says that
     the query found nothing. Masked cells (***) may hide a payment and are not among them."""
     cells = [_text(cell).strip() for cell in row or () if _cell_present(cell)]
-    if cells and all(_no_entry(text) or re.fullmatch(r"[-=_~—–\s]+", unicodedata.normalize("NFKC", text)) for text in cells):
+    if cells and all(map(_no_word, cells)):
         return True
     return (0 < len(cells) <= 2 and any(_NOTHING_FOUND.fullmatch(text) for text in cells)
             and not any(_time(text) is not None or re.search(r"\d\.\d", text) for text in cells))
+
+
+def _answered(row, candidates):
+    """Whether the bank's answer in its own column closes the line by itself, and is read beside the payments about it: an
+    answer in words, or whatever stands there where the rest of the line is blank."""
+    answers = [text for item in candidates.get("feedback_reason", ()) if (text := _text(_value(row, item)).strip())]
+    return bool(answers) and (not all(map(_no_word, answers)) or sum(_cell_present(cell) for cell in row) == len(answers))
 
 
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
@@ -5502,7 +5536,7 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
             sys.modules[__name__], row, candidates, previous or bound.get("page_before"))
             or table_unseen_headings.names_the_day_above(sys.modules[__name__], row)):
         return "note"
-    if table_structure_reading.payment_time_first() and _says_nothing(row):
+    if table_structure_reading.payment_time_first() and _says_nothing(row) and not _answered(row, candidates):
         return "note"
     found = _closing_note(row)
     if table_structure_reading.expanded_headings() and table_unseen_headings.english_total(sys.modules[__name__], row):
