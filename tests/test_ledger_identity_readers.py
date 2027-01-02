@@ -82,9 +82,11 @@ def test_until_a_case_is_read_every_reader_counts_as_written(client, make_case, 
         assert canvas.pop("unread") == ("pending" if state == "waiting" else state) and expected[0].pop("unread") is None
         assert (canvas, _totals(client, cid)) == expected and CARD in canvas["nodes"]
         assert not db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
-    # The next start reads it again, one that ran short of memory included.
-    account_identity.ensure_all()
-    assert account_identity.wait_idle(120)
+    # The next start reads it again, one that ran short of memory where clearly more can be allowed (test_compare_again).
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(db, "headroom_offer", lambda: 10**15)
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(120)
     canvas = _canvas(client, cid)
     assert CARD not in canvas["nodes"] and canvas["unread"] is None
 
