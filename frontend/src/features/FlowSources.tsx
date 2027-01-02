@@ -61,7 +61,7 @@ export function FlowSources({ caseId, flowId, client, scopeSignal, actions }: { 
       <div className="source-digest"><span>SHA-256</span><code>{source.sha256}</code></div>
       {source.record_details?.currency_note && <p className="source-note">{source.record_details.currency_note}。</p>}
       <SourceFieldEvidence details={source.record_details} expandDayBound={data.items.length === 1} />
-      {source.origin === 'package' ? <p className="source-note">案件包携带的来源元数据；包内不含原始上传文件。</p>
+      {source.origin === 'package' ? <p className="source-note">案件包携带的来源元数据；包内不含原始上传文件。再次添加相同的原件后即可查看，不会重复计入。</p>
         : source.source_available ? <div>
           <button type="button" className="source-download" disabled={!actions?.downloadSource}
             aria-disabled={downloading.includes(source.source_id) || undefined}

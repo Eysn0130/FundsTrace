@@ -407,6 +407,13 @@ def look(case, query, facts):
     return "\n\n".join(blocks)
 
 
+def _beside(question, asked):
+    """The questions that stand beside one with a number, in sentences of their own: a search by number leaves them out."""
+    parts = [one.strip() for one in re.split(r"[?？。；;\n]", question)]
+    return [one for one in parts if not numbers(one) and not any(number in one for number in asked) and re.search("合同|协议|借款|资料|笔录|约定", one)
+            and re.search("多少|什么|哪|是否|有没有|吗$|几", one)]
+
+
 def _shared(question, text, run=2):
     """Whether a text has two characters running of the question's own words, or as many as `run`."""
     words = re.sub(r"人民币|多少|什么|怎么|哪里|[^\w]", " ", question)
@@ -740,6 +747,8 @@ def ahead(case, known, facts, whole, short, loose, others):
         said.append(_absent("、".join(missing), gone) if known else f"**本案知识库里还没有资料**，{'、'.join(missing)} 的内容无从查起。")
     if len(found) > DOCUMENTS:
         said.append(f"另有 {len(found) - DOCUMENTS} 份" + ("资料也写有这个编号" if asked else "同名资料") + "，未列。")
+    if beside := _beside(facts.question, asked) if asked and known else []:
+        said.append(f"资料这次只按编号查，没有去查“{'”“'.join(beside)}”，请单独再问。")
     said += [_unread(gone)] * bool(gone)
     block = "\n\n".join(said)
     if selected and not found[0][0].get("scans"):

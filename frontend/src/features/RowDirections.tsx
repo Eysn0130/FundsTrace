@@ -143,7 +143,8 @@ export function RowDirectionsDialog({ client, scopeSignal, onSettled, onClose }:
               onChange={status => void choose(row, null, status)} />
             : <RowDirectionSelect value={row.direction} place={`${row.filename}原始第 ${row.source_row} 行`} disabled={!!busy || !client.answerRowDirections}
               onChange={direction => void choose(row, direction)} />}
-            {row.counted_as && !row.direction && !row.row_status?.value && <small>暂按{row.counted_as === 'in' ? '收入' : '支出'}计入</small>}</td>
+            {row.counted_as && !row.direction && !row.row_status?.value && <small>暂按{row.counted_as === 'in' ? '收入' : '支出'}计入</small>}
+            {busy === `${row.source_id}:${row.record_no}` && <small role="status">正在重新核对本文件…</small>}</td>
         </tr>)}
       </tbody></table>
       {!data && !error && <div role="status" className="empty-state"><span className="loading-mark" />正在读取来源记录…</div>}

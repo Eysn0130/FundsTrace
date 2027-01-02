@@ -288,3 +288,15 @@ it('distinguishes an available empty source cell from an unavailable original',a
   const popup=await screen.findByRole('dialog',{name:'完整内容'});
   expect(popup.textContent).toContain('原始值 · 交易时间：（空白）');expect(popup.textContent).not.toContain('原始值不可用');
 });
+
+it('says why a row was left out, and shows the amount it has in an income or expense column',async()=>{
+  const failed:ImportReviewRecord={...row(4,'failed_transaction','2026-05-03 11:00:00'),disposition:'non_transaction',original:[original('2026-05-03 11:00:00','trade_time'),
+    {column:5,header:'借方金额',value:'1000.00',fields:['expense_amt']},{column:6,header:'贷方金额',value:'',fields:['income_amt']}]};
+  const own=client();own.importReview=vi.fn(async():Promise<ImportReviewPage>=>({...page(),issue:null,counts:{all:2,review:0,accepted:1},total:2,items:[good,failed]}));
+  render(<ImportReview client={own} scopeSignal={new AbortController().signal} sourceId="SYN-SOURCE" memberPath="table.csv"/>);
+  const out=await screen.findByRole('button',{name:'原始第 4 行未计入：来源明确标记交易未成功'});
+  expect(out.textContent).toBe('未计入');
+  fireEvent.click(out);
+  expect(await screen.findByText(/原始第 4 行 · 来源明确标记交易未成功/)).toBeTruthy();
+  expect(screen.getByText('1000.00（借方金额）')).toBeTruthy();
+});

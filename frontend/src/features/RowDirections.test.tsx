@@ -60,7 +60,9 @@ it('settles the rows of the case one by one, the next one in the import that rep
   const own=client({rowDirections:vi.fn(async()=>listed())}),settled=vi.fn();
   render(<RowDirectionsDialog client={own} scopeSignal={signal()} onSettled={settled} onClose={vi.fn()}/>);
   fireEvent.change(await screen.findByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}),{target:{value:'out'}});
+  expect(screen.getByText('正在重新核对本文件…')).toBeTruthy();
   await waitFor(()=>expect(settled).toHaveBeenCalledTimes(1));
+  await waitFor(()=>expect(screen.queryByText('正在重新核对本文件…')).toBeNull());
   const second=screen.getByRole('combobox',{name:'合成.csv原始第 4 行收付方向',hidden:true}) as HTMLSelectElement;
   await waitFor(()=>expect(second.disabled).toBe(false));
   expect((screen.getByRole('combobox',{name:'合成.csv原始第 3 行收付方向',hidden:true}) as HTMLSelectElement).value).toBe('out');
