@@ -628,13 +628,19 @@ def reversal(text, later=False):
                    (later or _later_words()) and _LATER_REVERSAL.search(_LATER_DENIED.sub(" ", text)))
 
 
+def _charge_taken_back(text, later=False):
+    """(the text in one spelling, without what it denies; where it names the charge for a reversal), or None."""
+    said = _NEGATED.sub(" ", _NON_ACTION.sub(" ", _CURRENT_DENIAL.sub(" ", reversal_spelling.words(text, later=later))))
+    found = _CURRENT_CHARGE.search(said)
+    return (said, found) if found and not (reversal(text, later) or offset(text, later)) else None
+
+
 def charge_of_reversal(text, later=False):
     """Whether a cell names the charge for a reversal (冲正手续费) and no reversal: it may be charged or given back."""
     if not text or ("费" not in text and "費" not in text) or not (later or _later_words()):
         return False
     if later or table_structure_reading.reversal_words():
-        text = _NON_ACTION.sub(" ", _CURRENT_DENIAL.sub(" ", reversal_spelling.words(text)))
-        return bool(_CURRENT_CHARGE.search(_NEGATED.sub(" ", text))) and not (reversal(text, later) or offset(text, later))
+        return _charge_taken_back(text, later) is not None
     return bool(_CHARGE_OF.search(_NEGATED.sub(" ", text))) and not reversal(text)
 
 
@@ -647,9 +653,8 @@ def charge(text, current=False):
     word of a reversal (冲正手续费), with that word before it; None where it is neither."""
     if not text or not (current or table_structure_reading.reversal_words()) or not any(word in text for word in "费費"):
         return None
-    if charge_of_reversal(text, current):
-        said = _NEGATED.sub(" ", text)
-        found = _CHARGE_OF.search(said)
+    if taken := _charge_taken_back(text, current):
+        said, found = taken
         # What is given back or taken for it (退冲正手续费, 收取冲正手续费) is a payment of its own.
         kind = _A_CHARGE.search(found[0])
         return None if not kind or re.search("[退返还還收扣付缴]", said[:found.start()]) else ("back", kind[1])
@@ -2818,7 +2823,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
                        and _party(fact) == _party(original) and not another(fact, back)]
             best = max((_names(back, fact) for fact in fitting), default=(False, 0))
             if any(best) and _names(back, original) != best:
-                original = max((fact for fact in fitting if _names(back, fact) == best), key=ledgers.place)
+                original = max((fact for fact in fitting if _names(back, fact) == best), key=ledgers.order)
         original = min((other for other in copies[_book(original), _says(original), _printed(original)]
                         if (other["path"], other["row"]) not in taken and other is not back),
                        key=lambda other: abs(other["row"] - back["row"]))
@@ -2957,7 +2962,7 @@ def issued_alone(number):
 def evidence_first(facts, others=()):
     """The facts, each row whose words leave open whether it reverses anything (冲销 货款, 冲正/转账) read as a reversal where
     the table itself proves it (rulings of 2027-01-02): one issued number of six characters or more on exactly two rows,
-    whatever became of them (``others``: failed or refused), of one day or with no other row of the account between them, one amount and currency, the same party on both, the payment
+    whatever became of them (``others``: failed or refused), of one day or the next, or with no other row of the account between them, one amount and currency, the same party on both, the payment
     plainly earlier, and the money turned: the way is the other one, the balance went back, or both print one balance beside a
     party named on both, as a bank does that books neither. ``borne_by``: how many postings of the
     whole case bear the number of a row, where the facts are those of one book (``case_reversals``). Words for paying again make the row the new payment: nothing proves it a reversal."""
@@ -2982,7 +2987,7 @@ def evidence_first(facts, others=()):
                 or not _one_party(original, back) or original.get("midnight") or back.get("midnight")
                 or not original["time"] < back["time"]):
             return False
-        if original["time"][:10] != back["time"][:10] and any(
+        if _days(original, back) > 1 and any(
                 original["time"] <= fact["time"] <= back["time"] for fact in (*facts, *others)
                 if fact is not original and fact is not back and fact["time"] and fact["own"] == back["own"]):
             return False
@@ -3636,6 +3641,11 @@ class _Ledgers:
     def place(self, fact):
         return self.line[fact["path"], fact["row"]]
 
+    def order(self, fact):
+        """Where a row stands in its book: by its printed second, then by the balances and the page. The nearest earlier
+        payment is the last before by this order, wherever the file lists it."""
+        return self.moment(fact), self.place(fact)
+
     def next_to(self, original, back):
         """Whether the reversal stands just after the row, no row between that could not be read, and neither its text
         nor its number is of another row."""
@@ -3867,7 +3877,7 @@ class _Ledgers:
     def went(self, fact):
         """The way a row went by its balance, or None."""
         balance = self.balance(fact)
-        if balance is None:
+        if balance is None or fact["amount"] is None:
             return None
         for before in ({self.above(fact)}, self.beside(fact)):
             ways = [way for way in ("in", "out") if balance - self.change(fact, way) in before]
@@ -3993,8 +4003,8 @@ class _Ledgers:
 def _pairable(fact):
     """A row valid enough to pair: a held invalid time or amount never
     excludes another row's money."""
-    return (fact["own"] and fact["time"] and fact["sign"] in {"+", "-"} and fact["status"] != "other"
-            and fact["reason"] in _PAIRABLE_REASONS)
+    return bool(fact["own"] and fact["time"] and fact["sign"] in {"+", "-"} and fact["status"] != "other"
+                and fact["reason"] in _PAIRABLE_REASONS)
 
 
 def _order(fact):
@@ -4115,13 +4125,50 @@ def reversal_questions(facts, paired, ledgers, *, check_steps, idle=()):
         found.setdefault(key, (row, MENTION_ONLY.format(row)))
     for key, row in _under_its_number(facts, paired, ledgers):
         found.setdefault(key, (row, MENTION_ONLY.format(row)))
+    kinds = _names_of_kinds(facts, ledgers)
     for fact in facts:
         key = fact["path"], fact["row"]
-        if (fact.get("uncertain_word") and not fact.get("reversal") and key not in paired and _pairable(fact)
+        if (fact.get("uncertain_word") and not fact.get("reversal") and key not in paired and _pairable(fact) and fact["uncertain_word"] not in kinds
                 # 冲正后重付 is the new payment, and a debt called off asks beside an equal payment alone.
                 and not _RETRY.search(fact["uncertain_word"]) and not of_a_debt(fact["uncertain_word"])):
             found.setdefault(key, (None, MENTION_ALONE))
     return [(key, *value) for key, value in found.items()]
+
+
+# From how many rows on one text may be the name of a kind of posting: two or three rows may each be a reversal.
+_KIND_ROWS = 4
+
+
+def _names_of_kinds(facts, ledgers):
+    """The texts that name a kind of posting and say nothing of a row (ruling of 2027-01-02): one text, word for word, on rows
+    of both directions, most of them without an equal payment of the other way in the week before, where the book reaches
+    back at all. Such a row asks only beside an equal payment. A word on a few rows speaks of those rows."""
+    texts = defaultdict(list)
+    for fact in facts:
+        if fact.get("uncertain_word") and not fact.get("reversal") and _pairable(fact) and (fact["path"], fact["row"]) in ledgers.line:
+            texts[fact["uncertain_word"]].append(fact)
+    texts = {text: rows for text, rows in texts.items() if len(rows) >= _KIND_ROWS and {"in", "out"} <= {ledgers.way(fact) for fact in rows}}
+    if not texts:
+        return set()
+    wanted = {(_book(fact), fact["amount"]) for rows in texts.values() for fact in rows}
+    begins, equal = {}, defaultdict(list)
+    for fact in facts:
+        if fact["time"]:
+            begins[_book(fact)] = min(begins.get(_book(fact), fact["time"]), fact["time"])
+            if (key := (_book(fact), fact["amount"])) in wanted and not fact.get("uncertain_word") and not _says(fact) and _pairable(fact):
+                equal[*key, ledgers.way(fact)].append(fact)
+
+    def covered(fact):
+        return _days({**fact, "time": begins[_book(fact)]}, fact) >= 1
+
+    def has_payment(fact):
+        return any(other["time"] <= fact["time"] and _days(other, fact) <= ADJACENT_DAYS for other in equal[_book(fact), fact["amount"], _turned(ledgers.way(fact))])
+    kinds = set()
+    for text, rows in texts.items():
+        known = [fact for fact in rows if covered(fact)]
+        if len(known) >= _KIND_ROWS and 2 * sum(map(has_payment, known)) < len(known):
+            kinds.add(text)
+    return kinds
 
 
 def _under_its_number(facts, paired, ledgers):
@@ -4139,7 +4186,7 @@ def _under_its_number(facts, paired, ledgers):
         before = [fact for fact in bearing.get((_book(back), back["amount"], back["number"]), ())
                   if ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS]
         if before:
-            yield (back["path"], back["row"]), max(before, key=ledgers.place)["row"]
+            yield (back["path"], back["row"]), max(before, key=ledgers.order)["row"]
 
 
 def _mentioned_beside(facts, paired, ledgers, *, check_steps, idle=()):
@@ -4166,6 +4213,9 @@ def _mentioned_beside(facts, paired, ledgers, *, check_steps, idle=()):
             if not way:
                 continue
             if fact.get("uncertain_word") or fact.get("offset") or fact.get("adjusts"):
+                if _RETRY.search(fact.get("uncertain_word") or ""):
+                    prior[fact["amount"], way] = fact  # 冲正后重付 is the new payment, here as in ``reversal_questions``.
+                    continue
                 spent = failed.get((book, fact["amount"], fact["number"]))
                 if spent and spent["time"] <= fact["time"] and _days(spent, fact) <= ADJACENT_DAYS:
                     yield key, spent["row"]
@@ -4280,17 +4330,19 @@ def _settle_unprinted(facts, ledgers, taken):
                 and (fact["path"], fact["row"]) not in taken):
             alike[printed(fact)].append(fact)
     running, pairs, used, unread = {}, [], set(), {}
-    for back in sorted(asked, key=ledgers.place):
+    for back in sorted(asked, key=ledgers.order):
         book = _book(back)
         if book not in running:
             running[book] = [at for at, fact in enumerate(ledgers.rows[book]) if ledgers.balance(fact) and not speaks(fact)]
         if len(running[book]) < 2:
             continue
+        if ledgers.balance(back) and ledgers.step(back):
+            continue  # Its own balance shows that the money came back: an ordinary return, whose payment stands nearer.
         number = back.get("original_number")
         before = [fact for fact in alike[printed(back)]
                   if (fact["path"], fact["row"]) not in used and ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS]
         if before and not _says(back):
-            unread[back["path"], back["row"]] = max(before, key=ledgers.place)["row"]
+            unread[back["path"], back["row"]] = max(before, key=ledgers.order)["row"]
         fitting = [fact for fact in before if _one_party(fact, back) and not (number and not number.startswith(OWN_ROW) and _another_number(number, fact["number"]))]
         if fitting:
             # A 冲正 takes back the equal posting of the other way that stands nearer, as one of a receipt.
@@ -4299,8 +4351,7 @@ def _settle_unprinted(facts, ledgers, taken):
                    for fact in ledgers.rows[book][last + 1:ledgers.place(back)]):
                 unread.pop((back["path"], back["row"]), None)
                 continue
-            original = min(fitting, key=lambda fact: (not (_one_number(fact, back)), not _same_party(fact, back),
-                                                      _days(fact, back), abs(ledgers.place(fact) - ledgers.place(back))))
+            original = max(fitting, key=lambda fact: (bool(_one_number(fact, back)), bool(_same_party(fact, back)), ledgers.order(fact)))
             used.add((original["path"], original["row"]))
             pairs.append((original, back))
             if not _says(back) or not ledgers.balance(back) and not _one_number(original, back) and _says_more(back, original):

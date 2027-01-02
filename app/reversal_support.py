@@ -255,11 +255,17 @@ class Pairs:
             raise ValueError("missing retained reversal partner")
 
 
+def _version(reading, name):
+    """The number of a reading version, 0 where it is none of ``name``. A later reading keeps what an earlier one recorded."""
+    number = reading.removeprefix(name) if isinstance(reading, str) and reading.startswith(name) else ""
+    return int(number) if number.isascii() and number.isdigit() else 0
+
+
 def registered(readings, profile):
     from . import table_import
     return (profile in table_import.SOURCE_LEDGER_PROFILES
-            and readings.get(sign.RECEIPT_KEY) in {"amount-sign-reading-v33", "amount-sign-reading-v34", "amount-sign-reading-v35"}
-            and readings.get("table_structure") in {"table-structure-reading-v37", "table-structure-reading-v38", "table-structure-reading-v39"})
+            and _version(readings.get(sign.RECEIPT_KEY), "amount-sign-reading-v") >= 33
+            and _version(readings.get("table_structure"), "table-structure-reading-v") >= 37)
 
 
 def former(readings, profile):

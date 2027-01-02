@@ -196,7 +196,8 @@ def test_a_second_column_cannot_turn_a_fee_or_denial_into_an_adjustment():
         assert membership(plan(statement("调账", extra=[other]))) == (COUNTED, ())
     for word in ("转账", "调账"):
         result = plan(bank(word, minus=True), ".csv")
-        assert membership(result) == (COUNTED, ())
+        # 调账 with a minus that returns the money of an equal payment asks as one without it does (ruling of 2027-01-02).
+        assert membership(result) == (COUNTED, (3,) if word == "调账" else ())
         row = result["records"][-2]
         assert row["details"]["source_signed_amount"] == "-10.00"
         [item] = [item for item in result["rows"] if item["_source_row"] == row["record_no"]]

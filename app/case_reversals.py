@@ -1630,7 +1630,21 @@ def _shared_claims(originals):
         partners[back].add(paid)
     # Two prints of the same pair do not constitute another claim. A
     # fork in either direction reopens all original positions at the fork.
-    return {key: choices for key, choices in partners.items() if len(choices) > 1}
+    # As many payments as returns among those so tied are all spent, whichever file ties which: nothing is left to dispute.
+    spent, seen = set(), set()
+    sides = {leg.get("same", leg)["record"]: leg["kept"] for leg in originals.values()}
+    for start in partners:
+        if start in seen:
+            continue
+        tied, next_ = {start}, [start]
+        while next_:
+            for other in partners[next_.pop()] - tied:
+                tied.add(other)
+                next_.append(other)
+        seen |= tied
+        if 2 * sum(sides.get(record) == "reversal" for record in tied) == len(tied):
+            spent |= tied
+    return {key: choices for key, choices in partners.items() if len(choices) > 1 and key not in spent}
 
 
 def _discharge_shared(shared, printed, copies, prints, found, other_clocks):
@@ -1832,8 +1846,15 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
     # Establish copy identities first. An open competitor defeats the
     # local exclusion for the original and every print that borrowed it.
     originals_in_order = printed
-    prints, matches = defaultdict(set), []
+    prints, matches, contested = defaultdict(set), [], set()
     for certain in (True, False):
+        if not certain:
+            # Every print of a held row shares its fate, however else that file writes it (ruling of 2027-01-02, fault 34).
+            settled, contested = _prints_of_held(known, by_day, gone)
+            for posting, fact in settled:
+                matches.append((posting, fact, True))
+                prints[posting["record"]].update(_flows(fact))
+            copies = gone.copy()
         for posting, files in known:
             for fact in by_day.get((posting["time"][:10], posting["amount"]), ()):
                 if not certain and posting["record"] in asked:
@@ -1856,8 +1877,6 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
                 matches.append((posting, fact, certain))
                 if certain:
                     prints[posting["record"]].update(_flows(fact))
-        if certain:
-            copies = gone.copy()
     facts = [fact for fact in facts if id(fact) not in gone]
     if any((sign._says(fact) or fact["reversed"] or fact.get("uncertain_word") or fact.get("adjusts")) and not fact["kept"] for fact in facts):
         printed = [fact for fact in printed if id(fact) not in gone]
@@ -1936,7 +1955,7 @@ def _pairs(facts, *, case_id=None, unplaced=(), other_clocks=(), deferred=None):
     if originals:
         disputed, named = _held_disputes(originals_in_order, copies, found, other_clocks)
         for fact in originals.values():
-            if fact.get("borne_again"):
+            if fact.get("borne_again") or fact["record"] in contested:
                 disputed.update((fact["record"], fact["partner"]))
         shared = _shared_claims(originals)
         for key, choices in shared.items():
@@ -2008,6 +2027,89 @@ def _alike(first, second):
             and all(not first[key] or not second[key] or first[key] == second[key] for key in ("number", "balance", "sub")))
 
 
+def _one_moment(first, second):
+    """Whether two rows were printed of one moment as far as both print it: a day, a minute or a second."""
+    one, other = first["time"], second["time"]
+    return (one == other or one[:10] == other[:10] and (first["midnight"] or second["midnight"])
+            or one[:16] == other[:16] and "00" in (one[17:19], other[17:19]))
+
+
+def _standing(fact):
+    """The balance a row prints; a 0 is no evidence of one."""
+    return fact["balance"] if fact["balance"] and Decimal(fact["balance"]) else None
+
+
+def _fits(one, other):
+    """Whether two rows of two files may be prints of one posting, by book, way, moment and balance alone."""
+    balances = _standing(one), _standing(other)
+    return (_one_moment(one, other) and (None in balances or balances[0] == balances[1]) and (not one["sub"] or not other["sub"] or one["sub"] == other["sub"])
+            and (sign._read(one, {}) == sign._read(other, {}) or one["reversal"] and other["reversal"]))
+
+
+def _likeness(one, other):
+    """How much of what two prints say is the same."""
+    return ((one["reversal"] or one["offset"]) == (other["reversal"] or other["offset"]), bool(one["number"]) and one["number"] == other["number"],
+            one["time"] == other["time"], (one.get("said") or "") == (other.get("said") or ""))
+
+
+def _speaks_against(one, other):
+    """Whether two rows bear two numbers a bank issued or name two parties."""
+    return (bool(one["number"] and other["number"] and one["number"] != other["number"]
+                 and sign.issued_alone(one["number"]) and sign.issued_alone(other["number"])
+                 and not sign.placeholder_number(one["number"]) and not sign.placeholder_number(other["number"]))
+            or not sign._one_party(one, other))
+
+
+def _may_be_the_print(one, other):
+    """Whether a day or a minute leaves it open that two rows are one posting: money paid, returned and paid again on one
+    day leaves the same amount and even the same balance twice. Two issued numbers or two parties then stay two postings
+    (ruling of 2027-01-02). What two files print alike in every field is one posting, as everywhere in a case."""
+    second = one["time"] == other["time"] and not one["midnight"] and not other["midnight"] and one["time"][17:19] != "00"
+    return second or not _speaks_against(one, other)
+
+
+def _prints_of_held(known, by_day, gone):
+    """([(held row, its print)], the held rows that a row of another file leaves open): the prints that other files give of the
+    rows one file holds as the halves of a pair (ruling of 2027-01-02). Of one book, amount, way and moment, a row is a print
+    where the balance is one, whatever else differs; without a balance, where its file holds no more such rows than the file
+    of the pair: each of those is then one of these, and a longer file adds only what it has more. Two issued numbers or two
+    parties in one second say neither, and the whole pair is asked. Rows of one file are never prints of each other."""
+    found, contested, rows = [], set(), defaultdict(list)
+    for posting, files in known:
+        rows[posting["time"][:10], posting["amount"]].append((posting, files))
+    for proved in (True, False):
+        for posting, files in known:
+            place = posting["time"][:10], posting["amount"]
+            others = [fact for fact in by_day.get(place, ()) if id(fact) not in gone and not fact["sources"] & files and _fits(posting, fact)
+                      and _may_be_the_print(posting, fact)]
+            for name in sorted({name for fact in others for name in fact["sources"]}):
+                there = [fact for fact in others if name in fact["sources"] and id(fact) not in gone and not fact["sources"] & files]
+                if proved:
+                    there = [fact for fact in there if _standing(fact) and _standing(posting)]
+                else:
+                    # What the file of the pair prints that is no print of this other file yet.
+                    here = [row for row, covered in rows[place] if covered & files and name not in covered and any(_fits(row, fact) for fact in there)]
+                    here += [fact for fact in by_day.get(place, ()) if id(fact) not in gone and fact["sources"] & files and name not in fact["sources"]
+                             and any(_fits(fact, other) for other in there)]
+                    if len(there) > len(here):
+                        # A longer file: only a row that says the same is the print.
+                        there = [fact for fact in there if any(_likeness(posting, fact)[1::2])]
+                    against = [fact for fact in there if _speaks_against(posting, fact)]
+                    there = [fact for fact in there if not _speaks_against(posting, fact)
+                             and not any(_likeness(row, fact) > _likeness(posting, fact) for row in here if row is not posting and not _speaks_against(row, fact))]
+                    if not there:
+                        if any(fact["time"] == posting["time"] and not fact["midnight"]
+                               and all(row is posting or _speaks_against(row, fact) for row in here) for fact in against):
+                            contested.add(posting["record"])
+                        continue
+                if there:
+                    fact = max(there, key=lambda fact: (_likeness(posting, fact), -fact["row"]))
+                    gone.add(id(fact))
+                    files |= fact["sources"]
+                    found.append((posting, fact))
+    return found, contested
+
+
 def _unworded(reversal, original, fact):
     """Whether a row that does not say 冲正 may be this reversal, printed by a file without its wording: nothing both
     write differs, and it moves the money back the way the original moved it."""
@@ -2073,7 +2175,32 @@ def _once(postings):
             same["sources"] = same["sources"] | posting["sources"]
             posting["same"] = same
             doubles.append(posting)
-    return kept, doubles
+    # Two files that hold the same pair and write one field of it differently hold one posting (``_prints_of_held``).
+    places = defaultdict(list)
+    for posting in kept:
+        places[posting["time"][:10], posting["amount"], posting["kept"]].append(posting)
+    for proved in (True, False):
+        for met in places.values():
+            for at, posting in enumerate(met):
+                if "same" in posting:
+                    continue
+                fitting = [other for other in met[:at] if "same" not in other and not other["sources"] & posting["sources"] and _fits(other, posting)
+                           and (_standing(other) and _standing(posting) and _may_be_the_print(other, posting) if proved else not _speaks_against(other, posting))]
+                if not fitting:
+                    continue
+                if not proved:
+                    here = sum(other["sources"] & posting["sources"] != set() for other in met if "same" not in other)
+                    fitting = [other for other in fitting if here == sum(row["sources"] & other["sources"] != set() for row in met if "same" not in row)]
+                    if not fitting:
+                        continue
+                same = max(fitting, key=lambda other: _likeness(other, posting))
+                same["sources"] = same["sources"] | posting["sources"]
+                posting["same"] = same
+                doubles.append(posting)
+    for posting in doubles:
+        while "same" in posting["same"]:
+            posting["same"] = posting["same"]["same"]
+    return [posting for posting in kept if "same" not in posting], doubles
 
 
 def _compatible_held(first, second, conflicts):

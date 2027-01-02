@@ -1798,13 +1798,16 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     # An unresolved cross-file return can change whether each payment counts. Ask it in this
     # revision only, without putting a later file's question in the original import journal.
     # The journal is read once, here; everything after starts from the few rows found.
+    # A return that the other account's statement contests counts and no longer asks (``cited_receipt``), whether its own file
+    # held it beside the payment or printed it alone: the order of the files must not decide what is confirmed.
+    marked = f"({_marked_sql()} and not coalesce(answered,false))"
     extra = "table_question_" if dependencies else "table_question_also_"
     return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
-                coalesce(beside,false) or not coalesce(uncertain,false) and not contains(details_json,'"{QUESTION}"') and {_marked_sql()} marked,
+                coalesce(beside,false) or not coalesce(uncertain,false) and not contains(details_json,'"{QUESTION}"') and {marked} marked,
                 case when uncertain then 'status'
                      else coalesce(json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field'),
-                                   case when {_marked_sql()} then 'status' end) end field,
+                                   case when {marked} then 'status' end) end field,
                 json_exists(details_json,'$.{ALSO_OWNER}') or ({dependencies} and json_exists(details_json,'$.{OWNER}')) owner_open,
                 json_exists(details_json,'$.{ALSO_SCALE}') or ({dependencies} and json_exists(details_json,'$.{SCALE}')) scale_open,
                 json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
@@ -1813,10 +1816,10 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
                 case when disposition='unresolved' then
                     try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at
             from import_records r left join (
-                select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened,
+                select case_id,source_id,record_no,role<>'cited_receipt' uncertain,role='cited_receipt' answered,role in ('cited_rival','reopened_status') reopened,
                     role in ('reversal','reversed','print_beside','other_purpose','mentioned') beside from case_reversals
-                where not paired and role in {_UNPROVED_ROLES}) using(case_id,source_id,record_no)
-            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {_marked_sql()})
+                where not paired and role in {(*_UNPROVED_ROLES, 'cited_receipt')}) using(case_id,source_id,record_no)
+            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {marked})
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
         ), twins as (

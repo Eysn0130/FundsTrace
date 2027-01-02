@@ -189,7 +189,7 @@ def _line(group, place, own, row, mate):
     if group == "ends":
         ends = (own, peer) if row.way == "出" else (peer, own)
         return ",".join([day, *ends, f"{amount}.00", "CNY", number, row.text, own, balance]), amount
-    cells = [own, peer, NAMES.get(peer, "虚构乙"), day, f"{amount}.00", row.way, balance, "CNY", "转账", row.text, number]
+    cells = [own, peer, NAMES.get(peer, "虚构乙"), day, f"{amount}.00", row.way, balance, "CNY", "转账", row.text.replace("#", f"{1000 + place}"), number]
     return ",".join(cells + [row.status] * (group == "status")), amount
 
 

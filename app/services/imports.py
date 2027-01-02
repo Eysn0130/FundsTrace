@@ -292,6 +292,25 @@ class _JournalRecords:
         self._stream.close()
 
 
+# The modules that judge what was read: whatever the file holds, an error inside them is the program's.
+_JUDGING = frozenset(("table_amount_sign", "two_ended_reversals", "reversal_spelling"))
+
+
+def _judging_failed(error):
+    """The program error for a failure while rows were judged, naming its place and no value; None for any other."""
+    while error is not None:
+        place, trace = None, error.__traceback__
+        while trace is not None:
+            module = trace.tb_frame.f_globals.get("__name__", "").rpartition(".")[2]
+            if module in _JUDGING:
+                place = module, trace.tb_lineno
+            trace = trace.tb_next
+        if place and not isinstance(error, (table_import.TableImportError, ServiceError)):
+            return ServiceError(500, "reading_failed", f"程序判读这份流水时出错（{place[0]} 第 {place[1]} 行），不是文件格式的问题；本次没有入账，原文件可在程序更新后重新导入")
+        error = error.__cause__ or error.__context__
+    return None
+
+
 def _invalid_file():
     return ServiceError(400, "invalid_import_file", "无法读取流水文件，请检查文件格式、交易时间和列映射")
 
@@ -763,6 +782,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
             # A reader wrapped an unexplained failure (its context is kept);
             # explicit format errors are expected and not recorded.
             diagnostics.record("import_read_failed", error=error, code=code)
+            if program := _judging_failed(error):
+                raise program from None
         raise failure from None
     except ServiceError:
         raise
@@ -772,7 +793,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
         # A reader defect surfaces as an unreadable file; keep its class and
         # location (never its message) so a report can be diagnosed.
         diagnostics.record("import_read_failed", error=error)
-        raise _invalid_file() from None
+        raise _judging_failed(error) or _invalid_file() from None
 
 
 def _matching_member_digests(case_id, plan):
