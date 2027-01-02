@@ -2985,12 +2985,12 @@ def status(case_id):
             if "skipped_sources" in summary:
                 summary["skipped_sources"] = _public_reviews(summary["skipped_sources"])
         blocked = _blocked(case_id, row) if state == "current" else None
-        review = _still_to_review(case_id, row)
+        review = [*_still_to_review(case_id, row), *_restored_without_cells(case_id)]
         message = _message(summary) if summary else _state_message(state)
         if state == "failed" and _memory_failure(row):
             message = "重读时内存不足，案件保持原样。重新尝试时将逐份解析原件，使用单线程写入。"
         rereadable = None
-        if state == "review" and not [item for item in review if item["reason"] not in (UNJUDGED, UNJUDGED_UNREADABLE)]:
+        if state == "review" and not [item for item in review if item["reason"] not in (UNJUDGED, UNJUDGED_UNREADABLE, WITHOUT_CELLS)]:
             message = REVIEWED  # the user went through every original the write held
             rereadable = len(_eligible(case_id))  # what "完成重读" reads again
         can_revert = state == "current" and blocked is None
@@ -3027,6 +3027,23 @@ def _still_to_review(case_id, row):
     return _public_reviews(items)
 
 
+def _restored_without_cells(case_id):
+    """The files a case package brought without the cells its rows print their accounts and cards in (written before they
+    travelled, case_packages.CELL_PKG_COLS), until the original is imported again: what is one account and one payment is
+    then judged by less than the case it came from had."""
+    from .. import table_import
+    rows = db.q_raw("""select s.source_id import_id,s.filename from import_sources s
+        join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active
+        where s.case_id=? and s.origin='package' and s.parser_version in (select unnest(?::varchar[]))
+            and exists(select 1 from flow_sources f where f.case_id=s.case_id and f.source_id=s.source_id)
+            and not exists(select 1 from import_sources alike join import_source_operations kept
+                on kept.case_id=alike.case_id and kept.source_id=alike.source_id and kept.active
+                where alike.case_id=s.case_id and alike.sha256=s.sha256 and alike.size_bytes=s.size_bytes
+                    and exists(select 1 from import_identity_cells c where c.case_id=alike.case_id and c.source_id=alike.source_id))
+        order by s.imported_at,s.source_id""", [case_id, sorted(table_import.READING_PROFILES)])
+    return [_review_item(row, WITHOUT_CELLS) for row in rows]
+
+
 def list_unjudged(case_id, kept, again=()):
     """Inside a withdrawal: list the files that stay as they were judged beside the withdrawn one, ``kept``, until
     each is replaced or withdrawn itself. ``again``: those judged again now, which leaves nothing open of before."""
@@ -3043,6 +3060,13 @@ def list_unjudged(case_id, kept, again=()):
              [json.dumps([*others, *listed.values()], ensure_ascii=False), case_id])
 
 
+def unjudged_sources(case_id):
+    """Those files, for a case package: a restored case holds no originals to judge them again by."""
+    listed = [item["source_id"] for item in _unjudged(_row(case_id))]
+    return [row["source_id"] for row in db.q_raw("""select distinct source_id from import_source_operations
+        where case_id=? and active and source_id in (select unnest(?::varchar[])) order by source_id""", [case_id, listed])] if listed else []
+
+
 def unjudged_count(case_id):
     """How many files of the case count as they were judged beside one withdrawn since. All that state payments, while the
     comparison of their books runs or where it broke off (``account_identity.unread``): what several of them print may
@@ -3051,9 +3075,7 @@ def unjudged_count(case_id):
     if account_identity.unread(case_id):
         return db.q_raw("""select count(distinct op.source_id) n from import_source_operations op
             join flow_sources fs on fs.case_id=op.case_id and fs.source_id=op.source_id where op.case_id=? and op.active""", [case_id])[0]["n"]
-    listed = [item["source_id"] for item in _unjudged(_row(case_id))]
-    return db.q_raw("""select count(distinct source_id) n from import_source_operations
-        where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, listed])[0]["n"] if listed else 0
+    return len(unjudged_sources(case_id))
 
 
 def review_preview_sync(cancelled, case_id, source_id):
@@ -3084,6 +3106,8 @@ RESTORE_FAILED = "restore_failed"
 # A file that counts as it was judged beside one withdrawn since; whose original cannot be read says so.
 UNJUDGED = "judged_beside_withdrawn"
 UNJUDGED_UNREADABLE = "source_judged_beside_withdrawn"
+# A file of a case package written before the cells of its rows travelled with it.
+WITHOUT_CELLS = "source_restored_without_cells"
 REVIEWED = "待核原件已处理完"
 _STATES = {
     "deferred": DEFERRED,

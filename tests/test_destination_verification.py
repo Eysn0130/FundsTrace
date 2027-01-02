@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 import pytest
 
+from package_formats import uncelled
 from test_counterparty_terminals import LI, WANG, ZHANG, statement as terminal_statement
 from test_counterparty_terminals import imported as terminal_imported
 from test_proven_destinations import A, B, C, D, closed, imported, rows_by, statement, trace
@@ -167,7 +168,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
                       {(A, D, "100.00"): VERIFIED, (E, A, "50.00"): None})
     package = client.get(f"/api/cases/{cid}/export").content
     meta, carried = receipts(package)
-    assert meta["format"] == 11 and meta["layers"][-1] == "trace_state" and meta["base_format"] in range(2, 8) and len(carried) == 1
+    assert uncelled(meta)[0] == 11 and "trace_state" in meta["layers"] and meta["base_format"] in range(2, 8) and len(carried) == 1
     restored = restore(client, package)
     assert state(client, restored) == before
     restored_ids = rows_by(client, restored)
@@ -267,8 +268,8 @@ def test_tracing_state_is_a_declared_layer(client, make_case, database):
     for content in broken:
         response = client.post("/api/cases/import", files={"file": ("broken.fundcase", content)})
         assert response.status_code == 400, response.text
-    # Format 12 is the unnamed_numbers layer's (merged after trace_state took 11): 13 is newer.
-    newer = client.post("/api/cases/import", files={"file": ("newer.fundcase", rewrite(package, meta_change(format=13)))})
+    from app.case_packages import LATEST_FORMAT
+    newer = client.post("/api/cases/import", files={"file": ("newer.fundcase", rewrite(package, meta_change(format=LATEST_FORMAT + 1)))})
     assert newer.status_code == 400 and "较新" in newer.json()["detail"]
     assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
     # The layer's own number carries it.
@@ -416,16 +417,16 @@ def test_a_package_with_readings_and_tracing_state_round_trips(client, database,
     assert readings, "the synthetic statement records how it was read"
     package = client.get(f"/api/cases/{cid}/export").content
     meta, carried = receipts(package)
-    assert (meta["format"], meta["layers"]) == (11, ["readings", "trace_state"])
+    assert uncelled(meta) == (11, ["readings", "trace_state"])
     restored = restore(client, package)
     assert state(client, restored) == before
     assert sorted(row["readings_json"] for row in database.q_raw(
         "select readings_json from import_sources where case_id=? and readings_json is not null", [restored])) == readings
     again = client.get(f"/api/cases/{restored}/export").content
-    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == ["readings", "trace_state"]
+    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == meta["layers"]
     # Without the tracing layer, the same case is a readings package (format 10).
     older = older_package(package)
-    assert json.loads(__import__("zipfile").ZipFile(__import__("io").BytesIO(older)).read("meta.json"))["format"] == 10
+    assert uncelled(json.loads(__import__("zipfile").ZipFile(__import__("io").BytesIO(older)).read("meta.json"))) == (10, ["readings"])
     assert restore(client, older)
 
 

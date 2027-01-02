@@ -298,8 +298,8 @@ def install_source_views(connection):
         account_column integer,account_value varchar,card_column integer,card_value varchar,
         joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
         primary key(case_id,source_id,record_no,side))""")
-    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards):
-    # the cells above do not travel with a case package.
+    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards),
+    # where its package was written before the cells above travelled with it.
     connection.execute("""create table if not exists restored_own_cards (
         case_id integer not null,account varchar not null,card varchar not null,primary key(case_id,account,card))""")
     # A counterparty account and card written on the same row, per flow: read

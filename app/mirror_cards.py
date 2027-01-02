@@ -49,22 +49,24 @@ def _whole(number):
     return key if key and key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS else None
 
 
-def listed_cards(case_id, *, unnamed=False):
+def listed_cards(case_id, *, unnamed=False, celled=True):
     """[(account, card)]: the card a row lists beside its own account under a heading that does not say whose card it is
     (卡号, 查询卡号, identity_complement B1), where a record names that card as an end. It folds nothing and names nobody: it is
-    only reason to ask. ``unnamed``: also those no record names yet, after the others."""
-    listed = """(select account_value account,card_value raw from import_identity_cells where case_id=? and side='self'
+    only reason to ask. ``unnamed``: also those no record names yet, after the others. ``celled``: also those the identity
+    cells say, not only those a package brought without its cells."""
+    listed = ("""(select account_value account,card_value raw from import_identity_cells where case_id=? and side='self'
             and coalesce(account_value,'')<>'' and coalesce(card_value,'')<>'' and account_value<>card_value
             and source_id in (select distinct source_id from flow_sources where case_id=?)
-        union all select account,card from restored_own_cards where case_id=?)"""
-    if not db.q_raw(f"select 1 from {listed} limit 1", [case_id] * 3):
+        union all """ if celled else "(") + "select account,card raw from restored_own_cards where case_id=?)"
+    scope = [case_id] * (3 if celled else 1)
+    if not db.q_raw(f"select 1 from {listed} limit 1", scope):
         return []
     key = evidence_resolution.sql_key
     rows = db.q_raw(f"""with listed as (select account,raw,{key("raw")} card from (select distinct account,raw from {listed})),
             named as (select distinct {key("number")} card from (
                 select distinct unnest([payer_account,payee_account]) number from flows where case_id=?))
         select account,raw,card in (select card from named) named from listed
-        where regexp_full_match(card,'[0-9]{{8,30}}') {"" if unnamed else "and card in (select card from named)"}""", [case_id] * 4)
+        where regexp_full_match(card,'[0-9]{{8,30}}') {"" if unnamed else "and card in (select card from named)"}""", [*scope, case_id])
     found = {(row["account"], card): not row["named"] for row in rows if (card := _whole(row["raw"])) and card != row["account"]}
     return sorted(found, key=lambda pair: (found[pair], pair))
 
@@ -253,7 +255,8 @@ def _own_numbers(case_id):
     for row in bare:
         said, cards = ({one for one in row[name] or () if one} for name in ("said", "cards"))
         if len(said or cards) == 1:
-            found[row["flow_id"]] = next(iter(said or cards)), bool(said)
+            # A file imported again beside its restored print has the cells: they say it, not what the print lacks them for.
+            found.setdefault(row["flow_id"], (next(iter(said or cards)), bool(said)))
     ids = sorted(found)
     return ids, [found[one][0] for one in ids], [found[one][1] for one in ids]
 

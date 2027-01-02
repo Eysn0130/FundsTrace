@@ -25,15 +25,22 @@ def layered(meta):
     return 9 if "same_side" in layers else 8 if "mirror" in layers else meta["base_format"]
 
 
+def uncelled(meta):
+    """(format, layers) as they would be without the identity_cells layer, which any case of a table has."""
+    from app import case_packages
+    layers = [layer for layer in meta.get("layers", ()) if layer != "identity_cells"]
+    return max((case_packages.PACKAGE_LAYERS[layer] for layer in layers), default=meta.get("base_format", meta["format"])), layers
+
+
 def without_readings(members):
     """``members`` (name: bytes) as written before format 10: no readings column and no declared layers.
 
-    Nor the unnamed_numbers layer of format 12 (its two tables), which came later still."""
+    Nor the layers of formats 12 and 13 (unnamed_numbers, identity_cells), which came later still."""
     from app import duckdb_engine
     meta = json.loads(members["meta.json"])
     if "layers" not in meta:
         return members
-    for table in ("source_number_unnamed", "source_number_unnamed_cells"):
+    for table in ("source_number_unnamed", "source_number_unnamed_cells", "import_identity_cells"):
         members.pop(f"{table}.parquet", None)
     if "import_sources.parquet" not in members or "readings" not in meta["layers"]:
         meta["format"] = layered(meta)
@@ -54,6 +61,28 @@ def without_readings(members):
         meta.pop("base_format")
     members["meta.json"] = json.dumps(meta).encode()
     return members
+
+
+def without_cells(content, *, listed=()):
+    """A package as written before the "identity_cells" layer: neither the cells nor the layer, and in meta.json the
+    ``listed`` own cards, which such a package named instead."""
+    from app import case_packages
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    del members["import_identity_cells.parquet"]
+    meta = json.loads(members["meta.json"])
+    meta["layers"].remove("identity_cells")
+    meta["format"] = max((case_packages.PACKAGE_LAYERS[layer] for layer in meta["layers"]), default=meta["base_format"])
+    if not meta["layers"]:
+        del meta["layers"], meta["base_format"]
+    if listed:
+        meta["listed_own_cards"] = [list(pair) for pair in listed]
+    members["meta.json"] = json.dumps(meta).encode()
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return resealed(stream.getvalue())
 
 
 def package_meta(content):
