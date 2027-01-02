@@ -7275,16 +7275,15 @@ def _beside(lines, headers, mapped, core, own):
     unknown = {place for place in filled if place in again or not names[place] or not _SAYS_SOMETHING.search(names[place])}
     for place in unknown:
         block = next(block for block in blocks(filled.keys()) if place in block)
-        for index, row in lines:
-            cell = text(row, place)
-            if cell and any(map(str.isalpha, cell)) and (_SUM_IN_WORDS.search(cell) or _WORDED_SUM.fullmatch(re.sub(r"\s+", "", cell).lower())):
-                found[index] = block[0], block[-1]
+        # Each different text of a column is read once, here and below.
+        worded = {cell for cell in {text(row, place) for _, row in lines} if any(map(str.isalpha, cell)) and (
+            _SUM_IN_WORDS.search(cell) or _WORDED_SUM.fullmatch(re.sub(r"\s+", "", cell).lower()))}
+        found.update({index: (block[0], block[-1]) for index, row in lines if text(row, place) in worded} if worded else {})
     # A time and a sum of their own. Names behind an empty column may have been read as the first table's.
     for block in blocks(filled.keys() | {place for place in mapped - core if behind(place)}):
         if not behind(block[0]) and len(unknown.intersection(block)) * 2 < len(block):
             continue
-        # The sums are looked for first, each different text of a column once: hardly a column has one here, and reading
-        # every cell of every row for its time costs much.
+        # The sums are looked for first: hardly a column has one here, and reading every cell of every row for its time costs much.
         places, sums = [place for place in block if place in filled], {}
         for place in places:
             whole = not _SAYS_SOMETHING.search(names[place]) or _SAYS_MONEY.search(names[place])
