@@ -282,6 +282,7 @@ def test_what_the_program_alone_read_is_stated_first(told):
     ("请把本案全部往来按付款方、收款方汇总，写成一份 Excel 文件，要有笔数和金额合计。", {}),
     ("请用本案流水做一份 PowerPoint 简报：第一页写本案收入、支出、互转的笔数和合计，第二页按付款方和收款方列表。", {}),
     ("把本案全部往来写成一份 Word 说明，逐笔列出时间、金额和原件位置。", {}),
+    ("把本案2026年5月的资金情况做成一份 PowerPoint 汇报，写明收入、付出和本方账户之间互转各多少笔、多少钱。", {"when": "2026年5月"}),
 ])
 def test_how_the_result_is_to_be_laid_out_is_no_condition_left_out(told, question, given):
     assert "没有用作查询条件" not in told(question.replace("林甲", "本方"), given)[2]
@@ -339,6 +340,29 @@ def test_a_file_by_payer_and_payee_names_each_account_of_the_case(two_holders, c
         assert ["赵样例", "本方 2 个账户"] in [row[:2] for row in file["sums"]]
 
 
+def test_a_section_about_the_own_accounts_reads_what_went_between_them(client, desktop, make_case):  # noqa: F811
+    cid, files = make_case("Synthetic transfers"), {}
+    own = {"周测试": "6222000000000011", "林合成": "6222000000000012"}
+    people = own | {"赵样例": "6222000000000013"}
+    for number, (holder, payer, payee, amount) in enumerate([
+            ("周测试", "赵样例", "周测试", "300.00"), ("周测试", "周测试", "林合成", "70.00"), ("林合成", "周测试", "林合成", "70.00"),
+            ("林合成", "林合成", "赵样例", "999.00"), ("林合成", "林合成", "周测试", "5.50"), ("周测试", "林合成", "周测试", "5.50")], 1):
+        files.setdefault(holder + ".csv", []).append({
+            "交易流水号": "SYN" + amount, "交易时间": "2026-03-06 10:00:00", "本方账号": people[holder], "本方户名": holder,
+            "付款账号": people[payer], "付款人名称": payer, "收款账号": people[payee], "收款人名称": payee,
+            "交易金额": amount, "交易币种": "CNY", "摘要": "货款"})
+    accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    grant, question = register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})), "把资金情况做成一份 PowerPoint 汇报，写明收入、付出和本方账户之间互转。"
+    read = lambda **more: json.loads(send(desktop, {"method": "tools/call", "grant": grant, "params": {  # noqa: E731
+        "name": "case_db_export", "arguments": {"conditions": {"by": "对方"}, "each": True, **more}, "question": question}})["content"][0]["text"])
+    whole, inside = read(), read(inside=True)
+    assert whole["payment_count"] == 4 and inside["payment_count"] == 2, (whole, inside)
+    assert sorted((row[0], row[1], row[-1]) for row in inside["sums"]) == [("周测试", "林合成", "70.00"), ("林合成", "周测试", "5.50")]
+    assert {(row[1], row[3]) for row in inside["rows"]} == {("周测试", "林合成"), ("林合成", "周测试")}
+    assert inside["title"].startswith("本方账户之间互转") and "本方账户之间互转" not in whole["title"]
+    case_database.release(cid)
+
+
 @pytest.mark.parametrize("question", [
     "周测试那里在2026年3月一共收到多少钱？分别是谁付的？", "从周测试一共收到多少钱？分别是谁付的？", "周测试一共付了多少钱？分别是谁付的？"])
 def test_who_received_stays_open_where_the_words_leave_it_open(question):
@@ -362,3 +386,11 @@ def test_one_of_two_persons_and_a_month_nobody_asked_for_are_said(told, question
     assert "“青石建材”这次没有用作查询条件" in first and "还限定了时间" in first and "状态" not in first, first
     first = told(question, {"payer": "测试海港代理", "payee": "测试青石建材"})[2].split("（本案本方账户")[0]
     assert "注意：" not in first, first
+
+
+def test_the_models_words_beside_a_file_keep_no_payer_or_payee_the_program_does_not_show():
+    shown = "| 付款方 | 收款方 | 币种 | 笔数 | 合计 |\n|---|---|---|---|---|\n| 林合成 | 周测试 | CNY | 2 | 128,000.00 |\n| 周测试（2 个账户） | 丙测试商行 | CNY | 1 | 70,000.00 |\n\n林合成 付给 周测试 共 2 笔"
+    kept = canvas_answer._borne_out("\n".join([
+        "主要情况：", "- 林合成 → 周测试：2 笔，128,000.00 元", "- 丙测试商行 → 周测试：1 笔，70,000.00 元", "- 周测试 → 丙测试商行：1 笔，70,000.00 元", "",
+        "| 付款方 | 收款方 | 金额 |", "|---|---|---|", "| 周测试 | 林合成 | 128,000.00 |", "", "文件已放好。"]), shown)
+    assert kept.split("\n") == ["主要情况：", "- 林合成 → 周测试：2 笔，128,000.00 元", "- 周测试 → 丙测试商行：1 笔，70,000.00 元", "", "文件已放好。"]

@@ -367,7 +367,7 @@ class _Task:
 
     def _export(self, arguments):
         """Records and sums for a file, part by part: {"conditions": …} reads them, {"next": true} goes on. "each" with
-        the conditions: one of the two directions told apart in `split`. "named" with them: the words the file and the
+        the conditions: one of the two directions told apart in `split`. "inside": only what went between the own accounts. "named" with them: the words the file and the
         section are called by, whose people and direction must be those of the conditions. {"against": [amounts]}: those of the wrong way."""
         if arguments == {"next": True} and self.carried:
             if self.page_question != (self.facts.words, self.facts.literal_memo):
@@ -379,13 +379,13 @@ class _Task:
             if not isinstance(against, list) or len(against) > 1000 or not all(
                     isinstance(one, str) and re.fullmatch(r"\d{1,15}(?:\.\d{1,4})?", one) for one in against):
                 raise HTTPException(400)
-        elif set(arguments) - {"each", "named"} != {"conditions"} or not _names(arguments.get("named", {})) or not isinstance(arguments["conditions"], dict) or arguments.get("each", True) is not True \
-                or {"each", "against", "named"} & arguments["conditions"].keys():
+        elif set(arguments) - {"each", "named", "inside"} != {"conditions"} or not _names(arguments.get("named", {})) or not isinstance(arguments["conditions"], dict) or arguments.get("each", True) is not True or arguments.get("inside", True) is not True \
+                or {"each", "against", "named", "inside"} & arguments["conditions"].keys():
             raise HTTPException(400)
         self.carried = []
         self.facts.right, self.facts.split, self.facts.none, self.facts.called = None, [], False, {}
         try:
-            found, refused = self.facts.carry({"against": against} if against is not None else {**arguments["conditions"], **{key: arguments[key] for key in ("each", "named") if key in arguments}})
+            found, refused = self.facts.carry({"against": against} if against is not None else {**arguments["conditions"], **{key: arguments[key] for key in ("each", "named", "inside") if key in arguments}})
         except ReviewToolFailure:
             self.closed.set()
             raise HTTPException(409) from None

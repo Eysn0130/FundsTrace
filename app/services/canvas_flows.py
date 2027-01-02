@@ -953,6 +953,7 @@ class Flows:
         self.called = {}  # Each account asked for by name, and what it is called for that.
         self.carried = None  # What `rows` read last.
         self.named = {}  # What the file and the section are called that `rows` reads for.
+        self.inside = False  # Only what went between the own accounts.
         self.each = False  # The program has chosen the sides itself: nothing of them is put right or asked back.
         self.selected = None
         self.selection = canvas_scope.Selection()
@@ -1024,11 +1025,11 @@ class Flows:
                    else "先看条件是否填错，填错就改条件再查。" + self._parties()))
         return unlinked(block + note)
 
-    def rows(self, snap, target, each=False, named=None):
+    def rows(self, snap, target, each=False, named=None, inside=False):
         """A result as a file of the Agent takes it: the same conditions, objections and sums as `read`, and every record
         behind them, each payment once. The program carries them into the file, so that the model copies no amount.
         `each`: one of the two directions of a question that names none. `named`: what the file and the section are
-        called, for `_called`."""
+        called, for `_called`. `inside`: of the payments found, only those between two own accounts."""
         given = _arguments(target)
         if given.get("by") == RETURNED:
             raise Refused("同额往返不能直接写入文件。请换成按对方、月份或不分组。")
@@ -1037,7 +1038,7 @@ class Flows:
         by = [name for name, words in _BY.items() if re.search(words, asked)]
         if len(by) == 1 and given.get("by", "不分组") == "不分组":
             target["by"] = by[0]
-        self.export, self.target, self.each, self.named = {}, target, each, named or {}
+        self.export, self.target, self.each, self.named, self.inside = {}, target, each, named or {}, inside
         self.facts.right, self.facts.split, self.facts.none = None, [], False
         try:
             told = self.read(snap, target)
@@ -1045,7 +1046,7 @@ class Flows:
                 raise Refused(told.split("\n\n以上结果由程序")[0].replace("**", ""))
             return self.export
         finally:
-            self.export, self.each, self.named = None, False, {}
+            self.export, self.each, self.named, self.inside = None, False, {}, False
 
     def _selection(self):
         facts = self.facts
@@ -1289,6 +1290,9 @@ class Flows:
         if by in ("不分组", "对方") and COUPLES.search(self.facts.question):
             # As in the answer: 本方 2 个账户 is not the payer or payee that was asked for.
             by, apart = "对方", True
+        if self.inside:
+            # As the canvas tells them: an undecided side is no own account.
+            where, title = f"({where}) and kind='内'", "本方账户之间互转；" + title
         base, values = _details(given.get("file"), params)
         rows = db.execute(base + f""", chosen as (select *, row_number() over (partition by coalesce(fact_key,'flow:'||flow_no)
                 order by flow_no) rn, bool_or(pending) over (partition by coalesce(fact_key,'flow:'||flow_no)) any_pending,

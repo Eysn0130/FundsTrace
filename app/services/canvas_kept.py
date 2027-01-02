@@ -935,7 +935,7 @@ def _clauses(facts, question):
 
 
 # What is to be made of the result, and how it is to be laid out, chooses no payment.
-_DOCUMENT = r"(?:(?:word|excel|powerpoint|pptx?|docx?|xlsx?|幻灯片|演示文稿)\s*(?:文件|文档|表格|表|说明|简报|报告)?|(?:书面)?(?:说明|简报|报告)(?![了书]))"
+_DOCUMENT = r"(?:(?:word|excel|powerpoint|pptx?|docx?|xlsx?|幻灯片|演示文稿)\s*(?:文件|文档|表格|表|说明|简报|报告|汇报)?|(?:书面)?(?:说明|简报|报告)(?![了书]))"
 # 写明每一笔的日期、方向、金额和状态。 The columns of the result, when nothing else is said of them.
 _COLUMN = "(?:原始位置|原件位置|出处|来源|日期|时间|付款方|收款方|对方|收付方向|方向|金额|币种|摘要|状态|是否待核|流水号|余额|笔数|合计)"
 _MAKE = re.compile("|".join((
@@ -951,7 +951,7 @@ def _ledger_words(facts, file):
     """Apply the same mask when reading the conditions and when checking the remaining numbers."""
     from .canvas_flows import COUPLES
     # Income, spending and 互转 named together are the whole, which every total tells apart.
-    return re.sub("((?:收入|支出|付出)[、和与及](?:收入|支出|付出))[、和与及](?:内部)?互转", r"\1", COUPLES.sub("汇总", _MAKE.sub(" ", _shared_words(facts, file))))
+    return re.sub("((?:收入|支出|付出)[、和与及](?:收入|支出|付出))[、和与及](?:内部|(?:本方|自己|自有)?(?:的)?账户之间(?:的)?)?互转", r"\1", COUPLES.sub("汇总", _MAKE.sub(" ", _shared_words(facts, file))))
 
 
 def _shared_words(facts, file):
