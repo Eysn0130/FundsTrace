@@ -19,9 +19,10 @@ said is a neighbour like one both prints date alike: the day of the next one may
 
 Three files may write three days that follow each other: the earliest day the balances close with goes first, and "both" is
 then two days or more. Only rows whose day both prints write alike are neighbours here, or the one row two files of one own number state. Rows that follow each other with two days each are
-settled together: they all take the one day or the other. Where one of those between two agreed rows has three days or more, every
+settled together: they all take the one day or the other, until the user gives one of them a day. Then, or where one of those between two agreed rows has three days or more, every
 combination of their days is tried, and a day counts as proved only where no combination closes with another. Above ``COMBINED``
-combinations none of them is proved, and they are asked. 00:00:00 and 23:59:59 are no clock, so they choose no day.
+combinations none of them is proved, and they are asked. A day that leaves a gap where the other day was closes less well than one
+that leaves none. 00:00:00 and 23:59:59 are no clock, so they choose no day.
 Both records keep the day their file prints; only which of them stands for the payment is decided. Where payments are chosen by
 their time or a canvas states it, every print has the day shown (``dated``, ``adjust_window``): one payment is in one day."""
 from bisect import bisect_left, bisect_right
@@ -55,9 +56,12 @@ def _in_chain(rows):
     return ordered
 
 
-def _closing(rows, asked):
-    """Of the classes ``asked`` those whose whole run of such rows closes with the rows before and after it."""
+def _closing(rows, asked, first=None, last=None):
+    """``(closed, linked)``: of the classes ``asked`` those whose whole run of such rows closes with the rows before and after it, and
+    whether every row from those of the moment ``first`` to those of ``last`` does."""
     ordered, closed, start = _in_chain(rows), set(), 0
+    linked = all(one[2] == other[1] for one, other in zip(ordered, ordered[1:])
+                 if (first is None or other[0] > first) and (last is None or one[0] < last))
     while start < len(ordered):
         end = start + 1
         if ordered[start][3] in asked:
@@ -67,12 +71,12 @@ def _closing(rows, asked):
             if len(around) > end - start and all(one[2] == other[1] for one, other in zip(around, around[1:])):
                 closed |= {row[3] for row in ordered[start:end]}
         start = end
-    return closed
+    return closed, linked
 
 
-def _sides(agreed, shifted):
+def _sides(agreed, shifted, said=frozenset()):
     """``({class: [the sides of its days the balances close with]}, the classes not all tried)`` of ``shifted`` as
-    ``{class: (days, before, after)}``; the side to show stands first."""
+    ``{class: (days, before, after)}``; the side to show stands first. ``said``: the classes of ``agreed`` whose day the user gave."""
     agreed = sorted(agreed, key=lambda row: (row[0], str(row[3])))
     stamps, taken = [row[0] for row in agreed], {day for days, *_ in shifted.values() for day in days}
     # Whether a payment closes is decided between two agreed moments, so each such space is tried alone.
@@ -80,23 +84,30 @@ def _sides(agreed, shifted):
     for kept in sorted(shifted, key=lambda kept: (shifted[kept][0], kept)):
         for side, day in enumerate(shifted[kept][0]):
             spaces[bisect_left(clear, day)][kept].append(side)
-    closing, untried = set(), set()
+    closing, untried, linked = set(), set(), defaultdict(list)
     for space, standing in spaces.items():
         choices = [[*sides, None] if len(sides) < len(shifted[kept][0]) else sides for kept, sides in standing.items()]
         days = max(len(shifted[kept][0]) for kept in standing)
-        if days > 2 and prod(map(len, choices)) <= COMBINED:
+        first, last = clear[space - 1] if space else None, clear[space] if space < len(clear) else None
+        # One file dates all its late payments alike, until an answer says otherwise of one of them.
+        mixed = days > 2 or any(row[3] in said for row in agreed[bisect_left(stamps, first) if space else 0:
+                                                                 bisect_right(stamps, last) if last else len(stamps)])
+        if mixed and prod(map(len, choices)) <= COMBINED:
             tried = product(*choices)
         else:
             tried = [[side if side in sides else None for sides in standing.values()] for side in range(days)]
-            untried.update(standing if days > 2 else ())
-        low = bisect_left(stamps, clear[space - 1]) if space else 0
-        if space and bisect_left(stamps, clear[space - 1]) + 1 < bisect_right(stamps, clear[space - 1]):
+            untried.update(standing if mixed else ())
+        low = bisect_left(stamps, first) if space else 0
+        if space and low + 1 < bisect_right(stamps, first):
             # Payments of one moment stand in the order of their balances, which those before them tell.
             low = max(low - BESIDE, 0)
-        near = agreed[low:bisect_right(stamps, clear[space]) if space < len(clear) else len(stamps)]
+        near = agreed[low:bisect_right(stamps, last) if last else len(stamps)]
         for sides in tried:
             placed = {kept: side for kept, side in zip(standing, sides) if side is not None}
-            closed = _closing([*near, *((shifted[kept][0][side], *shifted[kept][1:], kept) for kept, side in placed.items())], placed.keys())
+            closed, whole = _closing([*near, *((shifted[kept][0][side], *shifted[kept][1:], kept) for kept, side in placed.items())],
+                                     placed.keys(), first, last)
+            if whole:
+                linked[space].append(placed)
             if closed:
                 closing.add(tuple((kept, side) for kept, side in placed.items() if kept in closed))
     found, shown = defaultdict(set), {}
@@ -106,6 +117,27 @@ def _sides(agreed, shifted):
             shown.update(closed)
         for kept, side in closed:
             found[kept].add(side)
+    # Where two days close, one that leaves a gap at the other is none, if the other leaves none. What falls out may decide the next.
+    places, open_ = defaultdict(list), {kept for kept, sides in found.items() if len(sides) > 1}
+    for space, standing in spaces.items():
+        for kept in open_ & standing.keys():
+            places[kept].append(space)
+
+    def fits(space, placed):
+        return all(kept not in found or (placed[kept] in found[kept] if kept in placed else not found[kept] <= set(here))
+                   for kept, here in spaces[space].items())
+
+    while open_:
+        whole, fallen = {space: [placed for placed in linked[space] if fits(space, placed)] for space in {space for kept in open_ for space in places[kept]}}, {}
+        for kept in open_:
+            left = {side for side in found[kept] if all(any(placed.get(kept) == (side if side in spaces[space][kept] else None) for placed in whole[space])
+                                                        for space in places[kept])}
+            if left and left < found[kept]:
+                fallen[kept] = left
+        if not fallen:
+            break
+        found.update(fallen)
+        open_ = {kept for kept in open_ if len(found[kept]) > 1}
     return {kept: sorted(sides, key=lambda side: (side != shown.get(kept), side)) for kept, sides in found.items()}, untried
 
 
@@ -116,10 +148,10 @@ def _stated_twice(case_id, flow_ids):
         select id from filed group by id having count(distinct file)>1""", [flow_ids, case_id]) if flow_ids else []
 
 
-def _read(agreed, shifted):
+def _read(agreed, shifted, said=frozenset()):
     """``{kept: (its moment, why, the moments an answer may choose)}`` of the payments ``shifted``, as the balances beside
     those ``agreed`` tell."""
-    (closed, untried), found = _sides(agreed, shifted), {}
+    (closed, untried), found = _sides(agreed, shifted, said), {}
     for kept, (moments, _, _) in shifted.items():
         evening = moments[0].time() >= EVENING and moments[0].time() not in NO_CLOCK
         sides = closed.get(kept, [])
@@ -129,7 +161,7 @@ def _read(agreed, shifted):
             why = LATE if evening and len(moments) == 2 else OPEN
         else:
             why = CHAIN
-        left = [moments[side] for side in sorted(sides)] if len(sides) > 1 and kept not in untried else moments
+        left = [moments[side] for side in sorted(sides)] if sides and kept not in untried else moments
         found[kept] = moments[sides[0] if sides else 0], why, left
     return found
 
@@ -191,8 +223,9 @@ def settle(case_id, folds, rank):
             first["stamp"], first["balance"] + (first["amount"] if first["paid"] else -first["amount"]), first["balance"], alone[row["id"]]))
     chosen, told, said = {}, [], answers(case_id)
     for book, shifted in asked.items():
+        given = set()
         while shifted:
-            found = _read(agreed[book], shifted)
+            found = _read(agreed[book], shifted, given)
             first = min(((item["at"], shifted[kept][0][0], shifted[kept][1], kept, moment) for kept, (_, why, left) in found.items() if why in (OPEN, LATE)
                          for item in _newest(said, classes[kept]) for moment in left if f"{moment:%Y-%m-%d}" == item["value"]), default=None)
             if first is None:
@@ -201,6 +234,7 @@ def settle(case_id, folds, rank):
             *_, kept, moment = first
             _, before, after = shifted.pop(kept)
             chosen[kept] = moment, SAID
+            given.add(kept)
             agreed[book].append((moment, before, after, kept))
     order = rank(sorted({flow_id for kept in chosen for flow_id in classes[kept]}))
     moved = {}
@@ -227,6 +261,14 @@ def dated(case_id, relation):
     return f"""(select r.* replace (case when m.flow_id is null then r.trade_time else m.stamp end as trade_time,
             case when m.flow_id is null then r.trade_time_utc else m.utc end as trade_time_utc)
         from {relation} r left join ({_MOVED.format(case=case)}) m on m.flow_id=r.id where r.case_id={case})"""
+
+
+def shown(case_id, rows):
+    """``rows`` of records already read, with the time ``dated`` gives them; those it moves are copies."""
+    moved = {row["flow_id"]: row for row in db.q_raw(_MOVED.format(case=int(case_id)))} if rows else {}
+    return [row if (to := moved.get(row["id"])) is None else
+            {**row, "trade_time": to["stamp"], "trade_time_utc": to["utc"],
+             **({"written_midnights": [f"{to['stamp']:%Y-%m-%d}"]} if row.get("written_midnights") else {})} for row in rows]
 
 
 def adjust_window(case_id, start, end, inside, outside, partial):

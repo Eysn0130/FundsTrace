@@ -3641,7 +3641,7 @@ def _png_to_pdf_lossless(png: bytes, description: Optional[str] = None) -> bytes
 def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None,
                    membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
     with db._lock:
-        from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
+        from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs, posting_days
         revision = analysis_snapshot.revision(case_id, expected_revision)
         _check_canvas_membership(case_id, canvas_id, membership_digest)
         _check_tracing_current(case_id, canvas_id)
@@ -3649,6 +3649,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         time_precision.show_midnights(case_id, rows)
         # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
         original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))
+        # There each keeps the day its file prints; elsewhere a payment has the day it is shown on.
+        rows = posting_days.shown(case_id, rows)
         from . import source_ledger
         source_ledger.decorate(case_id, rows)
         ledger_rows = [row for row in rows if row.get("source_ledger")]
@@ -3943,14 +3945,14 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         left join card_account_aliases a on a.case_id=f.case_id and a.card=coalesce(s.account,f.self_account)
         where f.case_id = ? and f.self_account is not null and f.self_account <> ''
     """, [case_id])}
-    from . import funds_projection
+    from . import funds_projection, posting_days
 
     def total(paying):
         # As on the node: one record whose amount cannot be read leaves the sum unknown, never short.
         return (f"case when count(*) filter (where x.ispay={paying} and x.amount is null)=0"
                 f" then coalesce(sum(x.amount) filter (where x.ispay={paying}),0) end")
 
-    source = """select f.* exclude(currency),coalesce(f.currency,'') currency from effective_flows f join tracked_flows tf on tf.flow_id=f.id
+    source = f"""select f.* exclude(currency),coalesce(f.currency,'') currency from {posting_days.dated(case_id, "effective_flows")} f join tracked_flows tf on tf.flow_id=f.id
         where tf.case_id=? and tf.canvas_id=? and f.case_id=?"""
     nodes = db.q_raw(funds_projection.cte(source, ends=True) + f""", t as (select * from selected_facts)
         select x.account as account, coalesce(x.currency, '') currency, list(distinct x.name) as names,

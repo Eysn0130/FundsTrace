@@ -5,6 +5,7 @@ from decimal import Decimal
 import io
 import zipfile
 
+import openpyxl
 import pytest
 
 from app import account_identity, db, event_resolution, evidence_resolution, posting_days, source_ledger
@@ -220,6 +221,45 @@ def test_the_payment_that_follows_has_the_day_the_answer_leaves_it(client, make_
     assert [_day_of(client, case, amount) for amount in ("44.40", "55.50")] == [EARLY] * 2 and not _open(case)
 
 
+def test_an_answer_leaves_a_neighbour_open_where_both_its_days_still_close(client, make_case):
+    """44.40 of the 21st, 55.50 and 66.60 of the next night. With 55.50 on the 23rd, 66.60 is there too, and nothing stands between the days of 44.40."""
+    asked = [(_at(21, "14:00:00"), Decimal("44.40"), "出"), (_at(22, "01:22:00"), Decimal("55.50"), "出"), (_at(22, "04:30:00"), Decimal("66.60"), "出")]
+    rows, moved = _rows([*asked, (_at(25, "10:00:00"), Decimal("12.00"), "出")]), {at for at, *_ in asked}
+    case = make_case("a neighbour")
+    for raw in (_book(CARD, rows), _book(ACCOUNT, [(at + DAY if at in moved else at, *rest) for at, *rest in rows])):
+        _bring(client, case, raw)
+    items = {item["amount"]: item for item in _listed(client, case)}
+    assert len(items) == 3
+    _say(client, case, items["55.50"], LATE).raise_for_status()
+    assert _day_of(client, case, "66.60") == LATE and {item["amount"] for item in _listed(client, case) if item["value"] is None} == {"44.40"}
+    for day in ("2024-03-21", "2024-03-22"):
+        _say(client, case, items["44.40"], day).raise_for_status()
+        assert [_day_of(client, case, amount) for amount in items] == [{"44.40": day}.get(amount, LATE) for amount in items] and not _open(case)
+
+
+def test_an_answer_goes_against_no_balance_in_the_evening_either(client, make_case):
+    raws, count = _two((_at(22, "20:37:00"), _at(22, "23:37:00")))
+    case = make_case("evening")
+    for raw in raws:
+        _bring(client, case, raw)
+    first = next(item for item in _listed(client, case) if item["amount"] == "44.40")
+    _say(client, case, first, LATE).raise_for_status()
+    [second] = [item for item in _listed(client, case) if item["amount"] == "55.50"]
+    assert _say(client, case, second, EARLY).status_code == 409 and _day_of(client, case, "55.50") == LATE
+    _say(client, case, second, LATE).raise_for_status()
+    assert not _open(case) and _count(client, case) == count
+
+
+def test_a_day_that_leaves_a_gap_behind_is_no_second_one():
+    """44.40 out at the end of the 22nd and back in on the 23rd, the last row: after that row the payment would close too, but not the row."""
+    agreed = [(_at(22, "09:00:00"), 110, 100, "before"), (_at(23, "09:35:00"), 60, 100, "back")]
+    days = [_at(22, "23:59:59"), _at(23, "23:59:59")]
+    assert posting_days._sides(agreed, {"out": (days, 100, 60)}) == ({"out": [0]}, set())
+    assert posting_days._read(agreed, {"out": (days, 100, 60)}) == {"out": (days[0], posting_days.CHAIN, days[:1])}
+    # Without the row that comes back both close.
+    assert posting_days._sides(agreed[:1], {"out": (days, 100, 60)}) == ({"out": [0, 1]}, set())
+
+
 def test_one_request_gives_a_payment_one_day(client, make_case):
     early, late, count = _both()
     case = make_case("one file")
@@ -270,6 +310,11 @@ def test_a_day_holds_the_payment_only_where_it_is_shown(client, make_case):
             _say(client, case, item, value).raise_for_status()
             assert (listed(day), listed(other)) == (1, 0), (value, tracked)
             assert drawn() == [(1, day, day)] and (played(day), played(other)) == (1, 0), (value, tracked)
+            book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case}).raise_for_status().content))
+            written = {name: {day for row in book[name].iter_rows(values_only=True) for day in (EARLY, LATE) if day in " ".join(map(str, row))}
+                       for name in ("追踪流水", "待调取账号", "原始账簿观察")}
+            # The sheet of the original rows alone keeps what each file prints.
+            assert written == {"追踪流水": {day}, "待调取账号": {day}, "原始账簿观察": {(EARLY, LATE)[prints.index(flow)] for flow in tracked}}, (value, tracked)
 
 
 def test_any_of_three_days_can_be_chosen(client, make_case):
