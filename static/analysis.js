@@ -73,6 +73,7 @@ function revokeAnalysisFeedback(detail) {
 }
 window.addEventListener('funds:feedback-ready', bindAnalysisFeedback);
 window.addEventListener('DOMContentLoaded', bindAnalysisFeedback);
+window.addEventListener('funds:possible-pairs-answered', event => { if (!embeddedAnalysis() && event.detail?.caseId === caseId) void showStats(); });
 
 function analysisSubjectToken(input) {
   const value = input.value, separator = /[,，;；\s]/u;
@@ -281,6 +282,7 @@ async function showStats() {
     if (!lastRun && analysisPhase !== 'running' && (empty || shownEmpty)) clearResults(empty ? '当前案件暂无已导入流水' : '尚未运行分析');
     shownEmpty = empty;
     syncResultScope();
+    void window.FundsPossiblePairs?.refresh(context, isCurrentAnalysis);
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncResultScope();

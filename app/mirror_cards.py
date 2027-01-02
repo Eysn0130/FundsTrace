@@ -39,6 +39,7 @@ def clear(case_id):
     """Drop the case's readings: whatever a rebuild reads must not rest on the last one's."""
     db.x("delete from mirror_card_ends where case_id=?", [case_id])
     db.x("delete from mirror_card_doubts where case_id=?", [case_id])
+    db.x("delete from mirror_chances where case_id=?", [case_id])
 
 
 def _whole(number):
@@ -959,9 +960,40 @@ class _Step:
         """Every account the case gives the card, by its book, by a list of cards or by the account table."""
         return set().union(*(of.get(card, set()) for of in (self.links.printed, self.links.listed, self.links.declared)))
 
+    @lazy_value
+    def _one_second(self):
+        """{{payment, receipt}: the books of the card but the two's} of one card that more than two accounts bear, where the two can only be
+        each other's: both stand in the same second (a whole minute may be all that was written), every account of the card has a book
+        here, and none of those holds a second such row either way within TOLERANCE. That the others were read there is asked by _booked."""
+        first = self.classes.one_book
+        asked = {frozenset((payer["id"], payee["id"])): (payer, payee) for payer, payee, _ in self.edges
+                 if self._one_card(payer, payee) and payer["clock"].second and payer["clock"].replace(microsecond=0) == payee["clock"].replace(microsecond=0)
+                 and len(self._bearing(payer["card"])) > 2 and self._bearing(payer["card"]) <= self.links.own}
+        if not asked:
+            return {}
+        bearing = {(card, number) for card in {payer["card"] for payer, _ in asked.values()} for account in self._bearing(card)
+                   for number in {account} | {one for one, book in first.items() if book == first.get(account, account)}}
+        rows = [(payer["id"], payee["id"], payer["card"], payer["amount"], payer["currency"], payer["clock"]) for payer, payee in asked.values()]
+        reach, met = int(mirror_pairs.TOLERANCE.total_seconds()), defaultdict(set)
+        for row in db.q_raw(f"""with asked as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee,unnest(?::varchar[]) card,
+                    unnest(?::decimal(38,8)[]) amount,unnest(?::varchar[]) currency,unnest(?::timestamp[]) clock),
+                bearing as (select unnest(?::varchar[]) card,unnest(?::varchar[]) own),
+                alike as materialized (select id,self_account own,amount,currency,coalesce(trade_time_utc,trade_time) clock from ledger_key_flows
+                    where case_id=? and self_account in (select own from bearing) and amount in (select amount from asked))
+                select a.payer,a.payee,f.id from asked a join bearing b using(card) join alike f on f.own=b.own and f.amount=a.amount and f.currency=a.currency
+                where f.clock between a.clock-interval {reach} second and a.clock+interval {reach} second or f.clock=date_trunc('day',a.clock)
+                -- Clocks of two time zones are not laid side by side here.
+                union all select a.payer,a.payee,-1 from asked a where a.card in (select b.card from bearing b join ledger_key_flows f on f.self_account=b.own
+                    where f.case_id=? and f.trade_time_utc is not null)""",
+                            [*map(list, zip(*rows)), *map(list, zip(*sorted(bearing))), self.case_id, self.case_id]):
+            met[frozenset((row["payer"], row["payee"]))].add(self.classes.rep(row["id"]))
+        return {pair: {first.get(account, account) for account in self._bearing(payer["card"])} - {first.get(row["self_account"], row["self_account"]) for row in (payer, payee)}
+                for pair, (payer, payee) in asked.items() if met[pair] <= {self.classes.rep(one) for one in pair}}
+
     def _booked(self, found, read):
         """The payer record IDs of the pairs of one card (_one_card) whose books do not both show the move: each chains
-        by its balances around it, or from it on where the book begins with it, or up to it where the book ends."""
+        by its balances around it, or from it on where the book begins with it, or up to it where the book ends. Nor those of a card of
+        three accounts or more, where another of its books does not chain across that moment, with a row before and after it."""
         asked = [pair for pair, (payer, payee) in zip(read, found) if self._one_card(payer, payee)]
         if not asked:
             return set()
@@ -975,7 +1007,20 @@ class _Step:
         begins = mirror_pairs._all_read(self.case_id, [(row, (least, high)) for row, (_, high) in windows], self._outermost(rows))
         ends = mirror_pairs._all_read(self.case_id, [(row, (low, most)) for row, (low, _) in windows], self._outermost(rows, last=True))
         shown = [any(side) for side in zip(closed, begins, ends)]
-        return {pair[0]["id"] for number, pair in enumerate(asked) if not (shown[2 * number] and shown[2 * number + 1])}
+        against = {pair[0]["id"] for number, pair in enumerate(asked) if not (shown[2 * number] and shown[2 * number + 1])}
+        # The other books, each under the number of its rows.
+        first = self.classes.one_book
+        others = [({**payer, "self_account": account, "raw_self_account": account}, payee) for payer, payee in asked
+                  for book in sorted(self._one_second.get(frozenset((payer["id"], payee["id"])), ())) for account in sorted(
+                      account for account in self._bearing(payer["card"]) if first.get(account, account) == book)]
+        windows = list(mirror_pairs._ledger_spans(others, self.dated))[::2]
+        closed = mirror_pairs._all_read(self.case_id, windows, balance_chain.closed_by_time(
+            self.case_id, [(row["self_account"], row["currency"], *span) for row, span in windows],
+            account_claims=self.classes.ledger_claims[1], same_side=mirror_pairs.same_side_representatives(self.case_id), owed=self.classes.owed)) if windows else []
+        whole = defaultdict(bool)
+        for (row, _), chained in zip(windows, closed):
+            whole[row["id"], first.get(row["self_account"], row["self_account"])] |= bool(chained)
+        return against | {payer for (payer, _), chained in whole.items() if not chained}
 
     def _outermost(self, rows, last=False):
         """Whether each of these begins its book, or with ``last`` ends it: the outermost records and those of the moment next
@@ -1006,8 +1051,9 @@ class _Step:
         # Cash, a fee or interest is no transfer by the bank's own column; a card taken to be meant is not read.
         if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
             return False
-        # A third account of that card may be the one meant.
-        if self._one_card(payer, payee) and (len(self._bearing(payer["card"])) > 2 or not self._turned.isdisjoint((payer["id"], payee["id"]))):
+        # A third account of that card may be the one meant, unless the two stand alone in one second.
+        if self._one_card(payer, payee) and (len(self._bearing(payer["card"])) > 2 and frozenset((payer["id"], payee["id"])) not in self._one_second
+                                             or not self._turned.isdisjoint((payer["id"], payee["id"]))):
             return False
         ids = payer["id"], payee["id"]
         tied = self._tied(payer, payee), self._tied(payee, payer)
