@@ -13,22 +13,30 @@
     // While the exports of one book are not compared, each counts.
     const unsettled = certainty => (certainty?.state ?? 'settled') === 'settled' ? '' : '（待重新核对）';
     const deletionLocked = () => pending?.view === 'delete' && !pending.committed;
+    // What the split was read beside. Once the case has another count, state or revision it says nothing of the case any more.
+    const beside = value => JSON.stringify([value.flows ?? null, value.certainty?.state ?? 'settled', value.revision ?? null]);
     const capture = () => {
-      const shown = context; context = { ...options.context() };
-      const same = shown && shown.caseId === context.caseId && shown.generation === context.generation, { waiting, read } = summary;
-      summary = { ...options.readSummary(), ...(same ? { waiting, read } : { waiting: null }) };
+      const shown = context, { split } = summary; context = { ...options.context() }; summary = { ...options.readSummary(), split: null };
+      if (shown && split?.beside === beside(summary) && shown.caseId === context.caseId && shown.generation === context.generation) summary.split = split;
     };
     // The same split of confirmed and open payments as the case list shows. The count stands until it is read.
-    function readWaiting() {
+    let splitRequest = 0, splitAsked = null;
+    function readSplit() {
+      const request = ++splitRequest;
       if (!options.caseCertainty || !context?.caseId) return;
-      const read = context;
+      const read = context, now = splitAsked = beside(summary);
       Promise.resolve(options.caseCertainty(read.caseId)).then(certainty => {
-        if (context?.caseId !== read.caseId || context.generation !== read.generation) return;
-        const { confirmed, open } = summary.read = certainty || {};
-        summary.waiting = confirmed && open?.cnt ? { confirmed: confirmed.cnt, open: open.cnt } : null;
+        if (request !== splitRequest || context?.caseId !== read.caseId || context.generation !== read.generation || now !== beside(summary)) return;
+        summary.split = { beside: now, certainty: certainty || null };
         refresh();
       }).catch(() => { /* The count alone stays. */ });
     }
+    const certaintyNow = () => summary.split?.certainty || summary.certainty;
+    const countText = () => {
+      const { confirmed, open } = certaintyNow() || {};
+      return confirmed && open?.cnt ? `流水 ${count(confirmed.cnt)} 笔、待认定 ${count(open.cnt)} 笔`
+        : summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔${unsettled(certaintyNow())}`;
+    };
     // A large package can take tens of minutes in one request. Show the time spent so it never reads as stalled.
     const now = options.now || (() => Date.now());
     let elapsedTimer = null;
@@ -43,15 +51,17 @@
       elapsedTimer = setTimeout(tick, 1000);
     }
     function refresh() {
-      if (view === 'home' && !pending) capture();
+      if (view === 'home' && !pending) {
+        capture();
+        if (dialog.open && splitAsked !== beside(summary)) readSplit();
+      }
       dialog.dataset.phase = phase;
       dialog.setAttribute('aria-busy', String(!!pending));
       if (deletionLocked()) dialog.setAttribute('data-capture-locked', '');
       else dialog.removeAttribute('data-capture-locked');
       $('caseClose').disabled = $('caseCloseFooter').disabled = deletionLocked();
       $('caseContext').textContent = `当前案件：${summary.name || '未选择案件'} · 画布：${summary.canvasName || '默认画布'}`;
-      const flows = summary.waiting ? `流水 ${count(summary.waiting.confirmed)} 笔、待认定 ${count(summary.waiting.open)} 笔`
-        : summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔${unsettled(summary.read || summary.certainty)}`;
+      const flows = countText();
       $('caseCounts').textContent = `${flows} · 账户 ${count(summary.accounts)} 个`;
       $('caseHome').hidden = view !== 'home';
       $('caseHomeFooter').hidden = view !== 'home';
@@ -111,7 +121,7 @@
       trigger = button || trigger;
       if (!pending && phase === 'done' && !result) home();
       if (!context || view === 'home') capture();
-      refresh(); readWaiting();
+      refresh(); readSplit();
       if (!dialog.open) dialog.showModal();
     }
     function close() { if (!deletionLocked() && dialog.open) dialog.close(); }
@@ -156,7 +166,7 @@
           }
           job.mutationSent = true;
           refresh();
-          const flowsBefore = summary.flows, note = unsettled(summary.read || summary.certainty);
+          const flowsBefore = summary.flows, note = unsettled(certaintyNow());
           await options.deleteCase(job.context.caseId);
           job.committed = true;
           phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水${note}`}`;
