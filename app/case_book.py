@@ -191,8 +191,10 @@ class Kept:
         return len(places) == len(parameters) and bool(cases) and all(value == self._case for value in cases)
 
     def _compare(self, sql, text, *parameters):
-        """The tests ask each statement once of the relations themselves as well."""
-        as_defined, kept = (sorted(map(repr, self._shared.execute(one, *parameters).fetchall())) for one in (sql, text))
+        """The tests ask each statement once of the relations themselves as well. SQL leaves the order of a list open, as that
+        of the rows (list(distinct ...)), and may give another one to the same question asked twice."""
+        as_defined, kept = (sorted(repr([sorted(value, key=repr) if isinstance(value, list) else value for value in row])
+                                   for row in self._shared.execute(one, *parameters).fetchall()) for one in (sql, text))
         assert as_defined == kept, f"kept rows answer otherwise: {sql}"
 
     def executemany(self, sql, *parameters):
