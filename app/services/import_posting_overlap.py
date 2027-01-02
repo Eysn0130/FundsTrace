@@ -6532,7 +6532,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             *page_questions.get(pos, ()), *card_questions.get(pos, ()), *sheet_questions.get(pos, ()), *row_questions.get(pos, ()), *column_questions.get(pos, ()), *number_questions.get(pos, ())][:NUMBER_QUESTION_LIMIT])
         for text in [PAGE_QUESTION_REASON] * (pos in page_questions) + [CARD_QUESTION_REASON] * (pos in card_questions and pos not in moved) + [
                 SHEET_QUESTION_REASON] * (pos in sheet_questions) + [
-                    PARTY_QUESTION_REASON if import_reprints.two_payees(by_position[pos], [by_position[peer] for peer in unproved_rows[pos]]) else ROW_QUESTION_REASON] * (pos in row_questions) + [
+                    PARTY_QUESTION_REASON if import_reprints.two_payees(by_position[pos], [by_position[peer] for peer in unproved_rows.get(pos, ())]) else ROW_QUESTION_REASON] * (pos in row_questions) + [
                     COLUMN_QUESTION_REASON] * (pos in column_questions) + [NUMBER_QUESTION_REASON] * (pos in number_questions):
             if text not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + text).strip()
