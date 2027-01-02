@@ -14723,6 +14723,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     amount = _amount_field(row, candidates, "amount", issues)
     if amount is not None and amount < 0 and mode == "A" and candidates["amount"][0].get("minus_repeats"):
         amount, notes["sign_convention"] = -amount, "负号只重复付款方一侧：全表付款方为本方的行都带负号，收款方为本方的行都不带"
+    elif amount is not None and amount < 0 and mode == "A" and (told := candidates["amount"][0].get("minus_means")):
+        amount, notes["sign_convention"] = -amount, table_amount_sign.TOLD_ORDERS[told]
     income = _amount_field(row, candidates, "income_amt", issues)
     expense = _amount_field(row, candidates, "expense_amt", issues)
     balance = _balance_field(row, candidates, "balance", notes, issues)
@@ -17691,9 +17693,10 @@ class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
     def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None, row_counts=None,
-                 table_units=None):
+                 table_units=None, table_orders=None):
         self.row_counts = dict(row_counts or {})
         self.table_units = dict(table_units or {})
+        self.table_orders = dict(table_orders or {})
         self.table_accounts = dict(table_accounts or {})
         self.party_uses = dict(party_uses or {})
         # What the user said the flags of a direction column mean; it applies while that column is the direction.
@@ -17710,6 +17713,7 @@ class _RegionReadings:
                        | {("header", (path, row)) for path, rows in self.header_rows.items() for row in rows})
         self.wanted.update(("owner", key) for key in self.table_accounts if len(key) > 2)
         self.wanted.update(("scale", key) for key in self.table_units)
+        self.wanted.update(("order", key) for key in self.table_orders)
         self.met = set()
         self.unit_heads = {}  # (member, headings): the units answered for them, {} where none are
 
@@ -17828,7 +17832,7 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 @contextlib.contextmanager
 def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
-                    table_accounts=None, row_counts=None, table_units=None):
+                    table_accounts=None, row_counts=None, table_units=None, table_orders=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -17846,12 +17850,14 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     user's word on whether a row counts, whatever a later reading makes of it; no other row is read otherwise for it.
     ``table_units``: {(member_path, header_row): (a word of table_question_scope.UNITS, [[first, last] source row])}, the
     user's word on the unit of a table that asks for it (table_question_scope.unit_question), but for the rows named.
+    ``table_orders``: {(member_path, header_row): "as_listed" or "reversed"}, the user's word on which way the rows of a table
+    with a payer and a payee moved that write a minus and leave it open (TWO_ENDED_REASON); no other row is read by it.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units, table_orders)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units or readings.table_orders else None)
     try:
         yield
     finally:
@@ -17950,6 +17956,25 @@ def _stated_units(candidates, path, header_row, headers, rows, profile, seen):
         raise ModelColumnError("同一表区还有未写明单位的金额列")
     readings.met.add(("unit", (path, header_row)))
     return candidates
+
+
+def _stated_order(path, header_row):
+    """The user's word on the rows of this table whose minus leaves open who paid whom (``region_readings``), or None."""
+    readings = _REGION_READINGS.get()
+    if not readings or not readings.table_orders:
+        return None
+    place = _member_path(path), header_row
+    if value := readings.table_orders.get(place):
+        readings.met.add(("order", place))
+    return value
+
+
+def _without_minus(candidates, value):
+    """The columns of a row as if the file wrote it without the minus: with the payer and the payee the other way round
+    where the money went back."""
+    swap = {"payer": "payee", "payee": "payer"}
+    return {(f"{swap[side]}_{rest}" if value == "reversed" and (side := field.partition("_")[0]) in swap and (rest := field.partition("_")[2]) else field):
+            [{**item, "minus_means": value} for item in items] if field == "amount" else items for field, items in candidates.items()}
 
 
 def _units_answered(row, candidates, notes):
@@ -22598,6 +22623,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     else money_row)
                 if chain_amounts is None and precision_candidates:
                     kept_readings[(sheet["path"], index)] = {("main",): _kept_reading(reading, check_direction_declaration)}
+                if (actual_mode == "A" and (told := _stated_order(sheet["path"], document["header_rows"][-1]))
+                        and table_amount_sign.asks_order(reading[0][3])):
+                    row_money_candidates = _without_minus(row_money_candidates, told)
+                    reading = read_row(_with_cell(money_row, adopted["column"], adopted["amount"]) if adopted and adopted["column"] is not None
+                                       else money_row)
                 outcome, row_candidates, row_reference_policy, interpreter, options = reading
                 direction_excerpts = ()
                 if check_direction_declaration:
