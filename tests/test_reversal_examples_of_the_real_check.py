@@ -92,3 +92,14 @@ def test_the_number_proves_a_return_of_the_next_day_with_other_rows_between(clie
             ("2024-03-08 09:00:00", "500.00", "9960.00", "进", ONE, text, number), ("2024-03-09 10:00:00", "100.00", "9860.00", "出", TWO, "货款", "311200009")]
     counted, asked = _left(client, make_case, _rows(*((*row[:2], row[2] if balances else "", *row[3:]) for row in rows)))
     assert [number for number, _ in counted] == ["311200005", "311200009"] and not asked
+
+
+@pytest.mark.parametrize("fees", ("one", "another"))
+@pytest.mark.parametrize("swapped", (False, True))
+def test_a_transfer_and_its_fee_leave_together_past_a_nearer_equal_transfer(client, make_case, fees, swapped):
+    fee, back = "企业网银跨行转账手续费", [("2024-03-07 15:00:00", "3000.00", "", "进", ONE, "冲正", "311200009"), ("2024-03-07 15:00:00", "10.50", "", "进", "," , "冲正企业网银跨行转账手续费", "311200009")]
+    rows = [("2024-03-07 09:00:00", "3000.00", "", "出", ONE, "货款", "311200001"), ("2024-03-07 09:00:00", "10.50", "", "出", ",", fee, "311200001"),
+            ("2024-03-07 11:00:00", "3000.00", "", "出", ONE, "货款", "311200002"),
+            *([("2024-03-07 11:00:00", "15.00", "", "出", ",", fee, "311200002")] if fees == "another" else []), *(back[::-1] if swapped else back)]
+    counted, _asked = _left(client, make_case, _rows(*rows))
+    assert {number for number, _ in counted} == {"311200002"}

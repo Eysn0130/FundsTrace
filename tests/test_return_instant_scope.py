@@ -216,14 +216,12 @@ def test_a_printed_hour_is_not_a_day_and_a_zero_second_is_not_a_minute(clock, po
     assert set(booked) == ({2, 3, 4} if possible else {3})
 
 
-@pytest.mark.parametrize("numbers", ((), ("K20260812000101", "K20260812000102", "K20260812000103"),
-                                     ("20260812091001K7731904", "20260812091501Q4028816", "20260812092001X9913057")), ids=["counters", "running", "spread"])
-def test_an_exact_return_stays_distinct_when_its_rows_arrive_separately(client, database, make_case, numbers):
+def test_an_exact_return_stays_distinct_when_its_rows_arrive_separately(client, database, make_case):
     from test_reversal_active_support import upload
 
     rows = dict(zip("SPR", _different_clocks(True)))
-    # The rows' own short counters, numbers that run on, and numbers a bank spreads.
-    for row, number in zip(rows.values(), numbers):
+    # Numbers a bank issues: short counters leave open whether two rows minutes apart are one payment.
+    for row, number in zip(rows.values(), ("20260812091001K7731904", "20260812091501Q4028816", "20260812092001X9913057")):
         row[8] = number
     rows["T"] = posted("09:16:01", "", flag="进", mark="冲正", number=rows["P"][8])
     case = make_case()
@@ -321,11 +319,12 @@ def test_another_print_of_a_held_original_is_not_an_unspent_rival(client, databa
         assert {(v["trade_no"], v["amount"], v["currency"], v["paid"]) for v in active} == {
             (rows[k][8], Decimal("7.19"), currency, k != "R") for k in live}
 
-    # P and Q have an independent unresolved same-side question. This
-    # holds the live P copy until the two observations are judged apart.
+    # P and Q have an independent unresolved same-side question.
     rival = upload(client, case, rows, "Q")
     base = f"/api/v1/cases/{case}"
-    inspect("SPQR", "28.76")
+    # The live copy of P leaves with its pair, whose return its own file holds: counted alone it would be half a pair
+    # (ruling of 2027-01-02, which ends the older reading that it counts while the question is open).
+    inspect("SRQ", "21.57")
     for decision, prior in (("separate", None), ("open", "separate")):
         [pair] = database.q_raw("""select group_key,left_id,right_id,judged
                                    from same_side_group_pairs where case_id=?""", [case])
@@ -340,7 +339,7 @@ def test_another_print_of_a_held_original_is_not_an_unspent_rival(client, databa
         if decision == "separate":
             inspect("SRQ", "21.57")
         else:
-            inspect("SPQR", "28.76")
+            inspect("SRQ", "21.57")
     assert withdraw(client, case, rival) == 200
     assert funds(client, case) == (0, [])
 
