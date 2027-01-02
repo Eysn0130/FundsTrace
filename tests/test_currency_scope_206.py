@@ -280,7 +280,7 @@ def test_upgrade_and_return_keep_the_original_journal_and_receipt(client, databa
     _reopen(database)
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
-    assert (current["state"], current["generation"]) == ("current", 127), current
+    assert (current["state"], current["generation"]) == ("current", 128), current
     def registration():
         [live] = database.q_raw(
             "select source_id, batch_id from import_source_operations where case_id=? and active", [cid])

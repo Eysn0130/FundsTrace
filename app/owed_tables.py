@@ -569,7 +569,7 @@ def book_reprints(facts, copies):
     return copies
 
 
-def sign_groups(regions, proven, *, by_currency=False):
+def sign_groups(regions, proven):
     """Which rows can testify to the same sign convention, never to ownership of a balance.
 
     A book must itself show both signs moving the same way before it can share
@@ -580,12 +580,6 @@ def sign_groups(regions, proven, *, by_currency=False):
             # Neither the sign of a card charge nor the meaning of a repayment
             # can be borrowed from another account on the same page.
             yield from _books(rows).values()
-            continue
-        if by_currency and any(f["currency"] != rows[0]["currency"] for f in rows):
-            currencies = defaultdict(list)
-            for f in rows:
-                currencies[f["currency"]].append(f)
-            yield from sign_groups(currencies.values(), proven)
             continue
         if not any(fact["sign"] == "-" and not _written(fact) for fact in rows):
             yield rows

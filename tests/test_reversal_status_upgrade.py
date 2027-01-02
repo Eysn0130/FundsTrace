@@ -1,4 +1,4 @@
-"""Frozen 125 statements, generation 127 re-read, affected-row protection and one-click return."""
+"""Frozen 125 statements, generation 128 re-read, affected-row protection and one-click return."""
 import pytest
 
 from app import account_identity, table_amount_sign as sign, table_structure_reading as structure
@@ -50,10 +50,10 @@ def test_a_charge_is_restored_by_rereading_and_keeps_the_prior_receipt_on_return
     assert account_identity.wait_idle(60)
     cold_reopen(database)
     current = status(client, cid)
-    assert (current["state"], current["generation"]) == ("current", 127)
+    assert (current["state"], current["generation"]) == ("current", 128)
     sid = source(database, cid)
     assert sid != old
-    assert imports.progress(cid, sid)["result"]["readings"]["amount_sign"] == "amount-sign-reading-v34"
+    assert imports.progress(cid, sid)["result"]["readings"]["amount_sign"] == "amount-sign-reading-v35"
     check_receipt(client, cid, "csv", word, COUNTED, True, source_id=sid)
     assert client.get(f"/api/v1/cases/{cid}/sources/{sid}/file").raise_for_status().content == raw
     assert imports.progress(cid, old)["result"] == frozen
@@ -189,8 +189,8 @@ def test_only_the_offset_hint_changes_on_reread_and_return(client, database, mak
     now = source(database, case)
     fresh = imports.progress(case, now)["result"]
     assert now != sid and fresh["batch_id"] != receipt["batch_id"]
-    assert fresh["readings"]["amount_sign"] == "amount-sign-reading-v34"
-    assert status(client, case)["generation"] == 127
+    assert fresh["readings"]["amount_sign"] == "amount-sign-reading-v35"
+    assert status(client, case)["generation"] == 128
     check_batch_switch(client, database, case, fresh, receipt)
     assert evidence(now, False) == records
     assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"

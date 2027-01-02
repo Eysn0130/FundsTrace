@@ -118,8 +118,8 @@ def check_book(client, case, raw, sid=None):
         assert link["source_id"] == sid and link["source_available"]
         assert client.get(f"{base}/sources/{sid}/file").raise_for_status().content == raw
     journal = client.get(f"{base}/imports/{sid}/records", params={"include_preview": False}).raise_for_status().json()
-    assert journal["readings"]["amount_sign"] == "amount-sign-reading-v34"
-    assert journal["readings"]["table_structure"] == "table-structure-reading-v38"
+    assert journal["readings"]["amount_sign"] == "amount-sign-reading-v35"
+    assert journal["readings"]["table_structure"] == "table-structure-reading-v39"
     rows = [r for r in journal["items"] if r["source_row"] >= 4]
     assert [(r["source_row"], r["flow_id"], r["disposition"]) for r in rows] == [
         (n, item["id"], "imported") for n, item in enumerate(items, 4)]
@@ -177,7 +177,7 @@ def test_upgrade_only_adds_the_question_and_return_recovers_the_old_receipt(clie
     current = source(database, case)
     assert current != sid and funds(client, case) == counted
     assert source_ledger.reversal_counts(case)["possible_reversal"] == 1
-    assert imports.progress(case, current)["result"]["readings"]["amount_sign"] == "amount-sign-reading-v34"
+    assert imports.progress(case, current)["result"]["readings"]["amount_sign"] == "amount-sign-reading-v35"
     assert imports.progress(case, sid)["result"] == frozen
     assert not upgrade_reread.run_pending()["reread"]
     assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"
