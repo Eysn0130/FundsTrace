@@ -1538,8 +1538,9 @@ def _mirror_groups(case_id, rows, anchor_id=None):
     group with more than one candidate pair also carries the first page of its
     pairs, each with its two original records, so the user can name the pair
     a voucher supports; an oversized group is offered only that way (open PR
-    review 7)."""
-    from .. import mirror_pairs
+    review 7). The anchor's own question brings those like it between its two
+    books, to be answered with it (mirror_couple_card)."""
+    from .. import mirror_couple_card, mirror_pairs
     groups = [group for group in mirror_pairs.groups_for_rows(case_id, [int(key) for key in rows])
               if group["verdict"] is None or anchor_id is not None and str(anchor_id) in group["member_ids"]]
     if anchor_id is not None:
@@ -1564,6 +1565,8 @@ def _mirror_groups(case_id, rows, anchor_id=None):
                 group["oversize"] or len(group["payer_ids"]) > 1 or len(group["payee_ids"]) > 1):
             anchor = anchor_id if anchor_id is not None and str(anchor_id) in group["member_ids"] else None
             group["pair_page"] = mirror_pairs.pair_page(case_id, group["group_key"], anchor=anchor)
+        elif group["verdict"] is None and anchor_id is not None and str(anchor_id) in group["member_ids"] and group["facts"].get("neither_named"):
+            group["couple"] = mirror_couple_card.card(case_id, group["group_key"])
     return groups
 
 

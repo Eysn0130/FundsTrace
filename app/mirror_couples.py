@@ -163,7 +163,7 @@ def _alone(fitting, related):
 def read(case_id, links, classes, settled, asked, apart=frozenset(), proved={}):
     """[(payment row, receipt row)] that wait. ``settled``: the records decided; ``asked``: those that wait already: two of them
     keep the question they have; ``apart``: the pairs told apart. ``classes.lonely`` takes the records of two books that nothing
-    but amounts and times bring together."""
+    but amounts and times bring together, ``classes.neither`` the pairs of which no row names the other's book."""
     holders = {}
 
     def called(name, book):
@@ -195,6 +195,7 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), proved={}):
         fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved)
     alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related) if one["seconds"] <= AT_ONCE}
     pairs, waiting = [], set(asked)
+    classes.neither |= {frozenset((payer["id"], payee["id"])) for one, payer, payee in fitting if not one["to_named"] and not one["from_named"]}
     # What stands within two minutes first; what is further off only where neither row has a question by then; last what nothing
     # but amount and time brings together.
     for step in ("two minutes", "further off", "without a relation"):

@@ -23,7 +23,7 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportIntakeBinding, ImportIntakeForget, ImportIntakeList, ImportIntakeRequest, ImportIntakeStored
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
-from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
+from .models import MirrorCoupleDecisionRequest, MirrorCoupleDecisionResult, MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
 from .models import DecisionReasonClasses
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
@@ -200,6 +200,15 @@ def mirror_decision(case_id: CaseId, body: MirrorDecisionRequest):
     cases.require_case(case_id)
     return mirror_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision,
                                scope=body.scope)
+
+
+@router.post("/cases/{case_id}/mirror-couple-decisions", response_model=MirrorCoupleDecisionResult, operation_id="v1_mirror_couple_decision")
+def mirror_couple_decision(case_id: CaseId, body: MirrorCoupleDecisionRequest):
+    """Answer several like questions between two books at once, each stored on its own."""
+    from app import mirror_couple_card
+    cases.require_case(case_id)
+    return mirror_couple_card.decide(int(case_id), body.group_key, [(one.group_key, one.payer_id, one.payee_id) for one in body.pairs],
+                                     body.verdict, body.analysis_revision)
 
 
 @router.get("/cases/{case_id}/mirror-groups/{group_key}/pairs", response_model=MirrorPairPage,

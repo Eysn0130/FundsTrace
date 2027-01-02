@@ -171,7 +171,9 @@ from .table_import import _ISO_CURRENCIES
 # is shown by the balance before it (mirror_cards._shared_cards, _outermost).
 # v99: a row that names the other book and one that does not say otherwise are one transfer where the balances of both books close
 # around them (mirror_whole_stretch).
-POLICY = "ledger-mirror-pairs-v99"
+# v100: a question of two rows that do not name each other's book says so, and those alike of two books stand on one card
+# (mirror_couple_card).
+POLICY = "ledger-mirror-pairs-v100"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -4913,6 +4915,7 @@ class _Classes:
         self.case_id = case_id
         self.retired = set()
         self.lonely = set()  # the records that wait though only amounts and times bring their two books together (mirror_couples)
+        self.neither = set()  # the pairs of two books of which neither row names the other's (mirror_couples)
         self.coupled = set()  # the records that wait for what their two books may have between them (mirror_couples)
         self.left_out = set()  # (payment, receipt) of _left_out: no relation ties them, so they are asked about by themselves
         self.kept = same_side_representatives(case_id)
@@ -5662,6 +5665,8 @@ def rebuild(case_id):
         if group["verdict"] is None and classes.lonely.issuperset(map(classes.rep, group["members"])):
             # Nothing but amounts and times speaks for it: the question leans to neither answer.
             group["score"] = 50
+        if group["verdict"] is None and len(group["members"]) == 2 and frozenset(map(classes.rep, group["members"])) in classes.neither:
+            group["facts"]["neither_named"] = True  # asked about with those like it (mirror_couple_card)
         if balance_conflicts.intersection(group["members"]):
             group["facts"]["reciprocal_balance_gaps"] = True
             group["score"] = 50

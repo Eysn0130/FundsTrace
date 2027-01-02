@@ -1475,6 +1475,33 @@ class MirrorDecisionResult(ContractModel):
     analysis_revision: str
 
 
+class MirrorCouplePair(ContractModel):
+    """One question of a couple's card: its group, its payment and its receipt."""
+    group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    payer_id: Identifier
+    payee_id: Identifier
+
+
+class MirrorCoupleDecisionRequest(ContractModel):
+    """The user's one answer to several like questions between two books.
+
+    ``group_key`` is the question whose card was shown, ``pairs`` those of its
+    questions the answer is about. Each is stored as an answer of its own, all
+    or none: ``analysis_revision_stale`` or ``mirror_group_changed`` (409)
+    where anything has changed or a pair is not on that card. An answer is
+    taken back pair by pair (``MirrorDecisionRequest``, "open")."""
+    group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    pairs: list[MirrorCouplePair] = Field(min_length=1, max_length=200)
+    verdict: Literal["same", "separate"]
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class MirrorCoupleDecisionResult(ContractModel):
+    decisions: int
+    verdict: Literal["same", "separate"]
+    analysis_revision: str
+
+
 class SameSideDecisionRequest(ContractModel):
     """A user's answer about two flows of one same-side pending group.
 
