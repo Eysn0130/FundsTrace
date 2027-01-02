@@ -199,7 +199,8 @@ def table_manifest(plan, rows, *, verify_archive_csv=False, standalone_csv_keys=
 
 
 class _Manifest(MutableMapping):
-    """The three digests of a staged plan's rows by source row, 1 to ``count``, 96 bytes each: read back once for every link
+    """The three digests of a staged plan's rows by source row, 1 to ``count``, 96 bytes each in memory
+    (some 200 MB for the two million records a file may hold): read back once for every link
     written, a disk index took longer than the comparison itself. Proofs of pairs stand under negative numbers."""
     def __init__(self, count):
         self._held, self._digests, self._proofs, self._count = bytearray(count + 1), bytearray(96 * (count + 1)), {}, 0

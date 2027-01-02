@@ -952,22 +952,16 @@ LEDGERS_AT_ONCE = 200_000
 
 def _together(case_id, accounts):
     """The accounts in groups whose ledgers are read by one query: each query computes the names of its records anew, so
-    that one for every account of a case with hundreds of main accounts took most of an import. The size is counted
-    on the written numbers and only bounds the memory: an account read under another number still gets all its records."""
-    accounts = sorted(accounts)
-    if len(accounts) < 2:
-        return [accounts] if accounts else []
-    size = {row["account"]: row["n"] for row in db.q_raw("""select account,count(*) n from (
-            select payer_account account from flows where case_id=? union all select payee_account from flows where case_id=?)
-        where account in (select unnest(?::varchar[])) group by account""", [case_id, case_id, accounts])}
-    groups, held = [[]], 0
-    for account in accounts:
-        number = size.get(account, 0)
-        if groups[-1] and (held + number > LEDGERS_AT_ONCE or len(groups[-1]) >= scoped_flows.MANY_ACCOUNTS):
-            groups.append([])
-            held = 0
-        groups[-1].append(account)
-        held += number
+    that one for every account of a case with hundreds of main accounts took most of an import. A group of too many
+    records is halved, down to single accounts; they are counted as they are read, also those printed by card number."""
+    accounts, groups = sorted(accounts), []
+    waiting = [accounts[at:at + scoped_flows.MANY_ACCOUNTS] for at in range(0, len(accounts), scoped_flows.MANY_ACCOUNTS)][::-1]
+    while waiting:
+        group = waiting.pop()
+        if len(group) > 1 and db.q_raw("select count(*) n from account_flow_ids(?,?)", [case_id, group])[0]["n"] > LEDGERS_AT_ONCE:
+            waiting += [group[len(group) // 2:], group[:len(group) // 2]]
+        else:
+            groups.append(group)
     return groups
 
 

@@ -1238,8 +1238,8 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             and type(provenance.get("row_kind")) is str and provenance["row_kind"] == table_import.ROW_KIND
             and type(provenance.get("parser_version")) is str
             and (type(standalone_csv_keys) is dict and provenance["parser_version"] in table_archive.SUPPORTED_PROFILES
-                 # A single table is held whole for the insertion anyway (``final``): held from here on, each of its
-                 # rows is unpacked once.
+                 # A single table's new rows are all held for the insertion anyway (``final``): held from here on, and
+                 # its repeated ones too until they are told apart, each row is unpacked once.
                  or standalone_csv_keys is None and provenance["parser_version"] in table_import.SUPPORTED_PROFILES)
             and provenance["parser_version"] not in evidence_resolution.OCCURRENCE_PROFILES):
         validated_rows = []

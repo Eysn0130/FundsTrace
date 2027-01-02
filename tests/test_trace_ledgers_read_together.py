@@ -124,3 +124,18 @@ def test_hundreds_of_main_accounts_take_one_reading(monkeypatch, make_case):
     assert len(credits) == count - 1 and len(steps) == count - 2  # The last account pays nobody.
     assert len(tracing._last_inflows(case_id, list(credits.values()))) == count - 2
     assert asked["n"] < 15
+
+
+def test_ledgers_printed_by_card_number_are_counted_too(monkeypatch, make_case):
+    """A record that writes an account's card belongs to its ledger, and to the size of the group that is read at once."""
+    case_id, count = make_case("SYN mains by card"), 8
+    names, cards = ([f"{head}{number:011d}" for number in range(count)] for head in ("62229", "62119"))
+    with db.transaction() as con:
+        con.executemany("insert into card_accounts(case_id,card,account) values (?,?,?)", [[case_id, *pair] for pair in zip(cards, names)])
+        con.executemany("insert into flows(id,case_id,batch_id,trade_no,trade_time,payer_account,payee_account,amount,currency,self_account)"
+                        " values (?,?,1,?,?,'0000000000009999',?,1,'CNY',?)",
+                        [[case_id * 1000 + number * 10 + place, case_id, f"{number}-{place}", datetime(2026, 1, 1, 9, place), card, card]
+                         for number, card in enumerate(cards) for place in range(10)])
+    monkeypatch.setattr(tracing, "LEDGERS_AT_ONCE", 25)
+    assert tracing._together(case_id, names) == [names[at:at + 2] for at in range(0, count, 2)]
+    assert tracing._together(case_id, []) == []
