@@ -5,10 +5,11 @@ import re
 import unicodedata
 import unittest
 from contextlib import nullcontext
+from decimal import Decimal
 
 from app import table_import as ti
 from app import table_structure_reading as sr
-from app import unit_captions, unit_statement_reading
+from app import native, table_unseen_headings, unit_captions, unit_statement_reading
 
 WORDS = ["", " ", "合计", "本页合计", " 小計：", "总计", "累计金额", "转账合计", "7月份货款合计", "计算机", "会计费", "对方信息", "對方", "对手方", "交易对方 账户",
          "客户", "本人", "户名", "账号", "帐号", " 帐 户 ", "卡号/账号", "行号", "开户行", "对方-帐户_号", "ＡＢＣ 帐号", "Amount (CNY)", "万元", "人民币元",
@@ -69,6 +70,45 @@ class EarlyAnswers(unittest.TestCase):
                     self.assertIs(sr.party_upper_row(row, lower, ti._text), any(
                         sr._names_party(sr.plain(ti._text(cell))) for cell in row) and any(sr.plain(ti._text(cell)) in sr._PARTY_LEAVES for cell in lower), row)
 
+    def test_a_kept_party_answer_belongs_to_its_reading(self):
+        answers = []
+        for label in ("往来单位", "往来方", "交易对象", "对方信息"):
+            for version in (True, 5, True):
+                with sr.reading(version):
+                    said = sr.party_upper_row([label], ["户名"], ti._text)
+                    self.assertIs(said, sr._names_party(sr.plain(label)) and sr.plain("户名") in sr._PARTY_LEAVES, (label, version))
+                    answers.append((label, version, said))
+        self.assertTrue(any((label, 5, not said) in answers for label, version, said in answers if version is True))
+
+    def test_a_kept_unit_belongs_to_its_reading(self):
+        whole, told = unit_captions._word.__wrapped__, set()
+        for text in ("千", "萬圆", "人民币万", "USD desk", "万元"):
+            for version in (11, 8, 2, 11):
+                token = unit_statement_reading._VERSION.set(version)
+                try:
+                    said = unit_captions.word(text)
+                    self.assertEqual(said, whole(text, False, None, None), (text, version))
+                    told.add((text, version, said))
+                finally:
+                    unit_statement_reading._VERSION.reset(token)
+        for one, other in ((11, 8), (11, 2)):
+            self.assertTrue(any(version == one and not {(text, other, said)} & told for text, version, said in told), (one, other))
+
+    def test_a_carried_balance_and_a_named_day_are_notes_as_before(self):
+        candidates = {"trade_time": [{"index": 0}], "amount": [{"index": 1, "factor": Decimal(1)}],
+                      "balance": [{"index": 2, "factor": Decimal(1)}], "summary": [{"index": 3}]}
+        previous, notes = ["2025-02-06 10:00:00", "5.00", "2292.91", "货款"], 0
+        lines = [["接上页", "", "2292.91", ""], ["接上页", " ", "2,292.91", "\u3000"], ["", "承前页", "2292.91", "\t"], ["接上页", "", "2292.90", ""],
+                 ["接上页", "", "2292.91", "货款"], ["接上页", "5.00", "2292.91", ""], ["以上为 2025-02-06 交易", "", "", ""],
+                 ["以上为 2025-02-06 交易", " ", "", None], ["以上为 2025-02-06 交易", "", "", "货款"], ["以上为 2025-02-06 交易", "5.00", "2292.91", ""], ["", "", "", ""]]
+        with sr.reading(True):
+            for row in lines:
+                whole = bool(table_unseen_headings.carried_page(ti, row, candidates, previous) or table_unseen_headings.names_the_day_above(ti, row))
+                said = ti._footer_line(row, 1, candidates, [previous, row], 0, {}, ti._PageSums(), previous)
+                self.assertEqual(said == "note", whole or ti._says_nothing(row), row)
+                notes += whole
+        self.assertEqual(notes, 5)
+
     def test_units_are_read_as_before(self):
         whole = unit_captions._word.__wrapped__
         for version in (unit_statement_reading.VERSION, 2, 8):
@@ -102,16 +142,22 @@ class EarlyAnswers(unittest.TestCase):
                 typed = isinstance(cell, ti._WorkbookValue) and (cell.formula or cell.invalid_type)
                 self.assertEqual(bool(ti._cell_present(cell)), bool(typed or ti._text(cell)))
 
+    @unittest.skipIf(native.module is None, "only the Rust module fills the window")
     def test_a_clock_of_the_window_is_the_clock_of_the_cell(self):
-        texts = [text for text in words() if text]
-        lines = [[text] for text in texts[:200]]
-        alone = [ti._time(text) for text, in lines]
-        token = ti._WINDOW.set([{}, {}])
-        try:
-            ti._prime_window(lines, 0, {"trade_time": [{"index": 0}]})
-            self.assertEqual([ti._time(text) for text, in lines], alone)
-        finally:
-            ti._WINDOW.reset(token)
+        stamps = [f"{2000 + number}{mark}{number % 12 + 1:02}{mark}{number % 28 + 1:02}{clock}" for number in range(40)
+                  for mark, clock in (("-", ""), ("/", " 03:04:05"), ("-", " 23:59"), (".", ""), ("", ""))]
+        texts = [*stamps, "2026-02-30 03:04:05", "2026-13-01", *[text for text in words() if text][:200]]
+        ways = [{}, {"compact_dated_clock": True}, {"day_month": "dm"}]
+        for version in (True, 5, 12):
+            with sr.reading(version):
+                alone = [[ti._time(text, **way) for text in texts] for way in ways]
+                token = ti._WINDOW.set([{}, {}])
+                try:
+                    ti._prime_window([[text] for text in texts], 0, {"trade_time": [{"index": 0}]})
+                    self.assertGreater(len(ti._WINDOW.get()[0]), 50)
+                    self.assertEqual([[ti._time(text, **way) for text in texts] for way in ways], alone)
+                finally:
+                    ti._WINDOW.reset(token)
 
 
 if __name__ == "__main__":
