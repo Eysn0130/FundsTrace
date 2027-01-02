@@ -235,7 +235,7 @@ class _Playback:
 
     def _describe(self, selected, drawn):
         """What the drawing says beside its counts, read once for every record and account."""
-        from . import analytics
+        from . import analytics, counterparty_copies
         case_id, ids = self.body.case_id, [row["id"] for row in self.records]
         facts = {row["id"]: row["_fact"] for row in self.records}
         analytics.ledger_clocks(case_id, selected, orders=False)
@@ -248,6 +248,14 @@ class _Playback:
         self.postings = bool(source_ledger.selected_rows(case_id, canvas_id=self.body.canvas_id))
         self.tracked = [row["flow_id"] for row in db.q_raw(
             "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, self.body.canvas_id])]
+        # The dots main._graph sets for an open question, its own or that of another row its table follows: on the
+        # relation of a record, unless it bears the mark of a possible reversal, or on the subtotal it stands in.
+        questions = source_ledger.open_questions(case_id, self.tracked)
+        asked = {item["flow_id"] for item in questions}
+        marked = asked - {item["flow_id"] for item in questions if "marked" not in item}
+        asked |= source_ledger.following(case_id).intersection(map(str, self.tracked))
+        self.questions = asked - marked
+        self.dotted = self.anchors | asked | counterparty_copies.held_flows(case_id, self.tracked)
         self.undecided = defaultdict(set)
         if self.date_only.intersection(ids):
             for row in db.q_raw("""select m.flow_id,m.group_key from mirror_group_members m join mirror_groups g
@@ -474,7 +482,7 @@ class _View:
                     lines[line(single[0])].add(single[0], len(single), self._pending(single[0], alone))
                 for row in single:
                     # A move inside the account with no way stated always carries the dot that opens it.
-                    if row["_terminal_own"] == account and (row["_terminal_direction"] == "unknown" or str(row["id"]) in playback.anchors):
+                    if row["_terminal_own"] == account and (row["_terminal_direction"] == "unknown" or str(row["id"]) in playback.dotted):
                         marks[line(row)].append(str(row["id"]))
                         if shown["_terminal_kind"] is None:
                             lines[line(row)]  # counts nothing there, and stands to carry the dot
@@ -490,10 +498,14 @@ class _View:
         if lines:
             node["terminal_subtotals"] = [
                 {"kind": kind, "direction": way, "label": label, **lines[kind, way].transactions,
-                 **({"trace_anchors": sorted(marks[kind, way], key=int)} if marks[kind, way] else {}),
+                 **({"trace_anchors": self._dots(way, marks[kind, way])} if marks[kind, way] else {}),
                  **({"pair_members": sorted(waiting[kind, way], key=int)} if waiting[kind, way] else {})}
                 for (kind, way), label in counterparty.TERMINAL_LABELS.items() if (kind, way) in lines]
         return node
+
+    def _dots(self, way, marked):
+        """The records a subtotal's dot opens, a traced step nobody decided first (main._decorate_terminals)."""
+        return sorted(marked, key=lambda name: (way != "unknown" and name not in self.playback.anchors, int(name)))
 
     def _relation(self, pair, facts, reached):
         playback, tally, own, moved, counted_on = self.playback, _Tally(), [], [], set()
@@ -541,6 +553,8 @@ class _View:
             event_resolution.decorate_edge(edge, playback.events)
         if suspects := [str(flow_id) for flow_id in ids if str(flow_id) in playback.reversals]:
             edge["possible_reversal"] = {"count": len(suspects), "ids": suspects}
+        if asked := [str(flow_id) for flow_id in ids if str(flow_id) in playback.questions]:
+            edge["direction_question"] = {"count": len(asked), "ids": asked}
         return edge
 
 
