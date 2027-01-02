@@ -1052,6 +1052,7 @@ test('the analysis header reads no split before copied books are compared', asyn
   // The books wait again by the time the split is read: its own answer says so.
   const since = splitHarness(() => whole({ state: 'failed', confirmed: null, open: null })); await since.ready();
   assert.match(since.element('caseStats').textContent, /待重新核对/);
+  assert.equal(since.timers.filter(timer => timer.delay === 10000).length, 1, 'and is watched from then on');
 });
 
 test('a split that arrives late appears neither over another case, nor after A to B to A, nor over a newer reading', async () => {
@@ -1063,6 +1064,25 @@ test('a split that arrives late appears neither over another case, nor after A t
   await flush(); assert.equal(h.element('caseStats').textContent, shown);
   late[3].resolve(whole(open)); await flush();
   assert.match(h.element('caseStats').textContent, /已确认 1 笔 · 待认定 62 笔/);
+});
+
+test('the header is read again after a run in another state, and by itself once copied books are compared', async () => {
+  const doubled = { flows: 123, accounts: 3, analysis_revision: 'r1' }, certainty = { state: 'pending', confirmed: null, open: null };
+  let stats = { ...doubled }, status = { ledgers_unread: 'pending', analysis_revision: 'r1' };
+  const value = result(); value.analysis_revision = 'r1'; value.source_snapshot.certainty = certainty;
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : stats }), watches = () => h.timers.filter(timer => timer.delay === 10000);
+  const network = path => path.startsWith('/api/graph/ledgers-unread?') ? status : path === '/api/analysis/run' ? value : stats;
+  await h.ready(); assert.equal(watches().length, 0, 'a settled case is not watched');
+  await h.algorithms(['cycles']); h.network(network); stats = { ...doubled, certainty }; await h.run('run()'); await flush();
+  assert.match(h.element('caseStats').textContent, /待重新核对/);
+  assert.equal(watches().length, 1); await watches()[0].callback(); await flush();
+  assert.match(h.element('caseStats').textContent, /待重新核对/); assert.equal(watches().length, 2);
+  status = { ledgers_unread: null, analysis_revision: 'r1' }; stats = { ...doubled, flows: 62 };
+  await watches()[1].callback(); await flush();
+  assert.equal(h.element('caseStats').textContent, '流水 62 笔 · 3 个账户'); assert.equal(watches().length, 2, 'and no longer then');
+  stats = { ...doubled, certainty }; await h.run('showStats()'); const shown = watches().at(-1);
+  await h.select(2); const since = h.requests.filter(item => item.path.includes('ledgers-unread')).length; await shown.callback(); await flush();
+  assert.equal(h.requests.filter(item => item.path.includes('ledgers-unread')).length, since, 'a watch of the case left behind asks nothing');
 });
 
 test('existing algorithm results display one amount as currently decided and name open same-payment groups', async () => {

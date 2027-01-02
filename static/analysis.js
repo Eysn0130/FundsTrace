@@ -16,7 +16,7 @@ const sourceSummary = stats => {
     ...(state === 'settled' ? [] : ['待重新核对'])].join(' · ');
 };
 // A run keeps the state it was calculated in, in the words of the path search and the report.
-const unsettledNote = result => (result?.source_snapshot?.certainty?.state ?? 'settled') === 'settled' ? '' : '各份流水的比对没有完成，笔数和金额尚未确认。';
+const unsettledNote = result => certaintyState(result?.source_snapshot) === 'settled' ? '' : '各份流水的比对没有完成，笔数和金额尚未确认。';
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
 const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
 // Possible same payments a finding still counts apart; nothing when none is open.
@@ -280,10 +280,27 @@ async function showSplit(context, request, counted) {
     if (!current()) return;
     if (!stats?.certainty) throw new Error('统计格式不正确');
     currentStats = stats; showHeader(stats); syncResultScope();
+    watchLedgers(context, request);
   } catch (_) {
     if (!current()) return;
     showHeader(counted, ' · 待认定部分读取未完成'); $('#statsRetry').hidden = false;
   }
+}
+const certaintyState = stats => stats?.certainty?.state ?? 'settled';
+// While copied books are compared, or after that broke off, the header is read again once they stand otherwise. The canvas
+// watches its own graph alone, which an import on another page withdraws.
+function watchLedgers(context, request) {
+  if (certaintyState(currentStats) === 'settled') return;
+  setTimeout(async () => {
+    const current = () => isCurrentAnalysis(context) && request === statsRequest;
+    if (!current()) return;
+    let status;
+    try { status = await getJson(`/api/graph/ledgers-unread?case_id=${encodeURIComponent(context.caseId)}`); } catch (_) { /* The next turn asks again. */ }
+    if (!current()) return;
+    const state = status?.ledgers_unread ? status.ledgers_unread === 'pending' ? 'pending' : 'failed' : 'settled';
+    if (status && (state !== certaintyState(currentStats) || status.analysis_revision !== currentStats.analysis_revision)) void showStats();
+    else watchLedgers(context, request);
+  }, 10000);
 }
 async function showStats() {
   if (!caseId) return;
@@ -299,6 +316,7 @@ async function showStats() {
     shownEmpty = empty;
     syncResultScope();
     if (!stats.certainty && !empty) void showSplit(context, request, stats);
+    watchLedgers(context, request);
   } catch (error) {
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
     currentStats = null; $('#caseStats').textContent = '统计读取未完成'; $('#statsRetry').hidden = false; syncResultScope();
@@ -366,8 +384,9 @@ async function run() {
     if (narrowAnalysis?.matches && !$('#panel').hidden) showAnalysisConfig(null);
     publishAnalysisFeedback(feedback, 'success', '分析已完成，可在全案分析页面查看本次结果。');
     $('#resultScope').textContent = '';
-    // A run on newer data than the header shows means the header is the stale one: read it again before judging the result.
-    if (currentStats?.analysis_revision && result.analysis_revision && currentStats.analysis_revision !== result.analysis_revision) void showStats();
+    // A run on newer data than the header shows, or in another state, means the header is the stale one: read it again before judging the result.
+    if (currentStats?.analysis_revision && result.analysis_revision && (currentStats.analysis_revision !== result.analysis_revision
+      || certaintyState(currentStats) !== certaintyState(result.source_snapshot))) void showStats();
   } catch (error) {
     if (!current()) return;
     lastResults = lastRun = renderedResults = null; renderedAlgorithms = [];

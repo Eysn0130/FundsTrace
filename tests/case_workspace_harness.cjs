@@ -258,6 +258,43 @@ test('the case dialogs say where a count stands before copied books are compared
   }
 });
 
+test('a case dialog opened again shows no count as it stood before the case changed', async () => {
+  const pending = { state: 'pending', confirmed: null, open: null }, none = { state: 'settled', confirmed: { cnt: 123 }, open: { cnt: 0 } };
+  const open = { state: 'settled', confirmed: { cnt: 122 }, open: { cnt: 1 } }, refused = () => Promise.reject(new Error('synthetic'));
+  for (const before of [none, open]) {
+    const h = harness(); let now = { certainty: undefined, revision: 'r1' };
+    h.io('summary', () => ({ ...h.summary, ...now })); h.io('certainty', () => Promise.resolve(before));
+    await h.open(); assert.match(h.element('caseCounts').textContent, before === open ? /^流水 122 笔、待认定 1 笔 · / : /^流水 123 笔 · /);
+    await h.close(); now = { certainty: pending, revision: 'r1' }; h.io('certainty', refused);
+    await h.open(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔（待重新核对） · /);
+    await h.view('delete'); assert.match(h.element('caseDeleteScope').textContent, /^流水 123 笔（待重新核对）、/);
+  }
+  // An answer changes the open part alone: neither the number of rows nor the state tells, the revision does.
+  const h = harness(); let revision = 'r1';
+  h.io('summary', () => ({ ...h.summary, revision })); h.io('certainty', () => Promise.resolve(open));
+  await h.open(); await h.close(); revision = 'r2'; h.io('certainty', refused);
+  await h.open(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔 · /);
+});
+
+test('an open case dialog follows the comparison of copied books, also where an earlier reading arrives late', async () => {
+  const pending = { state: 'pending', confirmed: null, open: null }, open = { state: 'settled', confirmed: { cnt: 122 }, open: { cnt: 1 } };
+  const h = harness(); let certainty = pending;
+  h.io('summary', () => ({ ...h.summary, certainty })); h.io('certainty', () => Promise.resolve(pending));
+  await h.open(); assert.match(h.element('caseCounts').textContent, /待重新核对/);
+  certainty = undefined; h.io('certainty', () => new Promise(() => {}));
+  h.controller.refresh(); assert.match(h.element('caseCounts').textContent, /^流水 123 笔 · /);
+  // The open part is read again for the case as it is now.
+  const late = deferred(), other = harness(); let state = pending;
+  other.io('summary', () => ({ ...other.summary, certainty: state })); other.io('certainty', () => late.promise); await other.open();
+  state = undefined; other.io('certainty', () => Promise.resolve(open)); other.controller.refresh(); await flush();
+  assert.match(other.element('caseCounts').textContent, /^流水 122 笔、待认定 1 笔 · /);
+  late.resolve(pending); await flush();
+  assert.match(other.element('caseCounts').textContent, /^流水 122 笔、待认定 1 笔 · /);
+  // An answer that names no state does not hide the one the case itself has.
+  const silent = harness(); silent.io('summary', () => ({ ...silent.summary, certainty: pending })); silent.io('certainty', () => Promise.resolve(undefined));
+  await silent.open(); assert.match(silent.element('caseCounts').textContent, /待重新核对/);
+});
+
 test('a package without originals says how its original rows open again', async () => {
   for (const view of ['import', 'export']) {
     const h = harness(); await h.open(); await h.view(view);
