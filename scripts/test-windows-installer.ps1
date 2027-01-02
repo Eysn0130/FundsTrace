@@ -8,6 +8,8 @@ param(
     [string]$NextUnpacked,
     [string]$TrustedCertificateFixture,
     [switch]$PublishedInAppUpdate,
+    # The prior release updates itself to this candidate from the private HTTPS fixture, then the candidate to the next one.
+    [switch]$PrivateInAppUpdate,
     [switch]$FreshInstallOnly,
     [switch]$PreflightOnly,
     [string]$TestRun = $env:GITHUB_RUN_ID,
@@ -29,6 +31,9 @@ if (-not [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([Syst
 if ($FreshInstallOnly -and ($PublishedInAppUpdate -or $NextInstaller -or $NextUnpacked -or $TrustedCertificateFixture)) {
     throw 'Fresh installation cannot be combined with an update journey.'
 }
+if ($PrivateInAppUpdate -and ($PublishedInAppUpdate -or -not $CiTemporaryRoot -or -not $NextInstaller -or -not $NextUnpacked -or -not $TrustedCertificateFixture)) {
+    throw 'The private in-app update needs its own account, the next installer and the certificate fixture.'
+}
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 # Existing appId com.eysn.fundstrace, UUIDv5 in electron-builder's unchanged namespace.
@@ -44,7 +49,7 @@ $Report = [ordered]@{
     upgradeBaseline = $null; priorInstallerSha256 = $null; priorInstallerBytes = $null
     currentInstallerSha256 = $null; currentInstallerBytes = $null
     failureType = $null; failureId = $null; failedNativeStep = $null; nativeErrorCode = $null
-    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; failureReason = $null; nativeDiagnostic = $null; agentHostStarts = @(); agentHostStartsNote = $null
+    helperFailedCheck = $null; helperFailedStep = $null; helperFailureKind = $null; helperFailedLine = $null; failureReason = $null; nativeDiagnostic = $null; agentHostStarts = @(); agentHostStartsNote = $null
     checks = [ordered]@{
         upgradeBaseline = 'not-run'; ciFreshUser = 'not-run'; priorInstallerDigest = 'not-run'; priorInstalled = 'not-run'
         syntheticDataSeeded = 'not-run'; priorCaseDataWrittenByInstalledBackend = 'not-run'
@@ -508,7 +513,7 @@ try {
     $Report.currentInstallerBytes = (Get-Item -LiteralPath $InstallerPath).Length
     if ($TestRun -cnotmatch '\A[1-9][0-9]*\z' -or $TestAttempt -cnotmatch '\A[1-9][0-9]*\z' -or
         $TestCommit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing lifecycle run identity.' }
-    $Role = if ($FreshInstallOnly) { 'fresh-standard-user' } elseif ($CiTemporaryRoot) { 'standard-user' } else { 'main' }
+    $Role = if ($FreshInstallOnly) { 'fresh-standard-user' } elseif ($PrivateInAppUpdate) { 'update-user' } elseif ($CiTemporaryRoot) { 'standard-user' } else { 'main' }
     $Report.lifecycle = [ordered]@{
         testRun = $TestRun; testAttempt = $TestAttempt; testCommit = $TestCommit
         accountRole = $Role; targetSha256 = $Report.currentInstallerSha256
@@ -686,7 +691,7 @@ try {
         $PriorPresentationConfig = Join-Path $TemporaryRoot 'prior-presentation-baseline.json'
         @{ version=$Baseline.prior.version; preferences=($PreferenceJson | ConvertFrom-Json) } |
             ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $PriorPresentationConfig -Encoding utf8
-        $PriorReportRoot = if ($PublishedInAppUpdate) { Split-Path -Parent $ReportPath } else { $TemporaryRoot }
+        $PriorReportRoot = if ($PublishedInAppUpdate -or $PrivateInAppUpdate) { Split-Path -Parent $ReportPath } else { $TemporaryRoot }
         $PriorPresentationReport = Join-Path $PriorReportRoot 'native-prior-presentation-baseline.json'
         $PriorPresentation = (Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
@@ -732,7 +737,7 @@ try {
         $Report.priorUiPresentationBaseline = $PriorPresentationBaseline
         $Report.checks.priorUiPresentationBaseline = 'passed'
         $Stage = 'upgradedSameIdentity'
-    if ($PublishedInAppUpdate) {
+    if ($PublishedInAppUpdate -or $PrivateInAppUpdate) {
         $UpdateConfig = Join-Path $TemporaryRoot 'production-update.json'
         $UpdateSettings = Get-Content -Raw -LiteralPath (Join-Path $InstallRoot 'resources/app-update.yml')
         if ($UpdateSettings -cnotmatch '(?m)^provider: generic\s*$' -or
@@ -743,10 +748,16 @@ try {
         $CacheMatch = [regex]::Match($UpdateSettings, '(?m)^updaterCacheDirName: ([a-z0-9-]+)\s*$')
         if (-not $CacheMatch.Success) { throw 'Installed updater cache identity is missing.' }
         $Sha512 = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($InstallerPath)))
-        @{ currentVersion=$Baseline.prior.version; version=$CurrentVersion; installerSha256=$Report.currentInstallerSha256
+        $UpdateJourney = @{ currentVersion=$Baseline.prior.version; version=$CurrentVersion; installerSha256=$Report.currentInstallerSha256
             installerSha512=$Sha512; installerBytes=$Report.currentInstallerBytes; preferences=($PreferenceJson | ConvertFrom-Json)
-            cacheDirectoryName=$CacheMatch.Groups[1].Value } |
-            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $UpdateConfig -Encoding utf8
+            cacheDirectoryName=$CacheMatch.Groups[1].Value }
+        if ($PrivateInAppUpdate) {
+            $SharedCertificate = Get-Content -Raw -LiteralPath $TrustedCertificateFixture | ConvertFrom-Json
+            $UpdateJourney.privateFeed = Join-Path $TemporaryRoot 'private-feed.json'
+            @{ version=$CurrentVersion; installer=$InstallerPath; pfx=$SharedCertificate.pfx; passphrase=$SharedCertificate.passphrase } |
+                ConvertTo-Json | Set-Content -LiteralPath $UpdateJourney.privateFeed -Encoding utf8
+        }
+        $UpdateJourney | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $UpdateConfig -Encoding utf8
         $UpdateReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-production-update.json'
         $UpdateScreenshot = Join-Path (Split-Path -Parent $ReportPath) 'native-production-update.png'
         Assert-PriorCheckpoint $PriorPresentation.priorCheckpointSha256
@@ -965,7 +976,7 @@ public static class FundsTraceUpdateWindowState {
     $Report.checks.installedResourceIntegrity = 'passed'
     if (-not $FreshInstallOnly) {
         $Stage = 'upgradeFirstStartup'
-        if (-not $PublishedInAppUpdate) {
+        if (-not ($PublishedInAppUpdate -or $PrivateInAppUpdate)) {
             # NSIS must leave the prior bytes intact. Only the real new GUI may
             # create the current library and select its sole default case.
             Assert-PresentationPreferences
@@ -1163,12 +1174,20 @@ public static class FundsTraceUpdateWindowState {
     # Check this exact installation, never other Node processes. A query
     # failure, or a run that never saw a Host, is not evidence of cleanup.
     $AgentNodePath = (Join-Path $InstallRoot 'resources/harness-node/bin/node.exe').Replace('\','\\').Replace("'","\'")
-    function Get-InstalledAgentNodes {
-        Get-CimInstance Win32_Process -Filter "ExecutablePath='$AgentNodePath'" -Property ProcessId,ParentProcessId -ErrorAction Stop
+    # agent-guard.exe starts each Host and stays as its parent (desktop/agent-guard).
+    $AgentGuardPath = (Join-Path $InstallRoot 'resources/agent-guard.exe').Replace('/','\').Replace('\','\\').Replace("'","\'")
+    function Get-InstalledAgentProcesses {
+        Get-CimInstance Win32_Process -Filter "ExecutablePath='$AgentNodePath' OR ExecutablePath='$AgentGuardPath'" -Property ProcessId,ParentProcessId,Name -ErrorAction Stop
+    }
+    # The Hosts of this app: Node processes it started itself or through a guard of its own.
+    function Get-LiveAgentHosts([int]$AppId) {
+        $Processes = @(Get-InstalledAgentProcesses)
+        $Starters = @($AppId) + @($Processes | Where-Object { $_.Name -eq 'agent-guard.exe' -and $_.ParentProcessId -eq $AppId } | ForEach-Object { [int]$_.ProcessId })
+        $Processes | Where-Object { $_.Name -eq 'node.exe' -and [int]$_.ParentProcessId -in $Starters }
     }
     $Report.agentProcessChecks = [ordered]@{}
     function Start-AgentApp([string]$Label, [scriptblock]$Until, [int]$Seconds, [string]$Start) {
-        if (@(Get-InstalledAgentNodes).Count) { throw 'Agent process present before isolated start.' }
+        if (@(Get-InstalledAgentProcesses).Count) { throw 'Agent process present before isolated start.' }
         $ObservedHosts = 0
         $Watch = [Diagnostics.Stopwatch]::StartNew()
         $App = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); WorkingDirectory = $InstallRoot; UseShellExecute = $false; RedirectStandardOutput = $true })
@@ -1180,7 +1199,7 @@ public static class FundsTraceUpdateWindowState {
             }
             Write-Host ("{0}: {1:N1} s" -f $Label, $Watch.Elapsed.TotalSeconds)
             if ($App.HasExited -and -not (& $Until)) { throw 'The installed app ended before its Agent panel start was checked.' }
-            $ObservedHosts = @(Get-InstalledAgentNodes | Where-Object { $_.ParentProcessId -eq $App.Id }).Count
+            $ObservedHosts = @(Get-LiveAgentHosts $App.Id).Count
         } finally {
             $Deadline = [DateTime]::UtcNow.AddSeconds(60)
             while (-not $App.HasExited -and [DateTime]::UtcNow -lt $Deadline) {
@@ -1196,7 +1215,7 @@ public static class FundsTraceUpdateWindowState {
             if (-not $App.HasExited) { $script:TimedOutProcesses.Add($App); throw 'The installed app did not close after its Agent panel start.' }
             $ReleaseLimit = [DateTime]::UtcNow.AddSeconds(15)
             do {
-                $RemainingHosts = @(Get-InstalledAgentNodes).Count
+                $RemainingHosts = @(Get-InstalledAgentProcesses).Count
                 if ($RemainingHosts -eq 0) { break }
                 Start-Sleep -Milliseconds 500
             } while ([DateTime]::UtcNow -lt $ReleaseLimit)
@@ -1634,9 +1653,15 @@ except Exception:
             $Value = & $HelperField $Helper @('failedCheck')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,80}\z') { $Report.helperFailedCheck = $Value }
             $Value = & $HelperField $Helper @('failureDetail', 'step')
+            if (-not $Value -and $Report.helperFailedCheck -ceq 'installedReactWorkspaceOpened') { $Value = & $HelperField $Helper @('workspaceEntryStep') }
             if ($Value -cmatch '\A[a-z0-9-]{1,40}\z') { $Report.helperFailedStep = $Value }
             $Value = & $HelperField $Helper @('failure', 'kind')
             if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }
+            # The journey classifies its own failures and names the line of the assertion that failed.
+            $Value = & $HelperField $Helper @('failureDetail', 'kind')
+            if ($Value -cmatch '\A[A-Za-z0-9_]{1,40}\z') { $Report.helperFailureKind = $Value }
+            $Value = & $HelperField $Helper @('failureDetail', 'assertionLocation', 'line')
+            if ($Value -cmatch '\A[0-9]{1,6}\z') { $Report.helperFailedLine = $Value }
         } catch {
             if (-not $Report.helperFailedCheck) { $Report.helperFailedCheck = 'unreadable-helper-report' }
         }
@@ -1690,7 +1715,7 @@ except Exception:
     }
 }
 if ($Failed) {
-    $HelperNote = if ($Report.helperFailedCheck) { ", helper check $($Report.helperFailedCheck)$(if ($Report.helperFailedStep) { " step $($Report.helperFailedStep)" }) kind $($Report.helperFailureKind)" } else { '' }
+    $HelperNote = if ($Report.helperFailedCheck) { ", helper check $($Report.helperFailedCheck)$(if ($Report.helperFailedStep) { " step $($Report.helperFailedStep)" }) kind $($Report.helperFailureKind)$(if ($Report.helperFailedLine) { " at installed-graph-journey.cjs line $($Report.helperFailedLine)" })" } else { '' }
     [Console]::Error.WriteLine("Installer lifecycle failed at $($Report.failedCheck): $($Report.failureReason)$(if ($Report.nativeDiagnostic) { " [$($Report.nativeDiagnostic)]" })$HelperNote, native step $($Report.failedNativeStep), type $($Report.failureType), id $($Report.failureId), native error $($Report.nativeErrorCode).")
     exit 1
 }

@@ -30,11 +30,11 @@ def canvas(client, cid):
 def test_an_automatic_step_barred_by_another_ledger_keeps_its_dot(client, make_case):
     cid = make_case("SYN barred automatic step")
     imported(client, cid, statement(C, ("2026-06-01 08:00:00", E, "进", "1.00")), "c.csv", mark_own=True)
-    imported(client, cid, statement(A, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
-                                    ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
+    imported(client, cid, statement(A, ("2026-06-16 08:00:00", E, "出", "5.00"), ("2026-06-17 08:00:00", E, "进", "100.00"),
+                                    ("2026-06-17 08:30:00", B, "出", "100.00"), ("2026-06-18 08:00:00", E, "进", "5.00"), opening="5.00"),
              "a.csv", mark_own=True)
-    imported(client, cid, statement(B, ("2026-06-16 08:00:00", E, "进", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
-                                    ("2026-06-17 10:00:00", C, "出", "100.00"), ("2026-06-18 08:00:00", E, "出", "5.00")),
+    imported(client, cid, statement(B, ("2026-06-16 08:00:00", E, "出", "5.00"), ("2026-06-17 08:30:30", A, "进", "100.00"),
+                                    ("2026-06-17 10:00:00", C, "出", "100.00"), ("2026-06-18 08:00:00", E, "进", "5.00"), opening="5.00"),
              "b.csv", mark_own=True)
     rows = {key: int(value) for key, value in rows_by(client, cid).items()}
     to_c = rows[(B, C, "100.00")]

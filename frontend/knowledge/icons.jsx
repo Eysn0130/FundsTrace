@@ -301,6 +301,10 @@ export function DocSheetIcon({size = 21, className = '', ...rest}) {
   return <DocBadge label="XLS" size={size} className={className} rest={rest}/>
 }
 
+export function DocSlidesIcon({size = 21, className = '', ...rest}) {
+  return <DocBadge label="PPT" size={size} className={className} rest={rest}/>
+}
+
 export function DocMdIcon({size = 21, className = '', ...rest}) {
   return <DocBadge label="MD" size={size} className={className} rest={rest}/>
 }
@@ -326,7 +330,7 @@ export function DocHtmlIcon({size = 28, className = '', ...rest}) {
 }
 
 const fileIcons = {
-  pdf: DocPdfIcon, docx: DocWordIcon, xlsx: DocSheetIcon,
+  pdf: DocPdfIcon, docx: DocWordIcon, xlsx: DocSheetIcon, pptx: DocSlidesIcon,
   md: DocMdIcon, csv: DocCsvIcon,
   png: DocImageIcon, jpg: DocJpgIcon, jpeg: DocJpgIcon,
   txt: DocTxtIcon, html: DocHtmlIcon

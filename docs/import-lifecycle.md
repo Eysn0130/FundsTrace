@@ -74,13 +74,24 @@
 
 预览之后才入账的来源使更多原行留待核时，提交沿用既有规则：这些行不新增资金，随来源登记为待核，任务正常完成。重新核定只会比预览少入账，不会多入账。预览时尚未绑定案件的 legacy 会话和本规则之前生成的就绪会话没有摘要，无从得知预览当时历史留置了哪些原行。这类表格或反馈包会话提交时，只要本案已有任何已登记来源（含已撤回的），同样以 `preview_history_changed` 结束、零写入；重新预览一次后即可正常确认。案件尚无已登记来源时照常入账。PDF 会话不做案件历史核定，不在此列。
 
-摘要目前只覆盖历史留置原行与撤销配对这两类判定。来源范围重叠拒绝（`reject_historical_overlap`）仍在提交时直接报错，试用原行关联（`_trial_occurrence_links`）和卡账已有过账的支持链接（`_card_existing_postings`）仍按提交时的案件重新计算，`commit_rows` 对已有流水的去重（回执 `rows_dup`）也在写入时判定。这四项未纳入摘要。
+摘要目前只覆盖历史留置原行与撤销配对这两类判定。来源范围重叠（`reject_historical_overlap`）仍在提交时重算：单独上传的直接报错，压缩包和目录改为沿用已登记的流水（见「包内已导入过的文件」），试用原行关联（`_trial_occurrence_links`）和卡账已有过账的支持链接（`_card_existing_postings`）仍按提交时的案件重新计算，`commit_rows` 对已有流水的去重（回执 `rows_dup`）也在写入时判定。这四项未纳入摘要。
+
+## 包内已导入过的文件
+
+压缩包或目录里的某份文件与本案已导入的表格内容相同（按成员摘要比较，不看文件名；工作簿按工作表比较）时，不再拒绝整包，其余文件照常导入。xls、xlsx、csv、PDF 规则相同。
+
+- 相同的那份按原件物理行沿用已登记的流水，登记为重复，不新增资金（`evidence_resolution.registered_copies`）。本次读出的内容须与该来源登记时一致，且本方账号、户名与流水一致；占位编号、时间写法等原已允许的差别不影响。读法不同的，原先挂在没有写明本方账号的流水上的，以及银行反馈 39 列工作簿（包内与单独上传对本方户名的读法不同，F62），留待核，不新增也不改挂。单独导入时待核的行，随包再来仍待核。同一文件里与留待核的行写着同一笔（如末行重复打印）的其余行一起留待核，不另计一笔。同一个包原样再导、或包内文件换了名字再来，也按此沿用；39 列工作簿里重复打印的行例外，再导时待核。同一份文件以两个账号命名（同包或先后导入）只入账一份，后一份待核。
+- 沿用的是来源关系，不是丢弃：流水只要还有一个有效来源就保留。先单独导再导包、先导包再单独导，之后撤回其中任一次，结果相同。银行反馈 39 列工作簿除外：再来的那份各行待核，撤回先入账的那次后，须再导一次才补回。靠文件名认本方账号的文件，改名后放进包里会要求选定账号，选定前待核。单独那份先撤回、再导包的，按新文件入账。
+- 升级重读时，含同一份文件的各次导入一起换读法；换不了的保留原账并列入待核对，不把已入账的行改成待核。案件现在计入的任何一行，新读法若不再计入，同样保留整份原件的原账并列入待核对（`reread_loses_payments`），不自行撤下。比的是成员和原表行，不是笔数：别处多读出一笔，盖不住少掉的一笔。行还在，只是金额、方向或币种读得不同，属于更正，照常换用（`_prepare` 的 `fewer`、`_loses_a_row`）。
+- 回执与预览的 `table_summary.member_repeats` 列出成员路径、相同的已导入文件名、所在压缩包（单独或随目录导入的不写）及其成员路径，文件清单在重复条数后写明与哪份相同。整包都是已导入文件时新增 0 条。
 
 ## 选定清单
 
 一次选择的文件逐个处理，轮到之前服务端没有它的会话。为使中途停止不悄悄漏掉尚未轮到的文件，界面在读取第一个文件前先把整次选择（名称、相对路径、大小、修改时间、顺序、检材分组）经 `POST .../imports/selections` 登记到 `import_intake_entries`／`import_intake_files`，登记失败则不开始导入。每个文件预览返回后、提交之前，经 `POST .../selections/{entry_id}/sessions` 把导入会话绑定到清单条目（超限压缩包的各批一并绑定）；同一条目再次预览时，先前未提交的就绪会话随绑定作废。用户移除的条目经 `DELETE` 标记，不再列出。
 
 条目是否办结不另存，由所绑定会话的阶段推算：没有会话或全部停在就绪的为 `missing`；分批压缩包已有批次提交过（含正在重做）、其余批次仍停在就绪的为 `partial`，其余批次在导入记录里继续，重选整包时按新选择登记，原条目由用户移除；没有就绪批次而有会话正在提交的为 `working`；其余交给启动恢复或导入记录。`GET .../imports/selections` 返回本案未导完的条目。页面每进入一个案件检查一次（含同一窗口内换案）：有 `missing`／`partial` 条目就用现有 Toast 提示并自动打开导入面板，逐条列为失败项；若此时有别的导入面板开着（例如正在重开一个被中断的导入），则记为待提示，等该面板关闭、或它被换案撤掉后再次进入该案时提示并打开（面板打开期间的 Toast 会被挂起，画布绑定时还会被清掉）；清单读取失败同样记为待提示。只有真正提示过或确认没有未导完项的案件才不再检查。重新选择相对路径和大小相同的文件即沿用原条目、原检材分组和原顺序继续（修改时间相同者优先）；本窗口内被拒读或被跳过的文件重选时同样沿用原条目；移除则不再提示。未绑定到清单的预览不提交，提交前会先补绑。一次选择超过 1000 项时分段登记。清单不含文件字节和磁盘位置，随删案一并删除，不参与升级重读的快照与退回。
+
+A file that was read but not confirmed when the import was closed is not asked for again. Its session is still `ready` with the retained original, so its line opens on it when selected: the original is read again with the mapping, confirmed columns and answers kept so far, under a new ready revision, and nothing is submitted. Suggestions not yet confirmed belong to the earlier revision and are asked again, so they need the local models. Choosing the same file again replaces the line and discards that session. Only when the original or the preview is gone does the line say that nothing was booked and ask for the file. A second window on the case leaves these files to the first. The notice on entering the case counts the files going on, those waiting to be confirmed and those to be chosen again. An archive read as several batches continues in the import records as before.
 
 ### 暂存原文件与自动接着导
 
@@ -107,13 +118,15 @@ error／ready → 用原文件重新预览 → ready → 用户确认后再次�
 重启发现旧进程其余 parsing／importing（含自动重做再次中断）→ error(import_interrupted)
 ```
 
+第 103 代重读核对金额列与表内另起一行的单位声明。若新读法会少记原有流水，保留原记录与原回执，将有争议的金额列在待核部分。案件包不包含这次重读的原件及核对依据，尚有这类问题的案件须先核对原件才能导出。核对完成后可继续导出。
+
 第 15 代重读采用 `unit-statement-reading-v2`，在交易行区分业务说明和金额单位声明。旧回执按原记录保留，已准备的旧预览如会改变行处置或金额，须重新预览。已登记的原件按升级重读流程核对和退回。第 30 代采用 `unit-statement-reading-v3`，流水行里的备注、摘要不再影响单位，见[自动导入](automatic-import.md)。
 
 第 14 代重读支持独立的银行辅助 CSV（`funds-trace-table-source-auxiliary-v1`）。首行须完整匹配已登记的账户、客户、子账户、地址、电话或任务表头，列名不能重复，至少有一行数据。后续含交易表头时交回普通多表区解析。表头与辅助行分别保留原位置，错宽行单列待核。辅助记录不能产生流水，也不负责把身份关系绑定给交易。冻结的旧预览仍按原版本解释。案件包按成员、来源摘要、载体、用途和记录类型核验。
 
 普通导入写入时使用与升级重读相同的 DuckDB 临时缓冲预算，写入结束后恢复。明细回执从应用了冲正和非资金行排除的来源视图一次统计全案及本批行数，不为计数关联身份和显示别名。生成同笔结果时按来源分批读取日志，每次最多核对 2,048 个登记行号。若内存仍不足且没有提交回执，会话返回 `import_memory_limit`，写入回滚，用户可从仍保留的原件重新预览和提交。已提交的回执仍按完成流程处理。
 
-失败后另在数据目录 `logs/diagnostics.jsonl` 追加一条诊断记录，供事后定位原因。事件有：读表时原因不明的失败 `import_read_failed`（已知的格式错误不记）、提交后导入失败 `import_failed`、补发完成标记失败 `import_completion_report_failed`、撤回重核本方账户时读不出剩余来源 `withdraw_ledger_recheck_failed`（流水保持不变）、启动恢复标记的中断 `import_interrupted`、启动时排入重做的中断任务 `import_resumed`、v1 接口未预期的 500 `api_failed`、启动恢复本身失败 `startup_failed`，桌面 sidecar 未捕获的异常 `backend_stopped`（仅在数据库模块加载、数据目录已确定之后记录），恢复案件包时有行的来源声明与流水对手不同 `package_parties_noted`（只记行数和前 20 个行号），以及上次运行的进程崩溃 `process_crashed`：原生代码（例如数据库引擎）里的致命错误无法捕获，启动时用 `faulthandler` 把各线程的栈写到同目录的 `crash.txt`，下次启动只取崩溃线程转成一条记录（错误种类作错误码，只记各帧的模块名、函数名和行号；绝对路径只有位于本程序 `app` 包目录之下的帧才写模块名，相对路径（冻结构建可能这样记录）只认以 `app/` 或 `app\\` 开头的，不按当前目录解析，其余一律记为 `?`，用户自己名为 app 的目录也一样；Windows 冻结构建上的实际效果留到 0.2.1 发布时核对，与 F70 一并）后删除该文件；测试运行器或 `-X faulthandler` 已接管时不改动。`crash.txt` 是 faulthandler 的原样输出，带完整路径：程序崩溃后若再也没启动过，它会一直留在 `logs` 目录里。程序没有任何导出诊断或日志的功能，案件包也不含 `logs` 目录；需要支持时只提供 `diagnostics.jsonl`。每条只含 UTC 时间、事件名、白名单字段（32 位会话 ID、错误码、阶段、行数与行号、请求方法、`/api/` 下的路由模板）、异常类名，以及调用栈每帧的模块名、函数名和行号（含库和启动器帧；超过 16 帧时保留最外 4 帧和最内 12 帧，并记省略数），另沿原因链最多记 3 层同样内容。不记文件名或路径、异常消息、参数、原件内容、案件数据或令牌，可在用户同意后用于支持。单文件满 1 MiB 轮换为 `.1`，最多两份；写入失败不影响导入结果。
+失败后另在数据目录 `logs/diagnostics.jsonl` 追加一条诊断记录，供事后定位原因。事件有：读表时原因不明的失败 `import_read_failed`（已知的格式错误不记）、提交后导入失败 `import_failed`、补发完成标记失败 `import_completion_report_failed`、撤回重核本方账户时读不出剩余来源 `withdraw_ledger_recheck_failed`（流水保持不变）、启动恢复标记的中断 `import_interrupted`、启动时排入重做的中断任务 `import_resumed`、v1 接口未预期的 500 `api_failed`、启动恢复本身失败 `startup_failed`，桌面 sidecar 未捕获的异常 `backend_stopped`（仅在数据库模块加载、数据目录已确定之后记录），恢复案件包时有行的来源声明与流水对手不同 `package_parties_noted`（只记行数和前 20 个行号），每次预览完成后各读取器读了多少行 `import_rows_read`（字段 `rows_read` 只有固定的原因代码和行数，成功时也记），以及上次运行的进程崩溃 `process_crashed`：原生代码（例如数据库引擎）里的致命错误无法捕获，启动时用 `faulthandler` 把各线程的栈写到同目录的 `crash.txt`，下次启动只取崩溃线程转成一条记录（错误种类作错误码，只记各帧的模块名、函数名和行号；绝对路径只有位于本程序 `app` 包目录之下的帧才写模块名，相对路径（冻结构建可能这样记录）只认以 `app/` 或 `app\\` 开头的，不按当前目录解析，其余一律记为 `?`，用户自己名为 app 的目录也一样；Windows 冻结构建上的实际效果留到 0.2.1 发布时核对，与 F70 一并）后删除该文件；测试运行器或 `-X faulthandler` 已接管时不改动。`crash.txt` 是 faulthandler 的原样输出，带完整路径：程序崩溃后若再也没启动过，它会一直留在 `logs` 目录里。程序没有任何导出诊断或日志的功能，案件包也不含 `logs` 目录；需要支持时只提供 `diagnostics.jsonl`。每条只含 UTC 时间、事件名、白名单字段（32 位会话 ID、错误码、阶段、行数与行号、请求方法、`/api/` 下的路由模板）、异常类名，以及调用栈每帧的模块名、函数名和行号（含库和启动器帧；超过 16 帧时保留最外 4 帧和最内 12 帧，并记省略数），另沿原因链最多记 3 层同样内容。When the database engine ran out of memory, `memory` gives its budget and use at that moment, taken from its message, and the memory the computer still had; nothing else of the message is kept.不记文件名或路径、异常消息、参数、原件内容、案件数据或令牌，可在用户同意后用于支持。单文件满 1 MiB 轮换为 `.1`，最多两份；写入失败不影响导入结果。
 
 流水、批次、主账号、来源关联与回执在同一数据事务提交，但该事务内会话仍为 importing；数据提交返回后，才在同一写锁下用一个小事务改为 done。DuckDB 1.5.6 的合成复现中，WAL 将超过 `checkpoint_threshold` 时在提交内做 checkpoint；完成前其它连接可能已读到该事务，此时退出可能整笔丢失。因此不在数据事务里报完成。done 之前进度与导入记录不返回回执。完成标记本身失败时会话保持 importing、回执保留（不改为失败）。
 
@@ -155,6 +168,17 @@ v1 重新预览的 `reference_policy` 省略表示沿用当前选择，`null` �
 - 读取和核证使用同案原件的完整 SHA-256 和本次预览，响应为 `no-store`。成功重预览总会生成新修订。v1 重预览或提交可以传 `ready_revision` 作为前置条件，旧修订在新操作前被拒绝。已有确认步骤照常使用，模型提案不改变导入映射或触发入库。
 
 旧待提交会话可用原有重预览恢复核对。无法识别表区、样本覆盖不足或元数据超限时按真实可用范围给出结果。人工确认需要的外部声明仍由相应来源及授权人独立核实。
+
+### 单行收付方向的指定
+
+原件定不了方向的行，由用户在核对表或案件页的“收付待定”逐行指定。指定随导入请求保存（`_row_directions_v1`，按成员路径和原始行号），用留存原件按原来的映射和选择重新读一遍，在一个事务里接替原登记，批次号不变。画布上的行、同笔认定和主账号随原行走。画布已放有这份导入其余全部记录的，新计入的这一行一并上图；只挑了部分记录的画布不动。
+
+- 原件未留存、已撤回、正在重新入账、或要先按新版本重读的，不能指定，各有错误码（`row_direction_source_missing`、`row_direction_in_progress`、`row_direction_reread_first`）。
+- 所指定的行没有按所选方向读出时，整次不写入（`row_direction_unread`）。
+- 同一流水号的这一笔在这份文件的另一处已写明或指定了相反方向时，整次不写入（`row_direction_opposed`）；在另一份导入里则是 `row_direction_shared`。因另一份的指定而待核的行，也不能指定成相反方向。本行所在的表另有同一时刻、同额、方向相反的行（按流水号认的须同号），行数不少于另一处的，那些行才是另一处的那几笔，本行照常可以指定。后导入的一份用同一流水号写明相反方向的，那一行待核（`direction_answered_elsewhere`）。没有流水号时，同一时刻、同额、对方不矛盾、交易后余额相同的，也认作同一笔；有一份没写余额的，须写有时分秒。只写日期的，两份都要写有余额。
+- 升级重读和案件包都带着指定。写入中断的，下次启动按这次的指定重做，程序已更新的也一样；仍不能自动写入的标记中断，原登记不变。
+- 再次指定时，上一次指定留下的登记（原行记录、来源、会话和它那份原件）随新登记写入一起删除，只留首次读法和现行读法两份。全案原行记录超过案件包单个成员的上限（`PACKAGE_SAFE_RECORDS`）时只留现行的一份。对这些原行作过的同笔认定改指新登记里的同一原行。升级重读的快照里记着的登记不删，退回时要放回它们。
+- 代次 65 起，这类行的问题旁另记金额、币种、时间和本方账号（`row_direction_open`），供列出和以后交模型提问用。
 
 ### 未识别表头查阅与试算
 
@@ -201,6 +225,8 @@ G6 的 `/api/flows`、GET `/api/graph` 和 POST `/api/graph/view` 在支持只�
 
 初始化 schema／兼容迁移在同一事务完成，随后 checkpoint 成功才发布连接并接受任务；初始化失败关闭连接。启动恢复把回执已提交的旧进程 importing 会话补标 done，不重放。已提交（含自动提交，即会话保存了冻结的提交请求）、原件仍留存且案件仍在的中断任务，按维护者 2026-12-04 的决定（P6）在本次启动时用同一会话从留存原件自动重做一次：中断的那次尝试没有提交任何数据（流水、批次、来源关联和回执同一事务，中断时整笔回滚），重做仍整笔原子写入、失败不留半批，所以不会重复入账；这一保证来自中断尝试的回滚，不依赖去重，去重照常按现有规则判定。提交时冻结请求记下当时程序的代码身份和提交时间。代码身份由应用版本、应用源码摘要、支持的解析版本与关键读法版本算出；安装版没有源码，版本与源码摘要来自构建时写入后端的 `code-identity.json`（`scripts/build_desktop_backend.py`），源码运行时从源码树现算；读不到时视为与任何一次启动都不同。代码身份相同则照原冻结请求重做。不同（程序已更新或版本无法确认）则不运行旧请求：按当前版本，用上传路径本身把同一留存原件当作一次全新上传来预览，是否需要确认由上传路径的同一判断决定（含编号用途选择冲突等全部输入），预览在写锁外进行；只有这次全新上传本会自动提交、且方式与映射都与冻结请求一致时，才在写锁内复核案件仍在、会话仍是这次重做，再以新预览的状态提交。用户手动选择而新版自动预览不会得出的映射（含用户在原映射格确认的 2+1 列用途建议），经整列证明或三票一致自动采用而冻结的 2+1 列用途，以及试用、PDF、文件夹和账本范围的导入，都标为中断、等用户重新预览确认，零写入；同一版本的重做照冻结的列用途重放，不再问模型。提交时沿用冻结请求里用户当初的选择：自有账号 `self_accounts`、主账号标记 `mark_accounts`、检材分组 `material_group_id`，不取全新上传的默认值。这次预览建的会话在插入它的同一事务里标为重做探测（`_redo_probe_of`），不出现在导入记录；接管成功或放弃时删除探测会话，并把它的原件副本登记到 `import_file_gc`，提交后按登记删除文件、再删登记。覆盖的退出时机：（1）原件副本写入中或写完、会话尚未提交，普通上传与重做的预览相同：写入第一个字节前先提交一条带本次运行标识的 `import_upload_staging` 登记，插入会话的同一事务删除它，所以登记只在写入被打断时留下；下次启动只处理其他运行留下、且没有会话的登记，把残留副本（可能不完整）按当时内容算出摘要后登记进 `import_file_gc`，再按常规核对（无会话、无来源引用、摘要与 inode 一致）删除，副本已不存在时只删登记，本版本认不出的登记（如更新版本新增的后缀、不合格式的编号）原样保留、不处理，也不阻断启动；运行中由删案等触发的 `purge_deleted_case_uploads()` 只处理 `import_file_gc`，不会删到正在上传、尚无会话的副本。（2）探测会话已提交、接管之前；（3）接管事务之内；（4）接管提交之后、副本删除之前；（5）副本已删、登记未删。每种情况下一次启动后都不留下用户没有上传过的记录或未登记的副本，也没有资金写入；各时机都有真实结束进程（`os._exit`）的回归。启动时会对每个待删副本重新计算摘要，旧的删除留下的文件较多时启动会更久；桌面后端启动期间每 5 秒报告一次仍在启动，不会被当作卡住。重做预览期间占用唯一的预览名额，用户此时发起的预览会收到 409「正在自动完成上次中断的导入，请稍后再预览」；后续工作：F43 的预览队列合入后，重做改为排入该队列，用户的预览排队等待而不失败。多个中断任务由一个工作线程按提交时间依次重做，重复记录的归属与不中断时相同。重做在工作台页面及其首屏数据请求（`/`、`/api/cases`、`/api/stats`）都已返回后才开始预览或写入，其它请求（如轮询）不算，最长等 60 秒；桌面后端启动时声明窗口将加载工作台，窗口尚未请求页面时也等待；浏览器方式运行且没有页面请求时不等。这样首屏（桌面 120 秒门槛）不等待重做。写入阶段与普通导入一样独占写锁，这是已知限制：本机合成 10 万行 CSV（5.8 MB，测量时机器另有多组测试在跑）解析约 96 秒、不占写锁，写入阶段约 101 秒独占写锁，期间其它需要写锁的请求要等待，首屏之后打开的页面最坏约等一个写入阶段。重做的会话 `attempt` 加一，会话与导入记录带 `resumed_after_restart` 与 `resumed_notice`，完成时进度消息在原完成消息后加一句：同一版本为“该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账”，程序已更新为“该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账”；G6 与独立工作台各按案件只提示一次，导入记录与导入完成界面也显示这一句。重做再次中断时不再自动重做，标为中断错误；未提交的会话、原件已清理或案件已删除的任务也标为中断错误。这些任务仍须用户重新预览、核对后确认，才产生新尝试。`recover_interrupted()` 返回 `recovered`（标为中断）与 `resumed`（排入重做）两个计数，诊断记录分别为 `import_interrupted` 与 `import_resumed`。成功回执可重读，不重新导入。
 
+**磁盘不足**（`app/disk_space.py`）。数据所在磁盘剩余不足 128 MB 时，会读取原件或案件包并写入的请求（预览、确认导入、回答后重导、应用重读、恢复案件包，名单在 `_WRITES`）在接收内容之前就拒绝，返回 409 `disk_low`，写明没有写入；查询、认定、撤回和删除照常，已暂存的待导入文件也保留。写到中途磁盘才满的返回 507 `disk_full`，不说成原件或案件包有问题；导入整笔回滚，会话记为 `disk_full`。日志合并写到一半失败时，DuckDB 会停用整个连接，此后每个请求都返回 503 `database_stopped`，提示重新打开程序；已提交的数据留在日志里，重开时读回。剩余不足 128 MB 时不做定时合并。启动时自动重做中断导入和后台重读不受这道检查约束。
+
 G6 工作区重开时读取当前案件最近的中断／活动任务。中断任务恢复原件预览与上次提交的映射、补充账号和主账号选项，仍须用户确认；活动任务仅读取进度。普通待确认预览和其他错误可从「案件与导入 → 导入记录 → 在 G6 工作区查看」接续；跳转携带案件和原任务 ID，加载后消费任务参数。显式取消全部主账号的空选择不会被重新预览覆盖。切换案件或打开新导入会话后，旧恢复响应不再写入当前界面。
 
 ### 多文件队列与目录组
@@ -211,13 +237,13 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 只有明确分类的文件格式失败允许队列继续。legacy 预览错误保留原 `detail`，另以 `X-FundsTrace-Import-Error-Code` 和 `X-FundsTrace-Import-Failure-Kind` 响应头提供机器分类；未提供分类时默认为未知，不能仅凭 HTTP 400 或提示文字放行。服务层检查格式异常的完整原因链，被包装的内存、磁盘、数据库或其他未知异常不作为可跳过文件错误；OLE 容器和 BIFF 读取库对非工作簿字节（例如存成 .xls 的网页或文本）给出的格式异常属于文件格式失败。写入失败或网络结果不明时停止新调度，仍可按原任务核对状态，不自动重试提交。
 
-目录和 ZIP／RAR／7z 逐成员读取，成员按文件头选择读法（与单独上传同一规则，名称与内容不符时按内容读）。新上传的会话登记 `_member_isolation: archive-member-isolation-v1`：读不了的表格成员（空文件、损坏或伪装的工作簿、编码或结构损坏的文本表）保留原件、登记一条 `intake_member_unreadable` 记录，并在预览与回执的 `table_summary.member_failures` 中列出成员路径和原因，界面显示“未导入：成员＋原因”；原因用平白说法（文件损坏或不完整、需要密码、文字编码无法识别、无法确定各列的分隔方式、超出处理上限、没有找到可识别的流水表头等），读取器的原始提示作为 `detail` 附在下方，记录中保留原始原因。回执已列出的未导入成员在成员处置加载前也直接显示为未导入，不显示“成员处置待核对”。其余成员照常进入同一预览和同一批次。无后缀或格式尚未适配的成员（例如银联定长对账文件、PDF、图片）作为附件保留原件，同样列为未导入。损坏、截断或校验失败的内嵌压缩包，以及加密的内嵌压缩包（原因注明需要密码），在合并任何内容前整体校验一遍，列为未导入，其余成员照常导入。只有当整个上传的文件全部损坏、加密、为空或文字编码无法识别（系统元数据不计）时，才按文件失败拒收并在提示中列出这些成员和原因。格式尚未适配或读不出流水表头的有效文件（PDF、Word 函件、图片等）作为附件收下，不拒收；整个上传都是这类资料时，预览和回执的 `table_summary.documents_kept` 给出份数，界面显示“已收下 N 份资料，暂不能读取为流水”。分批时这项判断对整个上传只做一次：某一批只有元数据或读不了的成员时，照常登记为保留原件的批次，只要整个上传有一份可读或可收下的文件就不拒收。`__MACOSX/` 下的文件、`._*`、`.DS_Store`、`Thumbs.db` 不按表格读取，作为非业务附件保留，不算失败。路径穿越、重复路径、符号链接、成员数、单成员大小、累计展开量、嵌套深度和记录数上限仍拒绝整个上传；要求整包按旧规则解释的成员同样仍拒绝整包。顶层加密 ZIP 整包拒收并提示需要密码。没有该策略键的既有会话按原读取方式重预览和提交，不改写旧回执。已知限制：每份文件或成员的实际读法（`_reading`、`_member_readings`，带版本的标签）记在导入会话中并随提交回执返回（`reading`、`member_readings`），来源记录和案件包不另存；案件包导回后靠成员路径、摘要和工作表名称追溯。已知限制：大 7z 在选择读法、解析和写出批次时各解码一遍（每遍受 300 秒上限），复用同一遍解码的性能改进并入 F58。RAR／7z 的成员清单上限与分批上限一致（8192 个），超过时与 ZIP 一样提示成员数超限；内嵌压缩包在展开任何成员前先按剩余成员预算核对条目数。
+目录和 ZIP／RAR／7z 逐成员读取，成员按文件头选择读法（与单独上传同一规则，名称与内容不符时按内容读）。新上传的会话登记 `_member_isolation: archive-member-isolation-v1`：读不了的表格成员（空文件、损坏或伪装的工作簿、编码或结构损坏的文本表）保留原件、登记一条 `intake_member_unreadable` 记录，并在预览与回执的 `table_summary.member_failures` 中列出成员路径和原因，界面显示“未导入：成员＋原因”；原因用平白说法（文件损坏或不完整、需要密码、文字编码无法识别、无法确定各列的分隔方式、超出处理上限、没有找到可识别的流水表头等），读取器的原始提示作为 `detail` 附在下方，记录中保留原始原因。回执已列出的未导入成员在成员处置加载前也直接显示为未导入，不显示“成员处置待核对”。其余成员照常进入同一预览和同一批次。无后缀或格式尚未适配的成员（例如银联定长对账文件、图片）作为附件保留原件，同样列为未导入。文字型 PDF 按流水读取，没有流水表格的保留原件并写明原因，损坏或需要密码的同其他读不了的成员。损坏、截断或校验失败的内嵌压缩包，以及加密的内嵌压缩包（原因注明需要密码），在合并任何内容前整体校验一遍，列为未导入，其余成员照常导入。只有当整个上传的文件全部损坏、加密、为空或文字编码无法识别（系统元数据不计）时，才按文件失败拒收并在提示中列出这些成员和原因。格式尚未适配或读不出流水表头的有效文件（PDF、Word 函件、图片等）作为附件收下，不拒收；整个上传都是这类资料时，预览和回执的 `table_summary.documents_kept` 给出份数，界面显示“已收下 N 份资料，暂不能读取为流水”。分批时这项判断对整个上传只做一次：某一批只有元数据或读不了的成员时，照常登记为保留原件的批次，只要整个上传有一份可读或可收下的文件就不拒收。`__MACOSX/` 下的文件、`._*`、`.DS_Store`、`Thumbs.db` 不按表格读取，作为非业务附件保留，不算失败。路径穿越、重复路径、符号链接、成员数、单成员大小、累计展开量、嵌套深度和记录数上限仍拒绝整个上传；要求整包按旧规则解释的成员同样仍拒绝整包。顶层加密 ZIP 整包拒收并提示需要密码。没有该策略键的既有会话按原读取方式重预览和提交，不改写旧回执。已知限制：每份文件或成员的实际读法（`_reading`、`_member_readings`，带版本的标签）记在导入会话中并随提交回执返回（`reading`、`member_readings`），来源记录和案件包不另存；案件包导回后靠成员路径、摘要和工作表名称追溯。已知限制：大 7z 在选择读法、解析和写出批次时各解码一遍（每遍受 300 秒上限），复用同一遍解码的性能改进并入 F58。RAR／7z 的成员清单上限与分批上限一致（8192 个），超过时与 ZIP 一样提示成员数超限；内嵌压缩包在展开任何成员前先按剩余成员预算核对条目数。
 
 **成员显示名。** ZIP 成员名未带 UTF-8 标记时，Python 按 cp437 读出，GBK 写的中文名会显示成乱码。成员路径（`member_path`）是登记、回查和核证共用的身份键，始终保持读出的原样；预览与回执的 `table_summary.member_names` 另给 `{成员路径: 写入时的名称}`，只列两者不同的成员，界面的文件树、标题和悬停提示用它显示。显示名取法：有 Info-ZIP Unicode 路径扩展字段（0x7075）且其 CRC-32 与头部原始名字节一致的用该字段；否则把 cp437 读出的名称还原成原始字节，依次严格按 UTF-8、GB18030 解码，解得开就用，解不开就照原样显示。带 UTF-8 标记的成员、RAR、7z 照原样。
 
 成员数、累计展开量或记录数超过单次上限的 ZIP／RAR／7z 和目录组（v1 入口），按成员自动分批：按原顺序把整个顶层成员装入批次，每批成员数不超过 256、声明展开量不超过 512 MiB，并把这些成员的路径和字节原样写入一个新的 ZIP，作为普通上传登记为一个导入。每批沿用整份上传决定的读法版本（不按单批成员重新判断），并保持整份上传的跨成员币种规则：没有币种列的表格，只要同一上传的任一成员（不论在哪一批）写明或提到非人民币币种，就不按人民币默认；某批的默认被批外成员的说明扣住时，该批按整份上传的说明重读一次。每批会话的 `_upload_batch_v1` 记录原件名、SHA-256、大小、批序号、批总数、成员数、读法版本和整份上传中写明外币的成员路径（按原顺序），之后对该批的重新预览和提交都使用同一组说明；记录这些说明之前登记的批次保持原读法。批次名称为“原名（第 N 批，共 M 批）.zip”，该名称写入来源记录并随案件包导出导入；提交回执的 `batch` 记录原件名、原件 SHA-256、批序号和批总数。已知限制：案件包不含导入会话和回执，因此导出导入后只保留带序号和总批数的批次名称，不保留原件 SHA-256；各成员的路径与摘要随包保留，行级来源身份不受影响。原件 SHA-256 入包需要升级案件包格式，留待后续格式变更一并处理。每批是一次独立的原子导入：某批提交失败或被撤回不影响其他批，已提交的批不会因后续批失败而回滚。同一上传各批的合并显示和整组撤回属于界面后续工作，暂未提供。每批仍按现有全部上限解析；某批仍超出记录数时对半再分，单个成员独自超限的仍整份拒收。首个预览返回 `batch` 及其余各批的预览 `next_batches`，界面依次确认，不再上传。整次分批最多 8192 个成员、声明展开 4 GiB；任一批预览失败时撤销本次已登记的待确认导入并报告原因。原 ZIP／RAR／7z 的整包字节不另存，各批原件中的成员字节与原件一致。某一批的提交中断后，同一版本启动时照常按冻结请求（含整份上传的说明）重做；版本升级后，批次与手动映射、试用、PDF、文件夹一样不能当作一次全新上传重现，不写入任何数据，标为中断等用户处理。撤销已登记的批次时，各批原件在同一事务里登记到 import_file_gc 再由登记清理删除，中途停止不会留下未登记的文件。预览排在启动后的自动重做之后时，进度写明“正在自动完成上次中断的导入，完成后开始预览”。已知限制：这句提示只看自动重做是否占着预览槽位、本预览是否尚未放行；预览排在另一个预览之后、而重做恰好也在等待时，同样会显示这句。已知限制：提交回执里的 `reading`／`member_readings`（读法标签）与 `readings`（会话读法版本）暂时并存，后续统一。决定读法版本的成员清单按分批上限（8192 个成员、声明展开 4 GiB）而非单次读取上限列出，因此超过单次预算的混合上传（含 XLSX、PDF 等）各批仍按同一目录读法读取。导入对话框关闭或停止时尚未提交的批次显示“未提交（第 N 批，共 M 批），可在导入记录中继续”。界面选择的文件夹超过 1000 个文件或 300 MiB 时不再在界面拆成多次上传（那样会丢失整份上传的币种说明），而是提示压缩为 ZIP 后上传由服务端分批，或自行分成较小的文件夹分别导入；超过 256 MiB 的单个文件仍单独发送并照常被拒，不连累其他文件。单个表格超过 100 万行或 256 列的仍整份拒收，提示按工作表或时间段拆分；同一工作簿的多个工作表合计超限时暂不能按工作表自动拆分。
 
-普通文件和目录的首次预览共用一个进程内准入槽；已有预览或中断导入的重做占用时，后到的预览按到达先后排队等待，不再返回 `409 preview_busy`。升级后自动重读占用时例外：预览不排队，立即返回 409（见「升级后自动重读」）。排队时只持有框架已接收的请求暂存，不提前解析或复制归档；v1 请求在排队期间客户端断开（例如关闭导入窗口）即离开队列并返回 `499 preview_cancelled`，不影响排在后面的请求，界面照常显示识别中。
+普通文件和目录的首次预览共用一个进程内准入槽；已有预览或中断导入的重做占用时，后到的预览按到达先后排队等待，不再返回 `409 preview_busy`。升级后自动重读占用时例外：预览请它让出名额，15 秒内没让出才返回 409（见「升级后自动重读」）。排队时只持有框架已接收的请求暂存，不提前解析或复制归档；v1 请求在排队期间客户端断开（例如关闭导入窗口）即离开队列并返回 `499 preview_cancelled`，不影响排在后面的请求，界面照常显示识别中。
 
 首次预览可带请求头 `X-FundsTrace-Preview-Id`（32 位十六进制，由界面随机生成）。预览排队和运行期间，导入进度接口 `GET /api/v1/cases/{case_id}/imports/{preview_id}` 返回 `stage: "previewing"`，`done` 为已读取的表格行数（含表头；同一张表为识别分隔符等原因重读时只计最远读到的行，文件夹和压缩包逐成员累加），`total` 为 0 表示总数未知；只对同一案件可见。`percent`（0 至 99）是按字节估的已解释份额：压缩包按各成员解压后的大小、单文件按文件大小，已完成成员的字节加上当前成员按已解释行占比折算；尚不知大小时省略，预览返回之前不到 100，重试或核对再读一遍时也不回落。全部成员读完后 `message` 为“正在汇总”（核对、登记与汇总还在进行），之后若再读原件则回到识别中。从导入记录“继续导入”的重新预览（`POST .../imports/{import_id}/preview`）同样可带该请求头，按同一方式报进度。该 ID 不成为导入 ID，与已有导入同 ID 时进度接口仍只回答该导入；预览结束后该 ID 不再有进度。界面左侧文件树显示“识别中 · 百分比”（没有百分比时显示“已读 N 行”），右侧标题显示“正在识别与核对 · 百分比 · 已读 N 行”，读完后显示“正在汇总”。这只是进度，不改变预览耗时；性能改进另按 `docs/performance.md` 采样。大小核验、识别、解析、原件保存及登记在后台线程完成。直接使用框架已接收的可寻址上传文件；目录在校验成员路径和大小后，流式构造操作私有临时 ZIP，仍按一个关联组解析。框架在进入服务前已处理 multipart，该准入不是新的 HTTP 请求体限流。既有重新预览的事务路径不变。
 
@@ -227,11 +253,76 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 `source_available` 是廉价文件存在／类型提示，不是完整性认证。`recoverable` 表示错误状态下存在可尝试重新预览的注册文件；实际操作仍检查摘要和大小。文件缺失、篡改或已清理时重新上传，不凭恢复标志绕过核验。当前是一个服务进程与后台线程，没有跨进程任务队列。
 
+## Derived again after an update
+
+What is derived from a case (accounts, events, same-payment pairs) carries the versions of the rules that wrote it. A start of a program with newer rules derives the cases of older versions again (`app/case_derivation.py`).
+
+- **At opening:** the cases of up to 20,000 records, the smallest first, as long as they took no more than 60 seconds together. A case that ends in an error is recorded in the diagnostics log and waits like the others; it never keeps the program from opening.
+- **In the background:** every other case. It opens with the figures it had. The overview lists its files under 待重新核对, and the graph answers `ledgers_unread` with `pending`. The case is derived before the re-read below and before an interrupted import of the case is redone, each time after the user has nothing under way, and it gives way to the user's writes as the re-read does.
+- **One transaction for each case.** Stopped at any point, the case is as it was, and the next start takes it up again. Too little memory, or another error, leaves it readable and marked (`memory`, `failed`); the next start tries again. An import that a stop interrupted before its case was derived was not tried yet and stays with the next start.
+- **While a case waits,** whatever would recalculate it is refused as a whole (`case_waits`): an import, a withdrawal, an answer to a same-payment question. No figures of the case are handed out as a file or a text: the canvas and transaction exports, the analysis report, the source-share report, the paths on the canvas and the brief of an imported file are refused. New calculations are refused too: the analysis, its paths, and the source share of one account or of several. The assistant answers that the books are being checked, and the 2+1 asks nothing about the case. Marks, notes and canvases can be changed, and the case can be exported as a package. Marks on an account the new rules name otherwise move to it with the derivation.
+- **While the case is being derived** the work holds the memory lent for it (`db.memory_headroom`) and the writers' lock until it commits, half an hour on a very large case. No read waits for that (`app/pages_beside.py`). For a case whose reads would need that memory too (`upgrade_reread.large_write`), the totals, the first page of the transactions and the canvases are read just before, up to 64 MB together, and answered from there: one state, the earlier one, dropped with the commit and however else the work ends. The sources of a transaction and the lists of files, batches and canvases are read as they stand. Any other read of such a case, and after two seconds a read of any case that needs the writers' lock (the package export is one), answers 409 `case_waits`. Reads do not make the derivation give way. A canvas is saved beside it. Any other write of the user's makes it give way and is saved then; after 7 seconds, or after 2 in the last round, it is refused with the same answer, before anything of it is written, and the page keeps what was entered. The derivation still ends for it at its next point (a statement, or an item of a long calculation, `foreground.steps`), so that the write is saved when it is repeated. Imports, restores and the program's own writes wait. The derivation gives way at most five times (`RETRY_AFTER`), each time losing what that round had done, and the sixth round goes to its end. An open canvas and the transactions ask every 10 seconds and show the new figures once the revision is another. All this holds for a case above the 20,000 records of the opening. Work on a smaller one is over in seconds as a rule: whoever finds the lock taken by it waits, and gets the same answer only after a minute.
+- **The comparison of the books** that follows, as it follows a withdrawal or an answer about a payment, holds the same memory, and the writers' lock only for its last part, which a write waits for, on a small case for a minute at most. The totals and the transactions of a large case are answered in the same way meanwhile, until something else writes to the case. The canvas is read as it stands. An import compares the books itself before it ends, under its own guard: pages of a large case wait for an import as before, and for the re-read below.
+- **A new case** has its number cells looked for once, at the start after its first import. Its figures follow the present rules, so a large one waits for nothing while that is done in the background.
+
+`tests/test_case_waits.py` compares both ways on a data folder the released 0.1.17 wrote (`tests/fixtures/data-0.1.17.zip`, synthetic).
+
 ## 升级后自动重读（P5）
 
 维护者 2026-12-04 决定 P5：升级后，后台按新的解析与解释版本重读本机留存的原件，生成案件的新修订；原件和旧回执不动；提示“本次升级改了 N 笔”，可一键退回上一修订。实现在 `app/services/upgrade_reread.py`。
 
+**冲正与重付的核对。** 第 104 代增加独立的 `return-interval-v1`，只在核对过重印与冲正区间的原件上记录，不占用其他分支的金额正负号版本。旧预览如有差异，须重新核对后提交。单独上传或在压缩包中上传的表格，因严格配对重新解析时均须保留首次核对的读法标记。案件包恢复只保留已登记的结果和读法，不能冒充仍有原件可重读。
+
+**第 116 代的两端式冲正与重复导出。** `return-interval-v4` 保留前三版的重放入口。已配对的两行各记原件成员内的物理行号、对方行号和两端事实（`reversal_endpoints`），仍按非交易保留。另有本方账簿声明时记录核对所需的 `reversal_book`。确认和案件包恢复都核对原行、编号及双向配对。旧版已排除的行没有这些事实时，须核对留存原件才能把它用于其他文件。目录原件按原有流程逐份核对，普通原件满足自动重读条件才生成可一键退回的修订。后来出现可能对应同一冲正的另一笔，按原批次与原行补登记尚无独立记录的观察，原处置和旧回执不变。撤回竞争记录后重新核对。派生核对版本 v90 也在首次打开时复核以前拿遮蔽账号配成的跨文件冲正。已撤回的原批次只保留历史，不再提供冲正依据。恢复案件包不会恢复原文件。
+
+**第 117 代。** `return-interval-v5` 核对同一原表的顺序证据和账面余额之间可能漏掉的中间流水，保留旧版逐次重放。追加一份能否定旧配对的明细后，在原来源上恢复各自的观察并标出待核。撤回该份明细时按仍有效的证据重算。升级重读和一键返回必须保留原表、物理行和旧回执。
+
+**第 118 代。** `posting-identity-v26` 按原表各表区登记的本方账号列核对同一行的主账号和开户行。列名改成「本方账号」「交易账号」或「帐号」时，也要核对该列是不是实际记账的账号。不同银行或者不同户名的两笔不能仅因子账号和金额相同而合并。原件确证属于同一家银行的重复打印仍只计一次，保留每份原行。
+
+**第 119 代。** `table-structure-reading-v34` 按交易时刻所在列的实际精度判断冲正和再次付款。保留原来的业务时间、记账时间和交易时间各列。此前的登记仍按当时的版本重放；若重读会减少一笔旧账，先展示原依据和差异，核对后再应用。
+
+**第 120 代。** `unit-statement-reading-v8` 分别核对金额、余额和手续费的单位。原表标明「万元」，中途出现「金额单位：元」并同时标明余额单位、币种或页码时，后续金额不能直接沿用原倍率。保留原格，在单位确定前单独列为待核。外币声明按它指明的范围生效，三位数字币种代码按原格核对。旧登记仍可按原读法重放。重读会少记原有流水时，先保留原账和差异，不能自动冲掉原账。已预览的读取版本须为整数，未能证明口径相同的会话须重新预览。
+
+**第 121 代。** `return-interval-v6` 逐一核对原表上能辨认的时刻和同一表内的记账顺序。没有时区时，不指定时区。日期或分钟只能限定时间范围，不能当作准确到秒的时刻。分户有明确依据时分别核对，同一流水号在不同时段重复使用时逐段核对。追加手续费导致余额不符的，保留原冲正双方并标为待核。撤回后按仍在案的原件重新核对，旧版回执和原格均可复查。
+
+**第 122 代。** “币种说明”按原表所在列和前后表头确定范围。付款后的换行户名、开户行和备注不会给整表指定币种。同一段真正的外币标题与本行人民币相冲突时仍须待核。按 `unit-statement-reading-v9` 重读，旧登记保留原有解释和原格。
+
+**第 123 代。** `table-structure-reading-v35` 推断实收金额时逐账簿、逐币种核对毛额、手续费和余额变化。不能跨账簿拼接证明。代码说明仅用于它所解释的状态列。原表明写的撤销或失败不得被其他列的说明覆盖，扣费通知也不能代替交易结果。原件与旧版回执保留，重读仍须核对差异。
+
+按 `unit-statement-reading-v10` 重读币种标签旁边和下方的名称。“福林贸易公司”一类名称保留全称，不截去开头的币名再把余字读成不明币种。币种说明里的 CNH 与人民币按同一币种核对。另有外币或读不出的币种值仍待核。旧回执可查，可一键退回。
+
+`unit-statement-reading-v11` 不再把编号里的字母读作币种（`客户号KHR20001`）。原表自有币种列且本行写明币种时，含义不明的列或无表头的单元格不使该行待核。封面、账户名称或账号后缀真正写明的另一币种仍与该列相抵，照旧待核。旧回执按原版本重读，结果不变。
+
+按 `table-structure-reading-v36` 核对原表的记录状态和结果栏。原件明写撤销的行保留来源位置，按未成功处理；用本机加速读取时也按同一规则核对。
+
+同代的表格结构读法第 36 版还逐列核对明写的借贷标志，D 明写为借方时按支出读，未解释的 J 不借用别列的含义。本方归属和单位问题按原表头、账号、工作表和成员范围保留到实际受影响的每一行。换表或另一个文件的同名表不沿用前一答。核对第二本账时，这些问题未决的行不作旁证。
+
+金额正负号第 32 版按同一账本、币种和区段核对欠款方向。明写信用卡的账单只凭消费、还款等动作暂计时，账户方向仍待核；余额已证明的行不随首行的答案改变。可用余额和未说明性质的交易后金额不能证明记账余额。单行回答只定该行；明确选择整段的余额方向时，也只及余额可核的相关行。旧读法、原件和回执保留，换读法后可退回。
+
+**第 124 代。** `posting-identity-v27` 核对同时写明付款方和收款方的指令清单。同一表区中，收付双方、时刻、金额、币种和本笔编号一致，只有自动读入摘要的补充备注不同，且没有冲正等反证时，只计一笔，保留各行原文与位置。原行的卡号、户名、开户行、业务、方向、状态或另一个编号有冲突时，不凭同号合并。
+
+**第 125 代。** `posting-identity-v28` 对同一表区、不同文件和压缩包成员逐项核对两端式指令。原行即使另列本方账号、卡号或户名，也须核对收付双方各自的账号、卡号、户名和开户行。本方开户行和发卡行分开核对，多列状态保留各自的表头。两边都写明且有冲突的，不凭同号认作一笔。空格不作反证，也不能把两张不同的卡连成一笔。原行、原时刻的精度和旧版回执保留，重读后可一键退回上一修订。
+
+**第 126 代。** 表格结构第 37 版与金额正负号第 33 版按原表区分交易结果、冲正和手续费。冲正前有同额待定的另一笔时，先核对交易号、方向和余额，不能确定退的是哪一笔就保留各行并标待判。重读保留旧解释和原件，可一键退回。跨文件配对由案件按当前仍在的来源重算，打开旧案、撤回、重新加入或还原案件包时也会核对，不改写来源回执。
+
+同表的冲正配对会保留两行可核实的普通交易读法。先前第 36 版表格结构与第 32 版金额正负号的登记没有这项证据，只有仍可核验的原件、原登记请求和逐行记录一致时，才可补充独立的回读结果。案件包可携带已核验的回读结果；只有简短配对标记、缺少核验依据的旧案件包不能据此新造交易。原来的解释和回执保留。
+
+**第 127 代。** 金额正负号第 34 版核对写有“冲账”的相邻同额两笔。两次余额都按本笔金额同向变动时，收付标志相反本身不足以提示冲销。缺失的余额不作反证，另有原交易号等线索的继续核对。同代的表格结构第 38 版保留银行明细的摘要、独立附言和凭证号。桌面试读明确同时列出账面余额和可用余额时，须逐区核对原有角色和单位，只取账面余额。第 126 代的原有提示和回执可以查回，一键退回后仍按原读法显示。
+
+**第 128 代。** 金额正负号第 35 版在同一表区、同一币种内核对符号含义。另一本账的余额反驳这种写法时，不能据此把没有余额变动可核、也没写收付的无符号金额当作收入。各本账分别提问，不能沿用另一本账的答案或余额。表格结构第 39 版保留带明确时区的分钟时间及原有精度，比较时跨日也不补称原件写明了秒；“交易时间戳、本次交易时间”等写明交易时刻的列与“记账日期”并列时，取交易时刻，不再按记账日的零点入账；整行只有横线或写“查询无结果”的不算待核记录；带引号的单元格末尾有制表符的清单按逗号分列。回退仍按原版读取。
+
 **何时运行。** `REREAD_GENERATION` 是解释代次，注释逐代写明改了什么。凡改变已登记原件读法（解析器、profile 或解释规则）的 PR 必须把它加一（AGENTS.md、PR 模板）；为 0 时什么都不做。代次 1 是表格结构读法 `table-structure-reading-v1`（T1）。代次 2 是单元格读法 `cell-reading-v7`（T2，#165）与判重读法 `posting-identity-v6+unmapped-source-reference-v5`（S1）：普通单表与压缩包、目录来源都随回执记下判重读法，判重读法低于 v4 或未记的旧来源（H1 所说的旧来源）在这一代按现行判重重读。代次 3 是金额正负号读法 `amount-sign-reading-v2`（S0，#170，在 F44 之后合入，由合并加代次）：读本方账簿的表格与压缩包 profile（`table_import.SOURCE_LEDGER_PROFILES` 与直读 CSV）记下这一读法，没有记下的旧来源在这一代重读；压缩包只在读过这类成员时才记，成员全是专用版式的压缩包每升一代会多重读一次（结果不变时就地补标签）。代次 4 是判重读法 `posting-identity-v7+unmapped-source-reference-v5`（F77，97af85f 复核 H1）：已映射的交易流水号列里只写占位符（`-`、`—`、`/`、`\`、`N/A`、`No.`、`无`、`空`、`null`）等同无编号，导入判重、重叠守卫与同侧分析共用 `import_posting_overlap.is_placeholder` 一处判据；记下 v6 的来源在这一代重读，结果不变时就地补标签。代次 5 是在 S1 之后合入的 T3 与 S2b 读法：结构读法 `table-structure-reading-v2`（F75）、金额正负号读法 `amount-sign-reading-v3`（共用余额链）、余额读法 `balance-reading-v1`、余额含义 `balance-meaning-v3`、长数字读法 `xlsx-long-number-reading-v1`（F12）以及专用版式表的 `table_decoding`（F74）；记的是较早版本的来源在这一代重读（所以留存原件的 v1 来源在升级后按 v2 重读，重读时被替换的旧登记不参与 F75 的读法历史核对）。代次 6 是本方账号、卡号同类列读法 `identity-column-complement-v1`（I1，维护者 2026-12-10 裁定）：本方、本端、交易、查询与不带角色的账号／卡号按档逐行取值，统一 37 列银行查询反馈家族同样适用；这一读法只在表头含有它另读的列时记下（与余额、长数字读法一样按行用到才记，`_data_readings`），本代次之前导入的来源在这一代重读。代次 7 是同账本同刻重复行读法 `same-ledger-repeat-v1`（I7，协调者 2026-12-10 裁定）：同一来源文件同一本方账本同一记账时刻原格与规范字段逐一相同、余额净变动只够一行（解唯一）的重复行按保留行的重复写入，不进有效流水；这一读法只在折过行的来源上记下（`_data_readings`），本代次之前导入的来源在这一代重读，结果不变时就地补标签。代次 8 为表内计量说明读法 `unit-statement-reading-v1`（R1）。表格和压缩包来源随回执记下这项读法。升级重读原件时，普通叙述可解除整表误拦，无法唯一绑定的计量声明仍待核。已提交回执及其零金额尺度复核沿用原读法。代次 9 为币种解读版本 7，保留开户日期、余额恰好对齐交易列时的账户币种说明。第 6、7、8 代留存来源都按第 9 代检查。代次 10 为表格结构读法 `table-structure-reading-v3`。普通本方流水表区按 `app/table_mapping.py` 的 `ORDINARY_ROLES` 整格词表，核对有交易时间和金额的原行后，补认明确的收支方向、本方账号或卡号、对方账号和双方户名。先划分表区，再按各区的原列位置读金额和余额。新词遇到同用途竞争、空列或内容不符时不补，查询条件、账卡混合列及与产品号并列的核算账号不据此采用。已有对应列时，另一列同用途的明确值只用于逐行核对。值冲突的行留待核，空格不据此回填。旧版来源仍按当时的表头职责回查，旧预览若会改变入账事实须重新预览。重读不会改写旧回执，整份原件转待核且不能自动提交时保留原账，待按原件重新预览、确认。重读后已入账的行可能转为待核（如两列第 1 档本方号码不同），也可能补入原先缺身份的行；预览映射因此改变的原件转人工核对、流水不变；整次重读可一键退回（维护者经协调方 12-10 裁定接受）。代次 11 为同账本同刻重复行读法 `same-ledger-repeat-v2`，按原件时间精度核对表区首尾和组前后的余额证据。保留 v1 来源与案件包回读，升级时重读留存原件，原回执不改。余额、余额含义、长数字、本方同类列与 `table_decoding` 只在来源的行用到时才记，按 profile 推不出来：`upgrade_reread.read_otherwise` 只要求记下的这几项是现行版本（未记也算现行），其余读法仍要求与 `current_readings` 一致，因此这类来源不会每代多重读一次。`current_readings` 与写入（`table_import.source_readings`）用同一判据：结构读法看 profile，单元格读法与判重读法对 `importer.reading_profiles("posting_identity")` 的 profile 都记（提交时总会读取编号成员；没有可比行的提交按“读过、无成员”记），所以重读后的来源读法与现行一致，不会再次判为过期。已知差异：试用表与确认表区的会话不按结构读法读，`current_readings` 只按 profile 判断，这类来源每升一代会多重读一次（结果不变时按“无变化”就地补标签、不建修订）。同样，`.rar`／`.7z` 压缩包的会话后缀未归一，`current_readings` 按 profile 判断，这类来源每升一代多重读一次；压缩包里没有可比成员、却被金额正负号读法判为应记的来源，也会多一次结果不变的重读（97af85f 复核低项，均只多读一次、不建修订）。`READINGS_PINNED` 把每个代次和当时的读法钉在一起：`importer.SOURCE_READINGS`（来源随自己记下的读法及其版本）、每个解析 profile 现在记下哪些读法，以及程序另外携带的读法版本（profile 清单、时间、币种、重叠身份、表格契约、正负号声明）；读法改了却没加代次，`tests/test_upgrade_reread.py` 就失败。
+
+**第 109 代的金额列与冲正说明。** 表头紧上方单独一格写明“金额：万元”“交易金额：千元”等，表内又只有一列对应的交易金额时，按声明换算，只换算这列。不得据此换算余额。单位冲突、无法绑定到原列或只有“万元”而未写明所指时，仍留待核对。摘要、备注中明确否认冲正的用语（如“不是冲正”）不能让两笔真实流水消失。同一格另有肯定的撤销说明时，须单独核对。新读法记为 `table-structure-reading-v29`，原回执保留原版本。
+
+**第 108 代的表头、收付方向与同笔核对。** 本代合并表区识别（`table-structure-reading-v28`）、金额方向（`amount-sign-reading-v31`）及同笔识别（`posting-identity-v25`），保留第 106 代的单位核对和第 107 代的冲正区间复核。旧版回执仍按各自记载的版本重放。重读会把已计入的行改为待核时，先列出原件，沿用原账供核对。已完成的重读可按下文退回上一版。
+
+- 只凭余额推得方向、但未识别列的收付用语一直与之相反时，该账留待核对。全文件只写 D，既无 J、C，也无余额时，按既有约定暂作借方计入，整表提出一次核对，不能当作方向已证实。
+- 对欠款账和企业间往来账，不再仅凭余额差或金额正负反转方向。信用卡账与企业自己的银行存款账按各自的原件证据判断。详见[自动导入](automatic-import.md)。
+
+**第 107 代的区间复核。** 冲正后是否再次付款，要按原件实际写出的时间精度核对同一账、同一币种的所有可能交易。同一表头内的流水也要核对。只写到分钟的区间终点，不能排除这个分钟内另一笔支出。只有确实晚于区间的交易，才按区间外另计。旧账重读若会少记一笔，保留原账并提示核对，将无法证实的原行单独列入待核金额，仍有依据的行继续列为已确认。
+
+**第 106 代的表外单位。** 表头上方写明“单位：元”，能终止上一表区的倍率，不能替本行缺失的单位填值，也不能替币种有疑问的账户指定人民币。原金额、币种和单位列各自保留，按原件核对。`statement-evidence-v1` 的原始回执保留旧读法，`statement-evidence-v2` 记录此次修正。重读改变了入账结果时，可一键退回旧回执和原账，未改变结果时不产生多余的回退点。
 
 **第 19 代的同一原行重复支持。** 判重读法 v8 核对结构读法 v1 至 v3 已登记的本机原件。同一成员路径、内容摘要和物理行的重复导入仍只计一笔。新读出的名称、银行、余额或摘要若仅填补旧空白，重复来源保留原格，挂接时沿用原流水的已采事实。`table_structure_basis.duplicate_support` 记下先前读法、本次未采用的字段及本次观察的摘要值。没有可核实的本机原件、已有非空值冲突、手工另指无据列或本方、交易号、交易时间及原时区不一致时，不能据此挂接。撤回旧批次后，仍有效的重复来源可继续支持该笔。扩充导出中仅因新读法而显出差异的重叠行待核，不重复累计。
 
@@ -245,7 +336,7 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 同一摘要列一份已采用、另一份保留原格时，换行格式、载体或摘要列名变化不能据此新增付款。除摘要外的规范事实及本方身份一致时，逐行核对未采用一侧唯一可选的摘要列。只有一列符合且原格内容与已采用的摘要相同，才能按这种读法留待核对。多列竞争、原值不同或其他用途的列不据此推定。待核行不挂接为重复来源，旧摘要保留原样。缺少早期原件时，后选的摘要不能单独证明多出一笔。
 
-编号仍按 B1 和 F77 比较。只有一侧提供实际编号，或两边编号写法可能相同且无法排除同笔时，分别入账并留给用户核对。两侧都缺号时，空白和占位符仍按同一种缺号处理。同侧策略 `same-side-pending-v10` 按有效来源的列映射、账面事实和已登记的编号格重建待核对，限一侧采用可选摘要、另一侧未映射摘要。两个不同的非空摘要不因此成为待核对。用户确认同笔后才折计，撤回后按仍有效的原行重算。案件包沿用原格式，恢复时重新核对上述依据。
+编号仍按 B1 和 F77 比较。只有一侧提供实际编号，或两边编号写法可能相同且无法排除同笔时，分别入账并留给用户核对。两侧都缺号时，空白和占位符仍按同一种缺号处理。同侧策略 `same-side-pending-v11` 按有效来源的列映射、账面事实和已登记的编号格重建待核对，限一侧采用可选摘要、另一侧未映射摘要。两个不同的非空摘要不因此成为待核对。用户确认同笔后才折计，撤回后按仍有效的原行重算。案件包沿用原格式，恢复时重新核对上述依据。
 
 第 20 代将整列名「交易唯一编码」纳入本笔签发编号。若旧版未登记这个编号，仍可从本机留存的原件回读，原回执不变。旧包既无原件又无该列编号证据时，沿用 B1 缺号口径。在其余事实相同且只有新文件提供编号的情况下，按原行分别计入，标为可能同笔待核。
 
@@ -253,7 +344,19 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 同案中，完全相同的原件在新旧版本分别登记时，新副本可能仍引用旧版拆分的流水。重读按文件摘要与字节数一同核对这些登记，每份独立核验其映射和提交条件。人工选定的物理列保留待核。缺件时暂缓同组重读，文件恢复后补办。若准备期间登记发生变化，写入前重新安排核对。撤回一份登记后，仍受旧读法影响的副本保留重读任务。其他原件继续支持的流水仍计入金额。
 
+**第 56 代按原件比是不是同一批。** 判重按 `posting-identity-v14`：同一账号下多张卡、多个户名各列一遍的，整段或零散再列一遍的，以及先导入时有一列没认出、采用后再导入副本的，都只计一份；先前全部扣住的，放出一份计入。证明不了的照常计入并列入同侧待核。旧案冷开重读后数目随之更正，原行仍可回查，可一键退回。规则见下文“互为副本的行”。
+
 **第 48 代的合计行与本方账号。** 普通表格按 `table-structure-reading-v13` 认读：「7月份合计」「2026年7月收入合计」「第1页小计」「合计(3笔)」等写明所计期间、页次、笔数的合计行，与「合计」同样看余额和各行之和，不再当流水入账（F87）；本方账号、卡号列在每一条流水行里都空着或只写占位的，用表头上方、工作表名或文件名写明的唯一账号，整张表照常计入（F88）。本方账号写在竖向合并单元格里的，合并范围内每行都是这个账号；上下几段对账单各用自己段首写明的账号，不带到下一段（F89）；「转账合计」这类带类别的小计，余额没动且金额等于各行之和的不计入，拿不准的计入并出题（F90）。规则见 `docs/automatic-import.md`。旧案重读后可一键退回，旧版读法照旧重放。
+
+**第 57 代的抬头币种。** 普通表格表头上方、表尾和续页抬头写明的外币，标签中间夹空白（「币　种：美元」）或写在本方账号后面（「账号：6222… USD」）的都认得（`unit-statement-reading-v4`，见[自动导入](automatic-import.md)）。旧读法把这些表的空白币种格或没有币种栏的行当作人民币入账，重读时改按写明的外币计入；没有币种栏的表照常计入、币种留空，空白币种格待核，都登记 `currency_question` 待裁决，可一键退回。币种列整列只写 01 或 001 的由待核改为按人民币计。表外单独一行“备注：美元账户”与“美元账户交易明细”一样照计、币种待定；表外说明只要点明外币账户（“美元收款账户”“账户为美元”“美元卡”）都这样办，只写银行可办外币业务的（“本行支持外币账户”“可结汇”）不算；流水自己的备注列不作币种依据。每张工作表的每种外币在第一笔照计的行上登记一道币种题，计入待认定组数与导出说明。
+
+**第 57 代的银行系统导出写法。** 普通表格按 `table-structure-reading-v15` 认读（F91，见[自动导入](automatic-import.md)）：金额只写在「原币金额」列的、时间写作 `2020-01-02-03.04.05.123456` 的、币种写 001 的、交易状态写 I 或 A 而原件没有说明的、收付标志写 I 和 O 的、可疑交易报告表收付标志写 01 和 02 的、付款账户账号和收款账户账号列、日期后多一个点或时刻读不出的，此前待核或整份没读，重读时补计；整份没读过的按既有规则列入待核对，由用户确认后再入账。可一键退回。
+
+**第 57 代的小表整份漏计。** 普通表格按 `table-structure-reading-v15` 认读（F86，见[自动导入](automatic-import.md)）：最后一行行尾空格被截、收支分列表的本方账号写作「客户帐号」、两列同名时间分别写到分和秒的，此前整份或大部分不计入，重读时补计（末行只是余额接不上或丢了状态列的，也计入并出题）；重读后列的对应与当初提交的不同的（当初一列也没认出的都属这种），按既有规则列入待核对，由用户确认后再入账。原来按「末行缺格 TAB」（`funds-trace-table-short-tab-prefix-v1`）办理的来源，只有末行没有计入，重读时补上末行。可一键退回。
+
+**第 57 代的近义表头。** 普通表格按 `table-structure-reading-v15` 认读（F93）：业务日期时间、账面数额、成对的存入数额与取出数额等写明是交易时间或金额的近义说法，同一行没有别的列认作这一项时直接按规则认出；至少写明时间、金额、账号三类中两类而所缺一类用了陌生写法的流水表，不再整份读不出，而是打开表头、把那一列留在原映射位置出题，定下来之前一行不计入。旧案冷开重读后前一种补计，已计入的行金额和方向不变；表里有“核算账号”等本方列、此前改用表头上方账号的行，本方改为该列的号码。可一键退回；后一种此前整份没有入账，须重新导入原件。v14 及更早的来源照旧重放。规则见 `docs/automatic-import.md`。
+
+**第 57 代把币种还给原币金额。** `table-structure-reading-v15`（F92）：表里既有“原币金额”又有“币种”时，这个币种只说明原币金额，不套到同一行的变动金额、本次发生额、出入账金额、交易金额、发生额或收入、支出列。两个金额相等的行照旧。不等的按每个本方账户自己的余额判断，一个账户不替另一个作证，重复打印的表头不断开：余额按本列变动的，记本列金额和账户币种，原币金额与币种留在记录里；按原币金额变动的，记原币金额和它的币种；证明不了的，也记原币金额和它的币种，并留一道币种题。方向始终以本列和收付标志为准，原币金额的正负号不改方向。账户币种依次取原表写明的账户币种、两个金额相等各行的币种，都没有时按人民币；与原行矛盾，或表内表外另有外币迹象时不按人民币。合计行不参加证明；账号写在表头上方或段标题里的，各段分开。原币金额写了却读不出、余额又证明不了的列待核；空着而币种是外币的，按人民币计入并出题。列名或本格写明人民币的，按写明的；本格只有“¥”而表里提到日元的，不当人民币。“交易币种”与“交易金额”名字对得上的不在此列，原币金额整列没有填写的也不在此列。“折人民币金额”“本币金额”作唯一金额列名时仍不认读，列待核。旧会话按原读法重放。 单位列（金额单位）说明的是本行自己的金额，余额也按各自的单位核；它不套到原币金额，只有换算后两个金额相等时才当同一个数。记账的是原币金额而它的单位没有写明的，待核。
 
 **第 36 代的“是否成功”代码。** 金额正负号按 `amount-sign-reading-v10` 认读：问“是否成功”的列以 1 或 01 表示成功时，写 2 或 02 的行是未成功，不计入，余额证明动了账的除外；整列只有 2 或 02 的，余额证明没有动账的不计入，其余照计，余额证不了的并出题。同一笔扣款连日重试、每次都记一行的，不再重复计入付款。旧案冷开重读后撤下这些行，可一键退回。规则见[自动导入](automatic-import.md)。
 
@@ -273,11 +376,82 @@ G6 普通文件选择支持多选，逐个执行上传、预览及首次自动�
 
 **第 27 代的冲正依据。** 按 `amount-sign-reading-v5` 认读：摘要、备注、交易类型或冲正标志列写明冲正、撤销、冲销、抹账的行才是冲正，与它冲掉的原交易都不计入；没写的一律照常计入，流水号相同、负号、余额一去一回都不作数，退汇、退款、退货同样照计；同一账号下的不同子账号各算一本账（见[金额读法](automatic-import.md#冲正的统一识别与标记f69)）。同一份原件的一行已按冲正对排除的，换一种读法再导入也不补计这一行，记 `conflicting_field` 待核。旧案冷开重读后，原来多排除的补计，可一键退回。
 
+**第 77 代的副本对方。** 副本另存它自己写的对方（`counterparty_copies`），一笔的对方可取自任何仍有效的副本。方向、金额、笔数不变。同一代按 `amount-sign-reading-v23` 认读：收款常对半转走的账里像是退回的一行，或付款与退回之间夹着查询失败答复的一行，按余额变动的方向计入并出题；只答复“没有查到”的行不再当作可能漏掉的付款；余额与标志相反的行可由用户指定方向。两份文件把同一笔印成一收一付的只计一次，以按余额计入的那一份为准，另一份那一行待核。可一键退回。
+
+**Generation 77, heading without an amount column.** By `table-structure-reading-v21`, a table that is not read because it names no amount column no longer keeps its recognized heading row as a record. It was counted among the saved records and the rows to be checked: five rows of data gave 已保存 6 条记录 and 待核对 6 行. Rows above that heading are kept as before, and so is a heading row that also writes a number or an amount. What the heading says of the currency still holds for the other tables of the file. No payment, amount or direction changes. When an old case is read again, only these counts change.
+
+**第 77 代的数据库空值。** 按 `table-structure-reading-v21` 认读：数据库导出的文件用 `\N` 表示空字段。整格只写 `\N` 的按空白格读，不当作账号、户名、流水号、币种或状态；原件上的字样照旧保留在原行里。只写 `N`、`\n` 或夹在别的字里的不算。图上不再出现名为 `\N` 的账户，判重和同笔也不再把它当作写明的对方。旧案重读后更正，可一键退回。
+
+**第 77 代的冲正原交易。** 按 `amount-sign-reading-v23` 认读：写明冲正、所写编号对不上任何一行的，按时刻取它之前最近、余额接得上的那笔同一对方同额付款，不按表里的位置（见 [automatic-import.md](automatic-import.md)）。重读后，原来照计的冲正与原交易两行都不计；原来配错的改配。付款没有编号而余额接不上的，不与写了编号的冲正配对，两条照计并标待判；冲正写明对方却按余额配走没写对方的付款时，旁边付给该对方的同额付款标待判。
+
+**第 128 代的不动余额（`posting-identity-v29`）。** 余额栏在钱动时始终不变的文件，与另一份文件比时这一栏当作空白（见[资金口径](money-contract.md)）。以前两边余额不同，每一笔都计两次，也不问；重读后能证明是同一笔的只计一次，证明不了的照计并待核。可一键退回。
+
+**Generation 88, money and directions that were passed over (`table-structure-reading-v24`, `import-balance-proof-v3`).** A ledger with 存入金额 beside 转出金额 formerly counted one side and took the rows of the other for zero amounts without a word. The reread adds the other side by itself where the user chose no column, a new upload would import on its own, its columns are the old ones and the missing side, and every row counted before is counted again with exactly the same transaction: rows are only added. Anything else is listed for the user under a reason of its own (`reread_one_side_missing`: the old totals lack money in or money out; `reread_zero_rows_wait`: rows once passed over as zero write a figure nobody has read), and there **the old, one-sided sum stays counted until the user imports the original again**. A table that writes D and J is corrected by the reread: D is 贷 and J 借, and all its rows wait where a balance says otherwise. An archive large enough to be imported in batches is never reread by itself: there D stays money out until the user imports it again, and the original is listed. A column that only its balances made the amount is not replayed: the original waits for the user with its earlier rows still counted, because the new rule may refuse it. The previous version stays and can be returned to with one click.
+
+**Generation 88, clocks, own accounts and the other party (`table-structure-reading-v25`).** After a reread a row whose clock was held or lost has its clock, or counts by its day with the clock named in its note. An account written `6200990000000000001.0` joins the same number without the decimal, so one payment in both files is no longer two. 账号 leads a 主账号 of another number, rows whose 账号 is short or stands under two 主账号 wait, and more headings name the other party; such an original changes its columns, which no reread does by itself, so it is listed for the user (`reread_needs_review`) and **keeps its earlier reading until the user imports it again**. The previous version stays and can be returned to with one click.
+
+**第 86 代的收付方向。** 按 `amount-sign-reading-v28` 认读：退回之后又付了同样一笔的，退回那一行也按余额改向，题仍留着（除非它写着退回）。以前照标志计入并出一题。金额、余额和行数不变，可一键退回。
+
+**第 85 代的收付方向。** 按 `amount-sign-reading-v27` 认读：余额两边都不容许原写的标志、另有旁证的行按余额改向：付款紧挨在前、10 分钟内退回的，整段两种标志写反的，连着几笔退回的（条件见 [automatic-import.md](automatic-import.md)）。以前照标志计入并出一题。重读后金额、余额和行数不变，只有这几行的收付方向改正。只凭付款紧挨在前改的，仍留一题，除非这一行自己写着退回；其余的题随之撤下。可一键退回。
+
+**第 83 代的退回后再付（`posting-identity-v20`；第 82 代、第 19 版属于没有采用的候选）。** 同一张表里两行编号、时刻、金额、余额都相同，中间有一笔同额退回，而下一时刻的余额要两行都算才接得上的，重读后计两笔；原来第二行当成重复列出，少计一笔。余额按一笔就接得上的仍计一次。可以像其他重读一样撤回。
+
+**Generation 81, reversals that name another party (`amount-sign-reading-v26`).** After a reread a payment and its written reversal leave the count also where the two write their counterparty otherwise: if the balance returns exactly to what stood before the payment and every row between belongs to a pair that cancels out, or if both rows bear one issued number, what they write may be one party and no balance shows two movements. The first of these is settled over all files of the case, so another file with a better payment is heard first. Before, both counted. Each row keeps the party it writes. It can be reverted as any reread.
+
+**Generation 80, accounts listed twice (`posting-identity-v18`).** After a reread an account that its table lists whole more than once counts once also where the printed times and the balances disagree; before, a few of its repeated rows counted twice and were asked. It can be reverted as any reread.
+
+**Generation 79, reversals (`amount-sign-reading-v25`).** After a reread a payment and its reversal in a second of more than six rows leave the count where the balances of the second put the payment first; before, both counted and were asked. A reversal takes a payment of its own second before one hours earlier, and an equal payment of another day of the week may carry the question which of them came back. It can be reverted as any reread.
+
+**Generation 78, reversals (`amount-sign-reading-v24`).** After a reread a payment that its bank prints below its reversal within one second leaves the count with it where the balances of that second put the payment first; before, both counted and were asked. A reversal or payment that a table prints again goes out with its pair; before, the second print counted. Of several equal payments of one day, the one a reversal may as well take back still counts and now carries a question. The rules stand in [money-contract.md](money-contract.md). It can be reverted as any reread.
+
+**Generation 78, bare quotation marks.** By `table-structure-reading-v23`, a table that quotes every cell and holds an undoubled quotation mark inside one is read; before, the file, or its member of an archive, was refused whole. The reread adds the rows of such members of archives already imported. A line whose cells cannot be told waits alone. No row that was read before is read otherwise.
+
+**第 71 代的短账、对方账号卡号与单行表。** 按 `amount-sign-reading-v20` 认读：同一张表里已有一本账经余额证明收付标志写反、又没有一本证明写对时，太短的账自己的余额也只按相反方向接得上的，随之更正，没写明是存款的出一题；看不出的照标志计入并出一题。按 `table-structure-reading-v20` 认读：“对方账号卡号”“对方账卡号”一类一列写账号或卡号的，都读作对方账号；只有一行流水而只少了末列备注的表照常计入。原件不变，可一键退回。
+
+**第 74 代的“进”带负号与首笔之后的一行。** 按 `amount-sign-reading-v21` 认读：没有余额的账里“进 -20”只在支出证明它是还款时计为收入，否则改为待决并提问；没写方向、紧接首笔的一行，按余额能定的定方向，首笔仍待决。重读旧案时，前者可能把已计入的行改为待决，后者把待决的行计入，都列在重读结果里，可一键退回。
+
+**第 76 代的较晚退回。** 按 `amount-sign-reading-v22` 认读：同一金额多次付出又退回的行，余额只有一种接法时按余额改方向；付款与退回之间夹着交易失败的行，或账里有收进来对半转走的，不改；余额与标志相反但证明不足的行，照标志计入并出题，一本账超过 10 行时整本只出一题。
+
+**第 64 代的余额列名。** 按 `table-structure-reading-v16` 认读：普通表格里没有别的余额列时，“本次余额、结存余额”读作余额。“当前余额、账面余额”可能是导出当日的余额，“业务流水、系统流水、流水序号”等可能只是逐行编的号，读作流水号会把两份导出里的同一笔算成两笔，仍按原办法处理。金额不变；余额能证明收支时，方向按余额认读，原先没有方向的行也可能因此计入，与“余额”列的办法相同，可一键退回。
+
+**第 63 代的收付字样。** 按 `amount-sign-reading-v19` 认读：收付标志列整列只写“来／去”“流入／流出”这类成对相反的字样时，按字面认收入和支出，只有其中一个或夹有第三种字样时不认；整列只有两种不认识的字样、本表余额逐笔接续且只容得下一种含义（每种字样至少两行可证）时，余额够不到的首行也按这个含义计入，有带负号的金额或余额可能是欠款的表除外。原来因此待判的行重读后计入；写“来／去”一类字样而原来只按余额认的行，改与写“收／付”的一样读；其他行不变，可一键退回。
+
+**第 77 代的逐行编号。** 按 `table-structure-reading-v22` 认读：普通表格里“交易流水号、业务流水号、凭证号、日志号”等编号列，整列只是从 1 起（或倒数到 1）逐行加一的，读作行次，不作流水号，两份各自编号的导出不再把同一笔算成两笔。从更大的数起编的、每天重新起编的、几行同号的，仍作流水号。分页打印、重复表头而接着上一页编的，同样读作行次。合计、说明等没有交易时间的行不参与判断。冲正行写明“原流水号”而写的是本表行次的，只退该行。金额和方向不变，可一键退回。
+
+**第 67 代的可选列。** 按 `table-structure-reading-v17` 认读：单个 CSV 写有时间、收支方向和余额，而没有列名能指出本方账号时，此前只作来源保留（table-v175），不接受选列，模型也不会被问到。现在认出表头行的仍是一张待核的表，各列可由用户或已核准的模型判断选定用途；选定之前同样不计入任何流水。此前按 table-v175 登记的原件不自动改动，重读时列入待核对，由用户核对时选列；认不出表头行的照旧只作来源保留。追踪时，这样的表与工作簿中认不出的表一样，来源没有列出该账号时不算作可能有该账号的待核行。
+
+**第 69 代的时间列。** 按 `table-structure-reading-v19` 认读：表里有账号和金额，而没有列名写明交易时间时，此前只有列名带“日、时、date、time”一类字样的列才能留待选定，拼音或缩写的列名（DONGZHANGSJ、TRF_TS）使整张表认不出来。现在表头下前 200 行每一笔都写着日期的列都算，列名用中文或英文写明是开户、到期、打印一类别的日子的除外；拼音或其他缩写的别的日子认不出，也会留待用户选定。只有单独上传、且只有一张工作表写有内容的文件才这样打开；写有内容的工作表不止一张的工作簿和压缩包、文件夹里的文件仍按原来办理，因为同一工作簿或压缩包里的代码和币种说明一起认读，打开一张表可能改变别的表的读法。这样的表各行以 `missing_time` 待核，由已核准的模型判断或用户选定，选定之前不计入任何流水。可一键退回。
+
+**写有单位的陌生金额列。** 按 `table-structure-reading-v22` 认读：表里有账号和时间，而没有列名写明本笔金额时，此前金额列名带单位的（“款项多少(元)”）不能留待选定，多数这样的单表连其他列名也一并认不出来，只作来源保留。现在列名有金额字样、又在成对括号里写着程序认得的单位（元、角、分、千元、万元等）的列，与不写单位的一样留待选定，选定之前不计入任何流水；选定后按列名所写单位折算，“款项多少(万元)”写 1.5 即 15,000 元。与时间列一样，只有单独上传、且只有一张工作表写有内容的文件才这样打开。括号不成对、单位带符号或认不得（件、百万元）的，仍按原来办理。列名还写着外币或另一个单位的（“美元款项(万元)”“万元款项(元)”），选定后也不按人民币折算，各行待核。可一键退回。
+
+**第 68 代的原币金额。** 按 `table-structure-reading-v18` 认读：表里只有“原币金额”一个金额时，“原币类型、原币种类”读作它的币种，写了按写的，空白为人民币。用户或模型选定的原币金额列，表里没有写币种，或币种格空白，同样按人民币；表头另有认不得的币种、汇率、折算或另一笔金额时仍待核。“外币金额”自己写明不是人民币，没有写明币种的仍待核。
+
+**第 62 代的重印行。** 按 `amount-sign-reading-v18` 认读：一张表把同一流水印两遍，两遍相隔的行数不固定时，原来认不出是重印，“出”加负号的两行可能一付一收；重读后按每格和余额认出重印，余额只接一次，各遍方向相同。同一秒两笔倒着印的，也按前后余额认方向。金额不变；没有收付标志的表里，个别因重印隔断余额而待判的行，重读后计入。判重仍按原来的规则。
+
+**第 61 代的余额列名逐表登记。** 按 `amount-sign-reading-v17` 认读：一张表的余额列名不是普通账面余额的（如“存款账户余额”），它的每一行都登记这一点。同一压缩包、文件夹或工作簿里的各份表因此各按自己的列名判断余额能不能用来核对冲正，与分次上传一致。方向、金额和笔数的认读不变，旧案冷开重读后更正，可一键退回。
+
+**Generation 77: one account under two holder names.** `posting-identity-v17`: two rows of one file that write one complete own account number, one transaction number and one balance, under two cards and two holder names, are one payment. Formerly both counted without a question. Without that proof both count and are asked. The reread takes back what was counted twice and can be undone in one step.
+
+**第 75 代的压缩包判重与两卡同余额。** 判重按 `posting-identity-v16`：RAR、7Z 里的表与 ZIP 里的一样核对重复，此前这两种压缩包里的行全部计入，重印几遍就计几遍；同一文件内缺流水号的两行，本方账号、秒、方向、金额、交易后余额和对方都相同的只计一笔。能导入而判重读不了的格式，今后先待核，不再不经核对就计入。重读会撤下以前多计的，可一键退回。
+
+**第 65 代的判重收口。** 判重按 `posting-identity-v15`：同一账户两张卡各印一遍的只计一笔，两张卡余额各自连续的计两笔；同一原行换一种读法不另计；几份导出换导入次序结果相同；同一秒付出、退回、再付出的不少计。规则见“普通表格的判重与账户身份”。重读会补回以前少计的，也会撤下以前多计的。
+
+**第 55 代的失败、存疑原交易与两端式冲正。** 按 `amount-sign-reading-v15` 认读：原交易写明失败、同号或余额证明的，冲正行不计入；付款、收款两端都写的表，写明冲正的行与原交易配成一对，都不计入。冲掉的可能是状态不明的行，或流水号（摘要写明的，或冲正行自己的）属于别的行、那一行写明失败或读不全的，冲正行不再配给别的付款；写明失败的同额付款不比那笔付款更早、又没有流水号或余额可分的，也不配。都照计，冲正行标待判。“出”加负号、余额证明不了而本账不带负号的付款不比带的少，或另有同额付出的，照付出计入并标疑问。见[冲正的统一识别与标记](automatic-import.md#冲正的统一识别与标记f69)。
 **第 47 代的单一收付标志。** 金额正负号按 `amount-sign-reading-v12` 认读：一个账户每一行都写同一个收付标志、余额却有增有减的，余额能证明的行按余额变动计入（本表标题写明是信用卡账的按欠款余额读），证不了的按标志计入，都出题；金额成对重复、可能只导出了一侧的，照标志计入并出一道题。旧案冷开重读后更正方向，可一键退回。规则见[自动导入](automatic-import.md)。
 
 **第 46 代的冲账与对方写法不同的冲正。** 按 `amount-sign-reading-v11` 认读：冲账（含冲帐）的行，余额回到原数或与原交易同号的，与原交易都不计入，其余照常计入，其中只因两行写明是两个对方而没有配上的，标出候选原交易；写明冲正的行与同一天在前的唯一一笔同额相反收付，余额正好退回的，对方只是写法不同也配；整张表重印几遍的各配各的（见[金额读法](automatic-import.md#冲正的统一识别与标记f69)）。旧案冷开重读后随之更正，可一键退回。
 
 **第 32 代的同向冲回。** 按 `amount-sign-reading-v6` 认读：付款退回时仍写同一方向的行，整本账完整、余额前后都接得上时按余额改方向，两行都计入；平时付款不带负号的账里，带负号的付出行前后余额接得上就按余额读，漏行放宽到两成；写了冲正字样的与原付款一同不计入（见[同向冲回](automatic-import.md#同向冲回)）。旧案冷开重读后随之更正，可一键退回。
+
+**第 49 代的空白方向。** 按 `amount-sign-reading-v13` 认读：没写方向的行，同一时刻的几行在表里倒着印时，按重建的整本余额定方向；定不了的照旧待判。没写方向而金额明写为零的行按零额记录，不再待判。退回行紧挨着一对同额冲正时也能按余额改方向。没有余额可核的负数，信用卡把还款印成“进”加负号的按收入计入，前面有同额同对方一笔的按退回计入并打小黄点；银行反馈表里没写冲正的负数不再说成“冲正或撤销动作未明确”（见[自动导入](automatic-import.md)）。旧案冷开重读后随之更正，可一键退回。
+
+**第 50 代的跨文件冲正。** 配成一对的冲正两行、未配对的冲正行和冲账行、写明未成功的行在导入记录里多留一份原行所写的事实（`reversal_posting`），供全案按本方账号找另一份文件里的原交易（见[冲正的统一识别与标记](automatic-import.md)）。单文件读出的方向、金额和是否计入不变；案件里有冲正行与原交易分在两份文件的，重读后这两行退出统计，摘要按重算后的结果写明移除的笔数。
+
+**第 51 代的复合收付标志。** 按 `amount-sign-reading-v14` 认读：一格写了几样的收付标志（借-人民币、贷-冲正）按写明的方向、币种和冲正分别读。原来没有余额可证而待判的行，重读后计入；标志写明外币而原来按人民币计的，改为该币种。没有这种标志的来源不变。
+
+**第 60 代的无凭据方向。** 按 `amount-sign-reading-v16` 认读：只凭金额正负号定了方向、又没有余额、交易类型等凭据的行，照计并出题；整张表都没有凭据的出一道。“出”加负号而定不了的行、信用卡账单里动作词与正负号不一致而没有余额的行，原来待判，重读后计入并出题；“出”加负号、没有余额证明而前面有同额付款的，原来按退回计为收入，改为照付出计入并出题；信用卡账单只靠摘要定方向的，全表出一道题。一段流水在表里整段重印的，前后余额只按第一遍接，各遍方向相同。金额不变，其余行是否计入不变；余额只证明“正为付出”的表里，够不着余额而自己写明交易类型的行改按类型定方向。
+
+**第 56 代的币种待定。** 普通表格按 `table-structure-reading-v14` 认读：币种格写法认不出的行照常计入，币种按原格保留、待定，每种写法一道题；收付标志里写着认不出的外币（借-韩元），或同表别行标志写外币而本行没写币种的，同样照常计入、币种待定，标志与币种栏写得相反的仍待判；同行另一币种列或金额栏写明币种的按写明的计（见 [automatic-import.md](automatic-import.md)）。账号带星号、同一行同一方的卡号写全时，端点取写全的卡号，原账号照原样留在原件行。
 
 **第 25 代的本方账号写作对手。** 普通表格按 `table-structure-reading-v8` 认读（F80）：同一行的对方账号（或对方卡号）按身份词表的拼写键（去掉空格、连字符、前导单引号与 ="..." 包裹）等于本行本方账号或本方卡号时，它不指认任何对手（银行对利息、理财收益、现金类交易常把本方账号填进对方栏），按缺对手处理，回执 `counterparty_basis` 写明“对手账号栏写的是本方账号或卡号”；本方名下的其他号码仍是真实对手，取不到拼写键的格不认定同号；方向仍按本行标志，原格照原样保留。此前同一行被读成本方付给本方，收支方向丢失。v1 至 v7 读的来源按各自冻结的版本重放。
 
@@ -310,7 +484,9 @@ v2、v3 会话沿用各自的表头规则。旧预览若改变写入内容须重
 - 已知限制：钉住的是读法版本常量，不是解析代码本身。解析代码改了而版本常量没改，这个测试测不出来；所以**任何改变解析行为的改动都必须升对应的读法版本**（并按上一条加代次），评审时按这条核对。
 - 启动时先清理，再把要重读的案件立即标为 `pending`（工作台首屏之前就能看到），然后等 F45 的重做全部结束、工作台首屏应答，由一个低优先级后台线程逐案处理代次落后、且该代次没有被用户退回的案件，不阻塞启动。G6 与导入记录对 `pending`、`running` 都持续轮询，直到 `current`、`failed` 或 `none`；G6 从 2 秒起逐次加倍、最长每 60 秒读一次，不设总时限，换案件即停。
 - 同一时刻只有一个后台线程逐案重读。它跑的时候用户对某案点“重新尝试”“立即重读”或“重新应用”，即使这一轮已经处理过该案，也会在同一轮里再读一次：入队和“没有要读的案件、可以停”的判断在同一把锁下进行，停之前再查一次队列，不会漏。
-- 用户先行：后台每取一案之前先看用户是否在用（`app/foreground.py`）。有请求还没应答、有导入或案件包恢复正在写入时，不取下一案；用户的写入应答后再等 2 秒，导入相关的写入后等 30 秒，因为一次操作由前后几个请求组成。本次运行中选定、还没轮到读的文件也算导入在排队，但距上次导入动作满 5 分钟仍没有动静就不再等，免得关掉窗口后一直不重读。等待期间不占写锁，案件照旧显示 `pending`。已经开始的一案不受影响。
+- 用户先行：后台每取一案之前先看用户是否在用（`app/foreground.py`）。有请求还没应答、有导入或案件包恢复正在写入时，不取下一案；用户的写入应答后再等 2 秒，导入相关的写入后等 30 秒，因为一次操作由前后几个请求组成。本次运行中选定、还没轮到读的文件也算导入在排队，但距上次导入动作满 5 分钟仍没有动静就不再等，免得关掉窗口后一直不重读。上次运行留下、本次接着导的文件只靠各请求和 30 秒让行。等待期间不持续占用写锁，案件照旧显示 `pending`。
+- 中途让行：一案从撤回旧批到提交在一个事务里占着写锁（合成 12 万笔、四份原件约 208 秒）。用户的写入（请求或导入线程）等满 1 秒，就中断正在执行的语句，正在读原件则在读下一段行（每 1,024 或 4,096 行）或换成员时停下，解压和工作簿解码中途不停；用户的预览在等预览名额时同样让出。让行即整个事务回滚，案件、画布和快照目录都回到这次重读之前，状态回到 `pending`，不计入 `attempts`。中断若在途中被别处接住，提交之前还会再核对一次，绝不提交半新半旧的案件。
+- 让行后的案件排到其他案件之后，等用户停止写入 30、60、120、240、480 秒（逐次加长，每次最多等 1 小时）再从头重读。同一次运行里让过五次后，这一案一次做完，不再让行，免得一直做不完；重开程序从零计。让行后又收到重新应用请求（`reread/apply`）的案件不等这段时间，次数也从零计。
 - 有导入进行中的案件标为 `waiting`，下次启动再读。
 - 案件包分片（F61）合入之前，原行记录数的两倍超过 `PACKAGE_SAFE_RECORDS`（180 万，约 90 万行以上的案件）的案件暂不自动重读，状态 `deferred`，导入记录显示“案件较大，待案件包分片功能上线后再重读”和“立即重读”按钮，旁注“重读后暂时无法导出案件包”。“立即重读”请求必须带 `force_large=true`；对这种案件不带它的 `POST …/reread/apply` 返回 409 `reread_deferred`，消息就是上面的等待原因，什么也不启动。F61 合入时去掉这个门槛。
 - 一次重读中途被结束进程（硬中断），下次启动再试一次；再被中断就记为 `failed`，不再自动重读，由用户在导入记录点“重新尝试”。`case_rereads.attempts` 记录次数。
@@ -328,14 +504,14 @@ v2、v3 会话沿用各自的表头规则。旧预览若改变写入内容须重
 - 重读沿用原导入时用户自己的账号选择和引用策略；主账号标记保持原样，用户删掉的自动主账号不会被加回（重读写入不做自动主账号标记）。
 - 重读的新来源接过旧来源的检材批次、编号和名称，检材编号计数器不前进。
 - 原件副本按内容共享：字节和大小相同就用硬链接复用已有副本，不每代再复制一份；不支持硬链接的文件系统保留副本。
-- 重读占用预览名额时，用户发起的预览（含已在排队的）立即收到 409「正在自动重读升级后的原件，请稍后再预览」，不排在重读后面等待；排队只用于普通预览之间和中断导入的重做。
+- 重读占用预览名额时，用户发起的预览（含已在排队的）请重读让出名额，最多等 15 秒；没让出，或这一案正在一次做完，就收到 409「正在自动重读升级后的原件，请稍后再预览」，不排在重读后面等待；排队只用于普通预览之间和中断导入的重做。
 - 同一原件的历史检查（表格历史、归档表头历史、已存冲正历史、反馈包身份与共享冲正历史）与重叠检查一样，只排除被替换的那份旧登记；预览时和写入时都这样排除，写入时看到的案件与预览时一致。
 
 **写入与原子性。** 一个案件的所有重读来源在同一个 `import_transaction` 里写入。
 - 新旧登记的替换在同一个事务中完成。比较前按案件和选中的来源限定关联，再读取关联指向的流水。核对冲正时保留所有有效支持。旧、新两侧按原件摘要、成员路径、成员摘要和物理行号共同分批。分批哈希只决定处理位置，每批仍按完整原行键及流水 ID 分组。允许延后事件重建的串行重读，保留逐份写入时的身份重建和回执，省去撤回后首份替换前没有对应回执的一次身份重建。
 - 外层写入在写锁和读准入保护下，按实际可用内存和已用缓冲动态选择 DuckDB 预算。引擎首次默认值用于估计物理内存，临时上调最多到物理内存的四分之一且不超过 4 GiB。线程数还受空闲逻辑核和内存约束，详见[性能记录](performance.md)。嵌套沿用外层设置。预算和线程在 SQL 事务之外调整，内存按精确字节复位，退回操作同样处理。写入失败保留原案，失效事务的临时表在回滚后清理。若引擎暂时无法释放内存，记录 `memory_headroom_reset_failed`，不改已完成的写入结果，下一次外层写入或重启时恢复。
 - 写锁内先复核旧来源的操作仍有效、案件没有其他进行中的导入；有变化就放弃，案件标为 `waiting`。
-- 写入时如果出现预览时没有的待核行（重叠、HOLD、反馈包身份冲突等），整个案件的重读回滚，案件标为 `review`（需要核对），列出每份原件和多出的行数，不做部分写入；用户核对后可“重新尝试”。比较的是待核原行的身份集合（成员路径与物理行），不是数量：写入时放行了一行、又扣下另一行，同样算多出。表格和反馈包都按各自记录的处置（`unresolved`、`review`）比较，不依赖回执里有没有 `table_summary`。
+- 写入时如果出现预览时没有的待核行（重叠、HOLD、反馈包身份冲突等），整个案件的重读回滚，案件标为 `review`（需要核对），列出每份原件和多出的行数，不做部分写入；用户核对后可“重新尝试”。比较的是待核原行的身份集合（成员路径与物理行），不是数量：写入时放行了一行、又扣下另一行，同样算多出。表格和反馈包都按各自记录的处置（`unresolved`、`review`）比较，不依赖回执里有没有 `table_summary`。写入时只因某一份原件与同批其他原件的新行来源范围冲突，或其中的 PDF 这次没有读完而被拒绝的，回滚后把这一份列为需要核对，其余原件重新读取后照常写入。
 - 先把案件的修订表（除下面保留的用户数据外，所有带 `case_id` 的基础表，加 `tracked_flows`）以 Parquet 写进 `revisions/<案件>/<随机目录>`，并记录每个文件的摘要和写快照的程序代码身份。
 - 然后撤回旧来源的操作，按新读法写入新来源、新批次和标为“升级重读”的回执。撤回后仍由其他有效来源支撑的流水（同一批交易的另一份载体，例如不重读的 PDF 或待核对的原件），由那份来源最早登记的记录承担“导入”归属（`flow_sources` 与原行记录的 `imported`），与没有旧登记的案件里全新上传的结果一致；新读法的原行随后按“重复”关联到这些流水。这种归属转移不是读法变化：比较时“导入”与“重复”同视为已关联。
 - 比较下来没有变化时整笔回滚、不建修订，只记下代次；这些原件的会话在原处记为按本代次读过。只有来源记下的读法标签（`readings_json`）不同、原行和其他来源级内容完全一致时同样按“无变化”处理：就地补上标签和会话代次，不重写记录、不建修订（否则首次启动会把每个含表格的旧案整案重写一遍，原行记录翻倍）。补写不在比较的那个事务里：DuckDB 没有保存点，改写整笔回滚之后另开一个事务补写，中间释放写锁；补写只落在仍然有效的旧登记上，期间被撤回的旧登记保留原标签，对案件事实没有影响。失败时同样整笔回滚，删除这次的暂存，状态记为 `failed`，案件保持原样；记录的是导致失败的原错误，比较用临时表在事务内删不掉时不另记，回滚之后再删，回滚之后仍删不掉才另记一条 `upgrade_reread_cleanup_failed`，不会盖住原错误。
@@ -402,7 +578,7 @@ v2、v3 会话沿用各自的表头规则。旧预览若改变写入内容须重
 
 ## 有限的纯解析结果复用
 
-整包暂存可在预览完成后由当前进程保留一份、最长60秒。保留前比较案件绑定前后的完整SQLite文件摘要及解析元数据。只有二者完全一致的纯解析结果才合格，仍有记录、流水、统计、成员或其他解析元数据变化时不复用。保留的是同一暂存所有权，没有复制第二份完整计划。沿用单计划8GiB磁盘上限及有限解码缓存，额外可签名元数据上限16MiB。开始新解析先释放旧槽位，不累积多个待确认预览。
+整包暂存可在预览完成后由当前进程保留一份。物理内存不低于24 GB的电脑最长保留30分钟，每60秒及每次解析其他文件前核对，可用内存或暂存所在磁盘不足6 GiB即释放。其余电脑最长60秒。保留前比较案件绑定前后的完整SQLite文件摘要及解析元数据。只有二者完全一致的纯解析结果才合格，仍有记录、流水、统计、成员或其他解析元数据变化时不复用。保留的是同一暂存所有权，没有复制第二份完整计划。沿用单计划8GiB磁盘上限及有限解码缓存，额外可签名元数据上限16MiB。开始新解析时，不符合上述余量的旧结果先释放。较大的结果保留时，随后较小文件的结果在旁边另留一份、最长60秒，再有新解析即释放，不累积更多待确认预览。本次未读完的PDF不保留。
 
 普通 v1 上传第一次预览时，先完成原件历史核对。历史已决定行的处置时，仍沿用原路径。随后核对重叠过账时，少量暂缓行会改变预览中的原行说明、可准备行和统计。服务先保存本次请求的暂缓范围和历史核对摘要，生成与暂存分离的预览响应，再撤销这一阶段对暂存的改动，清空已解码的行，重新核对完整摘要。用户看到的待核行和确认范围不变。提交仍重新核对当前案，并保留预览已暂缓的行。
 
@@ -412,7 +588,7 @@ v2、v3 会话沿用各自的表头规则。旧预览若改变写入内容须重
 
 提交仍核验注册原件的SHA-256、大小和普通文件类型，并生成原件快照；缓存键还核对任务、案件、surface、文件、映射、列、解析配置。取得缓存会从槽位移走唯一所有权，并再次校验完整暂存摘要；损坏拒绝本次写入。随后在既有写入事务中重新执行当前案件的历史范围、冲正、去重及完整性检查，来源、操作关系与回执仍原子保存。缓存不提供案件判定或新的写入权限。
 
-重预览会先释放旧结果；缺失、超时、被新预览替换或重开后的缓存均从核验原件重算。明确到期上传清理、启动恢复、正常进程退出也释放当前槽位；用户放弃确认时最多保留60秒，不自动提交。强制终止进程可能遗留原有类型的操作暂存目录，但重开不加载它、不据此自动重放，也不扫描未知目录授权删除。正常退出与强制退出后明确提交的合成进程回归分别覆盖这一边界；护栏终止后的清理由运行器仅针对已确认归属的暂存处理。
+重预览会先释放旧结果；缺失、超时、被新预览替换或重开后的缓存均从核验原件重算。明确到期上传清理、启动恢复、正常进程退出也释放当前槽位；用户放弃确认时按上述时限释放，不自动提交。强制终止进程可能遗留操作暂存目录，重开不加载它、不据此自动重放。启动恢复时，由数据目录的唯一所有者删除名称与内容都符合计划暂存或绑定暂存形态的遗留目录，其他目录和文件一律不动，删不掉的只记诊断。正常退出与强制退出后明确提交的合成进程回归分别覆盖这一边界；护栏终止后的清理由运行器仅针对已确认归属的暂存处理。
 
 成员进入暂存前累计整包统计，避免再解码完整计划求同一统计；运行时将无机构声明的操作范围与来源位置绑定共用一次遍历。直接解析调用的默认结果不变；后续案件绑定若撤销范围或变更来源引用，既有完整读取及引用验证路径仍执行。原件解析版本、金额、来源位置和判定含义未变。
 
@@ -421,6 +597,12 @@ v2、v3 会话沿用各自的表头规则。旧预览若改变写入内容须重
 每个受管理上传有独立来源 ID。新流水关联首次来源；同案重复记录关联到已存在流水，保留本次文件和位置，不增加原始流水笔数。另一案件独立处理同一文件，不能借用原案来源／流水 ID。
 
 所有当前托管新导入（包括普通表格、legacy 入口和 evidence profile）均记录独立操作关系。删除批次只撤回该次导入的有效支持，并在同一事务内重建身份、卡账与事件结果、使分析缓存失效。同一流水仍有其他有效导入的来源链接时，保留流水 ID、原字段和图上引用；最后一份支持撤回后才移除流水及图上引用。重复批次即使新增笔数为零，也可能提供有效支持。
+
+撤回一份文件后，只有它写过的余额、收付方向、流水号等都不得再作依据，结果应与只导入剩余文件时相同（`app/services/withdrawal_rejudge.py`）。在它之后导入、与它有相同本方账号或卡号，并且有行挂到写法不同的流水上，或因别的文件而待核，或另行计入而与它的某一行金额相同、日期相差不超过一天的，在同一事务内按原先后次序从留存原件重新入账：沿用用户确认过的映射、本方账号和逐行答案，不再要求确认；导入编号和材料编号不变，回执按新的结果更新，画布引用和同笔认定随原行移到新的流水 ID，同笔认定不因余额随撤回的文件变动而退回待核。这些重新入账的文件会影响更晚的文件，照同一条件继续往后查。先于它导入的，以及各行与已有流水写得完全一样的，不重新入账，流水 ID 不变。
+
+原件未留存、来自案件包、或按现行读法无法照原请求重新入账的，撤回照常完成，这份文件保持原来的核对结果，返回的 `import_again` 列出文件名，界面提示撤回后重新导入。这些文件在同一事务内记入本案的待核清单（`case_rereads.review_json`，原因 `judged_beside_withdrawn`，原件读不到时为 `source_judged_beside_withdrawn`），导入记录逐份列出并可重新预览，案件统计的 `unjudged_files` 给出份数。每一份保留到它被新的登记替换、被撤回，或在以后的撤回中重新入账为止，重启和升级重读都不清除（重读后内容未变、登记未换的也保留）。案件包在 `meta.json` 的 `judged_beside_withdrawn` 里带上这些来源，恢复的案件照样列出。
+
+需要重新入账的原件先在写锁之外读完，其间案件仍可写入；读完后重新核定范围，案件若已变化则按新的范围补读。撤回与重新入账在同一事务，中途退出程序时案件保持撤回前的原样。同时留在内存里的解析结果以升级重读的行数上限为限，超出的在写入时逐份读取。进行中 `GET /api/batches/{batch_id}/withdrawal` 的 `message` 给出正在处理的文件和步骤，界面照此显示。
 
 `flows.batch_id` 是现存流水的存储归属：删除原归属批次但仍有有效支持时，改归剩余有效批次中 ID 最小的一项，仅用于保持引用完整，不认定该批次最早、最可靠或改变交易事实。历史导入回执、原文件及其 SHA 保留，来源日志沿用 `removed/flow_deleted` 表示该次导入与流水的链接已撤回。案件包的操作关联与兼容规则见[案件包格式与兼容](#案件包格式与兼容)。本地旧库只从明确 evidence 关联，或同案、同来源 ID、同摘要/大小且成功回执中明确的 source_id/batch_id 迁移。已退休批次的回执只能撤去旧残留链接，不恢复流水；无法核对关联的历史来源保留原归属删除行为，不从文件名或相似字段猜补支持。普通新上传不属于这个历史缺口。
 
@@ -491,15 +673,21 @@ React／API 可处理当前案件；CLI 可处理全局队列。CLI 必须显式
 
 案件包的格式号与解析 profile、派生规则版本、应用版本分别维护。导出按下表从上往下选择第一个满足的条件；不是把所有案件统一升级为最高格式。
 
+核对两份来源中收付方向相反的记录时，双方写明时区偏移的，按同一 UTC 时刻核对，保留微秒；都没有偏移的，按原表的本地时间核对。一方有偏移、一方没有时，不能仅凭钟面相同就套用另一份来源的方向答复。写明偏移的零时仍是确定的时刻。
+
+两端式指令的原栏摘要随物理行保存。第 28 版判重读法把各栏的完整 SHA-256 摘要写成 Base64，通常记在 `table_structure_basis.instruction_fields`。与时刻依据或重复记录的说明合写超过 1,024 字节时，整组另存为同一行的 `instruction_fields`，两处不能并存，每项仍限 1,024 字节。恢复时核对角色和摘要格式。第 27 版原有的十六进制摘要仍可读。案件包没有原件，旧记录没有存下的依据不能靠空值补齐。
+
 各成员 Parquet 以 zstd 压缩、每 2,048 行一组写出（`case_packages.PACKAGE_ROW_GROUP`），不改变格式号；旧版读取同样可解。
 
-`meta.json` 的 `content_sha256` 是整包摘要，覆盖元数据其余各项和每个成员的名称与 SHA-256，最后写入，不改变格式号，旧版忽略它。恢复时算出的摘要不同即整包拒绝，少了成员或改了内容都在内；没有这一项的是旧版导出的包。流水以包里存的为准，由该行回执的 `flow_sha256` 证明，不从原格重新推出收付双方：导入会按规则留空一端、从别的列或表头上方补齐、在账号与卡号之间取一个，来源声明因此可以与流水的对手不同。这样的行照常恢复，`POST /api/cases/import` 的结果在 `party_notes` 给出行数（后台恢复不返回这一项），诊断日志记下行数和前 20 个行号；带来源记账或身份声明的行，收付双方整体对调的拒绝；带来源记账（`source_ledger_evidence`）的行，除下列情形外任何一项与流水不一致的也整包拒绝：记账留空而流水补了的对方账号和双方户名、开户行；重复行的本方。带整包摘要的包，自动表格批次里有流水没有来源记录的，也整包拒绝。没有来源记账的行（收支分两列、只有付款与收款两端的表）只靠该行回执的摘要和整包摘要，本方不再从原格推断；其中单文件或压缩包导入的也没有身份声明，重算摘要后连对调都查不出，也不留记录。与先前导入判为同一笔的行，两份表的本方户名写法不同，或先前那份没写本方账号、写的是卡号或“现金”、写的是这笔的另一端（v0.1.17 及以前两端账本记在同一笔上），带来源记账的重复行也只留记录：它只知道自己那份表的本方；带整包摘要的包里，写入该流水的行已不在时，本方只能为空、与重复行相同或是这笔的另一端，否则拒绝，除非它是案件自己保留的：剩下的行仍支持原本方、或原件读不到时，撤回不改本方，导出时把这样的流水编号连同本方按编号排序算出 SHA-256，写入 `meta.json` 的 `own_sides_kept` 并计入整包摘要，恢复时重算须相同，没有这样的流水就不写。没有整包摘要的旧包仍只留记录。整包摘要用来发现损坏、缺失和改动，不是签名：有意改了内容又把各层摘要重算一遍的包，不保证能识别。
+`meta.json` 的 `content_sha256` 是整包摘要，覆盖元数据其余各项和每个成员的名称与 SHA-256，最后写入，不改变格式号，旧版忽略它。恢复时算出的摘要不同即整包拒绝，少了成员或改了内容都在内；没有这一项的是旧版导出的包。流水以包里存的为准，由该行回执的 `flow_sha256` 证明，不从原格重新推出收付双方：导入会按规则留空一端、从别的列或表头上方补齐、在账号与卡号之间取一个，来源声明因此可以与流水的对手不同。这样的行照常恢复，`POST /api/cases/import` 的结果在 `party_notes` 给出行数（后台恢复不返回这一项），诊断日志记下行数和前 20 个行号；带来源记账或身份声明的行，收付双方整体对调的拒绝；带来源记账（`source_ledger_evidence`）的行，除下列情形外任何一项与流水不一致的也整包拒绝：记账留空而流水补了的对方账号和双方户名、开户行；重复行的本方。带整包摘要的包，自动表格批次里有流水没有来源记录的，也整包拒绝。没有来源记账的行（收支分两列、只有付款与收款两端的表）只靠该行回执的摘要和整包摘要，本方不再从原格推断；其中单文件或压缩包导入的也没有身份声明，重算摘要后连对调都查不出，也不留记录。与先前导入判为同一笔的行，两份表的本方户名写法不同，或先前那份没写本方账号、写的是卡号或“现金”、写的是这笔的另一端（v0.1.17 及以前两端账本记在同一笔上），带来源记账的重复行也只留记录：它只知道自己那份表的本方；带整包摘要的包里，写入该流水的行已不在时，本方只能为空、与重复行相同或是这笔的另一端，否则拒绝，除非它是案件自己保留的：剩下的行仍支持原本方、或原件读不到时，撤回不改本方，导出时把这样的流水编号连同本方按编号排序算出 SHA-256，写入 `meta.json` 的 `own_sides_kept` 并计入整包摘要，恢复时重算须相同，没有这样的流水就不写。原件在本方账号旁以“卡号”“查询卡号”列出的卡（没有写明是本方卡号）以 `[账号, 卡号]` 写入 `listed_own_cards`，最多 10000 对，有别的流水写到的在前，元数据放不下时从后面减，不影响导出；格式不符即整包拒绝，恢复后只供同笔提问（见 money-contract.md）。没有整包摘要的旧包仍只留记录。整包摘要用来发现损坏、缺失和改动，不是签名：有意改了内容又把各层摘要重算一遍的包，不保证能识别。
 
 冲正观察的参考号摘要须与流水交易流水号一致，唯一例外是未参与冲正配对、原格为占位符的行：流水无编号（`trade_no_basis` 为 `none`）或只取了凭证号（`legacy_voucher_fallback`，摘要不得等于该凭证号的摘要）时可保留原格摘要。
 
 | 优先级 | 格式 | 当前导出条件 | 保留的关键内容 |
 | --- | --- | --- | --- |
-| −1 | 11（`trace_state` 层） | 本案有追踪状态：回读原件得出的核证回执（`trace_verifications`）、未定步骤的小黄点（`trace_pending`）、用户对未定步骤的判断（`trace_judgments`）或用户从画布移出的记录（`untracked_flows`） | 先按下列阶梯选出基础格式写入 `base_format`，在 `layers` 里声明 `trace_state`（同时带同笔认定、同侧待核数据时一并声明 `mirror`、`same_side`），附该层全部各表。每张回执绑定所核原行的标识（原件摘要、成员路径与摘要、物理行）、所核流水与锚点流水及核证器版本；每个小黄点绑定锚点与各候选的原行标识；每条判断绑定锚点与所选记录的原行标识（没有原行时用内容）、判断时间和状态，原样带走，标识不符的恢复为休眠；用户追踪过的步骤与自动上图的步骤（`trace_requests`，含 `origin` 与自动步骤撤下的原因 `withdrawn`）连同上次画出的记录一并带走；追踪规则版本与待重判标记（`trace_status`）、未完成的自动上图（`trace_unfinished`，批次经映射；撤回或主账号变动造成的欠画只记账户、批次号为 0，校验接受 0，仍拒绝指向包内不存在批次的行）也随这一层带走，导出时按案件当时的状态写入（从未追踪、只移出过记录的案件写当前版本、不待重判）。这两张表可缺（较早的包）：缺了时，包里有追踪步骤或小黄点才按“版本未知”恢复为待重判，否则视为当前版本。只要有一条用户移出记录的标记，导出就升到带 `trace_state` 层的格式（接受这个代价）；已不存在的流水的标记不带走。恢复时逐项核对这些原行在新案件里仍以同一标识登记在同一流水上：相符的回执显示为导出前核证，相符的小黄点原样恢复；不符的回执按 `pending`／`original_unavailable` 显示并记诊断，不符的小黄点只对该锚点重新判定，都不整包拒绝。`receipt_json` 必须是 JSON 对象（`null`、数组等整包拒绝），候选与标识必须是 JSON 数组与对象，引用的流水与画布必须在包内。恢复从不写画布成员。旧版本不识别这些表或更高的格式号，整包拒绝。 |
+| −1 | 13（`canvas_drafts` 层） | 任一画布有自动保存的内容（默认画布打开后即有账户位置） | 先按下列阶梯选出基础格式写入 `base_format`，在 `layers` 里声明 `canvas_drafts`，附同名表：画布标识（默认画布为 0）、标注、分组、固定账户、样式、显示选项和账户位置的 JSON、更新时间。恢复时画布标识随画布重编号，修订号重新生成。不支持此层的旧版按格式号拒收。 |
+| −1 | 13（`identity_cells` 层） | 案件存有各行的账号与卡号原格（`import_identity_cells`） | 同上选基础格式并声明 `identity_cells`，附同名表：来源、记录号、本方或对方、账号与卡号及合写格的列号和原文、取用的格、其余同类格。同一人账户间的转账是否为一笔、账户内划转、对手的卡号等判断都读它，恢复的案件没有原件可以再读。恢复时核对每行都有对应的来源记录，再随来源重编号写入。 |
+| −1 | 11（`trace_state` 层） | 本案有追踪状态：回读原件得出的核证回执（`trace_verifications`）、未定步骤的小黄点（`trace_pending`）、用户对未定步骤的判断（`trace_judgments`，所选记录就是锚点自己的，表示案内流水都不能说明）或用户从画布移出的记录（`untracked_flows`） | 先按下列阶梯选出基础格式写入 `base_format`，在 `layers` 里声明 `trace_state`（同时带同笔认定、同侧待核数据时一并声明 `mirror`、`same_side`），附该层全部各表。每张回执绑定所核原行的标识（原件摘要、成员路径与摘要、物理行）、所核流水与锚点流水及核证器版本；每个小黄点绑定锚点与各候选的原行标识；每条判断绑定锚点与所选记录的原行标识（没有原行时用内容）、判断时间和状态，原样带走，标识不符的恢复为休眠；用户撤回过的“对方是谁”的判断（`trace_party_refusals`，只记格内位置与原行标识，可缺，有才带）随包恢复，恢复后不再采用；用户追踪过的步骤与自动上图的步骤（`trace_requests`，含 `origin` 与自动步骤撤下的原因 `withdrawn`）连同上次画出的记录一并带走；追踪规则版本与待重判标记（`trace_status`）、未完成的自动上图（`trace_unfinished`，批次经映射；撤回或主账号变动造成的欠画只记账户、批次号为 0，校验接受 0，仍拒绝指向包内不存在批次的行）也随这一层带走，导出时按案件当时的状态写入（从未追踪、只移出过记录的案件写当前版本、不待重判）。这两张表可缺（较早的包）：缺了时，包里有追踪步骤或小黄点才按“版本未知”恢复为待重判，否则视为当前版本。只要有一条用户移出记录的标记，导出就升到带 `trace_state` 层的格式（接受这个代价）；已不存在的流水的标记不带走。恢复时逐项核对这些原行在新案件里仍以同一标识登记在同一流水上：相符的回执显示为导出前核证，相符的小黄点原样恢复；不符的回执按 `pending`／`original_unavailable` 显示并记诊断，不符的小黄点只对该锚点重新判定，都不整包拒绝。`receipt_json` 必须是 JSON 对象（`null`、数组等整包拒绝），候选与标识必须是 JSON 数组与对象，引用的流水与画布必须在包内。恢复从不写画布成员。旧版本不识别这些表或更高的格式号，整包拒绝。 |
 | 0 | 8 | 本案有成员流水全部仍在本案的同笔认定 | 先按下列阶梯选出基础格式写入 `base_format`，再附 `mirror_decisions`、`mirror_decision_members` 两表；导入时成员流水与来源经映射重编号，认定在重建前写入并按同一判定失效。旧版本（v0.1.17 及以前）先查成员白名单，报“案件包无效：包含格式之外的文件或路径”，不导入半案。 |
 | 1 | 7 | 任一流水 `trade_time_utc` 非空 | 来源壁钟、原文、偏移和 UTC；仍保留实际存在的来源、日志、证据和操作关联。 |
 | 2 | 6 | 无上述有区流水，存在独立导入操作关联 | 来源与批次及 `active` 状态；已撤回操作也保留支持生命周期。 |
@@ -508,9 +696,13 @@ React／API 可处理当前案件；CLI 可处理全局队列。CLI 必须显式
 | 5 | 3 | 无前述条件，存在专用反馈冲正规则来源 | 对应来源及冲正解释日志；不按当前冲正条数判定。 |
 | 6 | 2 | 其余案件 | 原业务内容及已有来源元数据、行关联。 |
 
-当前导入器接受格式 1–12，比当前程序支持的格式号更高的包以“案件包版本较新，请升级程序后再导入”拒收。格式 8、9 由格式号隐含所带的数据（同笔认定、同侧待核），其余规则按其 `base_format` 校验。从格式 10 起改为分层声明：`meta.json` 的 `layers` 列出所带的层，`base_format` 记基础格式；格式号不低于某层的引入号即可携带该层（`mirror` 8、`same_side` 9、`readings` 10、`trace_state` 11、`unnamed_numbers` 12），不要求恰好相等；每层单独校验——声明了的层必须带它的表或列，没声明的不得带；层名须为登记的字符串、不重复；格式 10 及以上必须声明至少一层，不声明或声明空列表都拒收；`base_format` 须为 2–7 且不高于格式号；格式 8、9 可以不写 `layers`（层由格式号隐含），写了就须与隐含的层一致（8 为 `mirror`，9 为 `same_side`，可另带 `mirror`）；格式 8 以下不得声明层。其余规则按基础格式校验。`tests/fixtures/packages` 中的格式 6、8、9 样件由 main 0fde171 的导出器生成（`scripts/package_format_compat.py fixtures`），旧格式路径的恢复与篡改用例对着这组样件运行；`scripts/package_format_compat.py old-reader` 可复现旧程序对格式 10 的回答，不进 CI。`readings` 层：案件中有来源记下会话级读法（`import_sources.readings_json`，见上表）时导出格式 10，`import_sources` 多一列 `readings_json`，取值只收 `importer.SOURCE_READINGS` 登记的名称和版本；同时带同笔认定或同侧待核数据时，一并声明 `mirror`、`same_side`。没有来源记下读法的案件仍按原有规则导出原格式。较早版本的程序（如 0fde171）遇到格式 10 报“不支持的格式版本”。层的号码按合并先后分配（读法层 10，追踪状态层 `trace_state` 11，见上表）；声明了 `trace_state` 就必须带它的全部各表，没声明就不得带。一个包可以同时声明 `readings` 与 `trace_state`，格式号取其中最高的层号。`unnamed_numbers` 层（12；本分支原定 11，合并时 `trace_state` 已占 11，改为 12，df74368 复核 H1 后的裁定）：案件存有无列名原格（编号格表里种类 `unnamed`），或有“无列名原格已读”的成员标记（`source_number_unnamed`）落在没有记下判重读法 v6 的来源上（旧来源按回执表头分类所记）时导出；只有编号格、或没有任何编号的案件不声明，仍按读法层导出格式 10（1866aa1 复核 B1），两张表 `source_number_unnamed`（来源、成员）与 `source_number_unnamed_cells`（列同编号格表）随声明成对提供、须与 `same_side` 层同在，未声明不得带；格式 9 的编号格表仍只收封闭清单里的表头，无列名原格放进去整包拒收。记下判重读法 v6（`readings["posting_identity"]`）的来源，确认导入时已把每个完整成员连同无列名原格读过：恢复后这些成员按“已读、完整”认定，编号取自已存的编号格与流水的交易流水号等字段，无列名原文取自无列名原格（没有即为没有）。案件没有任何编号格时，包里不带完整成员标记（原规则），恢复时按读法把这类来源有记录的成员记为完整；这类来源有成员没能整个读完时，导出照带完整成员标记（`same_side` 层），恢复后与原案件一致。所以只有无编号的普通表、或交易流水号已映射而不记编号格的表，过包后再补入同一笔的另一份导出，与原案件一样记为重复（1866aa1 复核 B1；F67 并入本分支，范围为这一类与下文重名表头同文的多计，后者由 H1 修掉；ad0732e 的恢复案会多计一笔并打点，F68 热修后为待核 `overlap_number_unknown`）。没有这一读法的来源（升级前或较早程序导出）仍按完整成员标记，其无列名原文为未知。较早程序整包拒收这类包：0fde171 读本分支导出的格式 12 包时以“案件包无效：包含格式之外的文件或路径”拒收（层的两张表名在核对格式号之前即被拒；`scripts/package_format_compat.py old-reader 0fde171` 复现，不进 CI）。但仍完整校验各格式的列、路径、来源版本、日志和引用关系。格式 7 可同时包含有区与无区流水；其中有区记录逐笔验证原文、壁钟、偏移与 UTC 一致，无区记录仍保留原壁钟、不补时区；有来源表时还须有独立操作关联。格式 6 必须保留来源、批次与操作状态的一致性：有效操作须关联仍存在的批次，已撤回操作不得指向仍存在的批次或保留活动来源链接；有身份证据时还须与其状态一致。格式 5 已有的显式证据操作可以迁入独立操作关联；普通旧包缺关系时不猜补。格式 1–6 保持原流水列与历史时间解释，新时间列为空，不把旧时间重新解释为带区时间。具体时间含义见[金额与时间契约](money-contract.md#交易时间与记账时间)。
+没有 `identity_cells` 层的包（在此之前导出）照常恢复，本人账户间的转账可能认不全、计为两笔并打点。恢复的案件在导入记录的“待重新核对的文件”里逐份列出这些来源（`GET /api/v1/cases/{case_id}/reread` 的 `needs_review`，原因 `source_restored_without_cells`；来源记在 `restored_without_cells` 表，再次导出时写入 `meta.json` 的 `sources_without_cells`），直到同一份原件、或含相同各表的另一个压缩包重新导入：写法相同的行并入已有流水，不重复计入，原格随新登记补齐，判断与原案一致；并入不了的照常待核（见下文）。有些表读后本来就没有原格（只有付款、收款两列，或按自身规则读取），案件又没有其他原格时，导出时写一份空的 `sources_without_cells`，恢复后不提示。
 
-当前导出格式 2–12 的 `meta.json` 将 `source_files` 明示为 `not_included`；格式 1 继续按原元数据合同接纳。包保留适用的业务内容、来源元数据及关联；**不含原始上传字节、导入会话、后台任务或导入回执**。恢复创建新案件，重映射来源／流水等 ID，来源标为 `origin=package`，并从已保留的合法来源声明重建派生投影；不凭摘要冒认本地原件。回读原件得到的追踪核证是例外的证据：原件在时读出的结论随包携带（`trace_state` 层），恢复后显示为“导出前核证”，不重新回读包里没有的原件。未定追踪步骤的小黄点、用户对它们的判断和用户移出的记录也随包携带。恢复不自动追踪、不改画布：各画布按包内保存的成员原样恢复；格式 9 及以前的旧包恢复后没有小黄点，相应记录也没有已核标记（按 `pending`／`original_unavailable` 显示）。案件包不签名：恢复只校验格式、列、引用和原行标识，不能证明包未被改动；回执与小黄点据原行标识采用，篡改成与原行不符的不采用，篡改成仍与原行相符的内容无法识别。用户判断（`trace_judgments`）同样如此：篡改的包可以伪造一条标识相符、状态为有效的判断，恢复后它会优先于规则，这是不签名的固有限制。当前导出不再选择格式 1；仍接受合法历史格式 1，无来源时不补造。旧客户端只可使用其实际支持的格式和语义，不能以改 `meta.json` 或删除新表来降级。案件包不能替代完整运行数据与原始文件备份。
+**案件的每一张表。** 表或随包携带，或在恢复时由携带的内容重新算出，或不带并写明理由，三份名单在 `tests/test_package_tables.py`；新增的表不在名单里，该用例即失败；有示例的表还比较恢复前后的内容，没有示例的表在 `EMPTY_HERE` 写明。
+
+当前导入器接受格式 1–13，比当前程序支持的格式号更高的包以“案件包版本较新，请升级程序后再导入”拒收。格式 8、9 由格式号隐含所带的数据（同笔认定、同侧待核），其余规则按其 `base_format` 校验。从格式 10 起改为分层声明：`meta.json` 的 `layers` 列出所带的层，`base_format` 记基础格式；格式号不低于某层的引入号即可携带该层（`mirror` 8、`same_side` 9、`readings` 10、`trace_state` 11、`unnamed_numbers` 12、`canvas_drafts` 13、`identity_cells` 13），不要求恰好相等；每层单独校验——声明了的层必须带它的表或列，没声明的不得带；层名须为登记的字符串、不重复；格式 10 及以上必须声明至少一层，不声明或声明空列表都拒收；`base_format` 须为 2–7 且不高于格式号；格式 8、9 可以不写 `layers`（层由格式号隐含），写了就须与隐含的层一致（8 为 `mirror`，9 为 `same_side`，可另带 `mirror`）；格式 8 以下不得声明层。其余规则按基础格式校验。`tests/fixtures/packages` 中的格式 6、8、9 样件由 main 0fde171 的导出器生成（`scripts/package_format_compat.py fixtures`），旧格式路径的恢复与篡改用例对着这组样件运行；`scripts/package_format_compat.py old-reader` 可复现旧程序对格式 10 的回答，不进 CI。`readings` 层：案件中有来源记下会话级读法（`import_sources.readings_json`，见上表）时导出格式 10，`import_sources` 多一列 `readings_json`，取值只收 `importer.SOURCE_READINGS` 登记的名称和版本；同时带同笔认定或同侧待核数据时，一并声明 `mirror`、`same_side`。没有来源记下读法的案件仍按原有规则导出原格式。较早版本的程序（如 0fde171）遇到格式 10 报“不支持的格式版本”。层的号码按合并先后分配（读法层 10，追踪状态层 `trace_state` 11，见上表）；声明了 `trace_state` 就必须带它的全部各表，没声明就不得带。一个包可以同时声明 `readings` 与 `trace_state`，格式号取其中最高的层号。`unnamed_numbers` 层（12；本分支原定 11，合并时 `trace_state` 已占 11，改为 12，df74368 复核 H1 后的裁定）：案件存有无列名原格（编号格表里种类 `unnamed`），或有“无列名原格已读”的成员标记（`source_number_unnamed`）落在没有记下判重读法 v6 的来源上（旧来源按回执表头分类所记）时导出；只有编号格、或没有任何编号的案件不声明，仍按读法层导出格式 10（1866aa1 复核 B1），两张表 `source_number_unnamed`（来源、成员）与 `source_number_unnamed_cells`（列同编号格表）随声明成对提供、须与 `same_side` 层同在，未声明不得带；格式 9 的编号格表仍只收封闭清单里的表头，无列名原格放进去整包拒收。记下判重读法 v6（`readings["posting_identity"]`）的来源，确认导入时已把每个完整成员连同无列名原格读过：恢复后这些成员按“已读、完整”认定，编号取自已存的编号格与流水的交易流水号等字段，无列名原文取自无列名原格（没有即为没有）。案件没有任何编号格时，包里不带完整成员标记（原规则），恢复时按读法把这类来源有记录的成员记为完整；这类来源有成员没能整个读完时，导出照带完整成员标记（`same_side` 层），恢复后与原案件一致。所以只有无编号的普通表、或交易流水号已映射而不记编号格的表，过包后再补入同一笔的另一份导出，与原案件一样记为重复（1866aa1 复核 B1；F67 并入本分支，范围为这一类与下文重名表头同文的多计，后者由 H1 修掉；ad0732e 的恢复案会多计一笔并打点，F68 热修后为待核 `overlap_number_unknown`）。没有这一读法的来源（升级前或较早程序导出）仍按完整成员标记，其无列名原文为未知。较早程序整包拒收这类包：0fde171 读本分支导出的格式 12 包时以“案件包无效：包含格式之外的文件或路径”拒收（层的两张表名在核对格式号之前即被拒；`scripts/package_format_compat.py old-reader 0fde171` 复现，不进 CI）。但仍完整校验各格式的列、路径、来源版本、日志和引用关系。格式 7 可同时包含有区与无区流水；其中有区记录逐笔验证原文、壁钟、偏移与 UTC 一致，无区记录仍保留原壁钟、不补时区；有来源表时还须有独立操作关联。格式 6 必须保留来源、批次与操作状态的一致性：有效操作须关联仍存在的批次，已撤回操作不得指向仍存在的批次或保留活动来源链接；有身份证据时还须与其状态一致。格式 5 已有的显式证据操作可以迁入独立操作关联；普通旧包缺关系时不猜补。格式 1–6 保持原流水列与历史时间解释，新时间列为空，不把旧时间重新解释为带区时间。具体时间含义见[金额与时间契约](money-contract.md#交易时间与记账时间)。
+
+当前导出格式 2–13 的 `meta.json` 将 `source_files` 明示为 `not_included`；格式 1 继续按原元数据合同接纳。包保留适用的业务内容、来源元数据及关联；**不含原始上传字节、导入会话、后台任务或导入回执**。恢复创建新案件，重映射来源／流水等 ID，来源标为 `origin=package`，并从已保留的合法来源声明重建派生投影；不凭摘要冒认本地原件。回读原件得到的追踪核证是例外的证据：原件在时读出的结论随包携带（`trace_state` 层），恢复后显示为“导出前核证”，不重新回读包里没有的原件。未定追踪步骤的小黄点、用户对它们的判断和用户移出的记录也随包携带。恢复不自动追踪、不改画布：各画布按包内保存的成员原样恢复；格式 9 及以前的旧包恢复后没有小黄点，相应记录也没有已核标记（按 `pending`／`original_unavailable` 显示）。案件包不签名：恢复只校验格式、列、引用和原行标识，不能证明包未被改动；回执与小黄点据原行标识采用，篡改成与原行不符的不采用，篡改成仍与原行相符的内容无法识别。用户判断（`trace_judgments`）同样如此：篡改的包可以伪造一条标识相符、状态为有效的判断，恢复后它会优先于规则，这是不签名的固有限制。当前导出不再选择格式 1；仍接受合法历史格式 1，无来源时不补造。旧客户端只可使用其实际支持的格式和语义，不能以改 `meta.json` 或删除新表来降级。案件包不能替代完整运行数据与原始文件备份。
 
 新导入时只有按显示改写了日期格的原行（只显示日期的 XLSX 日期格记为该日期）标为 `source-time-roles-v2`（见[金额契约](money-contract.md)），其余原行仍为 v1；格式号沿用。不含这类原行的包仍可在旧版恢复；含 v2 原行的包不能在旧版恢复，旧版按“来源时间依据无效”整包拒绝。v1 依据照常恢复并保持原解释。
 
@@ -541,9 +733,9 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
 
 普通表格按案件内的规范字段判重，原行和来源关联始终保留。以下规则只决定一行是新增、复用已有观察还是待核，不改写已登记的原始记录和历史回执。未映射原格规则在 v1 导入服务与旧版 `/api/import/*` 路由的预览与提交中同样执行（2026-12-04 协调者裁定：规则不随路由或载体变化；此前旧版路由不经过这一步，只适用本方账簿和时间分隔符两条）。旧版预览不带案件时，提交到已有可比原行的案件会以 `preview_history_changed` 结束，须带 `case_id` 预览。
 
-判重读法有自己的版本，记在表格准备会话上（`_posting_identity_interpretation`，当前为 12。第 12 版（用户 2026-12-24 裁定）：两行都写了交易流水号、或都写了交易后余额而写得不同，就是两笔，不因摘要等文字列另有读法而扣住。但号码不可靠时不据它区分：同一份文件把一个流水号写在不同的交易上，而另一份同样事实的行没有写这个号；或流水号空白、由凭证号顶替。这时只看交易后余额：两边都写了且不同的是两笔；都写了且相同的是同一笔，待核、不重复计入；有一边没写余额、证明不了的，照常计入，与已登记的一笔成一组同侧待核（`shared`，连线亮小黄点），由用户认定。后一份文件自己也写有已登记那笔的号，或两行分属收付双方各自的账本时，仍按号码区分；一侧空白或占位只表示没有记录，不据此区分。第 11 版：编号读不到时看交易后余额；第 10 版：单独的 nan 是占位符；第 9 版核对「交易唯一编码」和同一原格不同的摘要读法。此前依次支持以下情况：本方账簿、时间分隔符、未映射原格；2 起按整行编号向量判重，2026-12-03 裁定；3 起只差前导零和切位不同的编号为可能相同、重复成员按原件再上传、读不到的原格不当作相同、特殊表按编号相遇，2026-12-04 裁定；4 起按 D3：同一文件不同物理行默认两笔，只有同一出具方编号或余额证明重复打印才算一笔，两份文件按多重集对齐，R1 让位，2026-12-04 协调者定稿；5 起按 F47：退款、资金流水与业务编号列入封闭清单，编号按本记录、父、关联三种角色读，只有本记录编号证明两行是一笔，2026-12-04 协调者裁定；6 起按 8fd8bad 复核与协调者 12-04 续裁：各路由与载体同一读法，同一工作簿的各工作表是同一文件（H2），读不到或无列名的原格在同一文件内按两笔、跨文件按可能同一（H3），只有户名没有账号的行同样按 D3（H4），同一本记录编号而其他原格不同为一笔（M1），商户订单号为父编号（M2），已存规范字段能区分时不依赖原件（M5），特殊表证明不了是副本的同号行计入并打点（第 1 项）；7 起按 F77（97af85f 复核 H1）：已映射交易流水号列的占位符等同无编号——同一文件两行都写占位符为两笔（与都留空相同），跨文件留空、占位符与没有这一列的行互为同一种行（后到的记为重复），留空或占位符与真编号相遇为两笔并打点（分析层把交易流水号与编号格一同读，占位符按无编号，连 `possible`）；只用于判重，存储仍保留原文。2ef1f6a 复核 B1：记为重复的占位行与它所链流水的交易流水号写法不同（如 `-` 链到留空的流水），写入校验与案件包恢复都按同一判据接受：重复记录的规范事实摘要在把流水的占位编号换成记录自己的占位原文（取自该记录的字段证据 `source_field_evidence`，空白总在其中）后相等即可，只对 `duplicate` 生效，导出的包能由自己恢复。H2：旧的“映射另有候选读法”守卫只在两侧都写真编号时才按编号不同放行（`_distinct`），回读原件时引用号格里的占位符按无引用号；所以 `-` 对 `—` 与两侧都留空一样待核，不再未经证明记为重复。已知限制（F77-B，2ef1f6a 复核 M1，main 既有、本轮未改）：已映射交易流水号列上读法相同而原文不同（大小写、全角、`SYN-1-23` 与 `SYN123`）的两行，判重仍按原文各计一笔、不打点；没有真编号、也没有另有读法的列、只差摘要的两份导出，各载体都计为两笔（与 main 一致，2026-12-10 协调者接受）：可能是同一笔，但无从证明；旧守卫下同一判重键有多行时，已计金额随导入先后不同：A（一行，摘要、备注）先导入为 100.00、B 的两行待核，B（多一列柜员代码、另有一行 SYN-000002）先导入为 200.00 加 1 个点、A 那一行待核（main 既有，2ef1f6a 复核，归 F77-B）。主号为占位符时独立凭证核验规则不启用，另立 F86，本单不改），做法与币种解读版本相同，不新增表格解析版本，`import_sources.parser_version` 不变。升级前已预览、尚未提交的准备会话没有这个版本（或版本较旧）：提交时按新旧两种读法各读一遍，只要两者扣住的行不同——旧预览接纳的行现在待核，或旧预览扣住的行现在接纳（2026-12-04 协调者第 2 项，此前后一种照旧提交、按冻结的旧扣留写入）——导入任务就以 `posting_identity_repreview` 结束、不写入任何数据，须按同一原件重新预览；两种读法扣住的行相同时照旧提交（预览从不显示哪些行会记为重复，重复数的变化不要求重新预览）。每个确认提交的表格来源记下它所用的读法 `readings["posting_identity"]`（`version` 为判重读法版本，`policy` 为未映射原格规则名，8fd8bad 复核 L3）：这是统一读法机制（`importer.SOURCE_READINGS` 登记的 `posting_identity`，值为 `posting-identity-v12+unmapped-source-reference-v5`（v6 至 v11 仍可回读），存于 `import_sources.readings_json`），确认导入时判重读法读过这份原件的表格来源都写入（提交按现行读法重读，旧版会话只在两种读法扣住的行相同时才能提交，1866aa1 复核 M1）；适用的解析版本由登记处 `importer.reading_profiles("posting_identity")` 推出，回执与记录页的 `readings` 返回，随案件包的读法层携带。这一判断要把表与本案已有流水比对之后才能得出，所以出现在导入任务里，而不是提交请求的即时 409。它与[预览确认与案件历史](#预览确认与案件历史)的 `preview_history_changed` 并存：导入任务先核对历史来源决定的原行（`preview_history_changed`），再核对判重读法版本（`posting_identity_repreview`）；两者都只结束任务、不写入，都要求按同一原件重新预览。前者只比较预览时由历史来源决定的行，后者比较新旧两种判重读法扣住的行，互不替代。
+判重读法有自己的版本，记在表格准备会话上（`_posting_identity_interpretation`，当前为 28，见上文第 125 代。第 20 版（2026-12-28）：退回后再付的同号两行，下一时刻的余额要两行才接得上的是两笔。第 18 版：整本重复列出的只计一次。Version 17 (2026-12-26): one number and one balance of one account are one payment under two holder names as well. 第 16 版（2026-12-26 裁定）：RAR、7Z 与 ZIP 一样判重；同一文件内缺流水号的两行可凭交易后余额认定同一笔，见下文“同一账户两张卡”。第 15 版也见该处。第 14 版（2026-12-24 裁定）：先比原件本身，同一笔的几份恰有一份计入（见下文“互为副本的行”）。第 12 版（用户 2026-12-24 裁定）：两行都写了交易流水号、或都写了交易后余额而写得不同，就是两笔，不因摘要等文字列另有读法而扣住。但号码不可靠时不据它区分：同一份文件把一个流水号写在不同的交易上，而另一份同样事实的行没有写这个号；或流水号空白、由凭证号顶替。这时只看交易后余额：两边都写了且不同的是两笔；都写了且相同的是同一笔，记作已登记那一笔的另一份导出，不重复计入，撤回任一份后由剩下的一份照计；有一边没写余额、证明不了的，照常计入，与已登记的一笔成一组同侧待核（`shared`，连线亮小黄点），由用户认定。后一份文件自己也写有已登记那笔的号，或两行分属收付双方各自的账本时，仍按号码区分；一侧空白或占位只表示没有记录，不据此区分。第 11 版：编号读不到时看交易后余额；第 10 版：单独的 nan 是占位符；第 9 版核对「交易唯一编码」和同一原格不同的摘要读法。此前依次支持以下情况：本方账簿、时间分隔符、未映射原格；2 起按整行编号向量判重，2026-12-03 裁定；3 起只差前导零和切位不同的编号为可能相同、重复成员按原件再上传、读不到的原格不当作相同、特殊表按编号相遇，2026-12-04 裁定；4 起按 D3：同一文件不同物理行默认两笔，只有同一出具方编号或余额证明重复打印才算一笔，两份文件按多重集对齐，R1 让位，2026-12-04 协调者定稿；5 起按 F47：退款、资金流水与业务编号列入封闭清单，编号按本记录、父、关联三种角色读，只有本记录编号证明两行是一笔，2026-12-04 协调者裁定；6 起按 8fd8bad 复核与协调者 12-04 续裁：各路由与载体同一读法，同一工作簿的各工作表是同一文件（H2），读不到或无列名的原格在同一文件内按两笔、跨文件按可能同一（H3），只有户名没有账号的行同样按 D3（H4），同一本记录编号而其他原格不同为一笔（M1），商户订单号为父编号（M2），已存规范字段能区分时不依赖原件（M5），特殊表证明不了是副本的同号行计入并打点（第 1 项）；7 起按 F77（97af85f 复核 H1）：已映射交易流水号列的占位符等同无编号——同一文件两行都写占位符为两笔（与都留空相同），跨文件留空、占位符与没有这一列的行互为同一种行（后到的记为重复），留空或占位符与真编号相遇为两笔并打点（分析层把交易流水号与编号格一同读，占位符按无编号，连 `possible`）；只用于判重，存储仍保留原文。2ef1f6a 复核 B1：记为重复的占位行与它所链流水的交易流水号写法不同（如 `-` 链到留空的流水），写入校验与案件包恢复都按同一判据接受：重复记录的规范事实摘要在把流水的占位编号换成记录自己的占位原文（取自该记录的字段证据 `source_field_evidence`，空白总在其中）后相等即可，只对 `duplicate` 生效，导出的包能由自己恢复。H2：旧的“映射另有候选读法”守卫只在两侧都写真编号时才按编号不同放行（`_distinct`），回读原件时引用号格里的占位符按无引用号；所以 `-` 对 `—` 与两侧都留空一样待核，不再未经证明记为重复。已知限制（F77-B，2ef1f6a 复核 M1，main 既有、本轮未改）：已映射交易流水号列上读法相同而原文不同（大小写、全角、`SYN-1-23` 与 `SYN123`）的两行，判重仍按原文各计一笔、不打点；没有真编号、也没有另有读法的列、只差摘要的两份导出，各载体都计为两笔（与 main 一致，2026-12-10 协调者接受）：可能是同一笔，但无从证明；旧守卫下同一判重键有多行时，已计金额随导入先后不同：A（一行，摘要、备注）先导入为 100.00、B 的两行待核，B（多一列柜员代码、另有一行 SYN-000002）先导入为 200.00 加 1 个点、A 那一行待核（main 既有，2ef1f6a 复核，归 F77-B）。主号为占位符时独立凭证核验规则不启用，另立 F86，本单不改），做法与币种解读版本相同，不新增表格解析版本，`import_sources.parser_version` 不变。升级前已预览、尚未提交的准备会话没有这个版本（或版本较旧）：提交时按新旧两种读法各读一遍，只要两者扣住的行不同——旧预览接纳的行现在待核，或旧预览扣住的行现在接纳（2026-12-04 协调者第 2 项，此前后一种照旧提交、按冻结的旧扣留写入）——导入任务就以 `posting_identity_repreview` 结束、不写入任何数据，须按同一原件重新预览；两种读法扣住的行相同时照旧提交（预览从不显示哪些行会记为重复，重复数的变化不要求重新预览）。每个确认提交的表格来源记下它所用的读法 `readings["posting_identity"]`（`version` 为判重读法版本，`policy` 为未映射原格规则名，8fd8bad 复核 L3）：这是统一读法机制（`importer.SOURCE_READINGS` 登记的 `posting_identity`，值为 `posting-identity-v16+unmapped-source-reference-v5`（v6 至 v15 仍可回读），存于 `import_sources.readings_json`），确认导入时判重读法读过这份原件的表格来源都写入（提交按现行读法重读，旧版会话只在两种读法扣住的行相同时才能提交，1866aa1 复核 M1）；适用的解析版本由登记处 `importer.reading_profiles("posting_identity")` 推出，回执与记录页的 `readings` 返回，随案件包的读法层携带。这一判断要把表与本案已有流水比对之后才能得出，所以出现在导入任务里，而不是提交请求的即时 409。它与[预览确认与案件历史](#预览确认与案件历史)的 `preview_history_changed` 并存：导入任务先核对历史来源决定的原行（`preview_history_changed`），再核对判重读法版本（`posting_identity_repreview`）；两者都只结束任务、不写入，都要求按同一原件重新预览。前者只比较预览时由历史来源决定的行，后者比较新旧两种判重读法扣住的行，互不替代。
 
-- **本方账簿。** 判重键包含作为该行收付一端的本方账号。付款方本账和收款方本账记载同一笔转账时，各自保留一条观察、自己的余额和流水 ID，是否同一笔由统计口径判断（见[金额契约](money-contract.md#有效流水与条件事件统计)的“两侧账本同一笔”）。一方没有声明本方账号时沿用原有复用，因此结果与导入顺序有关：先导入未声明本方的两端式表、再导入本账，本账行复用前者且流水不带本方账号；顺序相反时，两端式表的行复用本账那条。旧库中两本账已共用一条流水的不自动拆分。撤回事务（`imports._withdraw_batch`，v1 撤回接口和主界面的批次删除 `DELETE /api/batches/{id}` 都经过这里）在移除该批次来源关联之前调用 `import_posting_overlap.reattribute_withdrawn_ledgers`，重核每一条“由被撤回来源的行写入、仍由其他有效来源支持”的流水。范围不只是旧库的共用流水：同一账簿的另一份导出（csv 与 xlsx）、两端式表、重叠的两份反馈表都在内，这些情况下剩余记录本来就记着同一本方，流水保持不变。
+- **本方账簿。** 判重键包含作为该行收付一端的本方账号。付款方本账和收款方本账记载同一笔转账时，各自保留一条观察、自己的余额和流水 ID，是否同一笔由统计口径判断（见[金额契约](money-contract.md#有效流水与条件事件统计)的“两侧账本同一笔”）。没有声明本方账号的两端式表（付款方、收款方两列）与本账记同一批时，结果与导入先后无关：先导入本账的，两端都写全的两端式行复用本账那条；先导入两端式表的，本账行另立一条，由同侧规则按笔数对应折成一笔，保留带本方账号的本账那条（见[金额契约](money-contract.md#有效流水与条件事件统计)的“同侧待核”）。一端空着或打码的不复用、不折，计入并待核。旧库中两本账已共用一条流水的不自动拆分。撤回事务（`imports._withdraw_batch`，v1 撤回接口和主界面的批次删除 `DELETE /api/batches/{id}` 都经过这里）在移除该批次来源关联之前调用 `import_posting_overlap.reattribute_withdrawn_ledgers`，重核每一条“由被撤回来源的行写入、仍由其他有效来源支持”的流水。范围不只是旧库的共用流水：同一账簿的另一份导出（csv 与 xlsx）、两端式表、重叠的两份反馈表都在内，这些情况下剩余记录本来就记着同一本方，流水保持不变。
   - **依据先看剩余记录自己记下的本方账户**：有来源记账证据（`source_ledger_evidence`）的记录，读其中 `row.self_account` / `self_name`，也就是案件包校验比对的字段，不需要原件；没有的，按记录的 `source_account_column` 回读留存原件的那一列（`mapped_self_account` 表示映射的本方账号栏；导入时本方账号为空、由卡号栏回退的行记的是“本方卡号”等卡号列名），只认表头与列名完全相同、且唯一的一列。映射里没有本方账号栏（两端式表）或该栏为空的记录，不记本方，既不支持也不反对。
   - **kept（保持，不改流水）**：剩余来源是同一成员字节的同一物理行；或剩余记录里只要有一条记着这条流水现在的本方账号（例如付款方 csv 写入流水、付款方 xlsx 与收款方本账都留着，撤回 csv 后仍是付款方账号），清空不可逆，有一条记录支持就不动；或没有任何剩余记录能说明本方（无证据、原件读不到、读取出错）。部分剩余记录读不到时，本方也保持原值。原件读不到或读取出错时一律不改、不清空；读取出错另在 `logs/diagnostics.jsonl` 记一条 `withdraw_ledger_recheck_failed`（只含来源 ID、异常类名和调用位置，不含路径和内容）。
   - **reattributed（改记）**：所有剩余记录都能读到，记有本方的都一致指向这条流水的另一端。`flows.self_account` 改为该账号，`self_name` 取这些记录唯一写明的本方户名，没有或不一致时取该端在流水上的户名。改记后剩余记录与流水一致，案件包可导出再导入。
@@ -553,11 +745,51 @@ G6数据工具复用顶栏二级菜单；导入确认面板位于原生顶层，
 - **显式时间的分隔符。** 带合法偏移的时间原文，日期与时刻之间用 `T` 或一个空格只是写法不同。判重时把两者视为等价，壁钟、UTC 瞬间和偏移仍逐项相等才算同一行；预览选定的复用流水在写入前复核未变时，也按这一读法比较。入库原文、`flow_sha256` 和来源详情保持原样，所以这类重复记录的摘要是它自己原文的摘要，与所挂流水的摘要只差这一个分隔符。入库校验和案件包校验（来源记录的规范事实摘要，以及带账簿证据记录的来源记账摘要，共两处）对 `duplicate` 关联接受这一差别，不论该行来自普通单表、压缩包成员还是目录证据成员（2026-12-04 裁定：此前只放宽普通表，同一 ZIP 里两个只差这一分隔符的成员会使整批以 `import_integrity_failed` 回滚）；壁钟、UTC 瞬间和偏移仍逐项比较，`imported` 关联仍须逐字相等，本方账号与户名的比较不放宽。目录证据入口的写入键（证据出现位置与规范字段）同样把两种分隔符读作同一时间，所以分开两表、一个 ZIP 两成员与目录入口两文件都是 1 笔。含这类重复记录的案件包，本规则之前的程序版本会以“流水与来源规范事实不一致”（压缩包成员带账簿证据时为“来源记账与保留原始分录不一致”）拒收。
 - **未映射的原格**（`unmapped-source-reference-v5`；v5 起读不到或无列名的原格不再沿用原有合并，同一本记录编号为一笔并写明不同的原格，见下文）。规范字段全部相同的物理行（时间只差 `T` 与空格也算相同，与写入时的判重同一读法），另比较没有被任何字段读取的原格。本方账簿的余额证明须核实原格并确认余额变动只够一笔；但出具方编号不同时，同一余额不作合并依据：两笔之间的进出可能把余额又变回原值（如同秒付 B 100、收 C 100、再付 B 100，两次余额都是 900）。
   - 封闭清单内的出具方编号列（列名以流水号、流水单号、凭证号、订单号、交易号、指令号、参考号、日志号、传票号、唯一编号、支付编号、退款单号、退款编号、退款批次号、业务单号等结尾；后五种与“流水单号”为 F47 补入，资金流水单号、交易订单号、商家订单号由此或原有后缀覆盖）与逐行编号列（序号、行号、顺序号、笔号、记录号、流水序号）合称编号列。判重先比较两行的**编号向量**（2026-12-03 裁定 B1）：封闭清单内的每个编号列取一个值，缺列、空白都算同一个“缺”值；两行在双方编号表头的并集上逐列比较，任一列两个编号不同（DISTINCT），两行就是两笔；每一列都相同（SAME），才可能是同一笔；其余情况（一方缺、或两种写法可能是同一编号）为“可能同一”（POSSIBLY），两行各自成笔、按原始记录分别计入，并在画布上打小黄点交用户认定（见[金额契约](money-contract.md#有效流水与条件事件统计)的“同侧待核”）。这些判断不论余额是否相同、时间写法是否不同、是否在同一份表，也不论两行是否共用同一个已映射的交易流水号（本地流水号可以被两笔复用）。
-  - 占位符等同无编号（外部复查 main 8d51757 第 C 项）：编号格只写“-”“—”“/”“\”“N/A”“NA”“No.”“无”“空”“null”，或只有分隔符、标点或标签时，与空白一样读作没有这一编号；导入、启动补登与分析层都经同一个读法（`import_posting_overlap.is_placeholder`，`_number_reading` 读作空），所以与写着 SYN-X5429 的同事实行为“可能同一”，各自计入并打点（此前“-”“/”“N/A”“No.”被读作确异编号，分开计而不打点）。
+  - 占位符等同无编号（外部复查 main 8d51757 第 C 项）：编号格只写“-”“—”“/”“\”“N/A”“NA”“No.”“无”“空”“null”，或只有分隔符、标点或标签时，与空白一样读作没有这一编号；since 2026-12-25 any cell without a digit, whatever its word, and a cell of zeros alone read the same;导入、启动补登与分析层都经同一个读法（`import_posting_overlap.is_placeholder`，`_number_reading` 读作空），所以与写着 SYN-X5429 的同事实行为“可能同一”，各自计入并打点（此前“-”“/”“N/A”“No.”被读作确异编号，分开计而不打点）。
   - 单格编号的读法：NFKC 后大小写折叠；开头的标签只认不分大小写的“NO”后接 `.`、`:`、分隔符或数字，以及“编号”；`-_./` 和任何空白都算分隔符；按分隔符切段，每段再切成字母串、数字串，得到“记号序列”，数字段的前导零照原样保留（2026-12-04 裁定：只有一段且全为数字时也不再去零；Excel 数值格表达不了前导零，按格中数字读）。记号序列逐字相等才是 SAME：CSV 的 `123` 与 Excel 数值格 123，`PAY0001`、`pay0001`、`PAY-0001`、`NO.PAY0001`、`pay 0001`、全角 `ＰＡＹ０００１`，`no.123` 与 `NO-123`、`NO123`，`PAY-1-23` 与 `PAY_1_23`、`PAY1-23`。两边各自把相邻的同类段（数字接数字、字母接字母）合起来、数字段去前导零后相等为 POSSIBLY（2026-12-04 裁定）：`PAY123` 与 `PAY-1-23` 或 `PAY-12-3`，`PAY-1-23` 与 `PAY-12-3`（切位不同，Codex 复查 99d0198 第 2 项），`ABCDEF` 与 `ABC-DEF`，`PAY-01-23` 与 `PAY-1-23`，`PAY0001` 与 `PAY1`，`0000123` 与 `00000123`、CSV 的 `000123` 与 Excel 数值格 123（只差前导零，第 1 项），`0012-3456` 与 `00123456`，`01-23` 与 `0123`。其余为 DISTINCT：`PAY-1-23` 与 `PAY-1-24`、`NOVA1` 与 `VA1`。含汉字等其他字符的编号按原文比较：相同为 SAME，不同为 POSSIBLY。SAME 是等价关系（记号序列相等），所以一行挂在哪条流水上不随其他文件的到达先后变化；此前“一方分段时去掉分隔符比较”“段内去前导零”两条读法不可传递，三份文件的六种顺序会算出 300 或 400，已改为 POSSIBLY。
   - **编号的角色**（F47，2026-12-04 协调者裁定；判重读法 5，`unmapped-source-reference-v4`）：封闭清单内的每个编号列归入三种角色之一。父编号：列名以“原、原始、父、上级”起头的订单号（订单编号）结尾，如原订单号、原商户订单号，以及商户订单号（商户订单编号；8fd8bad 复核 M2：商户订单号是商户一侧的订单，退款等多笔共用，同一文件两行只共用它时是两笔；子商户订单号不在此列，它是子商户系统里这一笔交易自己的单号，为本记录编号，3beacb1 复核低项）；关联编号：业务单号（含微信支付业务单号）、业务凭证号（业务凭证编号），以及原交易号、原交易单号、原交易编号、原（交易／支付）流水号、原流水单号、原凭证号；其余都是本记录编号（交易流水号、资金流水单号、退款单号、退款编号、退款批次号、交易订单号、商家订单号、微信订单号等；平台账单里某列在某类行另有含义的，由 F52 的模板规则说明，通用表只按列名读）。通用列“交易单号”“交易号”“交易编号”的值若与同一行某个具体编号列的值相同（记号序列 SAME），就取那一列的角色；没有相同的列，或相同的列分属不止一种角色时，为本记录编号。不同角色的同名通用列互不比较：编号向量把它按各自角色记为不同的列，对方都按“缺”读，既不因此 DISTINCT 也不因此 SAME（为 POSSIBLY）。已映射的交易流水号同样取同一行与它相同的具体列的角色，否则取它自己列名的角色，再否则为本记录编号。编号向量照旧覆盖全部角色：任一角色同一列两个编号不同即为两笔（父编号不同的两笔退款是两笔）。但本节其余各条所说的“载有出具方编号”（D3 的同一编号为一笔、同号而陌生列不同则待核、两个表区同号为一笔、证据成员同号为一笔）自读法 5 起只认本记录编号：两行只共用父编号或关联编号（含交易流水号是父编号的情形）时不算载有编号，同一文件里按 D3 各计一笔、不打点；跨文件仍按多重集对齐（两边都没有本记录编号、其余编号与事实都相同的行为同一种，与没有任何编号的行相同）。例（最小反例①）：两笔 12.34 的退款，“交易单号”“微信订单号”都是原订单号，“微信退款单号”“商户退款单号”各不相同：分在两个文件或放在一个文件都是 2 笔 24.68，自动判定、不打点（此前分两份只计 1 笔，同一文件两行都以 `conflicting_field` 待核、0 笔）。两行只有“交易单号”与“原订单号”且都等于同一原订单号、其余原格全同：同一文件 2 笔（此前 1 笔）。支付宝个人账单的“交易订单号”映射为交易流水号属于表格解析的表头同义词（清单 F21），已随 main 合入，按已映射的本记录交易流水号比较。
-  - 同一文件内（D3），不同物理行默认各计一笔。出具方编号向量不同的各计，可能相同的各计并待核。向量相同且有本记录自己的编号，仍按编号证据办理，详见下文。没有本记录编号时，单凭本方账本两次出现相同余额，不能推定重复打印。例如同秒付 100、收 100、再付 100，余额依次为 900、1000、900，三笔都保留。没有本方账户的两端式表沿用原有 D3 规则。原字节再上传仍按原物理行复用。
+  - 同一文件内（D3），不同物理行默认各计一笔。出具方编号向量不同的各计，可能相同的各计并待核。向量相同且有本记录自己的编号，仍按编号证据办理，详见下文。没有本记录编号时，单凭本方账本两次出现相同余额，不能推定重复打印。例如同秒付 100、收 100、再付 100，余额依次为 900、1000、900，三笔都保留。各栏全同的两行，余额空着的，或只写日期、写到分而余额证明不了的，不知道是一笔还是两笔，都计入并列入同侧待核（2026-12-25 裁定）。没有本方账户的两端式表沿用原有 D3 规则。原字节再上传仍按原物理行复用。
+  - 同一账户两张卡（2026-12-25 裁定）：同一份文件（同一工作簿的各工作表算一份）里两行规范字段相同、写着不同的本方卡号，按下面的次序定。
+    - 编号不同，或没有编号而别的有列名的原格也不同的，按 D3 各计一笔。
+    - 两行都写明本记录编号和交易后余额，只计一笔，另一行登记为它的重复。整张表都写 0 的余额按没写看。
+    - 同一条件下，两张卡各自的余额都连续、该账号各卡的行按时间合在一起却不连续的，是两本账，各计一笔。这份文件里有待核未入账的行时，不据此认定两本账。
+    - 已知限制：两本账只写日期不写时刻，或其中一页中间缺行时，认不出是两本账。恰有同号、同额、同余额的两行会并为一笔。
+    - 一行卡号空白、另一行写明卡号的，同样办理。全表只有这样两行、且共用一个专属流水号的，仍按一笔计。
+    - 流水号有缺而交易后余额相同的（2026-12-26 裁定）：两行本方账号完整相同，写到秒的时刻、方向、金额也相同，余额不为 0 且随账户变动，两行写着同一个对方账号（或对方户名），或另有同一个日志号、凭证号的，是同一笔，只计一笔。卡号、网点不同，一行没写交易类型，摘要里有坏字，都不拦。同一本账不可能付两次而余额不变。还须同一文件里紧接在前的余额按付一次正好算到这一余额；文件里没有更早的余额（例如文件开头的一笔）、中间隔着没写余额的收付，或当天另有时刻不详的反向收付不少于这一金额的，照计并出题。前后余额表明付了两次、两张卡各自连续记余额、同一秒内反向收付不少于这一金额，或两行同类编号写得不同的，照计两笔。两行都没写对方的（例如两张卡同一秒各扣年费），照计并出题。
+    - 只有一行写了余额，另一行空着的，两行都计入并出题。
+    - 两张卡分在两份文件里的（压缩包的两个成员、文件夹的两个文件、先后两次上传），不按这一条，仍按跨文件的多重集对齐办理：同样的行并为一笔，不出题。
+    - 流水号或余额有缺，但整份列两遍的，按下文“同一本账各列一遍”的整组依据认：至少 5 个不同余额，或至少 20 个不同的秒。
+    - 其余证明不了的都计入，并在两笔之间出题，由用户判断。撤回其中一份来源后，仍在的来源照样出题。
+    - 两张卡的户名写得不同的，不合并。同一张卡下几个户名各列一遍的，按下文“同一本账各列一遍”。
   - 本方账本表区开头相邻两行逐格相同时，没有进组余额可供下项证明。只有紧随其后的同账本、同币种交易按[余额链](money-contract.md#余额链)从保留行闭合，且时间严格在后，才按 D3 认定重复。已见一次变动进入相同的期末余额却缺后续见证，或表区开头的相同行后立即换账本，第二行待核。只有两条相同行的孤立节选不据此折叠。表区首尾的余额判断都要求原件能确定先后，且同一成员、同一本方账号和币种下没有第三笔能插在两行之间。该范围内混用有时区和无时区的原件时钟时，不能证明孤立，不据此折叠。均有时区时按 UTC 比较。只写日期或不带时区的零点按整日考虑竞争，只写到分钟的取整分钟，写到秒的取整秒，有非零小数秒的取原时点。前一行最晚可能时刻须早于后一行最早可能时刻。例如 `10:00` 与 `10:00:30` 不能据此定先后，`10:00:00` 与 `10:00:30` 可以。
+  - 互为副本的行（`posting-identity-v29`，判断在 `app/posting_prints.py`，绑定在 `app/services/import_reprints.py`）。判为同一笔的行跟随其中先计入的一行，或已登记的流水：规范事实取那一笔的，本行自己读出的不同字段记在 `table_structure_basis.duplicate_support`，原格不动。撤回那一份来源后，仍有效的副本继续支撑同一条流水。
+    - 同一本账各列一遍：同一文件、同一本方账号下，除本方卡号和户名外规范事实相同的行，按卡和户名分组，逐次一一对应。未映射原格中的编号不同即为两笔。两行卡号不同的，流水号和交易后余额都写明才逐行认；同一张卡的，没有流水号时须到秒的时刻和交易后余额相同。没有这些依据的，整组须有至少 5 个不同余额或 20 个不同的秒，只有户名不同的至少 5 个秒。
+    - 整张表再列：同一次导入（各工作表、压缩包内各文件、同批各文件）里解码后逐格相同的两张表只算一张，放在逐行举证之前。比表头上方说明、表头和各行每格，不看文件名、字节、换行、编码、BOM、引号写法，也不看编号、余额是否写了、有几行同一秒；行尾空格和末尾空行不算不同。同一工作表内另起表头的一段须不止一种行。只共有一部分行的两张表不是整张再列，各行按下列规则逐一判断。原件读不回时，须至少 20 种行读出的各栏全同。
+    - 整段再列：连续各行每格原文与固定距离之前的行相同。依据是至少 5 个不同余额并有 5 个不同的秒（或重复处余额接不上），没有余额的至少 20 个不同的秒。
+    - 零散再列：候选是同一成员、同一表头范围、同一本方账号与币种下，时刻、金额方向和交易后余额相同、金额不为 0 的行；行序号列和摘要、名称、开户行、备注列不比，其余每格原文须相同，余额列须是普通余额。把账本按时刻排开，对重复所在的那一秒，从每行计一次到按列出次数全计，逐一核对期初余额能否接上之前最近的余额、期末余额能否接上之后最近的余额。只有一种计法最合适时按它计，多出的行为重复。全计也同样合适时不折。期初余额只有更早的行才写着、或不在原件里的，还须同表至少 5 处可证（已证明的重复行，或同一秒各行各印自己的余额），且“同一秒几行都印期末余额”的写法不多于各印自己余额的二十分之一；期初余额不在原件里的，这一秒还须没有反向的行。这一秒里有反向的行时（付出、退回、再付出），前后余额都须由紧邻的时刻接上，中间缺一刻或那一刻没写余额的不折。同一本账里有的时刻带时区、有的不带的，先后排不定，不判。时刻只写到分或日的，与它可能重叠的各行放在一起核，须前后余额都接上，且其中没有反向等额的行；写成 00:00:00 的按只有日期。本方另一号码（账号与卡共用一本余额）在同一时刻有首尾相接的反向行时不折。欠款账按相反方向核对。
+    - 同一文件内交易流水号（真编号）、到秒的时刻、金额方向都相同的两行：对方不冲突（一边空或相同）、余额不冲突的是一笔，摘要、备注或名称写法不同不论；交易后余额也相同且随账变动的，卡号、网点、交易类型、对方列写法不同也是一笔，不论时刻写到秒还是分、日，其他编号列不同也不拦。例外：把同一时刻的全部各行从前一时刻的余额起一笔接一笔排下来，每行计一次时有行接不上、按更多次数计能少一处接不上的（同一批次号的几笔都印期末余额），取接不上最少、次数最少的一种计；两种计法都接得上的仍计一次，或另一编号不同、同一时刻又有把余额退回去的反向行的，逐行计入；连摘要、备注在内每格都相同的两行也只计一次，前后余额之差恰好是两笔之和的除外：余额已证明动了两次，两笔都计入并列入同侧待核。同一时刻、同一编号另有反向行的不判；两个方向列出的次数不等的（付出、退回、再付出共用一个编号），多的一方逐行计入并出题。计入写得较全的一行。没有余额可证时，只有一行写明冲正、冲账、撤销的，不是另一行的重印，两行都计入。只有流水号相同而时刻、金额或方向不同的，不是同一笔。
+    - 与已登记来源或同次其他文件比：表头相同而当时认列不同的，先按原件逐格比，去掉导出形式的差异（千分位、末尾的零、日期写法、首尾空白）。其余按同账号、同刻、同额、同方向取候选，两边都写的流水号、余额、对方账号须不冲突（流水号只差前导零或分隔写法的不算冲突，也不作依据；流水号和余额都相同时不看对方账号），并有相同的流水号或会变动的余额作依据；两者都没有时，对方须相同，渠道、开户行写法不同的还须时刻写到秒；两边都写了摘要而写得不同的，都计入并待核（一边没有摘要列，或只多写了一栏的，不算不同）。逐笔一一对应，尽量多配。登记时没有认出某一列的，仍比那一格原文：两边都写而写得不同的不是同一笔。一条已登记流水只对应同一文件里的一行；同一文件内编号、规范字段都相同的其余行随它算同一笔。
+    - 一条流水登记时没写、但它的另一来源行写明的余额或流水号，记在该来源行的 `duplicate_support.also_states`，以后的来源照样拿来比。两条流水一条只有余额、一条只有流水号，另一来源行两样都写并已归到其中一条的，由规则折为一笔；没有这样的行时两条都计入并待认定。
+    - 同一工作簿的几张工作表（同一文件）逐笔一一对应：有相同的流水号，或时刻写到秒且余额相同的是一笔；两者都没有的，两张表须有至少 20 个不同的秒逐行相同，否则都计入并待认定。
+    - 名称写作“合*”的，与星号能代表的全名不算不同。
+    - 两份文件把同一本方账号一份写成分组（`6222 0000 …`）、一份连写的，是同一个账号，由同侧规则按连写同样办理：流水号、余额各有一样空着而另一样能证明的（余额须写到秒、不为 0 且会变动）只计一笔；两样都空着的，或户名写得不同的，都计入并待核。登记资料已证明是同一账户的账号与卡号，各在一份文件里的，同样办理。
+    - 有摘要、备注两列的表与只有一列的同样办理：本笔编号相同、规范字段相同的两行是一笔，只差网点等未映射的格也一样。
+    - 以上各条与文件导入的先后无关。撤回其中一份后，与只导入其余各份的结果相同，例外见下列已知限制。
+    - 同一张表里有几行每格都相同，没有流水号，也没有余额的，照每行计入并待核（2026-12-25 裁定）：可能是一行印了两遍，也可能是两笔。有一格不同的（如行序号、柜员代码），照计，不待核。这一点在导入时记在这些行的 `alike_rows` 上。
+    - 已知限制：没有流水号和余额的三份，一份没写摘要、两份摘要不同，没写摘要的随其中一份归为一笔；撤回那一份后，剩下两笔仍各计一笔并待核。三份里一份没写流水号、另两份号码不同的同样办理。三份里一份没写对方、另两份对方不同的，撤回后剩下两笔各计一笔，但不出题：没写对方的那笔仍登记着撤回那份写的对方。
+    - A row that only the balance would join to a payment (one of the two writes no transaction number) is registered as a payment of its own. `same_side_pairs._numbers_apart` reads from the current records whether the two are one: where the balance follows the account, and both write the second or the amount did not come back within the day or the minute written, they are folded and counted once; else both count and are asked. A file imported later may show that a balance proves nothing, and withdrawing it takes that back. Nothing is moved when a file arrives or is withdrawn, so the order of the files does not matter.
+    - Known limit: a single row with neither number nor balance, printed by two files of which one has no summary column, counts once and raises no question, even where no other row supports that the two files are one ledger.
+    - Known limit: the word for a reversal that only one of two files writes beside one number does not make a second payment.
+    - 对方从仍有效的几份原件一起读（`app/counterparty_copies.py`）：先导入的一份没写对方，后来的副本写了的，画布、追踪、统计和导出都按写明的那份显示，并指到那份的行和格；那份撤回即恢复空白。入账记录本身不改，笔数和金额不变，补出来的对方也不作为与对方账本同一笔的证明。认同一本账、认一行印了两遍（`app/account_identity.py`，读 `ledger_book_flows`）只看每条记录自己的各份副本写的对方（`counterparty_own_prints`），不看由另一条同笔记录补出来的，也不看因两条记录写法矛盾而留空的，所以重读多少次结论都一样。
+      - 另一份已登记为自己的一笔、后来与这一笔认作同一笔的（`same_side_folds`），这几条都读几份合起来写明的同一个对方；只写付款方、收款方而没有本方账号的表，付款和收款两端各自这样读。币种读不出、由另一份写明的同一笔也一样。不再认作同一笔时，各自恢复原样。
+      - 遮蔽、截短、带币种后缀或分段写的号码与全号相容时取全号。同一行写了账号和卡号的，是这一端的同一个对方。
+      - 本方一侧已证明是同一笔、几份写了不同全号而户名是同一个完整户名的，对方是同一收款人，只对这一笔成立，不把两个号码连成一个账户。画哪个号码与导入次序无关：先取本案已有账本的号码，再取账号而不是卡号，最后按固定次序。没画出的号码写在来源说明里，按它也能搜到。
+      - 户名不同、有遮蔽或缺写，本案另有记录写明其中一个号码属于别人，或两个号码都是本案的本方账号的，两边都不连，该笔照常计入本方的无对方小计并亮小黄点。
+    - 已知限制：先导入的一份流水号、余额都写，后两份各只写一样并已随它归为一笔的，撤回先导入的那份后仍是一笔；只导入后两份时照计两笔并出题。
+    - 逐格比对仍说不清而将被扣住的行，若流水号、余额之一与已登记流水相同且不冲突，按那一笔的重复处理；各栏全部相同而编号不冲突的，也逐笔算那一笔的另一份导出。其余没有别的扣留原因的行（单份表格、压缩包、同一次上传的几份文件一样）照常计入并列入同侧待核，表里有没有备注列不影响。
+    - 同一原件的同一物理行换一种读法再导入，时刻、金额、币种和收付两端不变的，就是已登记的那一笔，按重复处理并跟随它的规范事实；这几项读得不同的仍按“同一来源已存在不同资金解释”扣住。
+    - 余额恒为零或从不变动的账，余额不作依据。只有两份文件在共同覆盖的日期里逐笔一一相符、且相符的不止一笔，才据此并为一笔；否则可能是只摘录了收款或付款的账，两行各计并提问。
+    - 一组同刻、同额、同两端的行全部被扣、又没有已计入的对应流水时，放出首行计入。
   - 同账本同刻重复行（I7，`same-ledger-repeat-v3`，`app/same_ledger_repeat.py`）。同一来源成员、同一表头范围、同一本方账号与币种、同一记账时刻的行，须全部规范字段和每一格原值均相同。无列名、占位列名、同名的后一列、备注、逐行序号、日志号、传票号也逐格比较，保留空白和数字原文。不能回读原格、有错误或公式格时，不能据此认定重复。独立编号证据已确定为同笔的行仍按一笔参与计算。仅当余额变动唯一证明多出的 k−1 笔为重复打印时，才将它们登记为保留行的重复（`duplicate`），不计入 `effective_flows`，原行和记录均可查。
     - 证明：进组余额是同一账流上一时刻组各行所载余额（须全部相同）；出组余额是本组按记账顺序最后一行的余额；进组余额＋全部各笔 ≠ 出组余额，而去掉这 k−1 笔后相等；本组所有“去掉哪些行”的组合中只有这一种闭合（同刻另有一笔不同内容、金额恰好也能闭合的即为多解）；组内余额一致（各行都载出组余额，或去掉重复后逐行等于滚动余额）；下一时刻组在同一不断开的账流里、并能从出组余额接上（本组没有被断点截去的行）；下一时刻组整组是同一内容的几次打印时按一笔接（相邻时刻各有重印时也能逐组证明，各组仍须唯一闭合）。账流按成员、本方账号、币种取物理行序，记账顺序由时钟单调方向定（升序或倒序）。上一组、本组、下一组的原件时间范围必须严格有序。任一组与账流中其他精度的时刻重叠时，即使两行在表中不相邻，也不能用这三组证明重复打印。断点：没有成为交易的数据行、同一成员里任何不属本账流的已入账行（另一本方号码，即使它也是候选账本，如共用一条滚动余额的账号与卡号；或没有本方号码）、冲正类行（`balance_chain.reversal_break`，含已写为非交易的冲正对行）、负债类账本行；余额列名不在余额链普通词表（`balance_chain.eligible_heading`，如可用余额）的成员不判。
     - 保留行：取已挂已登记流水的那一笔（不丢掉它对上的已登记流水），否则取物理行最小者；两笔各挂不同的已登记流水时不折（已登记的两笔不由一份上传的余额合并）。同一原件的逐字节副本仍按物理行跟随保留行。其他成员或文件独立核证，不能因其行与被折行在多重集对齐时占用同一位置就跟着折叠。与已登记流水对齐（多重集）时，一条流水上若有按本读法写入的重复，每个成员在这条流水上的各行是同一笔的几次打印：新行只要与其中一次打印逐格读同即是这一笔，所以整份先登记、再传只含其中一次打印的节选时新增 0，A/B 重叠、超集同理。顺序不同时结果可能不同，但都不多于不含本读法（只按 D3）的结果：节选先于整份登记时，节选里那次打印已是一笔，整份重读对上它后，另一次打印可能仍各计一笔（例如分开依次上传 E2、W、E1、S）；一次上传多个文件（ZIP、目录）时按同一次绑定读，整份能证明的重复照折。撤回同理：先传整份、后传节选再撤回节选，或先传节选、后传整份再撤回节选，在特定顺序下不等于从未导入节选，但笔数与金额都不多于只按 D3 的结果（01cc5d6f 复核中1，接受现状）。

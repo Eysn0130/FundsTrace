@@ -14,8 +14,8 @@ def test_live_operation_controls_cancellation_exclusion_and_reopen(
         client, database, make_case, monkeypatch, records_read_alone, archive_first, withdraw_proof_first):
     cid = make_case('Synthetic revocable cancellation proof')
     rows = [transaction(**{'交易金额': '8.00', '交易余额': '20.00'}),
-            transaction(**{'交易时间': '2026-01-01 10:01:00', '交易流水号': 'SYN-REVOKE', '交易金额': '3.21', '交易余额': '16.79'}),
-            transaction(**{'交易时间': '2026-01-01 10:02:00', '交易流水号': 'SYN-REVOKE', '交易金额': '-3.21', '交易余额': '20.00', '摘要说明': '冲正'})]
+            transaction(**{'交易时间': '2026-01-01 10:01:00', '交易流水号': 'SYN-REVOKE1', '交易金额': '3.21', '交易余额': '16.79'}),
+            transaction(**{'交易时间': '2026-01-01 10:02:00', '交易流水号': 'SYN-REVOKE1', '交易金额': '-3.21', '交易余额': '20.00', '摘要说明': '冲正'})]
     text, zipped = source(rows)
     parse = imports._parse
     def old(*args, **kwargs):

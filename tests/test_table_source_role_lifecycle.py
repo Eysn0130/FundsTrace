@@ -225,7 +225,7 @@ def test_default_v12_retains_unit_time_sign_and_same_entry_balance_contracts(
     data = xlsx_bytes([
         ("Synthetic signed entries", signed_headers, [
             dict(zip(signed_headers, ["20260201100000", "SYN-OWN", "SYN-OTHER", "-123", "DEBIT", "CNY"])),
-            dict(zip(signed_headers, ["20260201110000", "SYN-OWN", "SYN-USD", "234", "CREDIT", "USD"])),
+            dict(zip(signed_headers, ["20260201110000", "SYN-OWN", "SYN-USD1", "234", "CREDIT", "USD"])),
         ]),
         ("Synthetic same entry balances", balance_headers, [
             dict(zip(balance_headers, ["2026-02-02", "SYN-OWN", "SYN-OTHER", "1234", "10000", "87.66", "CNY"])),
@@ -242,7 +242,7 @@ def test_default_v12_retains_unit_time_sign_and_same_entry_balance_contracts(
     assert [(row["trade_time"], row["payer_account"], row["payee_account"], row["amount"], row["currency"])
             for row in actual] == [
         (dt.datetime(2026, 2, 1, 10), "SYN-OWN", "SYN-OTHER", Decimal("1.23"), "CNY"),
-        (dt.datetime(2026, 2, 1, 11), "SYN-USD", "SYN-OWN", Decimal("2.34"), "USD"),
+        (dt.datetime(2026, 2, 1, 11), "SYN-USD1", "SYN-OWN", Decimal("2.34"), "USD"),
         (dt.datetime(2026, 2, 2), "SYN-OWN", "SYN-OTHER", Decimal("12.34"), "CNY"),
     ]
     records = source_records(client, cid, view["import_id"])

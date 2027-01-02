@@ -1,5 +1,6 @@
 """G5: the first round of review (the "+1"), synthetic only, no model process."""
 from contextlib import contextmanager
+from decimal import Decimal
 import json
 
 import pytest
@@ -9,7 +10,7 @@ from app.services.decisions import gates, import_queue, review
 from app.services.desktop_model_trial import Choice, ProviderError
 from test_automatic_table_import import preview
 from test_decisions_import_queue import DIRECTION, NO_DIRECTION, first_endpoints
-from test_official_review_tools import agent_review, calls, gate as gateway
+from test_official_review_tools import agent_review, calls, gate as gateway, hands_in
 
 
 def first(one, two):
@@ -70,7 +71,7 @@ class Provider:
         if tools:
             assert "declarations" not in offers
             replies = [calls("column_profile", {"column": 3}), calls("direction_balance", {"column": 3}, "call_2"),
-                       gateway.says({"answer": self.reply["choice"]})]
+                       hands_in(self.reply["choice"])]
             return agent_review(self, replies, prompt, offers, read, fresh, binding, tools=tools,
                                 answer_schema=answer_schema, thinking=thinking)
         if isinstance(self.reply, Exception):
@@ -93,7 +94,7 @@ def test_the_reviewer_reasons_with_the_configured_allowances_and_is_named_after_
 
     # As shipped until a tier is measured: no reasoning on any turn.
     assert (review.BLIND_REASONING, review.TOOL_TURN_REASONING, review.FINAL_REASONING) == (0, 0, 0)
-    assert review.REVIEW_VERSION == "review-agent-v12-qwen35-9b-reasoning-0-0-0-cited-review-window-16384-7680-case-tools-v2"
+    assert review.REVIEW_VERSION == "review-agent-v12-qwen35-9b-reasoning-0-0-0-cited-review-window-16384-7680-case-tools-v7"
     provider = Provider({}, {"choice": "C3"})
     assert review.choice(provider, "材料", "问", {"C3": "a", "NONE": "b"}) == "C3"
     assert provider.reasoning == [wire.Reasoning(0, 0)] and wire.check_reasoning(provider.reasoning[0]) is None
@@ -182,7 +183,7 @@ def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(clien
         assert provider.prompts[1][4]["region_last_row"] == 6
         assert 3 in provider.prompts[1][4]["columns"] and 4 not in provider.prompts[1][4]["columns"]
         assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
-            "column_profile", "direction_balance"]
+            "column_profile", "direction_balance", "submit_verdict"]
         assert "SYN-A" not in repr(provider.official_review_receipt)
     else:
         assert len(provider.prompts) == 1
@@ -302,10 +303,11 @@ def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
     assert lookup[4]["import_id"] == view["import_id"] and lookup[4]["columns"] == [3]
     assert "SYN-A" not in lookup[0] and "SYN-B" not in lookup[0]
     assert [row["tool"] for row in provider.official_review_receipt["tool_calls"]] == [
-        "column_profile", "direction_balance"]
+        "column_profile", "direction_balance", "submit_verdict"]
     [receipt] = db.q_raw("select counts_json from model_attempts where case_id=? and position like '%:c3'", [cid])
     counts = json.loads(receipt["counts_json"])
-    assert counts["review_tool_calls"] == counts["review_tools_executed"] == counts["review_tools_forwarded"] == 2
+    # Two reads and the hand-in of the answer.
+    assert (counts["review_tool_calls"], counts["review_tools_executed"], counts["review_tools_forwarded"]) == (3, 2, 2)
     assert counts["review_terminal_matched"] == 1
     assert db.q_raw("select position from import_column_decisions where case_id=?", [cid]) == []
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
@@ -318,13 +320,31 @@ def test_narrowing_a_mixed_question_never_qualifies_a_weak_direction_match(
     provider = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", .68)}, {"choice": "direction"})
     runtime(provider)
     case = make_case()
-    preview(client, case, NO_DIRECTION.replace("对方".encode(), "业务附言".encode()))
+    # An unfamiliar note keeps two genuine questions after the expanded
+    # direct role vocabulary took over 业务附言.
+    view = preview(client, case, NO_DIRECTION.replace("对方".encode(), "交易明细附言".encode()))
+    assert not any(e["column_index"] == "5" for e in view["table_summary"]["mapping_evidence"])
     assert import_queue.settle(client.app, 10)
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
     blind, lookup = provider.prompts
     assert blind[5]["properties"]["choice"]["enum"] == ["direction", "NEW", "NONE"]
     assert "首判候选" not in blind[0] and lookup[4]["columns"] == [3, 5]
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
+
+
+def test_the_resolved_note_leaves_only_a_nonwriting_direction_hint(client, make_case, runtime):
+    from test_decisions_import_queue import staged
+
+    provider = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", .68)}, {"choice": "direction"})
+    runtime(provider)
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION.replace("对方".encode(), "业务附言".encode()))
+    assert any(e["field"] == "summary" and e["column_index"] == "5" for e in view["table_summary"]["mapping_evidence"])
+    assert import_queue.settle(client.app, 10)
+    [hint] = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert (hint["column"], hint["field"], hint["admission"]) == (3, "direction", "confirm_required")
+    assert provider.prompts[1][4]["columns"] == [3]
+    assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
 
 
 @pytest.mark.parametrize("tail,allowed", [("D", True), ("J", True), ("20260821", False), ("", False)])
@@ -430,7 +450,7 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
             provider.deadline = 0  # The native reply arrived, but the host missed the deadline.
         return json.dumps({"choice": "NEW"}) if stage == "host_terminal_mismatch" else text
 
-    def interrupted(*args):
+    def interrupted(*args, **options):
         raise TimeoutError if stage == "tool_timeout" else InterruptedError
 
     host = ReviewHost(script, context_window=16384)
@@ -444,7 +464,7 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         monkeypatch.setattr(evidence_import, "column_profile", interrupted)
         replies.append(calls("column_profile", {"column": 3}))
     elif stage == "after_lookup":
-        replies += [calls("column_profile", {"column": 3}), gateway.says({"answer": "direction"})]
+        replies += [calls("column_profile", {"column": 3}), hands_in("direction")]
     with gateway._model(replies) as (port, seen), first_endpoints(firsts.single_choice) as endpoints:
         provider = OfficialReviewProvider({**endpoints, gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
         runtime(provider)
@@ -554,6 +574,10 @@ def test_cold_weak_direction_requires_its_actual_investigation_attempt(client, m
     assert len(provider.prompts) == 2 and not db.q_raw("select 1 from flows")
 
 
+DIRECTED = [{"amount": Decimal(amount), "payer_account": "SYN-A" if way == "J" else "", "payee_account": "" if way == "J" else "SYN-A"}
+            for amount, way in (("100.25", "J"), ("22.50", "D"), ("3.00", "J"), ("4.00", "D"))]
+
+
 @pytest.mark.parametrize("second", [.68, .95])
 @pytest.mark.parametrize("forget", [True, False])
 def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
@@ -586,7 +610,9 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
     current = repreview(client, case, original, column_decisions=[choice]).raise_for_status().json()
     assert import_queue.settle(client.app, 15)
     result = complete(client, case, current, ready=True)["result"]
-    assert result["ok"] == 2 and result["model_mapping"][0]["basis"] == "manual_override"
+    # The user named the column, so D is 贷 (in) and J is 借 (out) in all four rows (ruling of 2026-12-28 on D and J).
+    assert result["ok"] == 4 and result["model_mapping"][0]["basis"] == "manual_override"
+    assert db.q_raw("select amount,payer_account,payee_account from flows where case_id=? order by trade_time", [case]) == DIRECTED
     [saved] = db.q_raw("select * from import_column_memory")
     if forget:
         assert client.delete(f"/api/v1/import-column-memory/{saved['header_sha256']}/direction").status_code == 204
@@ -613,7 +639,7 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
     response = client.post(url, json={**body, "ready_revision": latest}).raise_for_status().json()
     assert not response["committed"] and response["preview"]["mapping"]["direction"] == current["mapping"]["direction"]
     assert active_sources(case) == [source]
-    assert len(db.q_raw("select id from flows where case_id=?", [case])) == 2
+    assert db.q_raw("select amount,payer_account,payee_account from flows where case_id=? order by trade_time", [case]) == DIRECTED
 
     assert response["preview"]["ready_evidence"]["revision"] not in (first, latest)
     assert db.q_raw("select * from import_column_memory") == before

@@ -363,10 +363,10 @@ def test_a_row_without_a_number_beside_two_numbered_rows_is_pending_with_both(cl
     # L3: spaces separate; full-width characters read as their ASCII forms.
     ("SYN 0001", "SYN0001", "same"), ("ＳＹＮ０００１", "SYN0001", "same"),
     # M2: one spelling may hide a boundary or leading zeros of a digit run.
-    ("PAY123", "PAY-1-23", "possible"), ("PAY123", "PAY-12-3", "possible"), ("ABCDEF", "ABC-DEF", "possible"),
+    ("PAY123", "PAY-1-23", "possible"), ("PAY123", "PAY-12-3", "possible"), ("ABCDEF1", "ABC-DEF1", "possible"), ("ABCDEF", "ABC-GHI", "same"),
     ("PAY-01-23", "PAY-1-23", "possible"), ("PAY0001", "PAY1", "possible"), ("0012-3456", "00123456", "possible"),
     ("01-23", "0123", "possible"), ("000-123", "000123", "possible"), ("PAY-01-23", "PAY123", "possible"),
-    ("PAY-1-23", "PAY0123", "possible"), ("付款一号", "付款二号", "possible"), ("付款一号", "付款一号", "same"),
+    ("PAY-1-23", "PAY0123", "possible"), ("付款1号", "付款2号", "possible"), ("付款一号", "付款二号", "same"),
     ("PAY-1-23", "PAY-12-3", "possible"),  # ruling 2026-12-04, item 2 (formerly "distinct")
     ("NOVA1", "VA1", "distinct"), ("SYN-A1", "SYN-A2", "distinct"),
 ])
@@ -1105,8 +1105,9 @@ def test_an_evidence_archive_record_and_a_table_row_read_alike_in_either_order(c
     """Review of 6f70b3c, item 1: an evidence folder's archive record and C.csv's row.
 
     The same reference (SYN-E1, spelled SYN_E1 in C): one payment in either
-    order. C without a reference: two payments with a dot in either order,
-    and C's import note says so.
+    order. C without a reference: two, and asked. One row states a number, the
+    other neither a number nor a balance (row 10 of the decision table in
+    ``docs/money-contract.md``, ruling of 2026-12-26).
     """
     from test_folder_evidence import accepted
     from app import db
@@ -1122,11 +1123,8 @@ def test_an_evidence_archive_record_and_a_table_row_read_alike_in_either_order(c
     if variant == "same":
         assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
     else:
-        assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
-        if folder_first:
-            notes = " ".join(row["r"] or "" for row in db.q_raw(
-                "select json_extract_string(details_json,'$.reason') r from import_records where case_id=?", [case_id]))
-            assert "并待核" in notes and "不参与同侧待核" not in notes
+        folded = db.q_raw("select count(distinct flow_id)-count(distinct kept_id) n from same_side_folds where case_id=?", [case_id])[0]["n"]
+        assert (count - folded, same_side_pairs.undecided_count(case_id)) == (2, 1)
 
 
 def test_tables_archives_and_evidence_tables_meet_pending_pairs_by_one_rule():
@@ -1155,10 +1153,11 @@ def test_tables_archives_and_evidence_tables_meet_pending_pairs_by_one_rule():
 @pytest.mark.parametrize("evidence_first", [True, False], ids=["evidence-first", "table-first"])
 def test_an_evidence_table_row_and_a_table_row_read_alike_in_either_order(client, database, make_case, variant, evidence_first):
     """Review of 6f70b3c, item 1, for an evidence table (an event ledger): the same numbers, the event
-    reference included, are one payment in either order; a table row stating only the reference (the
-    other number missing) is a second payment with a dot in either order."""
+    reference included, are one payment in either order. So is a table row without that number: both rows still
+    write one serial number and one balance (row 2 of the decision table in ``docs/money-contract.md``; formerly a
+    second payment with a dot)."""
     from test_event_import import csv_rows, transaction
-    from app import same_side_pairs
+    from test_posting_prints import asked, counted
     case_id = make_case()
     ledger = transaction("SYN-A", **{"支付唯一编号": "SYN-E1"})
     table = {name: value for name, value in ledger.items() if name not in ("参考号机构", "参考号渠道", "参考号业务域")}
@@ -1168,9 +1167,7 @@ def test_an_evidence_table_row_and_a_table_row_read_alike_in_either_order(client
         _import(client, case_id, name, blob)
     profiles = {row["parser_version"] for row in database.q_raw("select parser_version from import_sources where case_id=?", [case_id])}
     assert profiles == {"funds-trace-table-v71", "funds-trace-table-v69"}
-    count = database.q_raw("""select count(*) n from flows where case_id=?
-        and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
-    assert (count, same_side_pairs.undecided_count(case_id)) == ((1, 0) if variant == "same" else (2, 1))
+    assert (counted(client, case_id)[0], asked(client, case_id)) == (1, 0)
 
 
 @pytest.mark.parametrize("exclusion", ["voucher", "institutions", "one_institution"])
@@ -1245,7 +1242,7 @@ def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_a
     """Review of 4720ea7, item 2: the source's own rule compares originals cell by cell; numbers alone
     prove nothing. Coordinator ruling 2026-12-04, item 1: whichever comes second, both rows are counted
     and pending beside each other (a dot), in either order; nothing is held in silence."""
-    if kind == "bank39":  # v181 is an earlier program's reading
+    if kind in ("direct", "bank39"):  # v179 and v181 are an earlier program's readings
         earlier_program(monkeypatch)
     case_id = make_case()
     files = list(_by_original(kind, variant))
@@ -1265,7 +1262,13 @@ def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_a
     # of the coordinator's later ruling: the same number unproved, or a missing or possibly different
     # one, is a payment of its own with a dot (``unproved`` or ``possible``). On 27b3468 (1, 0, 1) for
     # "same" (the later row held, no dot) and (2, 0, 0) for "possible" (no dot); before that (1, 0, 1).
-    assert (count, same_side_pairs.undecided_count(case_id), held) == (2, 1, 0)
+    # Since posting-identity-v14 the bank rows, one transaction number and one balance in one second, are one. The two
+    # tables of payers and payees that write both ends whole, the second and the amount alike are one payment too, by
+    # rule (2026-12-24): two rows, counted once, nothing asked. A number one of them alone writes proves nothing: asked.
+    assert (count, same_side_pairs.undecided_count(case_id), held) == (
+        (1, 0, 0) if kind == "bank39" else (2, 0, 0) if variant == "same" else (2, 1, 0))
+    folded = database.q_raw("select count(distinct kept_id) n from same_side_folds where case_id=?", [case_id])[0]["n"]
+    assert folded == (kind == "direct" and variant == "same")
 
 
 @pytest.mark.parametrize("variant", ["same", "possible"])
@@ -1294,8 +1297,9 @@ def test_a_trial_table_row_and_a_table_row_alike_are_counted_and_pending_in_eith
         and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
     # Ruling 2026-12-04 (item 5): a possibly different number makes a payment of its own (formerly 1);
     # item 1 of the later ruling: so does the same number unproved, and both carry a dot (27b3468: (1, 0)
-    # for "same", (2, 0) for "possible").
-    assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
+    # for "same", (2, 0) for "possible"). Since posting-identity-v14 one transaction number and one balance in
+    # one second are one payment.
+    assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
 
 
 def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judgeable(client, database, make_case, monkeypatch):
@@ -1303,7 +1307,8 @@ def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judge
     its two cell-for-cell equal rows apart (history is not rewritten).
 
     Ruling D3 (same-side policy v6): the former "historical" pair is gone. Two rows of one number are
-    one payment by rule, so the old flows stay two without a dot; uploading the bytes again replays each
+    one payment by rule, so the old flows stay two, and since 2026-12-25 nothing is counted twice without a question
+    (they had no dot before); uploading the bytes again replays each
     row onto its own flow and says so, and withdrawing every import of the original and importing it
     again counts one payment (formerly a "historical" pair the user could judge one)."""
     from app import same_side_pairs
@@ -1319,7 +1324,7 @@ def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judge
         same_side_pairs.backfill(case_id)
         same_side_pairs.rebuild(case_id)
     first, second = (("T.zip/T.csv", 2),), (("T.zip/T.csv", 3),)
-    assert _state(client, case_id) == (2, "200.00", [first, second], [])
+    assert _state(client, case_id) == (2, "200.00", [first, second], [[(first, second)]])
     # F47 (same-side policy v7) adds "related" (a related number naming another row's own number, the
     # other facts matching in part), v8 "unproved" (a special source's row it cannot prove a copy of,
     # coordinator ruling 2026-12-04 item 1); "historical" stays gone.
@@ -1327,7 +1332,7 @@ def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judge
             and "旧版导入时各自成笔" not in same_side_pairs.note(1))
     view, receipt = _upload(client, case_id, "T.zip", out.getvalue())
     assert (receipt["ok"], receipt["rows_dup"]) == (0, 2)
-    assert _state(client, case_id) == (2, "200.00", [first, second], [])
+    assert _state(client, case_id) == (2, "200.00", [first, second], [[(first, second)]])
     records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
     assert ["D3" in record["details"].get("reason", "") for record in records] == [False, True]
     for source in database.q_raw("select source_id,batch_id from import_source_operations where case_id=?", [case_id]):

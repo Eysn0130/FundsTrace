@@ -165,11 +165,12 @@ def main_account_candidates(case_id: int, q: str = "", exact: bool = False, page
             where identity.case_id=? and identity.account=a.account
               and contains(lower(coalesce(identity.id_no,'')), ?)
         )"""
-        criterion = "(" + criterion + """ or exists (select 1 from resolution_entities e where e.case_id=? and e.entity_id=a.account and
+        criterion = "(" + criterion + """ or exists (select 1 from counterparty_other_numbers o where o.case_id=? and o.account=a.account
+            and contains(lower(o.other),?)) or exists (select 1 from resolution_entities e where e.case_id=? and e.entity_id=a.account and
             (contains(lower(e.account_number),?) or contains(lower(e.display_account),?)
              or contains(lower(array_to_string(json_extract_string(e.details_json,'$.cards[*]'),' ')),?)
              or contains(lower(array_to_string(json_extract_string(e.details_json,'$.names[*]'),' ')),?))))"""
-        search_params = [keyword] * 3 + [case_id, keyword, case_id] + [keyword] * 4
+        search_params = [keyword] * 3 + [case_id, keyword, case_id, keyword, case_id] + [keyword] * 4
     matching = _CASE_ACCOUNTS_SQL + """
         , matching as (
             select a.account, coalesce(nullif(m.name,''), a.name) as name,

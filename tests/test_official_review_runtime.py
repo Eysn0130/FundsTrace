@@ -227,6 +227,11 @@ def _closed_gate():
 
 def _composition(subset, tmp_path):
     """The rows the Harness composes from the review profile, run as a review runs it."""
+    if sys.platform == "win32":
+        # The product creates its own child before staging the profile.
+        # A standard user's inherited temp ACL need not allow labeling
+        # the parent. Keep the parent's rights and all isolation checks.
+        tmp_path = isolation.private_workspace(tmp_path)
     home = tmp_path / "home"
     shutil.copytree(PROFILE, home / "profiles" / runtime.PROFILE)
     cli = runtime.verify(subset, NODE, PROFILE)
@@ -380,7 +385,7 @@ def test_native_pair_reaches_only_post_blind_investigation(subset, client, make_
     from app.services.decisions import import_queue
     from test_automatic_table_import import preview
     from test_decisions_import_queue import NO_DIRECTION, staged
-    from test_official_review_tools import calls
+    from test_official_review_tools import calls, hands_in
     from test_official_review_transport import _reply
 
     # Extra precision, whitespace and the alternative scores cannot be recovered from a Choice.
@@ -389,7 +394,7 @@ def test_native_pair_reaches_only_post_blind_investigation(subset, client, make_
     two = ('{"answers":{"choice":{"choice":"' + ("NONE" if split else "direction") +
            '","confidence":8.2e-1}}, "usage":{"input_tokens":64,"output_tokens":0}}')
     replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 6}),
-               gate.says({"answer": "NONE"})]
+               hands_in("NONE")]
     with (gate._model([_reply(one.encode(), mime="application/json")]) as (p, a),
           gate._model([_reply(two.encode(), mime="application/json")]) as (q, b),
           gate._model(replies) as (r, seen)):
@@ -428,14 +433,14 @@ def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset
     from app.services.decisions import import_queue
     from test_automatic_table_import import preview
     from test_decisions_import_queue import DIRECTION, NO_DIRECTION, by_field, staged
-    from test_official_review_tools import calls
+    from test_official_review_tools import calls, hands_in
 
     first, rule = import_models
     rule["answer"] = by_field({DIRECTION: [("C3", 0.49), ("C3", 0.68)]})
     stub = client.app.state.model_runtime
     stub._host = host.ReviewHost(subset, NODE, PROFILE)
     replies = [gate.says({"choice": "direction"}), calls("column_profile", {"column": 3}),
-               calls("direction_balance", {"column": 3}, "call_2"), gate.says({"answer": "direction"})]
+               calls("direction_balance", {"column": 3}, "call_2"), hands_in("direction")]
     with gate._model(replies) as (port, seen):
         stub._endpoints[gate.MODEL] = ("127.0.0.1", port)
         case = make_case()
@@ -453,7 +458,7 @@ def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset
     [attempt] = db.q_raw("select outcome, gate_passed, counts_json from model_attempts "
                          "where case_id=? and position like '%:c3'", [case])
     counts = json.loads(attempt["counts_json"])
-    assert counts["review_asked"] == 1 and counts["review_tool_calls"] == 2
+    assert counts["review_asked"] == 1 and (counts["review_tool_calls"], counts["review_tools_executed"]) == (3, 2)
     assert attempt["outcome"] == "undecided" and not attempt["gate_passed"]
     assert staged(client, case, view).raise_for_status().json()["decisions"] == []
     assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
@@ -576,8 +581,11 @@ def test_harness_leaves_neither_prompt_nor_page_on_disk(subset):
     marker = "合成账号0017"
 
     def inspect(workspace, _result):
+        # The Host may create a session below MAX_PATH. Use the same
+        # Python path form as the Host cleanup and check both path separators.
+        workspace = Path(host._long(workspace))
         files = [path for path in workspace.rglob("*") if path.is_file()]
-        seen["names"] = sorted(str(path.relative_to(workspace)) for path in files)
+        seen["names"] = sorted(path.relative_to(workspace).as_posix() for path in files)
         seen["text"] = [str(path.relative_to(workspace)) for path in files if path.stat().st_size < 1 << 20
                         and any(text.encode() in path.read_bytes() for text in (gate.PROMPT, marker))]
 
@@ -586,7 +594,7 @@ def test_harness_leaves_neither_prompt_nor_page_on_disk(subset):
     assert (done.answer, done.reads) == (gate.ANSWER, ["P1"])
     assert marker in gate._witness_text("P1")
     assert seen["text"] == []
-    assert not [name for name in seen["names"] if "/sessions/" in name or name.endswith(".jsonl")]
+    assert not [name for name in seen["names"] if "sessions" in Path(name).parts or name.endswith(".jsonl")]
 
 
 def test_windows_layouts_match_the_sdk_sizes():
@@ -1496,3 +1504,23 @@ def test_a_late_container_interrupt_leaves_a_review_that_began_after_it(monkeypa
         assert not container._ended()
     container.interrupt(6.0)
     assert 7 in ended
+
+
+@installed
+@pytest.mark.parametrize("split", [False, True], ids=["weak", "split"])
+def test_optional_overlap_preserves_the_full_post_blind_proof(
+        subset, client, make_case, import_models, split, monkeypatch):
+    """Exercise the same real host, queue and assertions with two requests in flight."""
+    from app.services.decisions import import_columns
+
+    invoked = []
+    ordinary = import_columns.first_answers
+
+    def compare(provider, material, question, options, active):
+        result = ordinary(provider, material, question, options, active, overlap=True)
+        invoked.append(tuple(result) if result else ())
+        return result
+
+    monkeypatch.setattr(import_columns, "first_answers", compare)
+    test_native_pair_reaches_only_post_blind_investigation(subset, client, make_case, import_models, split)
+    assert invoked == [tuple(models._FIRST)]

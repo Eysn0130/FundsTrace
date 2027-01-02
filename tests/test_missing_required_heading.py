@@ -72,7 +72,19 @@ def test_the_heading_row_stays_and_the_missing_column_is_asked(client, make_case
     assert complete(client, case, chosen.json(), ready=True)["result"]["ok"] == ROWS
 
 
-@pytest.mark.parametrize("known,name,column,field", (CASES[0], CASES[-1]))
+@pytest.mark.parametrize("name,is_asked", (("付款时间", True), ("起息日", False)))
+def test_a_heading_that_names_another_day_is_not_asked_of_the_models(client, make_case, models, name, is_asked):
+    """起息日 names another day than the payment's (06a97e025): models that would take it are not asked; the user can."""
+    asked = []
+    models[1]["answer"] = lambda _role, text: asked.append(asked_column(text)) or (
+        ("trade_time", 0.99) if asked_column(text) == "C1" else ("NONE", 0.99))
+    case = make_case()
+    view = upload(client, case, book(sheet({"交易日期": name})))
+    decisions = staged(client, case, view).json()["decisions"]
+    assert ("C1" in asked, [item["column"] for item in decisions]) == ((True, [1]) if is_asked else (False, []))
+
+
+@pytest.mark.parametrize("known,name,column,field", (("交易日期", "付款时间", 1, "trade_time"), CASES[-1]))
 def test_the_models_answer_is_only_a_suggestion_until_the_user_takes_it(client, make_case, models, known, name, column, field):
     models[1]["answer"] = lambda _role, text: (field, 0.99) if asked_column(text) == f"C{column}" else ("NONE", 0.99)
     case = make_case()

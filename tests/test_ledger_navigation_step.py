@@ -38,8 +38,8 @@ def test_one_account_projection_per_step_and_no_reuse_across_writes(database, ma
     with database.read_snapshot():
         first = trace()
     assert len(projections) == 1
-    assert (first["status"], first["rule"]) == ("proven", "exact_amount")
-    assert [(row["id"], row["amount"]) for row in first["rows"]] == [(chosen["id"], AMOUNT)]
+    # The one equal amount; the ledger writes no balance, so it is not proved.
+    assert (first["status"], first["rule"], first["rows"]) == ("pending", "equal_sum_alone", [])
     assert [row["trade_time"][-6:] for row in first["candidates"]] == ["123457", "123458"]
 
     with pytest.raises(RuntimeError, match="synthetic rollback"):
@@ -70,7 +70,7 @@ def test_full_ranges_preserve_the_complete_decision_when_the_account_exceeds_the
         return navigation.proven(cid, "SYN-A", anchor, direction)
 
     first = trace()
-    assert (first["status"], first["rule"]) == ("proven", "exact_amount")
+    assert (first["status"], first["rule"]) == ("pending", "equal_sum_alone")
     database.x("""insert into flows(case_id,trade_time,payer_account,payee_account,self_account,amount,currency)
         select ?,timestamp '2025-01-01' + i * interval '1 second','SYN-A','SYN-C','SYN-A',1.23,'USD'
         from range(?) r(i)""", [cid, navigation.PROOF_WINDOW])
@@ -127,8 +127,8 @@ def test_single_account_trace_with_wide_unrelated_memos_stays_in_memory_budget(d
     connection.execute("checkpoint")
     connection.execute("set memory_limit='96MiB'")
     decision = navigation.proven(cid, "SYN-A", anchor, "target")
-    assert (decision["status"], decision["rule"]) == ("proven", "exact_amount")
-    assert [(r["id"], r["amount"]) for r in decision["rows"]] == [(chosen["id"], AMOUNT)]
+    assert (decision["status"], decision["rule"]) == ("pending", "equal_sum_alone")
+    assert (decision["candidates"][-1]["id"], decision["candidates"][-1]["amount"]) == (chosen["id"], AMOUNT)
     assert [r["trade_time"][-6:] for r in decision["candidates"]] == ["123457", "123458"]
 
 

@@ -329,6 +329,15 @@ describe('direct canvas receipt menu', () => {
     expectOriginalWrite(withdraw);
   });
 
+  it('names the files that could not be judged again without the withdrawn one', async () => {
+    const { withdraw } = source();
+    withdraw.mockResolvedValue({ ...receipt, import_again: { filenames: ['合成 甲.csv', '合成 乙.csv'] } });
+    const h = await mount({ resume });
+    fireEvent.click(await confirm());
+    await waitFor(() => expect(h.options.feedback).toHaveBeenCalledWith(expect.objectContaining({ severity: 'warning',
+      title: '“合成 甲.csv”等 2 份文件曾与它一起核对，无法自动重新核对，请撤回后重新导入。' })));
+  });
+
   it.each(['funds:feedback-binding', 'funds-trace:workbench'])('removes the menu command when %s invalidates the canvas', async event => {
     const { withdraw } = source();
     let writable = true;

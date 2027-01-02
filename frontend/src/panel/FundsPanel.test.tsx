@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import type { CaseStats, Flow, FlowPage, FundsProjection, ImportJob, ImportSession } from '../../../contracts/api-v1';
+import { ApiError } from '../lib/api';
 import { FundsPanel } from './FundsPanel';
 import { FUNDS_PANEL_VERSION, type FundsCaseClientV1, type FundsHostActionsV1, type FundsPanelSessionV1 } from './host';
 
@@ -113,6 +114,86 @@ describe('FundsPanel host isolation', () => {
     expect(within(screen.getByRole('columnheader', { name: '交易金额' })).queryByRole('button')).toBeNull();
   });
 
+  it('leads from the amounts whose direction is open to their rows, and comes back to the renewed figure', async () => {
+    const answers = { ...stats('1'), undecided_groups: [{ currency: 'CNY', count: 1 }], undecided_rows: [{ currency: 'CNY', count: 1, amount: '1270.50' }], answered_rows: 0 };
+    const row = { source_id: 'a'.repeat(32), record_no: 2, member_path: 'table.csv', source_row: 3, filename: '合成.csv', trade_time: '2026-03-02 10:00:00', amount: '1270.50', currency: 'CNY', summary: '转账', note: '原表没有可认定收付方向的依据', direction: null, party: { account: '', name: '' }, cells: [] };
+    const read = vi.fn().mockResolvedValueOnce(answers).mockResolvedValue({ ...answers, undecided_groups: [], undecided_rows: [], answered_rows: 1 });
+    const next = 'b'.repeat(32), bound = session('1', 'directions', 0, { stats: read, rowDirections: vi.fn(async () => ({ case_id: '1', page: 1, page_size: 50, total: 1, items: [row] })),
+      answerRowDirections: vi.fn(async () => ({ case_id: '1', import_id: next, started: true })), job: vi.fn(async () => ({ case_id: '1', import_id: next, stage: 'done', done: 1, total: 1, message: '', result: null, error: null }) as unknown as ImportJob) });
+    render(<FundsPanel host={host(bound.value)} />);
+    fireEvent.click(await screen.findByRole('button', { name: '收付待定 1,270.50 CNY' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: '合成.csv原始第 3 行收付方向' }), { target: { value: 'in' } });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByRole('button', { name: '关闭对话框' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '收付待定 0' })));
+  });
+
+  it('offers the open rows too where every one of them counts meanwhile', async () => {
+    const bound = session('1', 'counted', 0, { stats: vi.fn().mockResolvedValue({ ...stats('1'), undecided_groups: [], counted_rows: 2 }), rowDirections: vi.fn() });
+    render(<FundsPanel host={host(bound.value)} />);
+    await screen.findByRole('button', { name: '收付待定 已计入 2 条' });
+  });
+
+  it('leads from the files whose currency is open to the answer, and comes back to the renewed count', async () => {
+    const read = vi.fn().mockResolvedValueOnce({ ...stats('1'), undecided_groups: [], currency_files: { waiting: 1, answered: 0 } }).mockResolvedValue({ ...stats('1'), undecided_groups: [], currency_files: { waiting: 0, answered: 1 } });
+    const item = { source_id: 'a'.repeat(32), member_path: 'table.csv', source_row: 4, filename: '合成.csv', account: '62000001', rows: 3, proven: 'USD', value: null };
+    const bound = session('1', 'currencies', 0, { stats: read, currencyQuestions: vi.fn(async () => ({ case_id: '1', currencies: ['USD'], items: [item] })),
+      answerImport: vi.fn(async () => ({ case_id: '1', import_id: item.source_id, started: false })) });
+    render(<FundsPanel host={host(bound.value)} />);
+    fireEvent.click(await screen.findByRole('button', { name: '币种待定 1 组' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: '合成.csv · table.csv 62000001币种' }), { target: { value: 'USD' } });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByRole('button', { name: '关闭对话框' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '币种待定 0 组' })));
+  });
+
+  it('says how many files were not read apart from undecided rows, and nothing when all were read', async () => {
+    const facts = async (id: string, cover: object) => {
+      const view = render(<FundsPanel host={host(session('1', id, 0, { stats: async () => ({ ...stats('1'), import_coverage: { scope: 'source_reported_flows', non_monetary_records: 0,
+        financial_interpretation_complete: false, ...cover } }) as CaseStats }).value)} />);
+      await screen.findByRole('button', { name: '核对流水 HOST-1' });
+      const text = within(view.container.querySelector('.case-facts') as HTMLElement).getByText('导入批次').parentElement!.querySelector('small')?.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(await facts('file', { unresolved_records: 1, unread_files: 1, unread_file_records: 1 })).toBe('1 个文件未导入');
+    expect(await facts('both', { unresolved_records: 4, unread_files: 2, unread_sheets: 1, unread_file_records: 1 })).toBe('2 个文件、1 个工作表未导入 · 未解读 3');
+    expect(await facts('rows', { unresolved_records: 3 })).toBe('未解读 3');
+    expect(await facts('none', { unresolved_records: 0 })).toBeUndefined();
+  });
+
+  it('leads with what is certain, sets what is open beside it by number and amount, and confirms nothing while the books are compared', async () => {
+    const part = (cnt: number, amount: string, usd: string | null) => ({ cnt, amount_totals: [{ currency: 'CNY', amount, count: cnt - 1 }, { currency: 'USD', amount: usd, count: 1 }] });
+    const split = { state: 'settled', confirmed: part(8, '36600.00', '5.00'), open: { cnt: 6, amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99', count: 6 }] } };
+    const counted = { ...stats('1'), flows: 14, amount_totals: [{ currency: 'CNY', amount: '57200.00' }, { currency: 'USD', amount: '5.00' }], currency_counts: [{ currency: 'CNY', count: 13 }, { currency: 'USD', count: 1 }] };
+    const open = async (id: string, certainty: unknown) => {
+      const items = [{ ...flow('1'), undecided: true }, { ...flow('1', 'HOST-SURE'), id: '7' }];
+      const view = render(<FundsPanel host={host(session('1', id, 0, { stats: async () => ({ ...counted, certainty }) as CaseStats,
+        flows: async () => ({ ...page('1'), items, total: 2, cnt: 14, amount_totals: counted.amount_totals, certainty }) as FlowPage }).value)}
+        workspace={{ initialDraft: { account: 'A', keyword: '', filters: { account: 'A', kw: '', page: 1 } } }} />);
+      await screen.findByRole('button', { name: '核对流水 HOST-1' });
+      const text = (selector: string) => view.container.querySelector(selector)!.textContent!.replace(/\s+/g, ' ');
+      return { view, count: text('.case-facts > div'), money: text('.money-fact'), listed: text('.scope-facts') };
+    };
+    const settled = await open('split', split);
+    expect(settled.count).toBe('有效交易笔数8 笔待认定 6 笔');
+    expect(settled.money).toBe('交易金额合计36,600.00 CNY7 笔5.00 USD1 笔待认定 6 笔 9,999,999,999,999,999.99 CNY');
+    expect(settled.listed).toBe('8 笔36,600.00 CNY5.00 USD待认定 6 笔 9,999,999,999,999,999.99 CNY');
+    // The row in question is marked, the other is not.
+    expect(screen.getByRole('img', { name: '待认定' }).closest('tr')!.querySelector('button')!.getAttribute('aria-label')).toBe('核对流水 HOST-1');
+    settled.view.unmount();
+    for (const state of ['pending', 'failed']) {
+      const running = await open(state, { state, confirmed: null, open: null });
+      expect([running.count, running.money, running.listed]).toEqual(['有效交易笔数14 笔待重新核对', '交易金额合计57,200.00 CNY13 笔5.00 USD1 笔待重新核对', '14 笔57,200.00 CNY5.00 USD待重新核对']);
+      running.view.unmount();
+    }
+    // Without a question the figures stand alone, as before.
+    const none = await open('none', { state: 'settled', confirmed: { cnt: 14, amount_totals: counted.amount_totals }, open: { cnt: 0, amount_totals: [] } });
+    expect([none.count, none.money]).toEqual(['有效交易笔数14 笔', '交易金额合计57,200.00 CNY13 笔5.00 USD1 笔']);
+  });
+
   it('lists the period, pending groups and per-currency counts only when the service gives them, and never turns an unknown amount into zero', async () => {
     const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_groups: [{ currency: 'CNY', count: 2 }, { currency: '', count: 1 }],
       amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: 'USD', count: 1 }] };
@@ -123,11 +204,17 @@ describe('FundsPanel host isolation', () => {
     expect([...within(facts as HTMLElement).getByText('待认定组数').nextElementSibling!.children].map(node => node.textContent)).toEqual(['2 CNY', '1 未标注币种']);
     const money = [...facts.querySelectorAll('.money-fact .currency-total')].map(node => node.textContent!.replace(/\s+/g, ' '));
     expect(within(facts as HTMLElement).getByText('交易时间范围').nextElementSibling?.textContent).toBe('2026-01-01 10:00:00 – 2026-01-28 10:55:00');
+    expect(within(facts as HTMLElement).queryByText('待重新核对')).toBeNull();
     expect(money).toEqual(['9,999,999,999,999,999.99 CNY2 笔', '金额待定 USD1 笔']);
     view.unmount();
-    const settled = render(<FundsPanel host={host(session('1', 'settled', 0, { stats: async () => ({ ...dense, undecided_groups: [] }) as CaseStats }).value)} />);
+    const dated = render(<FundsPanel host={host(session('1', 'dated', 0, { stats: async () => ({ ...dense, tmin: '2026-01-01 00:00:00' }) as CaseStats }).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(within(dated.container.querySelector('.case-facts') as HTMLElement).getByText('交易时间范围').nextElementSibling?.textContent).toBe('2026-01-01 – 2026-01-28 10:55:00');
+    dated.unmount();
+    const settled = render(<FundsPanel host={host(session('1', 'settled', 0, { stats: async () => ({ ...dense, undecided_groups: [], unjudged_files: 2 }) as CaseStats }).value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
+    expect(within(settled.container.querySelector('.case-facts') as HTMLElement).getByText('待重新核对').nextElementSibling?.textContent).toBe('2 份文件');
     settled.unmount();
     const unknown = render(<FundsPanel host={host(session('1', 'unknown', 0, { stats: async () => ({ ...dense, undecided_groups: null }) as CaseStats }).value)} />);
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
@@ -138,6 +225,113 @@ describe('FundsPanel host isolation', () => {
     await screen.findByRole('button', { name: '核对流水 HOST-1' });
     expect(old.container.querySelector('.case-facts')!.textContent).not.toMatch(/待认定组数|交易时间范围|\d 笔\s*$/);
     expect(old.container.querySelector('.currency-total')!.textContent!.replace(/\s+/g, ' ')).toBe('9,999,999,999,999,999.99 CNY');
+  });
+
+  it('reads the case again by itself once its books are compared, and asks nothing when none are', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const settled = { ...stats('1'), flows: 60 } as CaseStats, waiting = { ...settled, flows: 120, unjudged_files: 2, ledgers_pending: true } as CaseStats;
+      const read = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValueOnce(waiting).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(settled);
+      const view = render(<FundsPanel host={host(session('1', 'pending', 0, { stats: read }).value)} />);
+      expect((await screen.findByText('待重新核对')).nextElementSibling?.textContent).toBe('2 份文件');
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('待重新核对')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(4200);
+      await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
+      await screen.findByText('60 笔');
+      const calls = read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(read).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('starts a comparison that broke off again, once, and keeps the focus in its place', async () => {
+    const failed = { ...stats('1'), flows: 120, unjudged_files: 2, certainty: { state: 'failed', confirmed: null, open: null } } as CaseStats;
+    const waiting = { ...failed, ledgers_pending: true, certainty: { state: 'pending', confirmed: null, open: null } } as CaseStats;
+    let started!: () => void;
+    const compareLedgers = vi.fn(() => new Promise<void>(resolve => { started = resolve; }));
+    const read = vi.fn().mockResolvedValueOnce(failed).mockResolvedValue(waiting);
+    const view = render(<FundsPanel host={host(session('1', 'again', 0, { stats: read, compareLedgers }).value)} />);
+    const button = await screen.findByRole('button', { name: '重新核对' });
+    expect(button.title).toBe('大案可能需要较长时间');
+    button.focus(); fireEvent.click(button); fireEvent.click(button);
+    expect(compareLedgers).toHaveBeenCalledTimes(1);
+    await act(async () => { started(); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重新核对' })).toBeNull());
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('2 份文件'));
+    view.unmount();
+    // A small case is compared before the summary is asked for: its row has gone.
+    const quick = render(<FundsPanel host={host(session('1', 'quick', 0, { stats: vi.fn().mockResolvedValueOnce(failed).mockResolvedValue(stats('1')), compareLedgers: async () => {} }).value)} />);
+    const press = await screen.findByRole('button', { name: '重新核对' });
+    press.focus(); fireEvent.click(press);
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('案件汇总'));
+    expect(screen.queryByText('待重新核对')).toBeNull();
+    quick.unmount();
+  });
+
+  it('offers no new comparison while one runs or where the host has none, and drops an answer that comes after a switch', async () => {
+    const failed = { ...stats('1'), certainty: { state: 'failed', confirmed: null, open: null } } as CaseStats;
+    const none = render(<FundsPanel host={host(session('1', 'none', 0, { stats: async () => failed }).value)} />);
+    await screen.findByText('未完成');
+    expect(screen.queryByRole('button', { name: '重新核对' })).toBeNull();
+    none.unmount();
+    let started!: () => void;
+    const first = session('1', 'first', 0, { stats: vi.fn(async () => failed), compareLedgers: () => new Promise<void>(resolve => { started = resolve; }) });
+    const view = render(<FundsPanel host={host(first.value)} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新核对' }));
+    const reads = vi.mocked(first.value.client.stats).mock.calls.length;
+    view.rerender(<FundsPanel host={host(session('2', 'second', 0, { stats: async () => stats('2') }).value)} />);
+    await act(async () => { started(); });
+    expect(vi.mocked(first.value.client.stats)).toHaveBeenCalledTimes(reads);
+    expect(screen.queryByText('未完成')).toBeNull();
+    view.unmount();
+  });
+
+  it('settles by itself where the comparison finds nothing and no figure changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const counted = { ...stats('1'), flows: 60, unjudged_files: 0 } as CaseStats;
+      const waiting = { ...counted, certainty: { state: 'pending', confirmed: null, open: null } } as CaseStats;
+      const done = { ...counted, certainty: { state: 'settled', confirmed: { cnt: 60, amount_totals: counted.amount_totals }, open: { cnt: 0, amount_totals: [] } } } as CaseStats;
+      const read = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValue(done);
+      const view = render(<FundsPanel host={host(session('1', 'nothing-found', 0, { stats: read }).value)} />);
+      expect((await screen.findAllByText('待重新核对')).length).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(screen.queryByText('待重新核对')).toBeNull());
+      const calls = read.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(read).toHaveBeenCalledTimes(calls);
+      view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('shows the figures of a derived case while its books are still compared, and reads a refused page again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const earlier = { ...stats('1'), flows: 120, unjudged_files: 2, ledgers_pending: true, analysis_revision: 'r1' } as CaseStats;
+      let now = earlier, refuse = false;
+      const read = vi.fn(async () => now);
+      const flows = vi.fn(async () => {
+        if (refuse) throw new ApiError('case_waits', '后台正在核对本案流水，请稍后再试。', 409);
+        return { ...page('1'), analysis_revision: now.analysis_revision, items: page('1').items.map(item => ({ ...item, analysis_revision: now.analysis_revision })) };
+      });
+      const view = render(<FundsPanel host={host(session('1', 'derived', 0, { stats: read, flows }).value)} />);
+      await screen.findByText('120 笔');
+      now = { ...earlier, flows: 60, analysis_revision: 'r2' };
+      await vi.advanceTimersByTimeAsync(2100);
+      await screen.findByText('60 笔');
+      expect(screen.getByText('待重新核对')).toBeTruthy();
+      refuse = true; now = { ...now, flows: 58, analysis_revision: 'r3' };
+      await vi.advanceTimersByTimeAsync(2100);
+      expect((await screen.findByRole('alert')).textContent).toContain('后台正在核对本案流水，请稍后再试。');
+      refuse = false; now = { ...now, unjudged_files: 0, ledgers_pending: false };
+      await vi.advanceTimersByTimeAsync(2100);
+      await screen.findByText('58 笔');
+      expect(screen.queryByRole('alert')).toBeNull();
+      view.unmount();
+    } finally { vi.useRealTimers(); }
   });
 
   it('opens the verification dialog from a row click', async () => {
@@ -165,6 +359,40 @@ describe('FundsPanel host isolation', () => {
     expect(row.querySelector('.flow-arrow')?.textContent).toBe('—');
     fireEvent.click(button);
     expect(within(await screen.findByRole('dialog', { name: '流水核对' })).getByText(/方向未提供 · 本方 SYN-OWN/)).toBeTruthy();
+  });
+
+  it('names every listed row that is not counted on its own, so that the counts add up to the list', async () => {
+    const funds = (folded?: number) => ({ policy: 'evidence-bounded-funds-v1', status: 'bounded', observation_count: 5523, confirmed_event_count: 0,
+      unresolved_observation_count: 5523, ...(folded ? { folded_observation_count: folded } : {}), count: { lower: 0, upper: 5475 }, totals: [] });
+    const aside = (paired_count: number, zero_count = 0, unknown_effect_count = 0) => ({ count: paired_count + zero_count + unknown_effect_count, paired_count, zero_count, unknown_effect_count });
+    const small = async (scope: string, values: object) => {
+      const view = render(<FundsPanel host={host(session('1', scope, 0, { stats: async () => ({ ...stats('1'), flows: 5475, ...values }) as CaseStats }).value)} />);
+      await screen.findByText(/^来源记录/);
+      const text = view.container.querySelector('.case-facts small')!.textContent;
+      view.unmount();
+      return text;
+    };
+    expect(await small('paired', { funds: funds(48), source_ledger: aside(50) })).toBe('来源记录 5,523 条 · 对侧 48 条 · 已匹配抵销 50 条');
+    expect(await small('all-kinds', { funds: funds(48), source_ledger: aside(50, 3, 1) })).toBe('来源记录 5,523 条 · 对侧 48 条 · 已匹配抵销 50 条 · 零额 3 条 · 资金影响未确定 1 条');
+    expect(await small('none', { funds: funds(), source_ledger: aside(0) })).toBe('来源记录 5,523 条');
+    expect(await small('older-service', { funds: funds() })).toBe('来源记录 5,523 条');
+  });
+
+  it('marks the second side of a payment in the list and in its details, and no other row', async () => {
+    const row = (id: string, values: Partial<Flow>) => ({ ...flow('1', id), id, ...values });
+    const items = [row('KEPT', { mirror_role: 'kept', mirror_peer_id: '2' }), row('SECOND', { mirror_role: 'folded', mirror_peer_id: '1' }),
+      row('GROUP', { mirror_role: 'folded', mirror_peer_id: null }), row('SAME-SIDE', { same_side_role: 'folded', same_side_kept_id: '1' }), row('PLAIN', {})];
+    const view = render(<FundsPanel host={host(session('1', 'second-side', 0, { flows: async () => ({ ...page('1'), items, total: 5 }) }).value)} />);
+    const note = (id: string) => screen.getByRole('button', { name: `核对流水 ${id}` }).closest('tr')!.querySelector('.ledger-source')!.textContent;
+    await screen.findByRole('button', { name: '核对流水 KEPT' });
+    expect(screen.getByRole('columnheader', { name: '来源记账' })).toBeTruthy();
+    expect(['KEPT', 'SECOND', 'GROUP', 'SAME-SIDE', 'PLAIN'].map(note)).toEqual(['', '对侧账本记录，与另一行为同一笔', '与对侧账本的几笔整组对应', '与另一行为同一笔', '']);
+    fireEvent.click(screen.getByRole('button', { name: '核对流水 SECOND' }));
+    expect(within(await screen.findByRole('dialog', { name: '流水核对' })).getByText('对侧账本记录，与另一行为同一笔')).toBeTruthy();
+    view.unmount();
+    render(<FundsPanel host={host(session('1', 'no-second-side', 0).value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(screen.queryByRole('columnheader', { name: '来源记账' })).toBeNull();
   });
 
   it.each(['confirmed_event', 'observation'] as const)('keeps the null balance description accurate for %s', async granularity => {

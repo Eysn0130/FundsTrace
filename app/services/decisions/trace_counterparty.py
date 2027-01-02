@@ -9,15 +9,15 @@ import re
 from typing import NamedTuple
 import unicodedata
 
-from ... import account_keys, counterparty, db, source_ledger, table_import, transaction_time
+from ... import account_keys, counterparty, db, reversal_spelling, source_ledger, table_import, transaction_time
 from .. import imports, trace_review
 from ..cases import ServiceError
 from . import claims, counterparty_numbers as numbers, evidence, evidence_pair, evidence_trace
-from . import investigate, registry, trace_route
+from . import investigate, registry, shown_text, trace_route
 
 
 CLAIM = "TRACE-COUNTERPARTY"
-POLICY = "trace-counterparty-role-v11"
+POLICY = "trace-counterparty-role-v12"
 QUESTION = ("规则已按余额及完整账簿核定各笔份额。本行缺少可用对手账号，其他原列有候选号码，不能只凭同额或号码形态确定归属。"
             "标出的号码是不是本行这笔钱的实际对方？只核原行的收付角色。"
             "只有一个外部号码也可能是代办人、编号或本方卡号。证据不足选 DEFER。")
@@ -55,7 +55,12 @@ class Prepared(NamedTuple):
         if (rival != "own:self" or why != "account_differs" or code not in verdict.basis or code not in refs
                 or not set(refs).intersection(self.own_codes) or not set(refs) <= {*self.own_codes, code}):
             return False
-        needed = {self.dossier.refs[c] for c in refs}
+        # All citations, including optional reasons, must be in the same
+        # delivered original. An obsolete or unknown code grants no proof.
+        codes = set(verdict.basis).union(refs)
+        if not codes <= self.dossier.refs.keys():
+            return False
+        needed = {self.dossier.refs[c] for c in codes}
         return any(name == "original_role_cells" and needed <= set(places) for name, _, places in reads)
 
 
@@ -116,8 +121,8 @@ def _original(case_id, record):
             or error or amount is None or amount.copy_abs() != Decimal(record.amount)
             or transaction_time.clock(book["row"]) != record.time
             or book["row"]["self_account"] != evidence_trace._own_number(record)
-            or not record.currency or book["source_currency"] != record.currency
-            or table_import._written_currency(values, columns) != record.currency
+            or not record.currency or source_ledger.currency_of(book) != record.currency
+            or table_import._written_currency(values, columns) != book["source_currency"]
             or table_import._written_direction(values, columns) != record.way
             or not any(c["fields"] in (["self_account"], ["self_card"]) and c["present"]
                        and table_import._text(c["value"]) == book["row"]["self_account"] for c in cells)):
@@ -129,7 +134,7 @@ def _compact(text):
     return "".join(unicodedata.normalize("NFKC", text or "").split())
 
 
-_AGENT = re.compile("代付|代收|代发|代扣|代缴|委托|经办|垫付|代理|代办|代转|第三方|冲正|撤销|失败|代為|代为")
+_AGENT = re.compile(reversal_spelling.pattern("代付|代收|代发|代扣|代缴|委托|经办|垫付|代理|代办|代转|第三方|冲正|冲销|抹账|红冲|撤销|失败|代為|代为"))
 _OTHER = re.compile("订单|单号|流水|凭证|批次|终端|参考|商户号|证件|身份证|手机|电话|编号|序号")
 
 
@@ -314,17 +319,23 @@ def _role_cells(prepared, active):
         row = fresh.row
         granted = {row.candidate, *(place[-1] for place in fresh.role_places)}
         cells = [cell for cell in row.cells if cell[0] in granted]
-        text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": cells})
+        # The cell of the number asked about is the evidence; an own number or a flag is shown where it is
+        # one; nothing else of the row's text is (`evidence_trace._listed`).
+        options = evidence_trace.COUNTERPARTY_OPTIONS
+        listed = evidence_trace._listed(cells, (*options, *options.values()), asked=row.candidate)
+        text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": listed})
         if len(text) > evidence_trace.LIST:
             raise evidence.Unavailable("input_over_budget")
-        places = tuple((*row.place, c[0]) for c in cells)
         # The candidate and the independently bound own identifier must
-        # both be in the same actual delivery, not just read internally.
-        values = {f"C{column}" for column, _, value in cells if value is not None and str(value).strip()}
+        # both be in the same actual delivery, not just read internally: a cell whose own text was not
+        # shown was not delivered.
+        values = {f"C{column}" for (column, _, value), (_c, _h, seen) in zip(cells, listed)
+                  if value is not None and str(value).strip() and seen == value and seen != shown_text.MARK}
         if (f"C{row.candidate}" not in values or not values.intersection(fresh.own_codes)
                 or len(cells) != len(granted) or {c[0] for c in cells} != granted):
             raise evidence.Unavailable("binding_invalid")
-        return evidence.OriginalCells(text, {"cells": len(cells)}, places, False)
+        places = tuple((*row.place, column) for column, _, _ in cells if f"C{column}" in values)
+        return evidence.OriginalCells(text, {"cells": len(places)}, places, False)
 
     return evidence.Tool(evidence_trace.LIST, read, "从同一份原件重读本行标出号码、本方账号或卡号和收付标志的原格。",
                          {"type": "object", "properties": {}, "required": [], "additionalProperties": False})

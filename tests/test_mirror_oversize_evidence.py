@@ -214,7 +214,7 @@ def test_a_database_paired_under_v8_is_recounted_at_startup(client, make_case, d
     mirror_pairs.ensure()
     assert edges(graph(client, cid)) == [(1, "100.00")] and folded_pairs(client, cid) == truth(33)
     assert analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v38"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v100"
 
 
 # 2. One second, posting order declared --------------------------------------
@@ -321,3 +321,17 @@ def test_unnumbered_one_second_blocks_wait_even_when_the_records_are_alike(clien
     assert all(item["mirror_peer_id"] is None for item in items.values())
     value = track(client, cid, ["SYN-A-P0000", "SYN-B-Q0000"], items)
     assert edges(value) == [(2, "200.00")] and len(value["mirror_pending"]) == 1
+
+
+@pytest.mark.parametrize("paid, received", [(64, 64), (65, 64), (65, 65), (500, 499), (500, 500), (501, 500)],
+                         ids=["4096-pairs", "4160-pairs", "4225-pairs", "999-members", "1000-members", "1001-members"])
+def test_the_open_part_of_equal_payments_whether_or_not_their_pairs_are_listed(client, make_case, paid, received):
+    """Past OPEN_PAIR_LIMIT (4,096) a group comes as its two sides, not pair by pair: the same sums either way."""
+    cid = book_case(client, make_case, [(at(0), "900000.00", f"SYN-A-P{n:04d}") for n in range(paid)],
+                    [(at(30), "1000.00", f"SYN-B-Q{n:04d}") for n in range(received)])
+    value = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+    total, least = paid + received, max(paid, received)
+    assert value["flows"] == total and value["amount_totals"] == [{"currency": "CNY", "amount": f"{total * 100}.00"}]
+    split = value["certainty"]
+    assert (split["confirmed"]["cnt"], split["confirmed"]["amount_totals"][0]["amount"]) == (least, f"{least * 100}.00")
+    assert (split["open"]["cnt"], split["open"]["amount_totals"][0]["amount"]) == (total - least, f"{(total - least) * 100}.00")

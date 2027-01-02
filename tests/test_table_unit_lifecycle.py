@@ -134,7 +134,7 @@ def test_v11_full_file_unit_failures_keep_source_reason_and_coverage_after_forma
              "SYN-A", f"SYN-B-{index}", valid_value, valid_extra] for index in range(105)]
     invalid_value = "1.1" if conflict == "last_row" else valid_value
     invalid_extra = {"last_row": "cents", "unit_column": "yuan", "currency": "USD"}[conflict]
-    rows.append(["2026-03-01 11:00:00", "SYN-A", "SYN-LAST", invalid_value, invalid_extra])
+    rows.append(["2026-03-01 11:00:00", "SYN-A", "SYN-LAST1", invalid_value, invalid_extra])
     payload = encoded_table(("date", "payer account", "payee account", amount_header, extra), rows, suffix)
     view = preview(client, cid, payload, "synthetic" + suffix)
     assert view["automatic"] and view["table_summary"]["profile"] == "funds-trace-table-v11"
@@ -293,7 +293,7 @@ def test_v11_unit_header_proof_resolves_only_admitted_rows_in_the_complete_file(
     cid = make_case("Synthetic row-bound unit-header correction")
     rows = [[(dt.datetime(2026, 3, 1, 10) + dt.timedelta(seconds=index)).isoformat(" "),
              "SYN-A", f"SYN-B-{index}", "123"] for index in range(105)]
-    rows.append(["2026-03-01 11:00:00", "SYN-A", "SYN-LAST", "1.1"])
+    rows.append(["2026-03-01 11:00:00", "SYN-A", "SYN-LAST1", "1.1"])
     payload = encoded_table(("transaction timestamp", "payer account", "payee account", "amount(unit: cents)"), rows)
     old = profile_preview(client, cid, payload, monkeypatch, "funds-trace-table-v10")
     assert old["table_summary"]["unresolved"] == 106

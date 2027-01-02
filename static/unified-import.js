@@ -72,20 +72,25 @@
       // every later file of the case waits to be chosen too.
       // With a lock between windows the import itself finds out whether another window is at these files.
       const locks = !!window.navigator?.locks?.request;
-      let held = false;
-      const chosenAgain = unfinished.filter(entry => {
-        if (entry.state === 'missing' && entry.staged && (locks || entry.interrupted) && !held) return false;
+      let held = false, read = 0, chosenAgain = 0;
+      for (const entry of unfinished) {
+        if (entry.state === 'missing' && entry.staged && (locks || entry.interrupted) && !held) continue;
         if (!(entry.state === 'missing' && entry.import_ids.length)) held = true;
-        return !entry.unreadable;
-      }).length;
-      if (chosenAgain) toast('上次有 ' + chosenAgain + ' 项没有导完，请重新选择。', 'warn');
+        if (entry.unreadable) continue;
+        // One that was read already opens on its preview again and waits to be confirmed.
+        if (entry.state === 'missing' && entry.import_ids.length === 1) read++;
+        else chosenAgain++;
+      }
+      const going = owed - read - chosenAgain;
+      const said = [going && going + ' 项正在接着导入', read && read + ' 项待确认', chosenAgain && chosenAgain + ' 项请重新选择'].filter(Boolean);
+      if (chosenAgain) toast(said.length > 1 ? '上次没有导完：' + said.join('，') + '。' : '上次有 ' + chosenAgain + ' 项没有导完，请重新选择。', 'warn');
       else {
         // Going on writes to the case: the import opens once the case can be edited, not over its first loading.
         const loading = () => state.firstScreen || state.graphLoading || state.screenRefreshRequired;
         for (let turn = 0; turn < 300 && loading() && !state.screenFailed && current(context) && !view; turn++) await new Promise(resolve => setTimeout(resolve, 200));
         // Whatever kept it from opening, the case is looked at again when it is entered or the import in front closes.
         if (!current(context) || view || loading() || state.screenFailed) { owedShown.delete(key); owedWaiting.add(key); return; }
-        toast('上次没有导完的 ' + owed + ' 项正在接着导入。');
+        toast(said.length > 1 ? '上次没有导完：' + said.join('，') + '。' : read ? '上次有 ' + read + ' 项已读取，尚未确认导入。' : '上次没有导完的 ' + owed + ' 项正在接着导入。');
       }
       await display(context);
     } catch (failure) {

@@ -247,6 +247,20 @@ test('transport retries stay silent and only an uncaught current owner reports a
   assert.equal(h.run('feedbackNotices.length'), 1, 'successful retry does not repeat feedback');
 });
 
+test('an answer that the case is recalculated is told from every other refusal', async () => {
+  const h = harness('app.js');
+  h.run('state.caseId=1');
+  const text = '后台正在核对本案流水，请稍后再试。';
+  const refused = (body, waits) => ({ ...response({}), ok: false, status: 409, text: async () => JSON.stringify(body),
+    headers: { get: name => name === 'X-FundsTrace-Case' && waits ? 'waits' : null } });
+  for (const [answer, waits] of [[refused({ detail: text }, true), true], [refused({ error: { code: 'case_waits', message: text } }), true],
+    [refused({ detail: text }), false], [refused({ error: { code: 'analysis_revision_stale', message: text } }), false]]) {
+    h.network(async () => answer);
+    const error = await h.run("api('/api/synthetic-read').catch(error=>error)");
+    assert.deepEqual([error.status, error.message, error.waits], [409, text, waits]);
+  }
+});
+
 test('late network and malformed JSON errors retain their original A-B-A binding', async () => {
   for (const phase of ['network', 'json']) {
     const h = harness('app.js'), pending = deferred();
@@ -482,7 +496,7 @@ test('the real app binding exports a case package through its shared blob downlo
   await h.element('#caseSubmit').onclick();
   assert.equal(h.run('caseWorkspace.status().phase'), 'done');
   assert.equal(h.downloads.length, 1);
-  assert.equal(h.downloads[0].filename, '案件包_2.fundcase');
+  assert.equal(h.downloads[0].filename, 'Synthetic B_案件包.fundcase');
   assert.equal(h.objectUrls[0].blob instanceof Blob, true);
   assert.equal(h.run('state.caseId'), 2);
 });
@@ -1279,6 +1293,20 @@ test('temporal projection exports visible facts but full canvas snapshots retain
   assert.equal(fullSnapshot.view.amount_width.max_amount,'10000000000000000.01');
 });
 
+test('a case package is saved under the name of its case, with characters a file name cannot hold replaced', async () => {
+  const h = harness('app.js'); const asked = [];
+  h.network(path => { asked.push(path); return { ...response({}), blob: async () => new Blob(['package']) }; });
+  const names = await h.run(`(async () => {
+    let options; const create = window.FundsCaseWorkspace;
+    window.FundsCaseWorkspace = { ...create, create: value => { options = value; return { refresh() {} }; } };
+    try { installCaseWorkspace(); } finally { window.FundsCaseWorkspace = create; }
+    state.cases = [{ id: 7, name: '合成/甲案' }];
+    return JSON.stringify([(await options.exportCase(7)).filename, (await options.exportCase(8)).filename]);
+  })()`);
+  assert.deepEqual(JSON.parse(names), ['合成_甲案_案件包.fundcase', '案件8_案件包.fundcase']);
+  assert.deepEqual(asked, ['/api/cases/7/export', '/api/cases/8/export']);
+});
+
 test('PNG and PDF export complete only within their frozen graph binding', async () => {
   const pngBase64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jDioAAAAASUVORK5CYII=';
   for (const format of ['png', 'pdf']) {
@@ -1290,7 +1318,7 @@ test('PNG and PDF export complete only within their frozen graph binding', async
     const imageTimer = h.timers.findLast(timer => timer.delay === 400);
     assert.ok(imageTimer); imageTimer.callback(); await pending;
     assert.equal(h.run('imageReads'), 1);
-    assert.equal(h.downloads.length, 1); assert.equal(h.downloads[0].filename, `资金图谱_案件1.${format}`);
+    assert.equal(h.downloads.length, 1); assert.equal(h.downloads[0].filename, `案件1_资金图谱.${format}`);
     const requests = h.requests.filter(request => request.path === `/api/export/graph.${format}`);
     assert.equal(requests.length, 1);
     assert.match(JSON.parse(requests[0].options.body).description, /FundsTrace.*全部图谱/);
@@ -2342,7 +2370,7 @@ test('tracked Excel export downloads a fetched blob without a popup and retains 
   await h.element('#btnExportXlsx').onclick();
   assert.equal(h.requests.at(-1).path,'/api/export/tracked.xlsx?case_id=1&canvas_id=7');
   assert.equal(h.downloads.length,1);
-  assert.equal(h.downloads[0].filename,'资金追踪流水_案件1_画布7.xlsx');
+  assert.equal(h.downloads[0].filename,'Synthetic A_资金追踪流水_画布7.xlsx');
   assert.equal(h.objectUrls[0].blob instanceof Blob,true);
   assert.equal(h.run('exportWorkspace.status().format'),'xlsx');
   assert.match(h.element('#exportFeedback').textContent,/已开始下载/);
@@ -2862,6 +2890,23 @@ test('graph redraw revokes item and viewport caches before G6 changeData callbac
     };renderGraph();`);
   assert.equal(h.run('ribbonCachesRevoked'),true);
   assert.equal(h.run('state.graphView.nodeItems.size'),5);
+});
+
+test('an account loses the subtotal line it no longer has, though G6 merges its former facts', () => {
+  const h=harness('app.js');installSyntheticHub(h,5);
+  const graph=lines=>`state.lastGraph={...state.lastGraph,nodes:state.lastGraph.nodes.map(node=>node.account!=='SYN-00001'?node
+    :(({terminal_subtotals,...rest})=>({...rest,...(${JSON.stringify(lines)}.length?{terminal_subtotals:${JSON.stringify(lines)}}:{})}))(node))};`;
+  // As G6 does: the model it is given takes over every former fact it does not state itself.
+  h.run(`const change=state.graph.changeData;state.graph.changeData=function(data){
+    const former=new Map(this.getNodes().map(item=>[item.getModel().id,item.getModel().data]));
+    for(const node of data.nodes)node.data={...former.get(node.id),...node.data};
+    return change.call(this,data)};`);
+  const label=()=>h.run("state.graph.getNodes().find(item=>item.getModel().id==='SYN-00001').getModel().fundsLabel");
+  h.run(graph([{kind:'other',direction:'in',label:'无对手方收入',cnt:1,total:'43.00',amount_totals:[{currency:'CNY',amount:'43.00'}]}])+'renderGraph();');
+  assert.match(label(),/无对手方收入/);
+  h.run(graph([])+'renderGraph();');
+  assert.doesNotMatch(label(),/无对手方收入/);
+  assert.equal(h.run("state.graph.getNodes().find(item=>item.getModel().id==='SYN-00001').getModel().data.terminal_subtotals"),undefined);
 });
 
 test('empty saved canvases restore presentation and synchronize existing display controls', async () => {
@@ -3773,4 +3818,19 @@ test('a cropped hub keeps local receiving arrows when most adjacent targets are 
   for(const leaf of ['00500','00998','00999','01000']){
     assert.equal(h.run(`typeof state.graphView.edgeItems.get("SYN-HUB=>SYN-${leaf}").getModel().style.endArrow.path`),'string',leaf);
   }
+});
+
+test('a payment without a proved clock shows its day and never midnight as a time', () => {
+  const h = harness('app.js'), shown = row => h.run(`fmtTradeTime(${JSON.stringify(row)})`);
+  assert.equal(shown({ trade_time: '2026-01-02 00:00:00' }), '2026-01-02 时刻未证');
+  assert.equal(shown({ trade_time: '2026-01-02T00:00:00' }), '2026-01-02 时刻未证');
+  assert.equal(shown({ trade_time: '2026-01-02 09:30:05' }), '2026-01-02 09:30:05');
+  assert.doesNotMatch(shown({ trade_time: '2026-01-02T00:00:00+08:00', trade_time_utc: '2026-01-01T16:00:00Z' }), /时刻未证/);
+  // The original writes this midnight beside other clocks of its column; of another day the row says nothing.
+  assert.equal(shown({ trade_time: '2026-01-02 00:00:00', written_midnights: ['2026-01-02'] }), '2026-01-02 00:00:00');
+  assert.equal(shown({ trade_time: '2026-01-02 00:00:00', written_midnights: ['2026-01-03'] }), '2026-01-02 时刻未证');
+  assert.equal(shown({ trade_time: null }), h.run('fmtTime(null)'));
+  const cell = h.run("flowTimeCell({ trade_time: '2026-01-02 00:00:00' })");
+  assert.match(cell, /2026-01-02<\/span>.*时刻未证/);
+  assert.doesNotMatch(cell, /00:00/);
 });

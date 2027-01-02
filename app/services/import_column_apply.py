@@ -24,7 +24,7 @@ A failure before the commit retires the new session and its copy of the original
 """
 import json
 
-from app import db
+from app import db, table_import
 
 from . import import_column_decision, imports, upgrade_reread
 from .cases import ServiceError
@@ -35,7 +35,7 @@ from .decisions import import_queue
 # Every request key that records a user's own decision belongs here: the entry cannot replay one.
 _USER_DECISIONS = ("_source_column_edits_v1", "_owner_selected_posting_rows_v1", "_ordinary_book_direction_receipt",
                    "_confirmed_layout_v1", "_trial_layout_decision_v1", "reference_policy",
-                   "_source_posting_holds_v1", "_manual_mapping_evidence_v1")
+                   "_source_posting_holds_v1", "_manual_mapping_evidence_v1", "_member_mappings_v1")
 
 
 def _old(case_id, import_id):
@@ -111,6 +111,14 @@ def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
                           for _decision, receipt, mine in items]), replay_frozen=replay_frozen)
 
 
+def _state(case_id, new_id, preview, **stated):
+    from app.api.models import RepreviewRequest
+
+    return imports.repreview(case_id, new_id, RepreviewRequest(
+        mode=preview["mode"], mapping=preview["mapping"],
+        ready_revision=(preview.get("ready_evidence") or {}).get("revision"), **stated))
+
+
 def _restage(case_id, new_id, revision, sources):
     """Stage (decision, origin import, origin position) on the new preview; returns the new positions."""
     positions = []
@@ -181,6 +189,24 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
                                    "如需更正，请先核对原件，再撤回该文件并重新导入。") from None
         if current.get("mode") != frozen.get("mode") or current.get("mapping") != expected:
             raise _needs_review()
+        if stated := frozen.get(import_column_decision.FLAGS):
+            # What the user said the flags mean is part of the import's own reading.
+            # A word a rule reads by now, or a column that is no direction any more, needs no answer.
+            open_flags = {(document["member_path"], column["header_row"], column["column"]): {value["value"] for value in column["values"]}
+                          for document in (current.get("table_summary") or {}).get("documents") or ()
+                          for column in document.get(table_import.OPEN_FLAGS, ())}
+            stated = [{**item, "values": words} for item in stated if (words := {
+                word: way for word, way in item["values"].items()
+                if word in open_flags.get((item["member_path"], item["header_row"], item["column"]), ())})]
+            if stated:
+                current = _state(case_id, new_id, current, direction_values=stated)
+        if stated := frozen.get(import_column_decision.PARTIES):
+            # So is what the user said a column holds, while it is still left open.
+            open_parties = {(document["member_path"], column["header_row"], column["column"])
+                            for document in (current.get("table_summary") or {}).get("documents") or ()
+                            for column in document.get(table_import.OPEN_PARTIES, ())}
+            if stated := [item for item in stated if (item["member_path"], item["header_row"], item["column"]) in open_parties]:
+                current = _state(case_id, new_id, current, party_columns=stated)
         changed = _rows_changed(old, current)
         if manual:
             # A new session with its own revision. The prior source stays active

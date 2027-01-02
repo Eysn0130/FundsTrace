@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><script>
+const base = () => new Promise((resolve, reject) => { const open = indexedDB.open('guard', 1); open.onupgradeneeded = () => open.result.createObjectStore('kept'); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
+const done = request => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result ?? null); request.onerror = () => reject(request.error); });
+const stored = async () => [localStorage.getItem('kept'), await done((await base()).transaction('kept').objectStore('kept').get('kept'))];
+const store = async text => { localStorage.setItem('kept', text); await done((await base()).transaction('kept', 'readwrite').objectStore('kept').put(text, 'kept')); };
+</script>

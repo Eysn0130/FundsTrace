@@ -8,7 +8,7 @@ import zipfile
 import pytest
 
 from app import db
-from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, closed, graph, imported, rows_by, statement, trace
 from test_trace_retained_balance import _waiting
 from test_trace_review import review
 from test_trace_route import _reopen, model_path  # noqa: F401
@@ -128,7 +128,46 @@ def test_two_payments_of_one_moment_stand_as_their_balances_say(client, make_cas
     assert [item["flow_id"] for item in _step(client, cid, anchor)["proof"]["allocations"]] == _step(client, cid, anchor)["row_ids"]
 
 
-@pytest.mark.parametrize("missing", _ROWS[:1] + _ROWS[-1:] + [(DAY + "10:30:00", E, "出", "7.00")], ids=["before", "after", "between"])
+def _earlier(clock, opening, amount):
+    [raw] = _files(opening, [row := (clock, E, "进", amount)], rows=[row])
+    return raw
+
+
+@pytest.mark.parametrize("opening,open_", [("9.00", False), ("8.50", True)], ids=["joins it", "does not"])
+def test_a_ledger_that_begins_with_the_credit_is_bounded_by_the_credits_own_balance(client, make_case, opening, open_):
+    """110.03 after a credit of 100.03: 10.00 was there before it, whatever had brought it in."""
+    [raw] = _files("10.00", [SECOND, AFTER, FIRST, CREDIT], rows=_ROWS[1:])
+    cid, ids, _ = _case(client, make_case, [raw])
+    anchor = ids[B, A, "100.03"]
+    trace(client, cid, anchor)
+    assert _range(client, cid, anchor) == ("40.03", "50.03")
+    _reopen()
+    assert _range(client, cid, anchor) == ("40.03", "50.03")
+    # A record turning up before it must lead to that balance, or one of the two is wrong or a row is missing.
+    job = imported(client, cid, _earlier("2026-03-02 08:00:00", opening, "1.00"), "earlier.csv")["result"]
+    assert _range(client, cid, anchor) == (None if open_ else ("40.03", "50.03"))
+    client.delete(f"/api/batches/{job['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert _range(client, cid, anchor) == ("40.03", "50.03")
+
+
+def test_a_first_credit_at_the_time_of_the_next_record_begins_nothing(client, make_case):
+    rows = [CREDIT, (CREDIT[0], C, "出", "20.01"), SECOND, AFTER]
+    cid, ids, _ = _case(client, make_case, _files("10.00", [SECOND, AFTER, *rows[1::-1]], rows=rows))
+    trace(client, cid, ids[B, A, "100.03"])
+    assert _range(client, cid, ids[B, A, "100.03"]) is None
+
+
+def test_a_first_credit_whose_way_the_balances_told_begins_nothing(client, make_case, monkeypatch):
+    from app import balance_chain
+    ways = balance_chain._written_ways
+    cid, ids, _ = _case(client, make_case, _files("10.00", [SECOND, AFTER, FIRST, CREDIT], rows=_ROWS[1:]))
+    anchor = ids[B, A, "100.03"]
+    monkeypatch.setattr(balance_chain, "_written_ways", lambda case_id, flows: tuple(found - {int(anchor)} for found in ways(case_id, flows)))
+    trace(client, cid, anchor)
+    assert _range(client, cid, anchor) is None
+
+
+@pytest.mark.parametrize("missing", _ROWS[-1:] + [(DAY + "10:30:00", E, "出", "7.00")], ids=["after", "between"])
 def test_a_ledger_that_does_not_close_around_the_step_bounds_nothing(client, make_case, missing):
     rows = sorted({*_ROWS, missing})
     printed = [row for row in (SECOND, BEFORE, AFTER, FIRST, CREDIT) if row != missing]
@@ -180,7 +219,7 @@ def test_a_waiting_row_counts_as_written_only_while_its_original_stands(client, 
     assert _range(client, cid, anchor) is None
 
 
-def test_another_ledger_that_knows_of_more_opens_it_and_so_does_the_loss_of_a_file(client, make_case):
+def test_another_ledger_that_knows_of_more_opens_it_and_the_loss_of_the_file_before_it_does_not(client, make_case):
     cid, ids, jobs = _case(client, make_case, _files("9.00", *_PRINTED["the record before it in another file"]))
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
@@ -189,8 +228,9 @@ def test_another_ledger_that_knows_of_more_opens_it_and_so_does_the_loss_of_a_fi
     assert _range(client, cid, anchor) is None
     client.delete(f"/api/batches/{other['batch_id']}", params={"case_id": cid}).raise_for_status()
     assert _range(client, cid, anchor)
+    # Without the record before it the ledger begins with the credit, whose own balance says what it found.
     client.delete(f"/api/batches/{jobs[0]['batch_id']}", params={"case_id": cid}).raise_for_status()
-    assert _range(client, cid, anchor) is None
+    assert _range(client, cid, anchor) == ("40.03", "50.03")
 
 
 def _zoned(raw, *zones, heading="时区"):
@@ -255,17 +295,18 @@ def test_an_equal_amount_is_no_destination_by_clocks_of_unread_zones(client, mak
     cid, ids, _ = _case(client, make_case, [raw])
     anchor, last = ids[B, A, "100.03"], ids[A, paid[-1][1], paid[-1][3]]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor)["status"] == ("pending" if heading else "proven")
+    # Read, it is the one equal sum; with no balance it stays open.
+    assert (_step(client, cid, anchor)["rule"] == "equal_sum_alone") is (not heading)
     if len(paid) == 1:
         trace(client, cid, last, "source")
         [step] = [step for step in review(client, cid, last)["review"]["trace_steps"] if step["direction"] == "source"]
-        assert step["status"] == ("pending" if heading else "proven")
+        assert (step["rule"] == "equal_sum_alone") is (not heading)
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["new record", "record already there"])
 def test_a_file_that_states_zones_decides_the_step_again_wherever_its_records_lie(client, make_case, again):
     late = ("2026-08-19 08:00:00", E, "进", "1.00")
-    cid, ids, _ = _case(client, make_case, [statement(A, CREDIT, *_PAID[0], AFTER, *[late] * again)])
+    cid, ids, _ = _case(client, make_case, [closed(A, CREDIT, *_PAID[0], AFTER, *[late] * again)])
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
     before = _drawn(client, cid, anchor)
@@ -297,14 +338,14 @@ def test_every_file_with_a_record_of_the_account_counts(client, make_case, files
     ids = rows_by(client, cid)
     anchor = ids[B, A, "100.03"]
     trace(client, cid, anchor)
-    assert _step(client, cid, anchor)["status"] == ("pending" if zone else "proven")
+    assert (_step(client, cid, anchor)["rule"] == "equal_sum_alone") is (not zone)
 
 
 def test_a_package_with_an_attachment_traces_and_comes_and_goes(client, make_case):
     """An attachment has no columns to read a zone from."""
     def packed(*rows):
         with zipfile.ZipFile(raw := io.BytesIO(), "w") as archive:
-            archive.writestr("流水.csv", statement(A, *rows))
+            archive.writestr("流水.csv", closed(A, *rows))
             archive.writestr("说明.jpg", b"\xff\xd8synthetic")
         return raw.getvalue()
     cid = make_case("SYN attachment")
@@ -451,7 +492,7 @@ def _ordered(*numbers):
     (lambda raw: raw, False),
     # The rows are printed as: the first payment, the record before, the one after, the second payment, the credit.
     (_ordered(3, 1, 5, 4, 2), False), (_ordered(2, 1, 5, 4, 3), True), (_ordered(2, 1, 5, 4, 2), True),
-    (lambda raw: raw.replace(b"5.00,CNY,", b"5.00,,"), True),
+    (lambda raw: raw.replace(b"5.00,CNY,", b"5.00,,"), False),  # A blank currency is RMB (the user's rule).
     (lambda raw: raw.replace("余额".encode(), "可用余额".encode()), True),
 ], ids=["as printed", "numbered as they stand", "numbered another way", "numbered alike", "a currency not written", "an available balance"])
 def test_what_the_file_says_against_its_balances_leaves_the_step_open(client, make_case, write, open_):

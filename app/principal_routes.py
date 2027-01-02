@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Literal
 
-from . import analysis_snapshot, db, principal_ledger, transaction_time
+from . import analysis_snapshot, case_derivation, db, ledger_navigation, principal_ledger, transaction_time
 
 router = APIRouter(prefix="/api/analysis/principal", tags=["principal"])
 
@@ -56,7 +56,7 @@ class PrincipalIn(BaseModel):
 
 
 def calculate(body):
-    with db._lock:
+    with db._lock, ledger_navigation.one_reading():
         revision = analysis_snapshot.revision(int(body.case_id), body.expected_revision)
         value = principal_ledger.calculate(int(body.case_id), body)
         if "conditions" in body.model_fields_set:
@@ -67,6 +67,7 @@ def calculate(body):
 
 @router.post("")
 def run(body: PrincipalIn):
+    case_derivation.refuse_report(int(body.case_id))
     return calculate(body)
 
 
@@ -100,7 +101,7 @@ class NetworkIn(BaseModel):
 
 def calculate_network(body, *, trial_originals=False):
     from . import principal_multihop
-    with db._lock:
+    with db._lock, ledger_navigation.one_reading():
         revision = analysis_snapshot.revision(int(body.case_id),body.expected_revision)
         return {"case_id": body.case_id, "revision": revision,
                 **principal_multihop.calculate(int(body.case_id), body, trial_originals=trial_originals)}
@@ -108,6 +109,7 @@ def calculate_network(body, *, trial_originals=False):
 
 @router.post("/network")
 def run_network(body: NetworkIn, request: Request):
+    case_derivation.refuse_report(int(body.case_id))
     return calculate_network(body, trial_originals=getattr(request.app.state, "desktop_model_trial", None) is not None)
 
 
@@ -115,6 +117,7 @@ def run_network(body: NetworkIn, request: Request):
 def export_network(body: NetworkIn, request: Request):
     if body.expected_revision is None:
         raise HTTPException(422,"导出须提供已分析结果的修订")
+    case_derivation.refuse_report(int(body.case_id))
     return export_snapshot(calculate_network(
         body, trial_originals=getattr(request.app.state, "desktop_model_trial", None) is not None))
 
@@ -123,10 +126,13 @@ def export_network(body: NetworkIn, request: Request):
 def export(body: PrincipalIn):
     if body.expected_revision is None:
         raise HTTPException(422, "导出须提供已分析结果的修订")
+    case_derivation.refuse_report(int(body.case_id))
     return export_snapshot(calculate(body))
 
 
 def export_snapshot(value):
+    value = transaction_time.written_times(value)
+    unsettled = next((item["message"] for item in value.get("assessment", ()) if item["condition"] == "books_compared"), "")
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     # A self-contained exact snapshot shared by table and graph annotations.
     # HTML escaping prevents account or source text becoming active content.
@@ -135,6 +141,7 @@ def export_snapshot(value):
     content = ("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><title>条件来源份额</title>"
                "<h1>条件来源份额</h1><p>结果是在已记录账面模型下的条件范围与 FIFO 规则分配；现实账本覆盖及资金可用性缺口仍见下文，不认证真实资金来源。"
                "多账户模型在资金首次离开所选账户集合时停止归属，不推断边界外回流。独立上界不可相加；FIFO 为规则结果，不是来源证明。</p>"
+               f"{f'<p>{escape(unsettled)}。</p>' if unsettled else ''}"
                f"<p>状态：{escape(value['status'])} · 修订：{escape(value['revision'])}</p>"
                "<table><thead><tr><th>出账ID</th><th>交易金额</th><th>最小来源份额</th><th>最大来源份额</th><th>FIFO</th></tr></thead>"
                f"<tbody>{rows}</tbody></table><h2>约束、缺口与完整分配见证</h2><pre>{escape(payload)}</pre></html>")

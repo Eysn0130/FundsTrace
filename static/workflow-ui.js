@@ -118,7 +118,7 @@
         toast(isMain ? '已取消主账号标记' : '已标记为主账号，同户名的其他账号也会自动带标');
         // Automatically drawn steps the change took off the canvas are said, as on import.
         const withdrawn = Number(answer?.trace_withdrawn?.steps || 0);
-        if (withdrawn) toast(`有 ${withdrawn} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+        if (withdrawn) toast(`有 ${withdrawn} 条追踪的去向没有足够证明，已撤下。`, 'info');
         await loadGraph();
         if (!current()) return;
         await showNodeDrawer(account, item);
@@ -195,8 +195,11 @@
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || selection.detail || selection.submission) return;
       const ids = $$('#ctxTbody .ctx-ck').filter(node => node.checked && !node.disabled).map(node => node.dataset.id);
       if (!ids.length) { syncContextSelection(); return; }
+      const range = selection.range;
+      const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
+      if (range?.notice || !contextEdgeIsCurrent(selection) || !ids.every(id => visible.delete(id))) return;
       const submission = selection.submission = {};
-      const current = () => contextIsCurrent(selection, context) && selection.submission === submission;
+      const current = () => contextIsCurrent(selection, context) && selection.submission === submission && selection.range === range;
       selection.phase = 'tracking'; status.textContent = '正在上图…'; syncContextSelection();
       try {
         const applied = await trackFlows(ids, { token: selection.data.review.token, current: () => current() && contextEdgeIsCurrent(selection) });

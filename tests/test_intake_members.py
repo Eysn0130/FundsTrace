@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from pdf_forms import Page, document
 from test_folder_evidence import complete
 from test_intake_documents import dat_text, docx_table
 from test_intake_formats import biff_bytes, html_table, spreadsheetml, xlsm_bytes
@@ -20,6 +21,9 @@ def docx_with_paragraph():
         package.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
         package.writestr("word/document.xml", body)
     return stream.getvalue()
+
+
+LETTER = document([Page().text(100, 100, "合成说明函：本函不含表格。")])
 
 
 def round_trip(client, cid, total):
@@ -135,9 +139,9 @@ def test_an_upload_with_nothing_to_keep_is_a_file_failure(client, database, make
 
 @pytest.mark.parametrize("members", [
     [("INN32011588ZM_999999999999901", b"S22 99999991 000000001234\r\n")],
-    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n")],
+    [("statement.pdf", LETTER)],
     [("letter.docx", docx_with_paragraph())],
-    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n"), ("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],
+    [("statement.pdf", LETTER), ("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],
 ], ids=["only-unsupported", "only-pdf", "only-word-letter", "pdf-with-empty-and-metadata"])
 @pytest.mark.parametrize("route", ["zip", "directory"])
 def test_an_upload_of_documents_not_yet_readable_is_kept(client, make_case, members, route):
@@ -183,12 +187,13 @@ def test_plain_member_reasons_stay_as_they_are(client, make_case):
         "c.csv": ("空文件", None), "x.bin": ("格式尚未适配，原件已保留", None)}
 
 
-def test_an_unreadable_member_never_counts_as_already_imported(client, database, make_case, monkeypatch):
+def test_a_member_whose_reader_failed_never_counts_as_already_imported(client, database, make_case, monkeypatch):
     # Review L6: unreadable, empty and system-metadata members are registered
     # with a SHA-256 but carry no transaction fact. When the same bytes are
     # read later (here: a reader that failed the first time), their rows are
     # new rows, neither duplicates nor history conflicts.
     from app import table_import, table_markup
+    monkeypatch.setenv("FUNDS_TRACE_READERS", "0")  # The failing reader below exists in this process only.
     page, metadata = html_table(prefix="H"), b"\x00\x00\x00\x01Bud1" + b"\x00" * 64
     cid = make_case("SYN unreadable then read")
     read = table_markup.read_html
@@ -201,6 +206,24 @@ def test_an_unreadable_member_never_counts_as_already_imported(client, database,
     assert sorted(failures(first)) == ["c.csv", "网银.html"]
     assert complete(client, cid, first)["result"]["ok"] == 3
     monkeypatch.setattr(table_markup, "read_html", read)
+    second = directory(client, cid, [("网银.html", page), ("c.csv", b""), (".DS_Store", metadata)]).json()
+    assert failures(second) == {"c.csv": "空文件"}
+    assert second["table_summary"]["accepted"] == 3 and second["table_summary"]["unresolved"] == 1
+    job = complete(client, cid, second)
+    assert job["stage"] == "done" and job["result"]["ok"] == 3 and job["result"]["rows_dup"] == 0, job
+    assert committed_total(client, cid) == (6, Decimal("120.00"))
+
+
+def test_an_unreadable_member_never_counts_as_already_imported(client, database, make_case):
+    # Review L6: unreadable, empty and system-metadata members are registered
+    # with a SHA-256 but carry no transaction fact. When the same bytes are
+    # read later (here: a page first named as a file of no known kind), their rows are
+    # new rows, neither duplicates nor history conflicts.
+    page, metadata = html_table(prefix="H"), b"\x00\x00\x00\x01Bud1" + b"\x00" * 64
+    cid = make_case("SYN unreadable then read")
+    first = directory(client, cid, [("a.csv", csv_bytes()), ("网银.bin", page), ("c.csv", b""), (".DS_Store", metadata)]).json()
+    assert sorted(failures(first)) == ["c.csv", "网银.bin"]
+    assert complete(client, cid, first)["result"]["ok"] == 3
     second = directory(client, cid, [("网银.html", page), ("c.csv", b""), (".DS_Store", metadata)]).json()
     assert failures(second) == {"c.csv": "空文件"}
     assert second["table_summary"]["accepted"] == 3 and second["table_summary"]["unresolved"] == 1

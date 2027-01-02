@@ -22,7 +22,7 @@ const assetUrls = new Set(['startup/index.html', 'startup/style.css', 'startup/r
 // start does not); nothing here moves with time. Every step has a limit, so the startup page always reaches an end.
 const AGENT_KEYS = Object.freeze(['agent-unpack', 'agent-check', 'agent-settings', 'agent-host', 'agent-session', 'agent-failed']);
 // Reason codes the startup page can name (no paths, no messages).
-const AGENT_REASONS = Object.freeze(['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'harness_start_failed',
+const AGENT_REASONS = Object.freeze(['tar_missing', 'disk_full', 'verify_failed', 'unpack_failed', 'path_too_long', 'data_unprotected', 'harness_start_failed',
   'session_failed', 'timeout']);
 // Where each step sits on the bar. A normal start has the data line up to 0.85; the first start gives the Agent most
 // of the bar, so minutes of unpacking keep moving.

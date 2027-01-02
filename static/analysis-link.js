@@ -84,10 +84,15 @@
     feedbackEpoch++; caseGeneration++;
     bindAnalysisFeedback();
     analysisRequest++;statsRequest++;resultRevision++;
+    const shown=lastRun||lastResults;
     lastRun=lastResults=null;reportPending=false;
-    if(analysisPhase==='running') $('#pbar').hidden=true;
+    if(analysisPhase==='running') {
+      // The run has cleared the page before it started, so nothing else would say that it was cut off.
+      $('#pbar').hidden=true;clearResults('案件数据已更新，本次分析已中断','参数已保留，请重新运行');
+    }
     setAnalysisPhase('ready');
-    $('#resultScope').textContent='案件数据已更新 · 原结果为历史快照，请重新运行';
+    // Without a result on the page there is no old one to speak of; an earlier notice stays.
+    if(shown) $('#resultScope').textContent='案件数据已更新 · 原结果为历史快照，请重新运行';
     for(const button of $$('#results button'))button.disabled=true;
     for(const link of $$('#results a.btn-graph')) {link.setAttribute('aria-disabled','true');link.removeAttribute('href');}
     void showStats();
@@ -99,13 +104,18 @@
     else if(message.type==='context' && typeof message.caseId==='string' && Number.isSafeInteger(message.generation)){
       if (pendingAlgorithm && !ownsShortcut(pendingAlgorithm, message)) pendingAlgorithm = null;
       applyContext(message);
+      setPageShown(message.active === true);
     }
     else if(message.type==='result'){
       const item=pending.get(message.requestId);if(!item)return;pending.delete(message.requestId);
       if(item.binding.caseId!==binding?.caseId || item.binding.generation!==binding?.generation){item.resolve(undefined);return;}
-      message.ok?item.resolve(message.result):item.reject(new Error(message.error||'操作未完成'));
+      message.ok || message.superseded?item.resolve(message.result):item.reject(new Error(message.error||'操作未完成'));
     } else if(message.type==='cases-changed') void loadCases();
     else if(message.type==='algorithm')applyShortcut(message);
+  });
+  // An answer given here changes the sums of every page.
+  root.addEventListener('funds:possible-pairs-answered',event=>{
+    if(binding && event.detail?.caseId===binding.caseId) void request('data-changed').catch(()=>showStats());
   });
   const originalLoad=loadCases;
   loadCases=async function(){

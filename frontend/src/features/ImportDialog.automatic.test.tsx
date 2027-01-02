@@ -60,7 +60,7 @@ describe('automatic table import', () => {
     show(client); upload();
     await screen.findByRole('status', { name: '导入完成' });
     expect(screen.getByText(/主账号之间的自动追踪在后台分批完成：本批有 201 笔入账.*超过导入时直接判定的上限 200 笔，已全部转入后台补画/)).toBeTruthy();
-    expect(screen.getByText('有 2 条自动追踪的去向因新数据不再唯一，已撤下。')).toBeTruthy();
+    expect(screen.getByText('有 2 条追踪的去向没有足够证明，已撤下。')).toBeTruthy();
   });
 
   it.each(['selection', 'drop'])('processes ordinary multiple files from %s in one sequential workflow', async source => {
@@ -353,7 +353,7 @@ describe('automatic table import', () => {
       result: { ...result, ok: 1, table_summary: { ...summary, effective_added: 0, cancelled: 2, excluded_flows: 1 } } }] }));
     render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
     await screen.findByText('自动处理完成 · 已保存 3 条记录');
-    expect(screen.getByText(/新增流水记录 0 条 · 重复/).textContent).toContain('已配对冲正/撤销 2 条');
+    expect(screen.getByText(/新增流水记录 0 条 · 重复/).textContent).toContain('导入时已配对冲正/撤销 2 条');
     expect(screen.getByText(/本次保留来源流水记录 1 条，其中新增有效流水记录 0 条/)).toBeTruthy();
     expect(screen.getByText('本案有 1 条留存来源流水未计入有效统计。')).toBeTruthy();
   });

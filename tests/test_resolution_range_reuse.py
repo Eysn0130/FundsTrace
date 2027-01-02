@@ -202,7 +202,7 @@ def test_early_stop_keeps_scope_ranges_replayable_then_discards_them(client, dat
 def test_range_fill_failure_rolls_back_and_next_public_rebuild_starts_fresh(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic range spool rollback")
     accepted(client, cid, [("old.csv", table("transaction", [transaction()]))])
-    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-FAIL"})]))])
+    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-FAIL1"})]))])
     before = snapshot(database, cid)
     owners = []
     original = e._ResolutionStaging.stage_ranges
@@ -217,6 +217,6 @@ def test_range_fill_failure_rolls_back_and_next_public_rebuild_starts_fresh(clie
     assert snapshot(database, cid) == before
     assert owners and all(owner.owner._closed for owner in owners)
     observer = observe(database, monkeypatch)
-    accepted(client, cid, [("after.csv", table("transaction", [transaction(**{"交易流水号": "SYN-AFTER-FAIL"})]))])
+    accepted(client, cid, [("after.csv", table("transaction", [transaction(**{"交易流水号": "SYN-AFTER-FAIL1"})]))])
     assert_two_scans(observer, cid)
     compare_to_list_rebuild(database, cid, monkeypatch, observer)

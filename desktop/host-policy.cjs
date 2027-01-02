@@ -39,8 +39,10 @@ function popupKind(url, origin) {
 // ---- Built-in browser: who may reach the app ------------------------------
 // The browser tab is an iframe in the same window and session as the app, so requests are told apart by the origin
 // that started them. The app's own origin admits only the app's own requests (with FundsTrace's headers); a request a
-// web page starts, or an outside redirect back to the app (tainted), never reaches it. Outside web requests load as in
-// an ordinary browser, without FundsTrace's headers; the app window's own document is never an outside page.
+// web page starts, or an outside redirect back to the app (tainted), never reaches it. A web page's own requests load as
+// in an ordinary browser, without FundsTrace's headers. The app itself reaches outside only to load a page into the
+// browser tab's frame: no picture, script, style, font or call of its own, so neither an answer nor a preview can send
+// anything. A document without an origin counts as a web page only inside one (web); a file preview is not.
 // The app's own address spelled another way (ws:, localhost) is the app too.
 function appAddress(url, origin) {
   try {
@@ -54,7 +56,7 @@ function requestAllowed(url, origin, webContentsId, owned) {
 }
 // browser: the Agent workbench, which has upstream's browser tab. Without it (the installed app, --synthetic) nothing
 // outside the app's own origin loads, as before.
-function classifyRequest({ url, origin, initiatorOrigin, resourceType, tainted = false, browser = false }) {
+function classifyRequest({ url, origin, initiatorOrigin, resourceType, tainted = false, browser = false, web = false }) {
   const fromApp = initiatorOrigin === undefined || initiatorOrigin === '' || initiatorOrigin === origin;
   if (sameOrigin(url, origin)) return { allow: fromApp && !tainted, headers: fromApp && !tainted };
   if (appAddress(url, origin)) return { allow: fromApp && !tainted, headers: false };
@@ -62,7 +64,13 @@ function classifyRequest({ url, origin, initiatorOrigin, resourceType, tainted =
   let protocol;
   try { protocol = new URL(url).protocol; } catch { return { allow: false, headers: false }; }
   if (!['http:', 'https:', 'ws:', 'wss:'].includes(protocol) || resourceType === 'mainFrame') return { allow: false, headers: false };
-  return { allow: true, headers: false };
+  if (fromApp) return { allow: resourceType === 'subFrame', headers: false };
+  return { allow: initiatorOrigin !== 'null' || web, headers: false };
+}
+/** Whether a frame is a web page's document or lies inside one (a file preview's frame lies only in the app's). */
+function webFrame(frame, origin) {
+  for (let at = frame; at; at = at.parent) if (/^https?:/i.test(at.url) && !sameOrigin(at.url, origin)) return true;
+  return false;
 }
 /** A frame whose document is not the app's (by origin: a web page, or an opaque 'null' child of one). */
 function foreignFrame(frameOrigin, origin) {
@@ -201,4 +209,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, permissionAllowed, launchConfig, KNOWLEDGE_ENTRY };
+module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, webFrame, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, permissionAllowed, launchConfig, KNOWLEDGE_ENTRY };

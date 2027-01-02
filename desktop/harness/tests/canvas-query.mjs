@@ -86,6 +86,7 @@ async function runAgent() {
     ['query', {sql:rivals}],
     ['query', {sql:"select trade_no,time_precision from ledger_rows join source_records using(flow_no) where trade_no='SYN-R1'"}],
     ['summary', {payer:'本方', party:'SYN-B'}],
+    ['summary', {payer:'SYN-A', payee:'SYN-B'}],
     ['query', {sql:"select flow_no from ledger_rows where trade_no='SYN-P1'"}],
   ];
   const places = [], sent = [];
@@ -101,14 +102,20 @@ async function runAgent() {
       if (sent.length === 2) assert.deepEqual(last.split('\n').slice(1, -1),
         ['SYN-P1 | SYN-A | payer', 'SYN-P2 | SYN-A | payer', 'SYN-Q1 | SYN-B | payee']);
       if (sent.length === 3) assert.match(last, /SYN-R1 \| minute/);
-      if (sent.length === 4) assert.match(last, /\[\[R1\]\]/);
-      if (sent.length === 5) plan.push(['drill', {handle:last.split('\n')[1]}]);
-      if (sent.length === 6) {
+      // Both parties are holders. The first request must be refused before we
+      // can ask for the exact direction and drill through the two originals.
+      if (sent.length === 4) {
+        assert.match(last, /SYN-B.*本方.*payer.*payee/);
+        assert.doesNotMatch(last, /\[\[R\d+\]\]/);
+      }
+      if (sent.length === 5) assert.match(last, /\[\[R1\]\]/);
+      if (sent.length === 6) plan.push(['drill', {handle:last.split('\n')[1]}]);
+      if (sent.length === 7) {
         const rows = last.split('\n').slice(1,-1);
         assert.equal(rows.length, 2);
         for (const line of rows) plan.push(['drill', {handle:line.split(' ')[0]}]);
       }
-      if (sent.length > 6) {
+      if (sent.length > 7) {
         const original = JSON.parse(last);
         assert.equal(original['表头行'], 1);
         assert.ok(original['列号、原表头、原值'].some(([col, label, value]) => col===9 && label==='交易金额' && value==='100.01'));
@@ -177,7 +184,8 @@ async function runAgent() {
     assert.doesNotMatch(shown, /Synthetic investigation complete|987,654/);
     assert.equal(ctx.tools.getAll(agent).length, 0);
     assert.ok(!(await ctx.skills.list({scope:agent})).some(s => s.name === 'case-database'));
-    assert.equal(events.filter(e => e.type==='tool/result' && !e.data.message.isError).length, 8);
+    assert.deepEqual(sent, ['schema', 'query', 'query', 'summary', 'summary', 'query', 'drill', 'drill', 'drill']);
+    assert.equal(events.filter(e => e.type==='tool/result' && !e.data.message.isError).length, sent.length);
     console.log('Official DSH loop + MCP + synthetic relay:', sent.join(' -> '), places);
   } finally {
     relay.close();

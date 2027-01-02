@@ -8,6 +8,7 @@ const page = readFileSync(new URL('../static/analysis.html', import.meta.url), '
 const money = readFileSync(new URL('../static/money.js', import.meta.url), 'utf8');
 const tableScroll = readFileSync(new URL('../static/table-scroll.js', import.meta.url), 'utf8');
 const cases = [{ id: 1, name: '合成甲案' }, { id: 2, name: '合成乙案' }];
+const splitPath = path => /^\/api\/v1\/cases\/\d+\/stats$/.test(path);
 const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 const response = (value, status = 200) => ({ ok: status >= 200 && status < 300, status,
@@ -16,7 +17,9 @@ const decode = value => value.replace(/&(amp|lt|gt|quot|#39);/g, (_match, key) =
 
 // The DOM preserves real ancestry, detached-control identity and event order.
 // Analysis rendering, input events, dialog callbacks and shared scrolling run unchanged.
-function harness({ url = 'http://synthetic.invalid/analysis?case_id=1', initialCases = cases, initialNetwork, entitySearch = false } = {}) {
+function harness({ url = 'http://synthetic.invalid/analysis?case_id=1', initialCases = cases, initialNetwork, entitySearch = false,
+  split = () => new Promise(() => {}) } = {}) {  // split: what is confirmed and open, read after the header's count
+
   let document;
   const matches = (node, selector) => {
     if (!node || node.tagName === '#TEXT') return false;
@@ -189,7 +192,7 @@ function harness({ url = 'http://synthetic.invalid/analysis?case_id=1', initialC
     get search() { return location.search; }, get origin() { return location.origin; }, get pathname() { return location.pathname; } };
   window.history = { replaceState(_state, _title, value) { window.location.href = new URL(value, window.location.href).href; } };
   const context = vm.createContext({ window, document, URL: SyntheticURL, URLSearchParams, Blob,
-    fetch: async (path, options) => { requests.push({ path, options }); const value = await network(path, options); return value && typeof value.ok === 'boolean' ? value : response(value); },
+    fetch: async (path, options) => { requests.push({ path, options }); const value = await (splitPath(path) ? split : network)(path, options); return value && typeof value.ok === 'boolean' ? value : response(value); },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
     alert: message => alerts.push(String(message)),
     setTimeout: (callback, delay = 0) => { timers.push({ callback, delay }); return timers.length; }, clearTimeout() {},
@@ -337,10 +340,16 @@ test('time-ordered paths print the compared credit and debit times, their precis
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [path] } })},['paths'])`);
   const timed = h.element('results').textContent;
   assert.match(timed, /（时序未确定）/);
+  assert.match(timed, /2026-01-02 → 2026-01-02 00:05:00（时序未确定）/);  // the first clock is unknown: its day alone
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [{ ...path, written_midnights: ['2026-01-02'] }] } })},['paths'])`);
+  assert.match(h.element('results').textContent, /2026-01-02 00:00:00 → 2026-01-02 00:05:00（时序未确定）/);
   assert.match(timed, /SYN-B<卡>：入账 2026-01-02（仅日期）（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
+  // The original writes that midnight out: stated so, though the day alone was compared.
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [{ ...path, hop_checks: [{ ...check, credit_written_midnight: true }] }] } })},['paths'])`);
+  assert.match(h.element('results').textContent, /入账 2026-01-02 00:00:00（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
   assert.equal(!!h.element('results').querySelector('script'), false);
   h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'amount', paths: [path] } })},['paths'])`);
-  assert.doesNotMatch(h.element('results').textContent, /入账 2026-01-02/, 'amount order states no timing conclusion to explain');
+  assert.match(h.element('results').textContent, /（时序未确定）[\s\S]*入账 2026-01-02/, 'the order of the list changes no timing conclusion');
   const pair = { account: 'SYN-B', in_flow: { id: '1', amount: '6.17', currency: 'CNY', from: 'SYN-A', time: '2026-01-02 10:00:00', time_source: 'counterparty_ledger' },
     out_flows: [{ id: '2', amount: '6.17', currency: 'CNY', to: 'SYN-C', time_source: 'own_ledger' }, { id: '3', amount: '0.00', currency: 'CNY', to: 'SYN-D', time_source: 'unattributed' }],
     out_total: '6.17', diff: '0.00', currency: 'CNY', max_delay_min: 1 };
@@ -540,7 +549,7 @@ test('confirmed report uses frozen parameters and prevents duplicate confirmatio
   const third = h.element('btnReport').click(); await flush(); assert.equal(posts(h, '/api/analysis/report').length, 1);
   assert.deepEqual(paramsOf(posts(h, '/api/analysis/report')[0]), frozen);
   pending.resolve(response({ synthetic: true })); await Promise.all([first, second, third]);
-  assert.equal(h.downloads.length, 1); assert.equal(h.element('cycDays').value, '31'); assert.equal(h.element('btnReport').disabled, false);
+  assert.equal(h.downloads.length, 1); assert.match(h.downloads[0].download || h.downloads[0].filename || '', /_资金分析报告\.html$/); assert.equal(h.element('cycDays').value, '31'); assert.equal(h.element('btnReport').disabled, false);
   for (const timer of [...h.timers]) timer.callback(); assert.deepEqual(h.revokedUrls, h.objectUrls.map(item => item.url));
 });
 
@@ -553,6 +562,15 @@ test('report binds the completed revision and invalidates results on source chan
   assert.equal(h.downloads.length, 0);
   assert.equal(h.element('btnReport').disabled, true);
   assert.match(h.element('reportStatus').textContent, /失效.*重新分析/);
+});
+
+test('a report of a case that waits to be derived says so and keeps the results', async () => {
+  const h = harness(); await h.ready(); await finishedRun(h);
+  h.network(() => ({ ...response({ detail: '后台正在核对本案流水，请稍后再试。' }, 409),
+    headers: { get: name => name === 'X-FundsTrace-Case' ? 'waits' : null } }));
+  const reporting = h.element('btnReport').click(); await flush(); await h.accept(); await reporting;
+  assert.match(h.element('reportStatus').textContent, /后台正在核对本案流水/); assert.doesNotMatch(feedback(h), /重新分析/);
+  assert.equal(h.element('btnReport').disabled, false); assert.equal(h.downloads.length, 0);
 });
 
 test('a report confirmation from an old A binding cannot submit after A to B to A', async () => {
@@ -584,6 +602,13 @@ test('detail tables have six columns and retain exact amounts, currencies, null 
   assert.match(target.textContent, /9,999,999,999,999,999\.99/); assert.match(target.textContent, /10,000,000,000,000,000\.01/);
   assert.match(target.textContent, /CNY|人民币|¥/); assert.match(target.textContent, /USD|美元|\$/); assert.match(target.textContent, /—/);
   assert.match(target.textContent, /<SYN-A>/); assert.match(target.textContent, /00000000000000000001/); assert.equal(target.querySelector('script'), null);
+});
+
+test('detail rows of a payment in question say so in front of their summary, not beside an amount that may be certain', async () => {
+  const h = harness(); await h.ready(); const target = h.document.createElement('div'), row = { payer_account: 'SYN-A', payee_account: 'SYN-B', amount: '10.00', currency: 'CNY', summary: '<货款>' };
+  target.innerHTML = h.run(`detailTable(${JSON.stringify([{ ...row, undecided: true }, row, { ...row, undecided: true, summary: null }])})`);
+  const cells = column => target.querySelectorAll('tr').slice(1).map(item => item.querySelectorAll('td')[column].textContent);
+  assert.deepEqual(cells(3), ['¥10.00', '¥10.00', '¥10.00']); assert.deepEqual(cells(5), ['待认定 <货款>', '<货款>', '待认定 —']); assert.equal(target.querySelectorAll('th').length, 6);
 });
 
 test('detail expansion requests the bounded 500 rows once and its second click collapses', async () => {
@@ -943,6 +968,13 @@ test('a run on newer data than the header rereads the header instead of calling 
   assert.equal(h.element('resultScope').textContent, '');
 });
 
+test('a case that gets its first rows no longer says that it has none', async () => {
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 0, accounts: 0, analysis_revision: 'r1' } }); await h.ready();
+  assert.match(h.element('results').textContent, /暂无已导入流水/);
+  h.network(() => ({ flows: 61, accounts: 2, analysis_revision: 'r2' })); await h.run('showStats()');
+  assert.doesNotMatch(h.element('results').textContent, /暂无已导入流水/); assert.match(h.element('results').textContent, /尚未运行分析/);
+});
+
 test('the analysis header shows one count and amount as currently determined, never a range', async () => {
   const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
   const h = harness({initialNetwork:path => path === '/api/cases' ? cases : {flows:1,accounts:2,amount_totals:[{currency:'CNY',amount:'100.00'}],funds}}); await h.ready();
@@ -953,6 +985,114 @@ test('the analysis header shows one count and amount as currently determined, ne
   assert.doesNotMatch(h.element('caseStats').textContent, /–|待核|¥0\.00|200\.00/);
   h.network(() => ({flows:2,accounts:2,funds})); await h.run('showStats()');
   assert.equal(h.element('caseStats').textContent, '流水 2 笔 · 2 个账户');
+});
+
+test('the header and the results of a run say while copied books are not compared, and nothing once they are', async () => {
+  const note = '各份流水的比对没有完成，笔数和金额尚未确认。', doubled = { flows: 123, accounts: 3, amount_totals: [{ currency: 'CNY', amount: '41904.00' }] };
+  for (const state of ['pending', 'failed']) {
+    const certainty = { state, confirmed: null, open: null };
+    const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { ...doubled, certainty } }); await h.ready();
+    assert.equal(h.element('caseStats').textContent, '流水 123 笔 · ¥41,904.00 · 待重新核对 · 3 个账户');
+    await h.edit('pSrc', 'SYN-A'); await h.edit('pDst', 'SYN-B');
+    const value = emptyResult(['cycles', 'paths']); value.source_snapshot = { ...doubled, certainty }; await finishedRun(h, value);
+    await h.run("renderResultCategory('cycles')"); assert.equal(h.element('analysisScopeNote').textContent, note);
+    await h.run("renderResultCategory('paths')"); assert.equal(h.element('analysisScopeNote').textContent, '按交易段累加，非去重本金。' + note);
+    value.source_snapshot.certainty = { state: 'settled', confirmed: { cnt: 62, amount_totals: [] }, open: { cnt: 0, amount_totals: [] } };
+    await finishedRun(h, value); await h.run("renderResultCategory('cycles')");
+    assert.equal(h.element('analysisScopeNote').textContent, '');
+    h.network(() => doubled); await h.run('showStats()');
+    assert.equal(h.element('caseStats').textContent, '流水 123 笔 · ¥41,904.00 · 3 个账户');
+  }
+});
+
+const whole = (certainty, more = {}) => ({ flows: 63, accounts: 3, analysis_revision: 'r1', amount_totals: [{ currency: 'CNY', amount: '90071992547409931.10' }], certainty, ...more });
+const settledSplit = (confirmed, open) => ({ state: 'settled', confirmed: { cnt: confirmed[0], amount_totals: confirmed[1] }, open: { cnt: open[0], amount_totals: open[1] } });
+const splitHarness = (split, totals = { ...whole(), certainty: undefined }) => harness({ split, initialNetwork: path => path === '/api/cases' ? cases : totals });
+
+test('the analysis header sets what is confirmed apart from what is open, by currency, once that is read', async () => {
+  const cny = amount => ({ currency: 'CNY', amount }), none = settledSplit([63, [cny('90071992547409931.10')]], [0, []]);
+  for (const [split, more, text] of [
+    [settledSplit([62, [cny('90071992547409921.00')]], [1, [cny('10.10')]]), {}, '流水 已确认 62 笔 · ¥90,071,992,547,409,921.00 · 待认定 1 笔 · ¥10.10 · 3 个账户'],
+    [settledSplit([63, [cny('90071992547409921.00')]], [0, [cny('10.10')]]), {}, '流水 已确认 63 笔 · ¥90,071,992,547,409,921.00 · 金额待认定 · ¥10.10 · 3 个账户'],
+    [settledSplit([60, [cny('5.00'), { currency: 'USD', amount: '7.00' }, { currency: null, amount: '0.00' }]], [3, [{ currency: 'USD', amount: '2.00' }, { currency: null, amount: null }]]),
+      { amount_totals: [cny('5.00'), { currency: 'USD', amount: '9.00' }, { currency: null, amount: null }] }, null],
+    [none, {}, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 3 个账户'],
+  ]) {
+    const reading = deferred(), h = splitHarness(() => reading.promise); await h.ready();
+    assert.equal(h.element('caseStats').textContent, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 3 个账户', 'the count stands until the split is read');
+    reading.resolve(whole(split, more)); await flush();
+    const shown = h.element('caseStats').textContent;
+    if (text) assert.equal(shown, text);
+    else {
+      assert.match(shown, /^流水 已确认 60 笔 · ¥5\.00 · .*7\.00.* · .*0\.00.* · 待认定 3 笔 · .*2\.00 · 未标注币种 金额待定 · 3 个账户$/);
+      assert.doesNotMatch(shown, /9\.00/);
+    }
+    assert.equal(h.requests.filter(item => splitPath(item.path)).length, 1);
+  }
+});
+
+test('the analysis header says beside its count that the open part was not read, and reads it again on request', async () => {
+  for (const failed of [() => { throw new Error('synthetic'); }, () => response({ detail: 'synthetic' }, 409), () => whole(undefined), () => null]) {
+    let answer = failed; const h = splitHarness(() => answer()); await h.ready();
+    assert.equal(h.element('caseStats').textContent, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 待认定部分读取未完成 · 3 个账户'); assert.equal(h.element('statsRetry').hidden, false);
+    const again = deferred(); answer = () => again.promise; void h.element('statsRetry').click(); await flush();
+    assert.equal(h.element('statsRetry').hidden, true); assert.doesNotMatch(h.element('caseStats').textContent, /读取未完成/);
+    again.resolve(whole(settledSplit([62, []], [1, []]))); await flush();
+    assert.match(h.element('caseStats').textContent, /^流水 已确认 62 笔 · 待认定 1 笔 · /); assert.equal(h.element('statsRetry').hidden, true);
+  }
+  // A late failure belongs to the reading it was part of.
+  const first = deferred(), answers = [() => first.promise, () => whole(settledSplit([62, []], [1, []]))], h = splitHarness(() => answers.shift()()); await h.ready();
+  await h.run('showStats()'); await flush(); first.reject(new Error('synthetic')); await flush();
+  assert.match(h.element('caseStats').textContent, /^流水 已确认 62 笔/); assert.equal(h.element('statsRetry').hidden, true);
+});
+
+test('the analysis header says that the open part is being read once that takes a moment, and no longer than that', async () => {
+  const shown = h => h.element('caseStats').textContent, moment = h => { for (const timer of h.timers.filter(item => item.delay === 300)) timer.callback(); };
+  const plain = '流水 63 笔 · ¥90,071,992,547,409,931.10 · 3 个账户', reading = '流水 63 笔 · ¥90,071,992,547,409,931.10 · 待认定部分读取中 · 3 个账户';
+  const slow = deferred(), h = splitHarness(() => slow.promise); await h.ready(); assert.equal(shown(h), plain);
+  moment(h); assert.equal(shown(h), reading);
+  slow.resolve(whole(settledSplit([63, []], [0, []]))); await flush(); assert.equal(shown(h), plain); moment(h); assert.equal(shown(h), plain, 'not again after the answer');
+  const failing = splitHarness(() => { throw new Error('synthetic'); }); await failing.ready(); moment(failing); assert.match(shown(failing), /待认定部分读取未完成/);
+  const left = splitHarness(() => new Promise(() => {})); await left.ready(); await left.run('selectAnalysisCase(null)'); moment(left); assert.equal(shown(left), '暂无案件');
+});
+
+test('the analysis header reads no split before copied books are compared', async () => {
+  const waiting = splitHarness(() => assert.fail('nothing is split yet'), whole({ state: 'pending', confirmed: null, open: null })); await waiting.ready();
+  assert.equal(waiting.element('caseStats').textContent, '流水 63 笔 · ¥90,071,992,547,409,931.10 · 待重新核对 · 3 个账户');
+  // The books wait again by the time the split is read: its own answer says so.
+  const since = splitHarness(() => whole({ state: 'failed', confirmed: null, open: null })); await since.ready();
+  assert.match(since.element('caseStats').textContent, /待重新核对/);
+  assert.equal(since.timers.filter(timer => timer.delay === 10000).length, 1, 'and is watched from then on');
+});
+
+test('a split that arrives late appears neither over another case, nor after A to B to A, nor over a newer reading', async () => {
+  const late = [], open = settledSplit([1, []], [62, []]), h = splitHarness(() => { const one = deferred(); late.push(one); return one.promise; }); await h.ready();
+  await h.select(2); await h.select(1); await h.run('showStats()').catch?.(() => {}); await flush();
+  assert.equal(late.length, 4);
+  const shown = h.element('caseStats').textContent;
+  for (const one of late.slice(0, 3)) one.resolve(whole(open));
+  await flush(); assert.equal(h.element('caseStats').textContent, shown);
+  late[3].resolve(whole(open)); await flush();
+  assert.match(h.element('caseStats').textContent, /已确认 1 笔 · 待认定 62 笔/);
+});
+
+test('the header is read again after a run in another state, and by itself once copied books are compared', async () => {
+  const doubled = { flows: 123, accounts: 3, analysis_revision: 'r1' }, certainty = { state: 'pending', confirmed: null, open: null };
+  let stats = { ...doubled }, status = { ledgers_unread: 'pending', analysis_revision: 'r1' };
+  const value = result(); value.analysis_revision = 'r1'; value.source_snapshot.certainty = certainty;
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : stats }), watches = () => h.timers.filter(timer => timer.delay === 10000);
+  const network = path => path.startsWith('/api/graph/ledgers-unread?') ? status : path === '/api/analysis/run' ? value : stats;
+  await h.ready(); assert.equal(watches().length, 0, 'a settled case is not watched');
+  await h.algorithms(['cycles']); h.network(network); stats = { ...doubled, certainty }; await h.run('run()'); await flush();
+  assert.match(h.element('caseStats').textContent, /待重新核对/);
+  assert.equal(watches().length, 1); await watches()[0].callback(); await flush();
+  assert.match(h.element('caseStats').textContent, /待重新核对/); assert.equal(watches().length, 2);
+  status = { ledgers_unread: null, analysis_revision: 'r1' }; stats = { ...doubled, flows: 62 };
+  await watches()[1].callback(); await flush();
+  assert.equal(h.element('caseStats').textContent, '流水 62 笔 · 3 个账户'); assert.equal(watches().length, 2, 'and no longer then');
+  stats = { ...doubled, certainty }; await h.run('showStats()'); const shown = watches().at(-1);
+  await h.select(2); const since = h.requests.filter(item => item.path.includes('ledgers-unread')).length; await shown.callback(); await flush();
+  assert.equal(h.requests.filter(item => item.path.includes('ledgers-unread')).length, since, 'a watch of the case left behind asks nothing');
 });
 
 test('existing algorithm results display one amount as currently decided and name open same-payment groups', async () => {

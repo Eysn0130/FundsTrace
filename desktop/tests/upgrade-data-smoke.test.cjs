@@ -126,8 +126,13 @@ function emptyCoverage() {
   return { scope: 'source_reported_flows', unresolved_records: 0, non_monetary_records: 0,
     cancelled_records: 0, excluded_flows: 0, financial_interpretation_complete: true };
 }
+// Every payment stands: [currency, count, amount] of each currency.
+function settled(...totals) {
+  return { state: 'settled', confirmed: { cnt: totals.reduce((sum, [, count]) => sum + count, 0),
+    amount_totals: totals.map(([currency, count, amount]) => ({ currency, count, amount })) }, open: { cnt: 0, amount_totals: [] } };
+}
 function emptyAdded() {
-  return { currency_counts: [], tmin: null, tmax: null, time_basis: 'unqualified', undecided_groups: [] };
+  return { currency_counts: [], tmin: null, tmax: null, time_basis: 'unqualified', undecided_groups: [], certainty: settled() };
 }
 function originalSnapshot() {
   const row = { id: '9007199254740993', case_id: '2', batch_id: '3', trade_no: 'SYN-UP-1',
@@ -143,7 +148,8 @@ function originalSnapshot() {
 function upgradedSnapshot() {
   const value = originalSnapshot(); value.stats.import_coverage = emptyCoverage();
   Object.assign(value.stats, { currency_counts: [{ currency: 'CNY', count: 1 }], tmin: '2026-01-01 10:00:00',
-    tmax: '2026-01-01 10:00:00', time_basis: 'unqualified', undecided_groups: [] });
+    tmax: '2026-01-01 10:00:00', time_basis: 'unqualified', undecided_groups: [],
+    certainty: settled(['CNY', 1, '9999999999999999.99']) });
   return value;
 }
 
@@ -153,7 +159,8 @@ test('added case statistics are the counts and first and last times of the five 
     trade_no, trade_time, amount, currency })).reverse();
   const old = { ...originalSnapshot(), rows, canvases: [], defaultTrackedIds: [] };
   const added = { currency_counts: [{ currency: 'CNY', count: 3 }, { currency: 'USD', count: 2 }], tmin: '2026-01-01 10:00:00',
-    tmax: '2026-01-01 10:04:00', time_basis: 'unqualified', undecided_groups: [] };
+    tmax: '2026-01-01 10:04:00', time_basis: 'unqualified', undecided_groups: [],
+    certainty: settled(['CNY', 3, '10000000000000000.02'], ['USD', 2, '50.30']) };
   const current = { ...structuredClone(old), stats: { ...old.stats, import_coverage: emptyCoverage(), ...added } };
   assertOriginalSnapshot(current, old, true);
   assert.throws(() => assertOriginalSnapshot(current, old));
@@ -162,6 +169,8 @@ test('added case statistics are the counts and first and last times of the five 
     ['currency_counts', [{ currency: 'CNY', count: '3' }, { currency: 'USD', count: 2 }]],
     ['tmin', '2026-01-01 10:01:00'], ['tmin', null], ['tmax', '2026-01-01 10:03:00'], ['tmax', undefined],
     ['time_basis', 'utc'], ['time_basis', null], ['undecided_groups', null], ['undecided_groups', [{ currency: 'CNY', count: 1 }]],
+    ['certainty', { ...added.certainty, state: 'comparing' }], ['certainty', settled(['CNY', 3, '10000000000000000.01'], ['USD', 2, '50.30'])],
+    ['certainty', settled(['CNY', 3, '10000000000000000.02'])], ['certainty', { ...added.certainty, open: { cnt: 1, amount_totals: [] } }],
   ]) {
     const changed = structuredClone(current); changed.stats[key] = wrong;
     assert.throws(() => assertOriginalSnapshot(changed, old, true), { code: 'ERR_ASSERTION' }, key);
@@ -277,7 +286,7 @@ function rereadSnapshot() {
       payer_account: 'SYN-UP-B', payee_account: 'SYN-UP-C', amount: '0.01', balance: null }];
   const value = { caseId: '2', rows, stats: { case_id: '2', flows: 2, batches: 1, import_coverage: emptyCoverage(),
     currency_counts: [{ currency: 'CNY', count: 2 }], tmin: '2026-01-01 10:00:00', tmax: '2026-01-01 10:01:00',
-    time_basis: 'unqualified', undecided_groups: [] },
+    time_basis: 'unqualified', undecided_groups: [], certainty: settled(['CNY', 2, '10000000000000000.00']) },
     canvases: [{ id: '7', name: 'SYN saved canvas', snapshot: canvasSnapshot(rows), trackedIds: ['11', '12'] }],
     defaultTrackedIds: ['11'], mains: [], identities: [] };
   const reread = structuredClone(value), renumber = { 11: '21', 12: '22' };

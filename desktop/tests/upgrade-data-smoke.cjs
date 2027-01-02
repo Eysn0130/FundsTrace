@@ -51,7 +51,7 @@ function argumentsOf(args) {
 }
 function fixtureCsv(isolated = false) {
   const header = ['交易流水号', '交易时间', '付款户名', '付款账号', '收款户名', '收款账号', '交易金额', '交易后余额', '币种', '摘要'];
-  const rows = isolated ? [['SYN-UP-OTHER', '2026-01-01 10:00:00', NAMES[0], ACCOUNTS[0], NAMES[1], ACCOUNTS[1], '777.77', '-0.01', 'CNY', 'SYN isolated only']]
+  const rows = isolated ? [['SYN-UP-OTHER1', '2026-01-01 10:00:00', NAMES[0], ACCOUNTS[0], NAMES[1], ACCOUNTS[1], '777.77', '-0.01', 'CNY', 'SYN isolated only']]
     : MONEY.map((amount, i) => {
       const start = i < 3 ? i : i - 3, end = (start + 1) % 3;
       return [`SYN-UP-${i + 1}`, `2026-01-01 10:0${i}:00`, NAMES[start], ACCOUNTS[start], NAMES[end], ACCOUNTS[end], amount,
@@ -364,14 +364,23 @@ with duckdb.connect(sys.argv[1], read_only=True, config={'disabled_optimizers': 
 // the prior client itself recorded. The fixtures' times carry no zone, and
 // none of their records is a possible same payment of another.
 function addedStats(rows) {
-  const counts = new Map();
-  for (const { currency, trade_time: time } of rows) {
+  const counts = new Map(), sums = new Map();
+  for (const { currency, amount, trade_time: time } of rows) {
+    assert.match(amount, /^\d+\.\d\d$/);
+    sums.set(currency, (sums.get(currency) || 0n) + BigInt(amount.replace('.', '')));
     assert.match(time, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
     counts.set(currency, (counts.get(currency) || 0) + 1);
   }
   const times = rows.map(row => row.trade_time).sort();
-  return { currency_counts: [...counts].sort(([a], [b]) => a < b ? -1 : 1).map(([currency, count]) => ({ currency, count })),
-    tmin: times[0] ?? null, tmax: times.at(-1) ?? null, time_basis: 'unqualified', undecided_groups: [] };
+  const byCurrency = [...counts].sort(([a], [b]) => a < b ? -1 : 1).map(([currency, count]) => ({ currency, count }));
+  // No record waits for an answer, so every payment stands and nothing is open.
+  const totals = byCurrency.map(({ currency, count }) => {
+    const cents = String(sums.get(currency)).padStart(3, '0');
+    return { currency, count, amount: `${cents.slice(0, -2)}.${cents.slice(-2)}` };
+  });
+  return { currency_counts: byCurrency,
+    tmin: times[0] ?? null, tmax: times.at(-1) ?? null, time_basis: 'unqualified', undecided_groups: [],
+    certainty: { state: 'settled', confirmed: { cnt: rows.length, amount_totals: totals }, open: { cnt: 0, amount_totals: [] } } };
 }
 function assertOriginalSnapshot(current, original, allowCoverageAddition = false, upgradedRevisions) {
   let comparable = current;

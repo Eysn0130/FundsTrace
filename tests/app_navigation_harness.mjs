@@ -418,6 +418,18 @@ test('a case chosen while the workbench is still opening is opened once it is re
     else { assert.equal(result.error, '工作台未就绪或已切换，请重新操作'); assert.equal(h.calls.open.length, 0); }
   }
 });
+test('a case chosen during a canvas write waits for the user to ask again, never displacing the write', async () => {
+  const h = harness(), gate = deferred(); await h.ready(); await h.ready('analysis-synthetic-w', h.analysis);
+  h.sandbox.caseRequest = () => gate.promise;
+  const write = h.receive(h.request({ requestId: 'write', action: 'track-cycle', payload: { name: 'synthetic', flow_ids: ['1'], snapshot: {} } }));
+  await flush();
+  await h.receive(h.request({ requestId: 'choice' }));
+  assert.equal(h.posts.find(item => item.message.requestId === 'choice').message.ok, false);
+  assert.equal(h.state.caseId, 1);
+  gate.resolve({ id: '9' }); await write;
+  assert.equal(h.posts.find(item => item.message.requestId === 'write').message.ok, true);
+});
+
 for (const action of ['select-case', 'open-canvas', 'track-cycle']) test(`${action} publishes owner pending and releases before its success or failure result`, async () => {
   for (const failed of [false, true]) {
     const h = harness(), gate = deferred(); await h.ready();
@@ -1030,4 +1042,56 @@ test('the early script keeps the last rail page clicked, hands it over once and 
   click(on(null)); click({ target: null }); click(on('accounts')); click(on(null)); click(on('cases'));
   assert.equal(window.FundsEarlyNavigation.take(), 'cases');
   assert.equal(listeners.has('click'), false); assert.equal(window.FundsEarlyNavigation.take(), null);
+});
+
+test('an answer on the canvas makes the analysis read the case again', async () => {
+  const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  const cut = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const h = harness(), c = h.sandbox, state = h.state;
+  await h.element('pathsLink').fire('click');
+  await h.analysis.fire('load');
+  await h.ready('analysis-synthetic-1', h.analysis);
+  h.navigation.show('cases'); await h.ready(); h.navigation.show('home');
+  let revision = 'r1', certainty;
+  Object.assign(c, { api: async () => ({ analysis_revision: revision, certainty }), updateHeader() {}, rejectedScreenRead() {},
+    refreshChangedScreen: async () => true, doSearch: async () => {}, document: { ...c.document } });
+  state.lastGraph = { analysis_revision: 'r1' }; state.search = { page: 1 };
+  vm.runInContext(cut('async function refreshStats()', 'function updateHeader('), c);
+  vm.runInContext(cut('async function refreshMirrorRows(', '// Graph and row counts belong'), c);
+  const told = target => h.posts.filter(item => item.target === target && item.message.type === 'data-changed').length;
+  const answered = async next => {
+    revision = next; state.lastGraph = { analysis_revision: next };
+    await c.refreshMirrorRows(c.caseContext());
+  };
+  await c.refreshStats();
+  assert.deepEqual([told('analysis'), told('workspace')], [0, 0], 'opening a case changes nothing');
+  await answered('r2');
+  assert.deepEqual([told('analysis'), told('workspace')], [1, 1]);
+  const context = h.posts.filter(item => item.target === 'analysis' && item.message.type === 'context').at(-1).message;
+  assert.equal(context.revision, 1, 'the finished run becomes a snapshot of earlier data');
+  await c.refreshStats();
+  assert.equal(told('analysis'), 1, 'the same data is not announced again');
+  await answered('r1');
+  assert.equal(told('analysis'), 2, 'taking the answer back counts as well');
+  // An import says so itself, before the canvas is read again at a revision the pages may not have seen.
+  h.freshRead(() => answered('r3'));
+  await h.navigation.dataChanged();
+  assert.equal(told('analysis'), 4);
+  await c.refreshStats();
+  assert.equal(told('analysis'), 4);
+  // Announced while the canvas was not shown, then changed once more before it is read.
+  h.navigation.invalidateCaseData();
+  assert.equal(told('analysis'), 5);
+  await answered('r5');
+  assert.equal(told('analysis'), 6);
+  // Copied books wait to be compared, and the comparison ends without a finding: the revision stays.
+  certainty = { state: 'pending', confirmed: null, open: null };
+  await c.refreshStats(); await c.refreshStats();
+  assert.equal(told('analysis'), 7, 'its figures are marked now');
+  certainty = undefined;
+  await c.refreshStats(); await c.refreshStats();
+  assert.equal(told('analysis'), 8, 'and no longer once they are compared');
+  state.caseId = 2; state.caseGeneration++;
+  await answered('r4');
+  assert.equal(told('analysis'), 8, 'another case is opened, not changed');
 });

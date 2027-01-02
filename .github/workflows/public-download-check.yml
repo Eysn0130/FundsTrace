@@ -2,7 +2,7 @@ name: Public download readback
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'train/**']
     paths:
       - scripts/release-publisher/verify-public*
       - .github/workflows/public-download-check.yml

@@ -11,9 +11,10 @@ from pathlib import Path
 import tempfile
 import pytest
 
+from package_formats import uncelled, without_cells
 from test_counterparty_terminals import LI, WANG, ZHANG, statement as terminal_statement
 from test_counterparty_terminals import imported as terminal_imported
-from test_proven_destinations import A, B, C, D, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, closed, imported, rows_by, statement, trace
 
 
 def record(client, cid, anchor, flow_id):
@@ -28,9 +29,10 @@ def record(client, cid, anchor, flow_id):
 
 def test_a_proven_destination_is_verified_without_a_request(client, make_case):
     cid = make_case("SYN verified destination")
-    imported(client, cid, statement(A, ("2026-05-07 09:00:00", B, "进", "100.00"),
-                                    ("2026-05-07 10:00:00", C, "出", "30.00"),
-                                    ("2026-05-07 11:00:00", D, "出", "100.00")), "a.csv")
+    imported(client, cid, closed(A, ("2026-05-07 09:00:00", B, "进", "100.00"),
+                                 ("2026-05-07 11:00:00", D, "出", "100.00"),
+                                 ("2026-05-07 12:00:00", B, "进", "30.00"),
+                                 ("2026-05-07 13:00:00", C, "出", "30.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     ids = rows_by(client, cid)
     anchor, destination = ids[(B, A, "100.00")], ids[(A, D, "100.00")]
@@ -53,7 +55,7 @@ def test_a_proven_destination_is_verified_without_a_request(client, make_case):
     assert record(client, cid, anchor, ids[(A, C, "30.00")])[0].get("verification") is None
 
 
-def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_case):
+def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_case, monkeypatch):
     cid = make_case("SYN terminal verification")
     terminal_imported(client, cid, terminal_statement(
         ["2026-03-03 09:00:00", ZHANG, "张三", WANG, "王五", "进", "100.00", "CNY", "转入"],
@@ -63,18 +65,21 @@ def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_cas
     client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG})
     ids = rows_by(client, cid)
     anchor = ids[(WANG, ZHANG, "100.00")]
-    assert set(trace(client, cid, anchor)["picked_ids"]) == {ids[(ZHANG, "", "80.00")], ids[(ZHANG, LI, "20.00")]}
-    cash = record(client, cid, anchor, ids[(ZHANG, "", "80.00")])[0]["verification"]
-    assert (cash["business_status"], cash["evidence_status"]) == ("pending", "insufficient")
-    account = record(client, cid, anchor, ids[(ZHANG, LI, "20.00")])[0]["verification"]
-    assert account["business_status"] == "verified"
+    from test_proven_destinations import drawn_by_amount
+    # No balances: the payments are drawn by their sum, as before v38.
+    with drawn_by_amount(monkeypatch):
+        assert set(trace(client, cid, anchor)["picked_ids"]) == {ids[(ZHANG, "", "80.00")], ids[(ZHANG, LI, "20.00")]}
+        cash = record(client, cid, anchor, ids[(ZHANG, "", "80.00")])[0]["verification"]
+        assert (cash["business_status"], cash["evidence_status"]) == ("pending", "insufficient")
+        account = record(client, cid, anchor, ids[(ZHANG, LI, "20.00")])[0]["verification"]
+        assert account["business_status"] == "verified"
 
 
 def traced_case(client, make_case, name):
     """A proven destination (verified on adoption) and an undecided step (a dot) on the default canvas."""
     from test_proven_destinations import E
     cid = make_case(name)
-    imported(client, cid, statement(A, ("2026-05-10 09:00:00", B, "进", "100.00"),
+    imported(client, cid, closed(A, ("2026-05-10 09:00:00", B, "进", "100.00"),
                                     ("2026-05-10 10:00:00", D, "出", "100.00"),
                                     ("2026-05-10 11:00:00", E, "进", "50.00"),
                                     ("2026-05-10 12:00:00", C, "出", "50.00"),
@@ -163,7 +168,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
                       {(A, D, "100.00"): VERIFIED, (E, A, "50.00"): None})
     package = client.get(f"/api/cases/{cid}/export").content
     meta, carried = receipts(package)
-    assert meta["format"] == 11 and meta["layers"][-1] == "trace_state" and meta["base_format"] in range(2, 8) and len(carried) == 1
+    assert uncelled(meta)[0] == 11 and "trace_state" in meta["layers"] and meta["base_format"] in range(2, 8) and len(carried) == 1
     restored = restore(client, package)
     assert state(client, restored) == before
     restored_ids = rows_by(client, restored)
@@ -176,7 +181,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
 
 
 TRACE_MEMBERS = {"trace_verifications.parquet", "trace_pending.parquet", "untracked_flows.parquet", "trace_judgments.parquet",
-                 "trace_requests.parquet", "trace_status.parquet", "trace_unfinished.parquet"}
+                 "trace_requests.parquet", "trace_status.parquet", "trace_unfinished.parquet", "trace_party_refusals.parquet"}
 
 
 def older_package(content):
@@ -263,12 +268,12 @@ def test_tracing_state_is_a_declared_layer(client, make_case, database):
     for content in broken:
         response = client.post("/api/cases/import", files={"file": ("broken.fundcase", content)})
         assert response.status_code == 400, response.text
-    # Format 12 is the unnamed_numbers layer's (merged after trace_state took 11): 13 is newer.
-    newer = client.post("/api/cases/import", files={"file": ("newer.fundcase", rewrite(package, meta_change(format=13)))})
+    from app.case_packages import LATEST_FORMAT
+    newer = client.post("/api/cases/import", files={"file": ("newer.fundcase", rewrite(package, meta_change(format=LATEST_FORMAT + 1)))})
     assert newer.status_code == 400 and "较新" in newer.json()["detail"]
     assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
     # The layer's own number carries it.
-    assert client.post("/api/cases/import", files={"file": ("ahead.fundcase", rewrite(package, meta_change(format=11)))}).status_code == 200
+    assert client.post("/api/cases/import", files={"file": ("ahead.fundcase", rewrite(without_cells(package), meta_change(format=11)))}).status_code == 200
 
 
 def chain_case(client, make_case, name):
@@ -346,15 +351,14 @@ def test_a_large_batch_of_long_rows_is_verified_row_for_row(client, database, ma
     from test_proven_destinations import HEADER
     cid = make_case("SYN long rows")
     long_text = "长" * 16000
-    header = HEADER.replace("摘要", "摘要,备注")
-    lines = [header]
+    lines = [HEADER + ",备注,余额", f"2026-05-18 08:00:00,{A},甲,{B},乙,进,1.00,CNY,转入,,0.00"]
     for index in range(70):
         counter = f"62220000{90000000 + index}"
-        lines.append(f"2026-05-19 {index // 60 + 8:02d}:{index % 60:02d}:00,{A},甲,{B},乙,进,{100 + index}.00,CNY,转入,")
-        lines.append(f"2026-05-19 {index // 60 + 8:02d}:{index % 60:02d}:30,{A},甲,{counter},丁,出,{100 + index}.00,CNY,{long_text},{long_text}")
+        lines.append(f"2026-05-19 {index // 60 + 8:02d}:{index % 60:02d}:00,{A},甲,{B},乙,进,{100 + index}.00,CNY,转入,,{100 + index}.00")
+        lines.append(f"2026-05-19 {index // 60 + 8:02d}:{index % 60:02d}:30,{A},甲,{counter},丁,出,{100 + index}.00,CNY,{long_text},{long_text},0.00")
     imported(client, cid, ("\n".join(lines) + "\n").encode(), "long.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
-    anchors = [row["id"] for row in database.q_raw("select id from flows where case_id=? and payee_account=? order by id", [cid, A])]
+    anchors = [row["id"] for row in database.q_raw("select id from flows where case_id=? and payee_account=? and amount>1 order by id", [cid, A])]
     assert len(anchors) == 70
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": anchors, "direction": "target", "x": 1})
     assert response.status_code == 200, response.text
@@ -366,18 +370,21 @@ def test_a_large_batch_of_long_rows_is_verified_row_for_row(client, database, ma
     assert statuses == {"verified"} and len(set(destinations)) == 70
 
 
-def test_a_two_ended_destination_is_verified_against_its_original(client, make_case):
-    """Low 2: a two-ended table's destination reads its own payee column; never "original unavailable"."""
+def test_a_two_ended_destination_is_verified_against_its_original(client, make_case, monkeypatch):
+    """Low 2: a two-ended table's destination reads its own payee column; never "original unavailable".
+    Such a table has no balances: the payment is one drawn by its amount before v38."""
     from test_two_ended_tracing import A as P, B as Q, C as R, imported as two_imported, two_ended, flow_ids
+    from test_proven_destinations import drawn_by_amount
     cid = make_case("SYN two-ended verification")
     two_imported(client, cid, two_ended())
     client.post("/api/main-accounts", json={"case_id": cid, "account": Q})
     ids = flow_ids(client, cid)
-    detail = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(ids[(P, Q)])], "direction": "target",
-                                                   "x": 1}).json()["detail"][0]
-    assert detail["picked_ids"] == [ids[(Q, R)]]
-    written = record(client, cid, ids[(P, Q)], ids[(Q, R)])[0]["verification"]
-    assert (written["business_status"], written["citation"]["column"], written["citation"]["source_row"]) == ("verified", 4, 3)
+    with drawn_by_amount(monkeypatch):
+        detail = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(ids[(P, Q)])], "direction": "target",
+                                                       "x": 1}).json()["detail"][0]
+        assert detail["picked_ids"] == [ids[(Q, R)]]
+        written = record(client, cid, ids[(P, Q)], ids[(Q, R)])[0]["verification"]
+        assert (written["business_status"], written["citation"]["column"], written["citation"]["source_row"]) == ("verified", 4, 3)
 
 
 def test_a_malformed_receipt_refuses_the_package(client, make_case, database):
@@ -410,16 +417,16 @@ def test_a_package_with_readings_and_tracing_state_round_trips(client, database,
     assert readings, "the synthetic statement records how it was read"
     package = client.get(f"/api/cases/{cid}/export").content
     meta, carried = receipts(package)
-    assert (meta["format"], meta["layers"]) == (11, ["readings", "trace_state"])
+    assert uncelled(meta) == (11, ["readings", "trace_state"])
     restored = restore(client, package)
     assert state(client, restored) == before
     assert sorted(row["readings_json"] for row in database.q_raw(
         "select readings_json from import_sources where case_id=? and readings_json is not null", [restored])) == readings
     again = client.get(f"/api/cases/{restored}/export").content
-    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == ["readings", "trace_state"]
+    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == meta["layers"]
     # Without the tracing layer, the same case is a readings package (format 10).
     older = older_package(package)
-    assert json.loads(__import__("zipfile").ZipFile(__import__("io").BytesIO(older)).read("meta.json"))["format"] == 10
+    assert uncelled(json.loads(__import__("zipfile").ZipFile(__import__("io").BytesIO(older)).read("meta.json"))) == (10, ["readings"])
     assert restore(client, older)
 
 
@@ -451,8 +458,8 @@ def test_an_original_counterparty_cell_supports_refutes_or_leaves_open(value, re
 def test_a_joint_account_or_card_column_verifies_by_the_written_shape(client, make_case, number, kind):
     """A counterparty column headed 交易对方账卡号 writes an account or a card: the cell's shape names it."""
     cid = make_case(f"SYN joint counterparty column {kind}")
-    content = statement(A, ("2026-05-07 09:00:00", B, "进", "100.00"),
-                        ("2026-05-07 11:00:00", D, "出", "100.00"))
+    content = closed(A, ("2026-05-07 09:00:00", B, "进", "100.00"),
+                     ("2026-05-07 11:00:00", D, "出", "100.00"))
     content = content.replace("对方账号".encode(), "交易对方账卡号".encode(), 1).replace(D.encode(), number.encode())
     imported(client, cid, content, "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})

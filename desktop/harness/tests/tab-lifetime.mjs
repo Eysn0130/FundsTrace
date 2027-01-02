@@ -165,6 +165,24 @@ try {
   await markdown.getByText('后台更新的说明',{exact:true}).waitFor();
   console.log('terminal, markdown, CSV and file tree switched and closed correctly');
   assert.deepEqual(errors,[]);
+  // Coming back to the case starts the tools anew: the terminals of the ended Host leave the strip with it.
+  const terminals=()=>outer.locator('[data-dockkit-tab]:visible').filter({hasText:/sh|终端/i})
+    .evaluateAll(tabs=>tabs.map(el=>el.getAttribute('data-dockkit-tab')));
+  for (let i=0;i<2;i++) {
+    await page.reload();
+    await page.waitForFunction(()=>!!window.FundsAgentPanel && !!window.FundsAgentOutputs);
+    if(await page.locator('#agentPreviewDock').isHidden())await page.evaluate(()=>window.FundsAgentPanel.toggle());
+    await openTool('terminal');
+    // Asked for again while it is starting and once it runs: the same terminal stays.
+    const started=await until(async()=>{const now=await terminals();return now.length===1&&now[0];},'a terminal of the ended Host stayed in the strip');
+    for (let again=0;again<2;again++) {
+      await openTool('terminal');
+      await term.waitFor({timeout:40000});
+      await delay(1500);
+      assert.deepEqual(await terminals(),[started]);
+    }
+  }
+  console.log('one terminal after coming back to the case');
 } finally {
   await app?.close();
   site.close();

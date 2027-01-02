@@ -127,9 +127,9 @@ def test_public_chain_has_independent_literal_raw_and_effective_oracles(client, 
     stats = client.get(f'/api/v1/cases/{cid}/stats').json()
     # Literal effective rows below are the ordinary transaction oracle. The
     # separate conditional event bounds remain unresolved for these records.
-    effective = [('SYN-W', '1.00'), ('SYN-XW', '2.00')]
+    effective = [('SYN-W1', '1.00'), ('SYN-XW1', '2.00')]
     if conflict:
-        effective += [('SYN-P', '10.00'), ('SYN-Q', '20.00')]
+        effective += [('SYN-P1', '10.00'), ('SYN-Q1', '20.00')]
     assert stats['flows'] == len(effective)
     from funds_assertions import unresolved_funds
     assert stats['funds'] == unresolved_funds(4 if conflict else 2, ('CNY', '33.00' if conflict else '3.00'))
@@ -145,7 +145,7 @@ def test_public_chain_has_independent_literal_raw_and_effective_oracles(client, 
         # coordinates; their signed negative observations remain separate.
         assert len(observed) == 11
         assert sorted((row['trade_no'], row['amount']) for row in observed if row['amount'].startswith('-')) == sorted([
-            ('SYN-P', '-10.00'), ('SYN-Q', '-20.00'), ('SYN-XP', '-7.00')] * 2)
+            ('SYN-P1', '-10.00'), ('SYN-Q1', '-20.00'), ('SYN-XP1', '-7.00')] * 2)
         _, replay = upload(client, cid, fixture_dir, prefix + '.zip', 'nested.zip')
         assert replay['result']['ok'] == 0
         repeated = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': 'observations'}).json()['items']
@@ -161,17 +161,17 @@ def test_public_chain_has_independent_literal_raw_and_effective_oracles(client, 
         assert package['rawFlows'] == 5
         assert package['rawAmountTotals'] == [{'currency': 'CNY', 'amount': '40.00'}]
     expected_raw = [
-        ('SYN-P', '10.00', '90.00', 'SYN-A'), ('SYN-Q', '20.00', '80.00', 'SYN-A'),
-        ('SYN-W', '1.00', '100.00', 'SYN-A'), ('SYN-XP', '7.00', '193.00', 'SYN-X'), ('SYN-XW', '2.00', '200.00', 'SYN-X')]
+        ('SYN-P1', '10.00', '90.00', 'SYN-A'), ('SYN-Q1', '20.00', '80.00', 'SYN-A'),
+        ('SYN-W1', '1.00', '100.00', 'SYN-A'), ('SYN-XP1', '7.00', '193.00', 'SYN-X'), ('SYN-XW1', '2.00', '200.00', 'SYN-X')]
 
     if current:
-        expected_raw += [('SYN-P', '-10.00', '100.00', 'SYN-A'),
-                         ('SYN-Q', '-20.00', '100.00', 'SYN-A'),
-                         ('SYN-XP', '-7.00', '200.00', 'SYN-X')] * 2
+        expected_raw += [('SYN-P1', '-10.00', '100.00', 'SYN-A'),
+                         ('SYN-Q1', '-20.00', '100.00', 'SYN-A'),
+                         ('SYN-XP1', '-7.00', '200.00', 'SYN-X')] * 2
         if not conflict:
-            expected_raw += [('SYN-P', '10.00', '90.00', 'SYN-A'),
-                             ('SYN-Q', '20.00', '80.00', 'SYN-A'),
-                             ('SYN-XP', '7.00', '193.00', 'SYN-X')]
+            expected_raw += [('SYN-P1', '10.00', '90.00', 'SYN-A'),
+                             ('SYN-Q1', '20.00', '80.00', 'SYN-A'),
+                             ('SYN-XP1', '7.00', '193.00', 'SYN-X')]
     assert sorted((row['trade_no'], row['amount'], row['balance'], row['self_account'])
                   for row in package['tables']['flows']) == sorted(expected_raw)
     if current:
@@ -259,14 +259,14 @@ def test_public_chain_under_the_current_amount_sign_reading(client, make_case, f
     coverage = stats['import_coverage']
     if conflict:
         assert stats['accounts'] == 3
-        assert (coverage['unresolved_records'], coverage['cancelled_records'], coverage['excluded_flows']) == (5, 2, 3)
+        assert (coverage['unresolved_records'], coverage['cancelled_records'], coverage['reversed_records'], coverage['excluded_flows']) == (5, 2, 6, 3)
         assert coverage['financial_interpretation_complete'] is False
         assert _journal_counts(client, cid, view['import_id']) == {
             'unresolved/conflicting_field': 1, 'non_transaction/reversal_pair': 6, 'duplicate/transaction_valid': 1}
         assert _journal_counts(client, cid, zipped['import_id']) == {
             'imported/transaction_valid': 2, 'cancelled/matched_cancellation': 6}
     else:
-        assert (coverage['cancelled_records'], coverage['excluded_flows']) == (6, 3)
+        assert (coverage['cancelled_records'], coverage['reversed_records'], coverage['excluded_flows']) == (6, 6, 3)
         assert _journal_counts(client, cid, view['import_id']) == {
             'imported/transaction_valid': 2, 'non_transaction/reversal_pair': 6}
         assert _journal_counts(client, cid, zipped['import_id']) == {
@@ -274,7 +274,7 @@ def test_public_chain_under_the_current_amount_sign_reading(client, make_case, f
     # As the smoke reads them: the financial flows, not the reversal-pair source observations.
     effective = [row for row in client.get(f'/api/v1/cases/{cid}/flows', params={'page_size': 200}).json()['items']
                  if not row['source_ledger']]
-    assert sorted((row['trade_no'], row['amount']) for row in effective) == [('SYN-W', '1.00'), ('SYN-XW', '2.00')]
+    assert sorted((row['trade_no'], row['amount']) for row in effective) == [('SYN-W1', '1.00'), ('SYN-XW1', '2.00')]
     if conflict:
         package = public_package(client, cid, tmp_path)
         assert package['rawFlows'] == 8
@@ -283,3 +283,23 @@ def test_public_chain_under_the_current_amount_sign_reading(client, make_case, f
         assert restored.status_code == 200, restored.text
         restored_stats = client.get(f"/api/v1/cases/{restored.json()['case_id']}/stats").json()
         assert restored_stats['import_coverage']['unresolved_records'] == 5
+        # The installed-program check reads the restored case and then imports
+        # the archive again. The earlier unresolved entries stay tied to their
+        # original sources. Counting, coverage and amounts must not change.
+        from app import db, source_ledger
+        child = restored.json()['case_id']
+        _, job = upload(client, child, fixture_dir, 'chain-conflict.zip', 'nested.zip')
+        assert job["result"]["ok"] == 0
+        assert db.q_raw("select 1 from case_reversals where case_id=? and paired and flow_id is null",
+                        [child])
+        ledger = source_ledger.summary(child, include_rows=True)
+        assert ledger["count"] and len(ledger["records"]) == ledger["count"]
+        assert all(row["id"].isdigit() for row in ledger["records"])
+        again = client.get(f"/api/v1/cases/{child}/stats").raise_for_status().json()
+        assert again["import_coverage"]["unresolved_records"] == 5
+        assert again["import_coverage"] == restored_stats["import_coverage"]
+        assert again["accounts"] == restored_stats["accounts"] == 3
+        assert again["flows"] == 2
+        assert again["amount_totals"] == [{"currency": "CNY", "amount": "3.00"}]
+        assert again["funds"] == restored_stats["funds"]
+        assert again["certainty"] == restored_stats["certainty"]

@@ -250,8 +250,10 @@ def test_a_card_action_against_its_sign_follows_the_reversed_chain_or_the_channe
     view, job = _import(client, case_id, "card-conflict.csv", _csv(rows[0], rows[1:]))
     records = _records(client, case_id, view)
     assert records[4]["details"]["direction_basis"] == "source_running_balance"
-    assert (records[5]["disposition"], "amount_sign_question" in records[5]["details"]) == ("unresolved", True)
-    assert _money_flows(client, case_id) == [(CARD, SHOP, "75.00"), (SHOP, CARD, "20.00")]
+    # Nothing but the word tells how the last row moved: it counts so, and the bill asks one question.
+    assert records[5]["disposition"] == "imported" and records[5]["details"]["direction_basis"] == "source_card_action"
+    assert sum("amount_sign_question" in record["details"] for record in records.values()) >= 1
+    assert sorted(_money_flows(client, case_id)) == [(CARD, SHOP, "5.00"), (CARD, SHOP, "75.00"), (SHOP, CARD, "20.00")]
 
 
 def test_x06_a_usd_purchase_booked_in_cny_counts_once_in_cny(client, make_case):

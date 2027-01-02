@@ -1,4 +1,4 @@
-"""Value-free diagnostics for failures a user reports later.
+"""Value-free diagnostics for failures a user reports later, and how each preview read its rows.
 
 A record names the event, a few whitelisted identifiers and, for an error,
 the exception's class and the code locations it passed through (module,
@@ -27,6 +27,8 @@ _FIELDS = {
     "stage": re.compile(r"[a-z][a-z_]{0,23}"),
     # A count, then the first rows it is of.
     "rows": re.compile(r"\d{1,9}(?::\d{1,9}(?:,\d{1,9}){0,19})?"),
+    # Rows by the reader that read them, or by the reason of their reader (row_readers).
+    "rows_read": re.compile(r"[a-z_]{1,32}:\d{1,9}(?:,[a-z_]{1,32}:\d{1,9}){0,39}"),
     "method": re.compile(r"GET|POST|PUT|PATCH|DELETE"),
     # Only route templates under the API prefix, never a request path.
     "route": re.compile(r"/api/[A-Za-z0-9_{}/.\-]{0,123}"),
@@ -58,9 +60,26 @@ def _error_class(error):
     return kind.__qualname__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__qualname__}"
 
 
+# The database engine's own words for its budget, "(1.9 GiB/2.0 GiB used)": of its message only these two amounts.
+_ENGINE_MEMORY = re.compile(r"\((\d{1,6}(?:\.\d)? (?:bytes|[KMGT]iB))/(\d{1,6}(?:\.\d)? (?:bytes|[KMGT]iB)) used\)")
+
+
+def _memory(error):
+    """What the engine held and might hold when it ran out of memory, and what the computer still had."""
+    found = _ENGINE_MEMORY.search(str(error))
+    if found is None:
+        return None
+    from . import write_resources
+    available = write_resources.available_bytes()
+    return {"used": found[1], "limit": found[2],
+            **({} if available is None else {"available": f"{available // 1024**2} MiB"})}
+
+
 def _describe(error):
     frames, omitted = _frames(error)
     described = {"error": _error_class(error), "frames": frames}
+    if type(error).__name__ == "OutOfMemoryException" and (memory := _memory(error)):
+        described["memory"] = memory
     if omitted:
         described["frames_omitted"] = omitted
     code = getattr(error, "code", None)

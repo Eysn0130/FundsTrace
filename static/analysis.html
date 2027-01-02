@@ -31,6 +31,7 @@
 </header>
 <div class="analysis-case-status">
   <span id="caseStats">正在读取案件…</span>
+  <button class="btn small" id="possiblePairs" type="button" aria-haspopup="dialog" hidden></button>
   <button class="btn small" id="caseRetry" type="button" hidden>重新读取案件</button>
   <button class="btn small" id="statsRetry" type="button" hidden>重试统计</button>
 </div>
@@ -77,12 +78,17 @@
   </section>
 </main>
 <dialog id="analysisConfirm" class="action-dialog analysis-confirm" aria-labelledby="confirmTitle" aria-describedby="confirmMessage"><header class="action-dialog-head"><h2 id="confirmTitle"></h2><button class="btn small icon-button" id="confirmClose" type="button" aria-label="关闭确认"><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""></button></header><div class="analysis-confirm-body"><p id="confirmMessage"></p></div><footer class="action-dialog-actions"><button class="btn" id="confirmCancel" type="button">取消</button><button class="btn primary" id="confirmAccept" type="button">确定</button></footer></dialog>
+<dialog id="possiblePairsDialog" class="action-dialog possible-pairs" aria-labelledby="possiblePairsTitle"><header class="action-dialog-head"><h2 id="possiblePairsTitle">可能为同一笔、未核对</h2><button class="btn small icon-button" id="possiblePairsClose" type="button" aria-label="关闭"><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""></button></header>
+  <div id="possiblePairsList" class="possible-list" tabindex="0" role="region" aria-label="可能为同一笔的流水对"></div>
+  <footer class="possible-actions"><button class="btn small" id="possiblePairsMore" type="button" hidden>显示更多账户</button><span id="possiblePairsStatus" role="status" aria-live="polite"></span>
+    <span id="possiblePairsPicked"></span><button class="btn" id="possiblePairsSeparate" type="button" disabled>是两笔</button><button class="btn primary" id="possiblePairsSame" type="button" disabled>是同一笔</button></footer></dialog>
 <div id="watermark" aria-hidden="true"></div>
-<script src="/static/money.js?v=1"></script>
-<script src="/static/principal-analysis.js?v=2"></script>
+<script src="/static/money.js?v=2"></script>
+<script src="/static/principal-analysis.js?v=4"></script>
 <script src="/static/table-scroll.js?v=1"></script>
 <script src="/static/entity-picker.js?v=1"></script>
 <script src="/static/entity-search.js?v=1"></script>
+<script src="/static/possible-pairs.js?v=1"></script>
 <script src="/static/analysis.js?v=analysis-workspace-2"></script>
 <script src="/static/analysis-link.js?v=analysis-workspace-2"></script>
 </body>

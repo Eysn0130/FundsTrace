@@ -548,6 +548,7 @@ class ModelRuntime:
         self._state = Lock()
         self._processes = {}
         self._lease = None
+        self._review_starts = []  # The device of every start the review model served this lease on, None for the CPU.
         self._idle = None
         self._closed = False
         self._failed_starts = 0
@@ -570,6 +571,8 @@ class ModelRuntime:
         self._was_preempted = False
         # A large database write may hold the models' memory (hold_for_write).
         self._holds = 0
+        # Writes that found a conversation at work: no background model starts, and each holds once it has ended.
+        self._writes = 0
         total = _total_memory() if total_memory is None else total_memory
         self._split = total is not None and total < SPLIT_BYTES
         exclude = exclude_from_error_reporting or _exclude_from_error_reporting
@@ -588,6 +591,9 @@ class ModelRuntime:
         # startup. Missing weights are not a negative hardware probe.
         self._device_pending = (os.name == "nt" and not self._launcher
                                 and self._server.name == "funds-trace-llama-server.exe")
+        # Whether the adapter may be looked for again once the models are unloaded: not after it failed a start or
+        # ended the server.
+        self._device_again = self._device_pending
         self._device_lock = Lock()
 
     def _select_device(self, deadline=None):
@@ -691,6 +697,19 @@ class ModelRuntime:
         return ({**facts, "unchecked": self._facts(self._review_device(False), False)}
                 if "answers_differ" in facts else facts)
 
+    def _note_start(self, role, lease, process):
+        # Under self._state.
+        if role == RECHECK and lease is not None and lease is self._lease and process is not None:
+            if process.device not in self._review_starts:
+                self._review_starts.append(process.device)
+
+    def review_facts(self):
+        """`facts` for every start the review model served the latest lease on. With little memory the models take
+        turns, so one review can load it more than once, and each load takes the split that fits then."""
+        with self._state:
+            starts = list(self._review_starts)
+        return [self._facts(device) for device in starts]
+
     def _review_device(self, checked=True):
         """The display adapter a review runs on, or None for the CPU. The conversation always has the adapter;
         a review leaves it as soon as a measurement holds on the CPU and not on the adapter's backend."""
@@ -713,7 +732,7 @@ class ModelRuntime:
         # Part of every calibration: the backend and its split, as with the CPU variants. The adapter itself is
         # only recorded, or no measurement would hold on another user's machine.
         profile = {"backend": "vulkan" if device else "cpu",
-                   "offload_layers": qwen_device.LAYERS if device else 0, "prefix": inference_slot.POLICY}
+                   "offload_layers": device.layers if device else 0, "prefix": inference_slot.POLICY}
         if device:
             profile["library"] = qwen_device.DIGEST
         parameters = sha256((_PARAMETERS_SHA256 + json.dumps(profile, sort_keys=True)).encode()).hexdigest()
@@ -750,7 +769,7 @@ class ModelRuntime:
                 with self._state:
                     if self._closed:
                         raise Unavailable("runtime_failed")
-                    if not self._holds:
+                    if not self._holds and not self._writes:
                         if self._idle is not None:
                             self._idle.cancel()
                             self._idle = None
@@ -758,6 +777,7 @@ class ModelRuntime:
                         # A mark the last item left unread is not about this one: a conversation that came
                         # after its last model call must not turn this item's own timeout into "gave way".
                         self._lease, self._preempted, self._was_preempted = token, None, False
+                        self._review_starts = []
                         break
                 sleep(0.2)
             try:
@@ -875,6 +895,7 @@ class ModelRuntime:
                 alive = process is not None and process.alive()
                 # Where a review stays on the CPU, Qwen is loaded again when it passes to or from the conversation.
                 if alive and process.device == wanted:
+                    self._note_start(role, lease, process)
                     return process.port
                 # Taken out in the same step, so no conversation gets a port that is about to be stopped.
                 self._processes.pop(role, None)
@@ -882,7 +903,7 @@ class ModelRuntime:
                 if process.device and process.build and not process.yielded and not alive:
                     # It ended by itself while serving on the display adapter (a driver reset, no memory
                     # left): the next load is on the CPU, not on the same adapter again and again.
-                    self._device = None
+                    self._device, self._device_again = None, False
                 process.stop()
             if reason := self._reason(role):
                 raise Unavailable(reason)
@@ -902,10 +923,13 @@ class ModelRuntime:
                     self._select_device(deadline)
                 device = None if role != RECHECK else self._review_device() if lease else self._device
                 if device:
-                    # Recheck free VRAM and device numbering after a long idle.
+                    # Recheck free VRAM and device numbering after a long idle. What fits now is used: fewer
+                    # layers, another number, or the CPU. A review still asks whether it may run there.
                     left = 6 if deadline is None else deadline - monotonic()
-                    if device != qwen_device.probe(self._server, _environment(self._server.parent), left):
-                        self._device = device = None
+                    found = qwen_device.probe(self._server, _environment(self._server.parent), left)
+                    if device != found:
+                        self._device = found
+                        device = self._review_device() if lease else found
                 if deadline is not None and monotonic() >= deadline:
                     raise _StartFailed("deadline")
                 self._starting_on, self._starting_for = device, lease
@@ -918,6 +942,7 @@ class ModelRuntime:
                         raise
                     self._stop(role)
                     self._device = self._starting_on = None
+                    self._device_again = False
                     if self._closed or deadline is not None and monotonic() >= deadline:
                         raise
                     port = self._start(role, deadline)
@@ -938,6 +963,7 @@ class ModelRuntime:
                 raise Unavailable("runtime_failed") from None
             with self._state:
                 self._failed_starts = 0
+                self._note_start(role, lease, self._processes.get(role))
             return port
         finally:
             self._start_lock.release()
@@ -1080,6 +1106,10 @@ class ModelRuntime:
                         return
                     processes = list(self._processes.values())
                     self._processes.clear()
+                    if self._device is None and self._device_again:
+                        # Too little was free when it was last looked for. Nothing runs now, so the next choice may
+                        # find it, before any question is bound to a start.
+                        self._device_pending = True
                 for process in processes:
                     process.stop()
             finally:
@@ -1111,7 +1141,7 @@ class ModelRuntime:
         Never starts a process."""
         longer = self._switch_grace()
         with self._state:
-            return bool(self._holds or self._front[(RECHECK, "chat")] or monotonic() < self._chat_until + longer
+            return bool(self._holds or self._writes or self._front[(RECHECK, "chat")] or monotonic() < self._chat_until + longer
                         or self._chat_loading or self._split and self._front[(EMBED, "chat")])
 
     def take_preempted(self):
@@ -1150,7 +1180,7 @@ class ModelRuntime:
                 raise FrontBusy()
             chat = self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")]
             if kind == "batch":
-                if self._lease is not None or chat or monotonic() < self._chat_until:
+                if self._lease is not None or self._writes or chat or monotonic() < self._chat_until:
                     raise FrontBusy()
             else:
                 # The conversation comes first. With little memory even the first answers give way, and with any
@@ -1206,44 +1236,94 @@ class ModelRuntime:
                 if self._lease is None:
                     self._arm_idle()
 
+    @property
+    def small_memory(self):
+        """Whether this computer cannot hold all the models at once: every large write takes their memory first."""
+        return self._split
+
     @contextmanager
     def hold_for_write(self):
-        """Give the models' memory to a large database write. Yields whether it is held.
+        """Give the models' memory to a large database write. Yields whether it is held from the start.
 
         A large write comes after the foreground conversation and before background work: held unless a
-        conversation is using Qwen, has only just ended or waits for Qwen's load (then nothing is
-        interrupted and the writer writes in smaller parts or later). When held, a background lease is cut (its item is asked again
-        later and keeps no receipt), batch requests are cut, the review host's run ends and every model
-        process stops. Until the block ends no lease starts a model (it waits) and foreground requests
-        are refused (FrontBusy).
+        conversation is using Qwen, has only just ended or waits for Qwen's load. Then nothing is
+        interrupted and the writer writes in smaller parts or later, no background work starts a model,
+        and the memory is held as soon as the conversation has ended. When held, a background lease is cut
+        (its item is asked again later and keeps no receipt), batch requests are cut, the review host's run
+        ends and every model process stops. Until the block ends no lease starts a model (it waits) and
+        foreground requests are refused (FrontBusy).
         """
+        held, over, follower = self._take_hold(), Event(), None
+        if not held:
+            follower = Thread(target=self._hold_after_conversation, args=(over,), daemon=True, name="models-give-way")
+            with self._state:
+                self._writes += 1
+            try:
+                follower.start()
+            except BaseException:
+                with self._state:
+                    self._writes -= 1
+                raise
+        try:
+            yield held
+        finally:
+            if held:
+                self._release_hold()
+            else:
+                over.set()
+                # It ends at once, or after the processes it is stopping.
+                follower.join(STOP_SECONDS)
+
+    def _hold_after_conversation(self, over):
+        """Hold the memory for a write that found a conversation at work, once that has ended, until the write is over.
+
+        An assistant's step that reads the case waits for the writer, so its answer may go longer without a
+        request than the usual grace: it gets the longer one."""
+        longer = max(0, SWITCH_GRACE_SECONDS - CHAT_GRACE_SECONDS)
+        held = False
+        try:
+            while not over.wait(0.2):
+                try:
+                    held = self._take_hold(longer)
+                except Exception:
+                    continue  # A process that would not stop: the write still keeps new models from starting.
+                if held:
+                    over.wait()
+        finally:
+            with self._state:
+                self._writes -= 1
+            if held:
+                self._release_hold()
+
+    def _take_hold(self, longer=0):
+        """Stop every model for a write and keep them stopped (_release_hold), or False while a conversation has them."""
         # Never waits for a lease, a request or a thread: any of them may itself be waiting on the
         # database the writer holds. It marks, cuts connections, kills and returns; the only wait is each
         # stopped process's exit, at most STOP_SECONDS each.
-        held, cut, provider, lease, processes = False, [], None, None, []
+        cut, provider, lease, processes = [], None, None, []
         with self._state:
             # A conversation that was told "loading" is still in use while that load runs: stopping it would
             # turn the user's next try into a refusal.
-            chatting = (self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")] or monotonic() < self._chat_until
-                        or self._chat_loading)
-            if not self._closed and (self._holds or not chatting):
-                held = True
-                self._holds += 1
-                if self._holds == 1:
-                    if self._idle is not None:
-                        self._idle.cancel()
-                        self._idle = None
-                    if self._lease is not None and self._preempted is not self._lease:
-                        lease = self._preempted = self._lease
-                        self._was_preempted = True
-                        self._background_qwen = False
-                        provider = self._provider() if self._provider is not None else None
-                    cut = list(self._front_yield[(RECHECK, "batch")] + self._front_yield[(EMBED, "batch")])
-                    processes = list(self._processes.values())
-                    self._processes.clear()
-                    for process in processes:
-                        process.yielded = True
-        if held:
+            chatting = (self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")]
+                        or monotonic() < self._chat_until + longer or self._chat_loading)
+            if self._closed or chatting and not self._holds:
+                return False
+            self._holds += 1
+            if self._holds == 1:
+                if self._idle is not None:
+                    self._idle.cancel()
+                    self._idle = None
+                if self._lease is not None and self._preempted is not self._lease:
+                    lease = self._preempted = self._lease
+                    self._was_preempted = True
+                    self._background_qwen = False
+                    provider = self._provider() if self._provider is not None else None
+                cut = list(self._front_yield[(RECHECK, "batch")] + self._front_yield[(EMBED, "batch")])
+                processes = list(self._processes.values())
+                self._processes.clear()
+                for process in processes:
+                    process.yielded = True
+        try:
             _call(cut)
             if provider is not None:
                 # Its requests in flight are cut and the review host's run ends with them.
@@ -1255,14 +1335,17 @@ class ModelRuntime:
                     interrupt()
             for process in processes:
                 process.stop()
-        try:
-            yield held
-        finally:
-            if held:
-                with self._state:
-                    self._holds -= 1
-                    if not self._holds and self._lease is None:
-                        self._arm_idle()
+        except BaseException:
+            # The write goes on without the hold: what is left of it must not refuse the models for good.
+            self._release_hold()
+            raise
+        return True
+
+    def _release_hold(self):
+        with self._state:
+            self._holds -= 1
+            if not self._holds and self._lease is None:
+                self._arm_idle()
 
     def background_wait(self):
         """What background work is waiting for now: "conversation", "write" or None. Never starts a process."""
@@ -1271,7 +1354,7 @@ class ModelRuntime:
             if (self._front[(RECHECK, "chat")] or monotonic() < self._chat_until + longer or self._chat_loading
                     or self._split and self._front[(EMBED, "chat")]):
                 return "conversation"
-            return "write" if self._holds else None
+            return "write" if self._holds or self._writes else None
 
     def _front_load(self, done, role):
         try:

@@ -989,7 +989,7 @@ def test_disputed_group_publication(desk, index, claim):
     assert page["anchors"] == {doc["id"]: part["positions"]}
     assert page["draft"] == claim and not page["aliases"] and not page["summary"]
     original = _GROUP_ORIGINAL.splitlines()[0 if index == 0 else -1]
-    assert original in page["content"] and page["title"].startswith("待核条目")
+    assert original in page["content"] and page["title"].startswith("待核：合同 A、B（")
     files, offline = exports(client, current)
     assert row(offline)["content"] == page["content"] and row(offline)["pending"]
     assert claim not in str(offline) and claim not in "\n".join(files.values())

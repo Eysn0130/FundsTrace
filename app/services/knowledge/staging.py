@@ -2,8 +2,9 @@
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
+
+from app import originals
 
 from . import paths as workspace
 from .engine import read, write
@@ -64,7 +65,7 @@ def finish(root, operation):
                 return "retained"
     if state(root) != current or not plain(folder) or read(marker) != base or read(receipt) != base:
         return "retained"
-    shutil.rmtree(folder)
+    originals.remove_tree(folder)
     receipt.unlink()
     return "discarded"
 

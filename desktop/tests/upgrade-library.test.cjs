@@ -246,6 +246,39 @@ test('both automatic relaunches gate normal close on the same bound workbench an
   }
 });
 
+test('private relaunch failures reach the existing installer diagnostic without changing successful evidence', async () => {
+  const read = async file => (await fs.readFile(path.resolve(__dirname, file), 'utf8')).replaceAll('\r\n','\n');
+  const wrapper = await read('../../scripts/test-windows-updater.ps1');
+  const parent = await read('../../scripts/test-windows-installer.ps1');
+  const helper = await read('installed-update-relaunch.ps1');
+  const failing = wrapper.indexOf('\n} catch {\n    $Failed = $true');
+  assert.ok(failing > 0);
+  assert.equal(wrapper.slice(0, failing).includes('failureDetail'), false);
+  assert.ok(wrapper.slice(failing).includes("$Report['failureDetail'] = Get-UpdatedWorkspaceFailure $WorkspaceProbe"));
+  assert.ok(parent.includes("@('failureDetail', 'step')") && parent.includes("@('failureDetail', 'kind')"));
+  assert.ok(wrapper.includes("Wait-UpdatedWorkspace $Relaunched $InstallRoot $UserRoot $ExpectedCaseId 'SYN prior installer lifecycle case' -Probe $WorkspaceProbe"));
+  assert.ok(helper.includes('[DateTime]::UtcNow.AddSeconds(600)'));
+  assert.ok(helper.includes("throw 'Updated workspace did not become usable.'"));
+  // Every polling and terminal check must have a name the parent can carry.
+  const steps = [...helper.matchAll(/\$Probe\.step = '([^']+)'/g)].map(match => match[1]);
+  const list = helper.match(/\$AllowedSteps = @\(([\s\S]*?)\n    \)/);
+  assert.ok(list);
+  const allowed = [...list[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
+  assert.deepEqual(new Set(steps), new Set(allowed));
+  for (const step of allowed) assert.match(step, /^[a-z0-9-]{1,40}$/);
+  for (const required of ['window-response','startup-curtain','selector-present','case-value','case-selection',
+    'frame-or-tab','tab-invoke','editor-present','editor-focusable','selector-focus','curtain-clear',
+    'element-unavailable','saved-case-id','backend-count','backend-identity']) assert.ok(allowed.includes(required), required);
+});
+
+test('offline PowerShell exercises relaunch readiness, refusals and redacted failure reports',
+  { skip:process.platform !== 'win32' }, () => {
+    const result = spawnSync('pwsh.exe', ['-NoLogo','-NoProfile','-NonInteractive','-File',
+      path.join(__dirname,'installed-update-relaunch-controls.ps1')], { encoding:'utf8',timeout:30000 });
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(result.stdout.trim(),'RELAUNCH_CONTROLS_PASSED');
+  });
+
 test('PowerShell rejects a nonzero updated Main, failed or surviving owned backend, or a replacement child',
   { skip:process.platform !== 'win32' }, () => {
     const result = spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',`
@@ -401,7 +434,7 @@ test('public source readback follows the new IDs but requires each original reco
     const rows = amounts.map((amount, i) => {
       const from = 'ABC'[i % 3], to = 'BCA'[i % 3];
       return { id:String(7+i), case_id:caseId, batch_id:batchId,
-        trade_no:isolated ? 'SYN-UP-OTHER' : 'SYN-UP-' + (i+1), trade_time:`2026-01-01 10:0${i}:00`,
+        trade_no:isolated ? 'SYN-UP-OTHER1' : 'SYN-UP-' + (i+1), trade_time:`2026-01-01 10:0${i}:00`,
         payer_name:'合成兼容' + '甲乙丙'[i % 3], payer_account:'SYN-UP-' + from,
         payee_name:'合成兼容' + '乙丙甲'[i % 3], payee_account:'SYN-UP-' + to,
         summary:isolated ? 'SYN isolated only' : 'SYN prior compatibility leg ' + (i+1),
@@ -447,7 +480,7 @@ test('public source readback follows the new IDs but requires each original reco
     };
     assert.deepEqual(await run(), { caseId, sourceId, batchId, sha256 });
     for (const [key, changes] of [
-      ['source_field_evidence', [{raw:isolated ? 'SYN-UP-1' : 'SYN-UP-OTHER'}, {field:'summary'}, {role:'summary'},
+      ['source_field_evidence', [{raw:isolated ? 'SYN-UP-1' : 'SYN-UP-OTHER1'}, {field:'summary'}, {role:'summary'},
         {column_index:2}, {column:'交易时间'}]],
       ['source_time_evidence', [{raw:'2026-01-01 09:00:00'}, {wall_clock:'2026-01-01 09:00:00'},
         {column_index:1}, {role:'posting'}, {column:'交易流水号'}]],
@@ -511,7 +544,9 @@ test('each old package restores its own flows, batch, tracking and both same-nam
   const expected = restoredExpectation(prior,{caseId:'8',canvases:[{id:'4'}],stats:{analysis_revision:'a'.repeat(32)}},'5');
   const actual = structuredClone(expected);
   Object.assign(actual.stats, {currency_counts:[{currency:'CNY',count:3},{currency:'USD',count:2}],
-    tmin:'2026-01-01 10:00:00',tmax:'2026-01-01 10:04:00',time_basis:'unqualified',undecided_groups:[]});
+    tmin:'2026-01-01 10:00:00',tmax:'2026-01-01 10:04:00',time_basis:'unqualified',undecided_groups:[],
+    certainty:{state:'settled',confirmed:{cnt:5,amount_totals:[{currency:'CNY',count:3,amount:'10000000000000000.02'},
+      {currency:'USD',count:2,amount:'50.30'}]},open:{cnt:0,amount_totals:[]}}});
   for (const row of actual.rows) { row.id = '9'+row.id; row.batch_id='42'; }
   actual.defaultTrackedIds = ids.map(id => '9'+id);
   for (const canvas of actual.canvases) {

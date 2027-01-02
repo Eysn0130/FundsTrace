@@ -1301,13 +1301,16 @@ test('hidden Excel before ' + action, async () => {
     const id = edge.forward_ids[0], detail = action.includes('detail') || action === 'row missing';
     const fromEdge = action === 'single detail';
     const method = detail ? 'detail' : 'date';
+    const renewed = 'd'.repeat(32), restored = [];
     c.api = async (url, options) => {
       if (action === 'failed refresh' && epoch === fresh && url.startsWith('/api/stats?')) {
         throw Object.assign(new Error('temporary'), { status:503 });
       }
       if (url === '/api/context/edge') {
         assert.deepEqual(JSON.parse(options.body), edge);
-        return plain(opened);
+        const card = plain(opened);
+        if (action === 'late load' && calls.length) card.review.token = renewed;
+        return card;
       }
       if (!url.startsWith('/api/context/')) return api(url, options);
       if (url.startsWith('/api/context/' + id + '?')) {
@@ -1316,6 +1319,21 @@ test('hidden Excel before ' + action, async () => {
       }
       const token = options.headers['X-FundsTrace-Review'];
       if (fromEdge && token === opened.review.token) return plain(data.original);
+      // Every clock in this fixture is 10:00 or later. Resolve membership
+      // first, then hold the real summary refusal as before.
+      if (url === '/api/context/window') {
+        const body = JSON.parse(options.body);
+        assert.equal(body.start, '2026-03-01T09:59:00');
+        assert.equal(body.end, '');
+        assert.deepEqual(body.flow_ids, data.date_ids);
+        if (token === renewed) restored.push(url);
+        return { state: 'resolved', flow_ids: data.date_ids };
+      }
+      if (token === renewed) {
+        restored.push(url);
+        assert.deepEqual(JSON.parse(options.body).flow_ids, data.date_ids);
+        return plain(opened.review.directional_funds);
+      }
       calls.push({ url, token, body:options.body && JSON.parse(options.body) });
       if (action.includes('cleared') || action.includes('back') || action.startsWith('late ')) await late.promise;
       if (action.endsWith('success')) return detail ? plain(data.original) : { stale:true };
@@ -1347,11 +1365,15 @@ test('hidden Excel before ' + action, async () => {
     }
     if (changed) epoch = fresh;
     if (action !== 'single opening') {
-      if (detail) inspect(); else date('2026-03-01T09:59');
+      if (detail) inspect(); else { date('2026-03-01T09:59'); await flush(); }
       if (action.includes('cleared')) date('');
       if (action.includes('back')) h.element('ctxDetailBack').onclick();
       if (action === 'late ticket') { c.closeContext(); await open(); }
-      if (action === 'late load') await c.loadContext();
+      if (action === 'late load') {
+        await c.loadContext();
+        assert.deepEqual(restored, ['/api/context/window', '/api/context/summary']);
+        assert.equal(h.state.ctx.data.review.token, renewed);
+      }
       if (action === 'late binding') {
         const generation = h.state.canvasGeneration;
         c.activateCanvas(data.canvas);
@@ -1380,6 +1402,11 @@ test('hidden Excel before ' + action, async () => {
     return;
   }
   assert.deepEqual([files.length, h.element('exportFeedback').textContent, published], changed ? [0, '', false] : [1, '已开始下载', true]);
+  if (action === 'ticket expired') {
+    assert.equal(h.state.ctx.phase, 'stale');
+    assert.equal(h.state.ctx.data, null);
+    assert.equal(h.element('ctxTrack').disabled, true);
+  }
   if (deleted || action === 'failed refresh' || action === 'missing canvas') {
     if (deleted) {
       assert.equal(h.state.screenFailed, true);
@@ -1480,7 +1507,7 @@ test('superseded Q1 and held Excel: ' + action, async () => {
   const first = submit('SYN-C');
   if (action === 'rebound') h.switchCanvas(canvas);
   if (action === 'new graph' || action === 'rebound') await h.context.loadGraph(false, h.context.caseContext(), { tableQuery:'caller' });
-  const second = submit('SYN-B');
+  const second = submit('SYN-B1');
   const { writing } = await hiddenExport(h, 'xlsx', reply, files);
   if (action === 'changed') epoch = fresh;
   q1.resolve(); await flush();
@@ -1488,10 +1515,10 @@ test('superseded Q1 and held Excel: ' + action, async () => {
   assert.deepEqual([files.length, h.element('exportFeedback').textContent],
     action === 'changed' ? [0, ''] : [1, '已开始下载']);
   q2.resolve(); await Promise.all([first, second]); await flush();
-  assert.equal(h.element('fKw').value, 'SYN-B');
+  assert.equal(h.element('fKw').value, 'SYN-B1');
   assert.equal(h.element('queryState').textContent, '已应用');
-  assert.equal(h.reads.filter(r => r.key === 'flows').at(-1).url.searchParams.get('kw'), 'SYN-B');
-  assert.deepEqual(h.rows().map(row => row.trade_no), ['SYN-B']);
+  assert.equal(h.reads.filter(r => r.key === 'flows').at(-1).url.searchParams.get('kw'), 'SYN-B1');
+  assert.deepEqual(h.rows().map(row => row.trade_no), ['SYN-B1']);
   assert.deepEqual([...h.state.tracked], epoch.graph.tracked_ids);
 });
 

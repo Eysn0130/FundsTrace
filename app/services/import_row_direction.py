@@ -3,7 +3,8 @@ import json
 import re
 from types import SimpleNamespace
 
-from app import db, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations
+from app import (db, direction_legend, reversal_spelling, source_transaction_status, table_amount_sign, table_import,
+                 table_direction_recheck, table_sign_declarations, table_structure_reading)
 from app.table_mapping import identity_field
 from . import assistance, import_direction_role_decision, import_posting_role_trial, import_ready_evidence, imports
 from .cases import ServiceError
@@ -31,8 +32,8 @@ _PERSPECTIVE = re.compile(r"视角|口径|相反|本方|本账|对方|对手|对
 # A standalone branch label identifies a place. Free-form or compound notes still need review.
 _BRANCH_LABEL = re.compile(r"(?:办理|交易|经办|开户)?网点(?:名称)?[:：](?:[A-Za-z0-9]{1,20}|[\u3400-\u9fff]{1,24}(?:支行|分行|营业部))")
 _STATUS_HEADING = re.compile(r"交易状态|交易狀態|交易是否成功")
-_EFFECT_HEADING = re.compile(r"交易效力|冲正标志|沖正標誌")
-_REVERSED_STATUS = re.compile(r"(?:本笔|该笔)?(?:交易)?(?:已)?(?:冲正|沖正|撤销|撤銷|撤回)")
+_EFFECT_HEADING = re.compile(reversal_spelling.pattern(r"交易效力|冲正标志|冲正標誌"))
+_REVERSED_STATUS = re.compile(reversal_spelling.pattern(r"(?:本笔|该笔)?(?:交易)?(?:已)?(?:冲正|冲销|抹账|红冲|撤销|撤回)"))
 # Standalone operation titles carry no claim about whose side a marker uses.
 _OPERATION_TITLES = frozenset(("转账", "转帐", "汇款", "汇划", "消费", "存款", "取款", "结息", "现金", "转存"))
 _PREPARED_FIELDS = {
@@ -58,6 +59,11 @@ def _prepared_direction(original, session, request, member, header, row, profile
             voucher_reference=request.get("reference_policy") is not None,
             transaction_status_policy=request.get(imports._TRANSACTION_STATUS_POLICY),
             _unit_statement=imports._unit_version(request), _amount_sign=table_amount_sign.session_read(request),
+            _explicit_statement=imports._explicit_statement(request), _return_interval=imports._retry_enabled(request),
+            # The formal entry's own version of the reading: an earlier one maps other columns and proves nothing.
+            _structure_reading=table_structure_reading.session_reading(
+                imports._session_reading(request, table_structure_reading.RECEIPT_KEY)),
+            _source_name=session["filename"],
         )
     except table_import.TableImportError:
         return None
@@ -73,7 +79,7 @@ def _prepared_direction(original, session, request, member, header, row, profile
     question = next((r for r in plan["records"] if r["member_path"] == member and r["source_row"] == row
                      and r["disposition"] == "unresolved"
                      and table_amount_sign.valid_question(r["details"].get(table_amount_sign.QUESTION))), None)
-    if question is not None:
+    if question is not None and json.loads(question["details"][table_amount_sign.QUESTION])["field"] != "account":
         # D4 steps 4-5: the row the rules left undecided, registered for 2+1.
         return {"question": json.loads(question["details"][table_amount_sign.QUESTION])}
     record = next((r for r in plan["records"] if r["member_path"] == member and r["source_row"] == row
@@ -120,6 +126,7 @@ def _prepared_direction(original, session, request, member, header, row, profile
             return None
     return {"direction": "in" if own == payee else "out", "basis": basis, "columns": refs, "claims": claims,
             "owner_value": own, "owner_columns": owner_columns, "mapped_directions": mapped_directions,
+            "structure_reading": plan.get(table_structure_reading.PLAN_FLAG, False),
             "balance_basis": record["details"].get("balance_basis"),
             "direction_column": direction_columns[0] if len(direction_columns) == 1 else None,
             "amount_column": amounts[0] if len(amounts) == 1 else None}
@@ -187,7 +194,14 @@ def _direction_witnesses(headers, cells, row, profile, prepared):
             if value:
                 extra.add(column)  # The payment role does not define general debit/credit codes.
             continue
-        if value in table_import._IN:
+        book = (direction_legend.for_reading(headers[column - 1], prepared["structure_reading"])
+                if prepared and column in prepared["mapped_directions"] else None)
+        if book is not None and (claim := direction_legend.printed_letter(book, value)) is not None:
+            if claim.direction:
+                sides.add(claim.direction)
+            else:
+                extra.add(column)
+        elif value in table_import._IN:
             sides.add("in")
         elif value in table_import._OUT:
             sides.add("out")

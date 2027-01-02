@@ -23,8 +23,8 @@ def payload(*, extra=(), changes=None, missing_peer=False):
     values = {'交易账号': '000SYN-A', '交易卡号': '000SYN-CARD', '交易户名': 'Synthetic owner',
               '交易时间': '2026-01-01 10:00:00', '交易金额': '12.34', '交易余额': '100.00',
               '收付标志': '出', '交易对手账卡号': '' if missing_peer else '000SYN-B',
-              '交易币种': 'CNY', '交易是否成功': '01', '交易流水号': 'SYN-PRIMARY',
-              '凭证号': 'SYN-VOUCHER'}
+              '交易币种': 'CNY', '交易是否成功': '01', '交易流水号': 'SYN-PRIMARY1',
+              '凭证号': 'SYN-VOUCHER1'}
     values.update(changes or {})
     out = io.StringIO(newline='')
     csv.writer(out).writerows([[h + '\t' for h in HEADERS] + [h + '\t' for h, _ in extra],
@@ -58,7 +58,7 @@ def test_public_reference_roles_keep_source_and_atomic_support_lifecycle(client,
         flows = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': 'observations'}).json()
         assert flows['total'] == 1
         flow = flows['items'][0]
-        assert (flow['trade_no'], flow['amount'], flow['currency']) == ('SYN-PRIMARY', '12.34', 'CNY')
+        assert (flow['trade_no'], flow['amount'], flow['currency']) == ('SYN-PRIMARY1', '12.34', 'CNY')
         assert (flow.get('raw_payee_account') or flow['payee_account']) == ('' if missing_peer else '000SYN-B')
         sources = client.get(f"/api/v1/cases/{cid}/flows/{flow['id']}/sources").json()
         assert sources['total'] == attempt + 1
@@ -69,8 +69,8 @@ def test_public_reference_roles_keep_source_and_atomic_support_lifecycle(client,
         assert records[0]['details']['reported_status'] == 'unknown'
         refs = json.loads(records[0]['details']['source_field_evidence'])
         assert [(e['role'], e['column_index'], e['raw']) for e in refs] == [
-            ('source_transaction_id', 23, 'SYN-PRIMARY\t'),
-            ('independent_voucher_reference', 26, 'SYN-VOUCHER\t')]
+            ('source_transaction_id', 23, 'SYN-PRIMARY1\t'),
+            ('independent_voucher_reference', 26, 'SYN-VOUCHER1\t')]
         evidence = view['table_summary']['mapping_evidence']
         assert {e['basis'] for e in evidence if e['field'] in ('trade_no', 'voucher_reference')} == {
             'source_transaction_id', 'independent_voucher_reference'}
@@ -93,7 +93,7 @@ def test_a_second_number_or_own_account_column_marks_the_row_and_the_payment_cou
     assert job['stage'] == 'done'
     page = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': 'observations'}).json()
     [flow] = page['items']
-    assert (flow['trade_no'], flow['amount'], flow['currency']) == ('SYN-PRIMARY', '12.34', 'CNY')
+    assert (flow['trade_no'], flow['amount'], flow['currency']) == ('SYN-PRIMARY1', '12.34', 'CNY')
     assert (flow.get('raw_payer_account') or flow['payer_account']) == '000SYN-A'
     [record] = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()['items']
     marks = json.loads(record['details'].get('identity_conflict', '[]'))
@@ -132,7 +132,7 @@ def test_source_reference_excerpts_round_trip_without_original_bytes_in_package(
     flows = client.get(f'/api/v1/cases/{restored}/flows').json()['items']
     sources = client.get(f"/api/v1/cases/{restored}/flows/{flows[0]['id']}/sources").json()['items']
     assert sources[0]['origin'] == 'package' and not sources[0]['source_available']
-    assert [e['raw'] for e in json.loads(sources[0]['record_details']['source_field_evidence'])] == ['SYN-PRIMARY\t', 'SYN-VOUCHER\t']
+    assert [e['raw'] for e in json.loads(sources[0]['record_details']['source_field_evidence'])] == ['SYN-PRIMARY1\t', 'SYN-VOUCHER1\t']
 
 
 @pytest.mark.parametrize('nested', [False, True])

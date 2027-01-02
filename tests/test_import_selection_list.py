@@ -540,12 +540,12 @@ def test_an_older_copy_is_gone_once_other_bytes_are_asked_in_or_the_file_was_rea
     entry = listed[0]["entry_id"]
     _keep(case, listed[0], first)
     # The bytes chosen again find no room: the older copy does not stand in for them.
-    monkeypatch.setattr(queue, "STAGED_LIMIT", 1)
-    with pytest.raises(ServiceError) as refused:
-        _keep(case, listed[0], last)
+    with monkeypatch.context() as short:  # undoing everything would take the test's database away too
+        short.setattr(queue, "STAGED_LIMIT", 1)
+        with pytest.raises(ServiceError) as refused:
+            _keep(case, listed[0], last)
     assert refused.value.code == "import_staging_unavailable"
     assert not queue.pending(case)["items"][0]["staged"] and not (queue._root() / entry / "0").exists()
-    monkeypatch.undo()
     # Kept again, then read directly by the page: what the page read is what the entry stands for.
     _keep(case, listed[0], first)
     value = upload(case, "a.csv", last)
@@ -561,7 +561,7 @@ def test_a_copy_being_read_for_one_window_is_not_read_for_another(client, case):
     queue.claim(case, listed[0]["entry_id"])
     answer = client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview")
     assert (answer.status_code, answer.json()["error"]["code"]) == (409, "import_intake_wait")
-    queue.unclaim(case, listed[0]["entry_id"])
+    queue.unclaim(listed[0]["entry_id"])
     assert client.post(f"/api/v1/cases/{case}/imports/selections/{listed[0]['entry_id']}/preview").status_code == 200
 
 

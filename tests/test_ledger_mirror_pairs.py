@@ -320,8 +320,8 @@ def test_typed_endpoint_imports_still_fold(client, database, make_case, with_ref
         "select resolution_policy from effective_flows where case_id=?", [cid])}
     # Full cross-ledger declarations and established identities prove an event.
     assert policies == {"typed-account-evidence-v1"}
-    if not with_reference:
-        assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 0)
+    if not with_reference:  # One number of their own, one second, each naming the other: one transfer (v44).
+        assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
         return
     assert stats(client, cid) == ({"lower": 1, "upper": 1}, [{"currency": "CNY", "amount": "100.00"}], 0)
 
@@ -508,11 +508,13 @@ def test_sparse_pair_members_read_only_requested_rows_inside_their_id_range(clie
     ranges = []
 
     def check(sql, params=None):
-        if sql == mirror_pairs._ROW_SQL.format(flows=database.case_flows(cid)):
-            ranges.append(params)
+        plain = mirror_pairs._ROW_SQL.format(flows=database.case_flows(cid))
+        if sql.startswith(plain):
+            ranges.append((params, sql.removeprefix(plain)))
         return original(sql, params)
 
     monkeypatch.setattr(database, "q_raw", check)
     group = mirror_pairs._GroupPairs(cid, {last: "payee", first: "payer"})
     assert set(group.rows) == {first, last} and between not in group.rows
-    assert ranges == [[cid, [first, last], first, last]]
+    # The few IDs are written out, so that the scan reads only them.
+    assert ranges == [([cid, [first, last], first, last], f" and f.id in ({first},{last})")]

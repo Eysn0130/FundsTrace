@@ -289,6 +289,7 @@ MAIN_MODULE_IMPORTS = [
                  id="appearance"),
     pytest.param("0.1.17", "source-copies.cjs", b"const sourceCopies = require('./source-copies.cjs');\n",
                  id="source-copies"),
+    pytest.param("0.2.1", "scratch.cjs", b"const scratchFolder = require('./scratch.cjs');\n", id="scratch"),
 ]
 
 
@@ -333,7 +334,7 @@ def test_transfer_requires_each_actual_host_check(current_host, check):
         verify_host_report(report, package["version"], package, files.__getitem__)
 
 
-@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json",
+@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "scratch.cjs", "models.cjs", "model-manifest.json",
                                   "runtime-unpack.cjs"])
 @pytest.mark.parametrize("change", ["missing", "changed"])
 def test_transfer_rejects_missing_or_changed_startup_shell_source(current_host, name, change):
