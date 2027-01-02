@@ -1,12 +1,14 @@
 """What an original asks of a whole table and the user answers once for its rows, listed with the rows it is about.
 
 The unit of its amounts (``table_question_scope.unit_question``), which way the payments with a minus between a named
-payer and payee moved, and which currency it writes so that nobody can read it (``table_currency_answer``). ``import_answers`` keeps the answers. The tables of one sheet or file that ask the same under the
+payer and payee moved, which currency it writes so that nobody can read it (``table_currency_answer``), and whose number a column holds
+(``table_party_answer``). ``import_answers`` keeps the answers. The tables of one sheet or file that ask the same under the
 same headings, as on every page of a print, are one question.
 """
 import json
 
-from app import analysis_snapshot, db, source_ledger, table_amount_sign, table_currency_answer, table_import, table_question_scope, unit_statement_reading
+from app.table_cancellation_links import active_support_sql
+from app import analysis_snapshot, db, source_ledger, table_amount_sign, table_currency_answer, table_import, table_party_answer, table_question_scope, unit_statement_reading
 
 from . import import_answers, import_column_decision
 
@@ -30,7 +32,12 @@ def _waiting(case_id):
     asked = {}
     for item in source_ledger.open_questions(case_id):
         if item["field"] in import_answers.TABLES.values():
-            asked.setdefault(item["source_id"], {})[item["record_no"]] = item
+            asked.setdefault(item["source_id"], {}).setdefault(item["record_no"], {}).setdefault(item["field"], item)
+    # This one stands beside what else a row asks, and changes no total (``source_ledger.reversal_suspects``).
+    for row in db.q_raw(f"""select r.source_id,r.record_no from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            where r.case_id=? and contains(r.details_json,'"{table_amount_sign.PARTY_FIELD}"') and r.disposition in ('imported','duplicate')
+              and {active_support_sql('p')}""", [case_id]):
+        asked.setdefault(row["source_id"], {}).setdefault(row["record_no"], {})["party"] = {**row, "currency": ""}
     sessions = _sessions(case_id, asked)
     found = {}
     for source_id, records in sorted(asked.items()):
@@ -38,7 +45,9 @@ def _waiting(case_id):
         for row in db.q_raw("""select record_no,member_path,source_row,details_json from import_records where case_id=? and source_id=?
                 and record_no in (select unnest(?::bigint[])) order by record_no""", [case_id, source_id, sorted(records)]):
             details, path, number = json.loads(row["details_json"]), row["member_path"], int(row["source_row"])
-            for field in import_answers.TABLES:
+            for field, name in import_answers.TABLES.items():
+                if name not in records[row["record_no"]]:
+                    continue
                 # Without its import a row still asks, but nobody can say where its table begins.
                 if question := import_answers.table_question(field, details, number, lines.get(path) or ((0,) if source_id not in sessions else ())):
                     item = found.setdefault((source_id, path, field, import_answers.alike(question)), {
@@ -46,7 +55,7 @@ def _waiting(case_id):
                         "candidates": question["choices"], "cells": question["cells"], "answerable": source_id in sessions, "tables": [], "asked": [],
                         "key": question.get("key")})
                     item["tables"].append(str(question["table"]))
-                    item["asked"].append(records[row["record_no"]])
+                    item["asked"].append(records[row["record_no"]][name])
     return list(found.values())
 
 
@@ -60,7 +69,9 @@ def _answered(case_id):
                 continue
             item = found.setdefault((source_id, given["member_path"], given["field"], given["with"]), {
                 "source_id": source_id, "member_path": given["member_path"], "source_row": given["source_row"], "field": given["field"], "reason": given["reason"],
-                "value": given["value"], "candidates": given["choices"], "cells": given["cells"], "answerable": True, "spans": [], "key": given.get("key")})
+                "value": given["value"], "candidates": given["choices"], "cells": given["cells"], "answerable": True, "spans": [], "key": given.get("key"), "counted": 0, "numbers": []})
+            item["counted"] += given.get("asked", {}).get("count", 0)
+            item["numbers"] += given.get("asked", {}).get("rows", ())
             item["spans"].append((given["table"] + 1, next((row for row in lines.get(given["member_path"], ()) if row > given["table"]), 2 ** 62) - 1))
     return list(found.values())
 
@@ -108,6 +119,8 @@ def _scope(case_id, item):
             return f"{_STATED} in (select unnest(?::varchar[]))", [_open_alike(case_id, item)]
         return "r.record_no in (select unnest(?::bigint[]))", [[row["record_no"] for row in item["asked"]]]
     within = "exists (select 1 from (select unnest(?::bigint[]) low,unnest(?::bigint[]) high) s where r.source_row between s.low and s.high)"
+    if item["field"] in table_party_answer.FIELDS:
+        return "r.source_row in (select unnest(?::bigint[]))", [item["numbers"]]
     spans = [[low for low, _ in item["spans"]], [high for _, high in item["spans"]]]
     if item["field"] in _TOLD:
         detail, said = _TOLD[item["field"]](item["value"])
@@ -136,7 +149,7 @@ def _about(case_id, item):
         join flows f on f.case_id=l.case_id and f.id=l.flow_id
         where r.case_id=? and r.source_id=? and r.member_path=? and r.disposition in ('imported','duplicate') and {scope}
         order by r.source_row limit {SHOWN}""", [case_id, item["source_id"], item["member_path"], *given])
-    return {"count": rows[0]["n"] if rows else 0, "rows": [
+    return {"count": item.get("counted") or (rows[0]["n"] if rows else 0), "rows": [
         {"source_row": row["source_row"], "trade_time": row["trade_time"] and row["trade_time"].isoformat(sep=" "),
          "amount": None if row["amount"] is None else format(row["amount"], ".2f"), "currency": row["currency"] or ""} for row in rows]}
 
@@ -149,7 +162,7 @@ def listed(case_id):
     sheets = {(row["source_id"], row["member_path"]): row["sheet"] or "" for row in db.q_raw("""select source_id,member_path,
         any_value(json_extract_string(details_json,'$.sheet')) sheet from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
         group by all""", [case_id, sources])} if sources else {}
-    return [{**{key: value for key, value in item.items() if key not in ("tables", "spans", "asked", "key")}, **_about(case_id, item),
+    return [{**{key: value for key, value in item.items() if key not in ("tables", "spans", "asked", "key", "counted", "numbers")}, **_about(case_id, item),
              "filename": names.get(item["source_id"], ""), "sheet": sheets.get((item["source_id"], item["member_path"]), ""),
              "cells": [{"heading": cell["heading"], "raw": cell["raw"]} for cell in item["cells"]]}
             for item in sorted(items, key=lambda item: (item["value"] is not None, names.get(item["source_id"], ""), item["source_id"],

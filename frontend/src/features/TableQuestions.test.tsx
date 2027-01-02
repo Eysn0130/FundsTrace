@@ -41,3 +41,13 @@ it('offers no choice where the original is gone',async()=>{
   show({tableQuestions:vi.fn(async()=>listed(ONE,null,false))});
   expect((await choice()).disabled).toBe(true);
 });
+
+it('names the columns to choose from and the answers that are no word of the original',async()=>{
+  const [item]=listed().items,items=[
+    {...item,field:'party' as const,source_row:3,candidates:['column_5','column_6','as_counted']},
+    {...item,field:'written_currency' as const,source_row:4,candidates:['CNY','USD','as_written']}];
+  show({tableQuestions:vi.fn(async()=>({case_id:'1',items}))});
+  const texts=(name:string)=>screen.findByRole('combobox',{name:`流水.xlsx工作表「乙」${name}`}).then(found=>[...(found as HTMLSelectElement).options].map(option=>option.text));
+  expect(await texts('对方账号')).toEqual(['待定','以第 5 列为准','以第 6 列为准','照现在计']);
+  expect(await texts('币种')).toEqual(['待定','CNY','USD','照原文另计']);
+});

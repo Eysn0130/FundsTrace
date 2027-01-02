@@ -8,7 +8,8 @@ one row counts ("counted", "not_counted"). And ``unit``: what the amounts of a t
 line above it or its own total names a larger unit (``table_question_scope.UNITS``). And ``orientation``: whether the rows
 with a minus under named payers and payees moved as listed or the other way. And ``written_currency``: which currency it is
 that a table writes so that nobody can read it, or leaves open, as ``booked_currency`` of the amount beside a 原币金额
-(``table_currency_answer``). Every other field is a ``Field`` that its own module registers: its answer changes
+(``table_currency_answer``). And ``party``: what a column that names the other party holds, and ``party_number``: which of
+its numbers counts (``table_party_answer``). Every other field is a ``Field`` that its own module registers: its answer changes
 nothing in the import, is kept and is read by ``told``. All stand in one list of the import's request
 (``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
 details of the row it was given at (``FIELD``), so that a case package holds it.
@@ -19,8 +20,8 @@ import importlib
 import json
 from typing import Callable, NamedTuple
 
-from app import db, table_currency_answer, table_question_scope, table_status
-from app.table_amount_sign import ANSWER, ANSWER_AGAINST, DIRECTION_ASKED_BY, QUESTION, TOLD_ORDERS, USER_ANSWERS as FIELD, choice, valid_question
+from app import db, table_currency_answer, table_party_answer, table_question_scope, table_status
+from app.table_amount_sign import ANSWER, ANSWER_AGAINST, DIRECTION_ASKED_BY, PARTY_FIELD, QUESTION, TOLD_ORDERS, USER_ANSWERS as FIELD, choice, valid_question
 
 from . import import_column_decision, import_row_direction_answer, imports
 from .cases import ServiceError
@@ -31,10 +32,12 @@ STATUS = import_column_decision.STATUS
 UNIT = import_column_decision.UNIT
 ORIENTATION = import_column_decision.ORIENTATION
 WRITTEN_CURRENCY, BOOKED_CURRENCY = table_currency_answer.FIELDS
+PARTY, PARTY_NUMBER = table_party_answer.FIELDS
 READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings"), STATUS: ("counted", "not_counted"),
-              UNIT: tuple(table_question_scope.UNITS), ORIENTATION: ("as_listed", "reversed"), WRITTEN_CURRENCY: (), BOOKED_CURRENCY: ()}   # of these two the question says which answers it takes
+              UNIT: tuple(table_question_scope.UNITS), ORIENTATION: ("as_listed", "reversed"), WRITTEN_CURRENCY: (), BOOKED_CURRENCY: (),
+              PARTY: (), PARTY_NUMBER: ()}   # of these four the question says which answers it takes
 # {answered once for a whole table (``table_questions``): what its rows call the question}
-TABLES = {UNIT: "unit", ORIENTATION: "orientation", WRITTEN_CURRENCY: "currency", BOOKED_CURRENCY: "currency"}
+TABLES = {UNIT: "unit", ORIENTATION: "orientation", WRITTEN_CURRENCY: "currency", BOOKED_CURRENCY: "currency", PARTY: "party", PARTY_NUMBER: "party"}
 
 
 class Field(NamedTuple):
@@ -203,6 +206,9 @@ def table_question(field, details, row, headings):
         # Only which of two amounts was booked is a question of one table; a writing means the same in all of its member.
         table = heading_row(row, headings) if asked["key"] == ["original"] else 0
         return None if table is None else {**asked, "table": table}
+    if field in table_party_answer.FIELDS:
+        asked = table_party_answer.question(details)
+        return None if asked is None or asked["answers"] != field else {**asked, "table": 0 if asked["key"][0] == "damaged" else heading_row(row, headings) or 0}
     asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
     if asked.get("field") != field or (table := heading_row(row, headings)) is None:
         return None
@@ -211,6 +217,9 @@ def table_question(field, details, row, headings):
 
 def alike(asked):
     """Tables of one member that ask the same under the same headings, as on every page of a print, are one question."""
+    if asked["field"] == PARTY:
+        # Which reason a row gives for an open column depends on what else it writes.
+        return *asked["key"], *(cell["heading"] for cell in asked["cells"])
     if "key" in asked and asked["key"] != ["original"]:
         return tuple(asked["key"])
     return asked["reason"], tuple(asked["choices"]), tuple((cell["role"], cell["heading"]) for cell in asked["cells"])
@@ -227,8 +236,9 @@ def _table_rows(case_id, source_id, field, members, lines):
     return {(row["member_path"], int(row["source_row"])): asked for row in db.q_raw(f"""select member_path,source_row,details_json from import_records
             where case_id=? and source_id=? and member_path in (select unnest(?::varchar[]))
               and (json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field')=?
-                or ?='{UNIT}' and contains(details_json,'"{table_question_scope.ALSO_SCALE}"')) order by source_row""",
-            [case_id, source_id, sorted(members), TABLES[field], field])
+                or ?='{UNIT}' and contains(details_json,'"{table_question_scope.ALSO_SCALE}"')
+                or starts_with(?,'{PARTY}') and contains(details_json,'"{PARTY_FIELD}"') and disposition in ('imported','duplicate')) order by source_row""",
+            [case_id, source_id, sorted(members), TABLES[field], field, field])
             if (asked := table_question(field, json.loads(row["details_json"]), int(row["source_row"]), lines.get(row["member_path"], ())))}
 
 
@@ -242,6 +252,11 @@ def _asked_about(case_id, source_id, path, table):
         where r.case_id=? and r.source_id=? and r.member_path=? and r.disposition in ('imported','duplicate')
           and json_extract_string(r.details_json,'$.{table_question_scope.SCALE}')=? order by all""",
                                                                    [case_id, source_id, path, str(table)])]
+
+
+def _asking(asking, question, path):
+    rows = [row for (member, row), asked in asking.items() if member == path and asked["table"] == question["table"] and alike(asked) == alike(question)]
+    return {"count": len(rows), "rows": rows[:5]}
 
 
 def _answer_table(case_id, source_id, field, given):
@@ -260,7 +275,7 @@ def _answer_table(case_id, source_id, field, given):
         for (path, row), value in given.items():
             if before := kept.get((path, row)):
                 said, lead = before, before[_ALIKE]
-                tables = {place: {key: item[key] for key in ("table", "cells", "about", "key") if key in item} for place, item in kept.items()
+                tables = {place: {key: item[key] for key in ("table", "cells", "about", "key", "asked") if key in item} for place, item in kept.items()
                           if place[0] == path and item[_ALIKE] == lead}
             elif said := asking.get((path, row)):
                 tables, held = {}, set()
@@ -268,6 +283,8 @@ def _answer_table(case_id, source_id, field, given):
                     if place[0] == path and alike(asked) == alike(said) and asked["table"] not in held:
                         held.add(asked["table"])
                         tables[place] = {"table": asked["table"], "cells": asked["cells"], **({"key": asked["key"]} if "key" in asked else {}), **(
+                            # Nothing of a row says afterwards that it asked: the first of them are kept, and how many.
+                            {"asked": _asking(asking, asked, path)} if field in table_party_answer.FIELDS else {}), **(
                             {"about": _asked_about(case_id, source_id, path, asked["table"])} if field == UNIT else {})}
                 lead = min(row for _, row in tables)
             else:
