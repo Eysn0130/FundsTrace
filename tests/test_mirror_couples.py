@@ -173,12 +173,12 @@ def _strangers(*gaps, ours=X, theirs=Y, names=("", ""), clock="10:00:00"):
 
 
 @pytest.mark.parametrize("gaps,more,rows", [
-    ((0,), {}, 2), ((3,), {}, 0), ((3,), {"ours": "", "theirs": ""}, 2), ((3,), {"ours": ""}, 2), ((-2,), {}, 0),
+    ((0,), {}, 2), ((3,), {}, 0), ((3,), {"ours": "", "theirs": ""}, 2), ((3,), {"ours": ""}, 2), ((9,), {"ours": ""}, 2), ((11,), {"theirs": ""}, 0), ((-2,), {}, 0),
     # A single pair further apart most often only happens to look alike, and is not asked about.
     ((4,), {}, 0), ((61,), {}, 0),
     # Two within a minute are a relation where neither writes a number; two numbers nobody knows meet so by chance.
     ((40, 50), {}, 0), ((40, 50), {"ours": "", "theirs": ""}, 4), ((40, 50, 500), {"ours": "", "theirs": ""}, 4), ((40, 500), {}, 0), ((3,), {"names": ("欧阳戊己", "")}, 0),
-], ids=["same-second", "three-seconds", "nobody-named", "one-number", "receipt-first", "four-seconds", "over-a-minute", "two-numbers", "two", "two-and-one-further-off", "two-too-far", "somebody-else"])
+], ids=["same-second", "three-seconds", "nobody-named", "one-number", "one-number-nine-seconds", "one-number-eleven", "receipt-first", "four-seconds", "over-a-minute", "two-numbers", "two", "two-and-one-further-off", "two-too-far", "somebody-else"])
 def test_books_with_nothing_but_an_amount_and_a_time_in_common(client, make_case, gaps, more, rows):
     cid = _case(client, make_case, *_strangers(*gaps, **more))
     assert _rules(cid) == [] and _waiting(cid) == rows and {group["score_same"] for group in _open(cid)} <= {50}
