@@ -5502,9 +5502,7 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
             sys.modules[__name__], row, candidates, previous or bound.get("page_before"))
             or table_unseen_headings.names_the_day_above(sys.modules[__name__], row)):
         return "note"
-    if (table_structure_reading.payment_time_first() and _says_nothing(row)
-            # The bank's answer in its own column closes its row by itself, and is read beside the payments about it.
-            and not any(_text(_value(row, item)).strip() for item in candidates.get("feedback_reason", ()))):
+    if table_structure_reading.payment_time_first() and _says_nothing(row):
         return "note"
     found = _closing_note(row)
     if table_structure_reading.expanded_headings() and table_unseen_headings.english_total(sys.modules[__name__], row):
