@@ -25,7 +25,9 @@ The very clock, exactly one day apart (``_next_day``)  one payment where a long 
                                                        and no balance in common: asked where each file covers both days
 More than one day apart (``_far_apart``)               both count, and are asked, where each file lists the payment once
                                                        and both write one long or issued number with one balance, or, each
-                                                       covering both days, that number alone or one balance at one clock
+                                                       covering both days, that number alone or one balance.
+                                                       So are the first and the last of a run of nights that one file
+                                                       dates a day later throughout: one question for the run
 One clock, and only one of them writes an offset       one payment where the bank's number or the balance proves it;
 (``_one_clock``)                                       else both count, and are asked
 =====================================================  ================================================================
@@ -43,6 +45,7 @@ payment: ``case_reversals`` finds which one it takes back, or asks. The same hol
 own number, which prove it there, and for any wording of either beside the balance that stood before the payment. Any other wording (冲正后重发, 冲正业务手续费, 冲账 alone) stands on payments as well and stays
 asked, and so does a pair where another earlier row may be the payment (``_taken_back``)."""
 import re
+from bisect import bisect_right
 from collections import defaultdict, deque
 from datetime import time, timedelta
 from functools import lru_cache
@@ -63,6 +66,8 @@ CLOSE = timedelta(minutes=15)
 WEIGHED, ORDERED = 200, 250_000
 # The digits of a number that two rows more than a day apart may be asked by (ruling of 2027-01-02).
 FAR_DIGITS = 6
+# Rows more than a day later that are weighed against each row.
+FAR_WEIGHED = 20
 
 NUMBER, BALANCE, TIME = "number", "balance", "time"
 BOTH = "number and balance"
@@ -157,7 +162,7 @@ def _day_legs(case_id):
 
 def _far_legs(case_id):
     """``(rows, {id: files})``: the flows with another of their book, side, amount and currency more than a day before or after
-    that bears their number, or their balance at their clock."""
+    that bears their number or their balance."""
     from .same_side_pairs import _book, _spelled, _standing_flows
     legs = db.q_raw(f"""
             with members as (select member,ledger from standing_ledger_identities where case_id=?
@@ -177,7 +182,7 @@ def _far_legs(case_id):
                 window same as (partition by book,currency,paid,amount,number)
                 qualify max(moment) over same-min(moment) over same>interval 1 day
               union select id from legs where balance<>0
-                window same as (partition by book,currency,paid,amount,balance,moment::time)
+                window same as (partition by book,currency,paid,amount,balance)
                 qualify max(moment) over same-min(moment) over same>interval 1 day
             ), filed as materialized ({_FILES})
             select l.*,f.files from legs l join (select id,list(file order by file) files from filed group by id) f on f.id=l.id""",
@@ -385,11 +390,12 @@ class _Books:
             self.numbered[row["own"], row["paid"], import_posting_overlap.stated_trade_no({"trade_no": row["number"]})].add(row["moment"])
         # In each file by itself: the other file writes the same number at another time.
         # ``single``: the long numbers a file writes once, whether or not they follow the time there.
-        self.issued, self.single = {}, {}
+        self.issued, self.single, self.stands = {}, {}, {}
         for place, listed in lists.items():
             stands = defaultdict(int)
             for _, _, number in listed:
                 stands[number] += 1
+            self.stands[place] = stands
             self.issued[place] = {number for number in account_identity.issued_numbers(listed) if stands[number] == 1}
             self.single[place] = {number for number, count in stands.items()
                                   if count == 1 and _long(number)}
@@ -403,6 +409,10 @@ class _Books:
     def alone(self, row, files):
         """Whether the row bears a long number that a file of it writes once."""
         return any(row["number"] in self.single.get((row["own"], file), ()) for file in files[row["id"]])
+
+    def once(self, row, files):
+        """Whether the row bears a number that a file of it writes once, however short."""
+        return any(self.stands.get((row["own"], file), {}).get(row["number"]) == 1 for file in files[row["id"]])
 
     def moving(self, row, files):
         return any((row["own"], file) in self.moves for file in files[row["id"]])
@@ -467,36 +477,46 @@ def _tell(one, other, books, files):
 
 
 def _far_apart(slot, books):
-    """``_matched`` for rows more than a day apart: nothing proves them one, and nobody is told that they may be."""
-    files, met, chosen, alike = slot.files, set(), [], defaultdict(list)
+    """``_matched`` for rows more than a day apart: nothing proves them one, so each is asked beside the nearest it may be."""
+    files, found, alike, nights = slot.files, {}, defaultdict(list), {(row["moment"], row["balance"]) for row in slot.rows}
+    places = {file for row in slot.rows for file in files[row["id"]]}
+
+    def nightly(one, other):
+        """Whether a payment of this balance stands at this clock on every day between: one file dates the whole run a day later,
+        so that of each night but the first and the last both files have a row."""
+        return one["balance"] and not _clockless(one) and one["moment"].time() == other["moment"].time() and all(
+            (one["moment"] + day * timedelta(days=1), one["balance"]) in nights for day in range(1, (other["moment"] - one["moment"]).days))
+
     for row in slot.rows:
-        digits = re.sub(r"\D", "", row["number"]).lstrip("0")
-        if len(digits) >= FAR_DIGITS and (not row["counter"] or books.alone(row, files)):
+        if places <= files[row["id"]] | slot.twins[row["id"]]:
+            continue  # Every file has it.
+        if len(re.sub(r"\D", "", row["number"]).lstrip("0")) >= FAR_DIGITS and (not row["counter"] or books.once(row, files)):
             alike[NUMBER, row["number"].lstrip("0")].append(row)
-        if row["balance"] and books.moving(row, files) and not _clockless(row):
-            alike[BALANCE, row["balance"], row["moment"].time()].append(row)
-    for (kind, *_), listed in sorted(alike.items(), key=lambda item: item[0][0] != NUMBER):
-        for at, one in enumerate(listed):
-            weighed = 0
-            for other in islice(listed, at + 1, None):
-                if other["moment"] - one["moment"] <= WITHIN:
-                    continue
-                weighed += 1
-                if weighed > WEIGHED:
-                    break
+        if row["balance"] and books.moving(row, files):
+            alike[BALANCE, row["balance"]].append(row)
+    for (kind, _), listed in alike.items():
+        moments = [row["moment"] for row in listed]
+        for one in listed:
+            start = bisect_right(moments, one["moment"] + WITHIN)
+            # The nearest first; of rows that come back again and again a few are enough.
+            for other in islice((other for other in islice(listed, start, start + WEIGHED) if slot.loose(one, other)), FAR_WEIGHED):
                 balances = [row["balance"] if books.moving(row, files) else None for row in (one, other)]
                 even = None not in balances and balances[0] == balances[1] != 0
-                if (any((row["id"], file) in met for row, beside in ((one, other), (other, one)) for file in files[beside["id"]])
-                        or not slot.loose(one, other) or None not in balances and not even
+                if ((one["id"], other["id"]) in found or None not in balances and not even
                         or kind == BALANCE and one["number"] and other["number"] and one["number"].lstrip("0") != other["number"].lstrip("0")
                         and (all(books.alone(row, files) for row in (one, other)) or not _counted(one, other))
-                        or not (kind == NUMBER and even) and not books.both_days(one, other, files)
+                        or not (kind == NUMBER and even) and not books.both_days(one, other, files) and not (even and nightly(one, other))
                         or _vouched_apart(one, other) or _party((one["other"], one["called"]), (other["other"], other["called"])) == "apart"
                         or _taken_back(slot, books, one, other)):
                     continue
-                met.update((row["id"], file) for row, beside in ((one, other), (other, one)) for file in files[beside["id"]])
-                chosen.append((one, other, kind, False))
-                break
+                found[one["id"], other["id"]] = one, other, BOTH if kind == NUMBER and even else kind
+    rank, met, chosen = {BOTH: 0, NUMBER: 1, BALANCE: 2}, set(), []
+    for one, other, kind in sorted(found.values(), key=lambda entry: (rank[entry[2]], entry[1]["moment"] - entry[0]["moment"],
+                                                                      entry[0]["moment"], entry[0]["id"], entry[1]["id"])):
+        ends = {(row["id"], file) for row, beside in ((one, other), (other, one)) for file in files[beside["id"]]}
+        if met.isdisjoint(ends):
+            met.update(ends)
+            chosen.append((one, other, kind, False))
     return chosen
 
 
@@ -721,19 +741,19 @@ def _paired(case_id, legs, files, bank, days=False, far=False):
 def own_prints(case_id):
     """``(pairs, rows)``: the pairs of two files that name one counterparty. Such a row is no print of a payment to another one."""
     from .same_side_pairs import _rows
-    near = {pair[:2] for pair in pairs(case_id) if pair.named}
+    near = {pair[:2] for pair in pairs(case_id) if pair.named and pair.apart <= WITHIN}
     return near, _rows(case_id, {flow_id for pair in near for flow_id in pair}) if near else {}
 
 
 def compared(case_id, bank=None):
-    """``(full, partial, rows)`` for ``same_side_pairs._groups``: one payment by rule, and what is asked. Rows of sources
+    """``(full, {partial: the time between}, rows)`` for ``same_side_pairs._groups``: one payment by rule, and what is asked. Rows of sources
     that keep their own rules, that bear a verified voucher or belong to a confirmed event stay as they are."""
     from .same_side_pairs import _confirmed, _numbers_differ, _rows
     if not (near := pairs(case_id, bank)):
-        return set(), set(), {}
+        return set(), {}, {}
     flows = {flow_id for pair in near for flow_id in pair[:2]}
     rows, confirmed = _rows(case_id, flows), _confirmed(case_id, flows)
-    full, partial = set(), set()
+    full, partial = set(), {}
     for pair in near:
         ends = pair[:2]
         if confirmed.intersection(ends) or any(not rows.get(flow_id) or any(not row["kind"] or row["verified"] for row in rows[flow_id])
@@ -745,5 +765,8 @@ def compared(case_id, bank=None):
         differ = _numbers_differ(*both, counted=pair.counted)
         if differ and pair.kind == TIME:
             continue
-        (full if pair.one and not differ else partial).add(ends)
-    return full, partial, {flow_id: rows[flow_id] for pair in full | partial for flow_id in pair}
+        if pair.one and not differ:
+            full.add(ends)
+        else:
+            partial[ends] = min(pair.apart, partial.get(ends, pair.apart))
+    return full, partial, {flow_id: rows[flow_id] for pair in full | partial.keys() for flow_id in pair}

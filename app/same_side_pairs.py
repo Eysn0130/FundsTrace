@@ -2760,7 +2760,9 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
     torn, torn_rows = _number_or_party(case_id)
     stood, stood_rows = _beside_a_still_balance(case_id, bank)
     torn, torn_rows = torn | stood, {**stood_rows, **torn_rows}
-    asked, found = asked | torn - once, {**torn_rows, **found}
+    # A payment written more than a day later is asked last: the print of the same day or the next is the nearer one.
+    far = {pair: apart for pair, apart in asked.items() if apart > near_times.WITHIN}
+    asked, found = asked.keys() | torn - once, {**torn_rows, **found}
     if not found:
         return set(), set(), {}
     beside, joined = defaultdict(set), _Classes()
@@ -2788,7 +2790,7 @@ def _nearly_timed(case_id, groups, one_payment, linked, rows, bank):
                     beside[one] |= places
     order = {flow_id: _stable(stated) for flow_id, stated in found.items()}
     full, partial = set(), set()
-    for pair in sorted(once | asked, key=lambda pair: (pair not in once, sorted((order[flow_id], flow_id) for flow_id in pair))):
+    for pair in sorted(once | asked, key=lambda pair: (pair not in once, pair in far, far.get(pair, near_times.WITHIN), sorted((order[flow_id], flow_id) for flow_id in pair))):
         left, right = pair
         if not (beside[left].isdisjoint(_files(found, [right])) and beside[right].isdisjoint(_files(found, [left]))
                 and (left in leg_of and leg_of[left] == leg_of.get(right) or joined.find(left) != joined.find(right)

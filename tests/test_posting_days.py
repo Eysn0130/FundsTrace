@@ -316,14 +316,14 @@ def test_two_payments_one_file_lists_two_days_apart_stay_two_beside_one_dated_be
     assert shown == {"at_": at} and [item["fact"] for item in source_ledger.open_questions(case)] == [str(asked["flow_id"])]
 
 
-def _week(day, number="2024S000000777", back=False):
+def _week(day, number="2024S000000777", back=False, clock="12:00:00"):
     """Fourteen payments of March and one of 44.40 dated on ``day``; its true day is the 22nd. ``back``: 44.40 came in on the 24th."""
     ordinary = [(_at(1 + 2 * n, f"09:{7 * n % 60:02d}:11"), Decimal(f"{100 + 7 * n}.37"), "进" if n % 3 == 0 else "出") for n in range(14) if 1 + 2 * n not in (23, 25)]
     asked, held, rows = (_at(22, "12:00:00"), Decimal("44.40"), "出"), Decimal("50000.00"), []
     returned = [(_at(24, "12:00:00"), Decimal("44.40"), "进")] if back else []
     for place, (at, amount, way) in enumerate(sorted([*ordinary, asked, *returned])):
         held += amount if way == "进" else -amount
-        rows.append((_at(day, "12:00:00") if (at, amount, way) == asked else at, amount, held, way, number if (at, amount, way) == asked else f"2024S{place:09d}"))
+        rows.append((_at(day, clock) if (at, amount, way) == asked else at, amount, held, way, number if (at, amount, way) == asked else f"2024S{place:09d}"))
     return rows
 
 
@@ -340,6 +340,71 @@ def test_two_files_that_date_a_payment_days_apart_count_both_and_are_asked(clien
     shown, waiting = _state(client, case)
     assert waiting == asked and [(at, amount) for at, amount in shown if amount == Decimal("44.40")] == [(_at(day, "12:00:00"), Decimal("44.40")) for day in (22, 25)]
     assert len(shown) == len(_week(22)) + 1
+
+
+@pytest.mark.parametrize("number", ["753018", "0"], ids=["six digits", "the balance alone"])
+def test_days_apart_at_another_clock_is_asked_too(client, make_case, number):
+    case = make_case("days apart, other clock")
+    for day, clock in ((22, "12:00:00"), (25, "09:30:00")):
+        _commit(client, case, preview(client, case, _book(CARD, _week(day, number, clock=clock))))
+    shown, waiting = _state(client, case)
+    assert waiting == 2 and len(shown) == len(_week(22)) + 1
+
+
+def _two_of_a_balance(first, second):
+    """Payments every other day, and 44.40 paid at ``first`` and ``second`` that leave one balance, without a number."""
+    day = lambda number: datetime(2024, 1, 1, 9, 7 * number % 60, 11) + 2 * number * DAY  # noqa: E731
+    given = [(day(number), Decimal(f"{100 + 7 * number}.37"), "进" if number % 3 == 0 else "出") for number in range(30)]
+    spent = sum((amount if way == "进" else -amount for at, amount, way in given if first < at < second), Decimal(0)) - Decimal("44.40")
+    given += [(first, Decimal("44.40"), "出"), (second, Decimal("44.40"), "出"), (first + 3 * DAY, abs(spent), "出" if spent > 0 else "进")]
+    held, rows = Decimal("50000.00"), []
+    for place, (at, amount, way) in enumerate(sorted(given)):
+        held += amount if way == "进" else -amount
+        rows.append((at, amount, held, way, "0" if at in (first, second) else f"2024S{place:09d}"))
+    assert len({row[2] for row in rows if row[1] == Decimal("44.40")}) == 1
+    return rows
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["as made", "turned"])
+@pytest.mark.parametrize("first,second,late,both,asked", [
+    ((1, 6), (2, 6), 3, False, [(2, 6), (2, 9)]), ((2, 6), (2, 20), 1, True, [(2, 20), (2, 21)])], ids=["the nearest of two", "the next day first"])
+def test_days_apart_the_nearest_row_is_asked(client, make_case, first, second, late, both, asked, order):
+    """One file lists the second payment ``late`` days later. ``both``: that file has the first payment too, the other lacks it."""
+    first, second = (datetime(2024, *day, 12) for day in (first, second))
+    rows = _two_of_a_balance(first, second)
+    moved = [(at + late * DAY if at == second else at, *rest) for at, *rest in rows]
+    files = ([row for row in rows if row[0] != first], moved) if both else (rows, [row for row in moved if row[0] != first])
+    case = make_case("the nearest")
+    for raw in [_book(CARD, listed) for listed in files][::order]:
+        _commit(client, case, preview(client, case, raw))
+    assert _count(client, case) == len(rows) + 1
+    found = db.q_raw("""select distinct f.trade_time at_ from same_side_group_members m join flows f on f.case_id=m.case_id and f.id=m.flow_id
+        where m.case_id=? order by 1""", [case])
+    assert [(row["at_"].month, row["at_"].day) for row in found] == asked
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["as made", "turned"])
+@pytest.mark.parametrize("nights", [2, 9])
+@pytest.mark.parametrize("ends", [False, True], ids=["inside both files", "up to the end of one file"])
+def test_equal_nights_that_one_file_dates_a_day_later_are_asked_in_one_question(client, make_case, nights, ends, order):
+    """Without a number, each leaving one balance: of every night but the first and the last both files have a row of one second."""
+    first, held, rows = _at(10, "22:10:00"), Decimal("900.00"), []
+    given = [(_at(1, "09:00:00"), Decimal("5.00"), "出"), (_at(3, "09:00:00"), Decimal("7.00"), "出")]
+    for night in range(nights):
+        given += [(first + night * DAY - timedelta(hours=9), Decimal("44.40"), "进"), (first + night * DAY, Decimal("44.40"), "出")]
+    given += [] if ends else [(first + (nights + 3) * DAY - timedelta(hours=9), Decimal("6.00"), "出")]
+    for place, (at, amount, way) in enumerate(given):
+        held += amount if way == "进" else -amount
+        rows.append((at, amount, held, way, "0" if at.hour == 22 else f"2024S{place:09d}"))
+    late = [(at + DAY if at.hour == 22 else at, *rest) for at, *rest in rows]
+    case = make_case("equal nights")
+    for raw in [_book(CARD, listed) for listed in (rows, late)][::order]:
+        _commit(client, case, preview(client, case, raw))
+    assert _count(client, case) == len(rows) + 1
+    [group] = same_side_pairs.undecided_groups(case)
+    found = db.q_raw("""select f.trade_time at_ from same_side_group_members m join flows f on f.case_id=m.case_id and f.id=m.flow_id
+        where m.case_id=? order by 1""", [case])
+    assert [row["at_"] for row in found] == [first, first + nights * DAY]
 
 
 def test_two_own_numbers_that_date_a_payment_days_apart_are_no_proved_book_and_stay_asked(client, make_case):
@@ -362,6 +427,7 @@ def test_payments_days_apart_that_both_files_list_are_two_and_nothing_is_asked(c
         _commit(client, case, preview(client, case, raw))
     shown, waiting = _state(client, case)
     assert waiting == 0 and len(shown) == len(rows)
+
 
 @pytest.mark.parametrize("clock", ["12:00:00", "22:10:00"])
 def test_one_payment_of_three_days_opens_no_question_about_the_nights_after_it(clock):
