@@ -3727,9 +3727,14 @@ def _failed(case_id, error):
 
 def _feed(case_id):
     """The comparison of the case ended. The 2+1 asked nothing about it meanwhile, whether or not anything changed: its
-    questions are listed anew. None of them runs, and one about a column of a new file goes on."""
-    from .services.decisions import queue as decision_queue
-    decision_queue.feed(case_id)
+    questions are listed anew. None of them runs, and one about a column of a new file goes on. An error here is not the
+    comparison's: it is recorded under its own name, and the worker goes on."""
+    from . import diagnostics
+    try:
+        from .services.decisions import queue as decision_queue
+        decision_queue.feed(case_id)
+    except Exception as error:  # noqa: BLE001 - the comparison has ended as it has
+        diagnostics.record("ledger_identity_notice_failed", error=error)
 
 
 def unread(case_id):
@@ -3749,7 +3754,9 @@ def unread(case_id):
         why = _why((rows[0]["recheck"] or "") if policy == POLICY else policy[len(_UNREAD):])
         with _guard:
             # One that broke off waits again once a start or the user has it tried: what is stored stands until that ends.
-            return "pending" if why and (case_id in _pending or case_id == _active) else why or None
+            # A queued one that its writer has tried meanwhile is not tried again (``_work``).
+            waits = case_id == _active or case_id in _pending and case_id not in _tried
+            return "pending" if why and waits else why or None
     return "pending" if db.q_raw("select 1 from flows where case_id=? limit 1", [case_id]) else None
 
 
