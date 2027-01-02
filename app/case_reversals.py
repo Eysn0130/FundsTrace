@@ -1811,8 +1811,8 @@ def _borne_again(case_id, kept):
 
 
 def _tell_borne(case_id, books):
-    """How many postings of the whole case bear the number of each row whose words leave a reversal open (``borne_by``)."""
-    asked = [fact for facts in books.values() for fact in facts if (fact.get("uncertain_word") or fact["offset"]) and not sign.placeholder_number(fact["number"])]
+    """How many postings of the whole case bear the number of each row whose words leave a reversal open, or that names a party of its own (``borne_by``)."""
+    asked = [fact for facts in books.values() for fact in facts if (fact.get("uncertain_word") or fact["offset"] or fact["reversal"] and sign._plain_party(fact)) and not sign.placeholder_number(fact["number"])]
     if not asked:
         return
     borne = {row["number"]: row["n"] for row in db.q_raw("""select trade_no number,count(distinct coalesce(s.kept_id,f.id)) n from flows f

@@ -2278,7 +2278,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
     of a party plainly written otherwise: the whole case settles that one (``returned_past``). ``rivals`` receives {(path, row) of a payment that counts: the row of
     the reversal it may belong to}: of several equal payments the nearest is taken, and where neither a number
     nor the balance names it another of the week may as well be the one (2026-12-27)."""
-    found, taken, apart_from, returned_by = {}, set(taken), {}, {}
+    found, taken, apart_from, returned_by, by_case = {}, set(taken), {}, {}, set()
     books, copies = defaultdict(list), defaultdict(list)
     for fact in facts:
         if _pairable(fact):
@@ -2309,7 +2309,7 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         prove it. Neither holds where they say nothing there and one payment alone fits (``lone``). A 冲账 and a row a
         mark calls reversed are never told ``strange``: what ties those to a payment is asked for elsewhere. In the
         reversal's own file a short number may be the row's in its table, which no posting keeps: its table was asked."""
-        if _of_another(original, back):
+        if _of_another(original, back, ledgers):
             return True
         named = back.get("original_number") or ""
         if named.startswith(OWN_ROW) or not original["number"] and 0 < len(_bare_number(named)) <= 6 and not (
@@ -2829,10 +2829,12 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         original = min((other for other in copies[_book(original), _says(original), _printed(original)]
                         if (other["path"], other["row"]) not in taken and other is not back),
                        key=lambda other: abs(other["row"] - back["row"]))
-        if _of_another(original, back):
+        if _of_another(original, back, ledgers):
             apart_from[back["path"], back["row"]] = original["row"]
             taken.add((back["path"], back["row"]))
             return
+        if _by_number_alone(original, back):
+            by_case.add((back["path"], back["row"]))
         if not back.get("reversal") and not back.get("uncertain_word") and _read_now(back) and not ledgers.returned(original, back):
             # 冲账 alone is no evidence: without the balance only one issued number on these two postings of the whole case is.
             bearers = {_printed(by_line[back["path"], row]) for row in ledgers.bearing.get((back["path"], back["number"]), ())
@@ -2920,6 +2922,8 @@ def _reversal_pairs(facts, ledgers, taken=(), doubts=None, rivals=None):
         _of_one_group(rows, found, taken, ledgers)
     # Plainly two parties, or a pair about such a one, tied by the balance alone: another file may hold a payment to the party named, so only the
     # whole case takes it back (case_reversals, whose facts tell ``strange``). One file names the row and asks.
+    # So with a pair that only the number of both ties, where the payment names nobody (``_by_number_alone``): another file may show a third row under it.
+    loose.update({key: found[key] for key in by_case if key in found and "borne_by" not in by_line[key]})
     for key, row in loose.items():
         del found[key], found[key[0], row]
     if doubts is not None:
@@ -2990,7 +2994,7 @@ def evidence_first(facts, others=()):
         if (original is None or not any(fact is original for fact in facts) or not _pairable(original) or _says(original)
                 or original.get("uncertain_word") or original.get("doubt") or original.get("kept")
                 or _book(original) != _book(back) or original["amount"] != back["amount"]
-                or not _one_party(original, back) or _of_another(original, back) or original.get("midnight") or back.get("midnight")
+                or not _one_party(original, back) or _of_another(original, back) or "borne_by" not in back and _by_number_alone(original, back) or original.get("midnight") or back.get("midnight")
                 or not original["time"] < back["time"]):
             return False
         if _days(original, back) > 1 and any(
@@ -4119,11 +4123,13 @@ def _plain_party(fact):
     return bool(_CARD.fullmatch(number))
 
 
-def _of_another(original, back):
+def _of_another(original, back, ledgers=None):
     """Whether a reversal names a party of its own who is not the one of the payment, or whom the payment does not name
     (rulings of 2027-01-02): it never takes that payment back, whatever its word and however the balances run, for an equal amount paid right
     after a receipt always restores the balance. Only the payment's own number, named in the text or borne by a written reversal, says
-    that it does all the same; two parties plainly two, not even the number both bear."""
+    that it does all the same; of two parties plainly two, not even the number both bear. A number so borne is one the bank issued,
+    and stands on these two rows alone in the file and in the case: a batch or a counter of the day names no payment. ``ledgers`` is
+    left out where the caller has counted them."""
     if not _plain_party(back) or not _read_now(back):
         return False
     if named := back.get("original_number"):
@@ -4133,7 +4139,21 @@ def _of_another(original, back):
         return not _may_be_one(original, back)
     if original.get("counter") and _party_text(original["counter"]) == _party_text(back.get("counter")):
         return False
-    return not (back.get("reversal") and _one_number(original, back))
+    if not back.get("reversal") or not _one_number(original, back) or not issued_alone(back["number"]) or back.get("borne_by", 2) > 2 or (
+            re.sub(r"\D", "", back["number"]) in {(fact["time"] or "")[:10].replace("-", "") for fact in (original, back)}):
+        return True
+    if ledgers is None:
+        return False
+    bearing = ledgers.under((back["path"], back["number"]))
+    if "strange" in back:  # The whole case, where one posting stands on a row of each of its prints.
+        return len({(_says(fact), *_printed(fact)) for fact in bearing}) > 2
+    return len({fact["row"] for fact in bearing} | ledgers.bearing.get((back["path"], back["number"]), set())) > 2
+
+
+def _by_number_alone(original, back):
+    """Whether nothing but the number both bear lets a reversal that names a party take this payment back. A third posting under it
+    anywhere ends that, so only the whole case decides it, where ``borne_by`` counts them."""
+    return not back.get("original_number") and _of_another(original, {**back, "number": ""})
 
 
 def _same_party(first, second):
@@ -4382,7 +4402,8 @@ def _settle_unprinted(facts, ledgers, taken):
                   if (fact["path"], fact["row"]) not in used and ledgers.moment(fact) <= ledgers.moment(back) and _days(fact, back) <= ADJACENT_DAYS]
         if before and not _says(back):
             unread[back["path"], back["row"]] = max(before, key=ledgers.order)["row"]
-        fitting = [fact for fact in before if _one_party(fact, back) and not _of_another(fact, back) and not (number and not number.startswith(OWN_ROW) and _another_number(number, fact["number"]))]
+        fitting = [fact for fact in before if _one_party(fact, back) and not _of_another(fact, back, ledgers)
+                   and ("borne_by" in back or not _by_number_alone(fact, back)) and not (number and not number.startswith(OWN_ROW) and _another_number(number, fact["number"]))]
         if fitting:
             # A 冲正 takes back the equal posting of the other way that stands nearer, as one of a receipt.
             last = max(map(ledgers.place, fitting))

@@ -130,3 +130,26 @@ def test_a_cancelled_order_of_another_person_never_takes_back_a_receipt(client, 
     assert {"41120001", "41120003", "41120004"} <= numbers and numbers & {"41120002", "31120002"}
     asked = db.q_raw("select details_json from import_records where case_id=? and contains(details_json,'41120003') and contains(details_json,'possible_reversal_reason')", [case])
     assert asked
+
+
+def _named_by_number(number, batch=0, clearing=False):
+    party = "10000000000000033,待清算网银资金" if clearing else ","
+    lines = [f",100000000022,2024-03-05 09:00:00,700.00,10700.00,进,6222000000000000789,李测试,收款,人民币,成功,41120001",
+             *(f",100000000022,2024-03-06 09:0{at}:00,{at + 1}.00,{10700 - sum(range(1, at + 2))}.00,出,6222000000000000789,李测试,货款,人民币,成功,{number}" for at in range(batch))]
+    left = 10700 - sum(range(1, batch + 1))
+    return lines, [f",100000000022,2024-03-07 09:00:00,300.00,{left - 300}.00,出,{party},货款,人民币,成功,{number}",
+                   f",100000000022,2024-03-07 09:30:00,300.00,{left}.00,进,6222000000000000456,张测试,冲正,人民币,成功,{number}",
+                   f",100000000022,2024-03-09 10:00:00,100.00,{left - 100}.00,出,6222000000000000789,李测试,手续费,人民币,成功,41120004"]
+
+
+@pytest.mark.parametrize("clearing", (False, True))
+@pytest.mark.parametrize("number,batch,leaves", (("K20240307118", 0, True), ("K20240307118", 2, False), ("7001", 0, False), ("20240307", 0, False)))
+@pytest.mark.parametrize("files", ("one", "batch apart", "batch first"))
+def test_only_a_number_of_these_two_ties_a_payment_of_nobody_to_another_party(client, make_case, number, batch, leaves, clearing, files):
+    """A batch or a counter of the day names no payment, and its other rows may stand in another file."""
+    before, pair = _named_by_number(number, batch, clearing)
+    case = make_case()
+    for lines in {"one": [[*before, *pair]], "batch apart": [[before[0], *pair], before], "batch first": [before, [before[0], *pair]]}[files]:
+        _commit(client, case, preview(client, case, "\n".join([CANCELLED_HEADINGS, *lines, ""]).encode()))
+    counted = db.q_raw("select count(*) n from effective_flows where case_id=? and amount=300", [case])[0]["n"]
+    assert counted == (0 if leaves else 2)
