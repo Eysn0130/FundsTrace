@@ -1180,7 +1180,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     _write(case_id, written)
     found = alike + found
     peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
-    numbered, ends = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
+    numbered, ends, proved = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
     from . import mirror_named
@@ -1193,7 +1193,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked, released)
     # And what else two books may have between them, so that none of it is counted twice in silence.
     from . import mirror_couples
-    more = mirror_couples.read(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), apart)
+    more = mirror_couples.read(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), apart, proved)
     # A record that may belong to several books is open between all of them, so its one partner's book says nothing of it.
     books = defaultdict(set)
     for payer, payee in more:
