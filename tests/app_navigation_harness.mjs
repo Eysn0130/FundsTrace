@@ -1043,3 +1043,41 @@ test('the early script keeps the last rail page clicked, hands it over once and 
   assert.equal(window.FundsEarlyNavigation.take(), 'cases');
   assert.equal(listeners.has('click'), false); assert.equal(window.FundsEarlyNavigation.take(), null);
 });
+
+test('an answer on the canvas makes the analysis read the case again, once', async () => {
+  const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+  const cut = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const h = harness(), c = h.sandbox, state = h.state;
+  await h.element('pathsLink').fire('click');
+  await h.analysis.fire('load');
+  await h.ready('analysis-synthetic-1', h.analysis);
+  h.navigation.show('cases'); await h.ready(); h.navigation.show('home');
+  let revision = 'r1';
+  Object.assign(c, { api: async () => ({ analysis_revision: revision }), updateHeader() {}, rejectedScreenRead() {},
+    refreshChangedScreen: async () => true, doSearch: async () => {}, document: { ...c.document } });
+  state.lastGraph = { analysis_revision: 'r1' }; state.search = { page: 1 };
+  vm.runInContext(cut('async function refreshStats()', 'function updateHeader('), c);
+  vm.runInContext(cut('async function refreshMirrorRows(', '// Graph and row counts belong'), c);
+  const told = target => h.posts.filter(item => item.target === target && item.message.type === 'data-changed').length;
+  const answered = async next => {
+    revision = next; state.lastGraph = { analysis_revision: next };
+    await c.refreshMirrorRows(c.caseContext());
+  };
+  await c.refreshStats();
+  assert.deepEqual([told('analysis'), told('workspace')], [0, 0], 'opening a case changes nothing');
+  await answered('r2');
+  assert.deepEqual([told('analysis'), told('workspace')], [1, 1]);
+  const context = h.posts.filter(item => item.target === 'analysis' && item.message.type === 'context').at(-1).message;
+  assert.equal(context.revision, 1, 'the finished run becomes a snapshot of earlier data');
+  await c.refreshStats();
+  assert.equal(told('analysis'), 1, 'the same data is not announced again');
+  await answered('r1');
+  assert.equal(told('analysis'), 2, 'taking the answer back counts as well');
+  // An import or a withdrawal says so itself before the canvas is read again.
+  h.freshRead(() => answered('r3'));
+  await h.navigation.dataChanged();
+  assert.equal(told('analysis'), 3);
+  state.caseId = 2; state.caseGeneration++;
+  await answered('r4');
+  assert.equal(told('analysis'), 3, 'another case is opened, not changed');
+});

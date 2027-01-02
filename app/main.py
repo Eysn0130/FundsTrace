@@ -3657,6 +3657,22 @@ def _certainty_cells(certainty, currency):
     return dict(zip(_CERTAINTY_COLUMNS, (sure["count"], sure["amount"], waiting["count"], waiting["amount"])))
 
 
+def _certainty_text(certainty, currencies):
+    """「资金统计」's certain and open parts in one line, from the same cells."""
+    if certainty["confirmed"] is None:
+        return "比对未完成"
+    return "；".join("{}：已确认 {} 笔 {}，待认定 {} 笔 {}".format(currency or "币种待定", *_certainty_cells(certainty, currency).values())
+                    for currency in currencies) or "没有交易"
+
+
+def _corroboration_text(funds):
+    """What both books of a payment prove. A payment only one book reports counts all the same, so this is no second total."""
+    ranges = "；".join(f"{item['currency'] or '币种待定'} " + (item["lower"] if item["lower"] == item["upper"] else f"{item['lower']} 至 {item['upper'] or '未确定'}")
+                      for item in funds["totals"])
+    return (f"原始记录能互相证明为同一事件的有 {funds['confirmed_event_count']} 笔，其余 {funds['unresolved_observation_count']} 条只凭来源记录计入。"
+            f"只按互证的事件计，金额为 {ranges or '0.00'}；这是另一种证据范围，不改变上面的已确认与待认定。")
+
+
 def _tracked_export_data(case_id, canvas_id):
     rows = db.q_raw("""
         select f.case_id, f.self_account, f.balance, f.trade_time, f.trade_time_utc, f.trade_time_original, f.trade_time_offset, f.trade_no, f.payer_name, f.payer_account, f.payer_bank,
@@ -3709,7 +3725,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         cols["undecided"] = "同笔认定"
     if any(row.get("fact_pair_pending") for row in rows):
         rows = [{**row,
-                 "pending_note": "来源记录金额；经济事件结论见分析修订的统一资金投影" if row.get("fact_pair_pending") else ""}
+                 "pending_note": "来源记录金额；两侧互证情况见分析修订" if row.get("fact_pair_pending") else ""}
                 for row in rows]
         cols["pending_note"] = "资金关联说明"
     if current_resolution:
@@ -3814,8 +3830,10 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("分析修订", snapshot["analysis_revision"]),
                 ("金额含义", "有效交易按已确认事件计一次；来源记账保留原值和标注方向，不直接相加认定资金总额。零额贡献为零；只有完整抵销依据才认定已匹配抵销。客观余额差不是跨账户资金流量或本金。"),
                 ("事件统计范围", "当前画布选择中的有效交易进入资金统计；来源记账另列，原始账簿观察完整保留各自金额和余额。"),
-                ("统一资金投影", json.dumps(snapshot.get("funds"), ensure_ascii=False)),
-                ("事件证据", json.dumps(events, ensure_ascii=False) if events else "无可确认事件作用域"),
+                ("已确认与待认定", _certainty_text(snapshot["certainty"], [item["currency"] for item in snapshot["transactions"]])),
+                ("两侧互证范围", _corroboration_text(snapshot["funds"])),
+                ("事件证据", f"已关联事件 {events['confirmed_events']} 个，涉及原记录 {events['confirmed_entries']} 条；互相矛盾 {events['conflict_entries']} 条。" if events
+                 else "无可确认事件作用域"),
             ], columns=["项目", "说明"]).pipe(w.add, "分析修订")
         if coverage is not None:
             pd.DataFrame([
@@ -3824,7 +3842,8 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 *((name, coverage[key]) for name, key in (("未导入的文件数", "unread_files"), ("未导入的工作表数", "unread_sheets")) if coverage.get(key)),
                 ("资金效果未确定记录数", coverage["unresolved_records"] - coverage.get("unread_file_records", 0)),
                 ("非资金事件记录数", coverage["non_monetary_records"]),
-                ("已匹配冲正撤销事件数", coverage.get("cancelled_records", 0)),
+                ("已匹配冲正撤销记录数", coverage.get("cancelled_records", 0)),
+                ("来源标记未成功的记录数", coverage.get("failed_records", 0)),
                 ("保留原始流水中退出分析的笔数", coverage.get("excluded_flows", 0)),
                 ("已导入来源资金语义是否完整", "是" if coverage["financial_interpretation_complete"] else "否"),
                 ("未确定记录", "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。"),
@@ -3957,7 +3976,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             **certain(n),
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
-            "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见分析修订的统一资金投影；收支合计不代表本金。",
+            "备注": note + "；来源记录合计，确认同笔计一次；两侧互证情况见分析修订；收支合计不代表本金。",
         })
     for account, seen in sorted(located.items()):
         if account in noted:

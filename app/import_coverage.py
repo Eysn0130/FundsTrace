@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from . import db, table_import, table_archive, table_cancellation_links
+from . import db, table_amount_sign, table_import, table_archive, table_cancellation_links, table_status
 
 
 def _table_cancellation_conflicts(case_id):
@@ -129,6 +129,14 @@ def _header_resolution_pairs(case_id):
 
 
 _SHEET = r"regexp_matches(m.member_path,'(^|/)worksheets/[0-9]{4}$')"
+
+
+# Why a row that is a statement's own is no payment to count. ``cancelled`` stays what a cancellation proof wrote.
+_LEFT_OUT = f"""case when r.disposition='non_transaction' and r.reason_code='{table_amount_sign.PAIRED}'
+                  or x.record_no is not null and r.disposition in ('imported','duplicate') then 'taken_back'
+                when r.disposition='non_transaction' and r.reason_code='failed_transaction' then 'failed'
+                when r.disposition='non_transaction' and r.reason_code in ('{table_status.LIMIT_CHANGE}','{table_status.INSTRUCTION}') then 'non_monetary'
+                else r.disposition end"""
 
 
 def _unread(records, attachment):
@@ -419,7 +427,7 @@ def import_coverage(case_id, *, known_excluded=None):
               from import_records r semi join sources s on s.source_id=r.source_id
               where r.case_id=? and r.disposition='unresolved'
             ), source_classifications as (
-              select p.place,r.source_row,r.record_no,r.source_id,r.disposition,s.standing,
+              select p.place,r.source_row,r.record_no,r.source_id,{_LEFT_OUT} disposition,s.standing,
                 {_unread('r', 'p.attachment')} as unread,
                 case when s.parser_version in ('funds-trace-bank-feedback-v1',
                                                   'funds-trace-bank-feedback-v2',
@@ -442,6 +450,7 @@ def import_coverage(case_id, *, known_excluded=None):
               join sources s on s.source_id=r.source_id
               join places p on p.source_id=r.source_id and p.member_path=r.member_path
               left join unresolved u on u.source_id=r.source_id and u.record_no=r.record_no
+              left join case_reversals x on x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no and x.paired
               where r.case_id=?
             ), classified as (
               select r.place,r.source_row,r.record_no,r.standing,r.unread,
@@ -471,7 +480,8 @@ def import_coverage(case_id, *, known_excluded=None):
                    count(*) filter (where not unsupported_rule and identity_conflict=0
                                           and disposition='non_monetary') non_monetary_records,
                    count(*) filter (where not unsupported_rule and identity_conflict=0
-                                          and disposition='cancelled') cancelled_records,
+                                          and disposition in ('cancelled','taken_back')) cancelled_records,
+                   count(*) filter (where not unsupported_rule and identity_conflict=0 and disposition='failed') failed_records,
                    count(*) filter (where unread=2) unread_file_records,
                    (select count(*) from missing where not sheet) unread_files,(select count(*) from missing where sheet) unread_sheets,
                    ? excluded_flows
@@ -480,7 +490,7 @@ def import_coverage(case_id, *, known_excluded=None):
               + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, table_import.ROLE_CONFLICT_BASIS,
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
               table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, excluded])[0]
-    from . import source_ledger, table_amount_sign
+    from . import source_ledger
     with db.read_lock():
         # Counted apart: beside the classified records, the projected flows of a large case exceed its budget.
         excluded = source_ledger.excluded_count(case_id) if known_excluded is None else known_excluded
@@ -505,6 +515,7 @@ def import_coverage(case_id, *, known_excluded=None):
             "unresolved_records": row["unresolved_records"],
             "non_monetary_records": row["non_monetary_records"],
             "cancelled_records": row["cancelled_records"], "excluded_flows": row["excluded_flows"],
+            **({"failed_records": row["failed_records"]} if row["failed_records"] else {}),
             # Files and sheets that were not read; a file kept as one unresolved record is among those too.
             **{key: row[key] for key in ("unread_files", "unread_sheets", "unread_file_records") if row[key]},
             "financial_interpretation_complete": row["unresolved_records"] == 0 and apart["event_conflicts"] == 0 and not apart["beside"]}
