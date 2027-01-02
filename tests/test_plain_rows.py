@@ -349,6 +349,27 @@ def test_remarks_that_read_the_same_only_when_joined(read, second, word, turned)
     read(rows, headers)
 
 
+@pytest.mark.parametrize("heading", ["入账时间", "记账时间", "处理时间", "时间", "交易时间2"])
+@pytest.mark.parametrize("day_alone", [True, False])
+def test_a_second_clock_beside_the_time(read, heading, day_alone):
+    """Whether the table's other clock is this payment's own is proved or counted over the whole table."""
+    rows = [[*row, row[TIME][11:] if at % 3 else "09:08:07"] for at, row in enumerate(ledger())]
+    for row in rows if day_alone else rows[60:80]:
+        row[TIME] = row[TIME][:10]
+    read(rows, [*HEADERS, heading])
+
+
+@pytest.mark.parametrize("heading", ["交易状态", "处理结果", "返回信息", "备注", "扩展字段"])
+@pytest.mark.parametrize("text", ["未入账", "拒付", "记账失败", "付款失败，款项退回", "第75行未入账", "本页交易均未入账", "以上交易均已入账", "不是失败", "R14"])
+def test_what_a_cell_says_of_the_posting(read, heading, text):
+    """The posting evidence reads the columns of outcomes in every row, filled in or not."""
+    rows = [[*row, "成功"] for row in ledger()]
+    for at in (70, 90, 91, 130):
+        rows[at][-1] = text
+    read(rows, [*HEADERS, heading])
+    read([*rows[:100], ["以上交易均未入账"], *rows[100:]], [*HEADERS, heading])
+
+
 @pytest.mark.parametrize("line", ["营业机构：花呗", "本流水由系统自动生成", "本明细仅供参考", "流水到此结束", "以上为全部明细", "合计"])
 def test_a_footer_before_the_heading_is_printed_again(read, line):
     rows = ledger(220)
