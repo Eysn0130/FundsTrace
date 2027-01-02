@@ -1024,7 +1024,29 @@ def _several(plan, groups, by_position, numbers):
         return (balance - change, -change) in moves and None not in (mine := numbers(one), theirs := numbers(other)) and (
             overlap._shared_relation(mine, theirs) == "distinct")
 
+    def once(pos):
+        """Whether the balances lead to this row: one printed before it, or within its time, is what stood before it. Then there is
+        room for one posting. At the head of a file, or behind a gap, nothing says how often the amount was paid."""
+        balance, change = moved(by_position[pos])
+        key, at = book(pos), str(by_position[pos]["trade_time"])
+        return bool(change) and balance - change in {*openings(key, at), *(left for _, left in moment(key, at)[0])}
+
+    told.once = once
     return told
+
+
+def _two_parties(one, other):
+    """Whether two rows name two holders on the other side: two accounts, and no one name beside both."""
+    facts = [{"own": row.get("self_account"), "counter": _party_account(row), "counter_name": row.get(("payee" if _own_side(row) == "payer" else "payer") + "_name")}
+             for row in (one, other)]
+    names = [sign._party_text(fact["counter_name"]) for fact in facts]
+    return bool(facts[0]["counter"] and facts[1]["counter"]) and not (names[0] and names[0] == names[1]) and not sign._may_be_one(*facts)
+
+
+def two_payees(row, peers):
+    """Whether a row asked beside others bears their transaction number and names another holder than each."""
+    number = overlap.stated_trade_no(row)
+    return bool(number) and all(overlap.stated_trade_no(peer) == number and _two_parties(row, peer) for peer in peers)
 
 
 def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, apart, by_balance, unproved, excluded):
@@ -1054,6 +1076,12 @@ def told_twice(case, plan, groups, by_position, records, numbers, taken, moved, 
                          and (reason == "posting" or _told(reason, numbers(pos), [numbers(peer)])) and not several(pos, peer, kept)
                          and all(posting_prints.agree(wrote[pos], wrote[at]) and _told(reason, numbers(pos), [numbers(at)]) for at in stands[peer])
                          and not apart(pos, peer) and not any(apart(pos, at) == "holder" for at in stands[peer])), None)
+            # Two payees under one number, and no balance before them that leaves room for one payment alone: both count, and are
+            # asked (ruling of 2027-01-02). A batch paid at the head of a file is no second print.
+            if peer is not None and reason == "posting" and _two_parties(by_position[pos], by_position[peer]) and not several.once(pos):
+                unproved[pos] = [peer]
+                kept.append(pos)
+                continue
             if peer is not None:
                 stands[peer].append(pos)
             if peer is None:

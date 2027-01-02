@@ -696,6 +696,7 @@ SHEET_QUESTION_REASON = "同一工作簿的另一张表有一行时间、金额�
 COLUMN_QUESTION_REASON = ("另一份材料有同一时间、同金额、同方向的一笔，两行某个含义未明的列写得不同，而两份材料另有共同行在该列写得一样："
                           "两行都计入，是否同一笔留待核对。")
 ROW_QUESTION_REASON = "同表另有一行时间、金额、方向和交易后余额都相同，没有编号能证明是同一笔还是两笔；本行照计"
+PARTY_QUESTION_REASON = "同表另有一行时间、金额、方向、交易流水号和交易后余额都相同，但对方不同，原件没有更早的余额能证明只付了一次；本行照计"
 PAGE_QUESTION_REASON = "重复表头下面开头的行与表头上面末尾的行逐格相同，几行合计为 0、可能只重印了其中几行，或余额没写、接不上，不能证明是换页重印还是又发生了一次；本行照计"
 # Counted among the answers to confirm (``upgrade_reread``).
 PAGE_ANSWER_REASON = "已认定与重复表头上面的那一行是两笔，照此各计；但交易后余额显示账户只变动过一次，像是换页重印，请再确认这项认定"
@@ -6530,7 +6531,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         details[NUMBER_QUESTION] = " ".join([
             *page_questions.get(pos, ()), *card_questions.get(pos, ()), *sheet_questions.get(pos, ()), *row_questions.get(pos, ()), *column_questions.get(pos, ()), *number_questions.get(pos, ())][:NUMBER_QUESTION_LIMIT])
         for text in [PAGE_QUESTION_REASON] * (pos in page_questions) + [CARD_QUESTION_REASON] * (pos in card_questions and pos not in moved) + [
-                SHEET_QUESTION_REASON] * (pos in sheet_questions) + [ROW_QUESTION_REASON] * (pos in row_questions) + [
+                SHEET_QUESTION_REASON] * (pos in sheet_questions) + [
+                    PARTY_QUESTION_REASON if import_reprints.two_payees(by_position[pos], [by_position[peer] for peer in unproved_rows[pos]]) else ROW_QUESTION_REASON] * (pos in row_questions) + [
                     COLUMN_QUESTION_REASON] * (pos in column_questions) + [NUMBER_QUESTION_REASON] * (pos in number_questions):
             if text not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + text).strip()

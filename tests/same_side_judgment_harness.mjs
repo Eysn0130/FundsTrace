@@ -7,6 +7,7 @@ import test from 'node:test';
 // The real same-side dot and 同侧 column code from static/app.js, with
 // synthetic graph data and pair pages. No server, browser or business data.
 const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
+const money = readFileSync(new URL('../static/money.js', import.meta.url), 'utf8');
 const slice = (from, to) => {
   const start = app.indexOf(from), end = app.indexOf(to, start);
   assert.ok(start >= 0 && end > start, `${from} not found`);
@@ -20,9 +21,11 @@ function harness() {
   const escape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const context = vm.createContext({ fmtTradeTime: row => row?.trade_time || '',
     edgeKey: m => m.source + '=>' + m.target, esc: escape, fmtCount: value => String(value),
-    moneyHtml: (value, currency) => escape(`${currency} ${value}`),
-    moneyLabel: (value, currency) => `${currency} ${value}`,
+    moneyHtml: (value, currency) => escape(context.FundsMoney.currency(value, currency)),
+    moneyLabel: (value, currency) => context.FundsMoney.currency(value, currency),
   });
+  // Amounts as the page writes them.
+  vm.runInContext(money, context, { filename: 'money.js' });
   vm.runInContext(code, context);
   return context;
 }
@@ -189,7 +192,7 @@ test('a pair whose amounts differ says which amount counts once judged one payme
     pair_page: { total: items.length, offset: 0, limit: 20, items } }] } });
   const open = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
     judged: null, kept: 'right', amount_difference: '10.00' }]));
-  assert.match(open, /两条金额不同，相差 CNY 10\.00；认定同一笔时计“二”的 CNY 90\.00（按原行稳定顺序保留），另一条不计/);
+  assert.match(open, /两条金额不同，相差 ¥10\.00；认定同一笔时计“二”的 ¥90\.00（按原行稳定顺序保留），另一条不计/);
   assert.match(open, /未认定的记录暂分别计/);
   assert.match(open, /同一账本、同对手的 2 条记录/, 'a related pair is not one of equal amounts');
   assert.doesNotMatch(open, /同时同额/);
