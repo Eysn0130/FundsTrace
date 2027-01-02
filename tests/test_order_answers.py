@@ -8,6 +8,7 @@ import pytest
 from app import source_ledger
 from test_confirmed_totals import read
 from test_cross_source_support import withdraw
+from test_import_column_apply import finished
 from test_mirror_pending_groups import export_import
 from test_ownership_scope_207 import cold, respond
 from test_signed_amount_direction import _csv, _import
@@ -95,8 +96,34 @@ def test_any_row_of_the_table_takes_the_answer_and_another_doubt_stays(client, d
     case, result = _case(client, database, make_case, "SYN two doubts", _csv(HEAD, rows))
     [asked] = _listed(client, case)
     assert asked["count"] == 2 and asked["source_row"] == 3
+    two = [{"member_path": "table.csv", "source_row": row, "field": "orientation", "value": value} for row, value in ((3, "reversed"), (4, "as_listed"))]
+    assert client.post(f"/api/v1/cases/{case}/imports/{result['source_id']}/answers", json={"answers": two}).status_code == 422
     src = respond(client, database, case, result["source_id"], "table.csv", 4, "reversed", field="orientation")
     assert _booked(database, case) == sorted(_booked(database, _case(client, database, make_case, "SYN plain", _csv(HEAD, _plain("reversed")))[0]))
     assert respond(client, database, case, src, "table.csv", 2, "reversed", field="orientation", status=409) == "answer_settled"
     assert [item["source_row"] for item in _listed(client, case)] == [3]
     assert respond(client, database, case, src, "table.csv", 3, "sideways", field="orientation", status=422) == "answer_invalid"
+
+
+@pytest.mark.parametrize("value", ["reversed", "as_listed"])
+@pytest.mark.parametrize("first", [True, False], ids=["other file first", "other file last"])
+def test_a_payment_another_file_states_as_told_counts_once(client, database, make_case, value, first):
+    """The other file prints the same payments without a minus, under the same numbers."""
+    other = _csv(HEAD, [_plain(value)[2], _plain(value)[1], _line(9, A, B, "1.00")])
+
+    def both(name, raw):
+        case, sources = int(make_case(name)), {}
+        for filename, content in (("first.csv", other), ("two.csv", raw))[::1 if first else -1]:
+            _, job = _import(client, case, filename, content)
+            sources[filename] = job["result"]["source_id"]
+        cold(database, case)
+        return case, sources["two.csv"]
+
+    asked, source = both("SYN asked beside", _csv(HEAD, ROWS))
+    [item] = _listed(client, asked)
+    started = client.post(f"/api/v1/cases/{asked}/imports/{source}/answers", json={"answers": [
+        {"member_path": item["member_path"], "source_row": item["source_row"], "field": "orientation", "value": value}]}).raise_for_status().json()
+    assert finished(client, asked, started["import_id"])["stage"] == "done"
+    cold(database, asked)
+    figures = [read(client, f"/api/v1/cases/{case}/stats")["amount_totals"] for case in (asked, both("SYN stated beside", _csv(HEAD, _plain(value)))[0])]
+    assert figures[0] == figures[1] and figures[0][0]["amount"] == "150.50"
