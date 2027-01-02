@@ -11,6 +11,7 @@ another reader or kept for the next one.
 """
 import re
 from contextlib import contextmanager, suppress
+from functools import wraps
 
 import duckdb
 
@@ -75,6 +76,9 @@ def selected(source, params):
 
 # The relations a rebuild reads again and again, as ``db.case_flows`` and its like write them for one case.
 _ASKED = ("case_effective_flows", "case_source_effective_flows", "case_uncancelled_flows")
+# Views of every case, kept for the one where the statement binds that case alone.
+_VIEWS = ("ledger_key_flows", "ledger_book_flows")
+_BINDS = re.compile(r"(\bcase_id\s*=\s*)?\?", re.I)
 _NAME = re.compile(r"[a-z_]\w*", re.I)
 _READS = re.compile(r"\s*(?:select|values|explain|set|pragma)\b", re.I)
 _WRITES = re.compile(r"\s*(?:insert\s+(?:or\s+\w+\s+)?into|update|delete\s+from|drop\s+table(?:\s+if\s+exists)?"
@@ -88,8 +92,17 @@ _HARMLESS = frozenset(("extract_statements", "description", "fetchall", "fetchon
 verify = False
 
 
+def kept_for_rebuild(rebuild):
+    """Decorate the rebuild of one case: it runs within ``kept``."""
+    @wraps(rebuild)
+    def keeping(case_id, *arguments, **options):
+        with kept(case_id):
+            return rebuild(case_id, *arguments, **options)
+    return keeping
+
+
 @contextmanager
-def kept_for_rebuild(case_id):
+def kept(case_id):
     """Within one rebuild of a small case, in the caller's transaction, read its resolved rows once between two writes.
 
     Preparing a statement over these views takes most of its time, whatever the case holds, and a rebuild asks them
@@ -104,31 +117,34 @@ def kept_for_rebuild(case_id):
     if not 0 < records <= MOST_RECORDS:
         yield
         return
-    kept = state.kept = Kept(connection, case_id)
+    rows = state.kept = Kept(connection, case_id)
     try:
         yield
     except BaseException:
         # The transaction ends with the failure and takes the tables with it, unless a caller goes on in it.
         state.kept = None
         with suppress(duckdb.Error):
-            kept.forget(check=False)
+            rows.forget(check=False)
         raise
     state.kept = None
-    kept.forget()
+    rows.forget()
 
 
 class Kept:
     """The shared connection, for the thread of one rebuild.
 
-    A query that names a relation of ``_ASKED`` for this very case reads a temporary table of its rows. Every
-    statement of the rebuild passes here, so the one rule stands here too: before a statement writes to a table that
-    a kept relation is computed from, that relation goes; before one this cannot read, all go."""
+    A query that names a relation of ``_ASKED`` or ``_VIEWS`` for this very case reads a temporary table of its rows.
+    Every statement of the rebuild passes here, so the one rule stands here too: before a statement writes to a table
+    that a kept relation is computed from, that relation goes, and the statement itself reads it as it is defined;
+    before one this cannot read, all go."""
 
     def __init__(self, connection, case_id):
         self._shared = connection
+        self._case = int(case_id)
         self._tables = {}
         self._inputs = None
-        self._asked = re.compile(rf"\b({'|'.join(_ASKED)})\({int(case_id)}\)")
+        self._compared = set()
+        self._asked = re.compile(rf"\b(?<![.\"])(?:({'|'.join(_ASKED)})\({self._case}\)|({'|'.join(_VIEWS)})\b(?![.\"(]))")
 
     def __getattr__(self, name):
         if name not in _HARMLESS:
@@ -139,10 +155,34 @@ class Kept:
         if not isinstance(sql, str) or ";" in sql.rstrip().rstrip(";"):
             self.forget()
             return self._shared.execute(sql, *parameters)
-        if not _READS.match(sql) and not (sql.lstrip()[:4].lower() == "with" and not _CHANGES.search(sql)):
-            written = _WRITES.match(sql)
-            self.forget(written[1].lower() if written else None)
-        return self._shared.execute(self._asked.sub(self._table, sql), *parameters)
+        reads = bool(_READS.match(sql) or sql.lstrip()[:4].lower() == "with" and not _CHANGES.search(sql))
+        written = None
+        if not reads:
+            found = _WRITES.match(sql)
+            written = found[1].lower() if found else None
+            self.forget(written)
+        # A table made for a statement that writes to its inputs would be outdated once that statement ends.
+        views = self._one_case(sql, *parameters)
+        keeps = reads or written is not None
+        text = self._asked.sub(lambda asked: self._table(asked) if keeps and (asked[1] or views) and (
+            reads or written not in self._read(asked[1] or asked[2])) else asked[0], sql)
+        if verify and reads and text != sql and sql not in self._compared:
+            self._compared.add(sql)
+            self._compare(sql, text, *parameters)
+        return self._shared.execute(text, *parameters)
+
+    def _one_case(self, sql, parameters=()):
+        """Whether ``sql`` binds its case, and every time this one."""
+        if not isinstance(parameters, (list, tuple)):
+            return False
+        places = list(_BINDS.finditer(sql))
+        cases = [value for place, value in zip(places, parameters) if place[1]]
+        return len(places) == len(parameters) and bool(cases) and all(value == self._case for value in cases)
+
+    def _compare(self, sql, text, *parameters):
+        """The tests ask each statement once of the relations themselves as well."""
+        as_defined, kept = (sorted(map(repr, self._shared.execute(one, *parameters).fetchall())) for one in (sql, text))
+        assert as_defined == kept, f"kept rows answer otherwise: {sql}"
 
     def executemany(self, sql, *parameters):
         written = _WRITES.match(sql)
@@ -150,11 +190,14 @@ class Kept:
         return self._shared.executemany(sql, *parameters)
 
     def _table(self, asked):
-        relation, name = asked[0], f"kept_{asked[1]}"
+        relation, name = asked[0], f"kept_{asked[1] or asked[2]}"
         if relation not in self._tables:
-            self._shared.execute(f"create or replace temp table {name} as select * from {relation}")
+            self._shared.execute(f"create or replace temp table {name} as {self._rows(relation)}")
             self._tables[relation] = name
         return f"temp.{name}"
+
+    def _rows(self, relation):
+        return f"select * from {relation}" + (f" where case_id={self._case}" if relation in _VIEWS else "")
 
     def forget(self, written=None, *, check=True):
         """Drop what is computed from the table ``written``, or everything."""
@@ -164,8 +207,8 @@ class Kept:
             del self._tables[relation]
             if check and verify:
                 [(wrong,)] = self._shared.execute(
-                    f"select count(*) from ((from temp.{name} except all from {relation}) union all"
-                    f" (from {relation} except all from temp.{name}))").fetchall()
+                    f"select count(*) from ((from temp.{name} except all {self._rows(relation)}) union all"
+                    f" ({self._rows(relation)} except all from temp.{name}))").fetchall()
                 assert not wrong, f"{relation} changed under a kept table: {wrong} rows; now written: {written}"
             self._shared.execute(f"drop table temp.{name}")
 
