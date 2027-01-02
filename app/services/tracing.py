@@ -946,6 +946,31 @@ def _may_stand(clock):
     return clock.replace(second=0, microsecond=0), clock.replace(second=59, microsecond=999_999)
 
 
+# Ledgers of many accounts are read together, up to about so many records at a time.
+LEDGERS_AT_ONCE = 200_000
+
+
+def _together(case_id, accounts):
+    """The accounts in groups whose ledgers are read by one query: each query computes the names of its records anew, so
+    that one for every account of a case with hundreds of main accounts took most of an import. The size is counted
+    on the written numbers and only bounds the memory: an account read under another number still gets all its records."""
+    accounts = sorted(accounts)
+    if len(accounts) < 2:
+        return [accounts] if accounts else []
+    size = {row["account"]: row["n"] for row in db.q_raw("""select account,count(*) n from (
+            select payer_account account from flows where case_id=? union all select payee_account from flows where case_id=?)
+        where account in (select unnest(?::varchar[])) group by account""", [case_id, case_id, accounts])}
+    groups, held = [[]], 0
+    for account in accounts:
+        number = size.get(account, 0)
+        if groups[-1] and (held + number > LEDGERS_AT_ONCE or len(groups[-1]) >= scoped_flows.MANY_ACCOUNTS):
+            groups.append([])
+            held = 0
+        groups[-1].append(account)
+        held += number
+    return groups
+
+
 def _last_inflows(case_id, payments):
     """For each payment, its payer's own-ledger inflows that may be the last before it, by ID: back to the latest
     that certainly came before it, and those of that one's own day."""
@@ -955,25 +980,31 @@ def _last_inflows(case_id, payments):
     by_payer = defaultdict(list)
     for row in payments:
         by_payer[row["payer_account"]].append(row)
-    found = {}
-    for account, rows in by_payer.items():
-        inflows = [_anchor(row) for row in db.q(f"""select f.*,cast(trade_time as varchar) _precise_time
-            from {scoped_flows.of(case_id, [account])} f where (self_account=? or coalesce(self_account,'')='') and payee_account=?
-              and payer_account is distinct from payee_account and trade_time is not null""", [account, account])]
-        inflows = [row for row in inflows if transaction_time.clock(row) is not None]
-        inflows.sort(key=lambda row: (transaction_time.clock(row), int(row["id"])))
-        clocks = [transaction_time.clock(row) for row in inflows]
-        # Payments that may stand at the same moments have the same last inflows (none is an inflow of its own payer).
-        for paid in {_may_stand(at) for at in map(transaction_time.clock, rows) if at is not None}:
-            latest = None
-            for position in reversed(range(bisect_right(clocks, paid[1]))):
-                if latest and clocks[position] < latest:
-                    break
-                found[int(inflows[position]["id"])] = inflows[position]
-                # One stored without a time of day stands first in its day, and may have come last.
-                if latest is None and _may_stand(clocks[position])[1] < paid[0]:
-                    latest = datetime.combine(clocks[position].date(), time.min)
-    return found
+    found = set()
+    for accounts in _together(case_id, by_payer):
+        received = defaultdict(list)
+        for row in scoped_flows.found_of(case_id, accounts, [("""select f.id,f.payee_account,f.trade_time_utc,f.trade_time_original,
+                cast(trade_time as varchar) _precise_time from {flows} f where payee_account in (select unnest(?::varchar[]))
+              and (self_account=payee_account or coalesce(self_account,'')='')
+              and payer_account is distinct from payee_account and trade_time is not null""", [accounts])]):
+            clock = transaction_time.clock(_anchor(row))
+            if clock is not None:
+                received[row["payee_account"]].append((clock, int(row["id"])))
+        for account in accounts:
+            inflows = sorted(received[account])
+            clocks = [clock for clock, _ in inflows]
+            # Payments that may stand at the same moments have the same last inflows (none is an inflow of its own payer).
+            for paid in {_may_stand(at) for at in map(transaction_time.clock, by_payer[account]) if at is not None}:
+                latest = None
+                for position in reversed(range(bisect_right(clocks, paid[1]))):
+                    if latest and clocks[position] < latest:
+                        break
+                    found.add(inflows[position][1])
+                    # One stored without a time of day stands first in its day, and may have come last.
+                    if latest is None and _may_stand(clocks[position])[1] < paid[0]:
+                        latest = datetime.combine(clocks[position].date(), time.min)
+    return {int(row["id"]): _anchor(row) for row in db.q(
+        "select f.*,cast(trade_time as varchar) _precise_time from effective_flows_among(?,?) f", [case_id, sorted(found)])} if found else {}
 
 
 def _possible_steps(case_id, credits, mains):
@@ -992,17 +1023,37 @@ def _possible_steps(case_id, credits, mains):
     by_account = defaultdict(list)
     for key, row in credits.items():
         by_account[row["payee_account"]].append((key, row))
-    found = set()
-    for account, items in by_account.items():
-        ledger = ledger_navigation._query(f"""select f.id,f.payer_account,f.currency,f.trade_time_utc,cast(trade_time as varchar) _clock
-            from {scoped_flows.of(case_id, [account])} f where (self_account=? or coalesce(self_account,'')='')
-              and (payee_account=? or payer_account=? and payee_account in (select unnest(?::varchar[])) and payee_account<>?)
-              and payer_account is distinct from payee_account and trade_time is not null
-            order by trade_time,id""", [account, account, account, mains, account])
+    found, main_set = set(), set(mains)
+
+    def ledgers():
+        """Each account with the records of its own ledger that arrive there or leave for another main account, in time order."""
+        for accounts in _together(case_id, by_account):
+            held = {account: [] for account in accounts}
+            clock = transaction_time.sql_clock("f")
+            rows = scoped_flows.found_of(case_id, accounts, [(f"""select f.id,f.payer_account,f.payee_account,f.self_account,f.currency,
+                    f.trade_time_utc,cast({clock} as varchar) trade_time from {{flows}} f
+                where (payee_account in (select unnest(?::varchar[])) and (self_account=payee_account or coalesce(self_account,'')='')
+                    or payer_account in (select unnest(?::varchar[])) and (self_account=payer_account or coalesce(self_account,'')='')
+                       and payee_account in (select unnest(?::varchar[])))
+                  and payer_account is distinct from payee_account and {clock} is not null""", [accounts, accounts, mains])])
+            for row in rows:
+                row["_clock"] = transaction_time.clock(row)
+            rows.sort(key=lambda row: (row["_clock"], row["id"]))
+            for row in rows:
+                own = row["self_account"] or ""
+                if (account := row["payee_account"]) in held and own in ("", account):
+                    held[account].append(row)
+                # One that names no own side stands in the ledgers of both its ends.
+                if (account := row["payer_account"]) in held and own in ("", account) and row["payee_account"] in main_set:
+                    held[account].append(row)
+            for account in accounts:
+                yield account, held.pop(account)
+    for account, ledger in ledgers():
+        items = by_account[account]
         # Only records of the credit's currency bear on its step (L1).
         events, own = defaultdict(list), {}
         for row in ledger:
-            clock = own[row["id"]] = transaction_time.clock({**row, "trade_time": row["_clock"]})
+            clock = own[row["id"]] = row["_clock"]
             events[row["currency"]].append((clock, _may_stand(clock)[1], row["payer_account"] == account, row["id"]))
         clocks = {currency: [event[0] for event in rows] for currency, rows in events.items()}
 
