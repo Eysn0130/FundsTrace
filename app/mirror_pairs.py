@@ -3545,7 +3545,11 @@ def _one_whole(case_id, groups, dated, unposted, *, owed, beside=(), account_cla
     held = set(firsts)
     pairs, stretches = zip(*((pair, stretch) for pair, stretch in zip(pairs, stretches) if stretch in held))
     windows, (*index, withheld, reach) = _swap_windows(case_id, pairs, dated, account_claims, numbers)
-    index = *index, withheld | balance_chain.read_from_balances(case_id), reach
+    told = balance_chain.read_from_balances(case_id)
+    # A debt may close on independently signed actions in the same physical
+    # records. A direction supplied only by this balance remains withheld.
+    spent, actions = balance_chain.written_card_actions(case_id, told)
+    index = *index, withheld | (told - spent - actions), reach
     spans, whole, first = defaultdict(list), set(), set()
     for _, scope, period, _ in unposted:
         spans[scope].append(period)

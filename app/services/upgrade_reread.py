@@ -446,13 +446,16 @@ from .cases import ServiceError
 #      the confirmed book balance column in trial parsing. Service footers
 #      and currency cells of an entry no longer split an account. Keep
 #      ambiguous posting serials and explicit CNY balance units intact.
-REREAD_GENERATION = 127
+# 128  Amount sign v35 defers an unsigned amount when the sign convention
+#      of that currency in its region is contradicted and the book shows
+#      no step. Structure v39 preserves a minute with an explicit offset.
+REREAD_GENERATION = 128
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {127: "29bb8470e1fe2deea0525274e6aacdd9"}
+READINGS_PINNED = {128: "c81cce6e4b814dac31d6438f76befe4d"}
 
 
 def readings_digest():

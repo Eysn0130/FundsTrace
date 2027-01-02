@@ -80,7 +80,12 @@ def validate(value, spec, date_only=False, *, precise=False):
 READINGS_OFF = contextvars.ContextVar("funds_trace_cell_readings_off", default=False)
 
 
-def source_time_value(raw, *, compact_offset=None):
+def written_offset_minute(raw):
+    """Only call on a validated offset timestamp. The zone begins immediately after the minute."""
+    return isinstance(raw, str) and len(raw) > 16 and raw[16] in "Z+-"
+
+
+def source_time_value(raw, *, compact_offset=None, minute_offset=None):
     """Describe explicit source offsets without projecting into naive ledgers.
 
     An offset written without its colon (+0800) is the same offset, recorded as
@@ -92,6 +97,13 @@ def source_time_value(raw, *, compact_offset=None):
         compact_offset = not READINGS_OFF.get()
     offsets = r"Z|[+-]\d{2}:\d{2}|[+-]\d{4}" if compact_offset else r"Z|[+-]\d{2}:\d{2}"
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(" + offsets + ")", raw)
+    if match is None and written_offset_minute(raw):
+        if minute_offset is None:
+            from . import table_structure_reading
+            minute_offset = not READINGS_OFF.get() and table_structure_reading.minute_offsets()
+        if minute_offset:
+            # Retain the written precision. UTC is a comparison key, not a claim of zero seconds.
+            match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})(" + offsets + ")", raw)
     if match is None:
         return result
     wall, offset = match.groups()
@@ -251,7 +263,7 @@ def validate_source_time_evidence(raw):
                     or item["role"] not in {"transaction", "posting", "receipt", "settlement", "unspecified"} or not isinstance(item["column"], str)
                     or type(item["column_index"]) is not int or item["column_index"] < 1 or not isinstance(item["raw"], str)
                     or not any(all(item[key] == expected for key, expected in reading.items()) for reading in (
-                        source_time_value(item["raw"]), source_time_value(item["raw"], compact_offset=False)))):
+                        source_time_value(item["raw"]), source_time_value(item["raw"], compact_offset=False, minute_offset=False)))):
                 return False
         return True
     except (TypeError, ValueError, KeyError):

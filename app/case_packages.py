@@ -1325,7 +1325,7 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
     from . import reversal_support
     endpoint_readers, endpoint_pairs = set(), two_ended_reversals.Pairs()
     ledger_readers, former_readers, ledger_pairs = set(), set(), reversal_support.Pairs()
-    scoped_readers = set()
+    scoped_readers, card_action_readers = set(), set()
     from .table_amount_sign import RECEIPT_KEY as AMOUNT_SIGN_KEY, STRICT_READINGS
     if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
         for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
@@ -1335,9 +1335,11 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
                 instruction_readers.add(source_id)
             if reading := readings.get(table_import.CELL_READING_RECEIPT_KEY):
                 cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
+            if readings.get(AMOUNT_SIGN_KEY) == "amount-sign-reading-v35":
+                card_action_readers.add(source_id)
             if readings.get(AMOUNT_SIGN_KEY) in STRICT_READINGS:
                 strict_readers.add(source_id)
-            if readings.get("table_structure") in ("table-structure-reading-v36", "table-structure-reading-v37", "table-structure-reading-v38"):
+            if readings.get("table_structure") in ("table-structure-reading-v36", "table-structure-reading-v37", "table-structure-reading-v38", "table-structure-reading-v39"):
                 scoped_readers.add(source_id)
             if reversal_support.former(readings, source_profiles[source_id]):
                 former_readers.add(source_id)
@@ -1905,6 +1907,13 @@ def _table_journals(check, paths, unlike, sealed, kept_sides, *, readbacks):
                 detail_fields |= table_import.table_amount_sign.DETAILS_FIELDS
                 sign = table_import.table_amount_sign
                 questions = table_import.table_question_scope
+                if isinstance(details, dict) and sign.CARD_ACTION_SIDE in details:
+                    card_side = details[sign.CARD_ACTION_SIDE]
+                    if (source_id not in card_action_readers or role != "table" or card_side not in ("in", "out")
+                            or disposition not in (*accepted, "removed")
+                            or disposition != "removed" and (flow_id is None or linked_disposition not in accepted
+                                or sign.card_action_side(details, dict(zip(flow_fields, facts))) != card_side)):
+                        _invalid("信用卡收付依据与登记读法、原金额或本方收付不符")
                 if isinstance(details, dict) and not questions.DETAILS.isdisjoint(details):
                     if source_id not in scoped_readers or role != "table" or not questions.valid(details, source_row):
                         _invalid("原表待核问题的范围无效")

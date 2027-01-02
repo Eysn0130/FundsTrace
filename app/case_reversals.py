@@ -617,7 +617,7 @@ def _ended_between(case_id, pairs):
 # Direct-party rows retain the same endpoint and denial evidence under
 # the printed hour, direction and scoped currency readers. Keep unknown
 # future versions out of this ruling until their evidence is qualified.
-_ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33, 34, 35, 36, 37, 38))
+_ENDED_READINGS = frozenset(f"table-structure-reading-v{n}" for n in (29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39))
 
 
 def _ended_links(case_id, observations, *, questions=None, intermediate=(), compare_prints=False):
@@ -656,7 +656,7 @@ def _ended_links(case_id, observations, *, questions=None, intermediate=(), comp
                 links[flow["id"]].append(link)
                 continue
             if (link["disposition"] not in ("imported", "duplicate")
-                    or readings.get(sign.RECEIPT_KEY) not in {"amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34"}
+                    or readings.get(sign.RECEIPT_KEY) not in {"amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34", "amount-sign-reading-v35"}
                     or readings.get("table_structure") not in _ENDED_READINGS and not (registered or earlier_print)
                     or role not in (None, "reversal") or not endpoints.admitted(
                         flow, details, role == "reversal", intermediate=flow["id"] in intermediate)

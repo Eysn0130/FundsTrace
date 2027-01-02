@@ -123,6 +123,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict, namedtuple
 from dataclasses import dataclass
+from typing import Literal
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 import hashlib
@@ -171,9 +172,11 @@ def eligible_heading(heading):
     return text in _ORDINARY
 
 
-def clock(stamp, utc=False):
+def clock(stamp, utc=False, *, minute=False):
     if stamp is None:
         return None
+    if utc and minute:
+        return ("utc", stamp, "minute")
     return ("utc" if utc else "wall", stamp, not utc and stamp.time() == time.min)
 
 
@@ -182,7 +185,7 @@ class Entry:
     """One physical row: its written balance and the signed movements it may be."""
     balance: Decimal | None
     movements: tuple[Decimal, ...] = ()
-    clock: tuple[str, datetime, bool] | None = None
+    clock: tuple[str, datetime, bool | Literal["minute"]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,11 +207,14 @@ class Chain:
         return all(self.segment[other] == self.segment[index] for other in neighbours)
 
 
-def _clock_allows(earlier, later):
+def clock_allows(earlier, later):
     if earlier is None or later is None:
         return True
     if earlier[0] != later[0]:
         return False
+    if earlier[2] == "minute" or later[2] == "minute":
+        # No posting order follows from two overlapping printed intervals.
+        return earlier[1].replace(second=0, microsecond=0) < later[1].replace(second=0, microsecond=0)
     if earlier[2] or later[2]:
         return earlier[1].date() <= later[1].date()
     return earlier[1] <= later[1]
@@ -219,7 +225,7 @@ def _closes(earlier, later):
     if earlier.balance is None or later.balance is None or not earlier.movements or not later.movements:
         return None
     change = later.balance - earlier.balance
-    if change not in later.movements or not _clock_allows(earlier.clock, later.clock):
+    if change not in later.movements or not clock_allows(earlier.clock, later.clock):
         return None
     return change
 
@@ -232,15 +238,15 @@ def _clock_pieces(entries, posting):
         if stamp is not None and current and (
                 domain is not None and stamp[0] != domain
                 or latest_date is not None and stamp[1].date() < latest_date
-                or not stamp[2] and latest_time is not None and stamp[1] < latest_time):
+                or stamp[2] is not True and latest_time is not None and not clock_allows(latest_time, stamp)):
             pieces.append(current)
             current, latest_time, latest_date, domain = [], None, None, None
         current.append(index)
         if stamp is not None:
             domain = stamp[0]
             latest_date = max(latest_date, stamp[1].date()) if latest_date else stamp[1].date()
-            if not stamp[2]:
-                latest_time = max(latest_time, stamp[1]) if latest_time else stamp[1]
+            if stamp[2] is not True:
+                latest_time = stamp
     pieces.append(current)
     return pieces
 
@@ -431,7 +437,7 @@ def pending_entry(facts, disposition=None):
 
 def _member(case_id, source_id, member_path):
     """Chain facts of one retained member: ({flow_id: (scopes, ranks)}, breaks)."""
-    from . import db
+    from . import db, table_time_formats
     # The record notes are read in their own projection, before any join and
     # only where they can hold a chain field: a member's notes never pass
     # through the joins (a 200,000-row member stays within the read budget).
@@ -446,7 +452,7 @@ def _member(case_id, source_id, member_path):
             where case_id=? and source_id=? and member_path=?
               and (disposition in (select unnest(?::varchar[])) or {marked}))
         select r.source_row,r.record_no,r.disposition,f.id flow_id,f.amount,f.balance,f.currency,
-            f.payer_account,f.payee_account,f.self_account,f.trade_time,f.trade_time_utc,s.mapping_json,
+            f.payer_account,f.payee_account,f.self_account,f.trade_time,f.trade_time_utc,f.trade_time_original,s.mapping_json,
             r.pending,{",".join(f"r.{field}" for field in (*REVERSAL_DETAILS, BOOK_KIND_FIELD))}
         from r
         join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
@@ -486,7 +492,8 @@ def _member(case_id, source_id, member_path):
             movements = () if amount is None else (amount,) if incoming else (-amount,) if outgoing else ()
             key = (account_key(own), row["currency"]) if own and row["currency"] else None
             yield key, row, Entry(row["balance"], movements,
-                                  clock(row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None))
+                                  clock(row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None,
+                                        minute=table_time_formats.written_offset_minute(row["trade_time_original"])))
 
     found, breaks, timelines = defaultdict(list), set(), {}
     for key, stream in streams(placed()).items():
@@ -1155,7 +1162,48 @@ def _written_ways(case_id, flow_ids):
             spent = row["paid"] and _SPENT.search(row["words"])
             (plain if spent else worded).add(row["id"])
     told = read_from_balances(case_id, flow_ids)
-    return plain - told, worded - told
+    spent, actions = written_card_actions(case_id, flow_ids)
+    return (plain - told) | spent, (worded - told) | actions
+
+
+def written_card_actions(case_id, flow_ids):
+    """Return spending and other independently stated actions on a named card bill.
+
+    The running balance can supply direction in the receipt. Only the separately
+    recorded bank action and matching signed amount can witness it here. Reject
+    incomplete or contradictory support, even when another source qualifies.
+    """
+    from . import db, table_amount_sign as sign
+    if not flow_ids:
+        return set(), set()
+    rows = db.q_raw("""with sides as (
+            select f.id,f.amount,f.self_account=f.payer_account paid,
+                f.self_account=f.payee_account received,trim(f.summary) words,
+                r.disposition='imported' and op.active is true
+                    and json_extract_string(i.readings_json,'$.amount_sign')='amount-sign-reading-v35'
+                    and json_extract_string(r.details_json,'$.source_book_kind')='liability'
+                    and json_extract_string(r.details_json,'$.source_book_named_by')='title'
+                    and json_extract_string(r.details_json,'$.direction_basis') in
+                        ('source_running_balance','same_entry_book_balances','source_amount_sign')
+                    and not json_exists(r.details_json,'$.balance_chain_basis')
+                    and not json_exists(r.details_json,'$.amount_sign_question')
+                    and not json_exists(r.details_json,'$.reversal_role') eligible,
+                json_extract_string(r.details_json,?) card_side,
+                json_extract_string(r.details_json,'$.source_signed_amount') signed_cell
+            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            left join import_sources i on i.case_id=s.case_id and i.source_id=s.source_id
+            left join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id
+            left join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where f.case_id=? and f.id in (select unnest(?::bigint[])))
+        select id, bool_and(paid and words in ('消费','取现','年费','手续费')) spent
+        from sides group by id
+        having bool_and(coalesce(eligible and paid<>received and amount>0
+            and regexp_full_match(signed_cell,'[+-]?[0-9]+([.][0-9]{1,2})?')
+            and try_cast(signed_cell as decimal(38,2))=case when paid then amount else -amount end
+            and ((paid and card_side='out' and words in ('消费','取现','年费','手续费','分期'))
+                or (received and card_side='in' and words='还款')),false))""",
+        [f"$.{sign.CARD_ACTION_SIDE}", case_id, sorted(flow_ids)])
+    return ({r["id"] for r in rows if r["spent"]}, {r["id"] for r in rows if not r["spent"]})
 
 
 def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, index=None, rebuilt=None,

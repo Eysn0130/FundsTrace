@@ -131,10 +131,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 32: independent loan and card books, row-specific action clues and exact debt pairs.
 # 33: the reversal words and fee exclusions also apply to closed bank forms.
 # 34: use two consecutive signed balance movements to refute an offset hint.
-VERSION = 34
+# 35: a contradicted regional convention cannot orient an unsigned amount in a book without steps.
+VERSION = 35
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v34"
+READING = "amount-sign-reading-v35"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -149,7 +150,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v21", "amount-sign-reading-v22", "amount-sign-reading-v23",
                              "amount-sign-reading-v24", "amount-sign-reading-v25",
                              "amount-sign-reading-v26", "amount-sign-reading-v27", "amount-sign-reading-v28", "amount-sign-reading-v29",
-                             "amount-sign-reading-v30", "amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34"))
+                             "amount-sign-reading-v30", "amount-sign-reading-v31", "amount-sign-reading-v32", "amount-sign-reading-v33", "amount-sign-reading-v34", "amount-sign-reading-v35"))
 
 
 # The validation train already stored v29 before the debt-table reading joined.
@@ -269,6 +270,9 @@ LIABILITY_BOOK = "liability"
 # preamble only mentions a card or a repayment, as a deposit's that pays one does.
 BOOK_NAMED_FIELD = "source_book_named_by"
 BOOK_TITLE = "title"
+# Two independent observations can agree on the same movement. The
+# direction read from balances must never prove those balances by itself.
+CARD_ACTION_SIDE = "source_card_action_side"
 # Review H1: a pair the strict pairing refused is counted by its proven
 # directions and marked on both rows (the partner row and the reason).
 SUSPECT_FIELD = "possible_reversal_pair"
@@ -366,10 +370,10 @@ TAKEN_BACK = "负数没有余额可核"
 # Detail keys the reading gate compares (what a preview shows as dots,
 # pairs and questions); explanatory text is not compared.
 DETAILS_FIELDS = frozenset(("source_signed_amount", BALANCE_ASIDE_FIELD, QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
-                            "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD,
+                            "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD, BOOK_NAMED_FIELD, CARD_ACTION_SIDE,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD,
                             POSTING_FIELD, CURRENCY_FIELD, PARTY_FIELD, OPEN_ROW, ANSWER, DIRECTION_ASKED_BY, USER_ANSWERS))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, PARTY_FIELD, ANSWER,
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD, CARD_ACTION_SIDE, PARTY_FIELD, ANSWER,
                               ENDS_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
@@ -1992,7 +1996,8 @@ def _chain_movements(facts, unlocated, breaks):
                 else:
                     options = (amount, -amount) if amount else (amount,)
                 entry = balance_chain.Entry(Decimal(fact["balance"]), options,
-                                            balance_chain.clock(stamp, bool(fact.get("utc"))))
+                                            balance_chain.clock(stamp, bool(fact.get("utc")),
+                                                                minute=fact.get("offset_minute", False)))
             rows.append((key, fact, entry))
         for number, stream in enumerate(balance_chain.streams(rows).values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
@@ -2020,10 +2025,10 @@ def _chain_movements(facts, unlocated, breaks):
                 if (fact["path"], fact["row"]) not in breaks and not earlier.get("reversal") \
                         and (earlier["path"], earlier["row"]) not in breaks:
                     continue  # An ordinary link: the chain itself read it.
-                clocks = [balance_chain.clock(_clock(item) if item.get("time") else None, bool(item.get("utc")))
-                          for item in (earlier, fact)]
-                if (None in clocks or clocks[0][0] != clocks[1][0] or clocks[0][2] or clocks[1][2]
-                        or not clocks[0][1] < clocks[1][1]):
+                clocks = [balance_chain.clock(_clock(item) if item.get("time") else None, bool(item.get("utc")),
+                                              minute=item.get("offset_minute", False)) for item in (earlier, fact)]
+                if (None in clocks or clocks[0][2] is True or clocks[1][2] is True
+                        or not balance_chain.clock_allows(*clocks) or not clocks[0][1] < clocks[1][1]):
                     continue  # Only a unique, strictly earlier row (no shared clock).
                 change = Decimal(fact["balance"]) - Decimal(earlier["balance"])
                 if change and change.copy_abs() == Decimal(fact["amount"]):
@@ -3893,6 +3898,10 @@ def _adjustment_questions(wanted, facts, outcomes, statuses, paired, rescue, fol
         # to an unzoned one, even if the two accounts and amounts agree.
         zoned = bool(fact.get("utc"))
         clock = fact.get("comparison_utc") if zoned else return_interval.clock(fact, hours)
+        if clock and zoned and fact.get("offset_minute"):
+            # The UTC comparison key contains zero seconds even when
+            # the source names only the minute. Compare ISO prefixes.
+            clock = clock[:16]
         if not clock or way not in {"in", "out"}:
             continue
         postings[group, zoned, way].append((clock, fact["row"], fact))
@@ -5317,6 +5326,60 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
     return outcomes
 
 
+def card_action_side(details, flow):
+    """A second proof requires the original sign, named bill and a complete, agreeing action.
+
+    Recheck at the file boundary. A balance-derived side, a free-form
+    fragment or a role in the other party's book is insufficient.
+    """
+    value = details.get("source_signed_amount")
+    if (details.get(BOOK_NAMED_FIELD) != BOOK_TITLE or details.get(BOOK_KIND_FIELD) != LIABILITY_BOOK
+            or details.get("direction_basis") not in {RUNNING_BASIS, WITNESS_BASIS, SIGN_BASIS}
+            or not {QUESTION, "balance_chain_basis", ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD}.isdisjoint(details)
+            or not isinstance(value, str) or not re.fullmatch(r"[+-]?[0-9]{1,36}(?:[.][0-9]{1,2})?", value)):
+        return None
+    amount = Decimal(value)
+    own, words = flow.get("self_account"), (flow.get("summary") or "").strip()
+    if (not own or not amount or amount.copy_abs() != flow.get("amount") or not flow.get("currency")
+            or flow.get("payer_account") == flow.get("payee_account")):
+        return None
+    if amount > 0 and own == flow.get("payer_account") and words in {"消费", "取现", "年费", "手续费", "分期"}:
+        return "out"
+    if amount < 0 and own == flow.get("payee_account") and words == "还款":
+        return "in"
+    return None
+
+
+def _confirmed_purchase_classes(facts):
+    """A repeated header can continue the very same card statement.
+
+    Check only the bank's own classes. A balance, a memo, a different
+    account, currency, title or sheet cannot supply these observations.
+    """
+    classes = defaultdict(set)
+    repeated = defaultdict(set)
+    denied = set()
+    for f in facts:
+        if not f.get("by_card") or f.get("card_ledger") or not f.get("table") or not f.get("own"):
+            continue
+        book = (f["path"], f["table"], f["columns"], f["own"], f.get("card"), f.get("sub"), f["currency"])
+        if (not _signed_alone(f) or f.get("balance") is not None or f.get("open_currency")
+                or not f.get("countable") or f.get("reversal") or not f.get("shop")):
+            denied.add(book)
+            continue
+        way = f.get("kind_way")
+        if not way:
+            continue
+        if way != ("out" if f["sign"] == "+" else "in"):
+            denied.add(book)
+            continue
+        classes[book, f["header"]].add(way)
+        if way == "out":
+            repeated[book].add((f["path"], f["row"]))
+    supported = {book for (book, _), ways in classes.items() if len(ways) == 2}
+    return {row for book in supported - denied for row in repeated[book]}
+
+
 def _columns_stated(facts, majorities, way):
     """{ledger: ({rows whose balances move against their 收入 or 支出 column}, {rows whose balances agree})} of the
     rows that column states: no flag that denies it, no reversal, the sign the column usually writes."""
@@ -5461,7 +5524,7 @@ def _earliest(rows, members):
     return min(rows, key=lambda fact: (fact["time"] or "", -fact["row"] if newest else fact["row"]), default=None)
 
 
-def _ask_unproved(members, outcomes_of, asked, shown):
+def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=False):
     """Leave no direction without evidence silent (2026-12-25): a row that nothing but its sign reads counts, and asks.
 
     Evidence is the row's own balance or class, or what the table shows a sign to mean (``shown``: whether the
@@ -5487,7 +5550,9 @@ def _ask_unproved(members, outcomes_of, asked, shown):
         waiting.append((fact, bool(asked.get(key) or outcome[4:] and outcome[4])))
     if not waiting:
         return
-    if signs or any(fact["row"] in owed for fact, _ in waiting):
+    # If the region disproves a common convention, one account cannot answer
+    # for another. The question stays with each unreached ledger.
+    if disputed or signs or any(fact["row"] in owed for fact, _ in waiting):
         blank = defaultdict(list)
         for fact, _ in waiting:
             if fact.get("balance") is None:
@@ -6094,7 +6159,7 @@ def _earlier_competitors(intervals, facts, unlocated, idle, endpoint_rows):
 
 
 def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=None, *, endpoint_rows=(), pre_debt=False, separate_books=True,
-           interval_evidence=None, check_offset_steps=True):
+           interval_evidence=None, check_offset_steps=True, check_region_signs=True):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
@@ -6311,8 +6376,18 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         there = {(fact["path"], fact["row"]) for fact in rows}
         return [fact for fact in rows if (fact["path"], folded.get((fact["path"], fact["row"]))) not in there]
     timed = {(fact["path"], fact["row"]): moved.get(fact["row"]) for ledger, moved, *_ in books for fact in ledger}
+    purchases = _confirmed_purchase_classes(facts) if separate_books and check_region_signs else set()
+    contrary_signs = set()
     for region, members in regions.items():
         card = _card_region(members)
+        # A book with a step can disprove the column convention for a book without
+        # one. It cannot supply that book's direction or lend it a balance.
+        if separate_books and check_region_signs and not card:
+            for f in members:
+                if _signed_alone(f) and not f.get("reversal") and (f["path"], f["row"]) not in paired:
+                    way = chain_direction(f, proven)[0]
+                    if way and way != ("out" if f["sign"] == "-" else "in"):
+                        contrary_signs.add((region, f["currency"]))
         # One status code on every row tells none from another: the first that counts asks what it means.
         same_code = (len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
                      and not any((fact["path"], fact["row"]) in standing for fact in members))
@@ -6326,7 +6401,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 elif same_code:
                     status_final[fact["path"], fact["row"]] = "same", fact["state"]
     # Status codes describe the printed column. Sign evidence follows the balance streams.
-    sign_groups = list(owed_tables.sign_groups(regions.values(), proven)) if separate_books else regions.values()
+    sign_groups = (list(owed_tables.sign_groups(regions.values(), proven, by_currency=check_region_signs))
+                   if separate_books else regions.values())
     for members in sign_groups:
         region, card = _region_of(members[0]), _card_region(members)
         chain = {fact["row"]: chain_direction(fact, proven, liability=card) for fact in members
@@ -6458,6 +6534,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
             if fact["sign_read"] and direction and direction != fact["direction"] and fact["row"] not in placed_apart:
                 contradicted = True
         positive = (evidence or not POSITIVE_NEEDS_REGION_NEGATIVE) and not contradicted
+        if positive and (region, members[0]["currency"]) in contrary_signs and not any(direction for direction, _ in chain.values()):
+            positive = False
         if positive and any(fact["positive_candidate"] and chain.get(fact["row"], (None,))[0] == "out"
                             and fact["row"] not in placed_apart for fact in members):
             positive = False
@@ -6533,7 +6611,7 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 kind = _turned(kind)  # A reversal moves against the posting its class names.
             # Without signs a class speaks for its own row alone, and never before a balance that may be read. A purchase
             # names no direction by itself; on a card whose bill writes balances it does, and they are held against it.
-            typed = (kind if (pre_debt or fact.get("kind_states_way", True) or fact.get("by_card") and balanced) and not both and not direction and fact["row"] not in denied
+            typed = (kind if (pre_debt or fact.get("kind_states_way", True) or key in purchases or fact.get("by_card") and balanced) and not both and not direction and fact["row"] not in denied
                      and (fact.get("by_card") or not balanced or plus == kind == "out") else None)
             written = "in" if fact["sign"] == "+" else "out"
             # Beside a row the table could not place, no balance is read; what they show still raises a question.
@@ -6738,7 +6816,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                              CAME_MINUS_REASON if back else PAID_MINUS_REASON)
     for members, evidence in shown:
         _ask_unproved([fact for fact in members if fact["status"] != "other"],
-                      lambda fact: fallback if watched(fact) else final, asked, evidence)
+                      lambda fact: fallback if watched(fact) else final, asked, evidence,
+                      disputed=(_region_of(members[0]), members[0]["currency"]) in contrary_signs)
 
     # Of a flag column known by the balances alone, the rows no balance reaches ask once for the table.
     unreached, speakers = defaultdict(list), set()
@@ -7112,8 +7191,8 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
                 and (by_key[key]["reason"] in _PAIRABLE_REASONS or status_final.get(key) == "counted")):
             marks.setdefault(key, {"why": MINUS_REASON})
     if (adjustments and PAIRS and table_structure_reading.reversal_words()
-            and READING in {"amount-sign-reading-v33", "amount-sign-reading-v34"}
-            and table_structure_reading.POLICY in {"table-structure-reading-v37", "table-structure-reading-v38"}):
+            and READING in {"amount-sign-reading-v33", "amount-sign-reading-v34", "amount-sign-reading-v35"}
+            and table_structure_reading.POLICY in {"table-structure-reading-v37", "table-structure-reading-v38", "table-structure-reading-v39"}):
         hours = interval_evidence.hours if interval_evidence is not None else {}
         for key, reason in _adjustment_questions(adjustments, facts, outcomes, status_final, paired, rescue, folded, hours):
             (held_marks if watched_rows[key] else marks).setdefault(key, {"role": None, "why": reason})

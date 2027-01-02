@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v38).
+"""Ordinary statement structures read by rule (table-structure-reading-v39).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -127,8 +127,9 @@ import unicodedata
 # v37 recognizes equivalent printed reversals without reclassifying
 # charges for a reversal. Fixed bank layouts record the sign reader.
 # v38 preserves bank roles beside remarks and excludes service footers and transaction currencies from titles.
-VERSION = 38
-POLICY = "table-structure-reading-v38"
+# v39 accepts a complete numeric offset or Z on a minute without inventing seconds.
+VERSION = 39
+POLICY = "table-structure-reading-v39"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -190,7 +191,7 @@ POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-s
             "table-structure-reading-v20", "table-structure-reading-v21",
             "table-structure-reading-v22", "table-structure-reading-v23", "table-structure-reading-v24", "table-structure-reading-v25", "table-structure-reading-v26", "table-structure-reading-v27",
             "table-structure-reading-v28", "table-structure-reading-v29", "table-structure-reading-v30", "table-structure-reading-v31", "table-structure-reading-v32", "table-structure-reading-v33",
-            "table-structure-reading-v34", "table-structure-reading-v35", "table-structure-reading-v36", "table-structure-reading-v37", POLICY)
+            "table-structure-reading-v34", "table-structure-reading-v35", "table-structure-reading-v36", "table-structure-reading-v37", "table-structure-reading-v38", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -378,6 +379,11 @@ def scoped_questions():
 def explicit_balance_units():
     """An unambiguous yuan balance keeps its own unit beside a table multiplier."""
     return VERSION >= 38 and _since(38)
+
+
+def minute_offsets():
+    """Use the current grammar for source readback and the recorded grammar during replay."""
+    return VERSION >= 39 and (not _PARSING.get() or _since(39))
 
 
 def strict_clock_boundaries():

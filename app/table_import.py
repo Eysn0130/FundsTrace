@@ -12341,7 +12341,9 @@ def _identity_balance_alert(plan, identity_rows):
             movements = (sign * result["amount"],) if sign else ()
             stamp = result.get("trade_time_utc") or result["trade_time"]
             entry = balance_chain.Entry(result.get("balance"), movements,
-                                        balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
+                                        balance_chain.clock(stamp, result.get("trade_time_utc") is not None,
+                                                            minute=table_time_formats.written_offset_minute(
+                                                                result.get("trade_time_original"))))
             own = _alert_key(result["self_account"])
             own = merged.get(own, own)
             grouped.append(((own, result["currency"]), record, entry))
@@ -12519,7 +12521,9 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset(), measured=()
             stamp = result.get("trade_time_utc") or result["trade_time"]
             stream = (balance_chain.account_key(result["self_account"]), result["currency"])
             entry = balance_chain.Entry(_chain_balance(row, items, headers), movements,
-                                        balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
+                                        balance_chain.clock(stamp, result.get("trade_time_utc") is not None,
+                                                            minute=table_time_formats.written_offset_minute(
+                                                                result.get("trade_time_original"))))
         else:
             stream, entry = balance_chain.pending_entry(stashed[3], record["disposition"])
         if reversal:
@@ -15352,6 +15356,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # No stored result, or an error or boolean one (review of 9874ead, low 1).
         unread = f"原表第 {'、'.join(map(str, unread_text_columns))} 列为公式，没有可用的计算结果，未读。"
         notes["reason"] = _joined_reasons(notes.get("reason", ""), unread)
+    if reading and reading.get("card_side") and notes.get(table_amount_sign.BOOK_NAMED_FIELD):
+        # Preserve corroboration without using the balance twice.
+        fact = notes[table_amount_sign.FACT]
+        written = table_amount_sign.card_action_side(notes, result)
+        if (written and fact.get("action") == written and fact.get("kind_way") in (None, written)
+                and not any(fact.get(k) for k in ("reversal", "flag", "column", "code", "coded", "declared",
+                                                   "pair_conflict", "open_currency", "doubt", "standing"))
+                and fact.get("countable")):
+            notes[table_amount_sign.CARD_ACTION_SIDE] = written
     return result, "accepted", "transaction_valid", {**notes, "financial_effect": "source_reported", "flow_sha256": flow_digest(result)}
 
 
@@ -16213,6 +16226,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
             fact["unresolved_opening"] = True
         if fact["utc"]:
             fact["comparison_utc"] = zoned["trade_time_utc"].isoformat(sep=" ", timespec="microseconds")
+            if table_time_formats.written_offset_minute(zoned.get("trade_time_original")):
+                fact["offset_minute"] = True
         if mark and fact["wording"] in reversal_spelling.ADJUSTMENTS:
             if mark == "denied":
                 statement_evidence.observed()
@@ -20945,7 +20960,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # profile pauses structural changes, retaining the fixed field roles.
     # v31 already recorded both endpoints. Its saved integer selector
     # must keep them when a newer reading becomes current.
-    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign in (31, 32, 33)
+    paired_signs = amount_sign is True or type(amount_sign) is int and amount_sign in (31, 32, 33, 34)
     fixed = table_structure_reading._FIXED.get()
     event_ends = (profile == VOUCHER_REFERENCE_EVIDENCE_PROFILE and
                   (fixed is True or type(fixed) is int and 33 <= fixed < table_structure_reading.VERSION))
@@ -22128,6 +22143,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 unread_book = (sheet["path"], index) in (amount_sign_overrides or {}).get("unread", ())
                 posting_kinds = [_text(row[column]) for column in _posting_kind_columns(headers) if column < len(row)]
                 sign_options = ({"off": sign_off, "separate_books": separate_books,
+                                 "card_side": amount_sign is True and table_amount_sign.VERSION >= 35,
                                  "posted_balance": sign_book["posted_balance"],
                                  "card": sign_card or (sheet["path"], index) in (amount_sign_overrides or {}).get("owed", ()),
                                  "book": {**sign_book, "words": owed_tables.unread_words(row, sign_book["unread"]), "type": " ".join(posting_kinds), "kinds": posting_kinds,
@@ -23427,7 +23443,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                  endpoint_rows=two_ended, pre_debt=type(amount_sign) is int and amount_sign == table_amount_sign.PRE_DEBT,
                                                  separate_books=separate_books,
                                                  interval_evidence=interval_evidence,
-                                                 check_offset_steps=amount_sign is True and table_amount_sign.VERSION >= 34)
+                                                 check_offset_steps=(amount_sign is True and table_amount_sign.VERSION >= 34
+                                                                     or type(amount_sign) is int and amount_sign == 34),
+                                                 check_region_signs=amount_sign is True and table_amount_sign.VERSION >= 35)
             eligible = ([entry for entry in two_ended if (entry.path, entry.row) not in open_returns]
                         if open_returns else two_ended)
             if ended := table_amount_sign.two_ended(eligible, idle_numbers, plan=plan if scoped_ends else None,
