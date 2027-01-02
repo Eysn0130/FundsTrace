@@ -2598,7 +2598,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "table_unit_told", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row",
                             table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
                             table_structure_reading.TAIL_QUESTION_FIELD, unit_statement_reading.CURRENCY_QUESTION_FIELD,
                             identity_complement.COLUMNS_FIELD,
@@ -17848,8 +17848,9 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     printed above a table is the holder's own (OTHER_ACCOUNT_REASON); under "dealings" its rows have no own account.
     ``row_counts``: {(member_path, source row): "counted" or "not_counted"}, the
     user's word on whether a row counts, whatever a later reading makes of it; no other row is read otherwise for it.
-    ``table_units``: {(member_path, header_row): (a word of table_question_scope.UNITS, [[first, last] source row])}, the
-    user's word on the unit of a table that asks for it (table_question_scope.unit_question), but for the rows named.
+    ``table_units``: {(member_path, header_row): (a word of table_question_scope.UNITS, [[own account, currency written]])}, the
+    user's word on the unit of a table that asks for it (table_question_scope.unit_question); where a total raised the
+    question, of the accounts and currencies it adds up only.
     ``table_orders``: {(member_path, header_row): "as_listed" or "reversed"}, the user's word on which way the rows of a table
     with a payer and a payee moved that write a minus and leave it open (TWO_ENDED_REASON); no other row is read by it.
     What the source states is never overridden. A heading that writes another unit or currency, dates that
@@ -22306,9 +22307,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     profile = plan["profile"] = COMPACT_DATED_CLOCK_PROFILE
                     discover_compact_clock = False
                 check_direction_declaration = bool(declarations) and actual_mode == "B"
-                told_units = scopes and scopes.stated_unit(movement_units, sheet["path"], document["header_rows"][-1], index, row, candidates, unit_issue)
+                told_units, unit_said = scopes and scopes.stated_unit(
+                    scales, movement_units, sheet["path"], document["header_rows"][-1], index, row, candidates, unit_issue) or (None, None)
                 row_money_candidates, money_problem, unit_origin = table_movement_units.apply(
-                    told_units or movement_units, document["header_rows"][-1], index, row, candidates)
+                    movement_units if told_units is None else told_units, document["header_rows"][-1], index, row, candidates)
+                if unit_said:
+                    details[table_question_scope.TOLD_UNIT] = unit_said
+                    if unit_said != "元" and not money_problem and _written_currency(row, candidates) not in ("", "CNY"):
+                        # 万元 and its like count yuan, as where a line of the source says so (statement_evidence).
+                        money_problem, unit_origin = "currency_unit_conflict", f"本表按用户认定以{unit_said}计，与本行币种不同"
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 elif money_problem == "unknown_unit" and _units_answered(
@@ -22321,7 +22328,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 unit_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
                                 places, headers, header_no + 1, candidates))):
                     money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
-                if (scales is not None and scales.claim and not money_problem and not told_units
+                if (scales is not None and scales.claim and not money_problem and told_units is None
                         and document["header_rows"][-1] == scales.header
                         and not (scopes and table_question_scope.supersedes(scales, scales.header, movement_units))
                         and any(_text(_value(row, item)) for field in _FOOTER_MONEY_FIELDS

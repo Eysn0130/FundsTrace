@@ -4,7 +4,6 @@ One collector belongs to one parse of a single file, including a workbook in
 an archive. Only a number supplied by the file name crosses sheet boundaries.
 A choice at a heading never applies to another declaration below that heading.
 """
-from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
@@ -20,6 +19,7 @@ SCALE = "table_question_scale"
 # A second control is needed only where *every* payment asks something else.
 ALSO_OWNER = "table_question_also_account"
 ALSO_SCALE = "table_question_also_unit"
+TOLD_UNIT = "table_unit_told"   # the unit the user gave the table, at each row it holds for
 DETAILS = frozenset((OWNER, SCALE, ALSO_OWNER, ALSO_SCALE))
 _OWNER_SCOPE = re.compile(
     r"[1-9][0-9]{0,8}/(?:(?:file|sheet)/[0-9]{12,25}|(?:above|label|runs_on|pair|unsaid)/[0-9]{1,9})")
@@ -175,9 +175,11 @@ def _secondary_valid(details, table):
 def valid(details, row):
     """Package boundary. Scope markers can withhold certainty, never supply evidence or change a booking."""
     if (type(row) is not int or row <= 0 or not isinstance(details, dict)
-            or any(not isinstance(details[key], str) for key in DETAILS.intersection(details))):
+            or any(not isinstance(details[key], str) for key in (DETAILS | {TOLD_UNIT}).intersection(details))):
         return False
     if OWNER in details and not _OWNER_SCOPE.fullmatch(details[OWNER]):
+        return False
+    if TOLD_UNIT in details and (details[TOLD_UNIT] not in UNITS or SCALE in details):
         return False
     if SCALE in details and not re.fullmatch(r"[1-9][0-9]{0,8}", details[SCALE]):
         return False
@@ -362,6 +364,29 @@ def _in_yuan(row, candidates):
     return any(re.search(r"[元圆圓]\s*$", value) for value in _amounts(row, candidates))
 
 
+def _asked_of(issue, header, candidates, scales, declarations):
+    """Whether what ``scale_issue`` asks of a sheet is asked of this row: its amounts name no unit, and nothing else states one."""
+    from . import table_import as source
+    if source._names_a_unit(candidates):
+        return False
+    # A caption with unread words belongs only to rows using that
+    # declaration. Another section can have its own explicit scale.
+    positions = {claim[0] for claim in declarations.get((header, 0), ())}
+    if scales and scales.claim and not supersedes(scales, header, declarations):
+        positions.add(scales.claim[3])
+    return not positions or issue[0] in positions
+
+
+def _of_group(row, candidates, groups):
+    """Whether a row is of an account and currency (``[account, the currency written or ""]``) whose payments a total adds up."""
+    from . import table_import as source
+    written = source._written_currency(row, candidates)
+    currency = written if not written or written in source._ISO_CURRENCIES else "CNY"   # a code of the bank's own, as the table reads it
+    own = {structure.number_key(text) for field in ("self_account", "self_card") for item in candidates.get(field, ())
+           if (text := source._text(source._value(row, item)))}
+    return any(code == currency and (not own or not account or structure.number_key(account) in own) for account, code in groups)
+
+
 class Questions:
     """Keep membership on the plan's own records. Never hold a second list of rows or their texts."""
 
@@ -373,7 +398,7 @@ class Questions:
         self.totals = {}
         self.targets = targets
         self.given, self.unbound = {}, {}
-        self.given_units = {}   # {(member, header): the statements on units with the user's in them}
+        self.given_units = {}   # {(member, header, unit): the statements on units with this one in place of the one asked about}
         self.readings, self.expected = readings, {}
         if readings and readings.table_accounts:
             from .table_import import ModelColumnError
@@ -453,8 +478,9 @@ class Questions:
             record["_other_named"] = True
         ask.consider(record, row, candidates, self.targets)
 
-    def stated_unit(self, declarations, path, header, number, row, candidates, issue):
-        """What ``declarations`` is for a row whose table the user gave a unit, or None. The answer holds while the table asks."""
+    def stated_unit(self, scales, declarations, path, header, number, row, candidates, issue):
+        """(the statements on units for a row whose table the user gave a unit, that unit or None for a row with its own), or
+        None where the answer is not about the row. Each reading decides that anew, also for a row that waits for something else."""
         from . import table_import as source
         from .table_movement_units import stated
         if not (self.readings and self.readings.table_units):
@@ -463,18 +489,19 @@ class Questions:
         if (told := self.readings.table_units.get(key)) is None:
             return None
         self.readings.met.add(("scale", key))
-        word, others = told
-        if (not issue or source._names_a_unit(candidates) or _in_yuan(row, candidates)
-                or (at := bisect_right(others, number, key=lambda rows: rows[0])) and number <= others[at - 1][1]):
+        word, groups = told
+        if not issue or not _asked_of(issue, header, candidates, scales, declarations):
             return None
-        if (path, header) not in self.given_units:
-            self.given_units[path, header] = stated(declarations, header, issue[0], word, UNITS[word])
-        return self.given_units[path, header]
+        if issue[0] == "total" and not _of_group(row, candidates, groups):
+            return None
+        word, own = ("元", True) if _in_yuan(row, candidates) else (word, False)
+        if (path, header, word) not in self.given_units:
+            self.given_units[path, header, word] = stated(declarations, header, issue[0], word, UNITS[word])
+        return self.given_units[path, header, word], None if own else word
 
     def unit(self, record, header, row, candidates, result, issue, scales, declarations):
-        if not issue or (record["member_path"], header) in self.given_units:
+        if not issue or self.readings and (record["member_path"], header) in self.readings.table_units:
             return
-        from . import table_import as source
         kind, unit, reason = issue
         key = record["member_path"], header
         if record["disposition"] != "accepted":
@@ -485,14 +512,7 @@ class Questions:
             return
         if kind == "total" and (prior := self.totals.pop((record["member_path"], None), None)):
             self.totals.setdefault(key, prior)
-        if source._names_a_unit(candidates):
-            return
-        # A caption with unread words belongs only to rows using that
-        # declaration. Another section can have its own explicit scale.
-        positions = {claim[0] for claim in declarations.get((header, 0), ())}
-        if scales and scales.claim and not supersedes(scales, header, declarations):
-            positions.add(scales.claim[3])
-        if positions and kind not in positions:
+        if not _asked_of(issue, header, candidates, scales, declarations):
             return
         # An original cell can state its own unit. A balance, summary or
         # another money column is not an unlabelled transaction amount.

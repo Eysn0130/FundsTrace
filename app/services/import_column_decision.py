@@ -102,7 +102,7 @@ def region_readings(request):
             (item["member_path"], item["table"]): item["value"]
             for item in answers if item.get("field") == ACCOUNT}
         found["table_orders"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ORIENTATION}
-        found["table_units"] = {(item["member_path"], item["table"]): (item["value"], item["except"]) for item in answers if item.get("field") == UNIT}
+        found["table_units"] = {(item["member_path"], item["table"]): (item["value"], item["about"]) for item in answers if item.get("field") == UNIT}
         found["row_counts"] = {(item["member_path"], item["source_row"]): item["value"] for item in answers if item.get("field") == STATUS}
     return found or None
 

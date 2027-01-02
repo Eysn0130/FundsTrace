@@ -220,20 +220,16 @@ def _table_rows(case_id, source_id, field, members, lines):
             if (asked := table_question(field, json.loads(row["details_json"]), int(row["source_row"]), lines.get(row["member_path"], ())))}
 
 
-def _unasked(case_id, source_id, path, table, tables):
-    """[[first, last]] of the rows of a table that count without its question for the unit: their amounts stay as they are."""
-    below = next((row for row in tables if row > table), None)
-    found = []
-    for row in db.q_raw(f"""select source_row,json_extract_string(details_json,'$.{table_question_scope.SCALE}') is null apart from import_records
-            where case_id=? and source_id=? and member_path=? and source_row>? and (?::bigint is null or source_row<?)
-              and disposition in ('imported','duplicate') order by source_row""", [case_id, source_id, path, table, below, below]):
-        if row["apart"] and found and found[-1][2]:
-            found[-1][1] = int(row["source_row"])
-        elif row["apart"]:
-            found.append([int(row["source_row"])] * 2 + [True])
-        elif found:
-            found[-1][2] = False
-    return [[first, last] for first, last, _ in found]
+def _asked_about(case_id, source_id, path, table):
+    """[[own account, currency]] of the payments a table asks the unit of, the currency "" where their own cell writes none."""
+    return [[row["own"], row["code"]] for row in db.q_raw(f"""select distinct coalesce(f.self_account,'') own,
+            case when regexp_matches(coalesce(json_extract_string(r.details_json,'$.currency_basis'),''),'为空|留空|未提供币种|未明确') then ''
+                else coalesce(f.currency,'') end code
+        from import_records r join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+        join flows f on f.case_id=l.case_id and f.id=l.flow_id
+        where r.case_id=? and r.source_id=? and r.member_path=? and r.disposition in ('imported','duplicate')
+          and json_extract_string(r.details_json,'$.{table_question_scope.SCALE}')=? order by all""",
+                                                                   [case_id, source_id, path, str(table)])]
 
 
 def _answer_table(case_id, source_id, field, given):
@@ -248,11 +244,11 @@ def _answer_table(case_id, source_id, field, given):
         others = [item for item in rows if item.get("field") != field]
         lines = headings(old["result_json"])
         asking = _table_rows(case_id, source_id, field, {path for path, _ in given}, lines)
-        changed = set()
+        changed, settled = set(), {}
         for (path, row), value in given.items():
             if before := kept.get((path, row)):
                 said, lead = before, before[_ALIKE]
-                tables = {place: {key: item[key] for key in ("table", "cells", "except") if key in item} for place, item in kept.items()
+                tables = {place: {key: item[key] for key in ("table", "cells", "about") if key in item} for place, item in kept.items()
                           if place[0] == path and item[_ALIKE] == lead}
             elif said := asking.get((path, row)):
                 tables, held = {}, set()
@@ -260,12 +256,14 @@ def _answer_table(case_id, source_id, field, given):
                     if place[0] == path and alike(asked) == alike(said) and asked["table"] not in held:
                         held.add(asked["table"])
                         tables[place] = {"table": asked["table"], "cells": asked["cells"], **(
-                            {"except": _unasked(case_id, source_id, path, asked["table"], lines.get(path, ()))} if field == UNIT else {})}
+                            {"about": _asked_about(case_id, source_id, path, asked["table"])} if field == UNIT else {})}
                 lead = min(row for _, row in tables)
             else:
                 raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
             if value is not None and value not in said["choices"]:
                 raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
+            if settled.setdefault((path, lead), value) != value:
+                raise ServiceError(422, "answer_invalid", "同一问题一次只能有一个答案")
             if value == (before or {}).get("value"):
                 raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
             for place, table in tables.items():

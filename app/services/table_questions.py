@@ -12,6 +12,9 @@ from . import import_answers, import_column_decision
 
 SHOWN = 5   # of the rows a question is about
 _COUNTS = {}
+# {field: answer -> (the detail of each row the answer holds for, what it says)}
+_TOLD = {import_answers.UNIT: lambda value: (table_question_scope.TOLD_UNIT, value),
+         import_answers.ORIENTATION: lambda value: ("sign_convention", table_amount_sign.TOLD_ORDERS[value])}
 
 
 def _sessions(case_id, sources):
@@ -57,12 +60,7 @@ def _answered(case_id):
             item = found.setdefault((source_id, given["member_path"], given["field"], given["with"]), {
                 "source_id": source_id, "member_path": given["member_path"], "source_row": given["source_row"], "field": given["field"], "reason": given["reason"],
                 "value": given["value"], "candidates": given["choices"], "cells": given["cells"], "answerable": True, "spans": []})
-            at = given["table"] + 1
-            below = next((row for row in lines.get(given["member_path"], ()) if row > given["table"]), 2 ** 62)
-            for first, last in [*given.get("except", ()), [below, below]]:
-                if at < first:
-                    item["spans"].append((at, first - 1))
-                at = last + 1
+            item["spans"].append((given["table"] + 1, next((row for row in lines.get(given["member_path"], ()) if row > given["table"]), 2 ** 62) - 1))
     return list(found.values())
 
 
@@ -90,9 +88,9 @@ def _about(case_id, item):
     else:
         scope = "exists (select 1 from (select unnest(?::bigint[]) low,unnest(?::bigint[]) high) s where r.source_row between s.low and s.high)"
         given = [[low for low, _ in item["spans"]], [high for _, high in item["spans"]]]
-        if item["field"] == import_answers.ORIENTATION:
-            scope += " and json_extract_string(r.details_json,'$.sign_convention')=?"
-            given.append(table_amount_sign.TOLD_ORDERS[item["value"]])
+        detail, said = _TOLD[item["field"]](item["value"])
+        scope += f" and json_extract_string(r.details_json,'$.{detail}')=?"
+        given.append(said)
     rows = db.q_raw(f"""select r.source_row,f.trade_time,f.amount,f.currency,count(*) over () n from import_records r
         join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
         join flows f on f.case_id=l.case_id and f.id=l.flow_id
@@ -123,7 +121,7 @@ def question_of(case_id, flow_id):
     if not counts(case_id):
         return None
     places = db.q_raw("""select r.source_id,r.member_path,r.source_row,json_extract_string(r.details_json,'$.' || ?) asked,
-            json_extract_string(r.details_json,'$.sign_convention') said from flow_sources l
+            r.details_json from flow_sources l
         join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
         join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
         where l.case_id=? and l.flow_id=? order by r.source_id,r.record_no""", [table_question_scope.SCALE, case_id, int(flow_id)])
@@ -136,7 +134,7 @@ def question_of(case_id, flow_id):
                 about = item["field"] == import_answers.UNIT and place["asked"] in item["tables"]
             else:
                 about = (any(low <= place["source_row"] <= high for low, high in item["spans"])
-                         and (item["field"] != import_answers.ORIENTATION or place["said"] == table_amount_sign.TOLD_ORDERS[item["value"]]))
+                         and json.loads(place["details_json"]).get((told := _TOLD[item["field"]](item["value"]))[0]) == told[1])
             if about:
                 return {**{key: item[key] for key in ("source_id", "member_path", "source_row", "field", "value", "candidates")},
                         "counted_as": None, "covers": max(0, _about(case_id, item)["count"] - 1), "currency": None}
