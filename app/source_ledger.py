@@ -1172,10 +1172,11 @@ def _scope(record):
     return (record["source_id"], record["member_path"], e["header_scope"], _book_currency(e), row["self_account"], e["own_card"])
 
 
-class Book(list):
-    """The rows of one ledger (``_scope``). What every row's balance change asks of all of them is worked out once.
+class Book(tuple):
+    """The complete rows of one ledger (``_scope``). What every row's balance change asks of all of them is worked out once.
 
-    Asked again for each row, an account of 100,000 rows took hours. Complete the rows before the first question.
+    Asked again for each row, an account of 100,000 rows took hours. ``validate`` keeps the stored times free of an offset,
+    so that they compare as written.
     """
 
     @classmethod
@@ -1287,10 +1288,11 @@ def information(case_id, ids):
     if not visible:
         return across
     records = _records(case_id, sorted(map(int, visible)))
-    groups = defaultdict(Book)
+    groups = defaultdict(list)
     for record in records:
         if record["evidence"]["direction"] != "unknown":
             groups[_scope(record)].append(record)
+    groups = defaultdict(Book, ((scope, Book(rows)) for scope, rows in groups.items()))
     from .table_cancellation_links import active_support_sql
     members = sorted({(record["source_id"], record["member_path"]) for record in records})
     unlocated = {(row["source_id"], row["member_path"]) for row in db.q_raw(f"""
