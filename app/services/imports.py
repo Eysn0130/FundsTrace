@@ -6353,6 +6353,8 @@ def _list_sessions(case_id, limit, import_id):
                             order by created_at desc,import_id desc limit ?""", [cid, limit])
     else:
         rows = db.q_raw(f"select * from import_sessions where case_id=? and import_id=? and {_NOT_PROBE}", [cid, import_id])
+    withdrawn = {row["source_id"] for row in db.q_raw(
+        "select source_id from import_source_operations where case_id=? and not active", [cid])}
     items = []
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
@@ -6381,6 +6383,7 @@ def _list_sessions(case_id, limit, import_id):
                       "upgrade_reread": bool(request.get(UPGRADE_REREAD_KEY)),
                       "upgrade_reverted": bool(request.get(UPGRADE_REVERTED_KEY)),
                       **({"replaces_source_id": replacing} if replacing else {}),
+                      **({"withdrawn": True} if row["stage"] == "done" and row["import_id"] in withdrawn else {}),
                       "request": saved,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}

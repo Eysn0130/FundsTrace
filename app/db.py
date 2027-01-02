@@ -1289,6 +1289,12 @@ create table if not exists mirror_card_doubts (
     case_id integer not null, flow_id bigint not null, peer_id bigint not null, account varchar not null,
     alone boolean not null, primary key (case_id, flow_id, peer_id)
 );
+-- Two records of two books that may be one payment, but meet no nearer than chance brings such rows (mirror_couples):
+-- nobody is asked, and the case lists them (mirror_possible). Derived with mirror_pairs, never packaged.
+create table if not exists mirror_chances (
+    case_id integer not null, payer_id bigint not null, payee_id bigint not null,
+    primary key (case_id, payer_id, payee_id)
+);
 -- Identifiers the originals prove to be one ledger (account_identity,
 -- ledger-identity-v5). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.

@@ -39,6 +39,7 @@ def clear(case_id):
     """Drop the case's readings: whatever a rebuild reads must not rest on the last one's."""
     db.x("delete from mirror_card_ends where case_id=?", [case_id])
     db.x("delete from mirror_card_doubts where case_id=?", [case_id])
+    db.x("delete from mirror_chances where case_id=?", [case_id])
 
 
 def _whole(number):
@@ -194,7 +195,7 @@ _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nul
     left_out as (select unnest(?::bigint[]) flow_id,unnest(?::varchar[]) number,unnest(?::boolean[]) sure),
     moves as materialized (select m.* exclude(role,raw) replace(coalesce(i.ledger,m.own) as own,coalesce(j.ledger,m.other) as other),
             {_KEY.format("coalesce(e.number,nullif(m.raw,''),l.number)")} number,
-            l.sure,coalesce(x.own,false) inside from (
+            l.sure,coalesce(x.own,false) and coalesce(not list_contains(?::varchar[],{_KEY.format("l.number")}),true) inside from (
         select f.id,f.self_account own,case when f.self_account=f.payer_account then f.payee_account else f.payer_account end other,
             f.self_account=f.payer_account paying,f.amount,f.currency,
             coalesce(f.trade_time_utc,f.trade_time) clock,f.trade_time_utc is null bare,
@@ -212,7 +213,18 @@ _MOVES = f"""typed as (select flow_id,role,coalesce(nullif(endpoint_card,''),nul
 def _moves_of(case_id, amounts=None):
     """The parameters of _MOVES, or with ``amounts`` (as SQL writes them) those of _SOME_MOVES."""
     chosen = [] if amounts is None else [amounts]
-    return [case_id, *_own_numbers(case_id), case_id, *chosen, case_id, case_id, case_id]
+    own = _own_numbers(case_id)
+    return [case_id, *own, _shared_cards(case_id) if own[0] else [], case_id, *chosen, case_id, case_id, case_id]
+
+
+def _shared_cards(case_id):
+    """The cards that the books of two accounts or more print beside their own account. A row that names such a card as its
+    other end may mean the other account, whoever the holder is: it is not read as a move inside its own."""
+    account = _KEY.format("coalesce(i.ledger,c.own_account)")
+    found = db.q_raw(f"""select c.own_card from flow_source_cards c
+        left join standing_ledger_identities i on i.case_id=? and i.member=c.own_account
+        where c.case_id=? and c.own_card<>c.own_account group by c.own_card having min({account})<>max({account})""", [case_id, case_id])
+    return sorted({card for row in found if (card := _whole(row["own_card"]))})
 
 
 # _MOVES of some amounts only: a large case is held once to find them, and then no more.
@@ -923,15 +935,65 @@ class _Step:
             found[of[row["flow_id"]]].add(_whole(row["own_card"]))
         return found
 
+    @lazy_value
+    def _turned(self):
+        """The records that write their own card or account, and beside which their book moves the same amount the other way with such
+        a number too: each may be a move inside that account, and no transfer to the card's other one."""
+        inside, found = defaultdict(list), set()
+        for row in self.rows:
+            if row["own"] or row["inside"] or row["other"] == row["self_account"]:
+                inside[row["self_account"], row["amount"], row["currency"]].append(row)
+        for rows in inside.values():
+            for paid in filter(_paying, rows):
+                for got in rows:
+                    if not _paying(got) and mirror_pairs._may_meet(paid, got, self.dated):
+                        found |= {paid["id"], got["id"]}
+        return found
+
     @staticmethod
     def _one_card(row, other):
         """Whether both rows write, as the other end, the card their own books print: one card of two accounts, whomever
         the account table gives it to. The balances must show the two books each moved (_booked)."""
         return row["own"] and other["own"] and row["card"] == other["card"]
 
+    def _bearing(self, card):
+        """Every account the case gives the card, by its book, by a list of cards or by the account table."""
+        return set().union(*(of.get(card, set()) for of in (self.links.printed, self.links.listed, self.links.declared)))
+
+    @lazy_value
+    def _one_second(self):
+        """{{payment, receipt}: the books of the card but the two's} of one card that more than two accounts bear, where the two can only be
+        each other's: both stand in the same second (a whole minute may be all that was written), every account of the card has a book
+        here, and none of those holds a second such row either way within TOLERANCE. That the others were read there is asked by _booked."""
+        first = self.classes.one_book
+        asked = {frozenset((payer["id"], payee["id"])): (payer, payee) for payer, payee, _ in self.edges
+                 if self._one_card(payer, payee) and payer["clock"].second and payer["clock"].replace(microsecond=0) == payee["clock"].replace(microsecond=0)
+                 and len(self._bearing(payer["card"])) > 2 and self._bearing(payer["card"]) <= self.links.own}
+        if not asked:
+            return {}
+        bearing = {(card, number) for card in {payer["card"] for payer, _ in asked.values()} for account in self._bearing(card)
+                   for number in {account} | {one for one, book in first.items() if book == first.get(account, account)}}
+        rows = [(payer["id"], payee["id"], payer["card"], payer["amount"], payer["currency"], payer["clock"]) for payer, payee in asked.values()]
+        reach, met = int(mirror_pairs.TOLERANCE.total_seconds()), defaultdict(set)
+        for row in db.q_raw(f"""with asked as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee,unnest(?::varchar[]) card,
+                    unnest(?::decimal(38,8)[]) amount,unnest(?::varchar[]) currency,unnest(?::timestamp[]) clock),
+                bearing as (select unnest(?::varchar[]) card,unnest(?::varchar[]) own),
+                alike as materialized (select id,self_account own,amount,currency,coalesce(trade_time_utc,trade_time) clock from ledger_key_flows
+                    where case_id=? and self_account in (select own from bearing) and amount in (select amount from asked))
+                select a.payer,a.payee,f.id from asked a join bearing b using(card) join alike f on f.own=b.own and f.amount=a.amount and f.currency=a.currency
+                where f.clock between a.clock-interval {reach} second and a.clock+interval {reach} second or f.clock=date_trunc('day',a.clock)
+                -- Clocks of two time zones are not laid side by side here.
+                union all select a.payer,a.payee,-1 from asked a where a.card in (select b.card from bearing b join ledger_key_flows f on f.self_account=b.own
+                    where f.case_id=? and f.trade_time_utc is not null)""",
+                            [*map(list, zip(*rows)), *map(list, zip(*sorted(bearing))), self.case_id, self.case_id]):
+            met[frozenset((row["payer"], row["payee"]))].add(self.classes.rep(row["id"]))
+        return {pair: {first.get(account, account) for account in self._bearing(payer["card"])} - {first.get(row["self_account"], row["self_account"]) for row in (payer, payee)}
+                for pair, (payer, payee) in asked.items() if met[pair] <= {self.classes.rep(one) for one in pair}}
+
     def _booked(self, found, read):
         """The payer record IDs of the pairs of one card (_one_card) whose books do not both show the move: each chains
-        by its balances around it, or one does and the other begins with it."""
+        by its balances around it, or from it on where the book begins with it, or up to it where the book ends. Nor those of a card of
+        three accounts or more, where another of its books does not chain across that moment, with a row before and after it."""
         asked = [pair for pair, (payer, payee) in zip(read, found) if self._one_card(payer, payee)]
         if not asked:
             return set()
@@ -940,24 +1002,38 @@ class _Step:
             self.case_id, [(row["self_account"], row["currency"], *span) for row, span in windows],
             account_claims=self.classes.ledger_claims[1], same_side=mirror_pairs.same_side_representatives(self.case_id),
             owed=self.classes.owed))
-        # Nor may a row of the book that could not be entered stand before it.
-        begins = mirror_pairs._all_read(self.case_id, [(row, (mirror_pairs.datetime.min, high)) for row, (_, high) in windows],
-                                        self._begins([row for row, _ in windows]))
-        return {pair[0]["id"] for number, pair in enumerate(asked) for one, two in [(2 * number, 2 * number + 1)]
-                if not (closed[one] and (closed[two] or begins[two]) or closed[two] and begins[one])}
+        # Nor may a row of the book that could not be entered stand before the first one, or after the last.
+        rows, least, most = [row for row, _ in windows], mirror_pairs.datetime.min, mirror_pairs.datetime.max
+        begins = mirror_pairs._all_read(self.case_id, [(row, (least, high)) for row, (_, high) in windows], self._outermost(rows))
+        ends = mirror_pairs._all_read(self.case_id, [(row, (low, most)) for row, (low, _) in windows], self._outermost(rows, last=True))
+        shown = [any(side) for side in zip(closed, begins, ends)]
+        against = {pair[0]["id"] for number, pair in enumerate(asked) if not (shown[2 * number] and shown[2 * number + 1])}
+        # The other books, each under the number of its rows.
+        first = self.classes.one_book
+        others = [({**payer, "self_account": account, "raw_self_account": account}, payee) for payer, payee in asked
+                  for book in sorted(self._one_second.get(frozenset((payer["id"], payee["id"])), ())) for account in sorted(
+                      account for account in self._bearing(payer["card"]) if first.get(account, account) == book)]
+        windows = list(mirror_pairs._ledger_spans(others, self.dated))[::2]
+        closed = mirror_pairs._all_read(self.case_id, windows, balance_chain.closed_by_time(
+            self.case_id, [(row["self_account"], row["currency"], *span) for row, span in windows],
+            account_claims=self.classes.ledger_claims[1], same_side=mirror_pairs.same_side_representatives(self.case_id), owed=self.classes.owed)) if windows else []
+        whole = defaultdict(bool)
+        for (row, _), chained in zip(windows, closed):
+            whole[row["id"], first.get(row["self_account"], row["self_account"])] |= bool(chained)
+        return against | {payer for (payer, _), chained in whole.items() if not chained}
 
-    def _begins(self, rows):
-        """Whether each of these begins its book: the first records and those of the next moment chain by their
-        balances, from one that is not below nothing. A book whose balances are a debt is not asked."""
+    def _outermost(self, rows, last=False):
+        """Whether each of these begins its book, or with ``last`` ends it: the outermost records and those of the moment next
+        to them chain by their balances, the first from one that is not below nothing. A book whose balances are a debt is not asked."""
         from . import scoped_flows
         books = defaultdict(list)
         for row in db.q_raw(f"""select * from (select id,self_account,currency,payer_account,payee_account,amount,balance,trade_time,
-                    dense_rank() over(partition by self_account,currency order by coalesce(trade_time_utc,trade_time)) place
+                    dense_rank() over(partition by self_account,currency order by coalesce(trade_time_utc,trade_time){" desc" if last else ""}) place
                 from {scoped_flows.of(self.case_id, sorted({row["self_account"] for row in rows}))} where case_id=?) where place<=2""",
                             [self.case_id]):
             books[row["self_account"], row["currency"]].append(row)
 
-        def begins(row):
+        def outermost(row):
             book = books[key := (row["self_account"], row["currency"])]
             first = [one for one in book if one["place"] == 1]
             if (key in self.classes.owed or row["id"] not in {one["id"] for one in first} or len(first) == len(book)
@@ -968,12 +1044,16 @@ class _Step:
             opened = {one["balance"] - change for one, change in zip(first, moved)}
             ended = {one["balance"] for one in first}
             return (mirror_pairs._chain_by_time(book)[0]
-                    and any(start >= 0 and start + sum(moved) in ended for start in opened))
-        return [begins(row) for row in rows]
+                    and (last or any(start >= 0 and start + sum(moved) in ended for start in opened)))
+        return [outermost(row) for row in rows]
 
     def _stands(self, payer, payee):
         # Cash, a fee or interest is no transfer by the bank's own column; a card taken to be meant is not read.
         if any(row["sure"] is False or row["own"] and row["kind"] != "other" for row in (payer, payee)):
+            return False
+        # A third account of that card may be the one meant, unless the two stand alone in one second.
+        if self._one_card(payer, payee) and (len(self._bearing(payer["card"])) > 2 and frozenset((payer["id"], payee["id"])) not in self._one_second
+                                             or not self._turned.isdisjoint((payer["id"], payee["id"]))):
             return False
         ids = payer["id"], payee["id"]
         tied = self._tied(payer, payee), self._tied(payee, payer)
@@ -1161,7 +1241,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     _write(case_id, written)
     found = alike + found
     peers = {**dict.fromkeys(taken), **(peers or {}), **{one["id"]: other["id"] for pair in found for one, other in (pair, pair[::-1])}}
-    numbered, ends = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
+    numbered, ends, proved, backed = number_proof.folds(case_id, step.links, classes, peers, apart, serials, withheld, written)
     _write(case_id, {**ends, **written})
     taken |= {row["id"] for pair in numbered for row in pair}
     from . import mirror_named
@@ -1169,16 +1249,49 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
     named, told = mirror_named.folds(case_id, step.links, classes, peers, apart, serials, withheld, {**ends, **written})
     _write(case_id, {**told, **ends, **written})
     taken |= {row["id"] for pair in named for row in pair}
+    from . import mirror_whole_stretch
+    peers |= {one["id"]: other["id"] for pair in named for one, other in (pair, pair[::-1])}
+    read = {**told, **ends, **written}
+    whole, more = mirror_whole_stretch.folds(case_id, step.links, classes, peers, apart, withheld, read, proved, backed)
+    if whole:
+        _write(case_id, {**more, **read})
+        joined = {row["id"] for pair in whole for row in pair}
+        taken |= joined
+        # What waited for one of these waits for it no longer, and is asked about anew where something else may be its half.
+        waiting = [pair for pair in waiting if joined.isdisjoint((pair[0]["id"], pair[1]["id"]))]
+        open_again = {asked[flow_id] for flow_id in joined & asked.keys()}
+        asked = {flow_id: group for flow_id, group in asked.items() if group not in open_again}
     # With what waits here already, so that a record several may belong to is asked about with all of them.
     released = _released(case_id, step.links, apart)
     waiting += _unknown(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), asked, released)
+    # And what else two books may have between them, so that none of it is counted twice in silence.
+    from . import mirror_couples
+    more = mirror_couples.read(case_id, step.links, classes, taken, asked.keys() | step.asked(waiting), apart, proved)
+    # A record that may belong to several books is open between all of them, so its one partner's book says nothing of it.
+    books = defaultdict(set)
+    for payer, payee in more:
+        books[payer["id"]].add(payee["self_account"])
+        books[payee["id"]].add(payer["self_account"])
+    # So does a record that another book prints as well: the question shows that print too.
+    printed = defaultdict(set)
+    for flow_id, kept in classes.kept.items():
+        if kept in books and flow_id != kept:
+            printed[kept].add(flow_id)
+    if printed:
+        owners = {row["id"]: row["self_account"] for row in db.q_raw("select id,self_account from flows where case_id=? and id in (select unnest(?::bigint[]))",
+                                                                     [case_id, sorted(set().union(*printed.values()))])}
+        for pair in more:
+            for row, other in (pair, pair[::-1]):
+                books[row["id"]] |= {owners[flow_id] for flow_id in printed[other["id"]]}
+    classes.coupled = {flow_id for flow_id, found in books.items() if len(found) == 1}
+    waiting += more
     together = {frozenset((payer["id"], payee["id"])) for payer, payee in waiting}
     waiting += [pair for pair in unsure for ids in [(pair[0]["id"], pair[1]["id"])] if taken.isdisjoint(ids)
                 and frozenset(ids) not in together and not (ids[0] in asked and asked[ids[0]] == asked.get(ids[1]))]
     waiting += _same_day(case_id, step.links, classes, taken, asked.keys() | {
         row["id"] for payer, payee in waiting for row in (payer, payee)
         if payee["id"] not in released.get(payer["id"], ()) and payer["id"] not in released.get(payee["id"], ())}, lots, released)
-    if not found and not numbered and not named and not waiting:
+    if not found and not numbered and not named and not whole and not waiting:
         return [], False
     # A pair told apart may be listed twice: at once, and as what is left to either (_late).
     partners = defaultdict(set)
@@ -1198,7 +1311,7 @@ def folds(case_id, classes, settled, apart, serials, withheld=frozenset(), asked
                 select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::boolean[])""",
              [case_id, *map(list, zip(*keys)), [doubts[key][0] for key in keys], [doubts[key][1] for key in keys]])
     return ([(rule, step._read(*({**row, "cls": row["id"]} for row in pair)))
-             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named)) for pair in pairs], bool(doubts))
+             for rule, pairs in ((RULE, found), (number_proof.CODE, numbered), (mirror_named.RULE, named), (mirror_whole_stretch.RULE, whole)) for pair in pairs], bool(doubts))
 
 
 def answer(case_id, same):

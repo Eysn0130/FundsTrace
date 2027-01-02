@@ -366,7 +366,7 @@ def for_canvas(scope, active, facts=None, opened=lambda source: None):
             found = canvas_library.look(scope["case_id"], query, flows.facts)
         except (canvas_library.lookup.Unavailable, ValueError, OSError):
             # Not the same as finding nothing, and no reason to end the question.
-            found, unread = "**本案知识库现在读不了**，合同、笔录等文字内容没有查到。", True
+            found, unread = canvas_library.unread(scope["case_id"]), True
             flows.facts.absent = set()
         if flows.facts.pieces and not unread and "**资料" not in found and (
                 canvas_paths.only(query, flows.facts) or not canvas_answer.of_documents(flows.facts)):

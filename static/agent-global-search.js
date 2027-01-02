@@ -145,7 +145,7 @@ export function openGlobalSearch({caseList,chatRows=()=>[],openTarget,restore}){
     }
     const keep=previous?entries.findIndex(r=>r.type===previous.type&&r.caseId===previous.caseId&&r.sessionId===previous.sessionId&&r.canvasId===previous.canvasId&&r.batchId===previous.batchId&&r.seq===previous.seq&&r.messageId===previous.messageId&&r.title===previous.title):-1;
     selectIndex(keep>=0?keep:query&&entries.length?0:-1);
-    status.textContent=historyFailed?'部分历史会话暂时无法读取':incomplete&&query?'部分案件的资料暂时无法读取':entries.length?'':(loading||historyBusy)?'正在搜索…':query?'没有匹配结果':'暂无最近聊天';
+    status.textContent=historyFailed?'部分历史会话暂时无法读取':incomplete&&query?'部分案件的资料暂时无法读取':entries.length?'':(loading||historyBusy)?'正在搜索…':query?'没有匹配结果。这里只找聊天、画布、文件和案件名称；户名、账号和流水请在案件内搜索。':'暂无最近聊天';
     scroller.scrollTop=oldScroll;
   }
   input.oninput=()=>render();

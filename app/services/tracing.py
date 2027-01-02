@@ -78,7 +78,8 @@ BATCH_STEP_LIMIT = 10
 # record of a retained unsupported attachment is not a possible posting.
 # v48: a booked return may contradict an otherwise fully funded destination.
 # Preserve the open question when only an earlier copy of its anchor survives withdrawal.
-TRACE_POLICY = "trace-window-v49"
+# v50: a printed order that the balance before it contradicts places nothing: a day printed upside down is asked about.
+TRACE_POLICY = "trace-window-v50"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

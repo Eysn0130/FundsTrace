@@ -255,3 +255,26 @@ body.analysis-workspace { height: 100dvh; background: var(--surface-raised); }
 @media (forced-colors: active) {
   .analysis-result-tab[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
+
+/* Pairs that may be one transfer, listed by their two books. */
+.possible-pairs { width: min(920px, calc(100vw - 32px)); border-radius: var(--dialog-radius); background: var(--surface-raised); }
+.possible-pairs[open] { display: flex; flex-direction: column; overflow: hidden; }
+.possible-pairs .action-dialog-head h2 { font-size: var(--font-size-section-title); line-height: var(--line-height-section-title); }
+.possible-list { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.possible-couple + .possible-couple { margin-block-start: 16px; }
+.possible-couple h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.possible-couple .hint { color: var(--muted); font-weight: 400; }
+.possible-couple h3 > .hint { margin-inline-start: 8px; }
+.possible-couple ul { margin: 0; padding: 0; list-style: none; border-block-start: 1px solid var(--border); }
+.possible-couple li { border-block-end: 1px solid var(--border); }
+.possible-pair { display: grid; grid-template-columns: auto minmax(110px, auto) minmax(0, 1fr); gap: 4px 12px; align-items: start; padding: 7px 4px; cursor: pointer; font-size: 13px; }
+.possible-pair:hover { background: var(--surface-hover, var(--surface)); }
+.possible-pair input { margin-block-start: 3px; }
+.possible-amount { text-align: end; font-variant-numeric: tabular-nums; font-weight: 600; }
+.possible-row { display: block; line-height: 1.6; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.possible-couple > .btn { margin-block-start: 6px; }
+.possible-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-8); padding-block-start: 12px; }
+#possiblePairsStatus { flex: 1 1 12em; color: var(--muted); font-size: 13px; }
+#possiblePairsStatus.failed { color: var(--state-danger); }
+#possiblePairsPicked { font-size: 13px; font-variant-numeric: tabular-nums; }
+@media (max-width: 620px) { .possible-pair { grid-template-columns: auto minmax(0, 1fr); } .possible-amount { text-align: start; } .possible-rows { grid-column: 2; } }
