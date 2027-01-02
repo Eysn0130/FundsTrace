@@ -411,8 +411,12 @@ def test_midnight_elsewhere_cannot_reverse_known_clock_order(anchor, later):
     rows.insert(0, ["2025-03-01 00:00:00", OWN, PARTY, "1.00", "进", "114.38", "CNY", "", "结息"])
     for reading in (33, True):
         result = plan(_csv(head, rows), ".csv", signs=reading)
+        # After the payment of 09:00 the balances close over every row, 100.00, 107.19, 114.38: the row flagged
+        # 出 came in. It counts as they prove, and its question stays (flags of short books, PR 992).
+        came_in = reading is True and not later
         assert signed_postings(result) == [(2, Decimal("1.00")), (3, Decimal("-14.38")),
-                                           (4, Decimal("-7.19")), (5, Decimal("7.19"))]
+                                           (4, Decimal("7.19" if came_in else "-7.19")), (5, Decimal("7.19"))]
+        assert (sign.QUESTION in result["records"][2]["details"]) == (not later)
         details = result["records"][-1]["details"]
         assert (sign.SUSPECT_FIELD in details) == (reading == 33 or later)
         if sign.SUSPECT_FIELD in details:
