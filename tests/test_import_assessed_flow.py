@@ -254,7 +254,8 @@ REVIEWED = ("交易时间,交易金额,标记,账号,对方,余额\n"
     (0.97, 0.95, True, ["BALANCE"], "auto"), (0.90, 0.95, True, ["BALANCE"], None), (0.97, None, True, ["BALANCE"], None),
     (0.97, 0.95, False, ["BALANCE"], None),
     # An answer that names a line which does not speak for it stands on nothing, however sure it is.
-    (0.97, 0.95, True, ["BALANCE", "DAYS"], None)])
+    (0.97, 0.95, True, ["BALANCE", "DAYS"], None),
+    (0.97, 0.95, True, ["HEADING", "BALANCE"], "auto"), (0.97, 0.95, True, ["HEADING"], None)])
 def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_column_read(
         client, make_case, monkeypatch, runtime, confidence, threshold, tools, cited, admission):
     from app.services import official_review_wire as wire

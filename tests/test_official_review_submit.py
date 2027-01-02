@@ -262,7 +262,7 @@ def test_the_budget_turn_says_why_its_tools_were_withdrawn():
     assert provider.official_review_receipt["native_turns"][1]["withdrawn_because"] == "budget"
 
 
-def test_no_refusal_line_carries_any_value_the_model_sent():
+def test_no_refusal_line_carries_any_value_the_model_sent(database):
     # A synthetic long number in every kind of refused argument: a tool's enumerated target, a handle, a target
     # the domain refuses, and a final answer. Each refusal says which rule, never what was sent.
     from app.services.decisions import evidence_pair
@@ -452,9 +452,48 @@ def test_correction_starts_only_the_sse_envelope_before_the_new_answer(monkeypat
         assert headers.is_set() and ran == ["G1"]
 
 
-def test_a_successful_uncited_tool_result_cannot_buy_a_mixed_correction():
-    tool, ran = _tool()
-    answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), gate.says(GOOD)],
+@pytest.mark.parametrize("then,requests", [(gate.says(GOOD), 4), (_mixed_turn(call_id="call_3"), 3), (calls(wire.SUBMIT, GOOD, "call_3"), 3)],
+                         ids=["text", "mixed", "alone"])
+def test_a_mixed_hand_in_before_any_original_is_given_back_and_never_accepted_without_a_reading(then, requests):
+    tool, ran = _tool()  # its results cite no original cell
+    answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), then, gate.says(GOOD)],
                                      (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
-    assert answer is None and ran == ["G1"] and len(seen) == 2
-    assert provider.last_review_stage == "native_stream_rejected" and not provider.official_review_receipt
+    assert answer is None and ran == ["G1"] and not provider.official_review_receipt
+    assert seen[2]["messages"][-1]["content"] == investigate.HANDED_BACK["read_first"] and "SYN early text" not in repr(seen)
+    assert provider.last_review_stage == "native_stream_rejected" and len(seen) == requests
+
+
+@pytest.mark.parametrize("last", [_mixed_turn(call_id="call_4"), calls(wire.SUBMIT, GOOD, "call_4")], ids=["mixed", "alone"])
+def test_a_mixed_hand_in_is_saved_once_the_original_was_read(last):
+    tool, ran = _original()
+    answer, provider, seen = _review([_mixed_turn(call_id="call_1"), calls(GROUP, "G1", "call_2"), last, gate.says(GOOD)],
+                                     (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
+    assert answer["answer"] == "R1" and ran == ["G1"]
+    receipt = provider.official_review_receipt
+    assert receipt["verdict_handed_back"] == ["read_first"] and receipt["verdict_refused"] == 0
+    assert investigate._receipt_reads(receipt, (tool, _submit())) == 1
+
+
+def test_a_basis_that_does_not_carry_its_answer_is_given_back_once_with_what_would():
+    tool, _ran = _original()
+    submission = investigate.Submission(("HELD", "OPEN"), investigate.VerdictSpec(
+        ("SIGN", "CLOSE", "HEADING"), (), {"HELD": ("HEADING", "SIGN")}, citable={"HELD": ("HEADING", "SIGN"), "OPEN": ()}), False)
+    say = lambda basis, at: calls(wire.SUBMIT, {"answer": "HELD", "basis": basis}, at)
+    for wrong in (["HEADING"], ["HEADING", "SIGN", "CLOSE"]):
+        answer, provider, seen = _review([calls(GROUP, "G1"), say(wrong, "call_2"), say(["HEADING", "SIGN"], "call_3")],
+                                         (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))
+        assert answer == {"answer": "HELD", "basis": ["SIGN", "HEADING"]}
+        assert seen[2]["messages"][-1]["content"] == investigate.HANDED_BACK["basis_unsupported"]
+        assert provider.official_review_receipt["verdict_handed_back"] == ["basis_unsupported"]
+    # A basis named only after a refusal of any kind is marked, one that stays as it was isn't.
+    for first, added in (([], True), (["FOO"], True), ("SIGN", True), (["HEADING", "SIGN", "FOO"], None)):
+        answer, provider, _seen = _review([calls(GROUP, "G1"), say(first, "call_2"), say(["HEADING", "SIGN"], "call_3")],
+                                          (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))
+        assert answer == {"answer": "HELD", "basis": ["SIGN", "HEADING"]}
+        receipt = provider.official_review_receipt
+        assert receipt["verdict_refused"] == 1 and receipt.get("verdict_basis_added") is added
+        assert investigate._paths(receipt).get("review_basis_added") == (1 if added else None)
+    # The second time it is taken as it came: the domain refuses the answer, and the look isn't lost.
+    answer, provider, _seen = _review([calls(GROUP, "G1"), say(["HEADING", "SIGN", "CLOSE"], "call_2"), say(["HEADING", "SIGN", "CLOSE"], "call_3")],
+                                      (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))
+    assert set(answer["basis"]) == {"HEADING", "SIGN", "CLOSE"}

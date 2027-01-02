@@ -806,7 +806,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         reviews_calibrated = calibration.reviews_measured(*unit)
 
     # The whole-column check of each answer that reached it, and the calibrated entry it passed.
-    checks, granted = {}, {}
+    checks, granted, barred = {}, {}, set()  # barred: measured fields whose basis allows an offer only
     settled_by = {}  # the judges' own answer, where only `always` asks for a review
     unit = calibrated = reviews_calibrated = None
     rebind()
@@ -851,6 +851,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         return import_assessed.check(case_id, region, field, target_column, policy)
 
+    def may_adopt(result):
+        """Whether what the review rests on allows more than an offer (`evidence_lines.adoptable`)."""
+        return evidence_lines.adoptable(result.verdict.basis if result.verdict else (), any(
+            result.counts.get(code) for code in ("review_handed_back_basis_unsupported", "review_basis_added")))
+
     def reviewed(result):
         """Whether the reviewer's answer may stand: its unit's own review threshold, the target column
         read in the investigation and the program's whole-column check. Otherwise the answer keeps the
@@ -863,6 +868,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return check
         found = calibration.checked_unit(DOMAIN, check, *unit[1:])
         if found is None or found.review_threshold is None or result.confidence < found.review_threshold:
+            return False
+        if not may_adopt(result):
+            barred.add(result.answer)
             return False
         granted[result.answer] = found
         return True
@@ -1021,8 +1029,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             result = investigate.left_unread(result)
             reason, counts = result.reason, {**counts, **result.counts}
         if not reason and gate.passed and not decision.gate.passed and not named_as["recovered"]:
-            granted[PARTY_FIELD] = entry_
+            if may_adopt(result):
+                granted[PARTY_FIELD] = entry_
+            else:
+                barred.add(PARTY_FIELD)
         accepts = heading_meaning.HELD_OUT and heading_meaning.review_accepts(kind, found, cited=cited, proved=check.supported)
+        if accepts and not may_adopt(result):  # what the path would write, and this it would only offer
+            accepts, counts = False, {**counts, "review_path_offer_only": 1}
         return path_ended(decision, reason, counts, accepts, review=PARTY_FIELD if found.look == kind.yes and found.both_orders(kind)
                           else import_columns.ABSTAIN)
 
@@ -1214,6 +1227,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # A question cut after its answers is asked again: what an earlier attempt passed is not this one's.
         checks.clear()
         granted.clear()
+        barred.clear()
         settled_by.clear()
         decision = answered(provider, evidence)
         if isinstance(decision, str):
@@ -1286,6 +1300,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         decision = replace(decision, counts={**decision.counts, **claims.counts(check),
                                              "claim_supported": int(check.supported)})
         payload = {**decision.payload, "assessed_reason": check.reason or (
+            "review_basis_offer_only" if field in barred and not decision.gate.passed else
             "first_vote_unmeasured" if decision.gate.passed or not scope.get("second_book") else "review_vote_unmeasured")}
         entry_ = granted.get(field)
         if entry_ is None and decision.gate.passed and decision.gate.choice == field:

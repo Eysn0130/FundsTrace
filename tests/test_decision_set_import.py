@@ -13,8 +13,11 @@ from test_import_party_second_book import HEAD, MADE, OWN, account, reviewer, ta
 from test_product_card_queue import Local
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["practice", "keeper"])
-def test_the_runner_records_a_verified_offer_without_booking_the_target(client, monkeypatch, tmp_path, held):
+@pytest.mark.parametrize("held,corrected", [(False, False), (True, False), (True, True)], ids=["practice", "keeper", "keeper-offer-only"])
+def test_the_runner_records_a_verified_offer_without_booking_the_target(client, monkeypatch, tmp_path, reviewer, held, corrected):  # noqa: F811
+    # A yes on a basis that was corrected is only offered: the case is answered, and the program gives no column.
+    reviewer["came_back"] = ("basis_added",) if corrected else ()
+    taken = 4 if held and not corrected else None
     root, out = tmp_path / "set", tmp_path / "out"
     case = root / "cases" / "a"
     case.mkdir(parents=True)
@@ -39,7 +42,7 @@ def test_the_runner_records_a_verified_offer_without_booking_the_target(client, 
 
     def choose(tag, material, question, options):
         choice = "PARTY" if "PARTY" in options else "NONE"
-        return Stated(choice, .95, {code: .97 if code == choice else .001 for code in options})
+        return Stated(choice, .6 if corrected and choice == "PARTY" else .95, {code: .97 if code == choice else .001 for code in options})
 
     runtime.single_choice = choose
     monkeypatch.setattr(model_runtime, "from_bootstrap", lambda _: runtime)
@@ -56,11 +59,12 @@ def test_the_runner_records_a_verified_offer_without_booking_the_target(client, 
     [answer] = runner._lines(out / "answers.jsonl")
     [detail] = runner._lines(out / "details.jsonl")
     assert [row["column"] for row in detail["decisions"] if row["field"] == "counter_account"] == [4]
-    assert detail["import_evidence"] == {"readback": True, "verified_column": 4, "rule_column": None,
-                                         "keeper_only": held, "automatic_adoption": None, "confirmation": None,
+    assert detail["import_evidence"] == {"readback": True, "verified_column": None if corrected else 4, "rule_column": None,
+                                         "keeper_only": held and not corrected, "automatic_adoption": None, "confirmation": None,
                                          "booking": None, "withdrawal": None}
-    assert answer["column"] == (4 if held else None)
-    assert runner._lines(out / "reviewed.jsonl") == ([answer] if held else [])
+    assert answer["column"] == taken
+    assert runner._lines(out / "reviewed.jsonl") == ([answer] if taken else [])
+    assert not corrected or detail["review_path"] == {"accepts": False, "reasons": ["offer_only"], "said_no": False}
     assert sorted(row["filename"] for row in db.q_raw("select filename from import_sources")) == files
     if not held:
         report, _ = practice.report({"a": 4}, {"a": answer}, {"a": detail}, {})

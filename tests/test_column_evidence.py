@@ -217,3 +217,11 @@ def test_the_name_lines_follow_the_proof_in_force(monkeypatch, split, stands):
     lines = {line.code: line.stands for line in told.party_lines(0, region, 1)}
     assert lines["PAIRS"] == stands and lines["NAMES"] == UNKNOWN
     assert (stands == AGAINST) == told.party.names_against(region, 1, {})
+
+
+@pytest.mark.parametrize("basis,corrected,allowed", [
+    (("HEADING",), False, False), ((), False, False), (("HEADING", "BALANCE"), False, True), (("BALANCE",), False, True),
+    (("HEADING", "BALANCE"), True, False)])
+def test_the_heading_alone_carries_an_offer_but_nothing_adopted_without_the_user(basis, corrected, allowed):
+    assert evidence_lines.refusal(LINES[1:], ("HEADING",), ("HEADING",)) is None
+    assert evidence_lines.adoptable(basis, corrected) is allowed

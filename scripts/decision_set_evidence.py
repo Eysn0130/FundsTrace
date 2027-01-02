@@ -136,6 +136,14 @@ def verified_column(offers, attempts):
     return None
 
 
+def offer_only(offer, attempts):
+    """Whether a staged suggestion came from a review whose basis allows an offer and nothing more, also once its unit is
+    measured (`review_path_offer_only`). The case is answered: the program gives no column. Where the first models
+    agreed, the suggestion is theirs, and only an accepted review verifies it."""
+    return offer.get("receipt_matches") is True and offer.get("agreement") in ("review_vote_unmeasured", "review_basis_offer_only") and any(
+        row["position"] == f"c{offer['column']}" and row["counts"].get("review_path_offer_only") for row in attempts)
+
+
 class Ineligible(ValueError):
     def __init__(self, code, ids=()):
         super().__init__(code)
@@ -189,7 +197,8 @@ def _proof(detail, answer, review, kind):
         verified = verified_column(offers, detail["attempts"])
         _check(recorded["readback"] is True and recorded["verified_column"] == verified
                and recorded["keeper_only"] is (verified is not None)
-               and (not offers or verified is not None and not recorded["rule_column"])
+               and (not offers or not recorded["rule_column"]
+                    and (verified is not None or all(offer_only(one, detail["attempts"]) for one in offers)))
                and answer["column"] == (verified or recorded["rule_column"]), "column_evidence")
         if verified is not None:
             _check(accepted is True and any(item["position"] == f"c{verified}" and item["counts"].get("review_path_accepts") == 1
