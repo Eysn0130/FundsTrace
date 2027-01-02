@@ -396,9 +396,10 @@ class _Dated(set):
     minute = frozenset()
 
 
-def _precision(case_id, rows):
+def _precision(case_id, rows, evidence=None):
     """Date-only records among midnight candidates, judged like trace review; with ``minute``, the records
-    of a whole minute (seconds 0 and no seconds written in the source cell)."""
+    of a whole minute (seconds 0 and no seconds written in the source cell). ``evidence``: what the originals write
+    (``time_precision.evidence``), where the caller has read it for more rows than these."""
     days = defaultdict(set)
     for row in rows:
         if row["trade_time"] is not None:
@@ -418,7 +419,7 @@ def _precision(case_id, rows):
                 and row["trade_time"].microsecond == 0 and opposite_near(row)]
     whole = {row["id"]: row["trade_time"] for row in timed if row["trade_time"].second == 0 and row["trade_time"].microsecond == 0
              and (row["trade_time"].hour or row["trade_time"].minute or row.get("trade_time_utc") is not None)}
-    evidence = time_precision.evidence(case_id, {*midnight, *whole})
+    evidence = time_precision.evidence(case_id, {*midnight, *whole}) if evidence is None else evidence
     dated = _Dated()
     for row in timed:
         if row["id"] in midnight:
@@ -5317,6 +5318,32 @@ def _seen(case_id, same):
     return sorted({(source[2], source[1]) for sources in _sources(case_id, against).values() for source in sources}) if against else []
 
 
+def _seen_each(case_id, pairs):
+    """{pair: what ``_seen`` gives for it alone}, read together. ``rivals`` leaves the rows of all pairs it is given out of account, so
+    two pairs of one amount that stand near each other are not read at once."""
+    from . import mirror_cards
+    rows = {row["id"]: row for row in db.q_raw("""select id,amount,currency,coalesce(trade_time_utc,trade_time) clock from ledger_key_flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted({flow_id for pair in pairs for flow_id in pair})])}
+    found, apart = {}, timedelta(hours=1)
+    times = lambda pair: [rows[flow_id]["clock"] for flow_id in pair]
+    left = [pair for pair in pairs if all(flow_id in rows and rows[flow_id]["clock"] for flow_id in pair)]
+    left.sort(key=lambda pair: (min(times(pair)), pair))
+    while left:
+        last, batch, later = {}, [], []
+        for pair in left:
+            amounts = {(rows[flow_id]["amount"], rows[flow_id]["currency"]) for flow_id in pair}
+            if any(key in last and min(times(pair)) - last[key] < apart for key in amounts):
+                later.append(pair)
+                continue
+            batch.append(pair)
+            last.update(dict.fromkeys(amounts, max(times(pair))))
+        against, left = mirror_cards.rivals(case_id, batch), later
+        sources = _sources(case_id, set().union(*against.values())) if against else {}
+        found |= {frozenset(pair): {(source[2], source[1]) for flow_id in against.get(frozenset(pair), ()) for source in sources.get(flow_id, ())}
+                  for pair in batch}
+    return found
+
+
 def _contradicted(case_id, same):
     """The pairs (as sets) answered "same" that a record come since contradicts (mirror_cards.rivals): the user is asked
     again. A record that was there when the answer was given, or given again, does not contradict it."""
@@ -5583,8 +5610,10 @@ def rebuild(case_id):
             same.append((pair, payers, payees))
     keys = classes.stable({row["id"] for _, payers, payees in same if payers[0]["trade_time"] == payees[0]["trade_time"]
                            for row in (*payers, *payees)})
+    written = time_precision.evidence(case_id, {row["id"] for _, payers, payees in same for row in (*payers, *payees)
+                                                if row["trade_time"] is not None and not row["trade_time"].second and not row["trade_time"].microsecond})
     for pair, payers, payees in same:
-        dated = _precision(case_id, [*payers, *payees])
+        dated = _precision(case_id, [*payers, *payees], written)
         group = _group(payers, payees, dated, keys=keys)
         held.update(pair)
         if pair in contradicted:
@@ -6106,9 +6135,17 @@ def _groups_of(case_id, pairs):
     return {(int(row["payer"]), int(row["payee"])): row["group_key"] for row in rows}
 
 
-def _checked(case_id, group, named, verdict, actor, scope, model_proof):
+def _checked_each(case_id, asked, verdict):
+    """``_checked`` of several answers of the user's, each on the group ({payment, receipt}) of one pair: [(group key, payment, receipt)].
+    Nothing is stored in between, so what all of them read of the case is read once."""
+    together = {"standing": _standing_facts(case_id), "recorded": _decisions(case_id, absent=True),
+                "seen": _seen_each(case_id, [(payer, payee) for _, payer, payee in asked]) if verdict == "same" else {}}
+    return [_checked(case_id, key, {payer, payee}, verdict, "user", "group", None, together) for key, payer, payee in asked]
+
+
+def _checked(case_id, group, named, verdict, actor, scope, model_proof, together=None):
     """What an answer states, checked against the case as it stands, inside the caller's transaction. Refused, it raises
-    and nothing is stored (``_store``)."""
+    and nothing is stored (``_store``). ``together``: what ``_checked_each`` has read for all its answers."""
     from . import mirror_cards
     from .services.cases import ServiceError
     changed = ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
@@ -6137,7 +6174,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
     if set(members) != named if scope == "group" else not named <= set(members):
         raise changed
     facts = json.loads(rows[0]["facts_json"])
-    standing, _ = _standing_facts(case_id)
+    standing, _ = together["standing"] if together else _standing_facts(case_id)
     opens, kept = [], []
     unlike = facts["lead"] if (facts.get("lead") or {}).get("payer") else None
     if unlike:
@@ -6222,7 +6259,8 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
     sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
     basis = {"facts": facts, "score_same": rows[0]["score_same"]}
     if verdict == "same" and not unlike:
-        basis["seen"] = _seen(case_id, oriented_all)
+        seen = [together["seen"].get(frozenset(pair)) for pair in oriented_all] if together else [None]
+        basis["seen"] = _seen(case_id, oriented_all) if None in seen else sorted(set().union(*seen))
     if actor == "model":
         if (not model_proof or scope != "pair" or verdict != "same"
                 or frozenset(named) in standing or model_proof["revision"] != _model_revision(case_id)
@@ -6233,7 +6271,7 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof):
         _pause_taken_back(case_id, named, [key for _, key in opens])
     else:
         _pause_overturned(case_id, stated, verdict)
-    recorded = _decisions(case_id, absent=True) if verdict != "open" else {}
+    recorded = {} if verdict == "open" else together["recorded"] if together else _decisions(case_id, absent=True)
     supersedes = [key for _, key in opens]
     for stated_members in stated if verdict != "open" else ():
         replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))

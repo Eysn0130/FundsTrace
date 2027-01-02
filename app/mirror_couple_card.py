@@ -77,7 +77,7 @@ def decide(case_id, group_key, pairs, verdict, expected_revision):
         if len(set(asked)) != len(asked) or not set(asked) <= set(_alike(case_id, group_key)[0]):
             raise changed
         answered = mirror_pairs.answered_cards(case_id)
-        checked = [mirror_pairs._checked(case_id, key, {payer, payee}, verdict, "user", "group", None) for key, payer, payee in asked]
+        checked = mirror_pairs._checked_each(case_id, asked, verdict)
         decisions = [decision for one in checked for decision in mirror_pairs._store(case_id, one)]
         revision = mirror_pairs._apply_answers(case_id, answered)
     return {"decisions": len(decisions), "verdict": verdict, "analysis_revision": revision}

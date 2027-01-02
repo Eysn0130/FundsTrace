@@ -74,7 +74,7 @@ def decide(case_id, pairs, verdict, expected_revision):
         if not set(asked) <= standing:
             raise ServiceError(409, "mirror_group_changed", "列表已变化，请重新打开后再认定")
         answered = mirror_pairs.answered_cards(case_id)
-        checked = [mirror_pairs._checked(case_id, mirror_pairs.group_key(pair), set(pair), verdict, "user", "group", None) for pair in asked]
+        checked = mirror_pairs._checked_each(case_id, [(mirror_pairs.group_key(pair), *pair) for pair in asked], verdict)
         decisions = [decision for one in checked for decision in mirror_pairs._store(case_id, one)]
         revision = mirror_pairs._apply_answers(case_id, answered)
     return {"decisions": len(decisions), "verdict": verdict, "analysis_revision": revision}
