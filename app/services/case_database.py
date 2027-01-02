@@ -602,7 +602,10 @@ def _take(folder, case_id):
     book = source_ledger.settled_flows_sql(case_id, every=True)
     for name, sql in _PARTS.items():
         if name in ("written", "facts"):
-            sql = sql.replace(" from flows where", f" from {counterparty_copies.filled(book) if name == 'written' else book} where", 1)
+            before, found, after = sql.partition(" from flows ")
+            if not found or " from flows " in after:
+                raise RuntimeError(f"case database part {name} does not read the postings once")
+            sql = f"{before} from {counterparty_copies.filled(book) if name == 'written' else book} {after}"
         path = (folder / f"{name}.parquet").as_posix().replace("'", "''")
         reader.execute(f"copy ({sql.replace('{case}', str(int(case_id)))}) to '{path}' (format parquet)")
         parts[name] = f"read_parquet('{path}')"
