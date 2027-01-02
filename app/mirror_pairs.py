@@ -165,7 +165,9 @@ from .table_import import _ISO_CURRENCIES
 # v95: a row whose original states no currency is compared in the one the other party's book states (``assumed_currency.lend``).
 # v96: transfers two books may have between them wait where neither names the other in a way the case can explain
 # (mirror_couples); before, both sides counted without a word.
-POLICY = "ledger-mirror-pairs-v96"
+# v97: a card that two accounts print means the other account also where the rows bear the holder's name, and the last row of a book
+# is shown by the balance before it (mirror_cards._shared_cards, _outermost).
+POLICY = "ledger-mirror-pairs-v97"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
