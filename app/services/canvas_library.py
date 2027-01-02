@@ -633,6 +633,13 @@ def telling(documents, question, asked):
             if set(asked) & set(numbers(one)) or amounts_of(one) or _shared(question, one)]
 
 
+def unread(case):
+    """Why the case's documents cannot be read now, for the person who asked."""
+    if lookup.busy_elsewhere(case):
+        return "**知识库正在整理另一案件的资料，整理完才能查本案的合同、笔录等文字内容**。这次没有查，不等于资料里没有。"
+    return "**本案知识库现在读不了**，合同、笔录等文字内容没有查到。"
+
+
 def documents(case):
     """[(document, its clauses)] of the published edition with the grant they were read under, None where it cannot be read."""
     try:
@@ -702,7 +709,7 @@ def ahead(case, known, facts, whole, short, loose, others):
     asked, short = [*whole, *short, *loose], [*short, *loose]
     if known is None:
         if asked:
-            say("**本案知识库现在读不了**，合同、笔录等文字内容没有查到。")
+            say(unread(case))
         return [], whole
     texts = ["\n".join([doc["name"], *clauses]) for doc, clauses in known.all]
     named_so = filed(known, called(facts))
