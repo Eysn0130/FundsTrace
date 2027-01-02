@@ -2049,6 +2049,9 @@ def _instruction_values(columns, cells):
                         if own or field not in ("payer_account", "payee_account") or len(set(items)) > 1))
 
 
+_OWN_ROLES = frozenset(("self_account", "self_card", "self_name", "self_bank"))
+
+
 def _keep_instruction_evidence(details, values):
     """Keep every role, leaving a full clock or other structure note intact."""
     structure = table.table_structure_reading
@@ -2104,8 +2107,13 @@ def instruction_fields(raw):
 
 
 def instruction_conflict(left, right):
-    """Only different values of a shared role can refute a registered match."""
-    return any(a == b and x != y for a, x in left for b, y in right)
+    """Only different values of a shared role can refute a registered match.
+
+    Where both rows write the payer and the payee alike, whose statement printed the row says nothing about the
+    payment: the two parties' own statements hold one payment, not two that are counted in silence (2027-01-02).
+    """
+    ends = all(any(a == b == end and x == y for a, x in left for b, y in right) for end in ("payer_account", "payee_account"))
+    return any(a == b and x != y and not (ends and a in _OWN_ROLES) for a, x in left for b, y in right)
 
 
 def instruction_unknown(left, right):
@@ -3942,7 +3950,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             read_only[key].append(item)
     collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
     replays_here = set()
-    by_position = import_reprints.by_position(plan, rows)
+    by_position = import_reprints.by_position(case, plan, rows, excluded)
     similar = import_reprints.candidates(case, incoming, history, replays_here, by_position.still, excluded)
 
     def file_of(member):

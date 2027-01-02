@@ -1,8 +1,11 @@
-import type { ColumnSuggestionValues, ColumnUseDecisions, DirectionValues, ImportJob, ImportPreview, ImportSession, PartyColumn } from '../../../contracts/api-v1';
+import type { ColumnSuggestionValues, ColumnUseDecisions, DirectionValues, ImportJob, ImportPreview, ImportSession, MemberMapping, PartyColumn } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
 export function sourceIssueMessage(code: string): string;
+export function isPacked(preview: ImportPreview | null | undefined): boolean;
+export function packedMapping(item: ImportItem, member: string | undefined): { member_path: string; mode: 'A' | 'B';
+  mapping: Record<string, string>; columns: string[] } | undefined;
 export type ImportPhase = 'queued' | 'uploading' | 'previewing' | 'ready' | 'committing' | 'polling' | 'done' | 'failed' | 'unknown' | 'skipped';
 export interface ImportItem {
   id: string; filename: string; directory: boolean; phase: ImportPhase; importId: string | null;
@@ -12,6 +15,8 @@ export interface ImportItem {
   /** Every direction value of this file the user gave a meaning, once they changed one. */
   directionValues?: DirectionValues[];
   partyColumns?: PartyColumn[];
+  /** The columns chosen for single files of an archive since the last preview. */
+  memberMappings?: MemberMapping[];
   referenceReview?: { message: string; positions?: [number, number] };
   materialGroupId?: string;
   sizeBytes?: number; processingMs?: number; loadingMembers?: boolean; queryingOnly?: boolean;
@@ -59,7 +64,7 @@ export interface ImportWorkflow {
   rejectColumn(id: string, receipt: string): Promise<void>;
   askColumn(id: string, position: string): Promise<void>;
   reviewReference(id: string): Promise<void>;
-  edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'directionValues' | 'partyColumns' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;
+  edit(id: string, change: Partial<Pick<ImportItem, 'mode' | 'mapping' | 'directionValues' | 'partyColumns' | 'memberMappings' | 'marked' | 'selfAccounts' | 'selfAccountsText' | 'referencePolicy'>>): void;
   commit(id: string): Promise<void>; query(id: string): Promise<void>; repreview(id: string): Promise<void>; settled(importId: string): void;
 }
 export function createImportWorkflow(options: { target: FundsCaseContextV1; client: FundsCaseClientV1; signal: AbortSignal;

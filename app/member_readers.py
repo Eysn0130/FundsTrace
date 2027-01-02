@@ -56,7 +56,7 @@ SENT = (
     ("table_structure_reading", "_PARSING"), ("table_structure_reading", "_REVERSAL_WORDS"),
     ("table_structure_reading", "_PACKAGE_NAME"), ("return_interval", "_ACTIVE"),
     ("table_import", "_BALANCE_READING_OFF"), ("unit_captions", "ELSEWHERE"), ("long_number_reading", "_ENABLED"),
-    ("table_amount_sign", "PINYIN_ELSEWHERE"),
+    ("table_amount_sign", "PINYIN_ELSEWHERE"), ("table_archive", "_MEMBER_MAPPINGS"),
 )
 # One-place lists a reading marks as used: a helper fills its own, and the mark is set here when its plan is taken.
 MARKED = (("statement_evidence", "_USED"), ("identity_complement", "_USED"), ("return_interval", "_USED"),

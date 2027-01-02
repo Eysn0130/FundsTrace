@@ -12,7 +12,7 @@ import tempfile
 
 import duckdb
 
-from . import code_identity, db, table_direction_recheck, table_time_formats, transaction_time
+from . import code_identity, db, flow_remarks, table_direction_recheck, table_time_formats, transaction_time
 from .money import money_decimal
 
 POLICY = "source-ledger-observations-v1"
@@ -314,6 +314,7 @@ def install_source_views(connection):
           on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
         join flows w on w.case_id=f.case_id and w.id=f.flow_id
         where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
+    connection.execute(flow_remarks.VIEW_SQL)
     connection.execute("""create table if not exists source_index_marks (
         case_id bigint primary key,program varchar not null,inputs varchar not null,outputs varchar not null)""")
     _refresh_stale(connection)
@@ -1727,6 +1728,52 @@ _STILL_SUSPECT = f"""{_UNPAIRED} and not (coalesce(json_extract_string(r.details
           and v.source_row=try_cast(json_extract_string(r.details_json,'$.possible_reversal_pair') as bigint)))"""
 
 
+# A file of the case holds what may be the reversal or the payment of this row, and nothing proves it. Where one payment
+# leaves the totals whichever it was (possibly_reversed, equal_beside), the sum stands.
+_UNPROVED_ROLES = ("clock_order", "cited_rival", "unproved_return", "reopened_status", "reversal", "reversed", "print_beside", "other_purpose", "mentioned")
+
+
+def _marked_sql():
+    """Whether a record ``r`` bears a mark that leaves open whether its money moved: a reversal nobody could pair, a payment
+    that one may take back, an adjustment beside an equal payment. Not one that only says which of two equal payments came
+    back, nor the one note of a table whose code nobody explains."""
+    from .table_amount_sign import EQUAL_BESIDE, MINUS_REASON, NAMED_BESIDE, ONE_CODE, SUSPECT_FIELD, SUSPECT_REASON_FIELD, TAKEN_BACK
+    reason = f"coalesce(json_extract_string(r.details_json,'$.{SUSPECT_REASON_FIELD}'),'')"
+    ends = {text.rpartition("，")[2] for text in (NAMED_BESIDE, EQUAL_BESIDE, ONE_CODE)}
+    return f"""(contains(r.details_json,'"{SUSPECT_FIELD}"') and r.disposition in ('imported','duplicate')
+        and not starts_with({reason},'{TAKEN_BACK}') and {reason}<>'{MINUS_REASON}'
+        and {" and ".join(f"not ends_with({reason},'{text}')" for text in sorted(ends))} and {_STILL_SUSPECT})"""
+
+
+def may_leave_with(case_id, questions):
+    """The records that leave the totals together with a marked one if its mark is right: the payment a reversal nobody could
+    pair may take back, or the reversal beside such a payment. Each stands in the sums, and is as open as the marked row."""
+    from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD
+    marked = [item for item in questions if item.get("marked")]
+    if not marked:
+        return set()
+    wanted = [case_id, [item["source_id"] for item in marked], [item["record_no"] for item in marked]]
+    rows = db.q_raw(f"""select source_id,member_path,json_extract_string(details_json,'$.{SUSPECT_FIELD}') pair,
+            json_extract_string(details_json,'$.{SUSPECT_REASON_FIELD}') reason from import_records
+        where case_id=? and (source_id,record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))""", wanted)
+    places = {(row["source_id"], row["member_path"], int(number)) for row in rows
+              for number in (row["pair"] or "", *(found for run in re.findall(r"第 ([\d、]+) 行", row["reason"] or "") for found in run.split("、")))
+              if number.isdigit()}
+    beside = db.q_raw("""select partner_source source_id,partner_record record_no from case_reversals where case_id=? and not paired
+        and (source_id,record_no) in (select (unnest(?::varchar[]),unnest(?::bigint[])))""", wanted)
+    if places:
+        beside += db.q_raw("""select source_id,record_no from import_records where case_id=?
+            and (source_id,member_path,source_row) in (select (unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::bigint[])))
+            and disposition in ('imported','duplicate')""", [case_id, *map(list, zip(*sorted(places)))])
+    if not beside:
+        return set()
+    return {row["id"] for row in db.q_raw("""select id from case_source_effective_flows(?) where id in (
+            select coalesce(d.kept_id,s.flow_id) from flow_sources s
+            left join same_side_folds d on d.case_id=s.case_id and d.flow_id=s.flow_id
+            where s.case_id=? and (s.source_id,s.source_row) in (select (unnest(?::varchar[]),unnest(?::bigint[]))))""",
+        [case_id, case_id, [row["source_id"] for row in beside], [row["record_no"] for row in beside]])}
+
+
 def _currency_twins(case_id):
     """The rows of ``open_currency_twins_sql``: none, at the price of one look, where every currency can be read."""
     if settled_flows_sql(case_id) == "flows":
@@ -1754,8 +1801,10 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
     extra = "table_question_" if dependencies else "table_question_also_"
     return db.q_raw(f"""with asked as materialized (
             select source_id,record_no,member_path,source_row,disposition,coalesce(reopened,false) reopened,
+                coalesce(beside,false) or not coalesce(uncertain,false) and not contains(details_json,'"{QUESTION}"') and {_marked_sql()} marked,
                 case when uncertain then 'status'
-                     else json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field') end field,
+                     else coalesce(json_extract_string(json_extract_string(details_json,'$.{QUESTION}'),'$.field'),
+                                   case when {_marked_sql()} then 'status' end) end field,
                 json_exists(details_json,'$.{ALSO_OWNER}') or ({dependencies} and json_exists(details_json,'$.{OWNER}')) owner_open,
                 json_exists(details_json,'$.{ALSO_SCALE}') or ({dependencies} and json_exists(details_json,'$.{SCALE}')) scale_open,
                 json_extract_string(details_json,'$.{CURRENCY_FIELD}') currency,
@@ -1764,9 +1813,10 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
                 case when disposition='unresolved' then
                     try_cast(json_extract_string(details_json,'$.{DIRECTION_ASKED_BY}') as bigint) end asks_at
             from import_records r left join (
-                select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened from case_reversals
-                where not paired and role in ('clock_order','cited_rival','unproved_return','reopened_status')) using(case_id,source_id,record_no)
-            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}'))
+                select case_id,source_id,record_no,true uncertain,role in ('cited_rival','reopened_status') reopened,
+                    role in ('reversal','reversed','print_beside','other_purpose','mentioned') beside from case_reversals
+                where not paired and role in {_UNPROVED_ROLES}) using(case_id,source_id,record_no)
+            where case_id=? and (uncertain or contains(details_json,'"{QUESTION}"') or contains(details_json,'"{extra}') or {_marked_sql()})
                 and disposition in ('unresolved','imported','duplicate','non_transaction')
                 and {_UNPAIRED} {scope}
         ), twins as (
@@ -1783,7 +1833,7 @@ def _asking_rows(case_id, flow_ids=None, *, dependencies=False):
             where id in (select flow_id from standing where disposition in ('imported','duplicate') or reopened)
         )
         select s.source_id,s.record_no,s.member_path,s.source_row,s.sha256,s.field,s.flow_id,s.again,s.asks_at,s.owner_open,s.scale_open,
-            coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,
+            coalesce(s.named,nullif(f.currency,''),s.currency,'') currency,s.marked,
             case when s.reopened then 'counted' when s.disposition='unresolved' then 'pending'
                  when s.disposition='non_transaction' then 'left_out' else 'counted' end state
         from standing s left join flows f on f.case_id=? and f.id=s.flow_id
@@ -1911,6 +1961,7 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
             fields.append("unit")
         for field in fields:
             found.append({**{key: row[key] for key in ("source_id", "record_no", "currency", "state")}, "field": field,
+                          **({"marked": True} if row.get("marked") and field == "status" else {}),
                           **({"scoped": True} if dependencies and field == "account" and row["owner_open"] else {}),
                           **({"question_at": (row["sha256"], row["member_path"], row["asks_at"])}
                              if shared and field == "direction" else {}),
@@ -2234,7 +2285,7 @@ def question_export_note(case_id, canvas_id=None, flow_ids=None):
         "select id from effective_flows where case_id=? and own_transfer='unknown'", [case_id])}
     notes += [f"{count} 条记录{_subject(field)}待判定，已照常计入"
               for field, count in counted([item for item in here if item["state"] == "counted"
-                                           and item["flow_id"] not in neither and "book" not in item])]
+                                           and item["flow_id"] not in neither and "book" not in item and "marked" not in item])]
     if books := [item for item in here if "book" in item]:
         notes.append(f"{len({item['book'].rpartition(' ')[0] for item in books})} 份原件没写币种，其他行已证明是外币，其中 {len(books)} 条记录仍按人民币计入，币种待判定")
     reversals = reversal_counts(case_id)

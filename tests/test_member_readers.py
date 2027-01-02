@@ -262,6 +262,27 @@ def test_members_behind_a_slow_table_do_not_pile_up(read, monkeypatch):
     assert order == ["table", *["kept"] * 8, "table"]
 
 
+def test_columns_the_user_chose_for_one_file_are_read_by_a_helper_too(read):
+    """A helper that does not know the choice would read the file by its own columns, and nobody would see it."""
+    members = [(f"{seed}.csv", table(400, seed, currency="CNY")) for seed in (1, 2, 3)]
+    mapping = {field: column for field, column in zip(
+        ("trade_time", "trade_no", "self_account", "self_name", "counter_account", "counter_name", "direction", "amount", "balance"), HEAD)}
+
+    def both(**changed):
+        found = []
+        for readers in 2, 0:
+            with table_archive.member_mappings({"2.csv": ("B", {**mapping, **changed})}):
+                found.append(read(archive(members), readers))
+        return found
+
+    (beside, taken), (alone, _) = both(summary="对方户名")
+    assert beside == alone and sum(taken) >= 2
+    (usual, _) = read(archive(members), 0)
+    assert usual != alone, "the chosen column has to change the plan"
+    (beside, _), (alone, _) = both(amount="没有这一列")
+    assert beside == alone and "ModelColumnError" in str(alone)
+
+
 def test_an_archive_error_is_the_same(read):
     payload = archive([("a.csv", table(30, 1)), ("b.csv", table(30, 2)), ("../c.csv", table(5, 3))])
     assert read(payload, 3)[0] == read(payload, 0)[0]

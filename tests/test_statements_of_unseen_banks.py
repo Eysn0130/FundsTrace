@@ -318,8 +318,10 @@ def test_a_code_the_legend_leaves_out_asks_unless_the_balance_tells(upload):
 
 def test_a_legend_of_something_else_fails_nobody(upload):
     for legend in (["说明：A=柜面；D=网银"], ["A=本行；D=他行，失败请致电客服"], ["2025-03-05 10:20:30 打印成功"], []):
-        counted, waits, _ = upload(*coded(("A", "D", "A"), legend))
-        assert (sums(counted), waits) == (BOOKED, {}), legend
+        counted, waits, records = upload(*coded(("A", "D", "A"), legend))
+        # 失败请致电客服 is listed nowhere: that line stays open by itself, and no payment does.
+        held = {max(records): "invalid_time"} if "致电" in "".join(legend) else {}
+        assert (sums(counted), waits) == (BOOKED, held), legend
 
 
 # Two header lines -----------------------------------------------------------
@@ -1034,7 +1036,7 @@ def test_a_sentence_on_an_order_a_ticket_or_a_debt_asks_only_beside_an_equal_pay
     if heading in ("摘要", "备注"):  # The payment itself taken back is no such sentence.
         for said in ("订单支付撤销", "冲正机票款", "交易撤销 订单退回"):
             counted, waits, records = upload(*two_ways(heading, said))
-            assert not waits and (sums(counted) == {3: "-10.00"} or 2 in asked(records) or "possible_reversal_reason" in str(records[2]["details"])), said
+            assert not waits and (sums(counted) == {3: "-10.00"} or 2 in asked(records) or 2 in asked(records, "possible_reversal_reason")), said
 
 
 def ended(days, clocks, apart=True):
@@ -1113,6 +1115,9 @@ def test_a_legend_reports_on_no_payment_itself(upload, above):
 @pytest.mark.parametrize("balance", [True, False])
 def test_a_count_of_payments_or_a_numbered_note_takes_nothing_out(upload, line, balance):
     counted, waits, records = upload(*coded_book("交易状态", "1111", [line], balance=balance))
+    if "笔" in line or "未成功交易" in line or line == "1 失败":
+        # Words of payments no list knows: the line itself stays open, whatever the payments do.
+        assert waits.pop(max(waits)) == "invalid_time"
     assert counted.keys() | waits.keys() == FOUR.keys() and not [record for record in records.values() if record["reason_code"] == "failed_transaction"]
     assert all(sums(counted)[at] == FOUR[at] for at in counted)
     if line.startswith("注：1"):

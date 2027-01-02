@@ -220,6 +220,15 @@ test('a knowledge page that never answers the draft check does not hold closing,
   assert.ok(waits[0] > 0 && waits[0] <= 3000);
   // A page that answers in time is still obeyed.
   assert.equal(await run(Promise.resolve(false)), false);
+
+  // The canvas write under way is waited for a moment, and never hides a draft that is held.
+  const script = vm.runInNewContext(code + ';DRAFTS_RELEASED', {});
+  const ask = window => vm.runInNewContext(script, { window, setTimeout: fn => setTimeout(fn, 5) });
+  let stored = false;
+  assert.equal(await ask({ FundsCanvasDrafts: { flush: async () => { stored = true; } } }), true); assert.equal(stored, true);
+  const never = { flush: () => new Promise(() => {}) };
+  assert.equal(await ask({ FundsCanvasDrafts: never, FundsKnowledgeSaveDraft: async () => 'held' }), 'held');
+  assert.equal(await ask({ FundsCanvasDrafts: never }), true);
 });
 
 test('知识库查证 is offered only when the knowledge entry is open, as the workbench entry is', () => {
