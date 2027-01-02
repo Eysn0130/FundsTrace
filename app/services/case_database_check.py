@@ -80,6 +80,8 @@ class Checked:
     tree: str
     tables: tuple
     ordered: bool
+    partial_time: bool = False  # A canvas filter can list proved matches with an explicit precision warning.
+    window_bounds: tuple = ()  # Display-only MIN/MAX columns computed as pairs of inclusive bounds.
 
 
 def _parsed(connection, sql):

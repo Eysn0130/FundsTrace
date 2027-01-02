@@ -291,6 +291,27 @@ test('behind a file that must be chosen again the kept ones of its selection are
   assert.deepEqual(h.warnings, ['上次有 3 项没有导完，请重新选择。']);
 });
 
+test('a file that was read before the import was closed is not asked for again: it waits to be confirmed', async () => {
+  const h = harness(undefined, undefined, owedPorts([], () => [{ ...entry('b.csv'), import_ids: ['1'.repeat(32)] }]));
+  await h.api.restore(); await turns();
+  assert.deepEqual(h.warnings, ['上次有 1 项已读取，尚未确认导入。']);
+  assert.equal(h.mounted.length, 1);
+});
+
+test('the notice names every kind of unfinished file it opens on', async () => {
+  const at = (name, position, more = {}) => ({ ...entry(name), position, ...more });
+  const kept = { staged: true, interrupted: true }, read = { import_ids: ['1'.repeat(32)] };
+  for (const [items, text] of [
+    [[at('a.csv', 0, kept), at('b.csv', 1, kept), at('c.csv', 2, read)], '上次没有导完：2 项正在接着导入，1 项待确认。'],
+    [[at('a.csv', 0, read), at('b.csv', 1)], '上次没有导完：1 项待确认，1 项请重新选择。'],
+    [[at('a.csv', 0, { unreadable: true }), at('b.csv', 1, { ...kept, ...read })], '上次有 1 项已读取，尚未确认导入。'],
+  ]) {
+    const h = harness(undefined, undefined, owedPorts([], () => items));
+    await h.api.restore(); await turns();
+    assert.deepEqual(h.warnings, [text]);
+  }
+});
+
 test('files another window of this process listed are not gone on with from here', async () => {
   const h = harness(undefined, undefined, owedPorts([], () => [{ ...entry('b.csv'), staged: true, interrupted: false }]));
   await h.api.restore(); await turns();

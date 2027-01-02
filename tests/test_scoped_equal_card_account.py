@@ -194,7 +194,7 @@ def three_source_observation_evidence(database, cid, *, explicit_card=True):
     explicit_note["_family"] = "SYN-EXPLICIT-FAMILY"
     for role in ("payer", "self"):
         explicit_note["endpoints"][role].update(account=CARD, identifier_type="account", card=CARD if explicit_card else "")
-    explicit = ("SYN-EXPLICIT", position, flow_id, explicit_note)
+    explicit = ("SYN-EXPLICIT1", position, flow_id, explicit_note)
     return auxiliary, (weak, explicit, strong)
 
 

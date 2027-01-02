@@ -2,11 +2,12 @@
 from collections import defaultdict
 from decimal import Decimal
 import json
+import re
 
 import pytest
 
 from app import analysis_snapshot
-from app.services import canvas_sums, case_database
+from app.services import canvas_flows, canvas_sums, case_database
 from test_case_database_drill import _ask, _lines, _tools
 from test_pdf_bank_import import OTHER, entries
 from test_pdf_bank_lifecycle import committed, ledger_bytes
@@ -34,6 +35,9 @@ def test_a_text_pdf_is_counted_and_opened_like_any_other_original(client, databa
         clocks = case_database.query(snap, "select source_time from source_records where disposition='imported'").rows
         assert sorted(clocks) == sorted((time,) for time, _cents, _balance in written)
 
+        places = canvas_flows.located(cid, case_database.query(snap, "select source_id, record_no from ledger_rows").rows)
+        assert len(set(places.values())) == len(written) and all(
+            re.fullmatch(r"流水\.pdf 第 \d+ 页第 \d+ 笔", one) for one in places.values())
         tools = _tools({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid), "record_ids": ids})
         _ask(tools, "schema")
         time, cents, balance = written[chosen]

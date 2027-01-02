@@ -1,0 +1,327 @@
+"""What the user says about a table of an import, at the original row that asks for it.
+
+One kind of thing with several fields: ``{member_path, source_row, field, value}``, value None taking the answer back.
+``direction`` ("in", "out") is read with the original again and may turn the other rows of its table
+(``import_row_direction_answer``). So is ``account``: whether the account printed above a table is the holder's own
+("statement") or another party's ("dealings"), whose rows then wait for want of an own account. And so is ``status``: whether
+one row counts ("counted", "not_counted"). Every other field is a ``Field`` that its own module registers: its answer changes
+nothing in the import, is kept and is read by ``told``. All stand in one list of the import's request
+(``import_column_decision.ROWS``), which every new reading of the original carries over; an answer also stands in the
+details of the row it was given at (``FIELD``), so that a case package holds it.
+"""
+from contextlib import contextmanager
+import json
+from typing import Callable, NamedTuple
+
+from app import db, table_question_scope, table_status
+from app.table_amount_sign import ANSWER, ANSWER_AGAINST, DIRECTION_ASKED_BY, QUESTION, USER_ANSWERS as FIELD, choice, valid_question
+
+from . import import_column_decision, import_row_direction_answer, imports
+from .cases import ServiceError
+
+DIRECTION = "direction"
+ACCOUNT = import_column_decision.ACCOUNT
+STATUS = import_column_decision.STATUS
+READ_AGAIN = {DIRECTION: ("in", "out"), ACCOUNT: ("statement", "dealings"), STATUS: ("counted", "not_counted")}
+
+
+class Field(NamedTuple):
+    valid: Callable        # (value) -> bool, never asked about None
+    may_answer: Callable   # (case_id, source_id, member_path, source_row) -> bool, asked before an answer is stored
+    derive: Callable = None  # (case_id), in the same write once an answer is stored or taken back: what follows from it
+
+
+FIELDS = {}   # {field: Field} beside those of READ_AGAIN
+
+
+def _currency(name):
+    """The field of ``assumed_currency``, which itself reads the answers of this module."""
+    def call(*args):
+        from app import assumed_currency
+        return getattr(assumed_currency, name)(*args)
+    return call
+
+
+FIELDS["currency"] = Field(_currency("valid_answer"), _currency("may_answer"), _currency("answered"))
+
+
+@contextmanager
+def _write_of(case_id, field):
+    """The transaction an answer is stored in; one that derives anew needs the room of an answer about a pair."""
+    if field.derive is None:
+        with db.transaction():
+            yield
+        return
+    from . import tracing
+    with db.case_headroom("pair_decision", case_id), tracing.following(case_id), db._lock, db.case_transaction(case_id):
+        yield
+
+
+def answer(case_id, source_id, items, accounts=None):
+    """Store or take back answers of one field for rows of one import; one of READ_AGAIN starts the import that replaces it."""
+    fields = {item["field"] for item in items}
+    if len(fields) != 1 or len({(item["member_path"], item["source_row"]) for item in items}) != len(items):
+        raise ServiceError(422, "answer_invalid", "一次只能回答同一类问题，同一原行只能回答一次")
+    [field] = fields
+    if field not in READ_AGAIN and field not in FIELDS or any(item["value"] is not None and not (
+            item["value"] in READ_AGAIN[field] if field in READ_AGAIN else FIELDS[field].valid(item["value"])) for item in items):
+        raise ServiceError(422, "answer_invalid", "所选内容不是这一问题的答案")
+    if accounts is not None and (field != DIRECTION or len(items) != 1):
+        raise ServiceError(422, "answer_invalid", "只有一行的收付方向可以同时回答本表其他账号")
+    if field == DIRECTION:
+        return import_row_direction_answer.answer(case_id, source_id, [
+            {"member_path": item["member_path"], "source_row": item["source_row"], "direction": item["value"]} for item in items], accounts)
+    if field == ACCOUNT:
+        return _answer_account(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
+    if field == STATUS:
+        return _answer_status(case_id, source_id, {(item["member_path"], item["source_row"]): item["value"] for item in items})
+    with _write_of(case_id, FIELDS[field]):
+        _, request = import_row_direction_answer.original(case_id, source_id)
+        given = {(item["member_path"], item["source_row"]): item["value"] for item in items}
+        kept = [item for item in request.get(import_column_decision.ROWS, ())
+                if item.get("field", DIRECTION) != field or (item["member_path"], item["source_row"]) not in given]
+        if any(value is not None and not FIELDS[field].may_answer(case_id, source_id, *place) for place, value in given.items()):
+            raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+        kept += [{"member_path": path, "source_row": row, "field": field, "value": value, "at": import_row_direction_answer.now()}
+                 for (path, row), value in sorted(given.items()) if value is not None]
+        request.pop(import_column_decision.ROWS, None)
+        if kept:
+            request[import_column_decision.ROWS] = kept
+        db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
+             [json.dumps(request, ensure_ascii=False, separators=(",", ":")), case_id, source_id])
+        write(case_id, source_id, request, given)
+        if FIELDS[field].derive is not None:
+            FIELDS[field].derive(case_id)
+        from app import analysis_snapshot
+        analysis_snapshot.invalidate(case_id)
+    return {"case_id": str(case_id), "import_id": source_id, "started": False}
+
+
+def account_choice(details):
+    """What a row says of the account printed above its table: {"value"} as answered, None where it asks, or None."""
+    for item in json.loads(details.get(FIELD) or "[]"):
+        if item["field"] == ACCOUNT:
+            return {"value": item["value"]}
+    return {"value": None} if table_question_scope.account_question(details) else None
+
+
+def _answer_account(case_id, source_id, given):
+    with db.transaction():
+        old, _ = import_row_direction_answer.original(case_id, source_id)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = import_row_direction_answer.original(case_id, source_id)
+        rows = list(request.get(import_column_decision.ROWS, ()))
+        kept = {(item["member_path"], item["source_row"]): item for item in rows if item.get("field") == ACCOUNT}
+        others = [item for item in rows if item.get("field") != ACCOUNT]
+        for (path, row), value in given.items():
+            before = kept.pop((path, row), None)
+            found = db.q_raw("""select details_json,disposition from import_records where case_id=? and source_id=? and member_path=?
+                and source_row=?""", [case_id, source_id, path, row])
+            details = json.loads(found[0]["details_json"]) if len(found) == 1 else {}
+            asked = table_question_scope.account_question(details)
+            if not details or not before and (not asked or found[0]["disposition"] not in ("imported", "duplicate")):
+                raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            if (before and account_choice(details) != {"value": before["value"]}
+                    or not before and not table_question_scope.valid(details, row)):
+                raise ServiceError(409, "answer_settled", "本方账号问题的原行已变化，请刷新后核对")
+            if value == (before or {}).get("value"):
+                raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
+            if value is not None:
+                table = (before or asked)["table"]
+                scope = before.get("scope") if before else details.get(table_question_scope.OWNER)
+                if scope and not scope.startswith(f"{table}/"):
+                    raise ServiceError(409, "answer_settled", "本方账号问题的原表区已变化，请刷新后核对")
+                kept[path, row] = {"member_path": path, "source_row": row, "field": ACCOUNT, "value": value,
+                                   "at": import_row_direction_answer.now(), "table": table, **({"scope": scope} if scope else {})}
+        import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + others,
+                                            [(path, row, "") for path, row in sorted(given)])
+    return import_row_direction_answer.started(case_id, new_id)
+
+
+def status_choice(details, disposition=None):
+    """What a row says of whether it counts: {"value", "candidates", "against", "reason"}, ``value`` None where it asks, or
+    None. ``disposition``: of its record. ``reason``: why it asks. ``against``: what its original says otherwise as it is
+    read now, or why a row said to count still does not."""
+    asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
+    asks = asked.get("field") == STATUS
+    said = next((item for item in json.loads(details.get(FIELD) or "[]") if item["field"] == STATUS), None)
+    if said is None and not asks:
+        return None
+    against = details.get(ANSWER_AGAINST)
+    if said and said["value"] == "counted" and disposition in ("non_transaction", "cancelled", "auxiliary"):
+        against = table_status.STILL_OUT.format(details.get("reason") or "")
+    return {"value": said and said["value"], "candidates": list(READ_AGAIN[STATUS]), "against": against,
+            "reason": asked["reason"] if asks else None}
+
+
+def question_of(case_id, flow_id):
+    """What may be answered, or was, at the original row of a counted record, or at the row of its table that decides its
+    direction: ``{source_id, member_path, source_row, field, value, candidates, counted_as, covers, currency}``, or None.
+    ``covers``: how many more rows go by it. ``currency``: of the rows it holds for, where the table states several."""
+    rows = db.q_raw(f"""select r.source_id,r.member_path,r.source_row,r.disposition,r.details_json from flow_sources l
+        join import_records r on r.case_id=l.case_id and r.source_id=l.source_id and r.record_no=l.source_row
+        join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id and o.active
+        join import_sessions s on s.case_id=r.case_id and s.import_id=r.source_id and s.stage='done' and s.source_state='retained'
+        where l.case_id=? and l.flow_id=? and (contains(r.details_json,'"{QUESTION}"') or contains(r.details_json,'"{ANSWER}"')
+            or contains(r.details_json,'"{FIELD}"') or contains(r.details_json,'"{DIRECTION_ASKED_BY}"'))
+        order by r.disposition='imported' desc,r.source_id,r.record_no""", [case_id, int(flow_id)])
+    for row in rows:
+        place, details = (row["member_path"], int(row["source_row"])), json.loads(row["details_json"])
+        found = _asks(row["disposition"], details)
+        if found is None and DIRECTION_ASKED_BY in details:
+            place = place[0], int(details[DIRECTION_ASKED_BY])
+            found = next((_asks(*led) for led in _status_rows(case_id, row["source_id"], {place}).values()), None)
+        if found is None:
+            continue
+        booked = {item["source_row"]: item for item in db.q_raw(f"""select r.source_row,f.currency,
+                case when f.self_account=f.payer_account then 'out' when f.self_account=f.payee_account then 'in' end way,
+                (select count(distinct g.currency) from import_records q
+                    join flow_sources k on k.case_id=q.case_id and k.source_id=q.source_id and k.source_row=q.record_no
+                    join flows g on g.case_id=k.case_id and g.id=k.flow_id
+                    where q.case_id=? and q.source_id=? and q.member_path=?) currencies
+            from import_records r join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flows f on f.case_id=l.case_id and f.id=l.flow_id
+            where r.case_id=? and r.source_id=? and r.member_path=? and (r.source_row=? or contains(r.details_json,'"{DIRECTION_ASKED_BY}"')
+                and json_extract_string(r.details_json,'$.{DIRECTION_ASKED_BY}')=?)""",
+            [case_id, row["source_id"], place[0], case_id, row["source_id"], *place, str(place[1])])}
+        lead = booked.get(place[1]) or {}
+        return {"source_id": row["source_id"], "member_path": place[0], "source_row": place[1], **found,
+                "counted_as": lead.get("way"), "covers": max(0, len(booked) - bool(lead)) if found["field"] == DIRECTION else 0,
+                "currency": lead["currency"] if lead.get("currencies", 1) > 1 else None}
+    return None
+
+
+def _asks(disposition, details):
+    """The answer a row takes, or has: its direction before whether it counts."""
+    if (way := choice(disposition, details)) is not None and (way["answered"] or way["direction"] is None):
+        return {"field": DIRECTION, "value": way["direction"], "candidates": list(READ_AGAIN[DIRECTION])}
+    if (counted := status_choice(details, disposition)) is not None:
+        return {"field": STATUS, "value": counted["value"], "candidates": counted["candidates"]}
+    return None
+
+
+def _status_rows(case_id, source_id, places):
+    """{place: (disposition, details)} of the rows at ``places``."""
+    return {place: (row["disposition"], json.loads(row["details_json"])) for row in db.q_raw(
+        """select member_path,source_row,disposition,details_json from import_records where case_id=? and source_id=?
+           and source_row in (select unnest(?::bigint[]))""", [case_id, source_id, sorted({row for _, row in places})])
+        if (place := (row["member_path"], int(row["source_row"]))) in places}
+
+
+def _answer_status(case_id, source_id, given):
+    """Say whether rows count, or take it back. Every other print of a payment in this import takes its answer too
+    (``of``: the row it was said at), so that none of them counts on by itself."""
+    with db.transaction():
+        old, _ = import_row_direction_answer.original(case_id, source_id)
+    with imports.original_again(old) as new_id, db.transaction():
+        old, request = import_row_direction_answer.original(case_id, source_id)
+        rows = list(request.get(import_column_decision.ROWS, ()))
+        kept = {(item["member_path"], item["source_row"]): item for item in rows if item.get("field") == STATUS}
+        others = [item for item in rows if item.get("field") != STATUS]
+        # An answer that came with that of another print of the payment is changed where it was given.
+        at = {place: tuple(kept[place]["of"]) if kept.get(place, {}).get("of") else place for place in given}
+        if len(set(at.values())) != len(at):
+            raise ServiceError(422, "answer_invalid", "一次只能回答同一类问题，同一原行只能回答一次")
+        given = {at[place]: value for place, value in given.items()}
+        found, changed, out = _status_rows(case_id, source_id, set(given)), set(given), set()
+        copied = import_row_direction_answer._copies(case_id, source_id, given)
+        now = import_row_direction_answer.now()
+        for place, value in given.items():
+            before = kept.pop(place, None)
+            details = found[place][1] if place in found else {}
+            asked = json.loads(details[QUESTION]) if valid_question(details.get(QUESTION)) else {}
+            if before is None and asked.get("field") != STATUS:
+                raise ServiceError(409, "answer_settled", "所选原行没有这一问题，或已由原件认定，请刷新后核对")
+            if value == (before or {}).get("value"):
+                raise ServiceError(409, "answer_unchanged", "所选内容与现有记录相同")
+            for copy in [copy for copy, item in kept.items() if tuple(item.get("of") or ()) == place]:
+                kept.pop(copy)
+                changed.add(copy)
+            if value is None:
+                continue
+            said = {"field": STATUS, "value": value, "at": now}
+            kept[place] = {"member_path": place[0], "source_row": place[1], **said}
+            if value == "not_counted":
+                out.add(place)
+            copies = copied.get(place, ())
+            asking = {} if place in out else _status_rows(case_id, source_id, set(copies))
+            for copy in copies:
+                if copy in given:
+                    raise ServiceError(422, "answer_invalid", "同一笔的两行不能分别回答")
+                # A print that asks nothing counts by itself, which an answer that it counts leaves as it is.
+                if place in out or json.loads(asking[copy][1].get(QUESTION) or "{}").get("field") == STATUS:
+                    kept[copy] = {"member_path": copy[0], "source_row": copy[1], **said, "of": list(place)}
+                    changed.add(copy)
+        if shared := _counts_elsewhere(case_id, source_id, out | {place for place in changed if kept.get(place, {}).get("value") == "not_counted"}):
+            raise ServiceError(409, "answer_shared", f"“{shared}”里也有这一笔，那一份没有疑问，仍会计入。请先核对或撤回那一份导入，再指定不计入")
+        import_row_direction_answer.replace(old, new_id, request, [item for _, item in sorted(kept.items())] + others,
+                                            [(path, row, "") for path, row in sorted(changed)])
+    return import_row_direction_answer.started(case_id, new_id)
+
+
+def _counts_elsewhere(case_id, source_id, places):
+    """The name of another import whose print of one of these rows counts and asks nothing about it, or None: that one is
+    no doubt of the row's, and would count on. One that asks as well is answered in its own import."""
+    for row in db.q_raw("""select r.member_path,r.source_row,s.filename,m.details_json from import_records r
+            join flow_sources l on l.case_id=r.case_id and l.source_id=r.source_id and l.source_row=r.record_no
+            join flow_sources other on other.case_id=l.case_id and other.flow_id=l.flow_id and other.source_id<>l.source_id
+            join import_source_operations o on o.case_id=other.case_id and o.source_id=other.source_id and o.active
+            join import_sources s on s.case_id=other.case_id and s.source_id=other.source_id
+            join import_records m on m.case_id=other.case_id and m.source_id=other.source_id and m.record_no=other.source_row
+            where r.case_id=? and r.source_id=? and r.source_row in (select unnest(?::bigint[])) order by s.filename""",
+                        [case_id, source_id, sorted({row for _, row in places})]) if places else ():
+        if (row["member_path"], int(row["source_row"])) in places and (status_choice(json.loads(row["details_json"])) or {"value": ""})["value"] is not None:
+            return row["filename"]
+    return None
+
+
+def said_to_count(request):
+    """The rows an answer that is just being written says count."""
+    return {place for place, value in _just_said(request).items() if value == "counted"}
+
+
+def _just_said(request):
+    given = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way == ""}
+    return {place: item["value"] for item in request.get(import_column_decision.ROWS, ()) if item.get("field") == STATUS
+            and (place := (item["member_path"], item["source_row"])) in given}
+
+
+def require_status(case_id, source_id, request):
+    """Inside the write: a row just said to count does, or asks what else it lacks; one said not to is out."""
+    said = _just_said(request)
+    for place, (disposition, details) in _status_rows(case_id, source_id, said.keys()).items() if said else ():
+        if said[place] == "counted":
+            code = None if disposition in ("imported", "duplicate") or disposition == "unresolved" and QUESTION in details else "answer_unread"
+        else:
+            code = "answer_still_counted" if disposition in ("imported", "duplicate", "unresolved") else None
+        if code:
+            raise ServiceError(409, code, imports._errors[code])
+
+
+def write(case_id, source_id, request, places=()):
+    """Inside a write: put the kept answers of every field but ``direction`` into the details of their rows. ``places``:
+    rows whose answers were just taken back as well."""
+    stated = {place: [] for place in places}
+    for item in request.get(import_column_decision.ROWS, ()):
+        if item.get("field", DIRECTION) != DIRECTION:
+            stated.setdefault((item["member_path"], item["source_row"]), []).append({key: item[key] for key in ("field", "value", "at")})
+    for (path, row), items in stated.items():
+        for record in db.q_raw("""select record_no,details_json from import_records where case_id=? and source_id=? and member_path=?
+                and source_row=?""", [case_id, source_id, path, row]):
+            details = json.loads(record["details_json"])
+            details.pop(FIELD, None)
+            if items:
+                details[FIELD] = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+            db.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?",
+                 [json.dumps(details, ensure_ascii=False, separators=(",", ":")), case_id, source_id, record["record_no"]])
+
+
+def told(case_id, field):
+    """The answers in force for ``field``: [{source_id, record_no, member_path, source_row, value, at}]."""
+    from app.table_cancellation_links import active_support_sql
+    active = [row["source_id"] for row in db.q_raw(f"select p.source_id from import_sources p where p.case_id=? and {active_support_sql('p')}", [case_id])]
+    said, contained = f"json_extract_string(details_json,'$.{FIELD}') said", f"contains(details_json,'\"{FIELD}\"')"
+    return [{**{key: row[key] for key in ("source_id", "record_no", "member_path", "source_row")}, "value": item["value"], "at": item["at"]}
+            for row in db.q_raw(f"""with noted as materialized ({db.noted_sql(case_id, active, said, contained)})
+                select * from noted order by source_id,record_no""")
+            for item in json.loads(row["said"]) if item["field"] == field]

@@ -11,14 +11,17 @@ import csv
 from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
+import functools
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import threading
+import time
 import tempfile
 import uuid
 import zipfile
@@ -27,15 +30,15 @@ from urllib.parse import urlencode
 
 import anyio
 
-from app import analysis_snapshot, db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import table_amount_sign
-from app import table_structure_reading
+from app import analysis_snapshot, db, originals, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
+from app import case_derivation, diagnostics, disk_space, foreground, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import owed_tables, table_amount_sign
+from app import table_question_scope, table_structure_reading
 from app import pdf_glyphs, pdf_ledger, pdf_tables
 from app import long_number_reading
-from app import unit_statement_reading
+from app import return_interval, statement_evidence, unit_statement_reading
 from app import identity_complement as identity_reading
-from app import same_ledger_repeat
+from app import row_readers, same_ledger_repeat, time_precision, transaction_time
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_column_decision, import_ready_evidence
@@ -66,6 +69,8 @@ _BATCH = "_upload_batch_v1"
 # How a file, or each archive member, was read (biff, ooxml, html, spreadsheetml, docx, text).
 _READING = "_reading"
 _MEMBER_READINGS = "_member_readings"
+_PDF_MEMBERS = table_archive.PDF_MEMBERS_KEY
+PDF_INTERRUPTED = "pdf_read_interrupted"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 # Set on a frozen commit request when startup redoes it once (maintainer decision P6).
 _RESUMED_AFTER_RESTART = "_resumed_after_restart"
@@ -73,6 +78,7 @@ _RESUMED_AFTER_RESTART = "_resumed_after_restart"
 # session that re-reads a registered original after an upgrade (upgrade_reread, P5).
 GENERATION_KEY = "_interpretation_generation"
 UPGRADE_REREAD_KEY = "_upgrade_reread"
+JUDGED_AGAIN_KEY = "_judged_again"  # Its batch: read again because a file it was judged beside is withdrawn (withdrawal_rejudge).
 UPGRADE_REVERTED_KEY = "_upgrade_reverted"
 # A user's own new reading of an original an upgrade re-read left for review:
 # its write withdraws that registration in the same transaction.
@@ -114,7 +120,7 @@ _PDF_TEXT_READERS = {
     pdf_text_import.PROFILE: pdf_text_import, **dict.fromkeys(pdf_text_observations.PROFILES, pdf_text_observations),
 }
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
-_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
+_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls"} | rar_archive.ARCHIVE_SUFFIXES
 # Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
 _workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat", ".pdf"}
 _max_upload = 300 * 1024 * 1024
@@ -132,7 +138,14 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
+           "historical_evidence_overlap": "本案已有相同原件的历史资金解释，本次未写入任何资金；请在新案件导入完整目录",
            "preview_history_changed": "本案其他来源或自动映射的依据已变化，与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
+           "row_direction_shared": "另一份导入里也有这一笔，收付方向相反。这一份里若另有一行才是那一笔，请先指定那一行；否则请先收回那一份里的指定，或撤回其中一份导入",
+           "row_direction_opposed": "同一笔在这份文件的另一处已写明或指定了相反的收付方向，原记录未改动",
+           "row_direction_settled": "这张表里提同一问题的账号已有变化，请刷新后核对",
+           "answer_unread": "这一行另有内容读不出，按所选答案仍不能计入，原记录未改动",
+           "answer_still_counted": "按所选答案仍会计入这一行，原记录未改动",
+           "row_direction_unread": "按所选方向仍不能入账，原记录未改动",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -140,7 +153,10 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            pdf_tables.REPREVIEW: pdf_tables.REPREVIEW_MESSAGE,
+           PDF_INTERRUPTED: "有 PDF 这次没有读完或读出的结果与预览时不同，本次未写入任何资金。请重新预览后再确认。",
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
+           return_interval.REPREVIEW: return_interval.REPREVIEW_MESSAGE,
+           statement_evidence.REPREVIEW: statement_evidence.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
            same_ledger_repeat.REPREVIEW: same_ledger_repeat.REPREVIEW_MESSAGE,
@@ -157,6 +173,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "no_importable_rows": "没有可导入的数据行，请检查列映射",
            "import_integrity_failed": "入库一致性校验失败，本次写入已全部回滚；原有数据未改动，请重试或联系维护人员",
            "import_memory_limit": "导入时内存不足，本次写入已回滚。请关闭占用内存的其他应用后重试，或分批导入原件。",
+           "disk_full": "导入时磁盘空间不足，本次写入已回滚。请先腾出磁盘空间，再重试。",
            "import_failed": _messages["error"]}
 
 
@@ -382,6 +399,45 @@ def _retire_source_grants(session):
             [session["case_id"], [r["import_id"] for r in affected], [r["revision"] for r in affected]])
 
 
+# On a computer too small for all the models at once, an original this large when unpacked is read without them: the
+# tables of a large archive took 6.4 GB, part of it before the write. A table of 100,000 rows
+# (upgrade_reread.SMALL_COMPUTER_ROWS) is seldom smaller.
+LARGE_READING_BYTES = 16 * 1024 * 1024
+# A packed member's own unpacked size is not listed; tables pack to about a tenth.
+_PACKED = {".zip", ".xlsx", ".xlsm", ".docx", ".rar", ".7z"}
+
+
+def _unpacked_size(source, suffix):
+    """About how many bytes an original unpacks to, from its size and its member list. Reads no member."""
+    size = _upload_size(source)
+    try:  # Whatever its name: a workbook saved as .xls is read as what it is.
+        with zipfile.ZipFile(source) as archive:
+            return sum(info.file_size * (10 if Path(info.filename).suffix.lower() in _PACKED else 1)
+                       for info in archive.infolist())
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        return size * 10 if suffix in _PACKED else size
+    finally:
+        source.seek(0)
+
+
+def _read_without_models(source, suffix):
+    """Reading this original: a large one keeps the local models stopped on a small computer (db.models_away)."""
+    large = db._relief_always and _unpacked_size(source, suffix) >= LARGE_READING_BYTES
+    return db.models_away("import_reading") if large else nullcontext()
+
+
+def retained_without_models(import_id):
+    """``_read_without_models`` for a session's retained original; one that is missing is refused by its reader."""
+    if not db._relief_always:
+        return nullcontext()
+    found = db.q_raw("select suffix from import_sessions where import_id=?", [import_id])
+    try:
+        with _path(import_id, found[0]["suffix"]).open("rb") as source:
+            return _read_without_models(source, found[0]["suffix"])
+    except (IndexError, OSError):
+        return nullcontext()
+
+
 def _source(session, *, snapshot=False):
     """Verify bytes from one no-follow FD; optionally retain that exact stream.
 
@@ -415,7 +471,9 @@ def _source(session, *, snapshot=False):
                         verified.write(block)
         except FileNotFoundError:
             raise ServiceError(409, "source_missing", _errors["source_missing"]) from None
-        except OSError:
+        except OSError as error:
+            if explained := disk_space.explain(error):  # Its checked copy did not fit.
+                raise ServiceError(*explained) from error
             raise ServiceError(503, "source_unreadable", "暂时无法读取原件，请稍后重试") from None
         if size != session["size_bytes"] or digest.hexdigest() != session["sha256"]:
             raise ServiceError(409, "source_changed", _errors["source_changed"])
@@ -462,7 +520,11 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None, unit_statement=None, **options):
+_ROWS_READ = "rows_read"  # On a parsed frame: its rows by the reader that read them (row_readers).
+
+
+def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None,
+           unit_statement=None, retry_balance=None, explicit_statement=None, member_mappings=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -480,7 +542,9 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     try:
         with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
               table_import.region_readings(**(region_readings or {})),
-              unit_statement_reading.reading(unit_statement)):
+              unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance),
+              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings),
+              row_readers.counting() as rows_read):
             identity_version = identity_reading.version()
             parsed = _parse_read(source, mode, mapping, **options)
     except table_import.ModelColumnError as error:
@@ -492,7 +556,15 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         plan[identity_reading.PLAN_FLAG] = identity_version
         if used[0]:
             plan[identity_reading.AFFECTED] = True
+    if rows_read and parsed and hasattr(parsed[0], "attrs"):
+        parsed[0].attrs[_ROWS_READ] = row_readers.told(rows_read)
     return parsed
+
+
+def _tell_rows_read(import_id, parsed):
+    """One line of the diagnostics for a finished preview: how many rows each reader read."""
+    if rows_read := hasattr(parsed[0], "attrs") and parsed[0].attrs.pop(_ROWS_READ, None):
+        diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
 
 
 def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profile=None, table_profile=None,
@@ -538,8 +610,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
                           long_numbers=long_numbers)
-    # Never retain a previous large preview beside a newly parsed plan.
-    import_preview_cache.discard()
+    # A previous large preview stays beside a newly parsed plan only where the computer has room for both.
+    import_preview_cache.make_way()
     if amount_sign is None:
         amount_sign = AMOUNT_SIGN_READING
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -628,7 +700,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                                             _trial_members=trial_members, member_isolation=member_isolation,
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                                             narrative_decisions=narrative_decisions, amount_sign=amount_sign,
-                                            structure_reading=structure_reading, long_numbers=long_numbers,
+                                            structure_reading=structure_reading, long_numbers=long_numbers, source_name=source_name,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -694,6 +766,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
     except table_import.ModelColumnError as error:
         raise ServiceError(422, "column_decision_invalid", str(error)) from None
     except (feedback_import.FeedbackImportError, table_import.TableImportError) as error:
+        if explained := disk_space.explain(error):
+            raise ServiceError(*explained) from error  # A reader wrapped it. The original is not what failed.
         code = "invalid_feedback_archive" if isinstance(error, feedback_import.FeedbackImportError) else "invalid_table_file"
         failure = ServiceError(400, code, str(error))
         failure.failure_kind = "file" if _known_file_failure(error) else "unknown"
@@ -705,6 +779,8 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
     except ServiceError:
         raise
     except Exception as error:
+        if disk_space.explain(error):
+            raise  # The original is not what failed.
         # A reader defect surfaces as an unreadable file; keep its class and
         # location (never its message) so a report can be diagnosed.
         diagnostics.record("import_read_failed", error=error)
@@ -720,6 +796,16 @@ def _matching_member_digests(case_id, plan):
         where case_id=? and sha256 in (select unnest(?::varchar[]))""", [case_id, digests]).fetchall()]
 
 
+def _reads_as_written(bind):
+    """A comparison of a file with its case asks the same of a large case wherever it is made (``db.as_written``)."""
+    @functools.wraps(bind)
+    def bound(case_id, *args, **options):
+        with db.as_written(case_id) if case_id is not None else nullcontext():
+            return bind(case_id, *args, **options)
+    return bound
+
+
+@_reads_as_written
 def _bind_feedback_plan(case_id, parsed, excluded=()):
     """Prevent changed auxiliary identity from adding the same physical money.
 
@@ -728,7 +814,7 @@ def _bind_feedback_plan(case_id, parsed, excluded=()):
     frame, _sheet, _mode, _mapping, rows, stats = parsed
     plan = frame.attrs.get("feedback_plan")
     if case_id is not None:
-        evidence_resolution.reject_historical_overlap(case_id, plan)
+        evidence_resolution.reject_historical_overlap(case_id, plan, excluded)
     if (case_id is None or plan is None
             or not (rows or plan.get("cancelled_rows"))):
         return
@@ -903,6 +989,23 @@ def _remember_history_admission(request, plan):
     request[_HISTORY_ADMISSION] = _history_admission(plan)
 
 
+def _repeated_beside(plan, rows, conflicting):
+    """The rows left in ``rows`` that state the same money as a ``conflicting`` row of their own file.
+
+    With that row gone nothing would show such a row for the repeated line it
+    may be, and it would count as a payment of its own.
+    """
+    from app.import_staging import record_map
+    records = record_map(plan)
+
+    def stated(row):
+        return (records[row["_source_row"]]["member_path"], importer._posting_key(row, default_currency="CNY"),
+                row.get("self_account") or "", row.get("self_name") or "")
+
+    held = {stated(row) for row in rows if row["_source_row"] in conflicting}
+    return {row["_source_row"] for row in rows if row["_source_row"] not in conflicting and stated(row) in held}
+
+
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
                              reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计", named=None):
     """Hold rows as unresolved; ``named`` gives some their own (reason code, text) instead of conflicting_field."""
@@ -911,8 +1014,15 @@ def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_impo
         # A row an earlier structure reading registered as the same money is
         # that flow again (F75): only its text or balance differs.
         conflicting = {number for number in conflicting if number not in linked}
+    if copies := plan.get(_REGISTERED_COPIES):
+        # Read as its registered row is, whatever its flow states in another file's words.
+        conflicting = set(conflicting).difference(copies)
     if not conflicting:
         return
+    from . import import_posting_overlap
+    if basis != import_posting_overlap.BASIS:  # Those holds were judged with every row in view.
+        beside = _repeated_beside(plan, rows, conflicting).difference(plan.get(_REGISTERED_COPIES) or (), linked)
+        conflicting = {*conflicting, *beside} if beside else conflicting
     _note_history_admission(plan, conflicting, basis, rows)
     for number in conflicting:
         code, text = (named or {}).get(number, ("conflicting_field", reason))
@@ -952,13 +1062,129 @@ def _ordinary_csv_member(profile, source, member):
     return ordinary_csv_member(profile, source, member)
 
 
-def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
+def _beside_registered_copies(case_id, plan, conflicting, excluded):
+    """``conflicting`` without the rows an active source registered from these bytes with this very reading.
+
+    Such a source joined a flow stated in another file's words (``T`` in a
+    time): the file imported again joins it alike, instead of waiting.
+    """
+    if not conflicting:
+        return conflicting
+    links, conflicting = evidence_resolution.registered_copies(case_id, plan, set(conflicting), excluded)
+    _join_registered_copies(plan, links)
+    return conflicting
+
+
+def _join_registered_copies(plan, links):
+    if links:
+        plan["_trial_occurrence_links"] = {**plan.get("_trial_occurrence_links", {}), **links}
+        plan[_REGISTERED_COPIES] = sorted({*plan.get(_REGISTERED_COPIES, ()), *links})
+
+
+def _counted_in(case_id, plan, numbers, sources):
+    """Whether any of these rows, by its own path and physical row, is registered money of ``sources``."""
+    from app.import_staging import record_map
+    records = record_map(plan)
+    places = {(records[number]["member_path"], records[number]["source_row"]) for number in numbers}
+    cursor = db.con().execute("""select r.member_path,r.source_row from import_records r
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=? and r.source_id in (select unnest(?::varchar[]))""", [case_id, sorted(sources)])
+    while batch := cursor.fetchmany(1024):
+        if not places.isdisjoint(batch):
+            return True
+    return False
+
+
+def _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed):
+    if conflicting and excluded and not reviewed and _counted_in(case_id, plan, conflicting, excluded):
+        # An upgrade by itself never turns rows that counted into held ones; the user's own new preview shows them.
+        raise ServiceError(409, "evidence_context_overlap", _errors["evidence_context_overlap"])
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
+
+
+def _bind_repeated_members(case_id, plan, rows, stats, excluded=(), reviewed=False):
+    """One file put twice into an archive, each name stating another ledger, is one file: the later rows wait.
+
+    A later copy that reads as the first is its repeat already
+    (``import_posting_overlap``); folders of two declared institutions keep
+    their own books.
+    """
+    from app.import_staging import record_map
+    from .import_posting_overlap import _declared
+    if plan["profile"] not in table_archive.SUPPORTED_PROFILES or not rows:
+        return
+    paths = {}
+    for member in plan["members"]:
+        if member.get("role", "table") in ("table", "transaction"):
+            paths.setdefault(member["sha256"], []).append(member["member_path"])
+    repeated = {path: digest for digest, found in paths.items() if len(found) > 1 for path in found}
+    if not repeated:
+        return
+    records, first, conflicting = record_map(plan), {}, set()
+    for row in rows:
+        record = records[row["_source_row"]]
+        if (digest := repeated.get(record["member_path"])) is None:
+            continue
+        scope = row.get("_occurrence_scope")
+        stated = (importer._posting_key(row, default_currency="CNY"), row.get("self_account") or "", row.get("self_name") or "")
+        key = digest, record["source_row"], scope if _declared(scope) else ""
+        if first.setdefault(key, stated) != stated:
+            conflicting.add(row["_source_row"])
+    _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
+
+
+def _bind_same_bytes(case_id, plan, rows, stats, excluded=(), reviewed=False):
+    """A file is known by its bytes: under another name or path each row is still the one an archive registered.
+
+    A file met again under its own path, and a CSV imported alone, keep the
+    rules below this one. Evidence archives and directories compare their
+    occurrences and scopes instead (``reject_historical_overlap``,
+    ``_bind_occurrence_history``).
+    """
+    from app.import_staging import record_map
+    from .import_posting_overlap import _BY_ORIGINALS
+    profile, archives = plan["profile"], table_archive.SUPPORTED_PROFILES
+    if not rows or profile in evidence_resolution.OCCURRENCE_PROFILES or not (
+            profile in archives or profile in table_import.SUPPORTED_PROFILES - _BY_ORIGINALS):
+        return
+    members = {member["member_path"]: member["sha256"] for member in plan["members"]}
+    known = set(db.con().execute("""select distinct m.member_path,m.sha256
+        from import_members m join import_sources s using(case_id,source_id)
+        join import_source_operations op using(case_id,source_id)
+        join import_records r using(case_id,source_id,member_path)
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where m.case_id=? and op.active and m.sha256 in (select unnest(?::varchar[]))
+          and s.parser_version in (select unnest(?::varchar[])) and m.source_id not in (select unnest(?::varchar[]))""",
+        [case_id, sorted(set(members.values())), sorted(archives), sorted(excluded)]).fetchall())
+    digests = {digest for _path, digest in known}
+    renamed = {path for path, digest in members.items() if digest in digests and (path, digest) not in known}
+    if not renamed:
+        return
+    records = record_map(plan)
+    asked = {row["_source_row"] for row in rows if records[row["_source_row"]]["member_path"] in renamed}
+    links, conflicting = evidence_resolution.registered_copies(case_id, plan, asked, excluded, sources=archives, known=True)
+    _join_registered_copies(plan, links)
+    _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded, reviewed)
+
+
+def _numbered_otherwise(read, registered):
+    """Whether two ``(importer._row_key, own account, holder)`` of one physical row state the same clock, amount, currency
+    and ends (docs/automatic-import.md) and another transaction number or holder."""
+    from .import_posting_overlap import stated_trade_no
+    if not isinstance(registered, tuple):
+        return False
+    (key, _, holder), (prior, _, prior_holder) = read, registered
+    return all(key[at] == prior[at] for at in (1, 3, 6, 8, 10)) and (
+        stated_trade_no({"trade_no": key[0]}) != stated_trade_no({"trade_no": prior[0]}) or holder != prior_holder)
+
+
+def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=(), *, settling=False):
     # The history is read through a cursor on the shared connection, drained under the writers' lock.
     with db._lock:
-        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded)
+        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded, settling=settling)
 
 
-def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=()):
+def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=(), *, settling=False):
     """Compare direct physical identities when archive-v4 has assessed them.
 
     Aggregate history once per identity. A plain CSV bridge does not make two
@@ -966,6 +1192,7 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
     A withdrawn source no longer holds a row, its held rows (invalid currency,
     ambiguous region header) included: withdraw, then upload again. A legacy
     source without an operation record keeps holding (active_support_sql).
+    ``settling``: see ``_same_original_row``.
     """
     from app.table_cancellation_links import active_support_sql
     if not rows:
@@ -978,6 +1205,9 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
         return
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     def signature(row, default_currency=""):
+        if settling:
+            movement = _own_movement(row)
+            return repr(movement if movement[4] else _reading_facts(row))
         return (importer._row_key(row, default_currency=default_currency),
                 row.get("self_account") or "", row.get("self_name") or "")
     header_profiles = (table_archive.HEADER_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.SOURCE_CONTRACT_PROFILE, table_archive.SOURCE_TEXT_PROFILE, table_archive.BANK31_VARIANT_PROFILE, table_archive.SOURCE_LEDGER_PROFILE, table_archive.POSTING_PAIR_PROFILE, table_archive.AUXILIARY_SCOPE_PROFILE, table_archive.NATIVE_OBSERVATION_PROFILE, table_archive.UNORIENTED_PROFILE, table_archive.NATIVE31_PROFILE, table_archive.SOURCE_OBSERVATION_PROFILE, table_archive.AUXILIARY_ROWS_PROFILE, *table_archive.BANK_SOURCE_CSV_PROFILES)
@@ -1048,13 +1278,19 @@ def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excl
         physical = (record["member_path"], members[record["member_path"]]["sha256"], record["source_row"])
         bridged = physical[1:]
         has_v4 = plan["profile"] in header_profiles or (physical in v4_exact if archive else bridged in v4_bridge)
-        if not has_v4:
+        if not has_v4 and settling:
             continue
         value = signature(row, default_currency="CNY")
+        if not has_v4:
+            # Readings that compare no other fact here: one physical row under another number or holder is no second payment.
+            if any(_numbered_otherwise(value, found) for found in (exact.get(physical), bridge.get(bridged))):
+                conflicting.add(number)
+            continue
         if (physical in blocked_exact or bridged in blocked_bridge
                 or physical in exact and exact[physical] != value
                 or bridged in bridge and bridge[bridged] != value):
             conflicting.add(number)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
@@ -1066,7 +1302,7 @@ READING_HISTORY_LINKS = "_reading_history_links"
 def _reading_facts(row):
     """The money facts a structure reading must agree on: time, amount, currency and both accounts."""
     from .import_posting_overlap import _key
-    return _key({**row, "currency": row.get("currency") or "CNY"})
+    return _key({**row, "currency": importer._currency_or(row.get("currency"), "CNY")})
 
 
 def _local_reading_sources(case_id, sources):
@@ -1143,7 +1379,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     additions = store.mapping() if store is not None else {}
     sources = set()
     descriptions = structure.description_regions(plan)
-    excluded_regions = descriptions | {
+    excluded_regions = set(descriptions) | {
         (entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
         if entry.get("basis") == "manual_override"}
     headers = {d["member_path"]: d.get("header_rows", ()) for d in plan["documents"]} if excluded_regions else {}
@@ -1239,7 +1475,7 @@ def _adopt_recorded_reading(record, row, recorded, extra, *, policy=None):
     return True
 
 
-def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
+def _bind_occurrence_history(case_id, plan, rows, stats, excluded=(), *, settling=False):
     """The same physical occurrence read again with other facts is not a second payment.
 
     Review of 9874ead (high): a directory or evidence import keys its rows by
@@ -1249,7 +1485,7 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
     other facts is held as conflicting_field, as the single-file route holds
     a new interpretation of its row (_bind_table_history). ``excluded``:
     registered sources an upgrade re-read is about to replace; their rows
-    are not met (upgrade_reread).
+    are not met (upgrade_reread). ``settling``: see ``_same_original_row``.
     """
     if not rows or plan["profile"] not in evidence_resolution.OCCURRENCE_PROFILES:
         return
@@ -1289,24 +1525,46 @@ def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
             for path, position, scope, *values in batch:
                 stored = dict(zip(fields, values))
                 key = evidence_resolution.occurrence_key(paths[path], position), scope or ""
-                registered.setdefault(key, set()).add(
-                    (importer._row_key(stored), stored["self_account"] or "", stored["self_name"] or ""))
+                registered.setdefault(key, []).append(stored)
     if not registered:
         return
     conflicting = set()
     for row in rows:
         facts = registered.get((row.get("_occurrence_key"), row.get("_occurrence_scope") or ""))
-        if facts is not None and (importer._row_key(row, default_currency="CNY"), row.get("self_account") or "",
-                                  row.get("self_name") or "") not in facts:
+        if facts is not None and not any(
+                _same_original_row(stored, row) if settling else
+                importer._row_key(stored) == importer._row_key(row, default_currency="CNY")
+                and all((stored[field] or "") == (row.get(field) or "") for field in ("self_account", "self_name"))
+                for stored in facts):
             conflicting.add(row["_source_row"])
-    _table_history_conflicts(plan, rows, stats, conflicting)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
-def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
+def _own_movement(row):
+    """What a row moves on its own account: time, amount, currency, account and side."""
+    own = row.get("self_account") or ""
+    return *_reading_facts(row)[:4], own, bool(own) and row.get("payer_account") == own
+
+
+def _same_original_row(stored, row):
+    """Whether two readings of one physical row state one movement of money of one own account.
+
+    The row is then the posting it was registered as, whatever else its columns were read as (ruling of
+    2026-12-24): ``held_rows`` books it under those facts. The other end may be another as well: a flow that two
+    files state keeps the end of the first. A history check that comes before it (``settling``) leaves such a row
+    to it, and the check after it holds what it could not settle.
+    """
+    mine, theirs = _own_movement(row), _own_movement(stored)
+    return mine == theirs and (bool(mine[4]) or _reading_facts(stored) == _reading_facts(row))
+
+
+def _bind_table_history(case_id, plan, rows, stats, matched, excluded=(), *, settling=False):
     """A new interpretation of the same physical row is not a second payment.
 
     Preserve v5-to-v5 advanced mappings. A role-aware assessment on either side
     requires exact historical facts; an old ready session cannot duplicate one.
+    ``settling``: see ``_same_original_row``.
     """
     if not rows:
         return
@@ -1316,7 +1574,7 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
         return
     members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
     wanted = ",".join("(?,?)" for _ in members)
-    fields = table_import.STORED_FLOW_FIELDS
+    fields = (*table_import.STORED_FLOW_FIELDS, "self_account")
     role_profiles = sorted(table_import.ROLE_PROFILES)
     roles = ",".join("?" for _ in role_profiles)
     cursor = db.con().execute(f"""
@@ -1342,10 +1600,12 @@ def _bind_table_history(case_id, plan, rows, stats, matched, excluded=()):
     conflicting = store.mapping() if store is not None else set()
     while batch:
         for path, position, *facts in batch:
-            row = requested.get((path, position))
-            if row is not None and importer._row_key(dict(zip(fields, facts))) != importer._row_key(row, default_currency="CNY"):
+            row, stored = requested.get((path, position)), dict(zip(fields, facts))
+            if row is not None and importer._row_key(stored) != importer._row_key(row, default_currency="CNY") and not (
+                    settling and _same_original_row(stored, row)):
                 conflicting.add(row["_source_row"])
         batch = cursor.fetchmany(1024)
+    conflicting = _beside_registered_copies(case_id, plan, conflicting, excluded)
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 
@@ -1503,29 +1763,52 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
         stats.update(plan["stats"])
 
 
-def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=(),
-                     preview_changes=None, check_repeat_v2=False):
+@_reads_as_written
+def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), retained_reasons=None, commit=False, excluded_sources=(),
+                     preview_changes=None, check_repeat_v2=False, reviewed=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
     store = plan.get("_plan_store") if plan is not None else None
+    # The preview compared these rows with one another and with an empty case. Where the plan is proven to be the same and
+    # the case is still empty, the same comparison would say the same.
+    met_nothing = False
+    if commit and store is not None and store.met_nothing and not (excluded_sources or retained_holds or retained_reasons or reviewed):
+        from .import_posting_overlap import anything_booked
+        met_nothing = not anything_booked(case_id) and import_preview_cache.unchanged(parsed)
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
-        matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources)
+        matched = _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources, reviewed=reviewed)
         if (case_id is not None and plan is not None
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
             rows, stats = parsed[4:6]
             if preview_changes is not None and not plan.get(_HISTORY_ADMISSION):
-                preview_changes.enter_context(store.preview_holds(plan, stats, import_posting_overlap.HOLD))
+                preview_changes.enter_context(store.preview_holds(plan, stats))
             fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
-                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2)
+                                                     excluded=excluded_sources, check_repeat_v2=check_repeat_v2,
+                                                     met_nothing=met_nothing)
+            nothing = isinstance(fresh, import_posting_overlap.NothingMet) and not fresh.booked
+            met = fresh
+            if answered := import_posting_overlap.answered_otherwise(case_id, plan, rows, excluded_sources) - fresh:
+                fresh = fresh | answered
+                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(dict.fromkeys(answered, import_posting_overlap.ANSWERED_REASON))
+            plan.pop(import_posting_overlap.BALANCED_HERE, None)
+            if not met_nothing and (balanced := import_posting_overlap.balanced_otherwise(
+                    case_id, plan, rows, excluded_sources, fresh | set(retained_holds), met)):
+                fresh = fresh | set(balanced)
+                plan.setdefault(import_posting_overlap.HOLD_REASONS, {}).update(balanced)
             if commit:
                 # What this reading holds by itself, before a frozen preview's
                 # holds join it: the re-preview gate compares the two readings
                 # (item 2). Only the commit reads it; a preview's plan stays as
                 # the preview cache stamped it.
                 plan[import_posting_overlap.FRESH_HOLD] = sorted(fresh)
+            elif store is not None:
+                store.met_nothing = nothing and met.edits == store.edits and not fresh and not plan.get(import_posting_overlap.BALANCED_HERE)
             holds = fresh | set(retained_holds)
+            reasons = {number: code for number, code in (retained_reasons or {}).items() if number in holds - fresh}
+            if reasons:    # Held by the preview alone: for the reason it showed.
+                plan[import_posting_overlap.HOLD_REASONS] = {**plan.get(import_posting_overlap.HOLD_REASONS, {}), **reasons}
             if holds:
                 plan[import_posting_overlap.HOLD] = sorted(holds)
                 for number in holds.difference(plan.get(READING_HISTORY_LINKS, ())):
@@ -1540,6 +1823,11 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                          for number, code in plan.get(import_posting_overlap.HOLD_REASONS, {}).items() if number in holds}
                 _table_history_conflicts(plan, rows, stats, holds, basis=import_posting_overlap.BASIS, reason=reason,
                                          named=named)
+            if matched:
+                _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
+                _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+                if plan["profile"] in table_import.SUPPORTED_PROFILES:
+                    _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources)
             for number,note in plan.get("_card_conflict_notes",{}).items():
                 if number in holds:
                     details=plan["records"][number-1]["details"]
@@ -1566,10 +1854,16 @@ def _legacy_table_ready_session(profile, session):
 
 
 def _remember_posting_overlap(request, plan):
-    from .import_posting_overlap import HOLD
-    request.pop(HOLD, None)
+    from .import_posting_overlap import ANSWERED_REASON, BALANCED_HERE, BALANCED_REASON, HOLD, HOLD_REASONS
+    for key in (HOLD, HOLD_REASONS, BALANCED_HERE):
+        request.pop(key, None)
     if plan and plan.get(HOLD):
         request[HOLD] = plan[HOLD]
+        if named := {str(number): code for number, code in plan.get(HOLD_REASONS, {}).items()
+                     if code in (ANSWERED_REASON, BALANCED_REASON)}:
+            request[HOLD_REASONS] = named
+        if plan.get(BALANCED_HERE):
+            request[BALANCED_HERE] = True
     # The rows the same-ledger repeat reading (I7) wrote as repeats in this
     # preview: the confirmation must read the same (_refuse_same_ledger_repeats).
     request.pop(same_ledger_repeat.SESSION_KEY, None)
@@ -1577,7 +1871,11 @@ def _remember_posting_overlap(request, plan):
         request[same_ledger_repeat.SESSION_KEY] = same_ledger_repeat.shown(plan)
 
 
-def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=()):
+# Plan key: the rows of this upload written as the registered rows they repeat byte for byte.
+_REGISTERED_COPIES = "_registered_copies"
+
+
+def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(), reviewed=False):
     """Bind cancellation evidence to every stored interpretation of its original.
 
     A physical source occurrence can have several historical mappings. None of
@@ -1591,19 +1889,32 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         plan["_trial_occurrence_links"] = links
     else:
         plan.pop("_trial_occurrence_links", None)
-    evidence_resolution.reject_historical_overlap(case_id, plan)
+    copied = evidence_resolution.reject_historical_overlap(case_id, plan, excluded_sources)
+    plan.pop(_REGISTERED_COPIES, None)
+    if copied:
+        # A file this case already imported adds nothing; the other files go on.
+        links, conflicting = evidence_resolution.registered_copies(case_id, plan, copied, excluded_sources)
+        _join_registered_copies(plan, links)
+        _hold_same_bytes(case_id, plan, rows, stats, conflicting, excluded_sources, reviewed)
     # Check again in the commit transaction. Only the same-original checks
     # below can be skipped; the caller still compares cross-file postings.
     matched = _matching_member_digests(case_id, plan)
+    plan.pop(evidence_resolution.MEMBER_REPEATS, None)
     if matched:
+        if repeats := evidence_resolution.repeated_members(case_id, plan, excluded_sources):
+            plan[evidence_resolution.MEMBER_REPEATS] = repeats
         # A row an earlier structure reading registered differently names
         # its own remedy (withdraw the old source), ahead of the generic hold.
         _bind_reading_history(case_id, plan, rows, stats, excluded_sources)
-        _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
+        _bind_same_bytes(case_id, plan, rows, stats, excluded_sources, reviewed)
+        settling = plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES
+        _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources, settling=settling)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
-        _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources)
+        _bind_occurrence_history(case_id, plan, rows, stats, excluded_sources, settling=settling)
+    # After the case's own history: the copy it registered stands, wherever it lies in the archive.
+    _bind_repeated_members(case_id, plan, rows, stats, excluded_sources, reviewed)
     if plan["profile"] in table_import.SUPPORTED_PROFILES:
-        _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources)
+        _bind_table_history(case_id, plan, rows, stats, matched, excluded_sources, settling=True)
         return matched
     if not matched or plan["profile"] not in table_archive.CANCELLATION_PROFILES or not plan.get("cancelled_rows"):
         return matched
@@ -1689,6 +2000,7 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
             record = positions[row["_source_row"]]
             preview.update(source_member=record["member_path"], source_row=record["source_row"],
                            source_record_no=record["record_no"])
+        _preview_midnights(result["preview"], rows, positions)
     if table_plan is not None or plan is not None:
         active_plan = table_plan or plan
         if active_plan["profile"] in evidence_resolution.OCCURRENCE_PROFILES and not preserve_staging:
@@ -1705,6 +2017,36 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
     # Detach only the response metadata, never the parser's full rows/staging.
     # In-process callers must not mutate a sealed plan through this result.
     return deepcopy(result)
+
+
+def _preview_midnights(previews, rows, positions):
+    """time_precision.show_midnights for the rows of a preview, before their table is in the case.
+
+    Another clock of their column is looked for among the first thousand rows; past them the day stands alone."""
+    def locator(row):
+        details = positions[row["_source_row"]]["details"]
+        return {"time_evidence": details.get("source_time_evidence"),
+                "time_evidence_limited": details.get("source_time_evidence_limited")}
+
+    def table(row):
+        record = positions[row["_source_row"]]
+        return record["member_path"], record["details"].get("sheet")
+
+    def bare(row):
+        stamp = transaction_time.text(row.get("trade_time"))
+        return row.get("trade_time_utc") is None and transaction_time.written(stamp) != stamp
+    waiting = {}
+    for preview, row in zip(previews, rows):
+        for column in time_precision.midnight_columns(locator(row)) if bare(row) else ():
+            waiting.setdefault((*table(row), column), []).append(preview)
+    for row in islice(rows, 1000) if waiting else ():
+        if row.get("trade_time") is None or bare(row):
+            continue
+        for column in time_precision.other_clock_columns(locator(row)):
+            for preview in waiting.pop((*table(row), column), ()):
+                preview["written_midnights"] = [preview["trade_time"][:10]]
+        if not waiting:
+            return
 
 
 def _table_summary(plan, filename=None):
@@ -1729,10 +2071,25 @@ def _table_summary(plan, filename=None):
             failures.append({"member_path": record["member_path"], "reason": reason, "rows": 1,
                              **({"detail": detail} if detail != reason else {})})
             kept += table_archive.member_kept(detail)
-    # A sheet or table without a header the ordinary rules recognise, whose
-    # rows were all left as an unknown table, is listed as not imported.
-    headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
-                  if document.get("sheet") and "role" not in document and document.get("header_row") is None}
+    # A sheet, or a text table of an archive, without a header the ordinary rules
+    # recognise, whose rows were all left as an unknown table, is listed as not imported.
+    headerless = {document["member_path"]: document for document in plan["documents"]
+                  if "role" not in document and document.get("header_row") is None
+                  and (document.get("sheet") or table_archive.archived_text(document, filename))}
+    # Tables of a file or sheet whose own heading the rules do not know: their rows wait, and the list says where. One that
+    # stands beside a table that was read is named by its columns, whether the row it shares counts or not.
+    regions = {}
+    beside = {(path, line): columns for path, line, *columns in plan.get(table_import.table_structure_reading.BESIDE, ())}
+    if beside or stats["reason_counts"].get("ambiguous_region_header"):
+        for record in (records.select(disposition="unresolved") if isinstance(records, StagedSequence) and not beside else records):
+            waits = record["reason_code"] == "ambiguous_region_header"
+            columns = beside.get((record["member_path"], int(record["source_row"]))) if beside and (
+                waits or record["disposition"] == "accepted") else None
+            if waits or columns:
+                found = regions.setdefault((record["member_path"], *(columns or ())), {
+                    "member_path": record["member_path"], "source_row": int(record["source_row"]), "rows": 0,
+                    **({"columns": [column + 1 for column in columns]} if columns else {})})
+                found["rows"] += 1
     # Rows counted with a question attached (a total its rows do not make, F75).
     questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     question_counts = {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions} if questions else {}
@@ -1749,10 +2106,11 @@ def _table_summary(plan, filename=None):
                     headerless.pop(record["member_path"])
                 else:
                     counts[record["member_path"]] += 1
-        for path, sheet in headerless.items():
+        for path, document in headerless.items():
             workbook = table_import.archive_workbook_path(path) or filename or "工作簿"
             failures.append({"member_path": path, "rows": counts[path],
-                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), sheet)})
+                             "reason": table_archive.headerless_sheet_reason(workbook, document["sheet"] and int(path[-4:]), document["sheet"],
+                                 money_missing=table_import.HEADING_WITHOUT_MONEY in document)})
             kept += 1
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
@@ -1766,6 +2124,11 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
+            **({"unread_regions": list(regions.values())} if regions else {}),
+            **({"member_repeats": [{"member_path": path, "filename": name, **({"archive": archive} if archive else {}),
+                                    "source_member": member}
+                                   for path, (name, archive, member) in sorted(plan[evidence_resolution.MEMBER_REPEATS].items())]}
+               if plan.get(evidence_resolution.MEMBER_REPEATS) else {}),
             **({"documents_kept": kept} if kept else {}),
             **({"question_counts": question_counts} if question_counts else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
@@ -2021,13 +2384,19 @@ IDENTITY_COLUMNS = ["case_id", "source_id", "record_no", "side", "account_column
 
 def _write_feedback_journal(cid, source_id, plan):
     """Persist disposition metadata; original cells stay in the uploaded file."""
-    refs = plan["_plan_store"].mapping() if plan.get("_plan_store") is not None else {}
+    # One byte for each record, by its number: what its link says, or nothing. A journal is up to millions of records.
+    dispositions = None, "imported", "duplicate"
+    refs, linked = bytearray(len(plan["records"]) + 1), 0
     cursor = db.con().execute("select source_row,disposition from flow_sources where case_id=? and source_id=?", [cid, source_id])
     while batch := cursor.fetchmany(4096):
         for position, disposition in batch:
             if disposition not in {"imported", "duplicate"}:
                 raise importer.ImportError("反馈包来源关联处置无效")
-            refs[position] = "imported" if disposition == "imported" else "duplicate"
+            if not 0 < position < len(refs):
+                linked += 1  # A link to no record of this journal: the count below never agrees.
+                continue
+            linked += not refs[position]
+            refs[position] = dispositions.index(disposition)
     columns = ["case_id", "source_id", "member_path", "role", "sha256", "size_bytes", "encoding", "row_count"]
     members = [[cid, source_id, *[member[key] for key in columns[2:]]] for member in plan["members"]]
     if members:
@@ -2036,6 +2405,7 @@ def _write_feedback_journal(cid, source_id, plan):
     columns = ["case_id", "source_id", "record_no", "member_path", "source_row", "record_key", "disposition", "reason_code", "details_json"]
     values, encoded_bytes = [], 0
     identity_rows = []
+    from .. import counterparty_copies
 
     def write_batch():
         frame = importer.pd.DataFrame(values, columns=columns)
@@ -2055,13 +2425,18 @@ def _write_feedback_journal(cid, source_id, plan):
         if record["record_no"] != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
         if record["disposition"] == "accepted":
-            if record["record_no"] not in refs:
+            if not refs[number]:
                 raise importer.ImportError("反馈包来源关联不完整")
             accepted_count += 1
+        disposition = dispositions[refs[number]] or record["disposition"]
         # A staged record hands out copies: take the cells from one copy and encode that copy.
         record_details = dict(record["details"])
         if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
-            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in table_import.identity_cell_rows(cells))
+            found = table_import.identity_cell_rows(cells)
+            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
+            # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
+            if disposition in ("imported", "duplicate"):
+                record_details.update(counterparty_copies.card_of(found))
         details = _json(record_details)
         size = len(details.encode("utf-8"))
         if size > JOURNAL_CHUNK_BYTES:
@@ -2070,9 +2445,9 @@ def _write_feedback_journal(cid, source_id, plan):
             write_batch()
             encoded_bytes = 0
         values.append([cid, source_id, record["record_no"], record["member_path"], record["source_row"], record["record_key"],
-                       refs.get(record["record_no"], record["disposition"]), record["reason_code"], details])
+                       disposition, record["reason_code"], details])
         encoded_bytes += size
-    if accepted_count != len(refs):
+    if accepted_count != linked:
         raise importer.ImportError("反馈包来源关联不完整")
     if values:
         write_batch()
@@ -2090,10 +2465,10 @@ async def _admit_preview(waiting, admitted):
     cancelled, leaves the queue without running. admitted[0] turns true in the
     same step that takes the slot; the caller releases it in its own finally,
     also when this function fails afterwards. Previews only wait behind one
-    another or a redo: while an upgrade re-read holds the slot, one is refused
-    at once (``_redo_preview``).
+    another or a redo: an upgrade re-read that holds the slot is asked to give it
+    up, and one is refused when it does not (``_redo_preview``).
     """
-    ticket = object()
+    ticket, asked_at = object(), None
     with _preview_queue_lock:
         _preview_queue.append(ticket)
     disconnected = asyncio.Event()
@@ -2108,8 +2483,13 @@ async def _admit_preview(waiting, admitted):
     try:
         while True:
             with _preview_queue_lock:
-                if (refusal := _redo_busy[0]) is not None:
-                    raise ServiceError(409, "preview_busy", refusal)
+                refusal, gives_way = _redo_holder[0]
+                if refusal is not None:
+                    # The re-read gives the slot up when it can; asked again until it does.
+                    asked_at = asked_at or time.monotonic()
+                    if gives_way is None or time.monotonic() - asked_at > GIVE_WAY_LIMIT:
+                        raise ServiceError(409, "preview_busy", refusal)
+                    gives_way.set()
                 if _preview_queue[0] is ticket and _preview_lock.acquire(blocking=False):
                     admitted[0] = True
                     _preview_queue.pop(0)
@@ -2306,7 +2686,10 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
         notes = [path for _names, _result, found in done for path in found.get("notes", ())]
         for index, entry in enumerate(done, 1):
             names, result, found = entry
-            if found.get("defaulted") and set(notes) - set(found.get("notes", ())):
+            others = set(notes) - set(found.get("notes", ()))
+            letters, units = set(table_archive.LETTER_NOTES.values()), {note for note in others if note.startswith(table_archive.UNIT_NOTE)}
+            if (found.get("defaulted") and others - letters - units or units
+                    or found.get("lone") and others & letters):
                 if cancelled.is_set():
                     raise _PreviewCancelled()
                 _discard_ready([result["import_id"]])
@@ -2343,8 +2726,15 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
     return first
 
 
-def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
-                 batch=None, collect=None, redo_probe_of=None, replacing=(), review_of=None, review_binding=None, held_out=None):
+def _upload_sync(cancelled, case_id, source, filename, *args, **options):
+    """``_read_upload``; a large original is read without the local models on a small computer."""
+    with _read_without_models(source, Path(filename or "").suffix.lower()):
+        return _read_upload(cancelled, case_id, source, filename, *args, **options)
+
+
+def _read_upload(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
+                 batch=None, collect=None, redo_probe_of=None, replacing=(), review_of=None, review_binding=None,
+                 held_out=None, compare_bookings=None):
     """``held_out``: a set that receives the original rows (member, physical row) this
     preview leaves for review; an upgrade re-read's write must find no others."""
     cid = _cid(case_id) if case_id is not None else None
@@ -2352,7 +2742,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     extension = Path(filename).suffix
     suffix = extension.lower() or ".csv"
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
-    pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
+    pdf_member_observations = intake_trial and suffix in rar_archive.ARCHIVE_SUFFIXES
     if suffix not in _extensions | _workbook_names and not is_pdf:
         raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、文字型 PDF、ZIP、RAR 或 7z 文件")
     # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
@@ -2366,7 +2756,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     elif suffix == ".pdf" and not is_pdf:
         raise ServiceError(400, "table_invalid", "这不是 PDF 文件，未导入")
     else:
-        reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
+        reading = None if suffix in rar_archive.ARCHIVE_SUFFIXES | {".pdf"} else table_xls.reading_kind(source, suffix)
         suffix = table_xls.detected_suffix(head, suffix)
     source.seek(0)
     if is_pdf and cid is None:
@@ -2396,6 +2786,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     # Failed parsing never creates a retained original.
     parsed, created, staged, reference_basis, member_isolation = None, False, False, None, None
     status_policy = table_import.TRANSACTION_STATUS_POLICY if surface == "v1" and intake_trial and not is_pdf else None
+    # An interrupted import's own answers go before those of the import it replaces.
+    row_directions = import_column_decision.kept_rows(redo_probe_of or review_of)
     try:
         if cancelled.is_set():
             raise _PreviewCancelled()
@@ -2412,13 +2804,14 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if books:
                 archive_profile = table_archive.BANK_SOURCE_EVIDENCE_PROFILE
                 resolve_evidence = True
-            elif suffix in {".zip", ".rar", ".7z"} and batch is None:
+            elif suffix in rar_archive.ARCHIVE_SUFFIXES and batch is None:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
                 readings = table_archive.leaf_readings(source)
                 archive_profile = table_archive.evidence_profile(source)
-                if archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings and ".xls" in readings:
-                    # A member read as BIFF by its bytes, whatever its name, needs the XLS-capable reading.
+                if (archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings
+                        and (".xls" in readings or ".pdf" in readings and not intake_trial)):
+                    # A member read as BIFF by its bytes, whatever its name, or as a PDF needs the XLS-capable reading.
                     archive_profile = table_archive.BANK_SOURCE_XLS_PROFILE
             # A table archive with members beyond the CSV-only reading (XLS,
             # XLSX, text, attachments) is read like a directory.
@@ -2426,9 +2819,23 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             table_profile = batch["profile"] if batch is not None else (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
                                or table_archive.needs_directory_rules(source, readings) else table_archive.PROFILE)
                               if books or suffix in {".rar", ".7z"} or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
-                             if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
-            if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
+                             if suffix in rar_archive.ARCHIVE_SUFFIXES else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
+            if suffix in rar_archive.ARCHIVE_SUFFIXES and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
+            # An isolated upload over a package limit continues as batches of whole members.
+            batched = batch is None and surface == "v1" and member_isolation and financial_scope is None
+            if batched and suffix == ".zip" and table_archive.listed_over_limit(source, table_profile):
+                # Reading up to the limit first would only be thrown away.
+                try:
+                    return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
+                                           intake_trial, trial_members, None, table_profile)
+                except ServiceError as error:
+                    if cancelled.is_set():
+                        raise _PreviewCancelled() from None
+                    if error.status != 400:
+                        raise
+                    # The file cannot be read so: the reading below names what is wrong, as for every other archive.
+                    source.seek(0)
             try:
                 with pdf_glyphs.cancellable(cancelled):
                     parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
@@ -2445,14 +2852,14 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                     direction_alternatives=surface == "v1" and not intake_trial,
                                     reported_direction_codes=surface == "v1" and not intake_trial,
                                     transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
-                                                              and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
+                                                              and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}),
+                                    region_readings=import_column_decision.region_readings(
+                                        {import_column_decision.ROWS: row_directions}))
             except ServiceError as error:
                 if cancelled.is_set():
                     raise _PreviewCancelled() from None
-                # An isolated upload over a package limit continues as batches
-                # of whole members; a batch reports its limit to its caller.
-                if (batch is None and surface == "v1" and member_isolation and financial_scope is None
-                        and error.message in table_archive.BATCH_LIMIT_ERRORS):
+                # A batch reports its limit to its caller.
+                if batched and error.message in table_archive.BATCH_LIMIT_ERRORS:
                     return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
                                            intake_trial, trial_members, error, table_profile)
                 raise
@@ -2471,7 +2878,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 parsed = _parse(source, suffix=suffix, table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
                                 reference_policy=table_import.TRANSACTION_REFERENCE_POLICY,
                                 intake_policy=_INTAKE_POLICY, narrative_decisions=True, transaction_status_policy=status_policy,
-                                reported_bank_name_roles=True, source_name=filename)
+                                reported_bank_name_roles=True, source_name=filename,
+                                region_readings=import_column_decision.region_readings({import_column_decision.ROWS: row_directions}))
         if cancelled.is_set():
             raise _PreviewCancelled()
         import_id = uuid.uuid4().hex
@@ -2494,6 +2902,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 if stream.write(block) != len(block):
                     raise OSError("Incomplete retained upload write")
                 digest.update(block)
+        originals.keep(path)
         now = _now()
         session = {"case_id": cid, "import_id": import_id, "filename": filename, "surface": surface,
                    "suffix": suffix, "size_bytes": size, "sha256": digest.hexdigest()}
@@ -2538,13 +2947,15 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_PDF_MEMBER_OBSERVATIONS] = True
         if member_isolation:
             request[_MEMBER_ISOLATION] = member_isolation
-            if readings := (parsed[0].attrs.get("table_plan") or {}).get("_member_readings"):
-                request[_MEMBER_READINGS] = readings
+            _remember_member_readings(request, parsed)
         if reading:
             request[_READING] = reading
         if batch is not None:
             request[_BATCH] = batch
+        if row_directions:
+            request[import_column_decision.ROWS] = row_directions
         evidence_resolution.operation_context(parsed, session["sha256"])
+        rows_read = parsed[0].attrs.pop(_ROWS_READ, None) if hasattr(parsed[0], "attrs") else None
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction(), ExitStack() as preview_changes:
             if books:
@@ -2556,13 +2967,17 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _bind_feedback_plan(cid, parsed, replacing)
                 # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
                 ordinary = surface == "v1" and not (books or financial_scope or replacing or review_of or redo_probe_of)
-                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing,
+                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing, reviewed=review_of is not None,
                                  preview_changes=preview_changes if ordinary and pure_stamp is not None else None)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
                     _remember_history_admission(request, bound_plan)
                     if held_out is not None:
                         held_out.update(_unresolved_rows(bound_plan))
+                        if compare_bookings is not None:
+                            # The retained source and the already-bound plan are both
+                            # available here. The plan is closed before preview returns.
+                            compare_bookings(bound_plan)
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_ITEMS] = _intake_materials(parsed)
             if redo_probe_of is not None:
@@ -2594,18 +3009,25 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if pure_stamp is not None:
                 preview_changes.close()  # Keep the bound response and request, then verify the pure plan again.
                 cache_session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
-                if import_preview_cache.retain(
+                # A PDF not read to its end this time may be read whole at the commit.
+                if not pdf_cut_short(request) and import_preview_cache.retain(
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
-        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
+        if rows_read:
+            diagnostics.record("import_rows_read", import_id=import_id, rows_read=rows_read)
+        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis, replacing=bool(replacing),
                                                              reference_choice_conflict=reference_choice_conflict)
+        if result["automatic"] and not (replacing or review_of or redo_probe_of) and _words_wait(result):
+            # The user's own upload waits for him. A file already imported is read again as before.
+            result["automatic"] = False
         if batch is not None:
             result["batch"] = {key: batch[key] for key in ("index", "original_filename", "original_sha256")}
         return result
     except BaseException:
         if created:
             import_preview_cache.discard(import_id)
+            originals.release(path)
             path.unlink(missing_ok=True)
         if staged:
             _unstage_upload(import_id)
@@ -2628,11 +3050,40 @@ def _unresolved_rows(plan):
     return {(record["member_path"], int(record["source_row"])) for record in found}
 
 
-def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
+def _one_side_waits(summary):
+    """Whether a table reads money in or money out alone while rows of the file wait for their amount: the other side
+    may stand in a column nobody has read, so the file is not half imported on its own."""
+    if not (summary.get("reason_counts") or {}).get("missing_amount"):
+        return False
+    read = {}
+    for item in summary.get("mapping_evidence") or ():
+        if item.get("field") in ("amount", "income_amt", "expense_amt"):
+            read.setdefault((item.get("member_path"), item.get("header_row")), set()).add(item["field"])
+    return any(fields in ({"income_amt"}, {"expense_amt"}) for fields in read.values())
+
+
+def _words_wait(result):
+    """Whether a file of several tables has direction words or columns only the user can explain (once imported it takes no
+    answer), or one side of its money is still unread."""
+    summary = result.get("table_summary") or {}
+    if _one_side_waits(summary):
+        return True
+    documents = summary.get("documents") or ()
+    return ((len(documents) > 1 or any(len(document.get("header_rows") or ()) > 1 for document in documents))
+            and any(value["waiting"] for document in documents for value in (
+                *(value for column in document.get(table_import.OPEN_FLAGS, ()) for value in column["values"]),
+                *document.get(table_import.OPEN_PARTIES, ()))))
+
+
+def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False, replacing=False):
     """Whether a preview waits for the user rather than committing on its own."""
     from . import ordinary_posting_review as posting_owner
-    from .import_posting_overlap import HOLD
+    from .import_posting_overlap import ANSWERED_REASON, BALANCED_REASON, HOLD
     summary = result.get("table_summary") or {}
+    # Rows an import holds for the user's own answer, or as another print of theirs counts by its balances, keep no
+    # later reading of its original waiting.
+    counts = summary.get("reason_counts", {})
+    held = HOLD in request and not (replacing and counts.get(ANSWERED_REASON, 0) + counts.get(BALANCED_REASON, 0) == len(request[HOLD]))
     deliberate = summary.get("profile") in {
         *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
         table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
@@ -2641,11 +3092,11 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
         table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
     # Same-use text columns only offer an optional choice of summary or
     # channel wording; they never withhold an otherwise automatic upload.
-    deliberate = (deliberate or posting_owner.KEY in request or HOLD in request
+    deliberate = (deliberate or posting_owner.KEY in request or held
                   or _stored_direction_alternatives(request)
                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
     if (summary.get("unresolved") and not summary.get("accepted")
-            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", pdf_ledger.REASON}.intersection(
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict", "conflicting_field", pdf_ledger.REASON}.intersection(
                 summary.get("reason_counts", {}))):
         deliberate = True
     return deliberate or reference_basis is not None or bool(
@@ -2716,7 +3167,7 @@ def _directory_preview_sync(cancelled, case_id, files, surface, intake_trial=Fal
                         if size > table_archive.MAX_MEMBER_BYTES or total > _max_upload:
                             raise ServiceError(400, "file_too_large", "目录原件累计超过300MB或单文件超过256MB，请分包上传")
                         target.write(block)
-        return _upload_sync(cancelled, case_id, source, "目录原件.zip", surface, True, intake_trial, trial_members=intake_trial)
+        return _upload_sync(cancelled, case_id, source, _DIRECTORY_ORIGINAL, surface, True, intake_trial, trial_members=intake_trial)
 
 
 async def upload_directory(case_id, files, *, surface="v1", intake_trial=False, receive=None, preview_id=None):
@@ -2729,6 +3180,14 @@ def _reference_non_number_facts(rows):
     return {row["_source_row"]: import_validation._facts({**row, "trade_no": ""}) for row in rows}
 
 
+def _retry_enabled(request):
+    return return_interval.saved(_session_reading(request, return_interval.RECEIPT_KEY))
+
+
+def _explicit_statement(request):
+    return statement_evidence.saved(_session_reading(request, statement_evidence.RECEIPT_KEY))
+
+
 def _unit_version(request):
     return unit_statement_reading.saved(_session_reading(request, unit_statement_reading.RECEIPT_KEY))
 
@@ -2739,6 +3198,8 @@ def _reading_options(session, request):
             "structure_reading": table_structure_reading.session_reading(_session_reading(request, table_structure_reading.RECEIPT_KEY)),
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
+            "retry_balance": _retry_enabled(request),
+            "explicit_statement": _explicit_statement(request),
             "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
             "unit_statement": _unit_version(request),
             "identity_complement": identity_reading.saved(_session_reading(request, identity_reading.RECEIPT_KEY)),
@@ -2748,7 +3209,7 @@ def _reading_options(session, request):
 def _member_reading_options(request):
     """How a saved archive session reads its members: isolation, and as one batch of a larger upload."""
     return {"member_isolation": request.get(_MEMBER_ISOLATION), "upload_notes": _batch_notes(request),
-            "defer_unreadable": _BATCH in request}
+            "defer_unreadable": _BATCH in request, "member_mappings": import_column_decision.member_mappings(request)}
 
 
 def _before_reference_rule(source, session, request, proof):
@@ -2791,7 +3252,13 @@ def _before_reference_rule(source, session, request, proof):
         _close_staging(baseline)
 
 
-def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_physical_layout=False, trial_roles=False,
+def _repreview(case_id, import_id, *args, **options):
+    """``_read_again``; a large original is read without the local models on a small computer."""
+    with retained_without_models(import_id):
+        return _read_again(case_id, import_id, *args, **options)
+
+
+def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply_physical_layout=False, trial_roles=False,
                trial_layout_decision=None, field_note_policy=None, reference_trial=None, reference_rule=False, subaccount_choice=None, posting_ballot=None):
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
@@ -2809,10 +3276,14 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             import_ready_evidence.require_revision(session, revision, renew=renew)
         request = json.loads(session.get("request_json") or "{}")
         request.pop(_ACCEPTED_REVISION, None)
+        # What the user confirms next is the preview, its rows' answers included, no longer those answers alone.
+        request.pop(import_column_decision.ANSWERING, None)
+        request.pop(import_column_decision.FIRST_READING, None)
         if revision is None:
             require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
                     import_ready_evidence.requires_revision(session, request) or import_column_decision.frozen(request)
+                    or import_column_decision.said(request)
                     or (request.get(import_ready_evidence._KEY) and request.get("_table_overrides") and not same_mapping))):
                 raise ServiceError(409, "ready_evidence_stale", "字段确认已更新，请重新打开导入记录")
         stored_profile = request.get("_table_profile")
@@ -2885,13 +3356,38 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             if not supported or surface != "v1" or not revision or apply_physical_layout:
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
+        stated_flags = getattr(body, "direction_values", None)
+        if stated_flags is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in (
+                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
+                raise ServiceError(409, "preview_changed", "请按当前来源预览指定收支含义")
+            import_column_decision.state_flags(request, [item.model_dump() for item in stated_flags])
+        stated_parties = getattr(body, "party_columns", None)
+        if stated_parties is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in (
+                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
+                raise ServiceError(409, "preview_changed", "请按当前来源预览指定列的含义")
+            import_column_decision.state_parties(request, [item.model_dump() for item in stated_parties])
+        stated_members = getattr(body, "member_mappings", None)
+        if stated_members is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in table_archive.SUPPORTED_PROFILES:
+                raise ServiceError(409, "preview_changed", "请按当前压缩包预览改选文件字段")
+            for item in stated_members:
+                if item.mapping is not None and not set(item.mapping) <= set(table_import.mapping_fields(profile)):
+                    raise ServiceError(422, "invalid_mapping", "表格映射字段不存在或不明确，请重新预览")
+                _reject_document_number_mapping(item.mapping or {})
+            import_column_decision.state_members(request, [item.model_dump() for item in stated_members])
         column_choice = getattr(body, "column_decisions", None)
         released = False
         if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
                 raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
-            import_column_decision.supersede(request)
+            # A stated layout or edited columns name every column anew: nothing earlier is kept.
+            named = getattr(body, "mapping", None) if column_edits is None else None
+            earlier = json.loads(session["mapping_json"] or "{}") if named else {}
+            import_column_decision.supersede(request, {
+                field for field, column in (named or {}).items() if earlier.get(field) == column})
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
             released = import_column_decision.release_unqualified(request)
@@ -2913,7 +3409,9 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                                    and bool(json.loads(session["mapping_json"] or "{}").keys() & _MONEY_MAPPING_FIELDS))
         # These historical readers did not understand transaction unit columns.
         # Refresh on the original upload with today's reader before any write.
-        previous_generic_archive = (profile == table_archive.HEADER_PROFILE
+        # The two before the header reader also count a posting again whose stored number was altered.
+        previous_generic_archive = (profile in {table_archive.HEADER_PROFILE, table_archive.CANCELLATION_PROFILE,
+                                                table_archive.REFERENCE_PROFILE}
                                     and request.get(SOURCE_CURRENCY_INTERPRETATION_KEY) in (None, 1))
         if previous_ordinary_money and profile in _PRE_FINANCIAL_TABLE_PROFILES:
             profile = table_import.VOUCHER_REFERENCE_PROFILE
@@ -3019,6 +3517,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
         refresh_tab_bank_role = table_import.needs_tab_counter_bank_refresh(columns, profile)
         if refresh_tab_bank_role:
             profile = table_import.COUNTER_BANK_NAME_TAB_PROFILE
+        refresh_pdf_members = False
         with _source(session, snapshot=True) as source:
             try:
                 refresh_endpoints = _old_reported_endpoint_scope(session, profile) and (
@@ -3032,12 +3531,22 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 raise ServiceError(422, "invalid_table_file", str(exc)) from exc
             if refresh_endpoints:
                 profile = refresh_endpoints
+            if (profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and request.get(_MEMBER_ISOLATION)
+                    and not request.keys() & {_INTAKE_KEY, _PDF_MEMBER_OBSERVATIONS}
+                    and ".pdf" in (table_archive.leaf_readings(source) or ())):
+                # Previewed when a PDF in an archive was only kept, not read.
+                profile, refresh_pdf_members = table_archive.BANK_SOURCE_XLS_PROFILE, True
             source.seek(0)
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
             overrides = bool(layout) or is_table and (_table_overrides(session) or body.mode != session["mode"]
                                                      or body.mapping != frozen_mapping)
             if is_table and not layout:
                 _table_mapping(body.mode, chosen_mapping, columns, profile=profile, reject_nonposting_amounts=True)
+                # 付款方账号 alone in a statement may well be its own account.
+                own = body.mapping.get("self_account")
+                if body.mode == "B" and own and own != json.loads(session["mapping_json"]).get("self_account") and own in {
+                        column for field, column in body.mapping.items() if not field.startswith(("self_", "payer_", "payee_"))}:
+                    raise ServiceError(422, "invalid_mapping", "所选本方账号列已作其他用途，请先改选那一项")
                 if overrides and profile in table_archive.SUPPORTED_PROFILES:
                     raise ServiceError(422, "invalid_mapping", "反馈包按成员独立校验，不能使用整包字段覆盖")
                 if (surface == "v1" and request.get(_INTAKE_KEY) == _INTAKE_POLICY
@@ -3087,7 +3596,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                             retain_physical_csv=refresh_direct_endpoints,
                             transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                            member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request), defer_unreadable=_BATCH in request,
+                            **_member_reading_options(request),
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
         try:
             if (is_table and not layout and overrides and chosen_mapping
@@ -3098,12 +3607,15 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                     and parsed[5]["accepted"] <= reference_trial["previous_accepted"]):
                 raise ServiceError(422, "reference_layout_not_admitted", "分列试算未增加可采纳的原始交易记录")
             if import_column_decision.frozen(request):
-                import_column_decision.check_applied(request, parsed[0].attrs.get("table_plan"))
+                import_column_decision.check_applied(session, request, parsed[0].attrs.get("table_plan"))
+            import_column_decision.settle_flags(request, parsed[0].attrs.get("table_plan"), stated_flags is not None)
+            import_column_decision.settle_parties(request, parsed[0].attrs.get("table_plan"), stated_parties is not None)
+            import_column_decision.check_members(request, parsed[0].attrs.get("table_plan"))
             evidence_resolution.operation_context(parsed, session["sha256"])
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
             _bind_feedback_plan(session["case_id"], parsed, replacing)
-            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing)
+            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing, reviewed=True)
             if reference_trial is not None:
                 selected_facts = _reference_non_number_facts(parsed[4])
                 additions = selected_facts.keys() - prior_facts.keys()
@@ -3145,6 +3657,10 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 request[READINGS_KEY] = _current_readings()
+                if request.get(_MEMBER_ISOLATION):
+                    _remember_member_readings(request, parsed)
+                if str(request.get(_READING, "")).startswith("pdf-"):
+                    request[_READING] = pdf_tables.READING
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -3157,7 +3673,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
                 if (previous_ordinary_money or previous_generic_archive or refresh_endpoints or refresh_direct_endpoints or refresh_bank_workbook
                         or refresh_tab_bank_role or refresh_short_header or refresh_source_scope or refresh_direction_book
                         or refresh_reported_header or refresh_reported_marker or refresh_account_feedback
-                        or refresh_account_listing):
+                        or refresh_account_listing or refresh_pdf_members):
                     request["_table_profile"] = parsed[0].attrs["table_plan"]["profile"]
                 if previous_ordinary_money and surface == "v1":
                     request[_REFRESHED_MONEY_READY] = True
@@ -3193,12 +3709,14 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
                     or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
                     or released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
-                    or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
+                    or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)
+                    or import_column_decision.said(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
             if surface == "v1":
                 import_ready_evidence.remember_preview(import_id, result)
+            _tell_rows_read(import_id, parsed)
             return result
         finally:
             _close_staging(parsed)
@@ -3300,7 +3818,10 @@ def _receipt(raw):
 
 def _structure_reading_profile(parsed):
     plan = parsed[0].attrs.get("table_plan") or {}
-    return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
+    # Fixed bank layouts also read independently worded remarks since v38.
+    # Compare the saved selector before committing a stale preview.
+    return plan.get("profile") in (table_import.READING_PROFILES | table_import.ARCHIVE_STRUCTURE_PROFILES
+                                   | table_import.BANK_SOURCE_PROFILES)
 
 
 def _reading_outcome(parsed, details=frozenset()):
@@ -3333,6 +3854,8 @@ _READING_GATES = {
     table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
+    return_interval.RECEIPT_KEY: (return_interval.VERSION, return_interval.REPREVIEW),
+    statement_evidence.RECEIPT_KEY: (statement_evidence.VERSION, statement_evidence.REPREVIEW),
     table_import.BALANCE_READING_RECEIPT_KEY: (table_import.BALANCE_READING_VERSION, "balance_reading_repreview"),
     long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
     unit_statement_reading.RECEIPT_KEY: (unit_statement_reading.VERSION, unit_statement_reading.REPREVIEW),
@@ -3350,9 +3873,16 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 # Structure reading v2 (F75) marks a counted row that reads like a total its
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
-_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
+_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
+    table_structure_reading.TOTAL_QUESTION_FIELD, table_structure_reading.TIME_QUESTION_FIELD,
+    table_structure_reading.TAIL_QUESTION_FIELD} | table_question_scope.DETAILS
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
+_READING_DETAILS[return_interval.RECEIPT_KEY] = _READING_DETAILS[table_amount_sign.RECEIPT_KEY] | {table_amount_sign.ROLE_NOTE_FIELD}
+_READING_DETAILS[statement_evidence.RECEIPT_KEY] = _READING_DETAILS[return_interval.RECEIPT_KEY] | {
+    table_amount_sign.SUSPECT_REASON_FIELD, unit_statement_reading.CURRENCY_QUESTION_FIELD}
+# Unit-statement reading v4 asks which currency a heading line leaves open.
+_READING_DETAILS[unit_statement_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {unit_statement_reading.CURRENCY_QUESTION_FIELD}
 # I1 (H3): the columns a row's own identity came from, its marks, and its own
 # card (in the source-ledger observation) are compared too.
 _READING_DETAILS[identity_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
@@ -3374,8 +3904,12 @@ def _reading_off(name, request):
     """
     if name == table_import.CELL_READING_RECEIPT_KEY:
         return {"cell_reading": False}
+    if name == statement_evidence.RECEIPT_KEY:
+        return {"explicit_statement": _explicit_statement(request)}
+    if name == return_interval.RECEIPT_KEY:
+        return {"retry_balance": _retry_enabled(request)}
     if name == table_amount_sign.RECEIPT_KEY:
-        return {"amount_sign": False}
+        return {"amount_sign": table_amount_sign.session_read(request)}
     if name == table_import.BALANCE_READING_RECEIPT_KEY:
         return {"balance_reading": False}
     if name == long_number_reading.RECEIPT_KEY:
@@ -3399,6 +3933,8 @@ def _readings_off(names, request):
 
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
+                  return_interval.RECEIPT_KEY: return_interval.LABEL,
+                  statement_evidence.RECEIPT_KEY: statement_evidence.LABEL,
                   table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
                   long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
                   unit_statement_reading.RECEIPT_KEY: unit_statement_reading.LABEL,
@@ -3427,7 +3963,13 @@ def _session_reading(request, name):
 
 def _pending_readings(request):
     """The readings a session was not prepared under in their current version."""
-    return [name for name, (version, _code) in _READING_GATES.items() if _session_reading(request, name) != version]
+    # The registered readers accept JSON integers. Equality alone would
+    # let 8.0 (or true in place of 1) suppress comparison with the
+    # historical interpretation actually selected for this request.
+    return [name for name, (version, _code) in _READING_GATES.items()
+            if (type(saved := _session_reading(request, name)) is not int or saved != version
+                or name == return_interval.RECEIPT_KEY and not _retry_enabled(request)
+                or name == statement_evidence.RECEIPT_KEY and not _explicit_statement(request))]
 
 
 def _refuse_changed_readings(parsed, request, pending, former, import_id):
@@ -3459,6 +4001,10 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             continue  # Read while binding: _refuse_same_ledger_repeats.
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
+        if name == statement_evidence.RECEIPT_KEY and not (plan or {}).get(statement_evidence.PLAN_FLAG):
+            continue
+        if name == return_interval.RECEIPT_KEY and not (plan or {}).get(return_interval.PLAN_FLAG):
+            continue  # Neither a changed assignment nor an unresolved interval was found.
         if name == table_amount_sign.RECEIPT_KEY and table_amount_sign.AFFECTED not in (plan or {}):
             continue  # The amount-sign reading did not read this source (a frozen profile).
         if name == table_import.BALANCE_READING_RECEIPT_KEY and not (plan or {}).get(table_import.BALANCE_AFFECTED):
@@ -3538,7 +4084,37 @@ def _refuse_same_ledger_repeats(request, plan, import_id):
         _refuse_readings([same_ledger_repeat.RECEIPT_KEY], request, import_id)
 
 
+def _remember_member_readings(request, parsed):
+    """How this preview read each member; an earlier preview's record goes."""
+    plan = parsed[0].attrs.get("table_plan") or {}
+    for key in (_MEMBER_READINGS, _PDF_MEMBERS):
+        request.pop(key, None)
+        if plan.get(key):
+            request[key] = plan[key]
+
+
+def pdf_cut_short(request):
+    """Whether a preview left a PDF member out because it was not read to its end this time."""
+    return bool(pdf_glyphs.PASSING & {*(request.get(_PDF_MEMBERS) or {}).values()})
+
+
+def _require_previewed_pdfs(request, plan):
+    """Refuse to write where a PDF member is not read as the preview showed it."""
+    before, now = request.get(_PDF_MEMBERS) or {}, (plan or {}).get(_PDF_MEMBERS) or {}
+    if now == before and table_archive.PDF_MEMBER_KEPT not in now.values():
+        return
+    kept = table_archive.PDF_MEMBER_KEPT in now.values() or before.keys() != now.keys()
+    code = pdf_tables.REPREVIEW if kept else PDF_INTERRUPTED
+    raise ServiceError(409, code, _errors[code])
+
+
 def _parse_committed(session, request):
+    """``_read_committed``; a large original is read without the local models on a small computer."""
+    with retained_without_models(session["import_id"]):
+        return _read_committed(session, request)
+
+
+def _read_committed(session, request):
     """Read a committed session's retained original as its frozen request states."""
     from . import ordinary_posting_review as posting_owner
     import_id = session["import_id"]
@@ -3560,19 +4136,40 @@ def _parse_committed(session, request):
             run_mode = request["mode"] if not is_table or overrides else None
             run_mapping = (import_column_decision.mapping_without_frozen(request, request["mapping"])
                            if not is_table or overrides else None)
+            pending = _pending_readings(request) if is_table else []
             try:
-                if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
+                if pending:
+                    # The stored preview belongs to the former reading. Compare it with a
+                    # fresh current parse, even if that preview is still in memory.
+                    import_preview_cache.discard(import_id)
+                elif not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                     parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
             except (OSError, ValueError):
                 raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-            pending = _pending_readings(request) if is_table else []
 
-            def former(**off):
+            # An automatic v71 preview selected its event profile *after*
+            # decoding as v69. Repeat the selection on the retained original
+            # when the cached plan is gone. Merely labelling a v71 parse as
+            # decoded by v69 would certify evidence we never checked.
+            select_events = (profile == table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE
+                             and not overrides and layout is None and not request.get("reference_policy")
+                             and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx"}
+                             and type(saved := _session_reading(request, table_amount_sign.RECEIPT_KEY)) is int
+                             and saved >= 31)  # Every later reading pairs them too: a list of versions lost v35 here.
+            if select_events:
+                run_options.update(table_profile=table_import.VOUCHER_REFERENCE_PROFILE, _auto_event_profile=True,
+                                   retain_physical_csv=session["surface"] == "v1" and not request.get(_INTAKE_KEY))
+
+            def read_original(**off):
                 source.seek(0)
-                return _parse(source, run_mode, run_mapping, **{**run_options, **off})
+                result = _parse(source, run_mode, run_mapping, **{**run_options, **off})
+                if select_events and (result[0].attrs.get("table_plan") or {}).get("profile") != profile:
+                    _close_staging(result)
+                    raise import_validation.IntegrityError("saved event selection no longer matches the original")
+                return result
             if parsed is None:
                 try:
-                    parsed = _parse(source, run_mode, run_mapping, **run_options)
+                    parsed = read_original()
                 except ServiceError:
                     # The current readings no longer read what the
                     # session's own previewed (B4): a new preview, unless
@@ -3586,7 +4183,8 @@ def _parse_committed(session, request):
                     # that a session prepared under the reported endpoint
                     # layout (v158) may no longer be read by it.
                     concerned = [name for name in pending if name not in {
-                                 table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
+                                 table_amount_sign.RECEIPT_KEY, return_interval.RECEIPT_KEY,
+                                 statement_evidence.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
                                  long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY,
                                  same_ledger_repeat.RECEIPT_KEY} and (
                                  name != identity_reading.RECEIPT_KEY
@@ -3596,13 +4194,13 @@ def _parse_committed(session, request):
                                                 *table_import.REPORTED_ENDPOINT_PROFILES))]
                     if not concerned:
                         raise
-                    _close_staging(former(**_readings_off(concerned, request)))
+                    _close_staging(read_original(**_readings_off(concerned, request)))
                     _refuse_readings(concerned, request, import_id)
             if pending:
                 # A ready saved before a reading commits only what its own
                 # readings previewed (B4; review of dcd789e).
                 try:
-                    _refuse_changed_readings(parsed, request, pending, former, import_id)
+                    _refuse_changed_readings(parsed, request, pending, read_original, import_id)
                 except BaseException:
                     _close_staging(parsed)
                     raise
@@ -3650,7 +4248,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
         if financial_scope:
             posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
-        if str(request.get(_READING, "")).startswith("pdf-") and request[_READING] != pdf_tables.READING:
+        if any(str(reading).startswith("pdf-") and reading != pdf_tables.READING
+               for reading in (request.get(_READING), *(request.get(_MEMBER_READINGS) or {}).values())):
             raise ServiceError(409, pdf_tables.REPREVIEW, pdf_tables.REPREVIEW_MESSAGE)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
@@ -3659,13 +4258,18 @@ def _run(import_id, prepared=None, *, defer_events=False):
         pdf_source_only = is_pdf and not is_pdf_text
         is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
         if parsed is None:
+            # Until the write has ended: what was read stays in memory for it.
+            completing.enter_context(retained_without_models(import_id))
             parsed = _parse_committed(session, request)
         _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
         table_plan = _frame.attrs.get("table_plan")
+        _require_previewed_pdfs(request, table_plan)
         if import_column_decision.frozen(request):
             # The receipt names only column uses this task actually read.
-            import_column_decision.check_applied(request, table_plan)
+            import_column_decision.check_applied(session, request, table_plan)
+        import_column_decision.check_rows(request, table_plan)
+        party_regions = import_column_decision.party_regions(session, request)
         if financial_scope and financial_scope["outcomes"]!=(table_plan or {}).get("_posting_selected_results"):
             raise ServiceError(409,"posting_review_changed","本次原件核证结果已变更，请重新预览")
         posting_key = table_import.SOURCE_POSTING_HOLDS_KEY
@@ -3705,7 +4309,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # borrow it before the writers' lock (db._loans), through the completion report.
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
-            "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+            "import", relieve=upgrade_reread.models_give_way(session["case_id"], incoming=processed_total))
         limit = completing.enter_context(budget)
         completing.enter_context(db._lock)
         # A new reading of a registered original rewrites the canvases that show its rows; no other import uses one.
@@ -3728,10 +4332,16 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).
                 batch_id = require_replacement(current, request)
+                if request.get(import_column_decision.ANSWERING):
+                    from . import import_row_direction_answer
+                    import_row_direction_answer.require_current(session["case_id"], replaced, request)
                 carrying = True
                 upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
+                # Confirming this reading does not verify a posting retained by a different registration.
+                upgrade_reread.preserve_pending_copies(session["case_id"], batch_id, replacing=True)
                 _withdraw_batch(session["case_id"], batch_id)
                 upgrade_reread.own_retained_flows(session["case_id"])
+            import_column_decision.check_party(session["case_id"], party_regions)
             # A new reading of a registered original meets the case without that registration,
             # as its preview did.
             replaced_sources = frozenset(filter(None, (request.get(REREAD_REPLACES_KEY), request.get(UPGRADE_REREAD_KEY))))
@@ -3744,18 +4354,31 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
             phase("核对历史流水")
             feedback_digests = _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
-            from .import_posting_overlap import HOLD
+            from .import_posting_overlap import BALANCED_REASON, HOLD, HOLD_REASONS
+            named = {int(number): code for number, code in request.get(HOLD_REASONS, {}).items()}
+            retained = request.get(HOLD, ())
+            if request.get(UPGRADE_REREAD_KEY):
+                # Its preview met the former readings of the files read again with it. What they counted the other way
+                # is settled here, against what counts by now: one of the prints has to.
+                retained = [number for number in retained if named.get(number) != BALANCED_REASON]
             table_digests = _bind_table_plan(
-                session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
-                commit=True, excluded_sources=replaced_sources,
+                session["case_id"], parsed, source=session, retained_holds=retained, retained_reasons=named,
+                commit=True, excluded_sources=replaced_sources, reviewed=REREAD_REPLACES_KEY in request,
                 check_repeat_v2=_session_reading(request, same_ledger_repeat.RECEIPT_KEY) == 2)
+            if request.get(import_column_decision.ANSWERING) and table_plan is not None:
+                from .import_posting_overlap import counted_otherwise
+                if against := counted_otherwise(session["case_id"], table_plan, rows, replaced_sources, {
+                        (path, row) for path, row, way in request[import_column_decision.ANSWERING] if way}):
+                    raise ServiceError(409, against[0], _errors[against[0]])
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
             # Rows first held by this recheck keep booking nothing, as before.
             # An upgrade re-read has no user confirmation to keep: it takes what
             # the case's sources decide now, its earlier reading withdrawn.
-            if (plan or table_plan) is not None and not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+            # Nor does an answer about single rows show a preview: the rest of its import goes by the case as it is.
+            unasked = request.get(UPGRADE_REREAD_KEY) or request.get(import_column_decision.ANSWERING)
+            if (plan or table_plan) is not None and not is_pdf and not unasked:
                 confirmed = request.get(_HISTORY_ADMISSION)
                 if confirmed is None:
                     # A ready session from before this binding, or a preview
@@ -3772,7 +4395,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
-            if not request.get(UPGRADE_REREAD_KEY):
+            if not unasked:
                 _refuse_same_ledger_repeats(request, table_plan, import_id)
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
@@ -3785,7 +4408,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 ):
                     raise ServiceError(409, "pdf_observations_changed", _errors["pdf_observations_changed"])
                 request[_INTAKE_ITEMS] = materials_after
-            if layout and table_import.confirmed_plan_sha256(table_plan) != layout.get("bound_plan_sha256"):
+            # The digest covers how the rows met the withdrawn file: judged again without it, they may well differ.
+            if layout and not request.get(JUDGED_AGAIN_KEY) and table_import.confirmed_plan_sha256(table_plan) != layout.get("bound_plan_sha256"):
                 raise ServiceError(409, "layout_preview_changed", "案件来源发生变化，请重新核对预览")
             archive_csv = (table_plan is not None and table_plan["profile"] in table_archive.SUPPORTED_PROFILES
                            and table_plan["profile"] not in table_archive.EVIDENCE_PROFILES)
@@ -3830,6 +4454,28 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 if any(overlap_links.get(n, fid) != fid for n, fid in reading_links.items()):
                     raise ServiceError(409, "posting_link_stale", "同一原行的来源关联已变化，请重新预览")
                 overlap_links.update(reading_links)
+            answering = replaced and request.get(import_column_decision.ANSWERING)
+            if request.get(JUDGED_AGAIN_KEY):
+                # A withdrawal replays the same registration. Its old operation was
+                # removed in this transaction, so there is no retired batch to transfer.
+                if replaced or request.get(UPGRADE_REREAD_KEY) != import_id:
+                    raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
+                provenance["batch_id"] = request[JUDGED_AGAIN_KEY]
+            elif previous := (replaced if answering else request.get(UPGRADE_REREAD_KEY)):
+                if not answering:
+                    retired = db.q_raw("""select batch_id from import_source_operations
+                        where case_id=? and source_id=? and not active and batch_id is not null""",
+                        [session["case_id"], previous])
+                    if len(retired) != 1:
+                        raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
+                    # P5 creates a new batch. Keep the former ID on the
+                    # inactive operation and evidence alongside its receipt.
+                else:
+                    # Only an answer transfers the selected batch to its replacement.
+                    for journal in ("import_source_operations", "evidence_sources"):
+                        db.x(f"update {journal} set batch_id=null where case_id=? and source_id=? and batch_id=? and not active",
+                             [session["case_id"], previous, batch_id])
+                    provenance["batch_id"] = batch_id
             phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
@@ -3929,10 +4575,16 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     receipt["table_summary"]["export_limit_suspects"] = cut
                 if limits := export_limits.query_limits(session["case_id"], import_id):
                     receipt["table_summary"]["query_limits"] = limits
+            if request.get(import_column_decision.ROWS):
+                from . import import_answers
+                import_answers.write(session["case_id"], import_id, request)
             if carrying:
                 upgrade_reread.follow_replacement(session["case_id"])
                 carrying = False
-            if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
+                if request.get(import_column_decision.ANSWERING):
+                    from . import import_row_direction_answer
+                    import_row_direction_answer.forget_replaced(session["case_id"], request, import_id)
+            if not is_pdf and not unasked:
                 mains = tracing.main_accounts(session["case_id"])
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -3949,7 +4601,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 phase("核对账户")
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
                 if defer_events:
-                    from .. import account_keys
+                    from .. import account_keys, counterparty_copies
+                    counterparty_copies.refresh(session["case_id"])
                     account_keys.refresh(session["case_id"])
                 else:
                     from .. import event_resolution
@@ -3957,6 +4610,11 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+            if request.get(import_column_decision.ANSWERING):
+                from . import import_answers, import_row_direction_answer
+                import_row_direction_answer.require_counted(session["case_id"], import_id, request)
+                import_answers.require_status(session["case_id"], import_id, request)
+                import_row_direction_answer.draw(session["case_id"], import_id, request)
             if mains is not None:
                 newly_main = tracing.main_accounts(session["case_id"]) - mains
             from . import materials
@@ -3998,7 +4656,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # Which numbers are one ledger is read from the whole case, in a transaction of its own
             # that cannot undo the import, before the tracing below and the completion report.
             from .. import account_identity
-            account_identity.read_now(session["case_id"])
+            account_identity.read_now(session["case_id"], tell=False)  # told below, after the tracing
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a
@@ -4010,6 +4668,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
             try:
                 # Said to wait before its own steps are decided: all of the case is decided again after this.
                 waits = watched is None or tracing.marked_stale(session["case_id"])
+                # Read before the transaction, whose lock a large original would hold.
+                from .. import ledger_navigation
+                ledger_navigation.read_unread_tables(session["case_id"])
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
                     phase("更新追踪")
@@ -4067,10 +4728,12 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # Let its owner roll back and record the reason before issuing more SQL.
         if (getattr(db._transaction_state, "depth", 0)
                 and (getattr(db._transaction_state, "rollback_only", False)
-                     or isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)))):
+                     or isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException, db.duckdb.InterruptException,
+                                           foreground.GaveWay)))):
             raise
         code = ("import_memory_limit" if isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException)) else
                 "import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
+                "disk_full" if (disk_space.explain(error) or ("", ""))[1] == "disk_full" else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         if request.get(_RESUMED_AFTER_RESTART) and isinstance(error, ServiceError):
             code = _replacement_read_error(request, error.code) or code
@@ -4138,7 +4801,10 @@ def _standalone_table(source, **options):
     def reparse(overrides):
         return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
     from app import table_cancellations
-    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
+    # The pairing reads the times its rows are booked at (amount-sign reading 29), and nothing else otherwise than it did.
+    spelling = table_structure_reading.current_reversal_words(options.get("_structure_reading"), options["_amount_sign"])
+    with table_structure_reading.reading(False, days=True, reversal_spelling=spelling):
+        return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 
 def _previous_money_equivalent(session, stored, columns, profile, manifest):
@@ -4162,7 +4828,8 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
-                                      _unit_statement=_unit_version(stored),
+                                      _unit_statement=_unit_version(stored), _return_interval=_retry_enabled(stored),
+                                      _explicit_statement=_explicit_statement(stored),
                                       _amount_sign=table_amount_sign.session_read(stored),
                                       _structure_reading=table_structure_reading.session_reading(_session_reading(stored, table_structure_reading.RECEIPT_KEY)),
                                       _source_name=session["filename"])
@@ -4237,6 +4904,8 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
         return True
     if _stored_direction_alternatives(stored) or not _ordinary_direction_alternatives(session, stored, profile):
         return False
+    if table_structure_reading.reads_exported_codes(_reading_options(session, stored)["structure_reading"]):
+        return False  # Its own preview read 收入/支出 as the flag's column where the cells said so (F91).
     if table_import.stored_direction_alternative_labels(columns, profile)[0]:
         return True
     members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
@@ -4312,7 +4981,9 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    _source_name=session["filename"],
                    voucher_reference=stored.get("reference_policy") is not None,
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
-                   _unit_statement=_unit_version(stored), _amount_sign=table_amount_sign.session_read(stored))
+                   _unit_statement=_unit_version(stored), _return_interval=_retry_enabled(stored),
+                   _explicit_statement=_explicit_statement(stored),
+                   _amount_sign=table_amount_sign.session_read(stored))
     try:
         plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
     except table_import.TableImportError:
@@ -4330,7 +5001,8 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     old, new = plans
     for plan in plans:
         for document in plan["documents"]:
-            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted"):
+            for key in (table_import.COLUMN_QUESTIONS, table_import.COLUMN_QUESTIONS + "_omitted",
+                        table_import.HEADING_WITHOUT_MONEY):
                 document.pop(key, None)  # where to look, not what was read
     return (all(old[field] == new[field] for field in ("mode", "mapping", "columns", "documents", "rows"))
             and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))
@@ -4397,6 +5069,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
         if session["stage"] in (*_active_stages, "done"):
             result = {"import_id": import_id, "started": False}
         else:
+            case_derivation.require(session["case_id"])
             _source(session)
             if trial_roles:
                 from . import import_column_trial
@@ -4468,6 +5141,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
                 raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
             if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.frozen(stored)
+                    or import_column_decision.said(stored)
                     or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
                     or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {
@@ -4564,7 +5238,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request[key] = source_roles
             if stored.get(_PDF_MEMBER_OBSERVATIONS) is True:
                 request[_PDF_MEMBER_OBSERVATIONS] = True
-            for key in (_MEMBER_ISOLATION, _MEMBER_READINGS, _READING, _BATCH):
+            for key in (_MEMBER_ISOLATION, _MEMBER_READINGS, _PDF_MEMBERS, _READING, _BATCH):
                 if key in stored:
                     request[key] = stored[key]
             if stored.get(_NARRATIVE_DECISIONS) is True:
@@ -4589,11 +5263,12 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     request[source_column_use.TEXT_POLICY] = stored[source_column_use.TEXT_POLICY]
                 elif source_column_use.TEXT_POLICY in stored:
                     import_preview_cache.discard(import_id)
-                from .import_posting_overlap import HOLD, POSTING_IDENTITY_KEY
+                from .import_posting_overlap import BALANCED_HERE, HOLD, HOLD_REASONS, POSTING_IDENTITY_KEY
                 if POSTING_IDENTITY_KEY in stored:
                     request[POSTING_IDENTITY_KEY] = stored[POSTING_IDENTITY_KEY]
-                if HOLD in stored:
-                    request[HOLD] = stored[HOLD]
+                for key in (HOLD, HOLD_REASONS, BALANCED_HERE):
+                    if key in stored:
+                        request[key] = stored[key]
                 if same_ledger_repeat.SESSION_KEY in stored:
                     request[same_ledger_repeat.SESSION_KEY] = stored[same_ledger_repeat.SESSION_KEY]
                 if stored_policy is not None:
@@ -4602,8 +5277,10 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
-                if import_column_decision.KEY in stored:
-                    request[import_column_decision.KEY] = stored[import_column_decision.KEY]
+                for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.PARTIES,
+                             import_column_decision.MEMBERS, import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
+                    if kept in stored:
+                        request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
                     from .decisions.import_queue import COMMITTED_REVISION
                     # The preview's 2+1 questions keep being answered and shown after the import.
@@ -4734,7 +5411,7 @@ def progress(case_id, import_id):
                 percent = entry["rows"].percent if own else None
                 summarizing = own and entry["rows"].summarizing
                 waiting = (entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
-                           and _redo_busy[0] is None)
+                           and _redo_holder[0][0] is None)
             if error.code != "import_not_found" or rows is None:
                 raise
             # Queued behind a startup redo of an interrupted import, the preview says so.
@@ -4889,31 +5566,34 @@ READER_WAIT_SECONDS = 60
 
 @contextlib.contextmanager
 def _withdrawal(case_id):
-    """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
+    """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch.
+
+    Gives the case, and what a withdrawal that uses no canvas row holds meanwhile (``db.canvases_beside``)."""
     from . import upgrade_reread
     with ExitStack() as stack:
         if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
-            yield _cid(case_id)
+            yield _cid(case_id), nullcontext
             return
         cid = _cid(case_id)
+        case_derivation.require(cid)
         # A graph reader may keep its old snapshot until the withdrawal
         # returns. Do not wait for that reader to change global settings,
         # except where the rebuild needs the borrowed budget: a large case.
         # The loan (taken before the writers' lock, db._loans) is then None.
         large = upgrade_reread.large_write(cid)
-        limit = stack.enter_context(db.memory_headroom("import", relieve=large, wait=READER_WAIT_SECONDS if large else False))
+        limit = stack.enter_context(db.memory_headroom(
+            "import", relieve=upgrade_reread.models_give_way(cid), wait=READER_WAIT_SECONDS if large else False))
         stack.enter_context(db._lock)
         if limit is None or not db._read_admission.acquire(timeout=READER_WAIT_SECONDS if large else 0):
             stack.enter_context(db.transaction())
-            yield cid
+            yield cid, nullcontext
             return
         try:
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
-            stack.enter_context(db.canvases_beside())
         finally:
             db._read_admission.release()
-        yield cid
+        yield cid, db.canvases_beside
 
 
 # Only a finished request can distinguish a rollback from the old committed
@@ -4921,46 +5601,80 @@ def _withdrawal(case_id):
 # Eviction and service restart give "unknown", never permission to replay.
 _withdrawal_lock = threading.Lock()
 _withdrawal_results = {}
+_withdrawal_steps = {}  # the one that runs now -> what gives its present step (withdrawal_rejudge.Originals)
 
 
-@contextlib.contextmanager
-def _withdrawal_attempt(operation_id, case_id, batch_id, source_id=None):
-    if not operation_id:
-        _report_committed()
-        with _withdrawal(case_id) as cid:
-            yield cid
-        return
-    if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
-        raise ServiceError(422, "invalid_request", "撤回操作标识无效")
+def _withdraw(operation_id, case_id, batch_id, source_id, chosen):
+    """Withdraw the batch ``chosen(case)`` names and judge again what was judged beside it (``withdrawal_rejudge``).
+
+    Returns (case, batch, steps taken off the canvases, the names of the files that stay as they were judged)."""
     key = (operation_id, str(case_id), str(batch_id), source_id)
-    with _withdrawal_lock:
-        if key in _withdrawal_results:
-            raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
-        _withdrawal_results[key] = None
-    outcome = "not_applied"
-    try:
-        _report_committed()
-        with _withdrawal(case_id) as cid:
-            yield cid
-            # A failure while leaving the transaction is not proof of
-            # rollback. Publication to the decision queue is post-commit.
-            outcome = "unknown"
-        outcome = "withdrawn"
-    finally:
+    if operation_id:
+        if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
+            raise ServiceError(422, "invalid_request", "撤回操作标识无效")
         with _withdrawal_lock:
-            _withdrawal_results[key] = outcome
-            if len(_withdrawal_results) > 1024:
-                oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
-                del _withdrawal_results[oldest]
+            if key in _withdrawal_results:
+                raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
+            _withdrawal_results[key] = None
+    from . import tracing, upgrade_reread, withdrawal_rejudge
+    outcome, left = "not_applied", set()
+    # Read before the write lock is taken: an original takes as long to read as at its import.
+    originals = None if getattr(db._transaction_state, "depth", 0) else withdrawal_rejudge.Originals()
+    try:
+        if operation_id and originals:
+            with _withdrawal_lock:
+                _withdrawal_steps[key] = originals.step
+        while True:
+            # Each time: an import waited for may have ended without writing that it did.
+            _report_committed()
+            try:
+                with upgrade_reread._rolled_back_cleanly(), _withdrawal(case_id) as (cid, canvases_beside):
+                    batch = chosen(cid)
+                    upgrade_reread.preserve_pending_copies(cid, batch)
+                    steps, kept = withdrawal_rejudge.withdraw(cid, batch, left, canvases_beside, originals)
+                    names = [row["filename"] for row in db.q_raw("""select filename from import_sources
+                        where case_id=? and source_id in (select unnest(?::varchar[])) order by imported_at,source_id""", [cid, kept])] if kept else []
+                    # A failure while leaving the transaction is not proof of
+                    # rollback. Publication to the decision queue is post-commit.
+                    outcome = "unknown"
+                outcome = "withdrawn"
+                break
+            except withdrawal_rejudge.Refused as refused:
+                left.update(refused.sources)
+                outcome = "not_applied"
+            except ServiceError as error:
+                # Another import began while the originals were read: they are kept until it is done.
+                if error.code != "import_in_progress" or not (originals and originals.wait()):
+                    raise
+            except withdrawal_rejudge.Unread as unread:
+                outcome = "not_applied"
+                left.update(originals.read(unread.sources))
+    finally:
+        if originals:
+            originals.close()
+        if operation_id:
+            with _withdrawal_lock:
+                _withdrawal_steps.pop(key, None)
+                _withdrawal_results[key] = outcome
+                if len(_withdrawal_results) > 1024:
+                    oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
+                    del _withdrawal_results[oldest]
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(cid)
+    # It looks in the background whether steps wait: read here, the answer would wait behind a page that is open.
+    tracing.refresh_later(cid)
+    return cid, batch, steps, names
 
 
 def withdrawal_status(operation_id, case_id, batch_id, source_id):
     from .. import analysis_snapshot
     key = (operation_id, str(case_id), str(batch_id), source_id)
     with _withdrawal_lock:
-        outcome = _withdrawal_results.get(key)
+        outcome, step = _withdrawal_results.get(key), _withdrawal_steps.get(key)
     if outcome is None:
-        return {"state": "unknown"}
+        message = step() if step else None
+        return {"state": "unknown", **({"message": message} if message else {})}
     with db.read_snapshot():
         cid = _cid(case_id)
         active = bool(db.q_raw("select 1 from batches where case_id=? and id=?", [cid, batch_id]))
@@ -4976,42 +5690,58 @@ def withdrawal_status(operation_id, case_id, batch_id, source_id):
 
 
 def withdraw_source(case_id, source_id, expected_batch_id, *, operation_id=None):
-    with _withdrawal_attempt(operation_id, case_id, expected_batch_id, source_id) as cid:
-        original = _registered_original(cid, source_id)
-        batch_id = original["active_batch_id"]
+    def chosen(cid):
+        batch_id = _registered_original(cid, source_id)["active_batch_id"]
         if batch_id is None or str(batch_id) != expected_batch_id:
             raise ServiceError(409, "source_operation_changed", "该原件的导入状态已变化，请重新核对文件信息。")
         if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
-        from . import upgrade_reread
-        upgrade_reread.preserve_pending_copies(cid, batch_id)
-        withdrawn = _withdraw_batch(cid, batch_id)
-        result = {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
-                  **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
-    # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
-    decision_queue.source_changed(cid)
-    return result
+        return batch_id
+
+    cid, batch_id, steps, kept = _withdraw(operation_id, case_id, expected_batch_id, source_id, chosen)
+    return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id), **_withdrawal_notes(steps, kept)}
 
 
 def withdraw_batch(case_id, batch_id, *, operation_id=None):
-    with _withdrawal_attempt(operation_id, case_id, batch_id) as cid:
-        from . import upgrade_reread
-        upgrade_reread.preserve_pending_copies(cid, batch_id)
-        withdrawn = _withdraw_batch(cid, batch_id)
-    # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
-    decision_queue.source_changed(cid)
-    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
-    return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+    _, _, steps, kept = _withdraw(operation_id, case_id, batch_id, None, lambda cid: batch_id)
+    return {"ok": True, **_withdrawal_notes(steps, kept)}
+
+
+def _withdrawal_notes(steps, kept):
+    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1). So are the files that
+    # still count as they were judged beside the withdrawn one: only importing them again can change that.
+    return {**({"trace_withdrawn": {"steps": steps}} if steps else {}), **({"import_again": {"filenames": kept}} if kept else {})}
 
 
 def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
+    return _withdraw_batches(case_id, [batch_id], defer_projection=defer_projection)
+
+
+def _withdraw_batches(case_id, batches, *, defer_projection=False):
+    """Withdraw the batches in turn, and derive the case again once."""
+    from . import tracing
+    watched = None if defer_projection else tracing.watch(case_id)
+    gone = [_withdraw_facts(case_id, batch_id, defer_projection=defer_projection) for batch_id in batches]
+    if defer_projection:
+        return 0
+    from app import analysis_snapshot, event_resolution, source_ledger
+    # The cards the remaining rows write beside their accounts decide whose number each is.
+    source_ledger.refresh_index(db.con(), case_id)
+    evidence_resolution.rebuild(case_id)
+    event_resolution.rebuild(case_id, changed_sources=sorted({source for sources, *_ in gone for source in sources}))
+    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+    # The dots and receipts that name a withdrawn record go with it; the
+    # anchors they left are decided again on the remaining ledger (F31, F32).
+    return (sum(tracing.forget_flows(case_id, *named) for _, *named in gone)
+            + tracing.follow_rest(case_id, watched))
+
+
+def _withdraw_facts(case_id, batch_id, *, defer_projection):
+    """Take a batch's own facts out of the case. Unless deferred: its sources, and what its tracing is forgotten by."""
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
     if not defer_projection:
         from . import tracing
-        watched = tracing.watch(case_id)
         changed_sources = [row["source_id"] for row in db.q_raw("""
             select s.source_id from flow_sources s join flows f on f.id=s.flow_id and f.case_id=s.case_id
               where s.case_id=? and f.batch_id=?
@@ -5045,6 +5775,10 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     from app import source_ledger
     db.x("""update import_records set disposition='removed',reason_code='flow_deleted'
              where case_id=? and not (
+                disposition='non_transaction' and reason_code='reversal_pair'
+                and (contains(details_json,'"reversal_support"') or (case_id,source_id,record_no) in (
+                    select case_id,source_id,record_no from reversal_readbacks)))
+             and not (
                 disposition in ('unresolved','non_monetary','cancelled')
                 and json_extract_string(details_json,'$.source_ledger_evidence') is not null
                 and source_id in (select source_id from import_sources where parser_version in (""" + source_ledger._profiles() + """)))
@@ -5059,16 +5793,28 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
-    if defer_projection:
-        return 0
-    evidence_resolution.rebuild(case_id)
-    from app import event_resolution, analysis_snapshot
-    event_resolution.rebuild(case_id, changed_sources=changed_sources)
-    analysis_snapshot.invalidate(case_id)
-    # The dots and receipts that name a withdrawn record go with it; the
-    # anchors they left are decided again on the remaining ledger (F31, F32).
-    return (tracing.forget_flows(case_id, removed, touched, changed, batch_id, ties)
-            + tracing.follow_rest(case_id, watched))
+    _name_first_remaining(case_id)
+    return None if defer_projection else (changed_sources, removed, touched, changed, batch_id, ties)
+
+
+def _name_first_remaining(case_id):
+    """A payment whose first record was withdrawn is the first record of the earliest file that still states it: that row
+    repeats nothing any more, and no file without it would say so. Money, owner and evidence stay as they are. A row that
+    joined a payment written otherwise keeps saying so: its file is judged again."""
+    db.x("""create or replace temp table first_remaining as
+        select s.flow_id,min((s.source_id,s.source_row)) place from flow_sources s
+        join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active and o.batch_id=f.batch_id
+        where s.case_id=? and s.disposition='duplicate' and not exists (
+            select 1 from flow_sources n where n.case_id=s.case_id and n.flow_id=s.flow_id and n.disposition='imported')
+          and not exists (select 1 from import_records r where r.case_id=s.case_id and r.source_id=s.source_id
+            and r.record_no=s.source_row and contains(r.details_json,'duplicate_support'))
+        group by s.flow_id""", [case_id])
+    db.x("""update flow_sources s set disposition='imported' from first_remaining n
+            where s.case_id=? and s.flow_id=n.flow_id and (s.source_id,s.source_row)=n.place""", [case_id])
+    db.x("""update import_records r set disposition='imported' from first_remaining n
+            where r.case_id=? and (r.source_id,r.record_no)=n.place and r.disposition='duplicate'""", [case_id])
+    db.x("drop table first_remaining")
 
 
 def get_source_file(case_id, source_id):
@@ -5183,7 +5929,7 @@ def intake(case_id, import_id, *, allow_trial=True):
 
 def get_source_member_file(case_id, source_id, member_path, *, allow_trial=True):
     """Open only a known material position and verify any archive leaf bytes."""
-    with db.read_snapshot():
+    with nullcontext() if db.in_read_snapshot() else db.read_snapshot():
         session = _session(case_id, source_id)
         _require_intake_profile(_table_profile(session), allow_trial)
         request = json.loads(session["request_json"] or "{}")
@@ -5201,7 +5947,7 @@ def _open_registered_member(session, member):
 
     member_path = member["member_path"]
     original = _source(session, snapshot=True)
-    if session["suffix"] not in (".zip", ".rar", ".7z"):
+    if session["suffix"] not in rar_archive.ARCHIVE_SUFFIXES:
         return original, session["filename"]
     worksheet = (table_import.archive_workbook_path(member_path)
                  if member.get("sheet") and member["size_bytes"] == 0 else None)
@@ -5280,9 +6026,10 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
     # Only this already bounded page is projected. Original record values and
     # frozen receipt counts remain in their existing provenance contracts.
     flow_ids = list({row["flow_id"] for row in rows if row["flow_id"] is not None}) if include_preview else []
-    previews = ({row["id"]: preview_flow(row) for row in db.q_raw(
-        "select * from flows where case_id=? and id in (select unnest(?::bigint[]))", [cid, flow_ids])}
-        if flow_ids and limit is not None else {})
+    flows = db.q_raw("select * from flows where case_id=? and id in (select unnest(?::bigint[]))",
+                     [cid, flow_ids]) if flow_ids and limit is not None else []
+    time_precision.show_midnights(cid, flows)
+    previews = {row["id"]: preview_flow(row) for row in flows}
     return [{**{k: r[k] for k in ("record_no", "member_path", "source_row", "record_key", "disposition", "reason_code")},
              "details": {**json.loads(r["details_json"]),
                  **({bank_single_postings.PROOF_FIELD: r["current_single_proof"]} if r["current_single_proof"] else {}),
@@ -5379,6 +6126,24 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
         sessions = db.q_raw('select * from import_sessions where case_id=? and import_id=?', [cid, source_id])
         session = sessions[0] if sessions else None
         receipt = json.loads(session['result_json'] or '{}') if session else {}
+        if session and session['stage'] == 'done' and session['source_state'] == 'retained':
+            booked = {str(row['id']): row['way'] for row in db.q_raw('''select id,case when self_account=payer_account then 'out'
+                when self_account=payee_account then 'in' end way from flows
+                where case_id=? and id in (select unnest(?::bigint[])) and payer_account is distinct from payee_account''',
+                [cid, [int(item['flow_id']) for item in items if item['flow_id'] is not None]])}
+            from . import import_answers, import_row_direction_answer
+            alike = {}
+            if any(owed_tables.asks_of_an_account(item['details'].get(table_import.table_amount_sign.QUESTION))
+                   or item['details'].get(table_import.table_amount_sign.ANSWER) for item in items):
+                alike = import_row_direction_answer.accounts_alike(cid, source_id, {member_path}, json.loads(session['request_json'] or '{}'))
+            for item in items:
+                if (choice := table_import.table_amount_sign.choice(item['disposition'], item['details'], booked.get(item['flow_id']))) is not None:
+                    accounts = len(alike.get((member_path, item['source_row']), ()))
+                    item['row_direction'] = {**choice, **({'accounts': accounts} if accounts else {})}
+                if (whose := import_answers.account_choice(item['details'])) is not None:
+                    item['table_account'] = whose
+                if (counted := import_answers.status_choice(item['details'], item['disposition'])) is not None:
+                    item['row_status'] = counted
         summary = receipt.get('table_summary') or {}
         documents = [document for document in summary.get('documents', []) if document['member_path'] == member_path]
         document = documents[0] if documents else {'header_row': 1} if source['parser_version'] in feedback_import.SUPPORTED_PROFILES else {}
@@ -5570,6 +6335,22 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             'issue': issue, 'original_error': original_error}
 
 
+def _written_record(record):
+    """One row of the report for a reader: the times the program read, also those inside the evidence kept as JSON
+    text, by transaction_time.written. What the original's own cells write stays as they write it."""
+    def written(text):
+        if not isinstance(text, str) or not text.startswith("{") or "00:00" not in text:
+            return text
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return text  # a cell's own text
+        shown = transaction_time.written_times(value)
+        return text if shown == value else _json(shown)
+    record = transaction_time.written_times(record)
+    return {**record, "details": {key: written(value) for key, value in record["details"].items()}}
+
+
 def get_disposition_report(case_id, source_id):
     """Snapshot the complete journal before download; no pagination truncation."""
     stream = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b", dir=db.DATA_DIR)
@@ -5588,7 +6369,7 @@ def get_disposition_report(case_id, source_id):
                 for record in items:
                     if not first:
                         stream.write(b",")
-                    stream.write(_json(record).encode("utf-8"))
+                    stream.write(_json(_written_record(record)).encode("utf-8"))
                     first = False
                 offset += len(items)
             stream.write(b"]}")
@@ -5633,6 +6414,8 @@ def _list_sessions(case_id, limit, import_id):
                             order by created_at desc,import_id desc limit ?""", [cid, limit])
     else:
         rows = db.q_raw(f"select * from import_sessions where case_id=? and import_id=? and {_NOT_PROBE}", [cid, import_id])
+    withdrawn = {row["source_id"] for row in db.q_raw(
+        "select source_id from import_source_operations where case_id=? and not active", [cid])}
     items = []
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
@@ -5661,9 +6444,18 @@ def _list_sessions(case_id, limit, import_id):
                       "upgrade_reread": bool(request.get(UPGRADE_REREAD_KEY)),
                       "upgrade_reverted": bool(request.get(UPGRADE_REVERTED_KEY)),
                       **({"replaces_source_id": replacing} if replacing else {}),
+                      **({"withdrawn": True} if row["stage"] == "done" and row["import_id"] in withdrawn else {}),
                       "request": saved,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}
+
+
+def _resuming(import_id, request, same_code):
+    """Marked once: a redo stopped again is never redone. A request frozen by other code counts its attempt when it
+    is committed again."""
+    db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
+              error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
+         [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, _now(), import_id])
 
 
 def recover_interrupted():
@@ -5679,6 +6471,8 @@ def recover_interrupted():
     A committed receipt only has its completion reported.
     """
     import_preview_cache.discard()
+    from app.import_staging import remove_left_scratch
+    remove_left_scratch()
     queue = []
     with db.transaction():
         now = _now()
@@ -5704,24 +6498,27 @@ def recover_interrupted():
                     unavailable += 1
                 continue
             same_code = request.get(_CODE_IDENTITY_KEY) == code_identity()
-            # Marked once here: a redo stopped again is never redone. A request
-            # frozen by other code counts its attempt when it is committed again.
-            db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
-                      error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
-                 [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, now, row["import_id"]])
+            if waited := case_derivation.waits(row["case_id"]):
+                # Not tried before the case is derived: marked then (``_resuming``), so that a stop until then leaves
+                # it to the next start.
+                db.x("update import_sessions set stage='parsing',done=0,total=0,owner_token=? where import_id=?",
+                     [OWNER_TOKEN, row["import_id"]])
+            else:
+                _resuming(row["import_id"], request, same_code)
             queue.append((request.get(_COMMITTED_AT_KEY) or row["updated_at"].isoformat(), row["import_id"],
-                          same_code, row["case_id"], row["surface"], request))
+                          same_code, row["case_id"], row["surface"], request, waited))
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    _keep_uploads()
     recover_staged_uploads()  # originals a stop left before their session existed
     purge_deleted_case_uploads()  # also the copies of retired probes, before any new preview
     queued = {item[1] for item in queue}
     for row in interrupted:
         diagnostics.record("import_resumed" if row["import_id"] in queued else "import_interrupted",
                            import_id=row["import_id"], stage=row["stage"])
-    queue.sort(key=lambda item: (item[0], item[1]))
+    queue.sort(key=lambda item: (item[6], item[0], item[1]))  # nothing waits for the derivation of another case
     if queue:
         global _resume_worker
         try:
@@ -5774,6 +6571,17 @@ def _unstage_upload(import_id):
         pass  # the registration stays for the next start
 
 
+def _keep_uploads():
+    """Every retained upload is read-only again: one from before the mark, or one whose other name was deleted."""
+    try:
+        for entry in os.scandir(_directory()):
+            if re.fullmatch(r"[0-9a-f]{32}\.\w+", entry.name) and entry.is_file(follow_symlinks=False):
+                if entry.stat(follow_symlinks=False).st_mode & stat.S_IWUSR:
+                    originals.keep(entry.path)
+    except (OSError, ServiceError):
+        pass  # The mark is a help; no start fails on it.
+
+
 def recover_staged_uploads():
     """Queue for deletion the originals an earlier run was writing when it stopped.
 
@@ -5819,7 +6627,7 @@ def recover_staged_uploads():
 
 
 # The name a folder preview gives the original it registers.
-_DIRECTORY_ORIGINAL = "目录原件.zip"
+_DIRECTORY_ORIGINAL = table_archive.DIRECTORY_ORIGINAL
 # The interrupted import a redo's own preview of the retained original belongs to.
 _REDO_PROBE_OF = "_redo_probe_of"
 # Transaction-local revocation target, never a submitted column revision.
@@ -5829,27 +6637,32 @@ _REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
 _redo_previewing = threading.Event()
 
 
-# While an upgrade re-read holds the preview slot: the message a preview is refused with.
-_redo_busy = [None]
+# While an upgrade re-read holds the preview slot: the message a preview is refused with, and the
+# event that asks the re-read to give the slot up (None: it reads its case to the end). One value,
+# replaced whole: a preview reads it without the slot.
+_redo_holder = [(None, None)]
+# How long a preview waits for the slot to be given up before it is refused.
+GIVE_WAY_LIMIT = 15.0
 
 
 @contextlib.contextmanager
-def _redo_preview(busy=None):
+def _redo_preview(busy=None, gives_way=None):
     """The single preview slot, held by a redo of an interrupted import (F45) or an upgrade re-read.
 
     A preview waits its turn behind a redo (F43, ``REDO_WAIT_MESSAGE``). An
     upgrade re-read passes ``busy``: while it holds the slot, a preview
-    arriving or waiting is refused at once with that message (409
-    preview_busy), never queued behind it (P5).
+    arriving or waiting is refused with that message (409 preview_busy), never
+    queued behind it (P5): at once, or after ``GIVE_WAY_LIMIT`` when the event
+    ``gives_way``, set by the preview, did not end the re-read's own reading.
     """
     with _preview_lock:
-        _redo_busy[0] = busy
+        _redo_holder[0] = busy, gives_way
         _redo_previewing.set()
         try:
             yield
         finally:
             _redo_previewing.clear()
-            _redo_busy[0] = None
+            _redo_holder[0] = None, None
 
 
 @contextlib.contextmanager
@@ -5859,7 +6672,7 @@ def _naming_redo_preview():
         yield
     except ServiceError as error:
         if error.code == "preview_busy" and _redo_previewing.is_set():
-            raise ServiceError(409, "preview_busy", _redo_busy[0] or _REDO_BUSY) from None
+            raise ServiceError(409, "preview_busy", _redo_holder[0][0] or _REDO_BUSY) from None
         raise
 
 
@@ -5878,10 +6691,36 @@ def share_original(old, new_id):
             return False
         linked = target.with_name(target.name + ".link")
         os.link(source, linked)
+        originals.release(target)
         os.replace(linked, target)
         return True
     except OSError:
         return False
+
+
+@contextlib.contextmanager
+def original_again(old):
+    """The id of a new session over the bytes ``old`` retains, linked, else copied; without the session nothing stays."""
+    new_id = uuid.uuid4().hex
+    source, target = _path(old["import_id"], old["suffix"]), _path(new_id, old["suffix"])
+    _stage_upload(new_id, old["suffix"])
+    try:
+        if source.is_symlink() or not source.is_file():
+            raise ServiceError(409, "source_missing", _errors["source_missing"])
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
+            originals.keep(target)
+        yield new_id
+    except BaseException:
+        # A link shares its mark with the original it was made of.
+        originals.release(target)
+        target.unlink(missing_ok=True)
+        if not source.is_symlink():
+            originals.keep(source)
+        _unstage_upload(new_id)
+        raise
 
 
 def _retire_probe(import_id):
@@ -5907,7 +6746,9 @@ def _fresh_upload_reproduces(session, frozen):
     upload of the batch alone cannot reproduce.
     """
     # Proved under the reading it was frozen with: never replayed by a newer program.
-    return plain_upload_shape(session, frozen) and not import_column_decision.needs_proof(frozen)
+    return (plain_upload_shape(session, frozen) and not import_column_decision.needs_proof(frozen)
+            # What the user said a flag means or a column holds is no part of a plain upload.
+            and not import_column_decision.said(frozen))
 
 
 def plain_upload_shape(session, frozen):
@@ -5964,6 +6805,13 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                 raise _NotRedone()
             # The interrupted session takes the new preview's state, as a preview again by the user would.
             taken = {key: value for key, value in json.loads(new["request_json"] or "{}").items() if key != _REDO_PROBE_OF}
+            confirmed, now_read = frozen.get(_PDF_MEMBERS) or {}, taken.get(_PDF_MEMBERS) or {}
+            if pdf_cut_short(taken) or any(reading.startswith("pdf-") and not now_read.get(path, "").startswith("pdf-")
+                                           for path, reading in confirmed.items()):
+                # The user confirmed more than this preview read.
+                raise ServiceError(409, PDF_INTERRUPTED, _errors[PDF_INTERRUPTED])
+            taken.update({key: frozen[key] for key in (import_column_decision.ANSWERING, import_column_decision.FIRST_READING)
+                          if key in frozen})
             if replaced:
                 # A failed check rolls this temporary manifest back before
                 # deferred revocation runs. Match the original acceptance.
@@ -5994,7 +6842,7 @@ def _commit_after_update(case_id, import_id, surface, frozen):
         return _leave_interrupted(import_id)
     except ServiceError as error:
         code = _replacement_read_error(frozen, error.code)
-        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed"):
+        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed", PDF_INTERRUPTED):
             return _leave_interrupted(import_id, code or error.code)
         return _leave_interrupted(import_id)
     finally:
@@ -6006,9 +6854,17 @@ def _commit_after_update(case_id, import_id, surface, frozen):
 
 
 def _redo_interrupted(queue):
-    """One worker, in commit order: each redo finishes before the next begins."""
-    for _, import_id, same_code, case_id, surface, frozen in queue:
+    """One worker, in commit order: each redo finishes before the next begins. Those of a case that waited to be derived
+    come last."""
+    for _, import_id, same_code, case_id, surface, frozen, waited in queue:
         try:
+            if waited:
+                case_derivation.settle(case_id)
+                if case_derivation.ending():
+                    return  # the program closes: the next start redoes it and those after it
+                case_derivation.require(case_id)
+                with db.transaction():
+                    _resuming(import_id, frozen, same_code)
             if same_code or _commit_after_update(case_id, import_id, surface, frozen):
                 _run(import_id)
         except Exception as error:
@@ -6148,6 +7004,7 @@ def _purge_queued(queued, now, counts, *, dry_run):
                         raise OSError("Registered upload changed")
                 # Delete only bytes matching the durable queue, preserving
                 # a replaced path for inspection and a later explicit retry.
+                originals.release(path)
             path.unlink(missing_ok=True)
         except (OSError, ServiceError):
             counts["failed"] += 1

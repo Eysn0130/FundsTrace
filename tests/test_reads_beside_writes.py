@@ -36,7 +36,8 @@ def shown(client, make_case, database):
     [source] = [row["source_id"] for row in database.q_raw("select source_id from import_sources where case_id=?", [cid])]
     [flow, *_] = [row["id"] for row in database.q_raw("select id from flows where case_id=? order by id", [cid])]
     reads = {
-        "cases": ("/api/v1/cases", {"with_counts": True}), "stats": (case + "/stats", {}), "flows": (case + "/flows", {}),
+        "cases": ("/api/v1/cases", {"with_counts": True}), "plain cases": ("/api/v1/cases", {}), "legacy cases": ("/api/cases", {}),
+        "stats": (case + "/stats", {}), "flows": (case + "/flows", {}),
         "sources": (f"{case}/flows/{flow}/sources", {}), "resolution": (case + "/resolution", {}),
         "imports": (case + "/imports", {}), "records": (f"{case}/imports/{source}/records", {}),
         "registry": ("/api/account-registry", {**legacy, "with_activity": True}),
@@ -113,7 +114,7 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
     most_paid = ("/api/account-registry", {"case_id": cid, "sort": "out_amount", "order": "desc", "with_activity": True})
 
     @contextmanager
-    def locked():
+    def locked(admission=None):
         with database._lock:
             yield False
 
@@ -125,13 +126,25 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
             bodies.append(response.json())
         return bodies
 
+    # The books are compared in the background, and the page says so meanwhile: not between the two reads.
+    free, read = threading.Event(), account_identity._read
+
+    def held(case_id):
+        assert threading.current_thread().name != "ledger-identity" or free.wait(60)
+        return read(case_id)
+
+    monkeypatch.setattr(account_identity, "_read", held)
+
     def operate(operation, rows, payments, total, leader):
+        free.clear()
         result = operation()
         now = shown()
         with monkeypatch.context() as patch:
             patch.setattr(database, "read_snapshot", locked)
             uncached(patch)
             assert now == shown()
+        free.set()
+        assert account_identity.wait_idle(60)
         stats, page, listed = now[0], now[1], now[-1]["items"]
         assert stats["amount_totals"] == page["amount_totals"]
         assert stats["analysis_revision"] == page["analysis_revision"]
@@ -140,11 +153,12 @@ def test_every_page_shows_an_operation_as_soon_as_it_is_answered(client, databas
         assert now[paths.index(most_paid)]["items"][0]["account"] == leader
         return result
 
-    # SYN-PAY-A pays 100.00 a row, SYN-Q 250.00 once: each step but the last turns their order round.
+    # SYN-PAY-A pays 100.00 a row, SYN-Q 250.00 once. The list goes by what is certain: while two rows of SYN-PAY-A may be
+    # one payment, its 300.00 holds less than SYN-Q's; the answer that they are two turns the order round.
     operate(lambda: _upload(client, cid, "Q.csv", _table([NUMBER_HEAD, [
         "2026-03-05 09:10:11", "SYN-Q", "SYN-Q2", "250.00", "CNY", "SYN777"]], "csv")), 1, 1, ["250.00"], "SYN-Q")
     first = operate(lambda: _upload(client, cid, "A.csv", _numbered(REVIEW_FILES["A.csv"])), 2, 2, ["350.00"], "SYN-Q")
-    second = operate(lambda: _upload(client, cid, "C.csv", _numbered(REVIEW_FILES["C.csv"])), 4, 4, ["550.00"], "SYN-PAY-A")
+    second = operate(lambda: _upload(client, cid, "C.csv", _numbered(REVIEW_FILES["C.csv"])), 4, 4, ["550.00"], "SYN-Q")
 
     def judge(verdict):
         answered = _decide(client, cid, [A2[0], C2[0]], verdict)
@@ -161,8 +175,9 @@ def test_a_page_of_a_large_case_leaves_the_borrowed_memory_to_the_write(shown, d
     """Beside a write on borrowed memory, reads of a large case's records still wait; the write keeps its budget."""
     cid, reads = shown
     monkeypatch.setattr(upgrade_reread, "large_write", lambda case_id, **_: large)
-    whole = ("stats", "flows", "registry", "suggestions", "registry profile", "profile", "sources", "resolution", "records")
-    light = ("imports", "batches", "identities")
+    whole = ("stats", "flows", "registry", "suggestions", "registry profile", "profile", "resolution", "records")
+    # The sources of one transaction are looked up by number, table by table, and joined with no table of the case.
+    light = ("sources", "imports", "batches", "identities")
     before = {name: reads[name]() for name in whole + light}
     writing, written, results = threading.Event(), threading.Event(), {}
 
@@ -220,3 +235,38 @@ def test_withdrawing_from_a_large_case_waits_for_a_reader_to_borrow_its_memory(c
     # The ledgers read again after it, in the background, borrow for themselves.
     assert [reason for reason in borrowed if reason != "ledger_identity"] == (["import"] if large else [])
     assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid])[0]["n"] == 0
+
+
+def test_the_case_list_does_not_wait_for_a_page_that_is_still_reading(shown, database):
+    """The list opens a page; the pages' reads take turns, and each may last seconds."""
+    _, reads = shown
+    listed, names = reads["cases"](), [item["id"] for item in reads["cases"]()["items"]]
+    reading, answered, seen = threading.Event(), threading.Event(), {}
+
+    def page():
+        with database.read_snapshot():
+            database.q_raw("select count(*) from flows")
+            reading.set()
+            answered.wait(60)
+            seen["held"] = answered.is_set()
+
+    slow = threading.Thread(target=page)
+    slow.start()
+    try:
+        assert reading.wait(60)
+
+        def ask():
+            seen["counted"] = reads["cases"]()
+            seen["plain"] = reads["plain cases"]()["items"]
+            seen["legacy"] = reads["legacy cases"]()
+            answered.set()
+
+        asking = threading.Thread(target=ask)
+        asking.start()
+        asking.join(65)
+    finally:
+        answered.set()
+        slow.join()
+    assert seen["held"]
+    assert seen["counted"] == listed
+    assert [item["id"] for item in seen["plain"]] == [str(row["id"]) for row in seen["legacy"]] == names

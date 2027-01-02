@@ -81,9 +81,9 @@ def test_public_resolution_releases_projection_before_native_snapshot_insert(cli
 @pytest.mark.parametrize("failure", ["encode", "short_write", "close", "truncate", "invalid_utf8", "missing", "digest", "state_sql"])
 def test_snapshot_failure_preserves_previous_case_and_cleans_owned_files(client, database, make_case, monkeypatch, failure):
     cid = make_case("Synthetic snapshot rollback")
-    accepted(client, cid, [("old.csv", table("transaction", [transaction(**{"交易流水号": "SYN-OLD"})]))])
+    accepted(client, cid, [("old.csv", table("transaction", [transaction(**{"交易流水号": "SYN-OLD1"})]))])
     before = snapshot(database, cid)
-    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-NEW"})]))])
+    view = preview(client, cid, [("new.csv", table("transaction", [transaction(**{"交易流水号": "SYN-NEW1"})]))])
     create, temporary, encode, execute = e._decision_snapshot, e.tempfile.NamedTemporaryFile, e._json_chunks, database.x
     paths = []
 

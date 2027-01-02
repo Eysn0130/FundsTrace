@@ -10,7 +10,7 @@ import re
 from urllib.parse import urlencode
 from zipfile import BadZipFile
 
-from .. import bank_posting_pairs, db, evidence_resolution, import_originals, table_time_formats, transaction_time
+from .. import bank_posting_pairs, db, evidence_resolution, import_originals, rar_archive, reversal_spelling, table_time_formats, transaction_time
 from ..event_resolution import NONUNIQUE_SCOPE, UNAVAILABLE_SCOPE, UNREVIEWED_SCOPE
 
 
@@ -194,7 +194,7 @@ def _source_materials(case_id, roles):
         try:
             original, _ = imports.get_source_file(case_id, source["source_id"])
             with original:
-                if source["suffix"] in {".zip", ".rar"}:
+                if source["suffix"] in rar_archive.ARCHIVE_SUFFIXES:
                     with import_originals._member(original, source["member_path"]) as member:
                         content = member.read(MAX_BYTES + 1)
                 else:
@@ -422,8 +422,8 @@ def _original_row(case_id, row):
         annotations = {name: by_header.get(name, "") for name in ("摘要说明", "备注", "交易类型")}
         if (not all(by_header.get(name) == value for name, value in financial.items())
                 or money_decimal(by_header.get("交易金额", "")) != row["amount"]
-                or any(by_header.get(name, "").casefold() in _REVERSAL_STATES for name in ("交易类型", "业务类型", "交易状态"))
-                or cancellation_text(annotations)
+                or any(reversal_spelling.plain(by_header.get(name, "").casefold()) in _REVERSAL_STATES for name in ("交易类型", "业务类型", "交易状态"))
+                or cancellation_text(annotations, reversal_spelling.plain)
                 or not all(by_header.get(name) == registration[key] for key, name in SCOPE_HEADERS.items())):
             return False
         return len(row["reference_cells"]) == 1 and all(

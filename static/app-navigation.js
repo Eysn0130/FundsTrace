@@ -18,6 +18,28 @@
   const applyFeedbackModal = () => window.FundsFeedback?.setModalBlocked?.(page === 'analysis' ? feedbackModals.analysis : ['cases','accounts'].includes(page) ? feedbackModals.workspace : false);
   const handled = new Set();
   const sourceCopyRequests = new Map();
+  // Both import and review request a registered copy through the exact same
+  // desktop bridge. Neither flow passes an operating-system path to Main.
+  async function sourceCopy(binding, payload, current, recheck) {
+    const native = window.FundsDesktopSources;
+    if (!native || !current() || !isCurrentCase(binding, false) ||
+        !/^[a-f0-9]{12,32}$/.test(payload.sourceId) || !['open','reveal'].includes(payload.action))
+      throw new Error('文件操作不可用');
+    const prepared = await native.prepare({caseId:String(binding.caseId), sourceId:payload.sourceId});
+    try {
+      if (recheck && current()) await recheck();
+      if (!current() || !isCurrentCase(binding, false)) throw new Error('案件或窗口已变化，请重新选择');
+      await native.perform({ticket:prepared.ticket, action:payload.action});
+    } catch (error) {
+      await native.release(prepared.ticket);
+      throw error;
+    }
+    if (!isCurrentCase(binding, false)) throw new Error('案件已变化');
+    return {icon:prepared.icon};
+  }
+  window.FundsOpenReviewFile = (binding, sourceId, current, recheck) =>
+    sourceCopy(binding, {sourceId, action:'open'}, current, recheck);
+
   const feedbackOperations = new Map();
   let layoutFeedback = null;
   window.addEventListener('funds:graph-metric', event => {
@@ -226,7 +248,7 @@
   function show(next,{tableQuery='refresh'}={}) {
     if (!['home','cases','accounts','analysis'].includes(next) && !extraPages.has(next)) return false;
     if (page === 'cases' && next !== page) closePanelImports();
-    if (next !== page && page === 'home') window.FundsWorkspaceSession.capture();
+    if (next !== page && page === 'home') { window.FundsWorkspaceSession.capture(); window.FundsCanvasDrafts?.save(); }
     const returning = page !== 'home' && next === 'home';
     if (next === 'cases' || next === 'accounts') surface=next;
     prepareSurface(next);
@@ -382,30 +404,53 @@
     const sameSource = () => workbenchOpen && !window.closed && source && source === navigationSources[key]
       && sameDocument(source, sender);
     if (switching && (!sameSource() || (message.instanceId !== undefined && message.instanceId !== source.id))) return;
-    const owner = { source };
+    const choosing = message.action === 'select-case';
+    const owner = { source, switching };
     let original = switching && caseContext();
-    const ownsNavigation = () => busyOwner === owner && sameSource();
-    const canSwitch = () => ownsNavigation() && isCurrentCase(original);
+    // A case still opening settles on a canvas of its own; a case chosen meanwhile goes on from there.
+    const opening = choosing && state.firstScreen;
+    const ownsNavigation = () => busyOwner === owner && sameSource() && (!choosing || owner.choice === state.caseChoice);
+    const canSwitch = () => ownsNavigation() && (isCurrentCase(original)
+      || !!opening && isCurrentCase(original, false) && isCurrentCase(opening.context));
+    // The last case chosen wins over a switch still under way. A write that holds the page is never displaced.
+    const mayAcquire = () => !busyOwner || choosing && busyOwner.switching;
+    // A choice made just before the page heard of the switch it had itself asked for still names the case before it.
+    // No other old binding is accepted.
+    const prior = choosing && busyOwner?.source === source ? busyOwner : null;
+    const from = prior?.landed?.generation === state.caseGeneration ? prior.landed.from
+      : prior?.target === String(state.caseId) ? prior.from : null;
+    const bound = message.caseId === String(state.caseId) && message.generation === state.caseGeneration
+      || !!from && message.caseId === String(from.caseId) && message.generation === from.generation
+        && state.caseGeneration === from.generation + 1;
     const release = () => {
       if (busyOwner !== owner) return;
       busyOwner = null; sync();
     };
     const acquire = () => {
-      if (message.caseId!==String(state.caseId) || message.generation!==state.caseGeneration) throw new Error('案件已变化，请重新操作');
-      if (busyOwner) throw new Error('正在切换案件，请稍后操作');
+      if (!bound || !switching && (message.caseId!==String(state.caseId) || message.generation!==state.caseGeneration)) throw new Error('案件已变化，请重新操作');
+      if (!mayAcquire()) throw new Error('正在切换案件，请稍后操作');
+      if (busyOwner) busyOwner.superseded = true;
+      if (choosing) {
+        owner.choice = state.caseChoice = (state.caseChoice || 0) + 1;
+        // Several choices may be on their way before the page hears of that one switch.
+        owner.landed = from && { from, generation: state.caseGeneration };
+        owner.from = original; owner.target = message.payload.caseId;
+      }
       busyOwner = owner; sync();
     };
     const reply = (ok,error,details={}) => {
       if (switching && (!sameSource() || (ok && busyOwner !== owner))) return;
+      // Not a failure to report: the user has since chosen another case.
+      const superseded = !ok && switching && (owner.superseded || owner.choice !== undefined && owner.choice !== state.caseChoice);
       release();
-      event.source?.postMessage({channel,version,type:'result',requestId:message.requestId,ok,...(error?{error}:{}),...details},location.origin);
+      event.source?.postMessage({channel,version,type:'result',requestId:message.requestId,ok,...(error?{error}:{}),...(superseded?{superseded}:{}),...details},location.origin);
     };
-    if (message.caseId!==String(state.caseId) || message.generation!==state.caseGeneration) {reply(false,'案件已变化，请重新操作');return;}
+    if (!bound) {reply(false,'案件已变化，请重新操作');return;}
     if (!['select-case','open-graph','open-canvas','track-cycle','case-action','account-action','import-acquire','import-release','data-changed','source-copy'].includes(message.action) || !message.payload || typeof message.payload!=='object') {reply(false,'不支持此操作');return;}
     if (fromAnalysis && !['select-case','open-graph','open-canvas','track-cycle'].includes(message.action)) {reply(false,'不支持此分析操作');return;}
     handled.add(message.requestId);
     if (handled.size > 2048) handled.delete(handled.values().next().value);
-    if (busyOwner) { reply(false,'正在切换案件，请稍后操作'); return; }
+    if (!mayAcquire()) { reply(false,'正在切换案件，请稍后操作'); return; }
     try {
       if (switching) {
         acquire();
@@ -423,12 +468,10 @@
         const request={instanceId:message.instanceId,caseId:message.caseId,generation:message.generation,cancelled:false};
         sourceCopyRequests.set(message.requestId,request);
         try {
-          const prepared=await native.prepare({caseId:String(binding.caseId),sourceId:payload.sourceId});
-          if(request.cancelled || !isCurrentCase(binding,false) || event.source!==frame.contentWindow || request.instanceId!==feedbackInstances.workspace) {await native.release(prepared.ticket);throw new Error('案件或窗口已变化，请重新选择');}
-          try {await native.perform({ticket:prepared.ticket,action:payload.action});}
-          catch(error) {await native.release(prepared.ticket);throw error;}
-          if(!isCurrentCase(binding,false)) throw new Error('案件已变化');
-          reply(true,null,{icon:prepared.icon});
+          const ok = () => !request.cancelled && event.source === frame.contentWindow &&
+            request.instanceId === feedbackInstances.workspace;
+          const answer = await sourceCopy(binding, payload, ok);
+          if (ok()) reply(true,null,answer);
         } finally {sourceCopyRequests.delete(message.requestId);}
       } else if (message.action==='select-case') {
         if (typeof message.payload.caseId!=='string') throw new Error('案件标识无效');
@@ -436,7 +479,8 @@
         if (!canSwitch()) throw new Error('案件已变化，请重新操作');
         const target = rows.find(item=>String(item.id)===message.payload.caseId);
         if (!target) throw new Error('案件已不存在，请刷新案件列表');
-        if (!await openManagedCase(target.id, original, { canSwitch })) throw new Error('当前操作未完成，请处理后再切换');
+        // Choosing the case that is still shown only calls off a switch that has not happened yet.
+        if (String(target.id) !== String(state.caseId) && !await openManagedCase(target.id, caseContext(), { canSwitch, choice: owner.choice })) throw new Error('当前操作未完成，请处理后再切换');
         reply(true);
       } else if (message.action==='import-acquire') {
         const binding = caseContext();

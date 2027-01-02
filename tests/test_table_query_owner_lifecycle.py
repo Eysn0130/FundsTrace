@@ -215,7 +215,7 @@ def test_missing_owner_is_not_filled_from_auxiliary_accounts_or_task_keys(client
     data = xlsx_bytes([
         ("Synthetic account", ACCOUNT, [{"账号": "SYN-AUX-ACCOUNT", "卡号": "SYN-AUX-CARD"}]),
         ("Synthetic transaction", headers, [query_row(**{
-            "查询帐号": "", "查询卡号": "", "任务流水号": "SYN-TASK"})])])
+            "查询帐号": "", "查询卡号": "", "任务流水号": "SYN-TASK1"})])])
     view = preview(client, cid, data, "synthetic.xlsx")
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"],
             view["table_summary"]["auxiliary"]) == (0, 1, 1)

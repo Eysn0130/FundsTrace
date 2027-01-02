@@ -293,7 +293,7 @@ test('health checks status, protocol and exact service using main-only authoriza
 test('distribution manifest prevents cross-platform packaging and includes host source and licenses', async t => {
   const builder = require('../electron-builder.cjs');
   assert.equal(builder.appId, 'com.eysn.fundstrace');
-  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
+  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'scratch.cjs', 'models.cjs', 'model-manifest.json', 'runtime-unpack.cjs',
     'titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'titlebar/preload.cjs',
     'startup/index.html', 'startup/style.css', 'startup/renderer.js', 'startup/preload.cjs', 'assets/icon.png', 'assets/icon.ico',
     { from: path.resolve(__dirname, '../..'), to: '.', filter: ['LICENSE'] }]);
@@ -309,7 +309,9 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   // Windows only: the pinned llama.cpp server for the local review models, checked file by file after packing.
   // and the knowledge base's engine, checked against its receipt and the engine build's digest.
   assert.deepEqual(builder.win.extraResources, [{ from: path.resolve(__dirname, '../../build/desktop/llama'), to: 'llama', filter: ['**/*'] },
-    { from: path.resolve(__dirname, '../../build/desktop/knowledge-engine'), to: 'knowledge-engine', filter: ['**/*'] }]);
+    { from: path.resolve(__dirname, '../../build/desktop/knowledge-engine'), to: 'knowledge-engine', filter: ['**/*'] },
+    // Keeps the Agent out of the app's data; afterPack compares it with the one built.
+    { from: path.resolve(__dirname, '../../build/desktop/agent-guard.exe'), to: 'agent-guard.exe' }]);
   assert.deepEqual(builder.extraResources.slice(0, 2), [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
@@ -378,6 +380,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
   app.setName = app.setAppUserModelId = () => {};
   if (platform === 'darwin') app.dock = { setIcon: icon => { state.dockIcon = icon; } };
   app.requestSingleInstanceLock = () => true;
+  app.commandLine = { appendSwitch() {} };
   app.whenReady = () => Promise.resolve();
   app.getPath = () => path.join(os.tmpdir(), 'FundsTrace synthetic user');
   app.quit = () => {
@@ -494,6 +497,9 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
       onBeforeSendHeaders: handler => { localSession.headers = handler; state[prefix ? `${prefix}Headers` : 'headers'] = handler; },
       onCompleted: () => {}, onErrorOccurred: () => {},
     };
+    localSession.setSpellCheckerLanguages = languages => { localSession.spelling = [...languages]; };
+    localSession.setSpellCheckerEnabled = enabled => { localSession.spellingEnabled = enabled; };
+    app.emit('session-created', localSession);
     return localSession;
   };
   state.trashed = [];
@@ -522,6 +528,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     if (name === './host-policy.cjs') return policy;
     if (name === './appearance.cjs') return require('../appearance.cjs');
     if (name === './source-copies.cjs') return require('../source-copies.cjs');
+    if (name === './scratch.cjs') return require('../scratch.cjs');
     if (name === './models.cjs') return { ...require('../models.cjs'), modelService: options => {
       // Never touch the network or a real models directory from the Main harness.
       state.modelOptions = options;
@@ -565,7 +572,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
       ? setImmediate(callback, ...args) : setTimeout(callback, delay, ...args),
     console: { ...console, info: (tag, value) => { if (tag === '[startup]') state.startupTimes.push(JSON.parse(value)); } },
     process: { uptime: () => 1.234, argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : []), ...(recovery ? ['--no-agent'] : [])], env, platform } });
-  return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
+  return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, session: electron.session, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
 
 test('the removed-library watcher reads only its own synthetic directory', async () => {
@@ -804,6 +811,14 @@ test('empty-case minimap disables camera commands while preserving disclosure an
   assert.equal(node('#graphMinimapPopover').hidden, true, 'a user-collapsed map stays collapsed across case changes');
   assert.equal(panel.hidden, false, 'collapsed map retains its independent camera capsule');
   assert.equal(button.attributes['aria-pressed'], 'false');
+});
+
+test('no session fetches a spelling dictionary, neither the windows\' own nor one another part of the app creates', async () => {
+  const harness = mainHarness(); await harness.flush();
+  const kinds = harness.state.sessions.map(item => item.partition.replace(/[0-9a-f-]{36}$/, ''));
+  for (const kind of ['funds-trace-', 'funds-trace-titlebar-', 'funds-trace-startup-']) assert.ok(kinds.includes(kind), kind);
+  harness.session.fromPartition('electron-updater');
+  for (const item of harness.state.sessions) assert.deepEqual([item.partition, item.spelling, item.spellingEnabled], [item.partition, [], false]);
 });
 
 test('Main shows a restricted startup window before backend readiness and focuses it on a second launch', async () => {

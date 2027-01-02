@@ -762,6 +762,33 @@ test('the subtotal dot of an account follows the questions of its traced steps',
   assert.equal(dot().attrs.fill, YELLOW);
 });
 
+test('a canvas whose ledgers wait is drawn again in place once its figures are others, and asks no more once they are settled', async () => {
+  const h = harness(), route = '/api/graph/ledgers-unread?case_id=2'; h.state.lastGraph.ledgers_unread = 'pending';
+  h.context.watchGraphAsking(); assert.deepEqual(h.live(), [10000]);
+  h.reply({ analysis_revision: 'r1', ledgers_unread: 'pending' }); await h.run(10000);
+  assert.deepEqual(h.requests, [route]); assert.equal(h.loads.length, 0);
+  h.reply(new Error('synthetic')); await h.run(10000); assert.equal(h.loads.length, 0, 'an unanswered turn is asked again');
+  // Derived, and its books are still compared: the new figures do not wait for that.
+  h.reply({ analysis_revision: 'r2', ledgers_unread: 'pending' });
+  h.state.ctx = { closed: false }; await h.run(10000); assert.equal(h.loads.length, 0, 'never under an open card');
+  h.state.ctx = null; h.context.onLoad = () => { h.state.lastGraph = { analysis_revision: 'r2', ledgers_unread: 'pending' }; h.context.watchGraphAsking(); };
+  await h.run(10000); assert.equal(h.loads.length, 1); assert.deepEqual(h.order, ['graph:caller', 'stats', 'rows:3:true']);
+  assert.deepEqual(h.live(), [10000], 'one watch at a time');
+  // Compared without a finding: no figure changes, but what the canvas marks as unsettled is settled now.
+  h.context.onLoad = () => { h.state.lastGraph = { analysis_revision: 'r2', ledgers_unread: null }; h.context.watchGraphAsking(); };
+  h.reply({ analysis_revision: 'r2', ledgers_unread: null }); await h.run(10000);
+  assert.equal(h.loads.length, 2); assert.deepEqual(h.live(), []);
+  // Broken off, it is started again from the overview: the canvas then says that it waits.
+  h.state.lastGraph.ledgers_unread = 'failed'; h.context.watchGraphAsking();
+  h.reply({ analysis_revision: 'r2', ledgers_unread: 'failed' }); await h.run(10000); assert.equal(h.loads.length, 2);
+  h.context.onLoad = () => { h.state.lastGraph = { analysis_revision: 'r2', ledgers_unread: null }; h.context.watchGraphAsking(); };
+  h.reply({ analysis_revision: 'r2', ledgers_unread: 'pending' }); await h.run(10000); assert.equal(h.loads.length, 3);
+  // Another case is not drawn by the watch of the one before.
+  h.state.lastGraph.ledgers_unread = 'pending'; h.context.watchGraphAsking(); h.state.caseId = 3;
+  h.reply({ analysis_revision: 'r9', ledgers_unread: null }); await h.run(10000);
+  assert.equal(h.loads.length, 3); assert.deepEqual(h.live(), []);
+});
+
 test('the watch is wired to the events that can start or end a question, and the rings to the camera', () => {
   // Behaviour of the first two is asserted where the real callers run (workspace session and canvas editor harnesses).
   assert.match(slice('async function loadGraph(', '/* A case whose traced steps wait'), /refreshStaleTracing\(g, context\);\n  watchGraphAsking\(context\);\n\}/);

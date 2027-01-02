@@ -15,6 +15,8 @@ BACK_AT = ("09:00:40", B, "20.00", "进", "105.00", "")
     ("one number, the balance between", [PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"),
                                          ("15:00:00", B, "20.00", "进", "102.00", "SYN-LONG-7", "冲账")]),
     ("a reversal that names the account itself", [PAID, (*BACK_AT[:1], A, *BACK_AT[2:], "冲正")]),
+    # A reversal of another party that returns the balance exactly is settled by the whole case, not by its file
+    # (ruling of 2026-12-27): tests/test_reversal_other_party.py.
     ("a reversal just after that names the account itself, no balance", [
         (*PAID[:4], "", *PAID[5:]), (*BACK_AT[:1], A, *BACK_AT[2:4], "", "", "冲正")]),
     ("a 冲账 with the payment's flag and number and a minus, no balance", [
@@ -32,7 +34,7 @@ def test_a_proven_original_is_taken_back(client, make_case, why, rows):
         PAID, ("09:00:20", C, "3.00", "出", "82.00", "SYN-8", "转账"), ("15:00:00", B, "20.00", "进", "102.00", "", "冲账")], False),
     ("冲账 with nothing before it", [("09:00:00", B, "20.00", "进", "125.00", "", "冲账")], False),
     ("a 冲账 that failed", [PAID, (*BACK_AT, "冲账失败")], False),
-    ("a reversal of another party", [PAID, (*BACK_AT[:1], C, *BACK_AT[2:], "冲正")], True),
+    ("a reversal of another party, no balance", [(*PAID[:4], "", *PAID[5:]), (*BACK_AT[:1], C, *BACK_AT[2:4], "", "", "冲正")], True),
     ("a reversal that leaves the payment's balance, and the next row goes on from it", [
         PAID, (*BACK_AT[:4], "85.00", "", "冲正"), ("09:05:00", C, "1.00", "出", "84.00", "SYN-8", "转账"),
         ("09:06:00", C, "20.00", "进", "104.00", "SYN-10", "转账"), ("09:07:00", C, "1.00", "进", "105.00", "SYN-11", "转账")], None),
@@ -222,3 +224,28 @@ def test_a_payment_and_its_offset_of_one_moment_printed_the_other_way_round(clie
                                        ("冲正、转账", "转账"), ("转账", "转账")])
 def test_a_kind_beside_an_empty_one_stands_alone(cell, kept):
     assert table_amount_sign.kind_text(cell) == kept
+
+
+@pytest.mark.parametrize("text", ["冲正", "冲正原交易，原流水号2030060199998888777766665555"])
+@pytest.mark.parametrize("why,paid,back,taken", [
+    ("one side names a subject of the bank's books", ("6200000000000011234", "合成乙"), ("A00000000000000001", "待处理汇出汇款"), True),
+    ("one side names the account itself", ("6200000000000011234", "合成乙"), (A, ""), True),
+    ("two whole numbers of others, no name", ("6200000000000011234", ""), ("620000000000009876", ""), False),
+    ("two whole numbers and names of others", ("6200000000000011234", "合成乙"), ("620000000000009876", "合成丁"), False),
+])
+def test_a_written_reversal_of_two_named_others_is_asked_about(client, make_case, text, why, paid, back, taken):
+    """What separates them: a side that names no other person speaks against nothing, two whole account numbers of
+    others do, though the balance comes back exactly either way (coordinator's question of 2026-12-26)."""
+    rows = _named(paid, back, ("A0300608000012345678", "A0300608000012349999"))
+    rows[2][9] = text
+    if taken and text != "冲正":
+        # The file alone cannot tell that no row bears the number; the case can (test_reversal_cited_number).
+        from test_amount_direction_rules import _csv, _import, _money_flows
+        from test_case_reversals import _dots
+        case = make_case(why)
+        _import(client, case, "book.csv", _csv(NAMED, rows))
+        assert (len(_money_flows(client, case)), _dots(client, case)) == (len(rows) - 2, 0), why
+        return
+    paired, _, records = _read(client, make_case, rows, NAMED)
+    assert paired == ({3, 4} if taken else set()), why
+    assert taken or records[4]["disposition"] == "imported" and "possible_reversal_pair" in records[4]["details"], why

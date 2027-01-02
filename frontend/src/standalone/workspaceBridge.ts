@@ -82,13 +82,15 @@ export function createWorkspaceBridge({ onContext, onCasesChanged, onAccountsCha
       const changed = !context || next.generation !== context.generation || next.caseId !== context.caseId || next.name !== context.name;
       context = next;
       if (changed) {
-        for (const [id, item] of pending) settle(id, item.selectedCase === next.caseId ? undefined : abortError());
+        // A choice of another case outlives this change: the parent may only now be carrying out an earlier one, and answers every choice.
+        for (const [id, item] of pending) if (!item.selectedCase || item.selectedCase === next.caseId) settle(id, item.selectedCase ? undefined : abortError());
       }
       onContext(next);
       if (changed && modalOpen) sendModal();
     } else if (data.type === 'result' && identifier(data.requestId) && typeof data.ok === 'boolean' && (data.error === undefined || typeof data.error === 'string')) {
       const item = pending.get(data.requestId);
-      if (!item || item.context.caseId !== context?.caseId || item.context.generation !== context.generation) return;
+      if (!item || !context || !item.selectedCase && (item.context.caseId !== context.caseId || item.context.generation !== context.generation)) return;
+      if (item.selectedCase && data.superseded === true) { settle(data.requestId, abortError()); return; }
       if (data.ok && item.selectedCase && item.selectedCase !== context.caseId) return; // The parent context, not an acknowledgement, selects a case.
       settle(data.requestId, data.ok ? undefined : Object.assign(new Error(typeof data.error === 'string' ? data.error : '操作未完成，请重试。'), { code: typeof data.code === 'string' ? data.code : undefined, operationId: typeof data.operationId === 'string' ? data.operationId : undefined }), { icon: typeof data.icon === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(data.icon) ? data.icon : undefined });
     } else if (data.type === 'cases-changed') onCasesChanged();

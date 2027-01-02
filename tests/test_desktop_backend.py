@@ -81,6 +81,16 @@ def test_knowledge_workers_start_without_a_bootstrap(monkeypatch):
     assert ran == ["worker", "intake"]
 
 
+def test_a_table_reader_starts_without_a_bootstrap(monkeypatch):
+    from app import member_readers
+    ran = []
+    monkeypatch.setattr(member_readers, "main", ran.append)
+    assert desktop_backend.knowledge_child([member_readers.ARGUMENT, "1024"]) is True
+    for wrong in ([], ["x"], ["-1"], ["1", "2"]):
+        assert desktop_backend.knowledge_child([member_readers.ARGUMENT, *wrong]) is False
+    assert ran == [1024]
+
+
 def test_the_pdf_reader_starts_without_a_bootstrap(monkeypatch):
     from app import pdf_glyphs
     ran = []

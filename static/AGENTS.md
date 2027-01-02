@@ -1,21 +1,23 @@
-# G6 工作台
+# G6 workspace
 
-继承[根规则](../AGENTS.md)。图、表和导出消费后端给出的精确值、范围、未知与计算口径。普通资金展示用“笔”，来源观察与审计用“条”。
+Inherits the [root rules](../AGENTS.md). The graph, tables and exports consume the exact values, ranges, unknowns and calculation definitions the back end gives. In the interface, ordinary fund displays count in “笔”, and source observations and audits in “条”.
 
-## 入口与状态
+The [Rust rule](../AGENTS.md#rust) covers back-end parsing, conversion and calculation with settled rules, in Rust wherever that does not delay the version in progress. It does not ask for interface code to be rewritten in Rust.
 
-- 改 `loadGraph`、`selectCase`、`activateCanvas`、刷新或脚本顺序时，对照[包装次序](../docs/graph-workspace-plan.md#现有入口与包装次序)与 [index.html](index.html)。保留 app → canvas-history → canvas-editor → table-workspace → workspace-session 的相对次序、同步或 Promise 返回、清表前捕获、旧写结算后再读，以及首次成功后按绑定单次重查。调用方明确接管查询时不抢查。
-- workspace-shell 管外壳，workspace-camera 管镜头，table-workspace 管查询和表格，canvas-editor 管命令和上图状态，canvas-history 管绑定内历史。外壳调整保留相机、选择、七列流水表、完整金额和局部横滚。悬停或聚焦只提示，显式切换或拖过阈值松手可折叠，取消拖动要恢复原尺寸。
-- 画布导入由 [unified-import.js](unified-import.js) 挂载[共享 React 入口](../frontend/src/standalone/import-entry.tsx)。改动共用流程时联读[前端规则](../frontend/AGENTS.md)并先构建。
+## Entry points and state
+
+- When changing `loadGraph`, `selectCase`, `activateCanvas`, refresh or the script order, compare with the [wrapping order](../docs/graph-workspace-plan.md#现有入口与包装次序) and [index.html](index.html). Keep the relative order app → canvas-history → canvas-editor → table-workspace → workspace-session, the synchronous or Promise return, capture before clearing a table, reading only after old writes have settled, and the single re-query per binding after the first success. When a caller explicitly takes over the query, do not query ahead of it.
+- workspace-shell manages the shell, workspace-camera the camera, table-workspace queries and tables, canvas-editor commands and on-graph state, canvas-history the history within a binding. Changes to the shell keep the camera, the selection, the seven-column transaction table, full amounts and local horizontal scrolling. Hover or focus only hints; an explicit toggle, or a drag released past the threshold, may collapse; a cancelled drag restores the original size.
+- Import on the canvas is mounted by [unified-import.js](unified-import.js) from the [shared React entry](../frontend/src/standalone/import-entry.tsx). When changing the shared workflow, also read the [front-end rules](../frontend/AGENTS.md) and build first.
 
 ## Code Review Rules
 
-- 区分编辑草稿、已提交条件和当前结果。首次查询失败后重试沿用该次冻结条件，不读取后来编辑的草稿。仅同一有效绑定内替换查询失败时保留旧结果，刷新沿用旧结果条件。换案或换画布立即清除旧行和明细，新查询失败也不恢复，旧响应不得追加行。
-- 历史只存 ID、几何与显示意图，不保存交易事实或照片。恢复应重读事实，不重放旧写入。上图状态撤销须按案件和画布原子比较预期集合，冲突或失败不得显示成功或覆盖并发修改。
-- 裁剪只影响绘制，须考虑路径穿窗和标签边界。悬停不改层序，单点选择才调整账户前后。编辑后重算几何，保留节点和关系文字锚点、`fundsLabel`、来源、精确金额、手工路径比例和完整图。视觉导出注明视图与标签状态，不能据几何推导金融结论。
+- Keep the edited draft, the submitted conditions and the current result apart. A retry after a failed first query uses the conditions frozen for that query, not a draft edited later. Only when a replacing query fails within the same valid binding is the old result kept, and a refresh uses the old result's conditions. Switching case or canvas clears old rows and details at once; a failed new query does not restore them, and old responses must not append rows.
+- History stores only IDs, geometry and display intent, never transaction facts or photos. Restoring re-reads facts and does not replay old writes. Undoing on-graph state compares the expected set atomically by case and canvas; a conflict or failure must not show success or overwrite concurrent changes.
+- Clipping affects only drawing and must consider paths that cross the window and label bounds. Hover does not change the layer order; only selecting a single point moves accounts to the front or back. After an edit, recalculate the geometry and keep the anchors of node and relation text, `fundsLabel`, sources, exact amounts, the proportions of manual paths and the complete graph. A visual export states its view and label state. Never derive a financial conclusion from geometry.
 
-## 按影响验证
+## Verification by impact
 
-经根规则的 Python 入口选[外壳](../tests/test_workspace_shell.py)、[切换与恢复](../tests/test_workspace_session.py)、[查询](../tests/test_table_workspace.py)、[编辑](../tests/test_canvas_editor.py)、[历史](../tests/test_canvas_history.py)或[边详情](../tests/test_edge_workspace.py)。改加载链要联查源码抽取点。实际浏览器核对受影响流程，涉及渲染时联查[图元可见性](../docs/graph-viewport.md)和[标签与点击](../docs/graph-render.md)，模拟 DOM 与 G6 耗时不能替代浏览器证据。
+Through the Python entry in the root rules, choose the [shell](../tests/test_workspace_shell.py), [switching and restoring](../tests/test_workspace_session.py), [queries](../tests/test_table_workspace.py), [editing](../tests/test_canvas_editor.py), [history](../tests/test_canvas_history.py) or [edge details](../tests/test_edge_workspace.py). If the loading chain changes, also check the points where tests extract source. Check the affected workflow in a real browser; where rendering is involved, also check [graph item visibility](../docs/graph-viewport.md) and [labels and clicks](../docs/graph-render.md). A simulated DOM and G6 timings do not replace evidence from a browser.
 
-更换 G6 4.8.19 须按[本地补丁](vendor/G6-PATCH.md)核版本、许可和完整哈希，跑 `.venv/bin/python scripts/patch_g6_validation.py --check`。`--graph-assets` 仅用于合成预览。
+To replace G6 4.8.19, check version, licence and full hash according to the [local patch](vendor/G6-PATCH.md) and run `.venv/bin/python scripts/patch_g6_validation.py --check`. `--graph-assets` is only for the synthetic preview.

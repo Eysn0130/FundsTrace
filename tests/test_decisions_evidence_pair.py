@@ -6,7 +6,7 @@ import re
 import pytest
 
 from app import analysis_snapshot, db, mirror_pairs
-from app.services.decisions import evidence, evidence_pair
+from app.services.decisions import evidence, evidence_pair, shown_text
 from app.services.decisions.evidence_pair import Group, Record, compare_numbers, group_list, same_time
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import ledger, pair_case
@@ -34,9 +34,13 @@ def test_group_list_numbers_the_records_in_time_order_with_their_own_ledgers_rea
     found = group_list(_GROUP)
 
     assert found.text == ('待判组3笔：付方账本"SYN-A"1笔，收方账本"SYN-B"2笔。'
-                          '#1付方账本 2026-01-01 10:00:00 出100.00CNY 余额900.00 流水号"P0001" 摘要"转账 ORDER-20260001"；'
-                          '#2收方账本 2026-01-01 10:00:05 入100.00CNY 流水号"B9999" 摘要"ORDER-20260001 收款"；'
+                          '#1付方账本 2026-01-01 10:00:00 出100.00CNY 余额900.00 流水号"P0001" 摘要〔有文字，未展示〕；'
+                          '#2收方账本 2026-01-01 10:00:05 入100.00CNY 流水号"B9999" 摘要〔有文字，未展示〕；'
                           '#3收方账本 2026-01-01（仅日期） 入100.00CNY 摘要"ORDER-20260002"。')
+    # A remark is words the question is not about: named, not shown. One written number alone is shown, and
+    # a question about the remark reads it as quoted data.
+    with shown_text.about(("summary",)):
+        assert '摘要"转账 ORDER-20260001"' in group_list(_GROUP).text
     assert found.numbers == {"records": 3, "payer_records": 1, "payee_records": 2, "other_records": 0,
                              "day_only": 1, "listed": 3}
     assert found.cited == (("S1", 1), ("S2", 2), ("S3", 3)) and not found.truncated

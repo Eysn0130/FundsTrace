@@ -20,7 +20,7 @@ def raw_observations():
         for index, value in enumerate(("12.34", "0.02", "3.21"))]
     # "*" is an unmapped code: F6 (2026-12-04) reads "-" as a written outflow.
     # A zero moves no money whatever its way: it is no source observation of a payment (reading v11).
-    rows.append(unknown("0.00", **{"交易流水号": "SYN-RAW-ZERO", "交易账号": "SYN-RAW-OWN-0", "交易卡号": "SYN-RAW-CARD-0", "收付标志": "*\t"}))
+    rows.append(unknown("0.00", **{"交易流水号": "SYN-RAW-ZERO1", "交易账号": "SYN-RAW-OWN-0", "交易卡号": "SYN-RAW-CARD-0", "收付标志": "*\t"}))
     return rows
 
 
@@ -115,6 +115,7 @@ def test_competing_postings_keep_source_values_in_graph_profiles_details_and_exc
     cid = make_case("SYN original competing postings")
     rows = entries()
     rows[0]["交易余额"] = "1000.01"
+    rows[3]["交易流水号"] = "SYN-PAIR2"  # each bank numbers the transfer its own way: a question
     add_source(client, cid, encoded(rows))
     observed = targets(client, cid)
     graph = tracked_graph(client, cid, observed)
@@ -170,9 +171,9 @@ def test_mixed_confirmed_event_and_original_observation_keep_three_sources_and_t
     from test_event_graph import imported, pair
     from test_event_import import transaction
     cid = make_case('SYN mixed event and source')
-    raw = transaction('SYN-A', **{'交易流水号': 'SYN-RAW-EXTRA', '交易金额': '7.00',
+    raw = transaction('SYN-A', **{'交易流水号': 'SYN-RAW-EXTRA1', '交易金额': '7.00',
         **{header: '' for header in event_resolution.HEADERS.values()}})
-    rows = imported(client, cid, pair('SYN-MIXED') + [raw])
+    rows = imported(client, cid, pair('SYN-MIXED1') + [raw])
     graph = tracked_graph(client, cid, rows)
     edge, = graph['edges']
     assert (edge['cnt'], edge['total']) == (2, '107.00')
@@ -210,9 +211,9 @@ def test_pending_source_list_keeps_tracked_original_after_later_event_conflict(c
     from test_folder_evidence import accepted
     from test_export_integrity import workbook, records
     cid = make_case('SYN pending counterpart under conflict')
-    rows = imported(client, cid, pair('SYN-PENDING-CONFLICT')[:1])
+    rows = imported(client, cid, pair('SYN-PENDING-CONFLICT1')[:1])
     tracked_graph(client, cid, rows)
-    accepted(client, cid, [('conflict.csv', csv_rows(pair('SYN-PENDING-CONFLICT', '101.00')[:1]))], scope_bank=None)
+    accepted(client, cid, [('conflict.csv', csv_rows(pair('SYN-PENDING-CONFLICT1', '101.00')[:1]))], scope_bank=None)
     pending, = records(workbook(client, cid)['待调取账号'])
     assert pending['账号'] == 'SYN-B'
     assert pending['转入笔数'] == '1' and pending['转入金额'] == pending['交易总额'] == '100.00'

@@ -21,7 +21,7 @@ def materials(xls=False, *, conflicting_account=False):
                            '交易余额': '', '交易流水号': 'SYN-WIDTH-1'}),
             transaction(**{'交易时间': '2026-01-01 10:00:00.123457', '交易金额': '2.03',
                            '交易余额': '0.00', '交易币种': 'USD', '收付标志': '进', '交易流水号': 'SYN-WIDTH-2'}),
-            transaction(**{'交易时间': 'not-a-time', '交易流水号': 'SYN-WIDTH-INVALID'})]
+            transaction(**{'交易时间': 'not-a-time', '交易流水号': 'SYN-WIDTH-INVALID1'})]
     headers = list(feedback_import.COLUMNS)
     payload = (workbook([('Synthetic', [headers, *[[row.get(h, '') for h in headers] for row in rows]])])
                if xls else table('transaction', rows))
@@ -212,7 +212,7 @@ def test_explicit_archive_precedence_prefers_v11_then_v10_then_v9_equal_facts(cl
         database.x('update import_sources set parser_version=? where source_id=?', [f'funds-trace-table-archive-v{version}', view['import_id']])
         candidates[version] = fid
     if conflicting_new:
-        database.x("update flows set self_account='SYN-DIFFERENT' where id=?", [candidates[11]])
+        database.x("update flows set self_account='SYN-DIFFERENT1' where id=?", [candidates[11]])
     repeated = frozen_preview(client, cid, content, monkeypatch)
     job = complete(client, cid, repeated)
     assert job['stage'] == 'done' and (job['result']['ok'], job['result']['rows_dup']) == (0, 1)

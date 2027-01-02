@@ -82,7 +82,7 @@ def test_nonunique_alias_expands_all_in_scope_entities_without_name_or_case_gues
     a1, a2, target, hidden, foreign = ["fte_" + digit * 32 for digit in "abcde"]
     for key, suffix in ((a1, "A1"), (a2, "A2"), (hidden, "HIDDEN")):
         entity(database, cid, key, "SYN-ACCOUNT-" + suffix, "SHARED-CARD", cards=["SHARED-CARD"])
-    entity(database, cid, target, "SYN-TARGET", "TARGET-CARD", cards=["TARGET-CARD"])
+    entity(database, cid, target, "SYN-TARGET1", "TARGET-CARD", cards=["TARGET-CARD"])
     entity(database, other, foreign, "SYN-FOREIGN", "SHARED-CARD", cards=["SHARED-CARD"])
     revision(database, cid)
     flow(database, cid, a1, target)

@@ -52,9 +52,12 @@ PASSWORD = "这份 PDF 需要密码，请用密码打开后另存为不加密的
 DAMAGED = "PDF 文件损坏或不完整，未导入"
 TOO_LARGE = "PDF 页数或单页内容超出可处理范围，请拆分后导入"
 STALLED = "PDF 读取超时，未导入，请拆分后重试"
+BROKEN = "PDF 读取中断，未导入，请重试"
 UNAVAILABLE = "PDF 读取组件无法启动，未导入"
 CANCELLED = "已取消读取 PDF"
 _MESSAGES = {"password": PASSWORD, "damaged": DAMAGED, "large": TOO_LARGE, "unavailable": UNAVAILABLE}
+# Failures of the reading itself: the same original may well be read the next time.
+PASSING = frozenset((STALLED, BROKEN, UNAVAILABLE, CANCELLED))
 _cancelled = ContextVar("pdf_cancelled", default=None)
 
 
@@ -77,9 +80,39 @@ def _limit_memory():
     if os.name == "nt":
         from . import windows_import_job
         windows_import_job.limit_current_process(MEMORY_BYTES)
+    elif sys.platform == "darwin":
+        # Darwin aliases RLIMIT_AS to RSS and rejects the two-GiB limit
+        # on current macOS. The parent samples this child independently.
+        # Also check the child's peak before parsing and emitting each page.
+        _check_peak()
     else:
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+
+
+def _check_peak():
+    if sys.platform == "darwin":
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes on Darwin
+        if peak <= 0:
+            raise PdfReadError("unavailable")
+        if peak >= MEMORY_BYTES:
+            raise MemoryError
+
+
+def _darwin_usage(pid):
+    """Both resident bytes and physical footprint of the specific reader child."""
+    import ctypes
+
+    # sys/resource.h, rusage_info_v0: UUID, six accounting counters,
+    # resident bytes, physical footprint, start and exit times.
+    usage = (ctypes.c_uint64 * 12)()
+    measure = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage
+    measure.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
+    measure.restype = ctypes.c_int
+    if measure(pid, 0, ctypes.byref(usage)) != 0:
+        raise OSError(ctypes.get_errno(), "PDF worker measurement failed")
+    return max(usage[8], usage[9])
 
 
 def _matrix(outer, inner):
@@ -388,9 +421,12 @@ def main():
     try:
         try:
             _limit_memory()
+        except MemoryError:
+            raise
         except Exception:
             raise PdfReadError("unavailable") from None
         reader = _Reader(raw)
+        _check_peak()
         if not len(reader):
             raise PdfReadError("damaged")
         if len(reader) > MAX_PAGES:
@@ -398,6 +434,7 @@ def main():
         send({"pages": len(reader)})
         for index in range(len(reader)):
             page = reader.page(index)
+            _check_peak()
             beat[0] = float("inf")  # Waiting for the reader is no stall.
             send(page)
             beat[0] = time.monotonic()
@@ -455,7 +492,39 @@ def pages(raw):
             pass
         put(b"")
 
+    failure = []
+
+    def check_memory():
+        try:
+            usage = _darwin_usage(child.pid)
+            if 0 < usage < MEMORY_BYTES:
+                return True
+            if usage <= 0 and child.poll() is not None:
+                return False
+            reason = TOO_LARGE if usage >= MEMORY_BYTES else UNAVAILABLE
+        except (OSError, AttributeError):
+            if child.poll() is not None:
+                return False
+            reason = UNAVAILABLE
+        failure.append(reason)
+        child.kill()
+        return False
+
+    def guard():
+        # The consumer may be busy processing a previous page. Keep
+        # watching even while it does not ask this generator for input.
+        while not stopped.wait(0.05) and child.poll() is None:
+            if not check_memory():
+                return
+
     workers = [threading.Thread(target=target, daemon=True) for target in (feed, collect)]
+    if sys.platform == "darwin":
+        if not check_memory():
+            child.wait()
+            child.stdin.close()
+            child.stdout.close()
+            raise PdfReadError(failure[0] if failure else BROKEN)
+        workers.append(threading.Thread(target=guard, daemon=True))
     for worker in workers:
         worker.start()
     # Only time the child spends counts: the reader may pause between pages.
@@ -473,14 +542,16 @@ def pages(raw):
                     if time.monotonic() - started > min(IDLE_SECONDS, remaining):
                         raise PdfReadError(STALLED) from None
             remaining -= time.monotonic() - started
+            if failure:
+                raise PdfReadError(failure[0])
             if not line:
-                raise PdfReadError(DAMAGED)
+                raise PdfReadError(BROKEN)
             if not line.endswith(b"\n"):
                 raise PdfReadError(TOO_LARGE)
             try:
                 value = json.loads(line)
             except ValueError:
-                raise PdfReadError(DAMAGED) from None
+                raise PdfReadError(BROKEN) from None
             if "error" in value:
                 raise PdfReadError(_MESSAGES[value["error"]])
             if expected is None:
@@ -488,7 +559,7 @@ def pages(raw):
                 continue
             done += 1
             if value["number"] != done:
-                raise PdfReadError(DAMAGED)
+                raise PdfReadError(BROKEN)
             yield value
     finally:
         stopped.set()

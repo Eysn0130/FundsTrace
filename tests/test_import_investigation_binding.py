@@ -101,7 +101,7 @@ def test_original_cell_can_resume_only_after_review_recovers(client, make_case, 
     assert "首判候选" not in provider.prompts[0][0] and "首判候选" in provider.prompts[1][0]
     assert provider.prompts[1][4]["columns"] == [3]
     assert [call["tool"] for call in provider.official_review_receipt["tool_calls"]] == [
-        "column_profile", "direction_balance"]
+        "column_profile", "direction_balance", "submit_verdict"]
     assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
     engine.review_state = "unavailable"
     assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}

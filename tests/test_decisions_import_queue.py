@@ -37,8 +37,12 @@ def serve(answer, seen):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             text = json.dumps(body, ensure_ascii=False)
             seen.append((self.server.server_port, text))
-            choice, confidence = answer(self.server.server_port, text)
-            data = json.dumps({"answers": {"choice": {"choice": choice, "confidence": confidence}},
+            choice, confidence, *stated = answer(self.server.server_port, text)
+            # A model server states every option's probability; by default nearly all of it is the chosen one's.
+            options = list(body["questions"]["choice"]["criteria"])
+            stated = stated[0] if stated else {code: .95 if code == choice else .01 for code in options} if choice in options else None
+            data = json.dumps({"answers": {"choice": {"choice": choice, "confidence": confidence,
+                                                      **({"probabilities": stated} if stated else {})}},
                                "usage": {"input_tokens": 9, "output_tokens": 0}}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -140,21 +144,20 @@ def test_an_open_direction_column_named_by_both_first_models_is_staged_for_confi
     case = make_case()
     view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    # The original counterparty heading is reserved for rule and manual review.
-    assert attempts(case) == {"c3": ("suggested", None), "counter_account": ("undecided", "field_rule_only"),
-                              "counter_name": ("undecided", "field_rule_only")}
+    # 对方 is read by rule from what its cells write, here names (ruling of 2026-12-28); the account is left to the user.
+    assert attempts(case) == {"c3": ("suggested", None), "counter_account": ("undecided", "field_rule_only")}
     assert len({port for port, _ in seen}) == 2 and len(seen) == 2
     assert [asked_column(text) for _, text in seen] == ["C3", "C3"]
     sent = seen[0][1]
     assert set(json.loads(sent)["questions"]["choice"]["criteria"]) == {"direction", "NEW", "NONE"}
-    assert "SYN-A" not in sent and "SYN-B" not in sent and "100.25" in sent and "4.00" not in sent
+    assert "SYN-A" not in sent and "SYN-B" not in sent and "100.25" in sent and 'R6C2="4.00"' in json.loads(sent)["state"]
     [decision] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert decision["field"] == "direction" and decision["column"] == 3
     assert decision["admission"] == "confirm_required" and decision["proof"] == {"kind": "none"}
     assert decision["basis"] == "model_header_choice" and decision["review"] is None
     assert decision["scope"]["preview_revision"] == view["ready_evidence"]["revision"]
-    assert decision["material_counts"]["sampled_rows"] == [2, 4, 5]
-    assert decision["material_counts"]["sample_rows"] == 3
+    assert decision["material_counts"]["sampled_rows"] == [2, 4, 5, 6]
+    assert decision["material_counts"]["sample_rows"] == 4
     assert [first["confidence_bucket"] for first in decision["first"]] == ["0_90_0_95", "0_90_0_95"]
     assert "标记" not in json.dumps(decision, ensure_ascii=False)
     # The staged answer is not a mapping: nothing was imported.
@@ -178,8 +181,7 @@ def test_a_rule_column_is_never_the_answer(client, make_case, models):
     case = make_case()
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
-    assert attempts(case) == {"c3": ("undecided", "first_abstained"), "counter_account": ("undecided", "field_rule_only"),
-                              "counter_name": ("undecided", "field_rule_only")}
+    assert attempts(case) == {"c3": ("undecided", "first_abstained"), "counter_account": ("undecided", "field_rule_only")}  # 对方 is read by rule.
     assert db.q_raw("select position from import_column_decisions where case_id=?", [case]) == []
 
 
@@ -410,6 +412,9 @@ def test_a_committed_preview_has_no_readable_answers(client, make_case, models):
 
 # Keep two pending physical questions even when identity questions are off.
 TWO_COLUMNS = NO_DIRECTION.replace("账号,对方".encode(), "账号,另列,对方账号,对方户名".encode())
+# Both open columns hold what a direction may look like: each is asked about.
+for _party, _flag in ((b"SYN-B", "收"), (b"SYN-C", "付"), (b"SYN-D", "收")):
+    TWO_COLUMNS = TWO_COLUMNS.replace(_party, _flag.encode())
 TWO_COLUMNS = b"\n".join(line + b",SYN-C,SYN-N" if line and i else line
                          for i, line in enumerate(TWO_COLUMNS.split(b"\n")))
 
@@ -538,27 +543,27 @@ def test_an_account_answer_whose_column_does_not_look_like_an_account_is_not_off
     case = make_case()
     view = preview(client, case, NO_DIRECTION.replace("账号,对方".encode(), "账号,往来方编号".encode()))
     assert import_queue.settle(client.app, 10)
-    # Three written rows cannot tell the shape: the answer is not staged.
-    assert attempts(case)["c5"] == ("undecided", import_queue.SHAPE_UNTOLD)
+    # None of the written cells is an account: that use is not offered.
+    assert attempts(case)["c5"] == ("undecided", "first_abstained")
     assert attempts(case)["c3"] == ("suggested", None)
     assert {item["field"] for item in staged(client, case, view).json()["decisions"]} == {"direction"}
     shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
              for item in staged(client, case, view).json()["questions"]}
-    assert shown["C5"] == ("undecided", "answer_shape_undecidable", "undecidable")
+    assert shown["C5"] == ("undecided", "first_abstained", "unfinished")
+    assert not [text for _, text in models[0] if asked_column(text) == "C5" and COUNTER_ACCOUNT in text]
 
 
 @pytest.mark.usefixtures("historical_identity_questions")
-def test_an_account_answer_whose_column_has_another_shape_is_not_offered_and_can_be_improved(client, make_case, models):
+def test_an_account_answer_whose_column_has_another_shape_was_never_an_option(client, make_case, models):
     _, rule = models
     rule["answer"] = by_field({COUNTER_ACCOUNT: ("C5", 0.95)})
     rows = "".join(f"2026-01-01 10:{n:02d}:00,{n}.00,J,SYN-A,SYN-{n}\n" for n in range(1, 9))
     case = make_case()
     view = preview(client, case, ("交易时间,交易金额,标记,账号,往来方编号\n" + rows).encode())
     assert import_queue.settle(client.app, 10)
-    assert attempts(case)["c5"] == ("undecided", import_queue.SHAPE_VETO)
-    shown = {item["field"]: (item["state"], item["reason"], item["reason_class"])
-             for item in staged(client, case, view).json()["questions"]}
-    assert shown["C5"] == ("undecided", "answer_shape_mismatch", "improvable")
+    assert attempts(case)["c5"] == ("undecided", "first_abstained")
+    assert not [text for _, text in models[0] if asked_column(text) == "C5" and COUNTER_ACCOUNT in text]
+    assert not staged(client, case, view).json()["decisions"]
 
 
 @pytest.mark.usefixtures("historical_identity_questions")
@@ -655,7 +660,7 @@ def test_wide_preview_asks_every_open_column_and_never_adopts_new(client, make_c
     headers = ["交易时间", "交易金额", "账号", *[f"附项{i}" for i in range(4, 48)], " 标记 "]
     lines = [",".join(headers)]
     for n, marker in enumerate(("收", "付", "收"), 1):
-        lines.append(",".join([f"2026-01-01 10:00:0{n}", "11.00", "SYN-A", *[" 00077 "] * 44, marker]))
+        lines.append(",".join([f"2026-01-01 10:00:0{n}", "11.00", "SYN-A", *[" 收 "] * 44, marker]))
     cid = make_case()
     view = preview(client, cid, ("\n".join(lines) + "\n").encode())
     assert import_queue.settle(client.app, 25)
@@ -666,7 +671,7 @@ def test_wide_preview_asks_every_open_column_and_never_adopts_new(client, make_c
     last = [json.loads(text) for _, text in seen if asked_column(text) == "C48"]
     assert len(last) == 2 and last[0] == last[1]
     assert '待判 R1C48表头=" 标记 " 样值 R2C48="收"' in last[0]["state"]
-    assert 'R2C47=" 00077 "' in last[0]["state"]
+    assert 'R2C47=" 收 "' in last[0]["state"]
     assert attempts(cid) == {**{f"c{n}": ("undecided", "new_column_suggested") for n in range(4, 48)},
                              "c48": ("suggested", None), "counter_account": ("undecided", "field_rule_only"),
                              "counter_name": ("undecided", "field_rule_only")}
@@ -692,8 +697,8 @@ def test_rule_only_fields_never_reach_choices_or_retry(client, make_case, models
                         for _, text in seen)
     result = staged(client, cid, view).raise_for_status().json()
     assert [(d["column"], d["field"]) for d in result["decisions"]] == [(3, "direction")]
-    assert {q["field"] for q in result["questions"] if q["reason"] == "field_rule_only"} == {
-        "counter_name", "counter_account"}
+    # 对方 holds account numbers and is read by rule (ruling of 2026-12-28): the name alone is open.
+    assert {q["field"] for q in result["questions"] if q["reason"] == "field_rule_only"} == {"counter_name"}
     url = f"/api/v1/cases/{cid}/imports/{view['import_id']}/column-decisions"
     body = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv", "header_row": 1}
     assert client.post(url, json={**body, "field": "counter_account"}).status_code == 404
@@ -703,8 +708,9 @@ def test_rule_only_fields_never_reach_choices_or_retry(client, make_case, models
     other = preview(client, another, ACCOUNTS.replace("标记".encode(), "借贷标志".encode()))
     assert import_queue.settle(client.app, 10)
     assert not seen
-    assert other["column_questions"] == 2
-    assert set(attempts(another).values()) == {("undecided", "field_rule_only")}
+    # Nothing is left to ask here: 借贷标志 is the direction and 对方 the account, both by rule.
+    assert "column_questions" not in other
+    assert attempts(another) == {}
     assert staged(client, another, other).raise_for_status().json()["decisions"] == []
 
 @pytest.mark.parametrize("stop", ["switch", "expired"])

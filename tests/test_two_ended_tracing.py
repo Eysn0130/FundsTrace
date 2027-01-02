@@ -67,13 +67,17 @@ def test_trace_of_a_two_ended_table_follows_the_main_account_endpoints(client, m
                                                    "direction": "target", "x": 1})
     assert forward.status_code == 200, forward.text
     [detail] = forward.json()["detail"]
-    assert detail["picked_ids"] == [ids[(B, C)]]
+    # The table prints no balances: an equal payment is then no proof of where the money went, and the step is asked.
+    asked = ([], "pending", {"status": "pending", "rule": "equal_sum_alone"})
+    assert (detail["picked_ids"], detail["reason"], detail["decision"]) == asked and detail["dot"]
+    assert detail["candidate_ids"] == [ids[(B, C)]]
     assert detail["ordering"]["status"] == "ok"
     backward = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(ids[(B, C)])],
                                                     "direction": "source", "x": 1})
     assert backward.status_code == 200, backward.text
     [detail] = backward.json()["detail"]
-    assert detail["picked_ids"] == [ids[(A, B)]]
+    assert (detail["picked_ids"], detail["reason"], detail["decision"]) == asked and detail["dot"]
+    assert detail["candidate_ids"] == [ids[(A, B)]]
 
 
 def test_a_trace_that_picks_nothing_says_why(client, make_case):

@@ -357,11 +357,12 @@ def run(case_id, import_id, body):
         evidence = [item for item in prepared["table_summary"]["mapping_evidence"] if item["field"] == "balance"]
         if (prepared["mapping"] != mapping or prepared["mode"] != session["mode"] or len(evidence) != 1
                 or evidence[0]["column_index"] != str(column)
-                or evidence[0]["unit_factor"] != format(factor, "f")):
+                or evidence[0]["unit_factor"] != format(factor, "f")
+                and evidence[0]["unit"] != table_import.OPEN_BALANCE_UNIT):
             raise ServiceError(409, "balance_preview_changed", "本方余额映射或金额单位与原表核证结果不一致")
 
         binding = {"column": column, "member_path": body.member_path, "header_row": body.header_row,
-                   "source_rows": list(values), "unit_factor": format(factor, "f"), "interpretation": "own_reported_balance"}
+                   "source_rows": list(values), "unit_factor": evidence[0]["unit_factor"], "interpretation": "own_reported_balance"}
         facts["source_balance_binding"] = binding
         prepared.update(automatic=False, source_balance_binding=binding)
         heading = physical[1][column - 1]["value"]

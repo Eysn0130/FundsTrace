@@ -810,12 +810,21 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
       && state.graphView.labelTimer == null && !state.graphView.zoomSettling`), 10000);
     // Use a horizontal chain so the B–C edge text clears B’s node label.
     // Leave enough room to clip A while B and C stay fully visible.
-    // The left-to-right arrangement fits a narrow canvas at a lower zoom, so
-    // the wheel below magnifies more. Keep the chain as short in proportion,
-    // or B itself would leave the frame.
-    const fitted = await evaluate(`state.graph.getZoom()`);
-    const reach = Math.min(1, 1.5 * fitted / (Math.max(appendZoom, fitted) * 1.4));
-    for (const [id, x, y] of [[ACCOUNTS[0], .15, .48], [ACCOUNTS[1], .15 + .37 * reach, .48], [ACCOUNTS[2], .15 + .64 * reach, .48]]) {
+    // Fit chooses another zoom for every canvas width and arrangement, so the
+    // chain is measured where the wheel stops: a turn divides the zoom by 0.9.
+    // There A and B must be readable, A must be able to leave by more than the
+    // clipping margin while B stays, and B and C must fit side by side.
+    const { fitted, width, halves } = await evaluate(`(() => ({ fitted: state.graph.getZoom(),
+      width: document.querySelector('#graphContainer').clientWidth,
+      halves: ${JSON.stringify(ACCOUNTS.slice(0, 3))}.map(id => {
+        const bounds = state.graph.findById(id).getContainer().getCanvasBBox();
+        return (bounds.maxX - bounds.minX) / 2;
+      }) }))()`);
+    const turns = Math.ceil(Math.log(Math.max(appendZoom, fitted) * 1.4 / fitted) / -Math.log(.9) - 1e-6);
+    const scale = .9 ** -turns, [a, b, c] = halves.map(half => half * scale), first = Math.max(a + 12, .15 * width);
+    const second = first + Math.min(width - 16 - b - first, Math.max(a + b + 200, .555 * width)) / scale;
+    const third = second + Math.min(Math.max(b + c + 40, .4 * width), width - 20 - b - c) / scale;
+    for (const [id, x, y] of [[ACCOUNTS[0], first / width, .48], [ACCOUNTS[1], second / width, .48], [ACCOUNTS[2], third / width, .48]]) {
       const gesture = await evaluate(`(() => {
         const box = document.querySelector('#graphContainer').getBoundingClientRect();
         const model = state.graph.findById(${JSON.stringify(id)}).getModel();
@@ -848,14 +857,15 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     assert.ok(Number.isFinite(targetZoom) && targetZoom <= 4, 'the wheel regression needs a reading frame below the maximum zoom');
     // Anchor near the retained leaf, in blank space. Scaling away from this
     // point leaves that end of the chain readable while the remote end moves
-    // towards the viewport boundary. No node is hovered to force its label.
+    // towards the viewport boundary, straight above or below it first, so that
+    // it keeps its horizontal place. No node is hovered to force its label.
     const anchor = await evaluate(`(() => {
       const container = document.querySelector('#graphContainer'), box = container.getBoundingClientRect();
       const item = state.graph.findById(${JSON.stringify(ACCOUNTS[0])}), model = item.getModel();
       const center = state.graph.getClientByPoint(model.x,model.y);
       const bounds = state.graph.getNodes().flatMap(node => node.getContainer().get('children')
         .map(shape => shape.getCanvasBBox?.())).filter(Boolean);
-      for (const [dx,dy] of [[-48,0],[48,0],[0,-48],[0,48],[0,-96],[0,96]]) {
+      for (const [dx,dy] of [[0,-48],[0,48],[0,-96],[0,96],[-48,0],[48,0]]) {
         const point = { x: Math.round(center.x + dx), y: Math.round(center.y + dy) };
         const x = point.x - box.left, y = point.y - box.top;
         if (x < 24 || x > box.width - 24 || y < 24 || y > box.height - 24
@@ -876,6 +886,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     }
     const zoomed = await evaluate(GRAPH_PROBE);
     assert.ok(zoomed.zoom >= targetZoom);
+    assert.ok(Math.abs(zoomed.zoom / scale / before.zoom - 1) < .001, 'the chain was measured for another wheel step');
     assert.equal(zoomed.labelsSettled, true);
     unchanged(zoomed);
     for (const id of ACCOUNTS.slice(0, 2)) assertAutomaticNodeLabel(zoomed, id);
@@ -990,7 +1001,7 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     unchanged(restored);
     for (const id of ACCOUNTS.slice(0, 3)) assertAutomaticNodeLabel(restored, id);
     assertVisibleAmounts(restored, seededLabels);
-    assert.ok(Number.isFinite(restored.zoom) && restored.zoom > 0 && restored.zoom <= 1.6);
+    assert.ok(Number.isFinite(restored.zoom) && restored.zoom > 0 && restored.zoom <= 1.6 + 1e-9);
   }
   const editedEdge = `${ACCOUNTS[0]}=>${ACCOUNTS[1]}`;
   async function selectEdge() {

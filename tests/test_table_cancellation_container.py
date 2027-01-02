@@ -76,8 +76,8 @@ def assert_gap(client, cid):
 def chain_rows():
     rows = round_trip()
     rows += [
-        transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT"}),
-        transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT"}),
+        transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "20.00", "交易余额": "80.00", "交易流水号": "SYN-NEXT1"}),
+        transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "-20.00", "摘要说明": "撤销", "交易流水号": "SYN-NEXT1"}),
     ]
     rows += [row | {"交易账号": "SYN-INDEPENDENT"} for row in round_trip()]
     return rows
@@ -253,7 +253,7 @@ def test_every_existing_text_csv_filename_form_can_share_current_proof(
 
 @pytest.mark.parametrize("patch", [
     {"摘要说明": "退款冲正"}, {"交易金额": "-9.00"}, {"交易余额": "99.00"},
-    {"收付标志": "入"}, {"交易币种": "USD"}, {"交易流水号": "SYN-UNMATCHED"},
+    {"收付标志": "入"}, {"交易币种": "USD"}, {"交易流水号": "SYN-UNMATCHED1"},
     {"交易户名": "Synthetic other owner"},
 ], ids=["refund", "amount", "balance", "direction", "currency", "reference", "identity"])
 def test_unclosed_negative_never_acquires_a_cross_container_exclusion(
@@ -359,7 +359,7 @@ def test_synthetic_legacy_metadata_cannot_disguise_an_ineligible_source_as_ordin
 def test_another_physical_row_in_the_same_bytes_remains_an_effective_payment(client, database, make_case):
     cid = make_case("Synthetic distinct row is not cancelled by another pair")
     rows = round_trip() + [transaction(**{
-        "交易时间": "2026-01-01 10:03:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-UNCANCELLED"})]
+        "交易时间": "2026-01-01 10:03:00", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-UNCANCELLED1"})]
     payload, content = source(rows, path="bank/renamed.csv")
     ordinary, _ = ingest(client, cid, payload)
     records = source_records(client, cid, ordinary["import_id"])

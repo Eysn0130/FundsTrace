@@ -88,12 +88,12 @@ def test_currency_code_full_validation_repreview_exact_facts_sources_and_format4
     cid = make_case("Synthetic v17 currency lifecycle")
     headers = ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额(分)", "币种代码", "currency"]
     rows = [
-        ["2026-01-01 10:00:00.123456", "SYN-OWN", "SYN-USD", "支出", "123", "USD", "USD"],
-        ["2026-01-01 11:00:00.654321", "SYN-OWN", "SYN-CNY", "收入", "203", "CNY", "人民币"],
+        ["2026-01-01 10:00:00.123456", "SYN-OWN", "SYN-USD1", "支出", "123", "USD", "USD"],
+        ["2026-01-01 11:00:00.654321", "SYN-OWN", "SYN-CNY1", "收入", "203", "CNY", "人民币"],
     ]
     expected = [
-        (datetime(2026, 1, 1, 10, 0, 0, 123456), "SYN-OWN", "SYN-USD", Decimal("1.23"), "USD"),
-        (datetime(2026, 1, 1, 11, 0, 0, 654321), "SYN-CNY", "SYN-OWN", Decimal("2.03"), "CNY"),
+        (datetime(2026, 1, 1, 10, 0, 0, 123456), "SYN-OWN", "SYN-USD1", Decimal("1.23"), "USD"),
+        (datetime(2026, 1, 1, 11, 0, 0, 654321), "SYN-CNY1", "SYN-OWN", Decimal("2.03"), "CNY"),
     ]
     for index in range(126):
         timestamp = datetime(2026, 1, 2, 10) + timedelta(seconds=index)
@@ -114,7 +114,7 @@ def test_currency_code_full_validation_repreview_exact_facts_sources_and_format4
     assert summary["reason_counts"] == {"transaction_valid": 128, "invalid_currency": 1}
     assert [(row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["source_row"])
             for row in view["preview"][:2]] == [
-        ("SYN-OWN", "SYN-USD", "1.23", "USD", 2), ("SYN-CNY", "SYN-OWN", "2.03", "CNY", 3)]
+        ("SYN-OWN", "SYN-USD1", "1.23", "USD", 2), ("SYN-CNY1", "SYN-OWN", "2.03", "CNY", 3)]
     assert {(entry["column"], entry["column_index"], entry["candidate_count"], entry["header_row"])
             for entry in summary["mapping_evidence"] if entry["field"] == "currency"} == {
         ("币种代码", "6", "2", "1"), ("currency", "7", "2", "1")}
@@ -154,8 +154,8 @@ def test_currency_ready_versions_preserve_first_facts_sources_and_receipt_withou
     cid = make_case("Synthetic currency versioned ready sessions")
     data = payload([
         ["交易时间", "本方账号", "对方账号", "收支标志", "交易金额", "币种代码"],
-        ["2026-02-01 10:00:00", "SYN-OWN", "SYN-USD", "支出", "1.23", "USD"],
-        ["2026-02-01 11:00:00", "SYN-OWN", "SYN-CNY", "收入", "2.03", "CNY"],
+        ["2026-02-01 10:00:00", "SYN-OWN", "SYN-USD1", "支出", "1.23", "USD"],
+        ["2026-02-01 11:00:00", "SYN-OWN", "SYN-CNY1", "收入", "2.03", "CNY"],
     ], suffix)
     with monkeypatch.context() as historical:
         historical.setattr(imports, "TABLE_PROFILE", OLD_PROFILE)
@@ -176,8 +176,8 @@ def test_currency_ready_versions_preserve_first_facts_sources_and_receipt_withou
     assert first_job["stage"] == "done" and (first_job["result"]["ok"], first_job["result"]["rows_dup"]) == (2, 0)
     before = database.q_raw("select * from flows where case_id=? order by id", [cid])
     assert money_facts(facts(database, cid)) == [
-        (datetime(2026, 2, 1, 10), "SYN-OWN", "SYN-USD", Decimal("1.23"), "CNY" if old_first else "USD"),
-        (datetime(2026, 2, 1, 11), "SYN-CNY", "SYN-OWN", Decimal("2.03"), "CNY"),
+        (datetime(2026, 2, 1, 10), "SYN-OWN", "SYN-USD1", Decimal("1.23"), "CNY" if old_first else "USD"),
+        (datetime(2026, 2, 1, 11), "SYN-CNY1", "SYN-OWN", Decimal("2.03"), "CNY"),
     ]
     frozen = source_snapshot(database, cid, first["import_id"])
     first_report = source_records(client, cid, first["import_id"])

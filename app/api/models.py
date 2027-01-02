@@ -32,7 +32,39 @@ class CurrencyCount(ContractModel):
     count: int
 
 
+class CurrencyFiles(ContractModel):
+    waiting: int
+    answered: int
+
+
+class OpenRowTotal(ContractModel):
+    currency: str
+    count: int
+    amount: Amount | None
+
+
+class CertainAmount(ContractModel):
+    currency: str
+    amount: Amount | None
+    # Its payments, where the sum beside it states them by currency too.
+    count: int | None = None
+
+
+class CertainPart(ContractModel):
+    cnt: int
+    amount_totals: list[CertainAmount]
+
+
+class Certainty(ContractModel):
+    """What of a counted sum holds whichever way the open questions are answered, and what may still fall away.
+    Both parts add up to it. Neither is stated while the books are being compared, or could not be."""
+    state: Literal["settled", "pending", "failed"]
+    confirmed: CertainPart | None
+    open: CertainPart | None
+
+
 class CaseListItem(Case):
+    certainty: Certainty | None = None
     # Present only when asked for (with_counts).
     flow_count: int | None = None
     account_count: int | None = None
@@ -101,6 +133,14 @@ class ImportCoverage(ContractModel):
     non_monetary_records: int
     cancelled_records: int = 0
     excluded_flows: int = 0
+    # Rows of the files that stand: the halves of reversal pairs found from the rows themselves, beside those
+    # ``cancelled_records`` holds by a cancellation reference, and payments whose original says they did not go through.
+    reversed_records: int = Field(default=0, exclude_if=lambda count: not count)
+    failed_records: int = Field(default=0, exclude_if=lambda count: not count)
+    # Files and sheets that were not read. Each of ``unread_file_records``, counted in unresolved_records, stands for a whole one.
+    unread_files: int = Field(default=0, exclude_if=lambda count: not count)
+    unread_sheets: int = Field(default=0, exclude_if=lambda count: not count)
+    unread_file_records: int = Field(default=0, exclude_if=lambda count: not count)
     financial_interpretation_complete: bool
 
 
@@ -183,6 +223,20 @@ class CaseStats(ContractModel):
     tmax: str | None = None
     time_basis: Literal["utc", "unqualified", "mixed"] | None = None
     undecided_groups: list[CurrencyCount] | None = None
+    certainty: Certainty | None = None
+    # The rows among them that count nowhere because their direction is open.
+    undecided_rows: list[OpenRowTotal] = Field(default_factory=list, exclude_if=lambda rows: not rows)
+    # The rows the user gave a direction.
+    answered_rows: int = Field(default=0, exclude_if=lambda count: not count)
+    # Rows that count while their direction, or whether they count, is asked.
+    counted_rows: int = Field(default=0, exclude_if=lambda count: not count)
+    # The accounts of files that ask for the currency of their rows, and those the user answered for.
+    currency_files: CurrencyFiles | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The files that count as they were judged beside one withdrawn since, until each is replaced or withdrawn; every
+    # file with payments while their books are being compared or could not be.
+    unjudged_files: int = Field(default=0, exclude_if=lambda count: not count)
+    # The books are being compared: the figures may change by themselves, and are worth reading again soon.
+    ledgers_pending: bool = Field(default=False, exclude_if=lambda pending: not pending)
     import_coverage: ImportCoverage | None = None
 
 
@@ -223,6 +277,9 @@ class PreviewFlow(ContractModel):
     trade_time_original: str | None = None
     trade_time_offset: str | None = None
     trade_time_basis: Literal["utc", "unqualified"] = "unqualified"
+    # The day of a midnight the payment's own clock cell writes out beside other clocks of its column: a screen
+    # shows it. Its time of day stays unproved wherever payments are compared (time_precision.written_midnights).
+    written_midnights: list[str] = Field(default_factory=list)
     payer_name: str
     payer_account: str
     payer_bank: str
@@ -242,6 +299,10 @@ class PreviewFlow(ContractModel):
 
 
 class Flow(PreviewFlow):
+    # Whether it and another payment may be one, or its own row asks something: the question is open.
+    undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
+    # What its originals write in a remark column beside the summary, each under its heading (备注：…).
+    source_remarks: str = Field(default="", exclude_if=lambda text: not text)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
@@ -285,6 +346,7 @@ class FlowPage(ContractModel):
     # The filtered range's transactions as currently decided; total counts listed rows.
     cnt: int | None = None
     amount_totals: list[ProjectedCurrencyAmount] | None = None
+    certainty: Certainty | None = None
     total: int
     page: int
     page_size: int
@@ -386,6 +448,15 @@ class ImportSourceColumnRegion(ContractModel):
     aligned_count: int
 
 
+class ImportUnreadRegion(ContractModel):
+    """The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read."""
+    member_path: str
+    source_row: int  # the first of them
+    rows: int
+    # The first and last column of a table beside the one that was read, whose own rows may count.
+    columns: list[int] = Field(default_factory=list, exclude_if=lambda columns: not columns)
+
+
 class ImportMemberFailure(ContractModel):
     """A directory or archive member that was retained but could not be read."""
     member_path: str
@@ -394,6 +465,16 @@ class ImportMemberFailure(ContractModel):
     detail: str | None = Field(default=None, exclude_if=lambda detail: detail is None)
     # Source records this failure stands for (1 for a file; a sheet's rows for an unrecognised sheet).
     rows: int = 1
+
+
+class ImportMemberRepeat(ContractModel):
+    """A table whose bytes this case had already imported: it adds no flow."""
+    member_path: str
+    # The imported file it repeats, the archive that file came in (none alone or
+    # in a directory), and the path of the same table in that import.
+    filename: str
+    archive: str | None = Field(default=None, exclude_if=lambda archive: archive is None)
+    source_member: str
 
 
 class ExportLimitSuspect(ContractModel):
@@ -464,6 +545,8 @@ class TableSummary(ContractModel):
     question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
                                             description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    unread_regions: list[ImportUnreadRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
+    member_repeats: list[ImportMemberRepeat] = Field(default_factory=list, exclude_if=lambda repeats: not repeats)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
     export_limit_suspects: list[ExportLimitSuspect] = Field(default_factory=list, exclude_if=lambda found: not found)
@@ -941,6 +1024,125 @@ class ColumnDecisionChoice(ContractModel):
     rejected_by_user: bool = Field(default=False, strict=True)
 
 
+class DirectionValues(ContractModel):
+    """What the user says the values of one direction column mean: only values the preview lists as open
+    (`documents[].direction_values`)."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: PhysicalPosition
+    values: dict[Annotated[str, Field(min_length=1, max_length=32)], Literal["in", "out"]] = Field(min_length=1, max_length=24)
+
+
+class PartyColumn(ContractModel):
+    """What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.
+    Only a column the preview lists as open (`documents[].party_columns`)."""
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: PhysicalPosition
+    use: Literal["account", "name", "both", "none"]
+
+
+class MemberMapping(ContractModel):
+    """The columns the user chose for one file of an archive, as the whole mapping of that file alone; a null
+    mapping returns it to the automatic reading. Files not named keep what was chosen for them before."""
+    member_path: ReadyMember
+    mode: Literal["A", "B"]
+    mapping: dict[str, str] | None
+
+
+class RowDirection(ContractModel):
+    """One original row whose direction its source leaves open, and what the user says; null takes the answer back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    direction: Literal["in", "out"] | None
+
+
+class RowStatusChoice(ContractModel):
+    """Whether a row counts, as the user says; ``value`` null where the row asks. ``against``: what the original, as it is
+    read now, says otherwise. ``reason``: why the row asks."""
+    value: Literal["counted", "not_counted"] | None
+    candidates: list[Literal["counted", "not_counted"]]
+    against: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class RowParty(ContractModel):
+    account: str
+    name: str
+
+
+class RowCell(ContractModel):
+    heading: str
+    raw: str
+
+
+class RowDirectionItem(ContractModel):
+    source_id: str
+    record_no: int
+    member_path: str
+    source_row: int
+    filename: str
+    trade_time: str | None
+    amount: Amount | None
+    currency: str
+    summary: str
+    note: str
+    direction: Literal["in", "out"] | None
+    # Who the original names on the other side, and its cells the question rests on.
+    party: RowParty
+    cells: list[RowCell]
+    # Where the original leaves open whether the row counts, and not its direction.
+    row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    # How a row counts while it is asked about, and how many more rows of its table go by the answer.
+    counted_as: Literal["in", "out"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    covers: int = Field(default=0, exclude_if=lambda value: not value)
+
+
+class RowDirectionPage(ContractModel):
+    """The rows whose direction their original leaves open, or whether they count, the ones given a direction among them."""
+    case_id: Identifier
+    page: int
+    page_size: int
+    total: int
+    items: list[RowDirectionItem]
+
+
+class RowDirectionsRequest(ContractModel):
+    rows: list[RowDirection] = Field(min_length=1, max_length=256)
+
+
+class CurrencyQuestion(ContractModel):
+    """The rows of one account that a file lists without a currency; ``proven``: the currency others of its rows are proven in."""
+    source_id: str
+    member_path: str
+    source_row: int
+    filename: str
+    account: str
+    rows: int
+    proven: str
+    value: str | None
+
+
+class CurrencyQuestionList(ContractModel):
+    case_id: Identifier
+    currencies: list[str]
+    items: list[CurrencyQuestion]
+
+
+class ImportAnswer(ContractModel):
+    """What the user says of a table at the original row that asks for it; null takes it back."""
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    field: Annotated[str, Field(min_length=1, max_length=32)]
+    value: Annotated[str, Field(min_length=1, max_length=64)] | None
+
+
+class ImportAnswersRequest(ContractModel):
+    answers: list[ImportAnswer] = Field(min_length=1, max_length=256)
+    # The one direction given holds for this many own accounts of the table that ask the same.
+    accounts: Annotated[int, Field(ge=2)] | None = None
+
+
 class RepreviewRequest(ContractModel):
     mode: Literal["A", "B"]
     mapping: dict[str, str]
@@ -953,6 +1155,12 @@ class RepreviewRequest(ContractModel):
     # Repreview only: a commit uses what the preview froze. One batch, one
     # preview revision: any choice that does not hold refuses the whole batch.
     column_decisions: list[ColumnDecisionChoice] | None = Field(default=None, min_length=1, max_length=64)
+    # Repreview only: every value the user has given a direction, so that leaving one out withdraws it.
+    direction_values: list[DirectionValues] | None = Field(default=None, max_length=64)
+    # Repreview only: every open column the user has explained, so that leaving one out withdraws it.
+    party_columns: list[PartyColumn] | None = Field(default=None, max_length=64)
+    # Repreview only: the columns chosen for single files of an archive.
+    member_mappings: list[MemberMapping] | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CommitRequest(RepreviewRequest):
@@ -995,6 +1203,11 @@ class TraceWithdrawn(ContractModel):
     steps: int
 
 
+class ImportAgain(ContractModel):
+    """Files judged beside a withdrawn one that could not be judged again: they count as before until imported again."""
+    filenames: list[str]
+
+
 ImportColumnField = Literal["direction", "self_account", "self_name", "counter_account", "counter_name",
                             "trade_time", "time_part", "amount", "income_amt", "expense_amt",
                             "currency", "balance", "trade_no", "summary", "channel"]
@@ -1005,7 +1218,7 @@ class ImportModelMapping(ContractModel):
     member_path: str
     header_row: int
     column: int
-    # rule_verified: the import's balance-chain rule proved the column (decided_by "rule").
+    # rule_verified: the import's balance-chain rule or its whole-column check proved the column (decided_by "rule").
     basis: Literal["model_verified", "model_agreed", "rule_verified", "manual_override"]
     model_suggested: bool
     decided_by: Literal["two_plus_one", "user_memory", "rule"]
@@ -1114,6 +1327,8 @@ class ImportSession(ContractModel):
     result: ImportResult | None
     # A pending preview will replace this source on commit, including after reopening.
     replaces_source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # This import is done, but was withdrawn or replaced since: none of its rows counts any more.
+    withdrawn: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class RereadFact(ContractModel):
@@ -1232,15 +1447,17 @@ class MirrorDecisionRequest(ContractModel):
     group too large to answer as a whole. A whole-group answer to an
     oversized group (more than 64 members), and a whole-group "same" whose
     suggested pairs do not pair every member, are refused with 409
-    ``mirror_pair_scope_required``. Other refusals name their reason:
+    ``mirror_pair_scope_required``. "Same" for records of unlike amounts is
+    refused with ``mirror_unequal_amounts``. Other refusals name their reason:
     ``analysis_revision_stale``, ``mirror_group_changed``, and for a pair
     ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
-    ``mirror_pair_already_judged``."""
+    ``mirror_pair_already_judged``. ``verdict`` "open" takes the standing
+    answer back; without one it is refused with ``mirror_pair_not_judged``."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
     # A hard bound only: whether a group can be answered as a whole (at most
     # 64 members) is checked against the stored group, after validation.
     member_ids: list[Identifier] = Field(min_length=2, max_length=4096)
-    verdict: Literal["same", "separate"]
+    verdict: Literal["same", "separate", "open"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
     scope: Literal["group", "pair"] = "group"
 
@@ -1285,7 +1502,7 @@ class MirrorPairPage(ContractModel):
 class MirrorDecisionResult(ContractModel):
     decision_id: str
     group_key: str
-    verdict: Literal["same", "separate"]
+    verdict: Literal["same", "separate", "open"]
     analysis_revision: str
 
 
@@ -1367,6 +1584,12 @@ class SameSidePairCandidate(ContractModel):
     # the exact difference of the two amounts (null across currencies).
     kept: Literal["left", "right", "other"] | None = None
     amount_difference: Amount | None = None
+    # Where one table lists the same rows under two own numbers, one answer
+    # (or taking it back) holds for this many rows of these two numbers. No
+    # accounts: two files list them. The amounts of one side, by currency.
+    covers_rows: int | None = None
+    covers_accounts: list[str] | None = None
+    covers_amounts: dict[str, Amount] | None = None
 
 
 class SameSidePairPage(ContractModel):
@@ -1385,6 +1608,7 @@ class WithdrawnImport(ContractModel):
     source_id: str
     batch_id: Identifier
     trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
+    import_again: ImportAgain | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CleanupRequest(ContractModel):
@@ -1488,7 +1712,9 @@ class FlowSourceList(ContractModel):
     flow_id: Identifier
     items: list[FlowSource]
     # Why this record's masked, scientific-notation or differently spelled
-    # number is read on the account it is (F15/F12), one sentence each.
+    # number is read on the account it is (F15/F12), and what of its original
+    # row the payment does not use (a clock that is not its time, another own
+    # number), one sentence each.
     account_readings: list[str] = Field(default_factory=list)
     total: int
     page: int
@@ -1838,8 +2064,23 @@ class ModelTrialResult(ContractModel):
     source_balance_roles: list[ImportSourceBalanceRole] = Field(default_factory=list, exclude_if=lambda roles: not roles)
 
 
+class RowDirectionChoice(ContractModel):
+    """How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row."""
+    direction: Literal["in", "out"] | None
+    answered: bool
+    accounts: int | None = Field(default=None, exclude_if=lambda value: value is None)  # own accounts of its table one answer may settle together
+
+
+class TableAccountChoice(ContractModel):
+    """Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks."""
+    value: Literal["statement", "dealings"] | None
+
+
 class ImportReviewRecord(ImportRecord):
     original: list[ImportOriginalCell] | None = None
+    row_direction: RowDirectionChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    table_account: TableAccountChoice | None = Field(default=None, exclude_if=lambda value: value is None)
+    row_status: RowStatusChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportRowCompareRequest(ContractModel):
@@ -1943,7 +2184,7 @@ class ImportRowAccountPairLead(ContractModel):
 
 class ImportRowTwoLedgerRule(ContractModel):
     """The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments."""
-    rule: Literal["120s", "same_day", "three_day"]
+    rule: Literal["120s", "same_day", "three_day", "mutual", "mutual_name", "mutual_later", "serial", "card", "number", "named"]
     same_serial: bool
     statement: str
 
@@ -2068,12 +2309,17 @@ class ImportReportDirectional(ContractModel):
     net_amount: Amount | None
 
 
-class ImportReportSummary(ImportReportDirectional):
+class ImportReportCertain(ImportReportDirectional):
+    in_certainty: Certainty | None = None
+    out_certainty: Certainty | None = None
+
+
+class ImportReportSummary(ImportReportCertain):
     transaction_count: int
     amount: Amount | None
 
 
-class ImportReportAccount(ImportReportDirectional):
+class ImportReportAccount(ImportReportCertain):
     account: str
     account_number: str
     account_numbers: list[str]
@@ -2242,8 +2488,9 @@ class ColumnUseDecision(ContractModel):
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     # remembered_confirmation: the column the user confirmed under the same
     # whole heading row on this machine, offered again without a model;
-    # rule_balance_chain: the import's balance-chain rule, with no model.
-    basis: Literal["model_header_choice", "remembered_confirmation", "rule_balance_chain"]
+    # rule_balance_chain: the import's balance-chain rule, with no model;
+    # rule_column_proof: the whole-column check on a path it may take by itself, with no model.
+    basis: Literal["model_header_choice", "remembered_confirmation", "rule_balance_chain", "rule_column_proof"]
     header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]
@@ -2255,12 +2502,34 @@ class ColumnUseDecision(ContractModel):
     material_counts: dict[str, Any]
     runtime_revision: str | None
     gate: dict[str, str]
+    # Rows of the original whose values of this column the user is shown before confirming (ColumnSuggestionValues).
+    shown_rows: list[PhysicalPosition] = Field(default_factory=list, max_length=3, exclude_if=lambda rows: not rows)
     # suggested: staged beside this preview; frozen: in the import session
     # (proved, or confirmed by the user); superseded: the user remapped since.
     # The imported preview whose late suggestion this restages (import_column_apply).
     origin: dict[str, str] | None = None
     # rejected: the user withdrew the agreed column before the import.
     status: Literal["suggested", "frozen", "superseded", "rejected"] = "suggested"
+
+
+class ColumnOriginalValue(ContractModel):
+    source_row: PhysicalPosition
+    value: str
+    # The cell is longer than what is shown.
+    excerpt: bool
+
+
+class ColumnOriginalValues(ContractModel):
+    position: str
+    values: Annotated[list[ColumnOriginalValue], Field(max_length=3)]
+
+
+class ColumnSuggestionValues(ContractModel):
+    """The first different values the original writes in the columns asked for, on their posting rows.
+    Read from the retained original on request; kept in no table, log, receipt, export or case package.
+    A column that is not listed was not read this time: ask again. An empty list is final."""
+    revision: str
+    columns: list[ColumnOriginalValues]
 
 
 class ColumnApplyRequest(ContractModel):

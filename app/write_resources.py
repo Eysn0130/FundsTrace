@@ -50,6 +50,18 @@ def available_bytes() -> int | None:
     return None
 
 
+def total_bytes() -> int | None:
+    """Physical memory of this computer, None where it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            status = _MemoryStatus()
+            status.length = ctypes.sizeof(status)
+            return status.total if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return None
+
+
 def _windows_idle(kernel):
     process, system = ctypes.c_size_t(), ctypes.c_size_t()
     # The current process pseudo-handle is (HANDLE)-1.

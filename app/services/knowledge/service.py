@@ -120,6 +120,14 @@ def _ask_documents(workspace, head):
         raise HTTPException(409, SOURCE_UNAVAILABLE) from None
 
 
+def _stamp(path):
+    try:
+        info = path.lstat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    except OSError:
+        return None
+
+
 def _desk_view(root, head):
     view = library.snapshot(root, head)
     if not head:
@@ -211,13 +219,19 @@ class KnowledgeService:
         self.held = {}
         self.workspaces = {"case": None, "general": general}
         self.recovered = {"general": staging_files.reconcile(general)}
+        # How the last import of a library ended if something was left out, until a page has shown it (`status`).
+        self.ended = {}
         self.root = None
         # Window tokens of pages that loaded the entry script, newest last; only these can bind.
+        # Every workbench page waits for its entry script, so noting a token has a lock of its own, held for that alone.
         self.issued = collections.OrderedDict()
+        self.issuing = threading.Lock()
         # A draft can change (including save then discard) without a publication.
         self.draft_changes = collections.Counter()
         self.home_key = secrets.token_bytes(32)
         self.harness_check = None
+        # Held through whole requests, so nothing done under it may wait for the database's writer (an import holds
+        # that for minutes): `case_lookup` reads what is committed. A thread that needs both takes the writer first.
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
                        "case": None, "seen": 0.0, "left": False}
@@ -278,7 +292,8 @@ class KnowledgeService:
         self.staging.clear()
         self.last_export.clear()
         if reason != "cancelled":
-            self.active.update(session="", page_binding=None)
+            self.active.pop("registered", None)
+            self.active.update(session="", page_binding=None, displayed=None)
         # Revoking page access never transfers or discards a submitted write.
         # Losing the originating case, cancellation and shutdown still stop it.
         if self.task.get("home_id") and reason != "shutdown":
@@ -331,12 +346,18 @@ class KnowledgeService:
         source = (paths.web_assets() / "rail.js").read_text("utf8")
         if source.count("__FTKB_WINDOW__") != 1:
             raise RuntimeError("The knowledge entry needs exactly one window binding")
-        with self.lock:
-            window = secrets.token_hex(16)
+        window = secrets.token_hex(16)
+        with self.issuing:
             self.issued[window] = ((-1, -1), None)
             if len(self.issued) > 32:
                 self.issued.popitem(last=False)
         return source.replace("__FTKB_WINDOW__", window)
+
+    def note_order(self, window, order, target):
+        """Remember a window's last request, unless its token has been retired meanwhile."""
+        with self.issuing:
+            if window in self.issued:
+                self.issued[window] = (order, target)
 
     def leave(self, body):
         """A page is going away (a reload, a closed window). Its session stands until another page binds, but a
@@ -436,6 +457,7 @@ class KnowledgeService:
             elif (self.task.get("case") or {}).get("id") == str(case_id):
                 self.stop_task("case_deleted")
             self.recovered.pop(str(case_id), None)
+            self.ended.pop(str(case_id), None)
             self.release()
             return self.retire_deleted()
 
@@ -560,6 +582,8 @@ class KnowledgeService:
         root = self.root
         failures = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError,
                     RuntimeError, subprocess.SubprocessError)
+        folder = root / version["head"] if version["head"] else None
+        registry = _stamp(folder / "view.json") if folder else None
         try:
             view = _desk_view(root, version["head"])
             summaries = {version["head"]: _edition_summary(view)}
@@ -571,7 +595,10 @@ class KnowledgeService:
             # edition must pass its own original and revision checks.
             if head not in summaries:
                 try:
-                    summaries[head] = _edition_summary(_desk_view(root, head))
+                    earlier = _desk_view(root, head)
+                    # Returning to an edition still takes every original of it (library.verify_snapshot).
+                    summaries[head] = ({"unavailable": True} if any(d.get("unavailable") for d in earlier["documents"])
+                                       else _edition_summary(earlier))
                 except failures:
                     summaries[head] = {"unavailable": True}
             return summaries[head]
@@ -591,6 +618,15 @@ class KnowledgeService:
                              "title": (item["change"] or {}).get("title") or item["target"]})
         nine = self.nine()
         draft = organize.draft(root, version)
+        if folder:
+            visible = [d for d in view["documents"] if not d.get("unavailable")]
+            files = (folder / "originals" / d["sha256"] for d in visible)
+            watched = {path: _stamp(path) for path in files}
+            if materials.lost(folder, visible) or not registry or registry != _stamp(folder / "view.json"):
+                raise HTTPException(409, SOURCE_UNAVAILABLE)
+            self.active["displayed"] = version["sequence"], folder, registry, watched
+        else:
+            self.active["displayed"] = None
         return {"seq": version["sequence"], "scope": self.active["scope"], "history": history, "view": view,
                 # Correlate local text for read-only recovery. No operation
                 # accepts this in place of a session, edition or draft revision.
@@ -614,13 +650,15 @@ class KnowledgeService:
             generation = body.get("generation")
             seq = body.get("request")
             window = body.get("window")
-            if not isinstance(window, str) or window not in self.issued:
+            with self.issuing:
+                last = self.issued.get(window) if isinstance(window, str) else None
+            if last is None:
                 raise HTTPException(409, "原页面已关闭。")
             if type(generation) is not int or type(seq) is not int or generation < 0 or seq < 0:
                 raise HTTPException(400, "无效会话")
             # A peer takeover must not reset the previous window's ordering.
             order = (generation, seq)
-            seen, retry = self.issued[window]
+            seen, retry = last
             if order < seen or (order == seen and retry is None):
                 raise HTTPException(409, "旧会话已失效")
             if "citation" in body:
@@ -633,8 +671,11 @@ class KnowledgeService:
                     raise HTTPException(409, STALE_CITATION)
                 workspace = self.workspaces[scope]
                 edition = self.current(self.active["session"], workspace)
-                _resolve_citation(body["citation"], self.active["case"], scope, edition,
-                                  _ask_documents(workspace, edition["head"]))
+                doc, _ = _resolve_citation(body["citation"], self.active["case"], scope, edition,
+                                           _ask_documents(workspace, edition["head"]))
+                # 冻结的坐标可以校验引文，不能证明原件仍在。先核对，再交出当前页面。
+                if materials.lost(workspace / edition["head"], [doc]):
+                    raise HTTPException(409, STALE_CITATION)
             case = self.lookup(body.get("case"))
             valid = case is not None
             requested = body.get("scope", "case") if valid else "case"
@@ -645,7 +686,7 @@ class KnowledgeService:
             target = (case, requested, body.get("background") is True, body.get("citation"))
             if order == seen and target != retry:
                 raise HTTPException(409, OTHER_WINDOW_BUSY if busy else "旧会话已失效")
-            self.issued[window] = (order, target)
+            self.note_order(window, order, target)
             if window != self.active["window"]:
                 # Another page (a reload or another window). A background bind never takes over a library that
                 # a page has bound, unless that page has said it is gone (`leave`). A running task is never taken
@@ -653,13 +694,13 @@ class KnowledgeService:
                 # can take over the task.
                 if body.get("background") is True and self.active["session"]:
                     if not self.active["left"]:
-                        self.issued[window] = (order, None)
+                        self.note_order(window, order, None)
                         return {"allowed": False, "busy": True}
                     if (self.active.get("page_binding") and case and case == self.active["case"]
                             and requested == self.active["scope"] and self.valid()):
                         # The same library after a reload: the new page carries the binding on, and with it
                         # the background lookups that are using it.
-                        self.issued[window] = (order, None)
+                        self.note_order(window, order, None)
                         self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1,
                                            left=False)
                         return {"allowed": True, "page_binding": self.active["page_binding"]}
@@ -671,7 +712,7 @@ class KnowledgeService:
             elif (valid and generation == self.active["generation"] and case == self.active["case"]
                     and requested != self.active["scope"] and busy):
                 raise HTTPException(409, "当前任务尚未结束，请稍后再切换知识库。")
-            self.issued[window] = (order, None)
+            self.note_order(window, order, None)
             self.invalidate()
             self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1, scope=requested,
                                left=False)
@@ -697,7 +738,7 @@ class KnowledgeService:
                     if point:
                         block, start, end = point
                         result.update(sourceBlock=block, sourceTerm=doc["locations"][block]["text"][start:end])
-                if self.current(session) != version:
+                if self.current(session) != version or self._originals_changed(version):
                     raise _expired()
             except Exception:
                 if self.active["session"] == session:
@@ -714,6 +755,20 @@ class KnowledgeService:
 
     # -- tasks
 
+    def _display_files(self, version):
+        shown = self.active.get("displayed")
+        if not shown or shown[0] != version["sequence"]:
+            return {}
+        _, folder, registry, watched = shown
+        if (not version["head"] or self.root / version["head"] != folder
+                or registry != _stamp(folder / "view.json")):
+            self.invalidate()
+            raise _expired()
+        return watched
+
+    def _originals_changed(self, version):
+        return any(_stamp(p) != old for p, old in self._display_files(version).items())
+
     def status(self, body):
         with self.lock:
             version = self.session(body)
@@ -728,10 +783,24 @@ class KnowledgeService:
                 result = {k: v for k, v in task.items() if k not in ("case", "answer", "session", "process", "started")}
                 if task["busy"]:
                     result["seconds"] = int(time.monotonic() - task["started"])
+            library_key = self.active["case"]["id"] if self.active["scope"] == "case" else self.active["scope"]
+            ended = self.ended.get(library_key)
+            if ended and body.get("shown") == ended["id"]:
+                self.ended.pop(library_key)
+            elif ended:
+                result["ended"] = ended
             # The page waits for the embedding model's download and opens adding as soon as it is in.
             result["embedding"] = bool(self.models.embedding_model_id)
-            if version["sequence"] != body.get("seq"):
+            # 焦点恢复与每秒轮询共用此入口。文件身份有变时重新核验并遮住旧内容。
+            same = version["sequence"] == body.get("seq")
+            if not same or self._originals_changed(version):
+                shown = self.active.get("displayed")
                 result["manifest"] = self.manifest(version)
+                if self.session(body) != version or self._originals_changed(version):
+                    raise _expired()
+                if same:
+                    # 旧轮询的回包可能被丢弃。同一序号无法确认页面已换，仍按原显示检查。
+                    self.active["displayed"] = shown
             if self.journal_failed:
                 result["diagnostics_unavailable"] = True
             return result
@@ -817,9 +886,12 @@ class KnowledgeService:
             if "home_id" in args:
                 task["home_id"] = args["home_id"]
                 task["home_sources"] = sources
+                task["home_token"] = desk["token"]
                 desk["asked"][args["home_id"]] = task
                 while len(desk["asked"]) > 8:
                     desk["asked"].popitem(last=False)
+                    # 已淘汰的题号不能重获旧凭据；保留中的答复仍用原凭据。
+                    desk["token"] = secrets.token_hex(16)
                 self.record("home_ask", seq=seq, model=model, scope=scope, chars=len(args["question"]),
                             context_rows=args["skipped"],
                             input_sha256=hashlib.sha256(args["question"].encode()).hexdigest())
@@ -831,6 +903,22 @@ class KnowledgeService:
                 task.update(busy=False, event="failed")
                 raise HTTPException(503, "本机未能启动处理任务，当前版本未变。") from None
             return {"started": True}
+
+    def left_out(self, work, message):
+        """The files a batch went on without: their names for the page, only their causes for the journal."""
+        files = message.get("rejected") or []
+        if files:
+            work["rejected"] = [{"name": row["name"], "reason": row["code"]} for row in files]
+            self.record("files_left_out", total=work["total"],
+                        files=[{key: row[key] for key in ("code", "kind", "answer")} for row in files])
+
+    def keep_ending(self, work):
+        if work["action"] not in ("upload", "compile"):
+            return
+        key = work["case"]["id"] if work["scope"] == "case" else work["scope"]
+        self.ended.pop(key, None)
+        if work["event"] == "failed" or work.get("rejected"):
+            self.ended[key] = {"id": work["run"], **{k: work.get(k) for k in ("event", "total", "rejected", "reason")}}
 
     def execute(self, session, payload, work, desk=None):
         started = time.monotonic()
@@ -852,16 +940,19 @@ class KnowledgeService:
                         work["event"] = "finalizing" if "wiki:finalize" in (message.get("wiki_tasks") or {}) else event
                         if event == "uploaded":
                             work.update(part=message.get("part"), parts=message.get("parts"))
-                        if event == "chunks":
+                        work["waiting"] = message.get("waiting") is True
+                        if event in ("chunks", "skipped"):
                             work["finished"] += 1
                             work.update(part=None, parts=None)
                         if "calls" in message:
                             work["calls"] = message["calls"].get("wiki")
                         if event == "failed":
                             work["reason"] = message.get("code")
+                            self.left_out(work, message)
                             # Exception messages and engine output may quote paths or originals.
                             self.record("worker_error", kind=message.get("reason"), stage=message.get("stage"),
-                                        reason_code=message.get("code"), requests=message.get("requests"),
+                                        reason_code=message.get("code"), answer=message.get("answer"),
+                                        requests=message.get("requests"),
                                         harness=message.get("harness"))
                 if proc.wait() or not result:
                     raise RuntimeError("Child failed")
@@ -880,6 +971,7 @@ class KnowledgeService:
                     library.activate(workspace, payload["base"], result["head"])
                     work["event"] = "published"
                     work["mode"] = result.get("mode")
+                    self.left_out(work, result)
                     if "change" in result:
                         work["change"] = result["change"]
                     self.record("published", action=payload["action"], scope=payload["scope"],
@@ -909,6 +1001,8 @@ class KnowledgeService:
                         work["cleanup"] = cleanup
                 work.pop("process", None)
                 work["busy"] = False
+                if work is self.task:  # not of a case that was deleted meanwhile
+                    self.keep_ending(work)
                 self.release()
                 work["elapsed"] = round(time.monotonic() - started, 1)
 
@@ -919,6 +1013,7 @@ class KnowledgeService:
             version = self.revision(body)
             root = self.root
             scope = self.active["scope"]
+            self._display_files(version)
             if not version["head"] or not body.get("page_binding"):
                 raise HTTPException(409, "来源已变化。")
             docs = _ask_documents(root, version["head"])
@@ -955,6 +1050,8 @@ class KnowledgeService:
                         result["position"] = point
             except (OSError, ValueError, TypeError, KeyError, IndexError):
                 raise HTTPException(409, SOURCE_UNAVAILABLE) from None
+            if _ask_documents(root, version["head"]) != docs or materials.lost(folder, [item]):
+                raise HTTPException(409, SOURCE_UNAVAILABLE)
             if (self.current(body["session"]) != version or self.root != root
                     or body["page_binding"] != self.active["page_binding"]):
                 raise _expired()
@@ -1112,7 +1209,9 @@ class KnowledgeService:
             entry = self.active["request"]
             self.staging.clear()
         try:
-            result = intake.inspect(root, before, view["documents"], documents)
+            gone = materials.lost(root / before["head"], view["documents"]) if before["head"] else set()
+            known = [{**d, "unavailable": True} if d["id"] in gone else d for d in view["documents"]]
+            result = intake.inspect(root, before, known, documents)
             with self.lock:
                 if self.root != root or self.current(session) != before or self.active["request"] != entry:
                     raise HTTPException(409, "知识库已切换，请重新选择文档。")
@@ -1124,6 +1223,25 @@ class KnowledgeService:
             raise HTTPException(409, "未能完成文件检查，请尝试分批添加。")
         finally:
             self.scan_lock.release()
+
+    def supply(self, case, session, seq, ident, document):
+        """Take the missing or damaged original of one document again. Only the very same file is accepted."""
+        with self.lock:
+            version, view = self.checked({"case": case, "session": session, "seq": seq})
+            if self.task["busy"]:
+                raise HTTPException(409, "请等待当前任务完成。")
+            doc = next((d for d in view["documents"] if d["id"] == ident), None)
+            if not doc:
+                raise HTTPException(404, "本版本没有这份原文。")
+            data = document.file.read(doc["bytes"] + 1)
+            if hashlib.sha256(data).hexdigest() != doc["sha256"]:
+                raise HTTPException(400, f"这份文件与导入《{doc['name']}》时的原件不一致，未作改动。请选择当初导入的同一份文件。")
+            try:
+                library.supply(self.root, version, doc["sha256"], data)
+            except (OSError, ValueError):
+                raise HTTPException(409, "原件未能写回，请检查可用空间和目录。") from None
+            self.record("source_supplied", source=doc["sha256"], seq=version["sequence"])
+            return {"manifest": self.manifest(version)}
 
     def discard_plan(self, body):
         with self.lock:
@@ -1179,8 +1297,19 @@ class KnowledgeService:
             raise
 
     def _home_binding(self, desk, key, scope, version):
-        return _seal(self.home_key, key, desk["case"], desk["token"], scope,
+        token = desk["asked"].get(key, {}).get("home_token", desk["token"])
+        return _seal(self.home_key, key, desk["case"], token, scope,
                      version["head"], version["sequence"])
+
+    def _confirm_answer(self, desk, key, scope, version, task):
+        workspace = self._library(desk, scope)
+        documents = _ask_documents(workspace, version["head"])
+        ids = set(task["answer"]["ids"])
+        if (_seal(self.home_key, documents) != task["home_sources"]
+                or materials.lost(workspace / version["head"], (d for d in documents if d["id"] in ids))):
+            raise HTTPException(409, SOURCE_UNAVAILABLE)
+        if self._version(desk, scope) != version or desk["asked"].get(key) is not task:
+            raise HTTPException(409, STALE_QUESTION)
 
     def _home(self, body):
         with self.lock:
@@ -1203,6 +1332,10 @@ class KnowledgeService:
             version = self._version(desk, scope)
             binding = self._home_binding(desk, key, scope, version)
             if op == "catalog":
+                # 主页收到答复后还会用原题号核对一次目录，期间原件可能已被替换。
+                task = desk["asked"].get(key)
+                if task and task.get("delivered") == binding:
+                    self._confirm_answer(desk, key, scope, version, task)
                 return {"enabled": True, "case_key": body["case_key"], "nine": self.nine(),
                         "binding": binding}
             waiting = desk["waiting"].pop(key, None)
@@ -1276,9 +1409,10 @@ class KnowledgeService:
                                                   ref.get("position"))
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 raise HTTPException(409, SOURCE_UNAVAILABLE) from None
-            if (self._version(desk, scope) != version or desk["asked"].get(key) is not task
-                    or self._home_binding(desk, key, scope, version) != binding):
+            self._confirm_answer(desk, key, scope, version, task)
+            if self._home_binding(desk, key, scope, version) != binding:
                 raise HTTPException(409, STALE_QUESTION)
+            task["delivered"] = binding
             self.record("home_return", seq=version["sequence"], model=answer["model"], sources=len(references),
                         scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],
                         positioned=len(answer["positions"]))

@@ -414,6 +414,20 @@ def test_time_order_sorts_by_first_leg_and_flags_chronological_continuity(client
     results = run(client, case, algorithms=["paths"], path_src="共同", path_dst="Z", path_order="time")
     assert results["paths"]["order"] == "time"
     assert results["paths"]["paths"][0]["continuous"] is True
+
+@pytest.mark.parametrize("order", ["amount", "time"])
+def test_a_path_that_runs_backwards_is_told_apart_in_either_order(client, database, make_case, order):
+    case = make_case("Synthetic backward path")
+    insert_flow(database, case, "X", "Y", "1.00", minute=1, payer_name="共同")
+    insert_flow(database, case, "Y", "Z", "1.00", minute=2)
+    insert_flow(database, case, "W", "V", "5.00", minute=5, payer_name="共同")
+    insert_flow(database, case, "V", "Z", "5.00", minute=0)
+    params = {"algorithms": ["paths"], "path_src": "共同", "path_dst": "Z", "path_order": order}
+    text = client.post("/api/analysis/report", json={"case_id": case, "params": params}).text
+    assert "2026-01-01 10:05:00 → 2026-01-01 10:00:00（时序不连续）" in text
+    assert "2026-01-01 10:01:00 → 2026-01-01 10:02:00（时序连续）" in text
+    assert "找到 2 条同币种资金路径（时序连续 1 条、时序不连续 1 条）" in text
+
 def test_cycle_needs_a_start_account_where_every_hop_follows_in_time(client, database, make_case):
     """闭环必须能按时间走完：存在某个起点，使每一跳都不早于上一跳。"""
     # 从 B 起算 10:03 → 10:05 → 10:06 递增；从 A 起算 10:06 → 10:03 是倒流。
@@ -626,8 +640,9 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     rows = [transaction(own) for own in ('SYN-A', 'SYN-B')]
     if not confirmed:
         rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]
-        for row in rows:
-            row["交易流水号"] = "SYN-SHARED-001"
+        # Each bank's own number: one number in both books would prove the transfer (contract v44).
+        for number, row in enumerate(rows, 1):
+            row["交易流水号"] = f"SYN-LOCAL-00{number}"
     accepted(client, case, [('observed-pair.csv', csv_rows(rows))], scope_bank=None)
     original = database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case])
     ids = [str(row['id']) for row in original]
@@ -664,7 +679,7 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     assert '1 笔' in overview and 'CNY 100.00' in overview and '待核' not in overview
     assert '200.00' not in overview
     assert database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case]) == original
-    extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION','跨账簿事件参考号':'SYN-NEW-EVENT','交易金额':'3.00'})
+    extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION1','跨账簿事件参考号':'SYN-NEW-EVENT1','交易金额':'3.00'})
     accepted(client, case, [('new-observation.csv', csv_rows([extra]))], scope_bank=None)
     for endpoint in ('run','report'):
         stale = client.post('/api/analysis/' + endpoint, json={'case_id':case,'params':params,'expected_revision':result['analysis_revision']})

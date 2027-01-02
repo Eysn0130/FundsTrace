@@ -4,13 +4,15 @@ import datetime
 import decimal
 import json
 import os
+import re
 import sys
 import threading
-from contextlib import ExitStack, contextmanager
+import time
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 
 import duckdb
 
-from . import duckdb_engine, write_resources
+from . import disk_space, duckdb_engine, foreground, write_resources
 from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -60,12 +62,22 @@ class _WritersLock:
     def acquire(self, blocking=True, timeout=-1):
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
-        elif _read_admission._is_owned() and not self._inner._is_owned():
+        elif (_read_admission._is_owned() or _brief_admission._is_owned()) and not self._inner._is_owned():
             _violation("writers_lock_after_read_admission")
         return self._take(blocking, timeout)
 
     def _take(self, blocking, timeout):
-        if acquired := self._inner.acquire(blocking, timeout):
+        acquired = self._inner.acquire(blocking=False)
+        if not acquired and blocking:
+            with foreground.waiting():
+                if timeout != -1 or foreground.patient():
+                    acquired = self._inner.acquire(timeout=timeout)
+                else:  # A request does not wait for background work that holds the lock for minutes (``pages_beside``).
+                    since = time.monotonic()
+                    while not (acquired := self._inner.acquire(timeout=0.1)):
+                        since = foreground.waited(self.owner, since)
+        if acquired:
+            foreground.begun()
             if self.owner == threading.get_ident():
                 self._depth += 1
             else:
@@ -123,6 +135,79 @@ _transaction_state = threading.local()
 _read_state = threading.local()
 _read_ready = None
 _read_admission = threading.RLock()
+# Readers of a few rows (``brief_snapshot``). Taken after read admission and held for milliseconds.
+_brief_admission = threading.RLock()
+
+
+@contextmanager
+def _between_readers():
+    """No private reader is open within the block: settings of the shared instance change here."""
+    with _read_admission, _brief_admission:
+        yield
+
+
+@contextmanager
+def _lock_between_readers():
+    """The writers' lock and no private reader open: gives the connection, for settings of the shared instance.
+
+    A read may last minutes. The one open now is waited for without the writers' lock, so that whoever changes no such
+    setting reads and writes meanwhile. Only once: if another writer has the lock then, this one waits for its turn and
+    for the readers with the lock in hand, or a steady run of pages and writes would keep it away. A caller that holds
+    the lock already waits with it."""
+    waits = not _lock._is_owned()
+    with ExitStack() as held:
+        held.enter_context(_lock)
+        con()  # Opened before the admission, which its own rebuilds take.
+        if waits and _read_admission.acquire(blocking=False):
+            held.callback(_read_admission.release)
+        elif waits:
+            held.pop_all().close()
+            with _read_admission:
+                # The lock comes before the admission: here it is only tried, never waited for.
+                if _lock._take(False, -1):
+                    held.callback(_lock.release)
+                    held.enter_context(_read_admission)
+            if not _lock._is_owned():
+                held.enter_context(_lock)
+        with _between_readers():
+            yield con()
+
+
+_resting_policy = None  # (connection, disabled optimizers, threads) to put back, while an import's are in force
+
+
+def _rest():
+    """Put the settings back that an import changed. Called under the writers' lock, between the readers."""
+    global _resting_policy
+    if _resting_policy is not None and _resting_policy[0] is _con:
+        c, (_, optimizers, threads) = con(), _resting_policy
+        c.execute("set disabled_optimizers=?", [optimizers])
+        if c.execute("select current_setting('threads')").fetchone()[0] != threads:
+            c.execute("set threads=?", [threads])
+    _resting_policy = None
+
+
+def _rest_now():
+    """``_rest`` where no page is open: the holder of the writers' lock does not wait for one."""
+    if _read_admission.acquire(blocking=False):
+        try:
+            with _brief_admission:
+                _rest()
+        finally:
+            _read_admission.release()
+
+
+def _rest_later():
+    """``_rest`` once the open page has ended, where ``_rest_now`` could not. Writers go on meanwhile; an import among
+    them runs under its own settings and puts back the same ones. If that import has its turn first, this one, already
+    committed, returns after it."""
+    if _resting_policy is not None:
+        try:
+            with _lock_between_readers():
+                _rest()
+        except RuntimeError:
+            if not _closed:  # The settings ended with the database.
+                raise
 
 
 def _connect(path):
@@ -175,8 +260,20 @@ def after_db_scope(callback, *args):
         callback(*args)
 
 
+def brief_snapshot():
+    """A read snapshot that does not wait for the pages' reads, which take turns and may each last seconds.
+
+    Only for a few rows of small tables (the list of cases): it is outside the budget the turns keep."""
+    return read_snapshot(_brief_admission)
+
+
+def brief_reading():
+    """The caller's own reading (a snapshot, or the writers' lock with what it wrote so far), otherwise a brief snapshot."""
+    return nullcontext() if in_read_snapshot() or _lock._is_owned() else brief_snapshot()
+
+
 @contextmanager
-def read_snapshot():
+def read_snapshot(admission=None):
     """One request-owned committed reader, or the complete old locked path.
 
     Only unsupported READ ONLY syntax falls back. No writable private
@@ -190,7 +287,7 @@ def read_snapshot():
         ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
         raise RuntimeError("Database initialization has not completed")
-    with ExitStack() as after, _read_admission:
+    with ExitStack() as after, admission or _read_admission:
         if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
             raise RuntimeError("Database binding changed while entering a read snapshot")
         reader = _connect(ready[1])
@@ -231,6 +328,11 @@ def snapshot_table(name, sql, params=None):
         raise RuntimeError("Only one SELECT is allowed in a read snapshot")
     reader.execute(f'create temp table "{name}" as ' + sql, params or [])
     _read_state.tables[name] = (sql, list(params or []))
+
+
+def snapshot_macro(signature, sql):
+    """A table macro of this private read snapshot, found before the database's macro of the same name (``case_book``)."""
+    _read_state.connection.execute(f"create temp macro {signature} as table " + sql)
 
 
 def snapshot_tables():
@@ -302,6 +404,11 @@ def headroom_bytes(current, *, used=0, growth=None):
     return max(current, min(share, HEADROOM_CAP, reachable))
 
 
+def headroom_offer():
+    """The budget a long write that has the local models make way would get now, without borrowing it."""
+    return headroom_bytes(_memory_limit or _engine_memory or 0, used=0, growth=_write_growth())
+
+
 def _limit_text(c):
     return c.execute("select current_setting('memory_limit')").fetchone()[0]
 
@@ -334,12 +441,30 @@ _headroom_thread = None
 # A context factory that releases other local memory for one long write
 # (the local models: model_runtime.hold_for_write); it yields True once released.
 _memory_relief = None
+# On a computer too small for all the models at once a write that passes ``GIVE_WAY`` asks also with memory to spare
+# when it starts: a model that started meanwhile would take that memory from it (upgrade_reread.models_give_way).
+_relief_always = False
+GIVE_WAY = "give_way"
 
 
-def set_memory_relief(factory):
-    """Install (or clear, with None) the release for long writes short of memory."""
-    global _memory_relief
-    _memory_relief = factory
+def set_memory_relief(factory, *, always=False):
+    """Install (or clear, with None) the release for long writes short of memory, or for every large one (``always``: a small computer)."""
+    global _memory_relief, _relief_always
+    _memory_relief, _relief_always = factory, always
+
+
+@contextmanager
+def models_away(reason: str):
+    """On a small computer, keep the local models stopped for a long step that is no write (reading a large original);
+    nested in or around ``memory_headroom`` it asks nothing more. Elsewhere, or when the release fails, nothing."""
+    with ExitStack() as relief:
+        if _relief_always and _memory_relief is not None:
+            try:
+                relief.enter_context(_memory_relief())
+            except Exception as error:  # noqa: BLE001 - the step goes on beside the models, as it did before
+                from . import diagnostics
+                diagnostics.record("memory_relief_failed", error=error, code=reason)
+        yield
 
 
 @contextmanager
@@ -366,8 +491,8 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
     global _active_headroom, _headroom_text
     _require_writable()
     relief = ExitStack()
-    # A large write (``relieve``) short of the full loan asks the local models
-    # to make way first, held until it ends. Asked before taking the lock where
+    # A large write (``relieve``) short of the full loan, or one that passes
+    # ``GIVE_WAY``, asks the local models to make way first, held until it ends. Asked before taking the lock where
     # the caller does not hold it already: stopping the models can take seconds
     # (at most 5 for each process, model_runtime.hold_for_write), and readers
     # are not kept waiting for it. Ordinary writes never ask: the background
@@ -377,8 +502,8 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
     if (relieve and _memory_relief is not None and _headroom_thread != threading.get_ident()
             and not getattr(_transaction_state, "depth", 0)):
         resting = _memory_limit or 0
-        if (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
-                < headroom_bytes(resting, used=resting, growth=HEADROOM_CAP)):
+        if relieve == GIVE_WAY or (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
+                              < headroom_bytes(resting, used=resting, growth=HEADROOM_CAP)):
             try:
                 relief.enter_context(_memory_relief())
             except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
@@ -423,41 +548,45 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
 def _headroom(reason, *, wait=True):
     """memory_headroom's loan, under the loans lock; see there."""
     global _active_headroom, _headroom_text, _headroom_thread
-    with _lock:
-        c = con()
-        admitted = _read_admission.acquire(timeout=-1 if wait is True else float(wait))
+    with ExitStack() as held:
+        if wait is True:
+            c, admitted = held.enter_context(_lock_between_readers()), True
+        else:
+            held.enter_context(_lock)
+            c, admitted = con(), _read_admission.acquire(timeout=float(wait))
+            if admitted:
+                held.callback(_read_admission.release)
         if admitted:
-            try:
-                text = _limit_text(c)
-                previous = _current_limit(c)
-                if _memory_text is not None and text == _headroom_text:
-                    # A previous reset failed: put back the budget from before first. While the
-                    # engine still refuses, nothing is raised further and nothing is reset after.
-                    try:
+            text = _limit_text(c)
+            previous = _current_limit(c)
+            if _memory_text is not None and text == _headroom_text:
+                # A previous reset failed: put back the budget from before first. While the
+                # engine still refuses, nothing is raised further and nothing is reset after.
+                try:
+                    with _brief_admission:
                         _set_memory_limit(c, previous)
-                        _headroom_text = None
-                        text = _limit_text(c)
-                    except Exception as error:  # noqa: BLE001 - retried by the next loan
-                        from . import diagnostics
-                        diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
-                if _headroom_text is not None and text == _headroom_text:
-                    target = previous = memory_bytes(text)
-                    workers = 1
-                else:
-                    growth = _write_growth()
-                    used = 0
-                    if growth and previous >= 1024**3:
-                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-                    target = headroom_bytes(previous, used=used, growth=growth)
-                    # Allow one worker per spare 512 MiB, bounded by both actual
-                    # physical headroom and the unoccupied part of the DuckDB budget.
-                    workers = max(1, min(growth, target - used) // (512 * 1024**2))
-                    if target != previous:
+                    _headroom_text = None
+                    text = _limit_text(c)
+                except Exception as error:  # noqa: BLE001 - retried by the next loan
+                    from . import diagnostics
+                    diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+            if _headroom_text is not None and text == _headroom_text:
+                target = previous = memory_bytes(text)
+                workers = 1
+            else:
+                growth = _write_growth()
+                used = 0
+                if growth and previous >= 1024**3:
+                    used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+                target = headroom_bytes(previous, used=used, growth=growth)
+                # Allow one worker per spare 512 MiB, bounded by both actual
+                # physical headroom and the unoccupied part of the DuckDB budget.
+                workers = max(1, min(growth, target - used) // (512 * 1024**2))
+                if target != previous:
+                    with _brief_admission:
                         c.execute(f"set memory_limit='{int(target)}B'")
-                # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
-                _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
-            finally:
-                _read_admission.release()
+            # Set before a snapshot can open: a page beside this write reads it (analysis_snapshot.beside_writes).
+            _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
     if not admitted:
         yield None
         return
@@ -468,8 +597,7 @@ def _headroom(reason, *, wait=True):
         if target != previous:
             raised_text = None
             try:
-                with _lock, _read_admission:
-                    c = con()
+                with _lock_between_readers() as c:
                     raised_text = _limit_text(c)
                     _set_memory_limit(c, previous)
                     _headroom_text = None
@@ -503,35 +631,101 @@ def import_transaction(*, single_thread=False):
     transaction (when SET itself is no longer allowed).
     """
     _require_writable()
-    with _lock:
-        if getattr(_transaction_state, "depth", 0):
-            # An enclosing operation owns both its transaction and query policy.
-            with transaction() as c:
-                yield c
-            return
-        c = con()
-        workers = 1 if single_thread else 4
-        if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
-            workers = min(workers, _active_headroom[1])
-            if workers > 1:
-                workers = min(workers, write_resources.idle_cpus())
+    if getattr(_transaction_state, "depth", 0):
+        # An enclosing operation owns both its transaction and query policy.
+        with transaction() as c:
+            yield c
+        return
+    global _resting_policy
+    with ExitStack() as after, ExitStack() as held:
         # Both settings are global to the instance. Mutate them only between
         # complete private-reader lifetimes, not during optimization.
-        with _read_admission:
-            previous, threads = c.execute(
+        with _lock_between_readers() as c:
+            held.enter_context(_lock)
+            workers = 1 if single_thread else 4
+            if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
+                workers = min(workers, _active_headroom[1])
+                if workers > 1:
+                    workers = min(workers, write_resources.idle_cpus())
+            current = _con.execute(  # Not through ``as_written``, whose order would be taken for the resting one.
                 "select current_setting('disabled_optimizers'),current_setting('threads')").fetchone()
-            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(previous, "join_order", "build_side_probe_side")])
-        try:
-            if threads > workers:
-                with _read_admission:
-                    c.execute("set threads=?", [workers])
-            with transaction() as c:
-                yield c
-        finally:
-            with _read_admission:
-                c.execute("set disabled_optimizers=?", [previous])
-                if threads > workers:
-                    c.execute("set threads=?", [threads])
+            # Those of an import that still waits for a page to put them back are not the ones to go back to.
+            if _resting_policy is None or _resting_policy[0] is not _con:
+                _resting_policy = (_con, *current)
+            _, optimizers, threads = _resting_policy
+            after.callback(_rest_later)
+            held.callback(_rest_now)
+            c.execute("set disabled_optimizers=?", [duckdb_engine.policy(optimizers, "join_order", "build_side_probe_side")])
+            if min(threads, workers) != current[1]:
+                c.execute("set threads=?", [min(threads, workers)])
+        with transaction() as c:
+            yield c
+
+
+def case_transaction(case_id):
+    """The transaction of an operation that may rebuild a whole case's projections (mirror_pairs.rebuild).
+
+    On four threads, and with the join order left to the planner, the joins behind
+    ``case_effective_flows`` build the case's rows several times over: a case of 1.5 million
+    records needs more than 2 GiB for one statement, and about 0.7 GiB as an import runs it.
+    A case too large for the budget in force therefore runs as an import does; any other keeps
+    the interactive policy. Entered inside the headroom the operation borrows (``case_headroom``).
+    """
+    if getattr(_transaction_state, "depth", 0) or in_read_snapshot():
+        return transaction()
+    from .services.upgrade_reread import serial_write
+    with _lock:
+        limit = _active_headroom[0] if _active_headroom is not None else _current_limit(con())
+    return import_transaction(single_thread=True) if serial_write(case_id, limit) else transaction()
+
+
+@contextmanager
+def as_written(case_id):
+    """Every query of this thread within the block joins in the order it is written, where the case is too large for
+    the budget in force (``case_transaction``): what compares a file with its case, before or while it is written.
+
+    Left to the planner, one join of a case of few large files holds every record's details in memory. The setting is
+    the instance's, and a page of such a case read in the written order may hold them as well: it is therefore in force
+    for one query at a time, with no page open (``_AsWritten``)."""
+    from .services.upgrade_reread import serial_write
+    outer = getattr(_transaction_state, "as_written", None)
+    if outer is None and not in_read_snapshot():
+        with _lock:
+            con()
+            connection = _con
+            # Under an import's settings every statement joins as written already, and no page is waited for.
+            if ("join_order" not in connection.execute("select current_setting('disabled_optimizers')").fetchone()[0]
+                    and serial_write(case_id, _current_limit(connection))):
+                _transaction_state.as_written = _AsWritten(connection)
+    try:
+        yield
+    finally:
+        _transaction_state.as_written = outer
+
+
+class _AsWritten:
+    """The shared connection, for a thread within ``as_written``. A page that opens during a query waits for it.
+    A data frame named in a statement is not found through it: it is looked up in the frame that calls the engine."""
+
+    _QUERY = re.compile(r"\s*(?:select|with|explain)\b", re.I)
+
+    def __init__(self, connection):
+        self._shared = connection
+
+    def __getattr__(self, name):
+        return getattr(self._shared, name)
+
+    def execute(self, sql, *parameters):
+        if not self._QUERY.match(sql):
+            return self._shared.execute(sql, *parameters)
+        # The setting goes through a connection of its own: a query that fails aborts the transaction of the shared one.
+        with _between_readers(), self._shared.cursor() as beside:
+            found = beside.execute("select current_setting('disabled_optimizers')").fetchone()[0]
+            beside.execute("set disabled_optimizers=?", [duckdb_engine.policy(found, "join_order", "build_side_probe_side")])
+            try:
+                return self._shared.execute(sql, *parameters)
+            finally:
+                beside.execute("set disabled_optimizers=?", [found])
 
 
 @contextmanager
@@ -547,7 +741,7 @@ def single_thread_transaction():
         if getattr(_transaction_state, "depth", 0):
             raise RuntimeError("thread count is set outside a transaction")
         c = con()
-        with _read_admission:
+        with _between_readers():
             threads = c.execute("select current_setting('threads')").fetchone()[0]
             if threads > 1:
                 c.execute("set threads=1")
@@ -556,8 +750,25 @@ def single_thread_transaction():
                 yield c
         finally:
             if threads > 1:
-                with _read_admission:
+                with _between_readers():
                     c.execute("set threads=?", [threads])
+
+
+def _rollback(connection):
+    """End the open transaction, also while ``interrupt`` ends this thread's statements: a rollback it
+    ends leaves the transaction aborted on the shared connection, and every later statement of any
+    thread would fail."""
+    interrupted = False
+    while True:
+        try:
+            connection.execute("rollback")
+            return
+        except duckdb.InterruptException:
+            interrupted = True
+        except duckdb.TransactionException:
+            if interrupted:
+                return  # The one that was ended had already rolled back.
+            raise
 
 
 @contextmanager
@@ -574,7 +785,13 @@ def transaction():
         state = _transaction_state
         outermost = getattr(state, "depth", 0) == 0
         if outermost:
-            c.execute("begin transaction")
+            try:
+                c.execute("begin transaction")
+            except duckdb.InterruptException:
+                # Ended after it began, or before: either way nothing stays open.
+                with suppress(duckdb.TransactionException):
+                    _rollback(c)
+                raise
             state.after = after
             state.rollback_only = False
         state.depth = getattr(state, "depth", 0) + 1
@@ -590,7 +807,7 @@ def transaction():
             if outermost:
                 try:
                     if state.rollback_only:
-                        c.execute("rollback")
+                        _rollback(c)
                         if not body_failed:
                             raise TransactionRollbackError(
                                 "Transaction is rollback-only because a nested operation failed"
@@ -599,10 +816,8 @@ def transaction():
                         try:
                             c.execute("commit")
                         except BaseException:
-                            try:
-                                c.execute("rollback")
-                            except Exception:
-                                pass
+                            with suppress(Exception):
+                                _rollback(c)
                             raise
                 finally:
                     state.rollback_only = False
@@ -631,23 +846,37 @@ def canvases_beside():
 
 
 def canvas_write(operation, size=0):
-    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``,
-    by ``size`` characters.
+    """``operation(connection)`` in one transaction. It may read ``cases`` and ``canvases`` and write ``canvases``
+    or ``canvas_drafts``, by ``size`` characters.
 
     Saving a canvas needs a few rows of its own, and waited minutes while an import of a large case held the
     writers' lock. While the holder says so (``canvases_beside``) it runs on a connection of its own instead:
     nobody else can write then, a case or canvas cannot be deleted, and the two transactions share no row.
     Once what was saved beside the holder reaches ``CANVASES_BESIDE``, or memory is short, it waits as before.
     """
-    global _canvases_beside
     _require_writable()
     if getattr(_transaction_state, "depth", 0):
         with transaction() as connection:
             return operation(connection)
-    beside = True
+    with foreground.waiting():
+        taken, result = _canvas_beside(operation, size)
+    if not taken:
+        return result
+    try:
+        with transaction() as connection:
+            return operation(connection)
+    finally:
+        _lock.release()
+
+
+def _canvas_beside(operation, size):
+    """(False, the result) once saved beside the holder of the writers' lock, or (True, None) holding that lock."""
+    global _canvases_beside
+    beside, since = True, time.monotonic()
     while not _lock.acquire(timeout=0.1 if beside else -1):
         with _canvas_gate:
             if _canvases_beside <= size:
+                since = foreground.waited(_lock.owner, since)
                 continue
             connection = _connect(DB_PATH)
             try:
@@ -655,16 +884,12 @@ def canvas_write(operation, size=0):
                 result = operation(connection)
                 _canvases_beside -= size
                 connection.execute("commit")
-                return result
+                return False, result
             except (duckdb.OutOfMemoryException, duckdb.TransactionException):
                 beside = False  # Rolled back. A commit short of memory is a TransactionException.
             finally:
                 connection.close()  # An open transaction is rolled back.
-    try:
-        with transaction() as connection:
-            return operation(connection)
-    finally:
-        _lock.release()
+    return True, None
 
 
 SCHEMA = """
@@ -755,6 +980,18 @@ create table if not exists focus_nodes (
     primary key (case_id, account)
 );
 
+-- What the user made on a canvas since it was last saved under its name. The default canvas (0) has no name and keeps
+-- all of it here. ``revision`` is renewed with every write and every named save, so that a page that read an earlier
+-- one cannot write over it. ``draft`` is null once the named save holds the work.
+create table if not exists canvas_drafts (
+    case_id integer not null,
+    canvas_id bigint not null,
+    draft varchar,
+    revision varchar not null,
+    updated_at timestamp default current_timestamp,
+    primary key (case_id, canvas_id)
+);
+
 -- A traced step the rule could not decide (F31): the anchor's dot on that canvas.
 create table if not exists trace_pending (
     case_id integer not null,
@@ -826,6 +1063,7 @@ alter table trace_requests add column if not exists review_nonce varchar;
 -- review opened at the anchor, both bound to their original rows (or their
 -- content, without one). It precedes the rule. When a chosen record is gone
 -- or no longer that row, the judgment sleeps, visibly, until judged again.
+-- One that names its own anchor says that no record of the case shows it.
 create table if not exists trace_judgments (
     case_id integer not null,
     anchor_id bigint not null,
@@ -836,6 +1074,15 @@ create table if not exists trace_judgments (
     judged_at timestamp not null,
     state varchar not null default 'active',
     primary key (case_id, anchor_id, direction, chosen_id)
+);
+
+-- That a sentence of an original names the other party was judged, and the user took it back or answered the step
+-- otherwise: the place in the cell and the original row, so that it is written on no canvas and after no new reading.
+create table if not exists trace_party_refusals (
+    case_id integer not null,
+    cell varchar not null,
+    identity varchar not null,
+    primary key (case_id, cell, identity)
 );
 
 -- The original-row check of a record's counterparty, written back to the
@@ -984,6 +1231,26 @@ create table if not exists mirror_pairs (
     peer_id bigint not null, rule varchar not null,
     primary key (case_id,flow_id)
 );
+-- Records folded by count alone (rule mutual_group): as many payments as receipts, which is whose unknown.
+-- Derived with mirror_pairs, never packaged.
+create table if not exists mirror_fold_groups (
+    case_id integer not null, flow_id bigint not null, group_key varchar not null,
+    primary key (case_id, flow_id)
+);
+-- Two records that may be one payment written unlike in two books (mirror_unequal) while at least one of them stands in
+-- another open question, so that this one is not asked yet. Derived with mirror_pairs, never packaged.
+create table if not exists mirror_waiting (
+    case_id integer not null, payer_id bigint not null, payee_id bigint not null,
+    primary key (case_id, payer_id, payee_id)
+);
+-- One payment two books write in unlike amounts, answered "one payment": the payment's row (side payer) counts only
+-- what no receipt (side payee) of its unit in the selection covers. ``single``: what is left (a printed fee, the other
+-- currency) is no payment of its own. ``named``: the row names the account that got the receipts, which did not get what
+-- is left. Derived with mirror_pairs, never packaged. A payment is named by the record kept for it.
+create table if not exists covered_payments (
+    case_id integer not null, flow_id bigint not null, unit varchar not null, side varchar not null, single boolean not null,
+    named boolean not null, primary key (case_id, flow_id)
+);
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );
@@ -1016,8 +1283,19 @@ create table if not exists account_partial_matches (
     case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
     primary key (case_id, flow_id, raw, account)
 );
+-- The account one record's counterparty card is read as, on that record alone, where the other ledger's row proves
+-- them one transfer (mirror_cards), and the rows that may be one transfer but wait. alone: each other's only one.
+-- Derived with mirror_pairs, never packaged.
+create table if not exists mirror_card_ends (
+    case_id integer not null, flow_id bigint not null, role varchar not null, account varchar not null,
+    basis varchar not null, primary key (case_id, flow_id, role)
+);
+create table if not exists mirror_card_doubts (
+    case_id integer not null, flow_id bigint not null, peer_id bigint not null, account varchar not null,
+    alone boolean not null, primary key (case_id, flow_id, peer_id)
+);
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v2). Each member is read as the ledger key of its class and
+-- ledger-identity-v5). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -1054,7 +1332,8 @@ alter table ledger_leg_folds add column if not exists beside bigint;
 -- (standing_ledger_identities, standing_ledger_leg_folds), and print is the digest
 -- of those records that tells (account_identity._print). A write that touches
 -- none leaves them standing with recheck 'pending' until the read, or the
--- reason ('memory', 'failed') that read did not complete.
+-- reason ('memory', 'failed') that read did not complete ('memory@<bytes>': the
+-- budget it ran under).
 create table if not exists ledger_identity_state (
     case_id integer primary key, policy varchar not null
 );
@@ -1125,6 +1404,9 @@ create table if not exists same_side_groups (
 );
 -- An oversized group stores no pairs: ``settled`` when every pair is judged.
 alter table same_side_groups add column if not exists settled boolean default false;
+-- Optional, derived compatibility information for the monetary lower bound.
+-- Earlier writers omit it. A missing value always uses the source calculation.
+alter table same_side_groups add column if not exists amount_links varchar;
 create table if not exists same_side_group_members (
     case_id integer not null, group_key varchar not null, flow_id bigint not null,
     primary key (case_id, flow_id)
@@ -1134,8 +1416,40 @@ create table if not exists same_side_group_pairs (
     relation varchar not null, judged varchar,
     primary key (case_id, left_id, right_id)
 );
+-- Reversals whose original is in another file (case_reversals.py), derived on every import and withdrawal.
+create table if not exists case_reversals (
+    -- A row whose way is still asked may have no flow, so source_id and record_no name it.
+    case_id integer not null, source_id varchar not null, record_no bigint not null, flow_id bigint,
+    role varchar not null, paired boolean not null, partner_source varchar not null, partner_record bigint not null,
+    primary key (case_id, source_id, record_no)
+);
 create table if not exists same_side_folds (
     case_id integer not null, flow_id bigint not null, kept_id bigint not null,
+    primary key (case_id, flow_id)
+);
+-- Of the folds above the records that stand for their payment in the ledger of their own account: its kept record is
+-- another account's (two accounts whose book one table prints twice), so a reader of one ledger goes by these.
+create table if not exists same_side_own_prints (
+    case_id integer not null, flow_id bigint not null,
+    primary key (case_id, flow_id)
+);
+-- Payments two prints write a day apart: the record of the day shown, one of the other day, and what told (posting_days.py).
+create table if not exists posting_days (
+    case_id integer not null, flow_id bigint not null, other_id bigint not null, why varchar not null,
+    primary key (case_id, flow_id)
+);
+-- Rows whose original states no currency, and the currency it probably is (assumed_currency.py): what they are compared in,
+-- settled where a row that states it counts them, file names the original that asks whether the row is in it.
+create table if not exists assumed_currencies (
+    case_id integer not null, flow_id bigint not null, currency varchar not null,
+    compared boolean not null, settled boolean not null, file varchar,
+    primary key (case_id, flow_id)
+);
+-- Such rows that another account's book states, or may state, as one payment in a foreign currency: they show that one,
+-- ``joined`` where the two are counted once, else while the question between the two books is open. ``told``: the user
+-- said the currency of the rows of their file.
+create table if not exists lent_currencies (
+    case_id integer not null, flow_id bigint not null, currency varchar not null, joined boolean not null, told boolean not null,
     primary key (case_id, flow_id)
 );
 -- Same-side decisions are case facts: append-only, packaged (format 9). Each
@@ -1194,6 +1508,12 @@ create table if not exists resolved_endpoints (
 );
 create table if not exists resolution_projection_versions (
     case_id integer primary key, card_version varchar not null
+);
+-- Every number judged to be a card or a subaccount, once for the case (evidence_resolution): one row names
+-- its node, several are the accounts it may be of, itself included.
+create table if not exists card_accounts (
+    case_id integer not null, card varchar not null, account varchar not null,
+    primary key (case_id, card, account)
 );
 create table if not exists resolution_subject_aliases (
     case_id integer not null, raw_account varchar not null, account varchar not null,
@@ -1375,6 +1695,11 @@ def _migrate(c):
         c.execute("drop table tracked_flows")
         c.execute("alter table tracked_flows_new rename to tracked_flows")
 
+    # The default canvas kept its arrangement alone in a table of its own. It is a draft like any other now.
+    if c.execute("select 1 from information_schema.tables where table_name='default_canvas_layouts'").fetchone():
+        c.execute("insert or ignore into canvas_drafts select case_id, 0, layout, 'arrangement', updated_at from default_canvas_layouts")
+        c.execute("drop table default_canvas_layouts")
+
 
 def _migrate_source_operations(c):
     # Only explicit operation evidence is portable. Never infer ownership from
@@ -1449,9 +1774,31 @@ def interrupt(owner):
             connection.interrupt()
 
 
+def account_keys_sql(*, unmapped=False):
+    """The two ends of a flow, including the own side's exception for placeholder numbers.
+
+    Only a listing that has proved all mapping relations empty for this case can omit the lookups.
+    """
+    from . import counterparty
+    payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
+                        " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
+
+    def key(side, prefix, counter):
+        column = f"f.{side}_account"
+        untyped = "" if unmapped else f"{prefix}e.entity_id is null and "
+        number = column if unmapped else (
+            f"coalesce({prefix}e.entity_id,{prefix}a.account,{prefix}p.account,{prefix}s.account,{column})")
+        return (f"case when {untyped}({column} is distinct from f.self_account or {counter}) "
+                f"and {counterparty.sql_is_placeholder(column)} then '' else {number} end")
+
+    return (key("payer", "p", payer_is_counter),
+            key("payee", "q", f"f.payee_account = f.payer_account and not {payer_is_counter}"))
+
+
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
+    foreground.may_give_way()
     if not _lock._is_owned():
         # The shared connection is used after this returns: without the lock another thread's
         # transaction may be open on it.
@@ -1496,24 +1843,34 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger, counterparty, scoped_flows
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty, counterparty_copies, scoped_flows
+                candidate.execute(counterparty_copies.SCHEMA)
                 source_ledger.install_source_views(candidate)
-                def source_effective_sql(case=None, rows="flows", *, cancellations=True):
+                def source_effective_sql(case=None, rows="flows", *, cancellations=True, paired=False):
                     """The source-effective flows; with ``case`` (a SQL expression) only that case's,
                     every lookup started from that case's rows (the same rows as filtering the whole);
                     ``rows``: the relation of the records wanted, when not all of them (scoped_flows).
 
                     Without ``cancellations``, those of a case holding no import record of the disposition
                     'cancelled'. Every cancelled flow below is derived from one (a02_roots, table_cancel_proofs
-                    and feedback_proofs all start there): such a case has none, and need not look."""
+                    and feedback_proofs all start there): such a case has none, and need not look.
+                    ``paired``: with the rows of a pair that stands in two files (case_reversals)."""
                     scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    lent, shown = ("", "") if paired else (
+                        "left join lent_currencies lent on lent.case_id=f.case_id and lent.flow_id=f.id", "lent.currency,")
+                    across = "" if paired else """anti join (select case_id,flow_id from case_reversals
+                      where paired and flow_id is not null) x on x.case_id=f.case_id and x.flow_id=f.id"""
                     nonfinancial = f"""nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join {rows} f
                         on l.case_id=f.case_id and l.flow_id=f.id
                       where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
-                    )
-                    select f.* from {rows} f
-                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id"""
+                    ), printed_twins as materialized ({source_ledger.open_currency_twins_sql(case)})
+                    select f.* replace(coalesce({shown}twin.currency,f.currency) as currency) from {rows} f
+                    {lent}
+                    left join printed_twins twin on twin.case_id=f.case_id and twin.flow_id=f.id and twin.flow_id=twin.kept_id
+                    anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
+                    anti join (select * from printed_twins where flow_id<>kept_id) again on again.case_id=f.case_id and again.flow_id=f.id
+                    {across}"""
                     chosen = f"where f.case_id={case}" if case is not None else ""
                     if not cancellations:
                         return f"with {nonfinancial} {chosen}"
@@ -1614,32 +1971,33 @@ def con():
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
                     anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
                     {chosen}"""
-                candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                # With the other party as the prints of the posting that stand name it (counterparty_copies).
+                def counted_sql(*args, **choices):
+                    return f"select * from {counterparty_copies.filled(f'({source_effective_sql(*args, **choices)})')}"
+                candidate.execute("create or replace view source_effective_flows as " + counted_sql())
+                # The rows of a ledger as it was kept: those a reversal of another file takes back stand in its
+                # balances, though they leave the totals.
+                # Each names the other party its own prints write: which rows are one posting is read from them, and
+                # what is filled in, or left open, from other rows of one posting must not decide that again.
+                candidate.execute("create or replace view source_ledger_flows as select * from "
+                                  + counterparty_copies.filled(f"({source_effective_sql(paired=True)})", alone=True))
                 candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
-                                  + scoped_flows.qualified(candidate, source_effective_sql("cid")))
+                                  + scoped_flows.qualified(candidate, counted_sql("cid")))
                 candidate.execute("create or replace macro case_uncancelled_flows(cid) as table "
-                                  + scoped_flows.qualified(candidate, source_effective_sql("cid", cancellations=False)))
+                                  + scoped_flows.qualified(candidate, counted_sql("cid", cancellations=False)))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
                 # a counterparty cell equal to it is still no counterparty, never a
                 # loop: the side named for the own account is kept, else the payer.
-                payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
-                                    " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
                 # The three endpoint lookups share the same card map.
                 # Resolve card-to-account competition once per statement;
                 # retaining three copies of the underlying million-row
                 # joins can exhaust the import transaction's memory.
                 # The three account keys of a record, read by the typed endpoints, the card map, the
                 # partial numbers and the spellings. effective_flows and ledger_key_flows share them.
-                account_keys_sql = f"""case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
-                        and {counterparty.sql_is_placeholder('f.payer_account')} then ''
-                        else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end payer_account,
-                      case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
-                          or f.payee_account = f.payer_account and not {payer_is_counter})
-                        and {counterparty.sql_is_placeholder('f.payee_account')} then ''
-                        else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end payee_account,
-                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account"""
+                payer_key, payee_key = account_keys_sql()
+                self_key = "coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account)"
                 endpoint_joins = """left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
                     left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
                     left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'"""
@@ -1658,6 +2016,8 @@ def con():
                       and qa.card=coalesce(qp.account,qs.account,f.payee_account)
                     left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
                       and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                # effective_flows also reads a card the other ledger's row proves to be its account's, on that record
+                # alone (mirror_cards). ledger_key_flows does not: what it decides comes before the mirror pairs.
                 # The identities and repeated legs a reader may use: those of a case read under the
                 # current policy since its records last changed (account_identity).
                 from . import account_identity
@@ -1667,15 +2027,16 @@ def con():
                         where s.policy='{account_identity.POLICY}'""")
                 # Keys that two exports prove one ledger are that ledger for every reader of
                 # effective_flows. A record of the ledger that names another of its numbers as the
-                # counterparty names no counterparty: the ledger did not pay itself. A record
+                # counterparty is a move inside it (own_transfers): one posting, no counterparty. A record
                 # counted with another as one leg of the ledger has the ends that record states,
                 # so one posting has one pair of ends (the cells as written stay in raw_*).
+                # The bank a record writes is its own; only where it writes none does its account's entry give it.
                 effective_projection = f"""
                     with aliases as materialized (select * from card_account_aliases), keyed as (
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      {account_keys_sql},
-                      coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
-                      coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
+                      coalesce(pm.account,{payer_key}) payer_account,coalesce(qm.account,{payee_key}) payee_account,{self_key} self_account,
+                      coalesce(case when {counterparty.sql_given('f.payer_bank')} then f.payer_bank end,nullif(p.bank,''),f.payer_bank) payer_bank,
+                      coalesce(case when {counterparty.sql_given('f.payee_bank')} then f.payee_bank end,nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
                       c.self_card self_source_card,
                       coalesce(case when pe.card_state='confirmed' then nullif(pe.endpoint_card,'') end,
@@ -1691,7 +2052,9 @@ def con():
                       se.endpoint_account self_source_account,
                       pe.card_state payer_card_state,qe.card_state payee_card_state,se.card_state self_card_state,
                       case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy,
-                      ot.direction _moved,ot.own _own
+                      -- One the other ledger proves a transfer to another account is no move inside this one.
+                      case when pm.account is null and qm.account is null then ot.direction end _moved,
+                      case when pm.account is null and qm.account is null then ot.own end _own
                     from source_effective_flows f
                     left join own_transfers ot on ot.case_id=f.case_id and ot.flow_id=f.id
                     left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
@@ -1699,47 +2062,68 @@ def con():
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
-                    {key_joins}), stated as (
-                    select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
-                      coalesce(lf.payee,k.payee_account) as payee_account),
-                      lf.payer is not null restated_
+                    {key_joins}
+                    left join mirror_card_ends pm on pm.case_id=f.case_id and pm.flow_id=f.id and pm.role='payer'
+                    left join mirror_card_ends qm on qm.case_id=f.case_id and qm.flow_id=f.id and qm.role='payee'), stated as (
+                    -- The way of a record between two numbers of one ledger is read from its own ends.
+                    -- A leg is read from what each row writes. Where its prints name the party together, or leave it open,
+                    -- each of its records has that one by its own ends already (counterparty_copies).
+                    select k.* replace(coalesce(case when np.side is null and kp.side is null then lf.payer end,k.payer_account) as payer_account,
+                      coalesce(case when nq.side is null and kq.side is null then lf.payee end,k.payee_account) as payee_account),
+                      lf.payer is not null restated_,np.held is not null or nq.held is not null open_,
+                      k.payer_account is not distinct from k.self_account payer_is_self_,
+                      k.payee_account is not distinct from k.self_account payee_is_self_
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
-                      and lf.held is null and lf.payer is not null), joined as (
+                      and lf.held is null and lf.payer is not null
+                    left join counterparty_copies np on np.case_id=lf.case_id and np.flow_id=lf.flow_id and np.side='payer'
+                    left join counterparty_copies nq on nq.case_id=lf.case_id and nq.flow_id=lf.flow_id and nq.side='payee'
+                    left join counterparty_copies kp on kp.case_id=lf.case_id and kp.flow_id=lf.leg and kp.side='payer'
+                    left join counterparty_copies kq on kq.case_id=lf.case_id and kq.flow_id=lf.leg and kq.side='payee'), joined as (
                     -- Whether the two ends are one ledger is settled once, and only where a ledger joins
                     -- either end: written into each end's expression, the optimizer took seconds to plan a
                     -- query of a case none of whose keys is joined (test_closed_side_adversarial).
                     select k.*,coalesce(lp.ledger,k.payer_account) ledger_payer_,
                       coalesce(lq.ledger,k.payee_account) ledger_payee_,coalesce(ls.ledger,k.self_account) ledger_self_,
-                      (lp.ledger is not null or lq.ledger is not null)
-                        and coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
-                        and k.payer_account<>k.payee_account one_ledger_,
-                      k.payee_account is not distinct from k.self_account payee_is_self_
+                      k._moved is null and (lp.ledger is not null or lq.ledger is not null)
+                        and coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account) one_ledger_
                     from stated k
                     left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
                     left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
                     left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
-                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payee_is_self_,restated_) replace(
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payer_is_self_,payee_is_self_,restated_,open_) replace(
+                      ledger_payer_ as payer_account,ledger_payee_ as payee_account,ledger_self_ as self_account,
                       -- A leg whose other print names another party is no move inside the account (own_transfers).
-                      case when restated_ and coalesce(ledger_payer_,'')<>'' and coalesce(ledger_payee_,'')<>''
-                        and ledger_payer_<>ledger_payee_ then null else _moved end as _moved,
-                      case when one_ledger_ and payee_is_self_ then '' else ledger_payer_ end as payer_account,
-                      case when one_ledger_ and not payee_is_self_ then '' else ledger_payee_ end as payee_account,
-                      ledger_self_ as self_account)
+                      case when one_ledger_ is not true then case when restated_ and (open_ or coalesce(ledger_payer_,'')<>''
+                          and coalesce(ledger_payee_,'')<>'' and ledger_payer_<>ledger_payee_) then null else _moved end
+                        when payer_is_self_ and not payee_is_self_ then 'out'
+                        when payee_is_self_ and not payer_is_self_ then 'in' else 'unknown' end as _moved,
+                      _own or one_ledger_ as _own)
                     from joined j"""
-                # A record between two numbers of one account is one posting of it (own_transfers).
+                # A record between two numbers of one account, or of one ledger, is one posting of it (own_transfers).
                 from . import own_transfers
                 effective_projection = own_transfers.sql_projection(effective_projection)
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
-                candidate.execute(f"""create or replace view ledger_key_flows as
+                # ledger_book_flows: the same of every row that stands in a ledger's balances.
+                for keyed, kept in (("ledger_key_flows", "source_effective_flows"), ("ledger_book_flows", "source_ledger_flows")):
+                    candidate.execute(f"""create or replace view {keyed} as
+                        with aliases as materialized (select * from card_account_aliases)
+                        select f.* exclude(payer_account,payee_account,self_account),
+                          {payer_key} payer_account,{payee_key} payee_account,{self_key} self_account,
+                          f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                        from {kept} f
+                        {endpoint_joins}
+                        {key_joins}""")
+                # The own number alone, of every row: for a reader of a few days of a book that may be most of a case
+                # (interval_walk), which cannot afford the other two ends either.
+                own_joins = [line for joins in (endpoint_joins, key_joins) for line in joins.split("left join ") if line.split()[1:2] in (
+                    ["se"], ["ss"], ["sp"], ["sa"])]
+                if len(own_joins) != 4:
+                    raise RuntimeError("ledger_own_numbers: the keyed views no longer join the own number by four tables")
+                candidate.execute(f"""create or replace view ledger_own_numbers as
                     with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account),
-                      {account_keys_sql},
-                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
-                    from source_effective_flows f
-                    {endpoint_joins}
-                    {key_joins}""")
+                    select f.case_id,f.id,{self_key} self_account from flows f left join {" left join ".join(own_joins)}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.
@@ -1755,13 +2139,14 @@ def con():
                                   + scoped_flows.qualified(candidate, case_projection))
                 # All that is seen of a case whose source-effective records the reader already has (case_book).
                 seen = source_ledger.source_visible_sql("(select * from flows where case_id=cid)",
-                                                        effective="(select cid case_id,unnest(effective::bigint[]) id)")
+                                                        effective="(select cid case_id,unnest(effective::bigint[]) id)", case="cid")
                 text = "from case_source_effective_flows(cid) f"
                 if case_projection.count(text) != 1:
                     raise RuntimeError("case_visible_flows: the case projection no longer reads its records once")
                 candidate.execute("create or replace macro case_visible_flows(cid,effective) as table " + scoped_flows.qualified(
                     candidate, source_ledger.with_counter_sql(case_projection.replace(text, f"from ({seen}) f"))))
                 source_ledger.install_visible_view(candidate, effective_projection)
+                candidate.execute(counterparty_copies.OTHER_NUMBERS)
                 scoped_flows.install(candidate, effective_projection, source_effective_sql)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
@@ -1840,19 +2225,21 @@ def con():
                 # Views and the connection must exist before replay uses the
                 # normal transaction API. Only stale derived projections replay;
                 # immutable earlier revisions and source facts stay untouched.
-                from . import evidence_resolution, event_resolution
-                evidence_resolution.ensure_card_projection()
-                event_resolution.ensure_bank_projection()
-                from . import mirror_pairs, same_side_pairs
-                same_side_pairs.ensure()
-                mirror_pairs.ensure()
+                # A large case waits for the background instead.
+                from . import case_derivation
+                case_derivation.at_opening()
             except BaseException:
                 _con = None
                 candidate.close()
                 raise
             _start_ckpt()
             _read_ready = (_con, DB_PATH)
-        return _con
+        written, kept = getattr(_transaction_state, "as_written", None), getattr(_transaction_state, "kept", None)
+        if kept is not None and kept._shared is _con:
+            if written is None:
+                return kept
+            kept.forget()  # What passes by it from here on could write unseen.
+        return written if written is not None and written._shared is _con else _con
 
 
 _ckpt_started = False
@@ -1878,12 +2265,17 @@ def insert_dataframe(table, df, columns):
                      ["_funds_trace_insert_frame"]).fetchone():
             raise ValueError("Bulk scan name is already in use")
         _funds_trace_insert_frame = df[columns]
+        if c is getattr(_transaction_state, "kept", None):
+            # The frame is found only from here, not through the rebuild's stand-in for the connection.
+            c.forget(None if "." in table or '"' in table else table.lower())
+            c = c._shared
         c.execute(f"insert into {table} ({cols}) select {cols} from _funds_trace_insert_frame")
 
 
 def _start_ckpt():
     """周期性 checkpoint：把 WAL 合并进主文件并清空 WAL。
     大批量导入期间（_busy）避让，导入完成后再尝试合并。
+    磁盘快满时也不合并：合并写到一半失败，DuckDB 会停用整个连接，须重新打开程序。日志留着，重开时照读。
     周期与重试不构成异常断电下的数据损失上限或损坏恢复保证。"""
     global _ckpt_started
     if _ckpt_started:
@@ -1895,13 +2287,13 @@ def _start_ckpt():
         while True:
             time.sleep(60)
             try:
-                if _busy:
+                if _busy or disk_space.low():
                     continue
                 with _lock:
                     if _con is not None and not getattr(_transaction_state, "depth", 0):
                         _con.execute("checkpoint")
             except Exception:
-                pass  # checkpoint 失败不影响服务，下个周期重试
+                pass  # 被打断等：下个周期重试。连接已停用的，由各请求说明（disk_space）
 
     threading.Thread(target=loop, daemon=True).start()
 
@@ -1932,6 +2324,14 @@ def q(sql, params=None):
     return clean(rows)
 
 
+def noted_sql(case_id, source_ids, columns, where="true"):
+    """The records of these originals with ``columns`` taken from their notes (details_json), for a materialized CTE. A
+    join that carries the notes themselves needs room for all of them: several GB in a case of over a million records."""
+    named = ",".join("'" + str(source_id).replace("'", "''") + "'" for source_id in sorted(source_ids)) or "null"
+    return (f"select source_id,record_no,member_path,source_row,{columns} from import_records"
+            f" where case_id={int(case_id)} and source_id in ({named}) and {where}")
+
+
 def case_flows(case_id):
     """``effective_flows`` of one case, computed from that case's rows alone (``case_effective_flows``)."""
     return f"case_effective_flows({int(case_id)})"
@@ -1950,10 +2350,24 @@ def q_raw(sql, params=None):
             statements = reader.extract_statements(sql)
             if len(statements) != 1 or str(statements[0].type) != "StatementType.SELECT":
                 raise RuntimeError("Only one SELECT is allowed in a read snapshot")
-        cur = (reader if reader is not None else con()).execute(sql, params or [])
+        connection = reader if reader is not None else con()
+        cur = connection.execute(sql, params or [])
+        _stated(connection)
         cols = [d[0] for d in cur.description] if cur.description else []
         rows = cur.fetchall()
-    return [dict(zip(cols, row)) for row in rows]
+    return [dict(zip(cols, row)) for row in foreground.steps(rows)]
+
+
+def _stated(connection):
+    """Count a statement of this thread on the connection: it replaces the result an open ``raw_rows`` still reads."""
+    counts = _read_state.__dict__.setdefault("statements", {})
+    connection = getattr(connection, "_shared", connection)
+    counts[id(connection)] = counts.get(id(connection), 0) + 1
+    return counts
+
+
+class ReadEnded(RuntimeError):
+    """An open ``raw_rows`` was read on after another statement on its connection had ended it."""
 
 
 @contextmanager
@@ -1964,6 +2378,7 @@ def raw_rows(sql, params=None, *, frames=False):
 
     Consume rows only inside this context, without other database operations;
     its borrowed connection owns the active result until the context exits.
+    Another statement would end the rows early, as if all were read: reading on raises instead.
     """
     with read_lock():
         reader = getattr(_read_state, "connection", None)
@@ -1973,12 +2388,18 @@ def raw_rows(sql, params=None, *, frames=False):
                 raise RuntimeError("Only one SELECT is allowed in a read snapshot")
         connection = reader if reader is not None else con()
         cur = connection.execute(sql, params or [])
+        counts = _stated(connection)
+        connection = getattr(connection, "_shared", connection)
+        turn = counts[id(connection)]
         cols = [d[0] for d in cur.description] if cur.description else []
         exhausted = False
 
         def iterate():
             nonlocal exhausted
             while True:
+                if counts[id(connection)] != turn:
+                    raise ReadEnded("another statement ended an open read of rows")
+                foreground.may_give_way()
                 batch = cur.fetch_df_chunk(32) if frames else cur.fetchmany(1024)
                 if not len(batch):
                     exhausted = True
@@ -2015,6 +2436,7 @@ def x(sql, params=None):
     _require_writable()
     with _lock:
         con().execute(sql, params or [])
+        _stated(con())
 
 
 def executemany(sql, seq):

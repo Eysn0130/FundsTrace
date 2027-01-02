@@ -20,14 +20,15 @@ OUTCOMES = ("adopted", "suggested", "undecided", "over_budget", "failed", "not_e
 SETTLED = frozenset({"adopted", "suggested", "undecided", "over_budget"})
 # Reasons the base records; a domain adds its own with register_reasons.
 _REASONS = {
-    "first_disagree", "first_abstained", "confidence_invalid", "confidence_below_gate",
+    "first_disagree", "first_abstained", "first_closing", "confidence_invalid", "confidence_below_gate",
     "model_not_enabled", "model_error", "model_timeout", "model_interrupted", "decision_error", "runtime_failed",
     "review_isolation_unavailable", "review_timeout", "review_interrupted",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
     "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured", "first_vote_unmeasured",
     "run_budget_exhausted",
 }
-# A final pending item carries one of three classes (AGENTS「三域后台模型决策与验收」):
+# A final pending item carries one of three classes (AGENTS.md, "Background
+# model decisions in the three domains, and their acceptance"):
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
 # settle it, or it has no unique answer) and unfinished (models unavailable, out of
 # time or budget, or not yet investigated to the end). Every reason is unfinished
@@ -69,6 +70,11 @@ def reason_class(code):
     return _CLASS[code]
 
 
+def why(code):
+    """What a card says about a question that ended open: its recorded reason, so a reopened card reads as the first."""
+    return {"reason": code, "reason_class": _CLASS.get(code, "unfinished")} if code else {}
+
+
 def _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
            runtime_revision):
     if domain not in DOMAINS or type(position) is not str or not _POSITION.fullmatch(position):
@@ -92,12 +98,22 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
         raise ValueError("model attempt runtime revision must be a code")
 
 
+# How often a question is asked again whose review a tool left unfinished (`investigate.UNREAD`, stage
+# locating_tool_unread, for any tool): it ended "cannot tell" or with an answer that was not adopted while a call
+# could not be answered, or it was told so too often. After that it is left with the user like any undecided
+# one: a library that stays unreadable, or a call that fails every time, must not have the same question asked
+# for ever.
+UNREAD_ASKS = 2
+_UNREAD_STAGE, _UNREAD_ASKED = "review_stage_locating_tool_unread", "review_locating_unread_asked"
+
+
 def _review_outcome(domain, outcome, reason, counts):
-    # A missing procedure never reached investigation. A failed tool alone
-    # is not enough to reopen a trace verdict or a completed refusal.
-    if (outcome == "undecided" and reason == "investigation_tool_failed"
-            and (domain == "import" or domain == "trace" and counts.get("review_stage_procedure_mismatch") == 1)):
-        return "failed"
+    # A tool that failed, or a procedure that was missing, says nothing about the question: in every domain the
+    # attempt is unfinished and is asked again, never settled as if the originals could not tell. The gate has
+    # by then tried a passing failure again and gone on without the call that could not be answered
+    # (`official_review_gateway._run`); a model's own refusal has another reason and stays settled.
+    if outcome == "undecided" and reason == "investigation_tool_failed":
+        return outcome if counts.get(_UNREAD_STAGE) and counts.get(_UNREAD_ASKED, 0) > UNREAD_ASKS else "failed"
     return outcome
 
 
@@ -105,13 +121,25 @@ def record(case_id, domain, position, *, binding_sha256, outcome, reason=None, g
            material_sha256=None, runtime_revision=None):
     """Record the terminal outcome of one attempt; a later one for the same binding replaces it."""
     counts = {} if counts is None else counts
-    outcome = _review_outcome(domain, outcome, reason, counts)
-    _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
-           runtime_revision)
+    _check(domain, position, binding_sha256, _review_outcome(domain, outcome, reason, counts), reason, gate_passed,
+           counts, material_sha256, runtime_revision)
     with db.transaction() as con:
         # A deleted case keeps no receipts, even of an item that was running.
         if not con.execute("select 1 from cases where id=?", [int(case_id)]).fetchall():
             return
+        if outcome in ("undecided", "failed"):
+            # The same question ending with a locating tool unread again: counted, so that it is asked again
+            # only so often. The count stays with the binding through any other unfinished end in between,
+            # so it is carried in every undecided or failed receipt of the binding once it exists (also one
+            # that is no review's): harmless there, and read only by `_review_outcome`.
+            before = con.execute("""select counts_json from model_attempts
+                where case_id=? and domain=? and position=? and binding_sha256=?""",
+                [int(case_id), domain, position, binding_sha256]).fetchall()
+            asked = json.loads(before[0][0]).get(_UNREAD_ASKED, 0) if before else 0
+            unread = reason == "investigation_tool_failed" and bool(counts.get(_UNREAD_STAGE))
+            if asked or unread:
+                counts = {**counts, _UNREAD_ASKED: asked + unread}
+        outcome = _review_outcome(domain, outcome, reason, counts)
         con.execute("""insert into model_attempts(case_id, domain, position, binding_sha256, outcome, reason, gate_passed,
                 counts_json, material_sha256, runtime_revision, recorded_at)
             values (?,?,?,?,?,?,?,?,?,?,?)
@@ -162,10 +190,10 @@ def trace_position(canvas_id, anchor_id, direction):
 # improvable: a rule, a tool or material is missing. The final table is the advisor's.
 _PAIR_TRACE = {
     "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable",
-                   "counts_unequal", "lone_nearby", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
+                   "counts_unequal", "lone_nearby", "both_ledgers_broken", "counter_records", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
                    "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window",
                    "text_gate", "names_another", "text_points_elsewhere", "joint_payment", "reversal",
-                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
+                   "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown", "balance_share", "equal_sum_alone",
                    "destination_withdrawn", "judgment_record_gone",
                    # A unit the user overturned, or whose calibration was withdrawn, writes nothing.
                    "assessed_paused", "assessed_withdrawn"},
@@ -175,7 +203,7 @@ _PAIR_TRACE = {
 
 def _loaded():
     # The domains register their reasons when loaded.
-    from . import import_queue, investigate  # noqa: F401
+    from . import import_queue, investigate, number_question  # noqa: F401
 
 
 def classes():
@@ -200,17 +228,33 @@ def ended(case_id, domains):
             for (domain, position), row in sorted(latest_rows.items()) if row["outcome"] not in ("adopted", "suggested", "stale")]
 
 
-def latest(case_id, domain, positions):
-    """The latest recorded outcome and reason per position, whatever its binding
-    (a position names its preview or analysis revision; a later binding there
-    differs only in the review key, the runtime or the rule policy)."""
+def unfinished_column_review(domain, outcome, reason, pending):
+    """Only an unfinished review after both judges named no field can reopen a settled column."""
+    return (domain == "import" and outcome == "undecided" and pending == 1
+            and reason in {"new_column_suggested", "first_abstained"})
+
+
+def latest(case_id, domain, positions, *, live_plan=False):
+    """The latest outcome at each position. On a live plan show a pending review
+    as unfinished, retaining the judges' original reason in the attempt log."""
     positions = list(positions)
     if not positions:
         return {}
-    rows = db.q_raw(f"""select position, outcome, reason from model_attempts
+    rows = db.q_raw(f"""select position, outcome, reason,
+                               try_cast(json_extract_string(try_cast(counts_json as json), '$.review_pending') as int) pending
+                        from model_attempts
                         where case_id=? and domain=? and position in ({",".join("?" * len(positions))})
                         order by recorded_at, rowid""", [int(case_id), domain, *positions])
-    return {row["position"]: (row["outcome"], row["reason"]) for row in rows}
+    found = {}
+    for row in rows:
+        outcome, reason = row["outcome"], row["reason"]
+        # A first abstention already exposes the retry action and must keep
+        # its original reason. Only a provisional closing choice hides it.
+        if (live_plan and unfinished_column_review(domain, outcome, reason, row["pending"])
+                and reason_class(reason) != "unfinished"):
+            reason = "investigation_unserved"
+        found[row["position"]] = outcome, reason
+    return found
 
 
 def outcomes(case_id, domain):

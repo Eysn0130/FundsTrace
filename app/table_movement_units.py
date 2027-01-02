@@ -6,7 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
 
-from . import table_import as source, table_sign_declarations, unit_statement_reading, unit_suspicion
+from . import table_import as source, table_sign_declarations, unit_captions, unit_statement_reading, unit_suspicion
 
 _MOVEMENT = ("amount", "income_amt", "expense_amt")
 _MONEY = (*_MOVEMENT, "balance", "balance_before")
@@ -65,12 +65,45 @@ _ENGLISH_SCALE = re.compile(
     r"|(?:amounts?shownare|amounts?are)\d+(?:\.\d+)?[%‰]of")
 _FOOTNOTE = re.compile(r"^(?:特别|重要|温馨)?(?:说明|提示|备注|附注|注释|注):")
 _WIDER_THAN_ROW = re.compile(r"出具|开具|签发|打印|全[表部]|整[表份]|各笔|每笔|所有|其余|其他|本表|本文件|后同")
+_SPACES = re.compile(r"\s+")
+
+
+# 单位：某某公司 names whose book it is. The whole value is one name that ends as organisations do; one that begins with
+# a unit (万元科技有限公司) or says anything of money stays a caption nobody can read.
+_WHOSE_BOOK = re.compile(
+    r"(?:开户|開戶|编制|編製|编报|填报|核算|记账|记帐|会计|使用|存款|客户|本)?[单單]位(?:名称|名稱|全称)?\s*:\s*(?P<name>[\u4e00-\u9fffA-Za-z0-9()·&.\-]{4,60})"
+    r"(?:\s+(?:日期|期间|年度|会计期间)?\s*:?\s*(?:19|20)[0-9]{2}[0-9年月日./\-至到~\s]*|\s+第\s*[0-9]+\s*[页頁])?")
+_ORGANISATION = re.compile(
+    r"(?:公司|集团|集團|工厂|工廠|[^\W\d]厂|商行|商店|商场|超市|酒店|宾馆|经营部|门市部|服务部|工作室|事务所|合作社|合作联社|信用社|银行|[支分]行|"
+    r"学校|[中小大]学|学院|研究院|研究所|幼儿园|医院|卫生院|委员会|村委会|居委会|政府|[^\W\d]局|财政所|管理所|派出所|法院|检察院|协会|商会|基金会|中心|"
+    r"办事处|街道办|管理处|项目部|个体工商户|limited|ltd\.?|inc\.?|co\.)$", re.I)
+_SAYS_A_UNIT = re.compile(
+    r"[十拾百佰千仟万萬亿億]+(?:[元圆圓]|[美港欧歐日韩韓英澳加新泰][元圆圓币幣镑鎊铢銖金])|^(?:泰[铢銖]|英[镑鎊]|澳[元币]|加[元币]|新加坡元)|"
+    r"^(?:美[元金]|[港欧日韩][币元])|人民[币幣]|金额|金額|计量|计价|换算|单位|單位|除外|均[为以]|^(?:rmb|cny|usd|hkd)", re.I)
+
+
+def names_the_company(text):
+    """Whether a cell states whose book it is (单位：某某公司) and no unit of measure (v39)."""
+    found = source.table_structure_reading.names_whose_book() and _WHOSE_BOOK.fullmatch(unicodedata.normalize("NFKC", text).strip())
+    return bool(found and _ORGANISATION.search(found["name"]) and not _SAYS_A_UNIT.search(found["name"]) and not _scaled_currency(found["name"]))
+
+
+def _scaled_currency(name):
+    """Whether a scale stands right before a currency (万台币, 千瑞士法郎, 万USD); a name such as 福林 may be a company's."""
+    names = sorted({*source._foreign_currency_names()} - {"福林", "兰特", "円"}, key=len, reverse=True)
+    return bool(re.search(rf"[十拾百佰千仟万萬亿億](?:{'|'.join(map(re.escape, names))}|{source._foreign_currency_code()})", name))
 
 
 def _statement(text):
-    if not isinstance(text, str) or len(text) < 3:
+    if not isinstance(text, str) or len(text) < 3 or names_the_company(text):
         return None
-    value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    value = _SPACES.sub("", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    if (unit_statement_reading.version() >= 6 and "单位" in value
+            and (party := re.fullmatch(r"(?:账户|开户|工作|所属)单位(?:名称)?[:=]([一-鿿]{2,48}(?:银行|公司|分行|支行|中心))", value)
+                 or unit_statement_reading.version() >= 8 and re.fullmatch(
+                     r"(?:账户|开户|工作|所属)单位(?:名称)?[:=]([一-鿿]{2,48}(?:商店|商行|合作社|事务所|医院|学校|商场|酒店|经营部))", value))
+            and not _CUE.search(party[1]) and not re.search(r"单位|金额|数额|万元|千元|余额|计量|币种", party[1])):
+        return None  # The named organisation is not a magnitude, even if it starts with 元.
     if _BASE_UNIT_CAPTION.fullmatch(value):
         return None
     if value in MINOR_UNITS or value in {"cents", "cent"}:
@@ -790,9 +823,15 @@ def _business_note(value, *, reference_slot=False):
 # The columns of a transaction row that may state its unit: those named for it. The others (备注, 摘要, 附言, names)
 # hold what people wrote about the payment, and no wording there changes, or puts in doubt, the unit of an amount.
 _UNIT_NOTE_HEADERS = frozenset(("单位说明", "计量说明", "币额说明", "币种说明", "金额说明", "金额符号约定"))
+_SPLIT_MEASURES = ("金额", "金額", "余额", "餘額", "发生额", "發生額")
 
 
-def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
+def declaration_cue(value):
+    """A possible first half, a whole declaration or a cue in any potential note column."""
+    return value.rstrip().endswith(_SPLIT_MEASURES) or _statement(value) is not None or _note_unit_cue(value)
+
+
+def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None, names=()):
     from .sheet_statements import parties_words, payment_words
 
     if first is None:
@@ -805,6 +844,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
              for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
     initial = currency_headings(initial)
     claims, texts = [], {}
+    captioned = source.table_structure_reading.units_beside()
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:
         from .source_posting_scope import complete_event_statement
@@ -813,8 +853,9 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     note_columns = {i for i, v in enumerate(rows[first], 1) if source._text(v) in note_headers}
     bank_summary = (next(i for i, heading in enumerate(rows[first], 1) if source._text(heading) == "摘要说明")
                     if profile in source.BANK_FEEDBACK39_WORKBOOK_PROFILES else None)
-    for pos, row in enumerate(rows, 1):
-        if pos == first + 1 or not row or included is not None and pos not in included:
+    restricted = included is not None or bool(bound) or type(endpoint_notes) is not dict or bool(endpoint_notes)
+    for pos, row, check in unit_captions.scan_rows(rows, declaration_cue, restricted=restricted):
+        if not check or pos == first + 1 or not row or included is not None and pos not in included:
             continue
         for col, cell in enumerate(row, 1):
             if col in endpoint_notes.get(pos, ()) or (pos, col) in bound:
@@ -824,8 +865,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             if not isinstance(value, str) or source._text(cell) == source._RECEIPT_TIME_STATEMENT:
                 continue
             claim = _statement(value)
-            if (not claim and value.rstrip().endswith(("金额", "金額", "余额", "餘額", "发生额", "發生額"))
-                    and unit_statement_reading.active()):
+            if not claim and value.rstrip().endswith(_SPLIT_MEASURES) and unit_statement_reading.active():
                 # A printed caption can span cells, including blank parts of
                 # a merged cell. Do not concatenate transaction values.
                 adjacent = next((source._text(cell) for cell in row[col:] if source._text(cell)), "")
@@ -840,7 +880,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                 claims.append((pos, col, claim, value))
                 texts[pos, col] = value if _statement(value) or col in note_columns else (
                     value + next((source._text(cell) for cell in row[col:] if source._text(cell)), ""))
-    if not claims:
+    if not claims and not (captioned and (names or any(
+            isinstance(value := source._raw(cell), str) and unit_captions._MAY.search(value) for row in rows for cell in row or ()))):
         return {}
     boundaries = [first + 1]
     candidates = initial
@@ -888,12 +929,44 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             if notice and re.match(r"[0-9]{6,16},[一-鿿]", notice[2]) and _business_note(value):
                 reference_slots.add((region, col, notice[1]))
     spoken = payment_words(rows, first, initial, profile)
+    captions = {}
+    if captioned:
+        def speaks(number, column, region):
+            row = rows[number - 1]
+            kind = line_kind(row, maps[region], column - 1)
+            if kind != "posting" and unit_captions.labelled(rows, number, column):
+                return True  # 账号 | 户名 | 币种 above, or 单位 before it: a block's own value, whatever column it stands in.
+            if kind != "posting" and unit_captions.word(source._text(row[column - 1])) and next((at for at in range(number + 1, len(rows) + 1) if any(
+                    source._text(cell) for cell in rows[at - 1] or ())), None) in boundaries:
+                return True  # 第2页 | 万元 right above the heading printed again.
+            party = parties_words(rows[region - 1], column - 1, source._text(row[column - 1]))
+            if kind in {"broken", "unclear", "footer"} and stated_amounts(maps[region]):
+                return False
+            if kind == "note" and not _REMARK_HEADING.search(source._text((*rows[region - 1], *[""] * column)[column - 1])):
+                return True  # Alone in its line and under no remark: no payment stands there whose words it could be.
+            return kind != "posting" and not spoken(number, column) and not (kind in {"broken", "unclear"} and party)
+        captions, read = unit_captions.collect(rows, first, boundaries, maps, names, included, speaks,
+                                               lambda number, region: _record_row(rows[number - 1] or (), record_scopes[region]), _MONEY)
+        # A caption can withhold an amount even if it provides no scale
+        # we may apply. Preserve that observation in the replay contract.
+        if captions or read or names:
+            source.statement_evidence.observed()
+        declarations = sorted({number for number, _ in read})
+        claims = [claim for claim in claims if claim[:2] not in read]
     for pos, col, (scope, subject, unit), value in claims:
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
             continue
         # The user's ruling of 2026-12-24: the amount is the unit. In a transaction row, whole or broken, only an
         # amount, currency or unit column, or a column named for the unit, states one, and a remark never does.
+        # A standalone amount caption bounded by postings in the same table
+        # is checked forward by the row reader. A title, final note, or claim
+        # between separate tables still needs all the existing scope checks.
+        if (unit_statement_reading.version() >= 6 and region + 1 < pos < len(rows)
+                and source._unit_boundaries(rows[pos - 1])
+                and _record_row(rows[pos - 2] or (), record_scopes[region])
+                and _record_row(rows[pos] or (), record_scopes[region])):
+            continue
         kind = (line_kind(rows[pos - 1], maps[region], col - 1) if unit_statement_reading.version() >= 3 and pos > region
                 and col - 1 not in unit_places(maps[region], rows[region - 1]) else None)
         if kind == "posting" or kind == "note" and spoken(pos, col) or kind in {"broken", "unclear"} and spoken(pos, col) and (
@@ -969,7 +1042,39 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         claim = _Claim((pos, col, scope, subject, unit, bool(signed_contract)))
         claim.text = texts[pos, col]
         by_region[region, location].append(claim)
+    if captioned:
+        # A new declaration supersedes earlier scope, even if it says
+        # yuan and therefore needs no scale claim in captions.
+        before = [claim for claim in by_region.get((first + 1, 0), ()) if claim[0] <= first]
+        previous = first + 1
+        for region in boundaries[1:]:
+            local = [c for c in by_region.get((region, 0), ()) if previous < c[0] < region]
+            index = bisect_right(declarations, previous)
+            if local or index < len(declarations) and declarations[index] < region:
+                before = local
+            elif before:
+                same = list(map(source._text, rows[region - 1])) == list(map(source._text, rows[previous - 1]))
+                if not same:
+                    before = [_Claim((c[0], c[1], "", "", "", c[5])) for c in before]
+                    for claim in before:
+                        claim.text = texts[claim[0], claim[1]]
+                by_region[region, 0].extend(before)
+            previous = region
+        for region, told in captions.items():
+            for number, column, unit, plain in told:
+                amount = (not plain and source.table_structure_reading.explicit_field_evidence()
+                          and len(told) == 1 and number and number == region - 1
+                          and unit_captions.amount_only(rows[number - 1], unit))
+                subject = ALL if plain else "金额" if amount else ""
+                claim = _Claim((number, column, "本表" if subject else "", subject, unit if subject else "", bool(signed_contract)))
+                claim.text = unit
+                by_region[region, 0].append(claim)
     return by_region
+
+
+_REMARK_HEADING = re.compile("备注|摘要|说明|附言|附注|用途|留言|remark|memo|summary|description|narrative|note", re.I)
+# The subject of a caption (单位：万元): every sum of the table.
+ALL = "*"
 
 
 class _Claim(tuple):
@@ -992,14 +1097,16 @@ def apply(claims, header, number, row, candidates):
     resolved = dict(candidates)
     witnesses = []
     for pos, col, scope, subject, unit, signed in applicable:
-        location = f"R{pos}C{col}"
+        location = f"R{pos}C{col}" if pos else str(col)
         if scope not in {"本表", "本表区", "本文件", "本行", "本笔"} or signed:
             return candidates, "unknown_unit", f"{location} 的计量声明未能绑定到本行及其原金额列"
         fields = [f for f in _MONEY if any(source._norm(item.get("source_name", "")) == subject
                                             for item in candidates.get(f, ()))]
         if subject in {"金额", "交易金额", "发生额", "交易发生额"}:
             fields = [f for f in _MOVEMENT if candidates.get(f)]
-        if not fields or (unit_statement_reading.active()
+        if subject == ALL:
+            fields = [f for f in _MONEY if candidates.get(f)]
+        elif not fields or (unit_statement_reading.active()
                           and sum(len(candidates[field]) for field in fields) != 1):
             return candidates, "unknown_unit", f"{location} 的说明所指金额列待核"
         named_currency = source._CURRENCY.get(unit, unit.upper())
@@ -1018,6 +1125,19 @@ def apply(claims, header, number, row, candidates):
                 if not source._text(original):
                     new.append(item)
                     continue
+                if subject == ALL and factor != 1 and re.search("[元圆圓]", source._text(original)):
+                    # A CNY balance written in yuan has its own scale. The
+                    # table's multiplier still applies to the payment alone.
+                    if (field in {"balance", "balance_before"} and source.table_structure_reading.explicit_balance_units()
+                            and scope in {"本表", "本表区"} and factor > 1 and unit in source._UNIT
+                            and item["factor"] == 1 and item["unit"] == "元/默认基础单位"
+                            and re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]{1,2})?元", source._text(original))
+                            and {source._source_currency(source._text(source._value(row, cell)))
+                                 for cell in candidates.get("currency", ())} == {"CNY"}
+                            and source._balance_money(original, item)[0] is not None):
+                        new.append(item)
+                        continue
+                    return candidates, "conflicting_unit", f"{location} 与本行金额原格自己写的单位冲突"
                 if item["unit"] != "元/默认基础单位" and item["factor"] != factor:
                     return candidates, "conflicting_unit", f"{location} 与本行金额原列或另一声明尺度冲突"
                 prior_currency = item.get("unit_currency")

@@ -461,6 +461,16 @@
             ],
             "title": "Account Count"
           },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -552,6 +562,11 @@
             ],
             "title": "Analysis Revision"
           },
+          "answered_rows": {
+            "default": 0,
+            "title": "Answered Rows",
+            "type": "integer"
+          },
           "batches": {
             "title": "Batches",
             "type": "integer"
@@ -560,6 +575,21 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counted_rows": {
+            "default": 0,
+            "title": "Counted Rows",
+            "type": "integer"
           },
           "currency": {
             "anyOf": [
@@ -578,6 +608,16 @@
             },
             "title": "Currency Counts",
             "type": "array"
+          },
+          "currency_files": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrencyFiles"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "event_summary": {
             "anyOf": [
@@ -619,6 +659,11 @@
                 "type": "null"
               }
             ]
+          },
+          "ledgers_pending": {
+            "default": false,
+            "title": "Ledgers Pending",
+            "type": "boolean"
           },
           "resolution": {
             "anyOf": [
@@ -719,6 +764,18 @@
               }
             ],
             "title": "Undecided Groups"
+          },
+          "undecided_rows": {
+            "items": {
+              "$ref": "#/components/schemas/OpenRowTotal"
+            },
+            "title": "Undecided Rows",
+            "type": "array"
+          },
+          "unjudged_files": {
+            "default": 0,
+            "title": "Unjudged Files",
+            "type": "integer"
           }
         },
         "required": [
@@ -731,6 +788,108 @@
           "amount_totals"
         ],
         "title": "CaseStats",
+        "type": "object"
+      },
+      "CertainAmount": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "amount"
+        ],
+        "title": "CertainAmount",
+        "type": "object"
+      },
+      "CertainPart": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_totals": {
+            "items": {
+              "$ref": "#/components/schemas/CertainAmount"
+            },
+            "title": "Amount Totals",
+            "type": "array"
+          },
+          "cnt": {
+            "title": "Cnt",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cnt",
+          "amount_totals"
+        ],
+        "title": "CertainPart",
+        "type": "object"
+      },
+      "Certainty": {
+        "additionalProperties": false,
+        "description": "What of a counted sum holds whichever way the open questions are answered, and what may still fall away.\nBoth parts add up to it. Neither is stated while the books are being compared, or could not be.",
+        "properties": {
+          "confirmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertainPart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "settled",
+              "pending",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "confirmed",
+          "open"
+        ],
+        "title": "Certainty",
         "type": "object"
       },
       "CleanupRequest": {
@@ -974,6 +1133,55 @@
         "title": "ColumnMemoryEntry",
         "type": "object"
       },
+      "ColumnOriginalValue": {
+        "additionalProperties": false,
+        "properties": {
+          "excerpt": {
+            "title": "Excerpt",
+            "type": "boolean"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_row",
+          "value",
+          "excerpt"
+        ],
+        "title": "ColumnOriginalValue",
+        "type": "object"
+      },
+      "ColumnOriginalValues": {
+        "additionalProperties": false,
+        "properties": {
+          "position": {
+            "title": "Position",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnOriginalValue"
+            },
+            "maxItems": 3,
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "position",
+          "values"
+        ],
+        "title": "ColumnOriginalValues",
+        "type": "object"
+      },
       "ColumnQuestionState": {
         "additionalProperties": false,
         "description": "Where one planned background question of this preview stands, for its\noriginal mapping cell: `deciding` (queued, running or not yet answered;\nthe cell shows the busy hint), `decided` (an answer is staged or frozen)\nor `undecided` (the attempt ended without one). Only a final unresolved\nposition gets a yellow dot. Leave the mapped field blank and retain the\nsource location. The question carries the program's reason code and its\nclass: `improvable` (a rule, tool or material is missing), `undecidable`\n(the original cannot settle it) or `unfinished` (models unavailable, out\nof time or budget, or not investigated to the end). Cells past the\nquestion limit are listed (`question_limit`) and cannot be asked again in\n0.2.1. Remembered suggestions are not listed here. Reopening a committed\nreceipt can show terminal questions without restoring a runnable plan.",
@@ -1076,6 +1284,29 @@
           "state"
         ],
         "title": "ColumnQuestionState",
+        "type": "object"
+      },
+      "ColumnSuggestionValues": {
+        "additionalProperties": false,
+        "description": "The first different values the original writes in the columns asked for, on their posting rows.\nRead from the retained original on request; kept in no table, log, receipt, export or case package.\nA column that is not listed was not read this time: ask again. An empty list is final.",
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnOriginalValues"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "columns"
+        ],
+        "title": "ColumnSuggestionValues",
         "type": "object"
       },
       "ColumnUseAskRequest": {
@@ -1181,7 +1412,8 @@
             "enum": [
               "model_header_choice",
               "remembered_confirmation",
-              "rule_balance_chain"
+              "rule_balance_chain",
+              "rule_column_proof"
             ],
             "title": "Basis",
             "type": "string"
@@ -1308,6 +1540,16 @@
           },
           "scope": {
             "$ref": "#/components/schemas/ColumnUseScope"
+          },
+          "shown_rows": {
+            "items": {
+              "maximum": 2147483647.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "title": "Shown Rows",
+            "type": "array"
           },
           "status": {
             "default": "suggested",
@@ -1519,6 +1761,21 @@
             ],
             "title": "Column Edits"
           },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -1552,6 +1809,22 @@
             ],
             "title": "Material Group Id"
           },
+          "member_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MemberMapping"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Mappings"
+          },
           "mode": {
             "enum": [
               "A",
@@ -1559,6 +1832,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -1661,6 +1949,113 @@
           "count"
         ],
         "title": "CurrencyCount",
+        "type": "object"
+      },
+      "CurrencyFiles": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "title": "Answered",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "waiting",
+          "answered"
+        ],
+        "title": "CurrencyFiles",
+        "type": "object"
+      },
+      "CurrencyQuestion": {
+        "additionalProperties": false,
+        "description": "The rows of one account that a file lists without a currency; ``proven``: the currency others of its rows are proven in.",
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "proven": {
+            "title": "Proven",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "source_id",
+          "member_path",
+          "source_row",
+          "filename",
+          "account",
+          "rows",
+          "proven",
+          "value"
+        ],
+        "title": "CurrencyQuestion",
+        "type": "object"
+      },
+      "CurrencyQuestionList": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "currencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Currencies",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CurrencyQuestion"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "currencies",
+          "items"
+        ],
+        "title": "CurrencyQuestionList",
         "type": "object"
       },
       "DecisionEnded": {
@@ -1923,6 +2318,55 @@
           "out"
         ],
         "title": "DirectionAmounts",
+        "type": "object"
+      },
+      "DirectionValues": {
+        "additionalProperties": false,
+        "description": "What the user says the values of one direction column mean: only values the preview lists as open\n(`documents[].direction_values`).",
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": {
+              "enum": [
+                "in",
+                "out"
+              ],
+              "type": "string"
+            },
+            "maxProperties": 24,
+            "minProperties": 1,
+            "propertyNames": {
+              "maxLength": 32,
+              "minLength": 1
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "values"
+        ],
+        "title": "DirectionValues",
         "type": "object"
       },
       "EventSummary": {
@@ -2606,6 +3050,11 @@
             ],
             "title": "Source Record No"
           },
+          "source_remarks": {
+            "default": "",
+            "title": "Source Remarks",
+            "type": "string"
+          },
           "source_row": {
             "anyOf": [
               {
@@ -2688,6 +3137,18 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "undecided": {
+            "default": false,
+            "title": "Undecided",
+            "type": "boolean"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -2745,6 +3206,16 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
             "type": "string"
+          },
+          "certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cnt": {
             "anyOf": [
@@ -3163,6 +3634,100 @@
           "totals"
         ],
         "title": "FundsProjection",
+        "type": "object"
+      },
+      "ImportAgain": {
+        "additionalProperties": false,
+        "description": "Files judged beside a withdrawn one that could not be judged again: they count as before until imported again.",
+        "properties": {
+          "filenames": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Filenames",
+            "type": "array"
+          }
+        },
+        "required": [
+          "filenames"
+        ],
+        "title": "ImportAgain",
+        "type": "object"
+      },
+      "ImportAnswer": {
+        "additionalProperties": false,
+        "description": "What the user says of a table at the original row that asks for it; null takes it back.",
+        "properties": {
+          "field": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Field",
+            "type": "string"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "field",
+          "value"
+        ],
+        "title": "ImportAnswer",
+        "type": "object"
+      },
+      "ImportAnswersRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "anyOf": [
+              {
+                "minimum": 2.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accounts"
+          },
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/ImportAnswer"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Answers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "title": "ImportAnswersRequest",
         "type": "object"
       },
       "ImportAssistanceRequest": {
@@ -3911,6 +4476,11 @@
             "title": "Excluded Flows",
             "type": "integer"
           },
+          "failed_records": {
+            "default": 0,
+            "title": "Failed Records",
+            "type": "integer"
+          },
           "financial_interpretation_complete": {
             "title": "Financial Interpretation Complete",
             "type": "boolean"
@@ -3919,10 +4489,30 @@
             "title": "Non Monetary Records",
             "type": "integer"
           },
+          "reversed_records": {
+            "default": 0,
+            "title": "Reversed Records",
+            "type": "integer"
+          },
           "scope": {
             "const": "source_reported_flows",
             "title": "Scope",
             "type": "string"
+          },
+          "unread_file_records": {
+            "default": 0,
+            "title": "Unread File Records",
+            "type": "integer"
+          },
+          "unread_files": {
+            "default": 0,
+            "title": "Unread Files",
+            "type": "integer"
+          },
+          "unread_sheets": {
+            "default": 0,
+            "title": "Unread Sheets",
+            "type": "integer"
           },
           "unresolved_records": {
             "title": "Unresolved Records",
@@ -4970,6 +5560,42 @@
           "reason"
         ],
         "title": "ImportMemberFailure",
+        "type": "object"
+      },
+      "ImportMemberRepeat": {
+        "additionalProperties": false,
+        "description": "A table whose bytes this case had already imported: it adds no flow.",
+        "properties": {
+          "archive": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_member": {
+            "title": "Source Member",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "filename",
+          "source_member"
+        ],
+        "title": "ImportMemberRepeat",
         "type": "object"
       },
       "ImportMemberResult": {
@@ -6566,6 +7192,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -6600,6 +7236,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -7403,6 +8049,16 @@
             ],
             "title": "In Amount"
           },
+          "in_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_count": {
             "title": "In Count",
             "type": "integer"
@@ -7430,6 +8086,16 @@
               }
             ],
             "title": "Out Amount"
+          },
+          "out_certainty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Certainty"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "out_count": {
             "title": "Out Count",
@@ -8031,9 +8697,39 @@
             "title": "Record No",
             "type": "integer"
           },
+          "row_direction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowDirectionChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "row_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowStatusChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_row": {
             "title": "Source Row",
             "type": "integer"
+          },
+          "table_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TableAccountChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -8835,7 +9531,14 @@
             "enum": [
               "120s",
               "same_day",
-              "three_day"
+              "three_day",
+              "mutual",
+              "mutual_name",
+              "mutual_later",
+              "serial",
+              "card",
+              "number",
+              "named"
             ],
             "title": "Rule",
             "type": "string"
@@ -9003,6 +9706,21 @@
             ],
             "title": "Column Edits"
           },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -9036,6 +9754,22 @@
             ],
             "title": "Material Group Id"
           },
+          "member_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MemberMapping"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Mappings"
+          },
           "mode": {
             "enum": [
               "A",
@@ -9043,6 +9777,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -9250,6 +9999,11 @@
           "upgrade_reverted": {
             "default": false,
             "title": "Upgrade Reverted",
+            "type": "boolean"
+          },
+          "withdrawn": {
+            "default": false,
+            "title": "Withdrawn",
             "type": "boolean"
           }
         },
@@ -10103,6 +10857,38 @@
         "title": "ImportTrialColumnCheck",
         "type": "object"
       },
+      "ImportUnreadRegion": {
+        "additionalProperties": false,
+        "description": "The rows of a file or sheet that stand under a heading the rules do not know, beside or below what was read.",
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "rows"
+        ],
+        "title": "ImportUnreadRegion",
+        "type": "object"
+      },
       "IntakeMaterial": {
         "additionalProperties": false,
         "properties": {
@@ -10350,9 +11136,50 @@
         "title": "MainAccountBasis",
         "type": "object"
       },
+      "MemberMapping": {
+        "additionalProperties": false,
+        "description": "The columns the user chose for one file of an archive, as the whole mapping of that file alone; a null\nmapping returns it to the automatic reading. Files not named keep what was chosen for them before.",
+        "properties": {
+          "mapping": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mapping"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "A",
+              "B"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "mode",
+          "mapping"
+        ],
+        "title": "MemberMapping",
+        "type": "object"
+      },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. \"Same\" for records of unlike amounts is\nrefused with ``mirror_unequal_amounts``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``. ``verdict`` \"open\" takes the standing\nanswer back; without one it is refused with ``mirror_pair_not_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -10386,7 +11213,8 @@
           "verdict": {
             "enum": [
               "same",
-              "separate"
+              "separate",
+              "open"
             ],
             "title": "Verdict",
             "type": "string"
@@ -10419,7 +11247,8 @@
           "verdict": {
             "enum": [
               "same",
-              "separate"
+              "separate",
+              "open"
             ],
             "title": "Verdict",
             "type": "string"
@@ -10783,6 +11612,38 @@
         "title": "ModelTrialStatus",
         "type": "object"
       },
+      "OpenRowTotal": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "count",
+          "amount"
+        ],
+        "title": "OpenRowTotal",
+        "type": "object"
+      },
       "OpeningReplyAction": {
         "additionalProperties": false,
         "properties": {
@@ -10832,6 +11693,48 @@
           "source_row"
         ],
         "title": "OpeningReplyAction",
+        "type": "object"
+      },
+      "PartyColumn": {
+        "additionalProperties": false,
+        "description": "What the user says a column no rule reads holds: the other party's account, its name, both by cell, or nobody.\nOnly a column the preview lists as open (`documents[].party_columns`).",
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "use": {
+            "enum": [
+              "account",
+              "name",
+              "both",
+              "none"
+            ],
+            "title": "Use",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "use"
+        ],
+        "title": "PartyColumn",
         "type": "object"
       },
       "PreviewFlow": {
@@ -10998,6 +11901,13 @@
               }
             ],
             "title": "Trade Time Wall"
+          },
+          "written_midnights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written Midnights",
+            "type": "array"
           }
         },
         "required": [
@@ -11242,12 +12152,43 @@
             ],
             "title": "Column Edits"
           },
+          "direction_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DirectionValues"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction Values"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
             },
             "title": "Mapping",
             "type": "object"
+          },
+          "member_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MemberMapping"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Mappings"
           },
           "mode": {
             "enum": [
@@ -11256,6 +12197,21 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "party_columns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PartyColumn"
+                },
+                "maxItems": 64,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Party Columns"
           },
           "ready_revision": {
             "anyOf": [
@@ -12095,6 +13051,376 @@
         "title": "ReviewAssistanceRequest",
         "type": "object"
       },
+      "RowCell": {
+        "additionalProperties": false,
+        "properties": {
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "raw": {
+            "title": "Raw",
+            "type": "string"
+          }
+        },
+        "required": [
+          "heading",
+          "raw"
+        ],
+        "title": "RowCell",
+        "type": "object"
+      },
+      "RowDirection": {
+        "additionalProperties": false,
+        "description": "One original row whose direction its source leaves open, and what the user says; null takes the answer back.",
+        "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "source_row",
+          "direction"
+        ],
+        "title": "RowDirection",
+        "type": "object"
+      },
+      "RowDirectionChoice": {
+        "additionalProperties": false,
+        "description": "How a row stands whose direction its original leaves open, or gives by a rule the user may overrule; ``answered``: by an answer about this very row.",
+        "properties": {
+          "accounts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accounts"
+          },
+          "answered": {
+            "title": "Answered",
+            "type": "boolean"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          }
+        },
+        "required": [
+          "direction",
+          "answered"
+        ],
+        "title": "RowDirectionChoice",
+        "type": "object"
+      },
+      "RowDirectionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/RowCell"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "counted_as": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counted As"
+          },
+          "covers": {
+            "default": 0,
+            "title": "Covers",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "party": {
+            "$ref": "#/components/schemas/RowParty"
+          },
+          "record_no": {
+            "title": "Record No",
+            "type": "integer"
+          },
+          "row_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowStatusChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "trade_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Time"
+          }
+        },
+        "required": [
+          "source_id",
+          "record_no",
+          "member_path",
+          "source_row",
+          "filename",
+          "trade_time",
+          "amount",
+          "currency",
+          "summary",
+          "note",
+          "direction",
+          "party",
+          "cells"
+        ],
+        "title": "RowDirectionItem",
+        "type": "object"
+      },
+      "RowDirectionPage": {
+        "additionalProperties": false,
+        "description": "The rows whose direction their original leaves open, or whether they count, the ones given a direction among them.",
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RowDirectionItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case_id",
+          "page",
+          "page_size",
+          "total",
+          "items"
+        ],
+        "title": "RowDirectionPage",
+        "type": "object"
+      },
+      "RowDirectionsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RowDirection"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "RowDirectionsRequest",
+        "type": "object"
+      },
+      "RowParty": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "name"
+        ],
+        "title": "RowParty",
+        "type": "object"
+      },
+      "RowStatusChoice": {
+        "additionalProperties": false,
+        "description": "Whether a row counts, as the user says; ``value`` null where the row asks. ``against``: what the original, as it is\nread now, says otherwise. ``reason``: why the row asks.",
+        "properties": {
+          "against": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against"
+          },
+          "candidates": {
+            "items": {
+              "enum": [
+                "counted",
+                "not_counted"
+              ],
+              "type": "string"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "counted",
+                  "not_counted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "candidates"
+        ],
+        "title": "RowStatusChoice",
+        "type": "object"
+      },
       "SameSideDecisionRequest": {
         "additionalProperties": false,
         "description": "A user's answer about two flows of one same-side pending group.\n\nTwo flows of one ledger side with equal facts that no rule proves one\npayment or two: one issuer number listed on rows a row ordinal alone\ntells apart, or two spellings that may be one number (``PAY123`` beside\n``PAY-1-23``). With ``scope`` \"pair\", ``member_ids`` names exactly those\ntwo flows: ``same`` counts them as one payment, ``separate`` closes the\npair, ``open`` withdraws the earlier answer. With ``scope`` \"group\",\n``member_ids`` names every member of the group as the client saw it:\n``separate`` says no two of its payments are one, ``open`` withdraws the\ngroup's latest such answer. Refusals name their reason:\n``analysis_revision_stale`` and ``same_side_group_changed`` (409),\n``same_side_pair_invalid`` (422), ``same_side_pair_already_judged`` and\n``same_side_conflict`` (409: a \"same\" joining flows whose numbers differ\npart by part or that the user told apart, a \"separate\" of flows other\nanswers join; the message names those answers, to withdraw first).",
@@ -12230,6 +13556,46 @@
               }
             ],
             "title": "Amount Difference"
+          },
+          "covers_accounts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Accounts"
+          },
+          "covers_amounts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Amounts"
+          },
+          "covers_rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers Rows"
           },
           "judged": {
             "anyOf": [
@@ -12748,6 +14114,32 @@
         "title": "SubaccountColumnAction",
         "type": "object"
       },
+      "TableAccountChoice": {
+        "additionalProperties": false,
+        "description": "Whether the account printed above the row's table is the holder's own, as the user says; null where the row asks.",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "statement",
+                  "dealings"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "TableAccountChoice",
+        "type": "object"
+      },
       "TableSummary": {
         "additionalProperties": false,
         "properties": {
@@ -12846,6 +14238,13 @@
             "title": "Member Names",
             "type": "object"
           },
+          "member_repeats": {
+            "items": {
+              "$ref": "#/components/schemas/ImportMemberRepeat"
+            },
+            "title": "Member Repeats",
+            "type": "array"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/FeedbackMember"
@@ -12895,6 +14294,13 @@
           "record_total": {
             "title": "Record Total",
             "type": "integer"
+          },
+          "unread_regions": {
+            "items": {
+              "$ref": "#/components/schemas/ImportUnreadRegion"
+            },
+            "title": "Unread Regions",
+            "type": "array"
           },
           "unresolved": {
             "title": "Unresolved",
@@ -13722,6 +15128,16 @@
             "title": "Case Id",
             "type": "string"
           },
+          "import_again": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportAgain"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_id": {
             "title": "Source Id",
             "type": "string"
@@ -13950,6 +15366,110 @@
           }
         },
         "summary": "Create Case",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/currency-questions": {
+      "get": {
+        "description": "The files that state no currency where other rows of theirs are proven to be in a foreign one, the answered among them.",
+        "operationId": "v1_currency_questions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrencyQuestionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Currency Questions",
         "tags": [
           "v1"
         ]
@@ -16217,6 +17737,146 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/imports/{import_id}/column-decisions/values": {
+      "get": {
+        "description": "What the original writes in the columns suggested on this preview revision, for the user to see before confirming.",
+        "operationId": "v1_column_suggestion_values",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Revision",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "position",
+            "required": true,
+            "schema": {
+              "items": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "title": "Position",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ColumnSuggestionValues"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Column Suggestion Values",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/imports/{import_id}/commit": {
       "post": {
         "operationId": "v1_commit_import",
@@ -18345,6 +20005,130 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/imports/{source_id}/answers": {
+      "post": {
+        "description": "Answer what an import asks of a table, by field. A direction starts the import that replaces this one.",
+        "operationId": "v1_answer_import",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportAnswersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Answer Import",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/imports/{source_id}/records": {
       "get": {
         "operationId": "v1_import_records",
@@ -20296,6 +22080,130 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/imports/{source_id}/row-directions": {
+      "post": {
+        "description": "Say in or out for rows whose direction the original leaves open. The import that replaces this one is followed as any.",
+        "operationId": "v1_answer_row_directions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowDirectionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Answer Row Directions",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/mirror-decisions": {
       "post": {
         "description": "Decide whether a pending group of two-ledger records is one transfer.",
@@ -21452,6 +23360,121 @@
           }
         },
         "summary": "Review Model Trial",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/row-directions": {
+      "get": {
+        "description": "The rows waiting for in or out, then the rows the user gave one.",
+        "operationId": "v1_row_directions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowDirectionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Row Directions",
         "tags": [
           "v1"
         ]

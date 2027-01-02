@@ -4,6 +4,7 @@ from __future__ import annotations
 import random
 import time
 from collections import Counter, defaultdict
+from decimal import Decimal
 
 import adversarial_world as world
 
@@ -113,21 +114,45 @@ def trace(client, database, make_case, specs, *, label="gate"):
             row = tracing._anchor(row)
             account = row["payee_account" if direction == "target" else "payer_account"]
             decision = ledger_navigation.proven(cid, account, row, direction)
+            # 甲's own book shows everything and prints its balances, and they leave no other money for the payment.
+            whole = (cell.values["shape"] == "chain" and cell.values["balance"] == "yes"
+                     and (cell.values["seen"] == "own" or cell.values["trip"] == "none")
+                     and tworld.certain(cell, "anchor", "out") == Decimal("100.00"))
+            stats[f"{direction}:provable"] += whole
+            # These cells have one independent equal candidate and no printed balance.
+            asks = (cell.values["shape"] == "chain" and cell.values["balance"] == "no"
+                    and cell.values["seen"] == "own" and cell.values["trip"] in ("none", "before_anchor", "after_out", "far"))
+            if asks:
+                stats[f"{direction}:must_ask"] += 1
+                if decision["status"] == "proven" or decision["rule"] != "equal_sum_alone":
+                    violations.append({"kind": "missing question", "cell": number, "direction": direction,
+                                       "outside": sorted(cell.outside)})
             if decision["status"] != "proven":
                 stats[f"{direction}:{decision['status']}"] += 1
+                if decision["rule"] == "equal_sum_alone":
+                    # Without a balance the one equal amount is asked about, and the question names the right record.
+                    named = [tag_of.get(int(item["id"])) for item in decision["candidates"]]
+                    truth = tworld.unique(cell, anchor_tag, direction)
+                    right = (cell.values["balance"] == "no" and not decision.get("rows")
+                             and truth is not None and named == [(number, truth)])
+                    stats[f"{direction}:asked"] += right
+                    if not right:
+                        violations.append({"kind": "asked", "cell": number, "values": cell.values, "direction": direction,
+                                           "outside": sorted(cell.outside), "chosen": named})
                 continue
+            stats[f"{direction}:proved"] += whole
             proof = ledger_navigation.proof(cid, account, row, decision, direction) or {}
-            chosen = [tag_of.get(int(item["id"]), (None, None))[1] for item in decision["rows"]]
+            chosen = [tag_of.get(int(item["id"])) for item in decision["rows"]]
             score = proof.get("score")
             bucket = "+".join(sorted(cell.outside)) or "in_axiom"
             stats[f"{direction}:{score}"] += 1
             truth = tworld.unique(cell, anchor_tag, direction)
-            ok = score in (70, 95, 100) and truth is not None and chosen == [truth]
+            ok = score == 100 and truth is not None and chosen == [(number, truth)]
             if score in (70, 100) or "lower" in proof or "upper" in proof:
                 minimum = tworld.certain(cell, "anchor", "out")
                 maximum = tworld.possible(cell, "anchor", "out")
                 truth = (minimum, maximum)
-                expected = ["out"] if direction == "target" else ["anchor"]
+                expected = [(number, "out" if direction == "target" else "anchor")]
                 total = next(event.amount for event in cell.events if event.tag == "out")
                 ok = (ok and chosen == expected and minimum is not None and maximum is not None
                       and proof.get("lower") == format(minimum, ".2f") and proof.get("upper") == format(maximum, ".2f")

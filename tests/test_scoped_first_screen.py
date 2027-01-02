@@ -88,7 +88,7 @@ def test_queued_scoped_read_rechecks_the_original_after_withdrawal(scoped, monke
     snapshot = db.read_snapshot
 
     @contextmanager
-    def queued():
+    def queued(admission=None):
         entered.set()
         with snapshot() as active:
             yield active
@@ -100,8 +100,9 @@ def test_queued_scoped_read_rechecks_the_original_after_withdrawal(scoped, monke
             assert entered.wait(3) and not req.done()
             undo = pool.submit(client.delete, f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
                                params={"expected_batch_id": source["batch_id"]})
-            assert undo.result(10).status_code == 200
-        assert req.result(5).status_code == 403
+            # Done while the page is still open. A busy machine needs its time; waiting for the page would never end.
+            assert undo.result(60).status_code == 200
+        assert req.result(30).status_code == 403
     for path in paths:
         assert client.get(path).status_code == 403
 

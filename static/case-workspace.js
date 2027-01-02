@@ -10,8 +10,38 @@
     const labels = { new: '创建案件', import: '导入案件包', export: '导出案件包', delete: '确认删除' };
     const count = value => new Intl.NumberFormat('zh-CN').format(value || 0);
     const active = binding => !!binding && options.isCurrent(binding);
+    // While the exports of one book are not compared, each counts.
+    const unsettled = certainty => (certainty?.state ?? 'settled') === 'settled' ? '' : '（待重新核对）';
     const deletionLocked = () => pending?.view === 'delete' && !pending.committed;
-    const capture = () => { context = { ...options.context() }; summary = { ...options.readSummary() }; };
+    // What the split was read beside. Once the case has another count, state or revision it says nothing of the case any more.
+    const beside = value => JSON.stringify([value.flows ?? null, value.certainty?.state ?? 'settled', value.revision ?? null]);
+    const capture = () => {
+      const shown = context, { split } = summary; context = { ...options.context() }; summary = { ...options.readSummary(), split: null };
+      if (shown && split?.beside === beside(summary) && shown.caseId === context.caseId && shown.generation === context.generation) summary.split = split;
+    };
+    // The same split of confirmed and open payments as the case list shows. The count stands until it is read.
+    let splitRequest = 0, splitAsked = null;
+    function readSplit() {
+      const request = ++splitRequest;
+      if (!options.caseCertainty || !context?.caseId) return;
+      const read = context, now = splitAsked = beside(summary);
+      Promise.resolve(options.caseCertainty(read.caseId)).then(certainty => {
+        if (request !== splitRequest || context?.caseId !== read.caseId || context.generation !== read.generation || now !== beside(summary)) return;
+        summary.split = { beside: now, certainty: certainty || null };
+        refresh();
+      }).catch(() => { /* The count alone stays. */ });
+    }
+    const certaintyNow = () => summary.split?.certainty || summary.certainty;
+    // Number and state are of one answer: the page's own count may be older than the comparison that settled the case.
+    const countedNow = () => {
+      const { confirmed, open } = certaintyNow() || {};
+      return confirmed ? Number(confirmed.cnt) + Number(open?.cnt || 0) : summary.flows;
+    };
+    const countText = () => {
+      const { confirmed, open } = certaintyNow() || {}, flows = countedNow();
+      return confirmed && Number(open?.cnt) ? `流水 ${count(confirmed.cnt)} 笔、待认定 ${count(open.cnt)} 笔`
+        : flows == null ? '流水笔数待定' : `流水 ${count(flows)} 笔${unsettled(certaintyNow())}`;
+    };
     // A large package can take tens of minutes in one request. Show the time spent so it never reads as stalled.
     const now = options.now || (() => Date.now());
     let elapsedTimer = null;
@@ -26,14 +56,17 @@
       elapsedTimer = setTimeout(tick, 1000);
     }
     function refresh() {
-      if (view === 'home' && !pending) capture();
+      if (view === 'home' && !pending) {
+        capture();
+        if (dialog.open && splitAsked !== beside(summary)) readSplit();
+      }
       dialog.dataset.phase = phase;
       dialog.setAttribute('aria-busy', String(!!pending));
       if (deletionLocked()) dialog.setAttribute('data-capture-locked', '');
       else dialog.removeAttribute('data-capture-locked');
       $('caseClose').disabled = $('caseCloseFooter').disabled = deletionLocked();
       $('caseContext').textContent = `当前案件：${summary.name || '未选择案件'} · 画布：${summary.canvasName || '默认画布'}`;
-      const flows = summary.flows == null ? '流水笔数待定' : `流水 ${count(summary.flows)} 笔`;
+      const flows = countText();
       $('caseCounts').textContent = `${flows} · 账户 ${count(summary.accounts)} 个`;
       $('caseHome').hidden = view !== 'home';
       $('caseHomeFooter').hidden = view !== 'home';
@@ -42,8 +75,8 @@
       $('caseDetailTitle').textContent = titles[view] || '';
       $('caseDetailHelp').textContent = ({
         new: '创建独立案件，现有案件的数据和画布继续保留。',
-        import: '案件包会导入为新案件；同名案件自动编号。',
-        export: '导出整个案件的已保存数据与命名画布。原始上传文件和知识库不包含在案件包内。',
+        import: '案件包会导入为新案件；同名案件自动编号。包内不含原件，导入后再次添加相同的原件即可查看原始行，不会重复计入。',
+        export: '导出整个案件的已保存数据与命名画布。原始上传文件和知识库不包含在案件包内，请另外保存原件：导入案件包后再次添加相同的原件，即可重新查看原始行。',
         delete: `将删除「${summary.name}」。案件数据删除后无法恢复；本案知识库、Agent 对话和产出文件会移入回收站，可从回收站找回。`,
       })[view] || '';
       $('caseNameGroup').hidden = view !== 'new' || phase === 'done';
@@ -54,7 +87,7 @@
       $('caseCanvasNameGroup').hidden = !($('caseSaveCanvas').checked && !context?.canvasId);
       $('caseDeleteScope').textContent = `${flows}、导入批次、账户资料与照片、全部画布及追踪记录。`;
       $('caseResult').hidden = phase !== 'done';
-      $('caseResultText').textContent = result ? `「${result.name}」${view === 'new' ? '已创建' : '已导入'}${result.flows != null ? ` · ${count(result.flows)} 笔流水` : ''}` : '';
+      $('caseResultText').textContent = result ? `「${result.name}」${view === 'new' ? '已创建' : '已导入'}${result.flows != null ? ` · ${count(result.flows)} 笔流水${unsettled(result.certainty)}` : ''}` : '';
       $('caseOpenResult').hidden = !result || phase !== 'done';
       $('caseFeedback').textContent = feedback;
       $('caseError').textContent = error;
@@ -93,7 +126,7 @@
       trigger = button || trigger;
       if (!pending && phase === 'done' && !result) home();
       if (!context || view === 'home') capture();
-      refresh();
+      refresh(); readSplit();
       if (!dialog.open) dialog.showModal();
     }
     function close() { if (!deletionLocked() && dialog.open) dialog.close(); }
@@ -138,10 +171,10 @@
           }
           job.mutationSent = true;
           refresh();
-          const flowsBefore = summary.flows;
+          const flowsBefore = countedNow(), note = unsettled(certaintyNow());
           await options.deleteCase(job.context.caseId);
           job.committed = true;
-          phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水`}`;
+          phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水${note}`}`;
           try { await options.listCases(); } catch (_) { refreshError = '案件列表刷新失败'; feedback += '。案件列表刷新失败，请重新打开软件后核对。'; }
           if (active(job.context)) await options.openCase(1, job.context, { discardApproved: true });
         } else if (job.view === 'new' || job.view === 'import') {
@@ -155,7 +188,7 @@
           if (job.view === 'import') {
             const imported = result;
             Promise.resolve(options.caseStats(imported.id)).then(stats => {
-              if (result === imported) { imported.flows = stats.flows; refresh(); }
+              if (result === imported) { imported.flows = stats.flows; imported.certainty = stats.certainty; refresh(); }
             }).catch(() => { /* The opened case shows it. */ });
           }
           phase = 'done'; feedback = '打开案件后开始工作。当前编辑内容继续保留。';

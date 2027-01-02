@@ -1,12 +1,15 @@
 """The knowledge relay: keys, roles, the Harness budget, params and holding batch work."""
+from contextlib import suppress
 from http.client import HTTPConnection
 import json
 import socket
+import time
+import threading
 
 import pytest
 
 from app.services.knowledge.models import Yield, fixed_params
-from app.services.knowledge.relay import Relay
+from app.services.knowledge.relay import Relay, unanswered
 
 
 class Reply:
@@ -192,9 +195,8 @@ def test_closing_ends_a_held_batch_request():
     thread.start()
     while not upstream.seen:
         pass
-    relay.closed.set()
-    thread.join(10)
     relay.__exit__()
+    thread.join(10)
     assert result["code"] == 503
 
 
@@ -240,3 +242,96 @@ def test_bad_stats_never_mask_truncation_or_copy_raw_values(timings):
                                 "choices": [{"finish_reason": "length"}]}))
     _observe(event, b'{"choices":[{"finish_reason":"raw"}],"usage":["prompt_tokens"]}')
     assert timeline([event], 1) == [{"role": "wiki", "finish": "length"}]
+
+
+def test_only_a_request_without_any_whole_answer_is_missing():
+    def call(sha, code=200, **more):
+        return {"role": "embedding", "sha256": sha, "code": code, **more}
+
+    # The engine broke off after its own limit and asked again with the same body.
+    assert unanswered([call("a", transport="BrokenPipeError"), call("a", 503), call("a"), call("b")]) is None
+    assert unanswered([call("a"), call("a", transport="BrokenPipeError")]) is None
+    assert unanswered([call("a"), call("b", 503)]) == "request"
+    assert unanswered([call("a", finish="length"), call("b", 502)]) == "length"
+    assert unanswered([call("a", 503), {"role": "wiki", "sha256": "a", "code": 200}]) == "request"
+    assert unanswered([{"role": "embedding", "sha256": "a"}]) == "request"
+    # A cut answer was delivered, so a whole one for the same body does not undo it.
+    assert unanswered([call("a"), call("a", finish="length")]) == "length"
+    assert unanswered([call("a", finish="length"), call("a")]) == "length"
+
+
+def test_a_request_held_for_other_work_shows_as_waiting():
+    relay = Relay(None, "engine-key", model="chat-m", embedding="embed-m", priority="batch")
+    working, held, wait = [], [], relay.turn.wait
+
+    def hold(seconds):
+        held.append(relay.waiting)
+        return wait(seconds)
+
+    def upstream(role, path, body):
+        working.append(relay.waiting)
+        if len(working) in (1, 4):
+            raise Yield(0.1, busy=True)
+        if len(working) == 2:
+            raise Yield(0.1)
+        if len(working) == 5:
+            raise ConnectionResetError
+        return Reply()
+
+    relay.upstream = upstream
+    relay.turn.wait = hold
+    with relay:
+        # Refused for other work, then for a model that is still loading, then answered.
+        assert post(relay, "/v1/embeddings", {"input": "x"}, "engine-key")[0] == 200
+        assert held == [True, False] and relay.waiting is False
+        # Refused for other work, then broken off: the wait is over all the same.
+        assert post(relay, "/v1/embeddings", {"input": "y"}, "engine-key")[0] == 502
+        assert held == [True, False, True] and relay.waiting is False
+    # Never shown while the model works on this very request.
+    assert working == [False] * 5
+
+
+def test_requests_of_a_stopped_engine_do_not_count_against_the_next_file():
+    """Two requests of one document: one gives the model up, the other still waits for it when the engine is stopped."""
+    starts = []
+
+    def upstream(_role, _path, _params):
+        starts.append(1)
+        time.sleep(.05)
+        raise Yield(.2, failed=True)
+
+    with Relay(upstream, "k", model="m", embedding="e", priority="batch") as relay:
+        def engine_request(text):
+            with suppress(OSError):
+                post(relay, "/v1/embeddings", {"input": [text]}, "k")
+        old = [threading.Thread(target=engine_request, args=(text,)) for text in ("a", "b")]
+        for thread in old:
+            thread.start()
+        while not relay.model_failed:
+            time.sleep(.01)
+        relay.abandon()
+        assert relay.summarize()["inflight"] == 0 and not relay.held
+        made = len(starts)
+        time.sleep(.5)
+        assert len(starts) == made and relay.failures == 0 and not relay.model_failed
+        for thread in old:
+            thread.join(5)
+
+
+def test_a_request_the_model_works_on_ends_before_the_next_file_starts():
+    began, done = threading.Event(), threading.Event()
+
+    def upstream(_role, _path, _params):
+        began.set()
+        time.sleep(.4)
+        done.set()
+        return Reply({"ok": 1})
+
+    with Relay(upstream, "k", model="m", embedding="e", priority="batch") as relay:
+        old = threading.Thread(target=post, args=(relay, "/v1/embeddings", {"input": ["a"]}, "k"))
+        old.start()
+        began.wait(5)
+        relay.abandon()
+        assert done.is_set() and relay.serial.acquire(blocking=False)
+        relay.serial.release()
+        old.join(5)

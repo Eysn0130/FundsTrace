@@ -198,12 +198,14 @@ def test_w5_translates_the_same_window_back_to_each_ledgers_own_offset(client, m
     from test_ledger_mirror_pairs import counted
 
     cid = make_case("SYN W5 on two zoned clocks")
+    # Both books begin hours before the pair and end hours after it: beside the ends of the two books it would wait
+    # for an answer (mirror_doubts.beside_ends).
     for own, peer, sign, before, after, clock, offset in (
-            (A, B, "借", 1000, 900, "10", "+08:00"), (B, A, "贷", 100, 200, "02", "+00:00")):
+            (A, B, "借", 1000, 900, 10, "+08:00"), (B, A, "贷", 100, 200, 2, "+00:00")):
         register(client, cid, book(f"{own}.csv", [
-            row(f"{DAY}T{clock}:09:05{offset}", own, Z, "贷", 1, before),
-            row(f"{DAY}T{clock}:15:10{offset}", own, peer, sign, 100, after),
-            row(f"{DAY}T{clock}:22:10{offset}", own, Z, "贷", 1, after + 1)]))
+            row(f"{DAY}T{clock - 2:02d}:09:05{offset}", own, Z, "贷", 1, before),
+            row(f"{DAY}T{clock:02d}:15:10{offset}", own, peer, sign, 100, after),
+            row(f"{DAY}T{clock + 2:02d}:22:10{offset}", own, Z, "贷", 1, after + 1)]))
     assert counted(client, cid) == (5, [{"currency": "CNY", "amount": "104.00"}], 1)
     ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=? and amount=100", [cid])]
     result = evidence_pair.TOOLS["interval_closure"].run(_bind(cid, ids), {"record": 2, "other": 1})
@@ -217,7 +219,7 @@ def test_closure_reserves_only_the_identified_cross_day_counterpart(client, make
     from test_mirror_second_review import gap_books
 
     cid = make_case("SYN named three-day witness")
-    for member in gap_books("", "", "SYN-SHARED", "SYN-SHARED"):
+    for member in gap_books("", "", "SYN-SHARED-1", "SYN-SHARED-1"):
         register(client, cid, member)
     ids = [str(item["id"]) for item in db.q_raw("select id from effective_flows where case_id=? and amount=100", [cid])]
     if other:

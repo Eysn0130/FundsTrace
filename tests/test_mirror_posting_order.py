@@ -8,7 +8,7 @@ from datetime import datetime
 
 import pytest
 
-from app import mirror_pairs
+from app import db, mirror_pairs
 from app.mirror_pairs import HOLDS, OPEN, VIOLATES, posting_order
 from test_cross_source_support import register
 from test_mirror_second_review import A, B, Z, book, gap_books, row, state
@@ -139,3 +139,18 @@ def test_two_exports_of_one_posting_are_no_reuse(client, make_case):
     for item in (first, second, ("b-again.csv", second[1])):
         register(client, cid, item)
     assert mirror_pairs.reused_numbers(cid) == frozenset()
+
+
+def test_asked_of_a_few_records_the_answer_is_that_of_the_whole_case(client, make_case):
+    # One pair shown reads only the numbers its records write, and only its records, however far apart they lie.
+    cid = make_case("SYN serial reused, asked of a few")
+    for item in _reuse_books("2041-04-03 10:00:00"):
+        register(client, cid, item)
+    ids = [item["id"] for item in db.q_raw("select id from flows where case_id=? order by id", [cid])]
+    whole = mirror_pairs.reused_numbers(cid)
+    assert len(whole) == 2
+    for flow_id in ids:
+        assert mirror_pairs.reused_numbers(cid, flow_ids={flow_id}) & {flow_id} == whole & {flow_id}
+    assert mirror_pairs.reused_numbers(cid, flow_ids=set(ids)) == whole
+    rows = mirror_pairs._member_rows(cid, {ids[0], ids[-1]})
+    assert set(rows) == {ids[0], ids[-1]} and rows[ids[0]] == mirror_pairs._member_rows(cid, ids)[ids[0]]
