@@ -6631,7 +6631,7 @@ BALANCE_ALONE_REASON = "本行只写余额，没有金额、收付和对方，�
 
 
 def _balance_alone(row, candidates):
-    """(balance, whether a word says so, whether no other word stands there) of a line that writes a balance and no amount, flag,
+    """(balance, whether a word says so, whether no other word stands there, whether it names a balance or a page) of a line that writes a balance and no amount, flag,
     party, number or anything else of a payment, else None."""
     items = candidates.get("balance", ())
     if len(items) != 1 or (balance := _money(_value(row, items[0]), items[0])[0]) is None:
@@ -6639,18 +6639,19 @@ def _balance_alone(row, candidates):
     money = {item.get("index") for field in _FOOTER_MONEY_FIELDS for item in candidates.get(field, ())}
     beside = {item.get("index") for field in _BESIDE_A_BALANCE for item in candidates.get(field, ())}
     telling = {item.get("index") for item in candidates.get("summary", ())}
-    word, other = False, False
+    word, other, named = False, False, False
     for column, cell in enumerate(row):
         if column == items[0]["index"] or not (text := _text(cell)) or _no_entry(text) and column not in money:
             continue
         kind = table_row_doubts.line_kind(text) if column not in money else None
+        named = named or kind is not None
         if kind == "balance" or kind is None and column in telling and table_row_doubts.names_balance(text):
             word = True
         elif column not in beside or column in money:
             return None
         elif column in telling and kind != "carried":
             other = True
-    return balance, word, not other
+    return balance, word, not other, named or word
 
 
 def _states_a_balance(row, index, candidates, rows, header_row, region_header):
@@ -6660,12 +6661,14 @@ def _states_a_balance(row, index, candidates, rows, header_row, region_header):
     before it ended with, and the next one goes on from it, or, at the end of its book, that payment itself goes on from the
     one before. A first line has no payment before it: there the next payment must go on from it and a word must say that a
     balance stands here, since a first payment without its amount looks the same. The balances alone do not
-    tell where any other row that is no payment stands between, or where other words stand on the line."""
+    tell where any other row that is no payment stands between, or where other words stand on the line. A line with a time
+    that names no balance and is not proved is a payment without its amount: None."""
     if not (alone := _balance_alone(row, candidates)):
         return None
-    balance, word, plain = alone
+    balance, word, plain, named = alone
+    unproved = False if named or _row_time(row, candidates) is None else None
     if not plain:
-        return False
+        return unproved
     item, ledger = candidates["balance"][0], _own_ledger(row, candidates)
 
     def payments(places, several):
@@ -6698,7 +6701,7 @@ def _states_a_balance(row, index, candidates, rows, header_row, region_header):
             return True
         if word and not earlier and starts and later and goes_on(balance, later[0]):
             return True
-    return False
+    return unproved
 
 
 def _balance_line(word, row, candidates, headers, previous, first, rows_below, region_header, order=None, own=(),

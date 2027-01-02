@@ -61,13 +61,19 @@ def test_the_word_may_stand_in_another_column_and_two_lines_meet_at_a_page_break
 
 @pytest.mark.parametrize("rows", [
     put(3, line("65.00", "本页余额")), put(0, line("105.00", "承前余额")), put(6, line("45.00", "期末余额")),  # Another balance: a payment may be missing.
-    put(0, line("100.00")), put(0, line("100.00", "工资", "2026-03-01")),  # The first payment without its amount looks the same.
+    put(0, line("100.00")),  # The first payment without its amount looks the same.
     put(6, line("40.00", "漏打一笔")), put(3, line("70.00", "漏打一笔")),  # Other words.
     put(1, line("90.00", "期末余额"), rows=payments(count=1)),  # One payment does not show how the balances run.
     [*payments(), line("40.00", "本页余额"), *payments(OTHER, 500)],  # Whose it is cannot be told.
-], ids=["mid", "first", "last", "no word", "a payment's word", "words", "words between", "one payment", "two books"])
+], ids=["mid", "first", "last", "no word", "words", "words between", "one payment", "two books"])
 def test_any_other_asks(rows):
     assert [item for item in parse(rows).values() if item[0] != "accepted"] == [ASKS]
+
+
+@pytest.mark.parametrize("word", ["", "工资"])
+def test_a_timed_row_that_names_no_balance_is_a_payment_without_its_amount(word):
+    for rows in (put(0, line("100.00", word, "2026-03-01", OWN)), put(3, line("65.00", word, "2026-03-04 09:00:00", OWN))):
+        assert [item[:2] for item in parse(rows).values() if item[0] != "accepted"] == [("unresolved", "missing_amount")]
 
 
 def test_a_line_that_says_whose_it_is_closes_between_two_books():
