@@ -28,8 +28,10 @@ def layered(meta):
 def uncelled(meta):
     """(format, layers) as they would be without the identity_cells layer, which any case of a table has."""
     from app import case_packages
-    layers = [layer for layer in meta.get("layers", ()) if layer != "identity_cells"]
-    return max((case_packages.PACKAGE_LAYERS[layer] for layer in layers), default=meta.get("base_format", meta["format"])), layers
+    if "layers" not in meta:  # formats up to 9 declare none
+        return meta["format"], []
+    layers = [layer for layer in meta["layers"] if layer != "identity_cells"]
+    return max((case_packages.PACKAGE_LAYERS[layer] for layer in layers), default=meta["base_format"]), layers
 
 
 def without_readings(members):
@@ -76,7 +78,8 @@ def without_cells(content, *, listed=()):
     meta["format"], meta["layers"] = uncelled(meta)
     if not meta["layers"]:
         del meta["layers"]
-        meta.pop("base_format", None)
+        if meta["format"] not in (8, 9):
+            meta.pop("base_format", None)
     if listed:
         meta["listed_own_cards"] = [list(pair) for pair in listed]
     members["meta.json"] = json.dumps(meta).encode()
