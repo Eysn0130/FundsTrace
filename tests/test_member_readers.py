@@ -398,11 +398,14 @@ def test_cancelling_does_not_wait_for_a_helper_that_stays_alive(stuck):
     try:
         readers = member_readers.Readers(1, 2**40)
         job = readers.submit((), b"", 1)
+        while job.helper is None:
+            time.sleep(.05)
         cancelled.set()
         begun = time.monotonic()
         with pytest.raises(member_readers.Stopped):
             job.result()
         readers.close()
+        assert stuck
         assert time.monotonic() - begun < 15
     finally:
         member_readers.pdf_glyphs._cancelled.reset(token)

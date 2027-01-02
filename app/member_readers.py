@@ -255,6 +255,7 @@ class Readers:
 
     def _lose(self):
         self._lost = True
+        diagnostics.record("table_readers_lost")
 
     def release(self, job):
         self.costs.remove(job.cost)
