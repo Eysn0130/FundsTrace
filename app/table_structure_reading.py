@@ -1693,6 +1693,58 @@ def total_word(word):
     return word in _TOTAL_WORDS
 
 
+# A line that holds no payment closes only where every word of it is listed here. 漏打一笔，见凭证 and
+# 打印时间：2026-03-01，缺三笔 speak of payments the table lacks: they stay open for the user.
+_NOTE_DAY = (r"(?:20\d{12}|\d{1,2}时\d{1,2}分(?:\d{1,2}秒)?|(?:19|20)\d{2}[-/.年]?\d{1,2}[-/.月]?\d{1,2}日?(?:T?\d{1,2}[:时]\d{1,2}(?:[:分]\d{1,2}(?:\.\d+)?秒?)?)?"
+             r"|\d{1,2}:\d{2}(?::\d{2})?)")
+# Whoever printed it: a name or a number, never a word about what is missing, wrong, returned or not counted.
+_NOTE_VALUE = r"(?:(?![^;,|]*[漏缺错錯少多未无無笔筆补補重退冲沖撤账賬额額元])(?:[\u4e00-\u9fff·]{2,30}|[A-Za-z0-9*]{1,20}))"
+_NOTE_NAME = r"(?:(?![^;,|]*[漏缺错錯少多未无無笔筆补補重退冲沖撤])(?:[\u4e00-\u9fff·*]{1,4}|[A-Za-z0-9*]{1,20}))"
+_NOTE_PIECES = (
+    r"以下(?:空白|无数据|无内容|为空|无记录|无正文)", r"(?:此页|本页)(?:以下)?(?:空白|无正文)", r"此处空白",
+    rf"(?:打印|制表|导出|查询|生成|下载|出单)(?:日期时间|日期|时间)(?:[:;]*{_NOTE_DAY}(?:[;,]?{_NOTE_DAY})?)?",
+    _NOTE_DAY + "打印(?:成功|完成)",
+    r"第\d{1,5}页(?:[,/;]?共\d{1,5}页)?", r"共\d{1,5}页(?:[,/;]?第\d{1,5}页)?", r"页码[:;]*\d{1,5}(?:/\d{1,5})?", r"\d{1,5}/\d{1,5}页?",
+    r"page:?\d{1,5}(?:(?:of|/)\d{1,5})?", r"(?:承|接|续)(?:上|前)页", r"(?:过|转|接)(?:次|下)页",
+    rf"(?:打印|制表|制单|经办|复核|审核|记账|操作|授权|会计|主管)(?:柜员|人员|人|员)?(?:[:;]+{_NOTE_NAME})?", rf"柜员号?(?:[:;]+{_NOTE_NAME})?",
+    rf"(?:打印|受理|经办|营业|开户)(?:机构|网点)(?:[:;]*{_NOTE_VALUE})?", r"打印(?:次数|份数)[:;]*\d{1,4}",
+    r"(?:银行|本行|客户|单位|开户行|经办行)?\(?(?:业务专用章|业务章|专用章|公章|印章|盖章|签章|签字|签名)(?:处)?\)?:?",
+    r"本(?:对账单|明细|清单|流水|回单|报表|表)(?:仅供参考|由系统自动(?:生成|打印)|由电脑(?:生成|打印))(?:,?(?:无需|不需)(?:盖章|签章|签字))?",
+    r"(?:全国)?(?:客服|客户服务|服务|咨询|投诉)(?:热线|电话)[:;]*[\d-]{5,20}", r"(?:感谢|谢谢)(?:您的?)?(?:使用|惠顾|光临)?",
+    r"(?:流水|明细|数据|记录|报表|打印|对账单)(?:完|完毕|结束|到此结束)", r"以上(?:为|是)?(?:全部|所有)(?:交易)?(?:明细|流水|记录|数据)", r"欢迎(?:垂询|来电咨询)", r"如有疑问,?请(?:致电|拨打)[\d-]{5,20}", r"(?:\d{1,2},)?(?:本次)?(?:查询)?结果仅供参考", r"endof(?:statement|report|file|page)", r"(?:printed|print)(?:on|at|date|time)[:;]*" + _NOTE_DAY,
+    r"thisisa(?:computer|system)-?generated(?:statement|report)(?:[.,;]?(?:and)?(?:no)signature(?:is)?required)?\.?",
+)
+# A code beside them (the printer's T0012 in a column of its own) says nothing more, but a code alone is no note.
+_NOTE_LINE = re.compile(r"(?!(?!page)[A-Z]{1,4}\d)[-=*#_.,;:|]*(?:(?:" + "|".join(_NOTE_PIECES) + r"|(?<=;)[A-Z]{1,4}\d{3,14}(?=;|$))[-=*#_.,;:|。!]*)+", re.I)
+_NOTE_CHARS = 200
+
+
+def note_line(cells):
+    """Whether the written cells of a line hold nothing but the listed wording of a page mark, a printer's line or a service line."""
+    text = ";".join(plain(cell) for cell in cells).replace("、", ",").replace("頁", "页").replace("時間", "时间")
+    return len(text) <= _NOTE_CHARS and bool(_NOTE_LINE.fullmatch(text))
+
+
+_STATED_COUNT = re.compile(r"(?:本表|以上|本次查询|查询结果|明细|交易|记录)?(?:共计?|合计|总计)(?:有|查询到)?(\d{1,7})(?:笔|条)(?:交易|记录|明细|流水|数据)*[.。]?")
+_PLAIN_UNIT = re.compile(r"(?:金额|货币|交易金额)?单位[:;]*(?:人民币)?元[.。]?")
+
+
+def stated_count(cells):
+    """How many payments a line of one or two cells says the table has, where it says nothing else (共3笔), or None."""
+    found = _STATED_COUNT.fullmatch(";".join(plain(cell) for cell in cells).replace(";", ""))
+    return int(found[1]) if found else None
+
+
+def plain_unit(cells):
+    """Whether a line says nothing but that the amounts are in yuan."""
+    return bool(_PLAIN_UNIT.fullmatch(";".join(plain(cell) for cell in cells)))
+
+
+def listed_notes():
+    """Whether a line without a payment closes on listed wording only, and then anywhere in the table."""
+    return VERSION >= 39 and _since(39)
+
+
 # A row written like a transaction is a total only when its summary says
 # 合计, 小计 or 本页合计 outright (the maintainer's X23 ruling); 总计 and 累计
 # rows with a time stay transactions.

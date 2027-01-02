@@ -747,6 +747,21 @@ def beside_legend(cell):
     return text
 
 
+def only_legend(texts):
+    """Whether each text explains codes (说明：A=交易成功；D=交易未成功) and says nothing of the table besides."""
+    for cell in texts:
+        text = unicodedata.normalize("NFKC", cell)
+        found = _explained(text)[0]
+        if not found:
+            return False
+        subject = re.sub(r"""[\s:'"“”‘’()]""", "", text[:found[0].start()])
+        rest = text[found[0].start():]
+        if len(subject) > 12 or _COUNTS_PAYMENTS.search(subject) or _OF_THE_TABLE.search(text) or re.search(
+                r"\w", re.sub("(?:资金|款项)未(?:划转|变动|扣划|到账)|未扣款", "", beside_legend(rest))):
+            return False
+    return bool(texts)
+
+
 def legend_cells(parser, sheets):
     """The texts of all sheets that may explain a code of an outcome: notes of a line of their own, no heading and no payment."""
     return [cell for sheet in sheets for row in sheet["rows"] if row and sum(cell not in (None, "") for cell in row) <= 2
