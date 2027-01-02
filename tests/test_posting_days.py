@@ -1,0 +1,115 @@
+"""Fault 31: one account printed under its card number and its account number, a late payment posted on the next day in one of the
+two. Which day is shown follows from the balances, in either order of import. Synthetic rows only."""
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from app import account_identity, db, posting_days, source_ledger
+from test_ordinary_role_headers import _commit, preview
+
+HEAD = "交易卡号,交易账号,交易户名,交易时间,交易金额,交易余额,收付标志,交易对手账卡号,对手户名,交易币种,交易类型,摘要说明,交易流水号,交易是否成功"
+CARD, ACCOUNT = "6222000000000000011,", ",1100000000000000011"
+DAY = timedelta(days=1)
+
+
+def _rows(extra):
+    """Forty daytime payments of twenty days, and the ``extra`` ones in between, with the balance each leaves."""
+    rows = [(datetime(2024, 3, 1, 9 + 6 * (n % 2), 7 * n % 60, 11) + timedelta(days=n // 2), Decimal(f"{100 + 7 * n}.37"), "进" if n % 3 == 0 else "出")
+            for n in range(40)] + extra
+    held, found = Decimal("50000.00"), []
+    for place, (at, amount, way) in enumerate(sorted(rows)):
+        held += amount if way == "进" else -amount
+        found.append((at, amount, held, way, f"2024S{place:09d}"))
+    return found
+
+
+def _book(own, rows):
+    return ("\n".join([HEAD, *(f"{own},虚构甲,{at},{amount},{held},{way},6222000000001{int(amount) % 900:03d},虚构乙,CNY,转账,货款,{number},成功"
+                               for at, amount, held, way, number in rows)]) + "\n").encode()
+
+
+def _count(client, case):
+    return client.get(f"/api/v1/cases/{case}/stats").raise_for_status().json()["funds"]["count"]["upper"]
+
+
+def _at(day, clock):
+    return datetime.fromisoformat(f"2024-03-{day:02d} {clock}")
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["as made", "turned"])
+def test_the_balances_choose_the_day_of_a_payment_two_prints_write_a_day_apart(client, make_case, order):
+    late = [(_at(3, "23:27:08"), Decimal("107.68"), "出"), (_at(3, "23:41:30"), Decimal("55.10"), "出"),  # Two of one evening keep their order.
+            (_at(7, "22:10:00"), Decimal("81.25"), "进"),
+            (_at(9, "12:00:05"), Decimal("19.90"), "出"),  # Around noon only its own day closes.
+            (_at(12, "23:59:59"), Decimal("33.30"), "出"),  # Payments of the 13th show the day all the same.
+            (_at(22, "23:59:59"), Decimal("44.40"), "出"),  # No clock and no payment until the 25th: both days close, and nobody says which.
+            (_at(26, "22:10:00"), Decimal("66.60"), "出")]  # Both close, and the clock is of the evening.
+    rows = _rows([*late, (_at(25, "10:00:00"), Decimal("12.00"), "出"), (_at(29, "10:00:00"), Decimal("13.00"), "出")])
+    moments = {at for at, *_ in late}
+    shifted = [(at + DAY if at in moments else at, *rest) for at, *rest in rows]
+    case = make_case("late")
+    for raw in (_book(CARD, rows), _book(ACCOUNT, shifted))[::order]:
+        _commit(client, case, preview(client, case, raw))
+    assert account_identity.wait_idle(60)
+    assert _count(client, case) == len(rows)
+    shown = {row["id"]: row["trade_time"] for row in db.q_raw("""select f.id,f.trade_time from flows f join same_side_folds s
+        on s.case_id=f.case_id and s.kept_id=f.id and s.flow_id=f.id where f.case_id=?""", [case])}
+    assert sorted(shown.values()) == [at for at, *_ in rows]
+    [asked] = posting_days.questions(case)
+    assert shown[asked["flow_id"]] == _at(22, "23:59:59")
+    assert [item["field"] for item in source_ledger.open_questions(case)] == ["date"]
+    told = {row["flow_id"]: row["why"] for row in db.q_raw("select flow_id,why from posting_days where case_id=?", [case])}
+    assert {shown[flow]: why for flow, why in told.items()} == {at: {22: "open", 26: "evening"}.get(at.day, "chain") for at in moments}
+    for flow in told:  # Both printed days stay in sight.
+        note = source_ledger.direction_question_note(case, flow)
+        assert f"{shown[flow]:%Y-%m-%d}" in note and f"{shown[flow] + DAY:%Y-%m-%d}" in note
+
+
+def _settled(monkeypatch, stamps, agreed):
+    """``(the record kept, why)`` of one payment of 10.00 that leaves 90.00, printed at two ``stamps``, beside rows two prints write alike."""
+    rows, folds = [], []
+    for index, (stamp, before, after) in enumerate(agreed):
+        for copy in (0, 1):
+            rows.append({"id": 10 * index + 10 + copy, "own": "AB"[copy], "stamp": stamp, "amount": abs(after - before), "balance": after, "currency": "CNY", "paid": after < before})
+            folds.append((10 * index + 10 + copy, 10 * index + 10))
+    for copy, stamp in enumerate(stamps):
+        rows.append({"id": 1 + copy, "own": "AB"[copy], "stamp": stamp, "amount": 10, "balance": 90, "currency": "CNY", "paid": True})
+        folds.append((1 + copy, 2))
+    answers = iter(([{"kept": 2}], [{"own": "A"}, {"own": "B"}], rows))
+    monkeypatch.setattr(posting_days.db, "q_raw", lambda *_: next(answers))
+    kept, [(shown, other, why)] = posting_days.settle(1, folds, lambda ids: {flow: 0 for flow in ids})
+    assert dict(kept)[1] == dict(kept)[2] == shown and {shown, other} == {1, 2} and len(kept) == len(folds)
+    return shown, why
+
+
+@pytest.mark.parametrize("clock,agreed,expected", [
+    ("23:10:00", [(5, 120, 100), (8, 90, 70)], (1, "evening")),
+    ("15:10:00", [(5, 120, 100), (8, 90, 70)], (1, "open")),
+    ("23:59:59", [(5, 120, 100), (8, 90, 70)], (1, "open")),
+    ("15:10:00", [(5, 120, 130), (6, 130, 100), (8, 90, 70)], (2, "chain")),  # A payment of the day between closes with the later day alone.
+    ("23:59:59", [(5, 120, 130), (6, 130, 100), (8, 90, 70)], (2, "chain")),
+    ("23:10:00", [(5, 120, 130), (6, 130, 100), (8, 90, 70)], (2, "open")),  # A bank does not post a late payment a day before.
+    ("23:10:00", [(5, 120, 100), (6, 90, 70), (8, 70, 60)], (1, "chain")),
+    ("23:10:00", [(5, 120, 130), (8, 95, 70)], (1, "open"))])
+def test_the_rule_for_the_day(monkeypatch, clock, agreed, expected):
+    first = _at(5, clock)
+    agreed = [(datetime(2024, 3, 1) + timedelta(days=day - 1, hours=8), before, after) for day, before, after in agreed]
+    assert _settled(monkeypatch, (first, first + DAY), agreed) == expected
+
+
+def test_one_book_that_lists_a_payment_on_two_days_has_two(client, make_case):
+    """A standing order of every evening: the same clock, amount, way and balance on following days, in one book and in both."""
+    rows = []
+    for at, amount, held, way, number in _rows([]):
+        rows.append((at, amount, held, way, number))
+    at, held = _at(21, "08:00:00"), rows[-1][2]
+    for day in range(3):  # Put in by day, taken out at night: the balance is the same every evening.
+        rows += [(at + day * DAY, Decimal("500.00"), held + 500, "进", f"2024T{day}0000001"),
+                 (_at(21, "23:10:00") + day * DAY, Decimal("500.00"), held, "出", f"2024T{day}0000002")]
+    case = make_case("nightly")
+    for own in (CARD, ACCOUNT):
+        _commit(client, case, preview(client, case, _book(own, rows)))
+    assert account_identity.wait_idle(60)
+    assert _count(client, case) == len(rows)
+    assert posting_days.questions(case) == [] and not db.q_raw("select 1 from posting_days where case_id=?", [case])

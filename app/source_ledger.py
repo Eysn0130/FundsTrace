@@ -1932,6 +1932,8 @@ def open_questions(case_id, flow_ids=None, *, dependencies=False):
     rows = _asking_rows(case_id, wanted, dependencies=dependencies)
     # A row that asks for itself already is not asked about again with its file.
     rows += [row for row in assumed_currency.questions(case_id, wanted) if row["flow_id"] not in {item["flow_id"] for item in rows}]
+    from . import posting_days
+    rows += [row for row in posting_days.questions(case_id, wanted) if row["flow_id"] not in {item["flow_id"] for item in rows}]
     payments = _payments_of(case_id, {row["flow_id"] for row in rows if row["state"] == "counted"})
     # The counterpart is asked about whether or not it is among ``flow_ids``.
     others = frozenset().union(*(others for _, others in payments.values()))
@@ -2314,7 +2316,8 @@ def direction_question_note(case_id, flow_id):
             return "两份原表的时刻不能证明原交易在冲正之前，两条分别计入，待核对。"
         return across
     named = counterparty_copies.note(case_id, flow_id)
-    return " ".join(filter(None, (_question_note(case_id, flow_id), named))) or None
+    from . import posting_days
+    return " ".join(filter(None, (_question_note(case_id, flow_id), named, posting_days.note(case_id, flow_id)))) or None
 
 
 def _question_note(case_id, flow_id):
