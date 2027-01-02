@@ -49,7 +49,9 @@ from .evidence import Unavailable as EvidenceUnavailable
 # with the same arguments is pointed to its earlier result, wrong arguments may be corrected more than once,
 # and the case tables are listed in the task.
 # v13: a sentence written before a reading tool's call is dropped and the call is served; it ended the review.
-VERSION = "investigate-v14"
+# v14: a hand-in with text before any original was read, or on a basis that doesn't carry it, is given back once.
+# v15: what the first hand-in named is kept however it came back: an answer or a basis named later is an offer at most.
+VERSION = "investigate-v15"
 # The opening of an investigation whose first answers the program formed (`desktop_model_trial.FormedFirst`): the
 # question is called this question's, not a first request, and no first answer is shown or to be checked.
 FORMED_VERSION = "formed-v1"
@@ -838,7 +840,7 @@ def _paths(receipt):
     return {**reasoning, **({"review_text_dropped": dropped} if dropped else {}),
             # Hand-ins given back once: before any original was read, or on a basis that doesn't carry the answer.
             **{f"review_handed_back_{code}": 1 for code in receipt.get("verdict_handed_back") or ()},
-            # A basis the review named only after a hand-in was refused.
+            # An answer or a basis the review named only after a hand-in was refused or given back.
             **({"review_basis_added": 1} if receipt.get("verdict_basis_added") is True else {}),
             "review_tool_refused": int(receipt.get("tool_refused") or 0),
             "review_verdict_refused": int(receipt.get("verdict_refused") or 0),

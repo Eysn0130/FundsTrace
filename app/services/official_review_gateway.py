@@ -119,7 +119,8 @@ class _ReviewExchange:
         self.submit = next((tool for tool in self.tools if tool.name == wire.SUBMIT), None)
         self.verdict = None
         self.verdict_refused = 0
-        self.first_basis = None  # the codes of the first hand-in that was read, whatever became of it
+        # (answer, codes of its basis) of the first hand-in, whatever became of it and whether it was given back (`_note`).
+        self.first_hand_in = None
         self.verdict_refusal = None
         # A hand-in with text beside it before any original was read: nothing is accepted until one is (`_submit`).
         self.read_owed = False
@@ -383,6 +384,8 @@ class _ReviewExchange:
             if self.verdict_refused:
                 self._refuse("verdict_invalid", "Final answer refused twice")
             withdrawn = "early_answer"
+            if self.submit is not None and isinstance(result, dict):
+                self._note(result)  # A hand-in written as text while tools were offered is refused like the others.
             # Revocation can stop the retry before it acquires its own request entry.
             self.requests[-1]["withdrawn_because"] = withdrawn
             if on_correction is not None and self.provider.decision:
@@ -552,6 +555,10 @@ class _ReviewExchange:
                 # A rejected hand-in gets the existing one tool-free final turn.
                 # No evidence tool is replayed and no rejected content is forwarded.
                 entry["mixed_submission"] = True
+                try:
+                    self._note(wire.terminal(wire.without_text(body)[0], self.provider.protocol).target)
+                except (wire.TerminalFailure, ValueError, TypeError, KeyError, AttributeError):
+                    self._note(None)  # What it named can't be told: whatever comes next was named after it.
                 return body, None
             if (isinstance(exc, wire.MixedSubmission) and self.submit is not None and not self.original_delivered
                     and not self.read_owed and not self.verdict_refused and approved.get("tools")):
@@ -967,6 +974,22 @@ class _ReviewExchange:
                   else {"refused_shape": wire.argument_shape(self.call.target, tool.input_schema)})
         return self._answered(tool, text, target, {"refused": True}, 0.0)
 
+    def _note(self, arguments):
+        """Keep what the first hand-in of this review named. Later ones change nothing."""
+        if self.first_hand_in is None:
+            arguments = arguments if isinstance(arguments, dict) else {}
+            named, answer = arguments.get("basis"), arguments.get("answer")
+            self.first_hand_in = (answer if isinstance(answer, str) else None,
+                                  {code for code in named if isinstance(code, str)} if isinstance(named, list) else set())
+
+    def _named_late(self):
+        """Whether the accepted answer, or a code of its basis, was first named after a hand-in came back. Another answer
+        on the same codes counts too: for the first one they may have been refused."""
+        if self.verdict is None or self.first_hand_in is None:
+            return False
+        answer, basis = self.first_hand_in
+        return self.verdict["answer"] != answer or bool(set(self.verdict.get("basis") or ()) - basis)
+
     def _submit(self):
         """The final-answer call: accepted once, refused (and answered with its fixed code text) once more at
         most. The text depends only on what was handed in and the question's own structure.
@@ -984,9 +1007,7 @@ class _ReviewExchange:
                                         or answer is not None and investigate.unsupported(answer, self.submit.submission)) else None)
         if back == "read_first" and back in self.handed_back:
             self._refuse("native_stream_rejected", "Final answer without the original it was asked to read")
-        if self.first_basis is None and back != "read_first":
-            named = arguments.get("basis")
-            self.first_basis = {code for code in named if isinstance(code, str)} if isinstance(named, list) else set()
+        self._note(arguments)
         if back is not None and back not in self.handed_back:
             self.handed_back.append(back)
             answer, code, text = None, back, investigate.HANDED_BACK[back]
@@ -1128,8 +1149,8 @@ class _ReviewExchange:
                 proof["verdict_handed_back"] = list(self.handed_back)
             if self.verdict_refusal is not None:
                 proof["verdict_first_refusal"] = self.verdict_refusal
-            # A basis named only after a hand-in was refused, whatever the refusal said and however the answer came then.
-            if self.verdict is not None and self.first_basis is not None and set(self.verdict.get("basis") or ()) - self.first_basis:
+            # Named only after a hand-in was refused or given back, whatever was said then and however the answer came.
+            if self._named_late():
                 proof["verdict_basis_added"] = True
             if self.verdict is not None:
                 proof["verdict_sha256"] = investigate.verdict_digest(self.verdict)

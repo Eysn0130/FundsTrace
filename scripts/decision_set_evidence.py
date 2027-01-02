@@ -138,8 +138,9 @@ def verified_column(offers, attempts):
 
 def offer_only(offer, attempts):
     """Whether a staged suggestion came from a review whose basis allows an offer and nothing more, also once its unit is
-    measured (`review_path_offer_only`). The case is answered: the program gives no column. Where the first models
-    agreed, the suggestion is theirs, and only an accepted review verifies it."""
+    measured (`review_path_offer_only`). The case is answered: the program gives no column, also where
+    both first models agreed. Only with `heading_meaning.AGREEMENT_WRITES` on, which the product has off, would their
+    agreement be the suggestion's own ground ("first_vote_unmeasured"); then only an accepted review verifies it."""
     return offer.get("receipt_matches") is True and offer.get("agreement") in ("review_vote_unmeasured", "review_basis_offer_only") and any(
         row["position"] == f"c{offer['column']}" and row["counts"].get("review_path_offer_only") for row in attempts)
 

@@ -75,8 +75,8 @@ def adoptable(basis, corrected=False):
     """Whether an answer of the review may be adopted without the user, as far as its basis goes.
 
     Never on the heading alone: on 90 practice looks at money headings (2026-12-29) all 14 wrong answers that passed
-    rested on it. Nor where the basis was ``corrected``: what the review names after a hand-in came back is no evidence
-    of its own. Such an answer still stands as an offer, which the user confirms."""
+    rested on it. Nor where the answer or its basis was ``corrected``: what the review first names after a hand-in came
+    back is no evidence of its own. Such an answer still stands as an offer, which the user confirms."""
     return bool(set(basis) - {HEADING}) and not corrected
 
 

@@ -290,6 +290,39 @@ def test_a_reviewed_answer_stands_only_past_the_units_review_threshold_with_the_
         assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
 
 
+@pytest.mark.parametrize("first, last, found", [
+    # Given back for the reading it lacked: a basis first named after that is an offer at most, the same one stands.
+    (("direction", ["HEADING"]), ["HEADING", "BALANCE"], []), (("direction", ["BALANCE"]), ["BALANCE"], ["auto"]),
+    (("NONE", ["HEADING", "BALANCE"]), ["HEADING", "BALANCE"], [])])
+def test_a_basis_named_only_after_the_reading_it_was_sent_back_for_is_not_adopted(client, make_case, monkeypatch, runtime, first, last, found):
+    from app.services import official_review_wire as wire
+    from test_decisions_review import Answers
+    from test_official_review_submit import _mixed_turn
+    from test_official_review_tools import agent_review, calls
+
+    class Reviewer(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
+                                tools=(), thinking=False, reasoning=None):
+            if not tools:
+                return {"choice": "direction"}
+            said = lambda answer, basis: {"answer": answer, "basis": basis, "confidence": .97}
+            return agent_review(self, [_mixed_turn(arguments=said(*first), call_id="c1"), calls("column_cell", {"column": 3, "row": 5}, "c2"),
+                                       calls(wire.SUBMIT, said("direction", last), "c3")], prompt, offers, read, fresh, binding,
+                                tools=tools, answer_schema=answer_schema, thinking=thinking)
+
+    provider = Reviewer({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .9)}, None)
+    runtime(provider)
+    model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", (calibration.Entry(
+        "import", import_assessed.CLAIM, PATH, import_assessed.question(False), model, 0.9, 0.95, 300, 0, "0" * 64),))
+    case = make_case()
+    # The fourth row: the question shows the first three, and only a cell read beside them is an original read.
+    view = preview(client, case, REVIEWED + "2026-01-01 10:04:00,4.50,借,SYN-A,SYN-C,110.00\n".encode())
+    assert import_queue.settle(client.app, 20)
+    assert provider.official_review_receipt["verdict_handed_back"] == ["read_first"]
+    assert [one["admission"] for one in staged(client, case, view).raise_for_status().json()["decisions"]] == found
+
+
 @pytest.mark.parametrize("said, look, admission, outcome", [
     # A mistake the two judges share, however sure they are: the review finds the direction and it is written.
     ("NEW", "direction", "auto", None), ("NONE", "direction", "auto", None),

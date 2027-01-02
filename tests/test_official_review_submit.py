@@ -262,7 +262,7 @@ def test_the_budget_turn_says_why_its_tools_were_withdrawn():
     assert provider.official_review_receipt["native_turns"][1]["withdrawn_because"] == "budget"
 
 
-def test_no_refusal_line_carries_any_value_the_model_sent(database):
+def test_no_refusal_line_carries_any_value_the_model_sent(database):  # the pair tool's reader opens the case database
     # A synthetic long number in every kind of refused argument: a tool's enumerated target, a handle, a target
     # the domain refuses, and a final answer. Each refusal says which rule, never what was sent.
     from app.services.decisions import evidence_pair
@@ -307,9 +307,9 @@ def _original():
     return lent, ran
 
 
-def _mixed_turn(name=wire.SUBMIT, *, complete=True, call_id="call_2"):
+def _mixed_turn(name=wire.SUBMIT, *, complete=True, call_id="call_2", arguments=GOOD):
     call = {"index": 0, "id": call_id, "type": "function",
-            "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(GOOD)}}
+            "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(arguments)}}
     frames = [gate._chunk({"role": "assistant", "content": "SYN early text"}),
               gate._chunk({"tool_calls": [call]}), gate._chunk({}, "tool_calls"), gate._USAGE]
     return gate._stream(*frames, *(["[DONE]"] if complete else []))
@@ -493,7 +493,27 @@ def test_a_basis_that_does_not_carry_its_answer_is_given_back_once_with_what_wou
         receipt = provider.official_review_receipt
         assert receipt["verdict_refused"] == 1 and receipt.get("verdict_basis_added") is added
         assert investigate._paths(receipt).get("review_basis_added") == (1 if added else None)
+    # A mixed hand-in refused after the reading counts as the first one too; so does one written as text.
+    first, whole = {"answer": "HELD", "basis": ["HEADING"]}, {"answer": "HELD", "basis": ["SIGN", "HEADING"]}
+    for refused, added in ((_mixed_turn(arguments=first), True), (gate.says(first), True),
+                           (_mixed_turn(arguments=whole), None), (gate.says(whole), None)):
+        answer, provider, _seen = _review([calls(GROUP, "G1"), refused, gate.says(whole)], (tool, _submit(submission=submission)),
+                                          answer_schema=investigate.submission_schema(submission))
+        assert answer == whole and provider.official_review_receipt.get("verdict_basis_added") is added
     # The second time it is taken as it came: the domain refuses the answer, and the look isn't lost.
     answer, provider, _seen = _review([calls(GROUP, "G1"), say(["HEADING", "SIGN", "CLOSE"], "call_2"), say(["HEADING", "SIGN", "CLOSE"], "call_3")],
                                       (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))
     assert set(answer["basis"]) == {"HEADING", "SIGN", "CLOSE"}
+
+
+@pytest.mark.parametrize("last,added", [("HELD", None), ("OPEN", True)])
+def test_another_answer_on_the_codes_refused_for_the_first_is_marked(last, added):
+    tool, _ran = _original()
+    submission = investigate.Submission(("HELD", "OPEN"), investigate.VerdictSpec(
+        ("SIGN", "HEADING"), (), {"HELD": ("HEADING",)}, citable={"HELD": ("HEADING",), "OPEN": ("HEADING", "SIGN")}), False)
+    hand = lambda answer, at: calls(wire.SUBMIT, {"answer": answer, "basis": ["HEADING", "SIGN"]}, at)
+    answer, provider, _seen = _review([calls(GROUP, "G1"), hand("HELD", "call_2"), hand(last, "call_3")],
+                                      (tool, _submit(submission=submission)), answer_schema=investigate.submission_schema(submission))
+    receipt = provider.official_review_receipt
+    assert answer["answer"] == last and receipt["verdict_handed_back"] == ["basis_unsupported"]
+    assert receipt.get("verdict_basis_added") is added

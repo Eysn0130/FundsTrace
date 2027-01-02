@@ -311,8 +311,8 @@ def _pick(group, model):
 # No entry for a remark or channel column (`summary`, `channel`) from a run before `column_evidence` cols-v4: until then
 # its ONLY line ("no other column has this use") counted as the one line an answer needs, though it says nothing about
 # the column itself. A new sealed run on that version comes first (coordinator's ruling, 2026-12-29).
-# Nor an entry from a run made before `evidence_lines.adoptable`: it counted answers that are offers now, and neither the
-# question nor the lines' version tells the two apart.
+# Nor an entry from a run made before `evidence_lines.adoptable`, which counted answers that are offers now: cols-v4 and
+# the investigation protocol (investigate-v15), both part of an import question's version, tell such runs apart.
 ENTRIES: tuple[Entry, ...] = _table()
 
 
