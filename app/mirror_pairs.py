@@ -169,7 +169,9 @@ from .table_import import _ISO_CURRENCIES
 # is enough for the two books to be asked about.
 # v98: a card that two accounts print means the other account also where the rows bear the holder's name, and the last row of a book
 # is shown by the balance before it (mirror_cards._shared_cards, _outermost).
-POLICY = "ledger-mirror-pairs-v98"
+# v99 belongs to another change.
+# v100: a receipt in the payment's own book, delivered under a second name, no longer makes its number another book's (number_proof._whose).
+POLICY = "ledger-mirror-pairs-v100"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
