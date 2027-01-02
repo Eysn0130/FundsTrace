@@ -10868,7 +10868,8 @@ def _token_window():
         _WINDOW.reset(token)
 
 
-def _prime_window(rows, start, candidates):
+def _prime_window(rows, start, candidates, lines=None):
+    """``lines``: these rows as plain texts where cells of a workbook have a type (statement_field_plan.plain_lines)."""
     module = _statement_native.module
     slot = _WINDOW.get()
     if not slot:
@@ -10882,7 +10883,7 @@ def _prime_window(rows, start, candidates):
     if not 1 <= len(fields) <= 12:
         return
     try:
-        clocks, money = batch(rows[start:start + _TOKEN_LIMIT], fields)
+        clocks, money = batch(rows[start:start + _TOKEN_LIMIT] if lines is None else [line for line in lines if line], fields)
     except (module.Declined, MemoryError):
         return
     # Only bind the immutable spelling to its value. Validate Gregorian
@@ -21089,7 +21090,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     separate_books = sign_reading and table_amount_sign.separate_books(amount_sign)
-    project_csv = suffix == ".csv" and amount_sign is True and sign_reading and statement_field_plan.enabled()
+    project_rows = amount_sign is True and sign_reading and statement_field_plan.enabled()
+    project_csv = project_rows and suffix in {".csv", ".tsv", ".txt"}  # A single sheet of plain texts.
     collect_units = statement_field_plan.movement_units if project_csv else table_movement_units.collect
     balance_rows = {}  # by table and header row: the rows of a table whose direction column the balances proved
     balances_aside = {}  # by table and header row: whether the balance column feeds no chain
@@ -21685,11 +21687,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         for index, row in enumerate(raw_rows, start=1):
             if not (index - 1) % _TOKEN_LIMIT:
                 selected_rows = raw_rows if included is None else ()
-                _prime_window(selected_rows, index - 1, candidates)
+                lines = None if project_csv or not project_rows else statement_field_plan.plain_lines(
+                    selected_rows, index - 1, candidates, headers, profile)
+                _prime_window(selected_rows, index - 1, candidates, lines)
                 # The token window and projection share one span. Never reuse a
                 # prior window after a decline, sheet switch or row restriction.
-                projection = (statement_field_plan.prepare(selected_rows, index - 1, candidates, headers, profile)
-                              if project_csv else None)
+                projection = (statement_field_plan.prepare(selected_rows, index - 1, candidates, headers, profile, lines)
+                              if project_rows else None)
             owner_scope = None
             balance_question = None
             one_code = None

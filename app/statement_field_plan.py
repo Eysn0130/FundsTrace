@@ -30,7 +30,10 @@ _ROW_OPTIONS = {"source_row", "check_direction", "combined_column", "transaction
 _SIGN_OPTIONS = {"off", "card", "book", "pairing", "receipt", "status_unexplained", "balances",
                  "status_columns", "report_columns", "used", "plus_written", "report_codes", "letters",
                  "pinyin", "word_pair", "stated_flags", "status_override", "asked", "override", "role", "mark",
-                 "legend", "opened", "numbered", "separate_books", "posted_balance"}
+                 "told",  # What the user answered for this row: only the full reader follows an answer.
+                 "legend", "opened", "numbered", "separate_books", "posted_balance",
+                 # It only adds to a card's row (notes of BOOK_NAMED_FIELD), and _read leaves those to the full reader.
+                 "card_side"}
 _ACCOUNTS = {"self_account": {"本方账号", "交易账号"},
              "counter_account": {"对方账号", "对手账号", "交易对方账号", "交易对手账号"}}
 
@@ -46,7 +49,9 @@ def _current(profile):
     # reading. The uncoerced flag distinguishes those from this preview.
     return (type(profile) is str and profile in (
                 table.VOUCHER_REFERENCE_PROFILE, table.VOUCHER_REFERENCE_EVIDENCE_PROFILE,
-                table.BANK_SOURCE_ARCHIVE_PROFILE, table.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE)
+                table.BANK_SOURCE_ARCHIVE_PROFILE, table.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE,
+                # A lone .xls, and an archive that holds one: the CSV files beside it are read by the same profile.
+                table.VOUCHER_REFERENCE_XLS_PROFILE, table.BANK_SOURCE_XLS_ARCHIVE_PROFILE)
             and structure.active() is (profile in table.READING_PROFILES) and structure._FIXED.get() is True
             and table.IDENTITY_CELLS_POLICY == "identity-cells-v1"
             and table.cell_reading_on() and table.balance_reading_on() and long_number_reading.active()
@@ -155,11 +160,62 @@ def movement_units(rows, first, initial, profile, sections, included, *, single_
                                         endpoint_notes=endpoint_notes, tiers=tiers, names=names)
 
 
-def prepare(rows, start, candidates, headers, profile):
+def _plain(cell):
+    """The text of a workbook's cell whose type says no more than the text does, else None."""
+    if cell is None:
+        return ""
+    if type(cell) is not table._WorkbookValue or cell.formula or cell.invalid_type or cell.stored is not None or cell.formula_text:
+        return None  # Also an Excel error, which is a kind of string.
+    value = cell.value
+    if type(value) is dt.datetime:
+        # A day without a clock is read by other rules, and so is a cell whose format shows the day alone.
+        return None if cell.date_only or value.tzinfo is not None or value.time() == dt.time() else table._text(cell)
+    return table._text(cell) if type(value) in (int, float) else None
+
+
+def plain_lines(rows, start, candidates, headers, profile):
+    """The next rows of a workbook as lists of plain texts; None for a row that only the full reader reads.
+
+    A typed cell stands for its text in the columns of the time and of the money, as ``_time`` and ``_money`` read
+    it there, and outside the mapped columns. A number in an account, a flag or a name has rules of its own.
+    """
+    if native.module is None or type(rows) is not list or not _current(profile) or _layout(headers, candidates) is None:
+        return None  # ``prepare`` takes no row of such a table.
+    roles, bound = {}, None
+    for field, items in candidates.items():
+        for item in items:
+            if type(item) is dict and type(index := item.get("index")) is int:
+                roles[index] = field
+                if field in {"amount", "balance"}:
+                    bound = item if bound is None else bound
+    lines = []
+    for row in rows[start:start + table._TOKEN_LIMIT]:
+        line = None
+        if type(row) is list:
+            line = []
+            for index, cell in enumerate(row):
+                if type(cell) is not str:
+                    text, field = _plain(cell), roles.get(index)
+                    if text and field is not None:
+                        money = type(cell.value) is not dt.datetime
+                        if field not in ({"amount", "balance"} if money else {"trade_time"}) or money and (
+                                table._shown_factor(cell, bound) is not bound["factor"]):
+                            text = None  # Also a format that shows another number than the cell holds.
+                    if text is None:
+                        line = None
+                        break
+                    cell = text
+                line.append(cell)
+        lines.append(line)
+    return lines
+
+
+def prepare(rows, start, candidates, headers, profile, plain=None):
     """Return a bounded, single-use reader, or None for the original reader.
 
     A restricted selection passes () just as it does to _prime_window.
     Literal dates and amounts have already been validated there.
+    ``plain`` holds the rows of a workbook as texts (``plain_lines``).
     """
     module = native.module
     project = getattr(module, "statement_fields", None)
@@ -173,9 +229,14 @@ def prepare(rows, start, candidates, headers, profile):
         if columns is None:
             return None
         lines = rows[start:start + table._TOKEN_LIMIT]
-        projected = project(lines, columns, len(headers), *slot)
+        if plain is not None:
+            # A workbook leaves out the empty cells at the end of a row.
+            plain = [line and line + [""] * (len(headers) - len(line)) for line in plain]
+        projected = project(lines if plain is None else plain, columns, len(headers), *slot)
         if type(projected) is not list or len(projected) != len(lines) or not any(projected):
             return None
+        if plain is not None:
+            projected = [projection and (tuple(row), *projection[1:], projection[0]) for row, projection in zip(lines, projected)]
         return _Window(module, slot, profile, columns, candidates, start + 1, lines, projected)
     except (module.Declined, MemoryError):
         return None
@@ -256,7 +317,7 @@ class _Window:
                 or type(reading.get("report_columns", ())) is not tuple
                 or any(reading.get(key) for key in ("pairing", "receipt", "plus_written", "report_codes",
                                                     "letters", "pinyin", "word_pair", "stated_flags"))
-                or any(reading.get(key) is not None for key in ("status_override", "asked", "override", "role", "mark"))
+                or any(reading.get(key) is not None for key in ("status_override", "asked", "override", "role", "mark", "told"))
                 or type(book := reading.get("book")) is not dict or book.get("type") or book.get("card")):
             return None
         # v32 carries the book flags on both the row and its region.
@@ -268,7 +329,8 @@ class _Window:
                     or ("balance" in self.columns) != reading["posted_balance"]
                     or book.get("titled") or book.get("credit") or book.get("owed")):
                 return None
-        _, fields, direction, identity = projection
+        cells, fields, direction, identity, *plain = projection
+        cells = plain[0] if plain else cells  # The texts; what reads the row itself below knows its typed cells.
         stamp, amount = fields["trade_time"], fields["amount"]
         balance, currency = fields["balance"], fields["currency"]
         if (type(stamp) is not dt.datetime or type(amount) is not Decimal or amount <= 0
@@ -276,13 +338,13 @@ class _Window:
                 or currency not in table._ISO_CURRENCIES or table._source_currency(currency) != currency
                 or table._masked_number(fields["payer_account"]) or table._masked_number(fields["payee_account"])):
             return None
-        flag = row[self.columns["direction"]]
+        flag = cells[self.columns["direction"]]
         if not source_ledger.states_direction(flag, direction):
             return None
         for index, heading in reading.get("report_columns", ()):
             # Respect _interpret's status precedence. A cancellation under
             # 记录状态 can fail without matching told_failure.
-            if index < len(row) and (text := row[index].strip()) and (
+            if index < len(cells) and (text := cells[index].strip()) and (
                     structure.remark_columns() and table_status.plain_word(heading, text)
                     or table_status.told_failure(heading, text)
                     or structure.clocks_and_parties() and table_status.record_letter(heading, text)):
@@ -292,7 +354,7 @@ class _Window:
             return None
         notes = {}
         if "status" in self.columns:
-            status = row[self.columns["status"]]
+            status = cells[self.columns["status"]]
             states = [("交易是否成功", status, "unknown_code")]
             if (table_status.status(states) != "counted" or table_status.success_code(states) is not None
                     or status not in table._FORMER_STATUS_VALUES):
