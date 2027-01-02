@@ -3,6 +3,9 @@
 Each step states by hand how many payments are confirmed and how many are pending, and their amounts. The stored rows, the
 case page and the case list, the accounts, the transaction list, the full analysis with its report, the canvas, a traced
 canvas and the workbook must each say exactly that. A new page that shows totals belongs in ``everywhere``. All values are synthetic.
+
+Not compared here: the counterparties of an account page, the playback, the report of one file, the totals written beside
+a path, and payments folded within one side (``test_same_side_pending``, ``table_workspace_harness.mjs``).
 """
 import io
 import re
@@ -82,8 +85,10 @@ def finished(client, job):
     return state["result"]
 
 
-def everywhere(client, database, case, payments):
-    """Every difference between what a place shows and ``payments``: {} is right."""
+def everywhere(client, database, case, payments, *, drawn=False):
+    """Every difference between what a place shows and ``payments``: {} is right.
+
+    ``drawn``: the step brought no new row, so the canvas must show it as it stands. Else its payments are put on it again."""
     def read(path, **query):
         return client.get(path, params={"case_id": case, **query}).raise_for_status().json()
 
@@ -118,8 +123,9 @@ def everywhere(client, database, case, payments):
 
     # Each account on its page, in the register and on the canvas.
     numbers = [row["id"] for row in stored]
-    client.request("DELETE", "/api/graph", params={"case_id": case, "canvas_id": 0}).raise_for_status()
-    post("/api/track", canvas_id=0, flow_ids=numbers)
+    if not drawn:
+        client.request("DELETE", "/api/graph", params={"case_id": case, "canvas_id": 0}).raise_for_status()
+        post("/api/track", canvas_id=0, flow_ids=numbers)
     graph = read("/api/graph", canvas_id=0)
     nodes = {node["account"]: node for node in graph["nodes"]}
     register = {row["account"]: row for row in read("/api/account-registry", with_activity=True, page_size=100)["items"] if row["cnt"]}
@@ -128,10 +134,16 @@ def everywhere(client, database, case, payments):
     for account in parties & set(register) & set(nodes):
         ways = {"in": figure([payment for payment in payments if payment[1][0] == account]),
                 "out": figure([payment for payment in payments if payment[0][0] == account])}
+        every = figure([payment for payment in payments if account in (payment[0][0], payment[1][0])])
         for place, row in (("register", register[account]), ("account page", read(f"/api/accounts/{account}/profile"))):
+            compare(f"{place} {account}", (row["cnt"], shown(row["certainty"])), (whole(every)[0], every))
             for way, figures in ways.items():
                 compare(f"{place} {account} {way}", (row[way + "_cnt"], total(row[way + "_totals"]), shown(row[way + "_certainty"])), (*whole(figures), figures))
         compare(f"canvas account {account}", [(nodes[account][way + "_cnt"], total(nodes[account][way + "_totals"])) for way in ways], [*map(whole, ways.values())])
+        for way, figures in ways.items():
+            # The drawing names the parts of an account only where a question is open.
+            split = nodes[account].get(way + "_certainty")
+            compare(f"canvas account {account} {way} parts", shown(split) if split else (whole(figures), (0, Decimal(0))), figures)
 
     pairs = {(payer[0], payee[0]): whole(figure([other for other in payments if other[:2] == (payer, payee)])) for payer, payee, *_ in payments}
     compare("canvas lines", {(edge["source"], edge["target"]): (edge["cnt"], total(edge["amount_totals"])) for edge in graph["edges"]}, pairs)
@@ -151,10 +163,11 @@ def everywhere(client, database, case, payments):
                 legs[start[0], end[0]] = leg
         compare(place, legs, {pair: shows for pair, shows in pairs.items() if pair in ((A[0], B[0]), (B[0], D[0]))})
 
-    compare("full analysis", shown(post("/api/analysis/run", params={}).json()["source_snapshot"]["certainty"]), right)
+    snapshot = post("/api/analysis/run", params={}).json()["source_snapshot"]
+    compare("full analysis", (snapshot["flows"], total(snapshot["amount_totals"]), shown(snapshot["certainty"])), (*whole(right), right))
     report = post("/api/analysis/report", params={}).text
     # Without an open question the report states one figure, the confirmed one.
-    words = re.search(r"(?:已确认 )?(\d+) 笔\s*CNY ([\d.,]+)(?:\s*另待认定 (\d+) 笔\s*CNY ([\d.,]+))?", report).groups()
+    words = re.search(("已确认 " if right[1][0] else "") + r"(\d+) 笔\s*CNY ([\d.,]+)(?:\s*另待认定 (\d+) 笔\s*CNY ([\d.,]+))?", report).groups()
     compare("report", tuple((int(count or 0), Decimal((amount or "0").replace(",", ""))) for count, amount in (words[:2], words[2:])), right)
 
     book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": case, "canvas_id": 0}).raise_for_status().content), read_only=True)
@@ -164,9 +177,9 @@ def everywhere(client, database, case, payments):
     compare("workbook rows", (len(sheets["追踪流水"]), sum(Decimal(row["交易金额"]) for row in sheets["追踪流水"])), whole(right))
     for row in sheets["待调取账号"]:
         mine = [payment for payment in payments if row["账号"] in (payment[0][0], payment[1][0])]
-        (_, confirmed), (waiting, _) = figure(mine)
-        compare(f"workbook account {row['账号']}", (Decimal(row["交易总额"]), Decimal(row["已确认总额"]), int(row["待认定转出笔数"]) + int(row["待认定转入笔数"])),
-                (whole(figure(mine))[1], confirmed, waiting))
+        (_, confirmed), waiting = figure(mine)
+        compare(f"workbook account {row['账号']}", (Decimal(row["交易总额"]), Decimal(row["已确认总额"]), (int(row["待认定转出笔数"]) + int(row["待认定转入笔数"]),
+                 Decimal(row["待认定转出金额"]) + Decimal(row["待认定转入金额"]))), (whole(figure(mine))[1], confirmed, waiting))
     return {place: {"shows": found[place], "right": expected[place]} for place in expected if found[place] != expected[place]}
 
 
@@ -200,8 +213,8 @@ def test_every_place_shows_the_same_figures_after_every_step(client, database, m
     case = int(make_case("SYN figures"))
     wrong = {}
 
-    def check(step, payments):
-        if differences := everywhere(client, database, case, payments):
+    def check(step, payments, **given):
+        if differences := everywhere(client, database, case, payments, **given):
             wrong[step] = differences
 
     def group():
@@ -223,9 +236,9 @@ def test_every_place_shows_the_same_figures_after_every_step(client, database, m
 
     [asked] = group()
     decide(client, case, asked, "same").raise_for_status()
-    check("said to be one payment", ORDINARY + OUTSIDE)
+    check("said to be one payment", ORDINARY + OUTSIDE, drawn=True)
     decide(client, case, asked, "open").raise_for_status()
-    check("that answer taken back", ORDINARY + OUTSIDE + ASKED)
+    check("that answer taken back", ORDINARY + OUTSIDE + ASKED, drawn=True)
 
     direction("out")
     check("direction said", ORDINARY + OUTSIDE + ASKED + ANSWERED)
@@ -243,8 +256,8 @@ def test_every_place_shows_the_same_figures_after_every_step(client, database, m
     [asked] = group()
     decide(client, case, asked, "same").raise_for_status()
     cold_reopen(database)
-    check("said to be one payment, restarted", ORDINARY + CHANGED + ANSWERED)
+    check("said to be one payment, restarted", ORDINARY + CHANGED + ANSWERED, drawn=True)
     package = client.get(f"/api/cases/{case}/export").raise_for_status().content
     case = client.post("/api/cases/import", files={"file": ("SYN.fundcase", package)}).raise_for_status().json()["case_id"]
-    check("restored from its package", ORDINARY + CHANGED + ANSWERED)
+    check("restored from its package", ORDINARY + CHANGED + ANSWERED, drawn=True)
     assert not wrong, "\n".join(f"{step} | {place} | {both}" for step, places in wrong.items() for place, both in places.items())
