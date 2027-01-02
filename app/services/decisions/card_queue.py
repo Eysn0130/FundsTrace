@@ -22,6 +22,9 @@ from .evidence import OriginalCells, Unavailable
 # `calibration.ENTRIES` for the checked unit does, after its held-out run.
 _THRESHOLD = 0.75
 _ABSTAIN = "DEFER"
+# The review named its answer, or a part of its basis, only after a hand-in was refused or given back.
+NAMED_LATE = "review_named_late"
+registry.register_reasons({NAMED_LATE}, kind="improvable")
 MAX_CARD_CHARS = 6000
 
 
@@ -56,7 +59,8 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
     counts = {**dict.fromkeys(sql_counts.values(), 0),
               "review_schema_reads": 0, "review_sql_originals": 0, "review_sql_refused": 0,
               "review_sql_truncated": 0, "review_source_reads": 0}
-    database = case_database_review.for_question(scope, active) if scope.get("analysis_revision") else {}
+    database = case_database_review.for_question(
+        scope, active, options=(*options, *options.values())) if scope.get("analysis_revision") else {}
     tools = {**tools, **database}
     schemas = {**schemas, **{name: tool.target_schema for name, tool in database.items()}}
 
@@ -200,6 +204,9 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         checked = gates.Gate(False, None, "proof_failed" if answer is None else _refusal(last.get("check")))
     elif inquiry is not None and not cited:
         checked = gates.Gate(False, None, "review_evidence_missing")
+    elif any(result.counts.get(code) for code in ("review_handed_back_basis_unsupported", "review_basis_added")):
+        # What the reviewer named only after a hand-in came back is not adopted, and the card stays open.
+        checked = gates.Gate(False, None, NAMED_LATE)
     elif (found := entry(result.answer)) is None or found.review_threshold is None:
         checked = gates.Gate(False, None, "review_vote_unmeasured")
     else:
@@ -246,8 +253,13 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     so why the model was not asked never replaces why the rule could not decide. Without a registered
     pending code the reason is NO_MODEL_PATH itself."""
     case_id = scope["case_id"]
+    # While the books of the case are not compared nothing is asked: the card says what it waits for, or that it broke off.
+    held = queue.held_back(case_id, domain)
+    held = held and {"reason": "ledgers_pending" if held == "pending" else "ledgers_uncompared", "reason_class": "unfinished"}
     if not model_path:
         summary = {"domain": domain, "position": position}
+        if held:
+            return {**summary, "state": "unresolved", **held}
         if not check_only:
             reason = pending_reason if pending_reason in registry.reasons() else NO_MODEL_PATH
             binding = sha256(_json([NO_MODEL_PATH, domain, position, policy, source, revision, reason]).encode()).hexdigest()
@@ -355,7 +367,9 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
             check_only = True
     # A readback never schedules work, even after a failed or expired attempt.
     if (not check_only and service.submit(item, front=True)) or summary in service.state(case_id)["pending"]:
-        return {**summary, "state": "pending"}
+        return {**summary, "state": "pending", **(held or {})}
+    if held:
+        return {**summary, "state": "unresolved", **held}
     if status:
         if status["outcome"] == "failed":
             timeout = status["reason"] in {"model_timeout", "review_timeout", "investigation_timeout"}

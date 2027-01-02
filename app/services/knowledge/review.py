@@ -11,7 +11,7 @@ from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_cit
 from .materials import SourceUnavailable, current, left_unread, reread, without
 from .person_names import Names, flowing, people
 from .reversals import left_out
-from .wiki_links import rewrite, without_broken
+from .wiki_links import ANY_LINK, rewrite, without_broken
 
 # A narrow review signal for observed errors, not a classifier for legal or financial facts.
 TERMS = ("法律效力", "法律责任", "必须", "须前往", "犯罪", "违法",
@@ -511,7 +511,17 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if key not in labels:
             return match[0]
         dest, title = labels[key]
+        if key in neutral and dest not in held and alias and "|" not in alias and in_original(match, alias):
+            # 今收到[[林合]]成交来借款 is the original's own sentence. The title of the held page would stand in the middle of it.
+            title = alias
         return f"[[{dest}{bar or '|'}{title}{marked(dest, alias)}]]"
+
+    def in_original(match, alias):
+        """Whether the label stands, with the words on both sides of it, in the originals of the page being written."""
+        line = match.string[match.string.rfind("\n", 0, match.start()) + 1:match.start()], re.split(r"\n", match.string[match.end():], maxsplit=1)[0]
+        before, after = (re.sub(r"\s", "", ANY_LINK.sub(lambda one: one[1].split("|")[-1], side)) for side in line)
+        words = before[-4:] + re.sub(r"\s", "", alias) + after[:4]
+        return len(words) > len(re.sub(r"\s", "", alias)) + 3 and words in re.sub(r"\s", "", origin)
 
     def marked(dest, alias):
         """A label of its own on a link to a withheld page may be an amount. It is not shown, but an edit gives it back."""

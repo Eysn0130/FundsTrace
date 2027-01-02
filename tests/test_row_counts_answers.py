@@ -1,4 +1,5 @@
 """Whether a row counts is answered for that row alone, taken back in one step, and never overruled by a new reading."""
+import io
 import json
 from decimal import Decimal
 
@@ -60,6 +61,9 @@ ROWS = {
     "two columns that disagree": _ledger(("交易状态", "交易结果"), (PEER, "出", "100.00", "成功", "失败"), (PEER, "出", "31.00", "成功", "成功")),
     "a hold in the text": _ledger(("摘要", "余额"), (PEER, "出", "100.00", "资金冻结", ""), (PEER, "出", "31.00", "消费", "")),
     "a balance carried over": CARRIED,
+    "a row short of a cell": CASES["status, a row short of a cell"][0],
+    "an opening balance beside a word for a deposit": CARRIED.replace("结转", "账户存款余额"),
+    "an opening row that may be either": CARRIED.replace("结转", "3月货款余额"),
 }
 
 
@@ -191,8 +195,69 @@ def test_two_files_that_both_ask_are_answered_one_after_the_other(client, databa
     assert not source_ledger.open_questions(int(case))
 
 
-def test_a_case_package_holds_the_answer(client, database, make_case):
-    case, _ = _import(client, make_case, CARRIED)
+def test_a_short_row_is_listed_with_its_amount_and_counts_with_it(client, database, make_case):
+    case, _ = _import(client, make_case, ROWS["a row short of a cell"])
+    before = _journal(database, case)
+    assert _asks(before) == [4] and before[4][:2] == ("unresolved", "row_width")
+    [listed] = source_ledger.open_rows(int(case))
+    assert (listed["source_row"], listed["amount"], listed["currency"], listed["field"]) == (4, "12.00", "CNY", "status")
+    assert "12.00 元（人民币）" in listed["note"] and "对不上选不计入" in listed["note"]
+    for value, total in ((None, "48.00"), ("counted", "60.00"), ("not_counted", "48.00"), (None, "48.00")):
+        if value or total == "48.00" and _asks(_journal(database, case)) == []:
+            _told(client, database, case, 4, value)
+        # In no total while it waits; the rows nobody can book yet are listed beside them.
+        assert _amounts(client, case) == ([total], []) and len(source_ledger.open_rows(int(case))) == (value is None)
+    assert _journal(database, case) == before
+
+
+def _short_table(heads, drop, at=4):
+    """Seven payments; the record ``at`` has lost its cell under ``drop``."""
+    balance, lines = Decimal("5000.00"), [",".join(heads)]
+    for day in range(1, 8):
+        amount, way = Decimal("101.37") * day + Decimal("0.11"), "进" if day % 3 else "出"
+        balance += amount if way == "进" else -amount
+        cells = {"本方账号": OWN, "交易日期": f"2030-01-{day:02d}", "交易时间": f"2030-01-{day:02d} 09:{day:02d}:00", "收付标志": way,
+                 "交易金额": str(amount), "借方发生额": str(amount) if way == "出" else "", "贷方发生额": str(amount) if way == "进" else "",
+                 "余额": str(balance), "对方账号": PEER if day % 2 else "", "对方户名": "合成甲" if day % 2 else "", "备注": "附言" if day == 2 else ""}
+        lines.append(",".join(cells.get(head, "") for head in heads if not (day == at and head == drop)))
+    return "\n".join(lines) + "\n"
+
+
+def _short_row_of(text, told=None, row=5):
+    with table_import.region_readings(row_counts={(key, row): told for key in ("table.csv", "")} if told else {}):
+        parsed = table_import.parse(io.BytesIO(text.encode()), suffix=".csv", _auto_event_profile=True, _retain_physical_csv=True,
+                                    _ordinary_source_posting=True, _structure_reading=True, _amount_sign=True)
+    return next(item for item in parsed["records"] if int(item["source_row"]) == row)
+
+
+@pytest.mark.parametrize("heads,drop,at,says", [
+    # A receipt whose empty 借方 cell is gone stands as a payment: the question says 支出.
+    (["本方账号", "交易日期", "借方发生额", "贷方发生额", "对方账号", "对方户名", "摘要", "备注"], "借方发生额", 4,
+     "本行是：2030-01-04，支出 405.59 元（人民币），对方账号 缺，对方户名 缺，摘要 缺。"),
+    (["本方账号", "交易时间", "收付标志", "交易金额", "对方账号", "对方户名", "余额"], "余额", 5,
+     f"本行是：2030-01-05 09:05:00，收入 506.96 元（人民币），余额 缺，对方账号 {PEER}，对方户名 合成甲。"),
+])
+def test_the_question_of_a_short_row_names_all_it_would_book(heads, drop, at, says):
+    text = _short_table(heads, drop, at)
+    row = _short_row_of(text, row=at + 1)
+    assert row["disposition"] == "unresolved" and "amount_sign_question" in row["details"] and says in row["details"]["reason"]
+    assert _short_row_of(text, "counted", at + 1)["disposition"] != "unresolved"
+
+
+@pytest.mark.parametrize("heads,drop,cell", [
+    # The name has moved under 对方账号.
+    (["本方账号", "交易时间", "收付标志", "交易金额", "余额", "摘要", "对方账号", "对方户名", "备注"], "摘要", "「对方账号」下写着「合成甲」"),
+])
+@pytest.mark.parametrize("told", [None, "counted"])
+def test_a_short_row_whose_cell_contradicts_its_column_offers_nothing(heads, drop, cell, told):
+    row = _short_row_of(_short_table(heads, drop, 5), told, 6)
+    assert row["disposition"] == "unresolved" and row["reason_code"] == "row_width"
+    assert "amount_sign_question" not in row["details"] and cell in row["details"]["reason"] and "不能按现有各格计入" in row["details"]["reason"]
+
+
+@pytest.mark.parametrize("content", [CARRIED, ROWS["a row short of a cell"]], ids=["carried", "short"])
+def test_a_case_package_holds_the_answer(client, database, make_case, content):
+    case, _ = _import(client, make_case, content)
     [row] = _asks(_journal(database, case))
     for value in ("not_counted", "counted"):
         _told(client, database, case, row, value)

@@ -612,6 +612,9 @@ class PlanStore:
         self._member_details = {}
         self._member_details_sizes = {}
         self._details_version = 0
+        self.edits = 0  # Moves with every change of an item: what was read at one count still stands at the same.
+        self.seal = None  # What import_preview_cache sealed this plan with, once it gave it back.
+        self.met_nothing = False  # A preview compared this plan with an empty case, and no two of its rows met.
         self.encoded_bytes = 0
         self.update_encoded_bytes = 0
         self.decoded_bytes = 0
@@ -630,6 +633,7 @@ class PlanStore:
             raise ValueError("staged import plan is closed")
 
     def _edited(self, kind, position=None):
+        self.edits += 1
         # SQLite may already have stepped to the next row. Discard that
         # lookahead if an edit could affect an unread position or its join.
         for scan in self._scans:
@@ -703,6 +707,7 @@ class PlanStore:
                 self._dirty_bytes = 0
                 self._bindings.clear()
                 self._binding_bytes = 0
+                self.edits += 1
                 # Replacing the registry invalidates suspended scans and compact
                 # snapshots as well as any retained row or nested alias.
                 self._live = weakref.WeakValueDictionary()
@@ -747,6 +752,7 @@ class PlanStore:
         self._member_details = values
         self._member_details_sizes = {member: len(_encode_value(notes)) for member, notes in values.items()}
         self._details_version += 1
+        self.edits += 1
         for (kind, _position), item in self._live.items():
             if kind == "records":
                 self._apply_member_details(item)

@@ -5,6 +5,7 @@ Each was passed over unless one cell wrote 单位：万元, and the amounts coun
 A caption with 单位 beside or above its word is the unit of the table below it; every other one makes the rows wait
 with the question about the unit. 元 changes no figure and holds nothing.
 """
+import functools
 import re
 import unicodedata
 from bisect import bisect_right
@@ -79,6 +80,12 @@ def _flat(cell):
 def word(text, stated=False):
     """The unit a text names and nothing else, as the reader of unit columns writes it; "" for any other. ``stated``:
     单位 stands beside or above it, and 人民币 is then the yuan."""
+    return (_word if len(text) <= 64 else _word.__wrapped__)(
+        text, stated, unit_statement_reading.version(), source._read_spelling(1))
+
+
+@functools.lru_cache(4096)
+def _word(text, stated, _version, _spelling):
     text = re.sub(r"\s", "", text).rstrip("。.")
     text = text[1:-1] if re.fullmatch(r"[(\[【].+[)\]】]", text) else text
     text, labels = re.subn("^(?:" + _LEAD + ")[:=]?", "", text)
@@ -274,13 +281,21 @@ def unread_beside(row, below=()):
     return None
 
 
+def _by_text(known, read):
+    """``read`` of a cell, from ``known`` for a plain text alone: 1, True and 1.0 are one key, and a typed cell is no text."""
+    return lambda cell: known(cell) if type(cell) is str else read(cell)
+
+
 def unread_lines(rows, header_rows=()):
     """(line, unit, text) of the first line of a sheet, no payment and no heading, that ``unread_beside`` finds, or None."""
+    # Names, accounts and remarks return on row after row: each text is read once, and forgotten with this search.
+    once = lambda read: _by_text(functools.lru_cache(maxsize=16384)(read), read)
+    may = once(lambda cell: isinstance(text := source._raw(cell), str) and bool(_MAY.search(unicodedata.normalize("NFKC", text))))
+    timed, money = once(lambda cell: source._time(cell) is not None), once(source._money_cell)
     for number, row, check in scan_rows(rows, _may_caption, lookahead=3):
-        if not row or number in header_rows or not check or not any(
-                isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row):
+        if not row or number in header_rows or not check or not any(map(may, row)):
             continue
-        if any(source._time(cell) is not None for cell in row) and any(source._money_cell(cell) for cell in row if source._time(cell) is None):
+        if any(map(timed, row)) and any(money(cell) for cell in row if not timed(cell)):
             continue
         below = next((rows[at] for at in range(number, min(number + 3, len(rows))) if any(source._text(cell) for cell in rows[at] or ())), ())
         if found := unread_beside(row, below):
@@ -418,7 +433,13 @@ def amount_only(row, unit):
 # (x1000000, USD1000000) has seven digits.
 # Keep the sheet's raw _MAY check, including 000, and never remove a cell
 # from a row: e.g. 1000 *beside* 单位 is a question about the table.
-_PLAIN_FIGURES = re.compile(r"[0-9.,:/+ -]*|[0-9]*[A-Za-z]{1,3}(?:-[0-9]+|[0-9]{8,})")
+# A serial number in letters and digits that ends in eight digits or more (SYN-B-000000767): no test of this module or of
+# table_movement_units finds a unit in it, however many noughts it writes.
+_SERIAL = re.compile(r"(?!(?i:.*(?:unit|amount|currency|denominat|scale|thousand|million|billion|cent)))(?:[A-Za-z0-9]+-)*[A-Za-z0-9]*[0-9]{8}")
+_PLAIN_FIGURES = re.compile(r"[0-9.,:/+ -]*|[0-9]*[A-Za-z]{1,3}(?:-[0-9]+|[0-9]{8,})|" + _SERIAL.pattern)
+
+
+_TEXT_ONLY = frozenset((str,))
 
 
 def scan_rows(rows, possible, *, restricted=False, lookahead=0):
@@ -435,19 +456,24 @@ def scan_rows(rows, possible, *, restricted=False, lookahead=0):
             or source.table_structure_reading.active() is not True or source.statement_evidence.active() is not True
             or source.unit_statement_reading.version() != source.unit_statement_reading.VERSION):
         spellings = None
-    end, silent = 0, None
+    end, silent, told = 0, None, {}
     for number, row in enumerate(rows, 1):
         if spellings is not None and number > end:
             stop = number - 1 + source._TOKEN_LIMIT
             end = stop - lookahead
             try:
-                silent = {value for value in spellings(rows[number - 1:stop])
-                          if _PLAIN_FIGURES.fullmatch(value) or not possible(value)}
+                words = spellings(rows[number - 1:stop])
+                # Names and remarks come back in every window: each text is asked once.
+                if len(told) > 65536:
+                    told = {}
+                for value in words.keys() - told.keys():
+                    told[value] = bool(_PLAIN_FIGURES.fullmatch(value)) or not possible(value)
+                silent = {value for value in words if told[value]}
             except (module.Declined, MemoryError):
                 silent = None
         # Check the actual cells again. A replacement or a str subclass
         # cannot borrow a negative from the row that occupied this position.
-        check = silent is None or type(row) is not list or any(type(v) is not str or v not in silent for v in row)
+        check = silent is None or type(row) is not list or not _TEXT_ONLY.issuperset(map(type, row)) or not silent.issuperset(row)
         yield number, row, check
 
 
@@ -533,8 +559,8 @@ def collect(rows, first, boundaries, maps, names, included, speaks, records, sum
     read, captions = set(), {region: [] for region in boundaries}
     above = {region: [] for region in boundaries}
     for number, row, check in scan_rows(rows, _caption_cue, restricted=included is not None):
-        if not row or number in captions or included is not None and number not in included:
-            continue
+        if not check or not row or number in captions or included is not None and number not in included:
+            continue  # A silent row writes no caption: nothing below would be found or kept of it.
         if not any(isinstance(source._raw(cell), str) and _MAY.search(unicodedata.normalize("NFKC", source._raw(cell))) for cell in row):
             continue
         below = next((rows[at] for at in range(number, min(number + 3, len(rows))) if at + 1 not in captions
@@ -542,7 +568,7 @@ def collect(rows, first, boundaries, maps, names, included, speaks, records, sum
         region = boundaries[max(bisect_right(boundaries, number) - 1, 0)]
         # Only the caption reading is empty. Keep the original lookahead,
         # record checks and heading/filename scope even on those lines.
-        words = of_row(row, below).items() if check else ()
+        words = of_row(row, below).items()
         found = {column: said for column, said in words if number < region or speaks(number, column, region)}
         read.update((number, column) for column in found)
         following = boundaries[at] if (at := bisect_right(boundaries, number)) < len(boundaries) else None

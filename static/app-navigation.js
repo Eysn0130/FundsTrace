@@ -447,7 +447,7 @@
     };
     if (!bound) {reply(false,'案件已变化，请重新操作');return;}
     if (!['select-case','open-graph','open-canvas','track-cycle','case-action','account-action','import-acquire','import-release','data-changed','source-copy'].includes(message.action) || !message.payload || typeof message.payload!=='object') {reply(false,'不支持此操作');return;}
-    if (fromAnalysis && !['select-case','open-graph','open-canvas','track-cycle'].includes(message.action)) {reply(false,'不支持此分析操作');return;}
+    if (fromAnalysis && !['select-case','open-graph','open-canvas','track-cycle','data-changed'].includes(message.action)) {reply(false,'不支持此分析操作');return;}
     handled.add(message.requestId);
     if (handled.size > 2048) handled.delete(handled.values().next().value);
     if (!mayAcquire()) { reply(false,'正在切换案件，请稍后操作'); return; }

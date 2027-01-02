@@ -424,7 +424,8 @@ test('the words of a file cannot count the confirmed and the open payments other
   const { createOfficeFile, deps } = await setup(t), notes = ['已确认 6 笔 CNY 176,000.00，待认定 1 笔 CNY 8,000.00。'];
   const make = text => createOfficeFile({ file: '往来.docx', sections: [{ heading: '往来', text, case_flows: { payer: '林合成', show: 'sums' } }] },
     deps('把林合成的付款写成 Word 说明', flows({ carry: async () => ({ ...BOOKS, notes }) })));
-  for (const text of ['其中 2 笔待认定。', '待认定 2 笔，已确认 6 笔。', '已确认 7 笔。', '待认定 6 笔。', '待认定两笔。']) await assert.rejects(make(text), /不一致/, text);
+  for (const text of ['其中 2 笔待认定。', '待认定 2 笔，已确认 6 笔。', '已确认 7 笔。', '待认定 6 笔。', '待认定两笔。', '未确认 6 笔。', '还有 6 笔没有认定。', '不确定的 6 笔。']) await assert.rejects(make(text), /不一致/, text);
+  await assert.rejects(make('待认定 176,000.00 元。'), /不一致|找不到/);
   await assert.rejects(make('已确认 6 笔，其中 1 笔待认定，请核对原件。'), /^Error: stub$/);  // The words are right, and it goes on to the engine.
 });
 

@@ -462,7 +462,7 @@ def test_an_upgrade_leaves_rows_shared_with_a_source_it_cannot_read_again(client
             directory = result
     before = facts(database, cid)
     # A number and a balance the original does not write: a summary alone no longer keeps two readings of a row apart (v14).
-    database.x("update flows set trade_no='SYN-OLD',balance=777 where case_id=?", [cid])
+    database.x("update flows set trade_no='SYN-OLD',balance=777+id where case_id=?", [cid])
     for session in database.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
         request = json.loads(session["request_json"])
         request.pop(imports.GENERATION_KEY, None)
@@ -488,7 +488,7 @@ def test_an_upgrade_leaves_rows_shared_with_a_source_out_of_its_reach(client, da
     other = results["other"]["import_id"]
     before = total(database, cid)
     # A number and a balance the original does not write: a summary alone no longer keeps two readings of a row apart (v14).
-    database.x("update flows set trade_no='SYN-OLD',balance=777 where case_id=?", [cid])
+    database.x("update flows set trade_no='SYN-OLD',balance=777+id where case_id=?", [cid])
     for session in database.q_raw("select import_id,request_json from import_sessions where case_id=? and stage='done'", [cid]):
         if beside == "current directory" and session["import_id"] == other:
             continue

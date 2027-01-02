@@ -117,12 +117,17 @@ def test_a_crowd_gives_the_pairs_that_comparing_each_with_each_gives(monkeypatch
     columns = [*dict.fromkeys(["id", "case_id", "currency", "self_account", "trade_no", "payer_account", "payee_account",
                                "balance", "amount", "trade_time", "trade_time_utc", *import_reprints.FIELDS])]
     con.execute(f"create table flows({','.join(name + ' ' + kinds.get(name, 'varchar') for name in columns)})")
+    # Registered rows whose balance stands still are looked up here; this case has none.
+    con.execute("create table flow_sources(case_id varchar,flow_id bigint,source_id varchar,source_row bigint)")
+    con.execute("create table import_records(case_id varchar,source_id varchar,member_path varchar,record_no bigint,disposition varchar,details_json varchar)")
+    con.execute("create table import_source_operations(case_id varchar,source_id varchar,active boolean)")
     exceeded = 0
     for _ in range(12):
         numbers, balances, ends = (draw.choice((1, 2, 30)) for _ in range(3))
 
         def written():
-            other, paid = draw.choice(("", None, *(f"SYN-{end}" for end in range(ends)))), draw.random() < .8
+            # A party cell that holds nothing, a blank and a dash all name nobody.
+            other, paid = draw.choice(("", None, "-", *(f"SYN-{end}" for end in range(ends)))), draw.random() < .8
             return {"self_account": "SYN", "payer_account": "SYN" if paid else other, "payee_account": other if paid else "SYN",
                     "trade_time": dt.datetime(2026, 1, 1, 10, 0, draw.randrange(2)), "trade_time_utc": None, "amount": Decimal("100.00"),
                     "currency": "CNY", "balance": draw.choice((None, *map(Decimal, range(balances)))),
@@ -133,7 +138,8 @@ def test_a_crowd_gives_the_pairs_that_comparing_each_with_each_gives(monkeypatch
         con.executemany(f"insert into flows values({','.join('?' * len(columns))})", [[flow.get(name) for name in columns] for flow in flows])
 
         def end(row):
-            return row["payee_account" if row["payer_account"] == "SYN" else "payer_account"]
+            other = row["payee_account" if row["payer_account"] == "SYN" else "payer_account"]
+            return "" if other in (None, "-") else other
         groups = defaultdict(list)
         for row in rows:
             for flow in flows:

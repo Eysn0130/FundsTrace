@@ -199,18 +199,26 @@
       void reconcileCanvasError(error, context);
     }
   }
+  /** Keep a projection. One read under another state of the books is of no use beside it: the figures may be others. */
+  function keep(key, result) {
+    for (const [other, found] of cache) {
+      if ('ledgers_unread' in found && 'ledgers_unread' in result && found.ledgers_unread !== result.ledgers_unread) cache.delete(other);
+    }
+    cache.set(key, result); errors.delete(key);
+    // Bounded projections; the full tracked graph remains the single fact source.
+    while (cache.size > 12) cache.delete(cache.keys().next().value);
+  }
   async function loadProjection(w) {
     ensureSource();
     const key = windowKey(w), source = state.lastGraph, context = caseContext();
-    if (cache.has(key)) return cache.get(key);
+    // While the books are not compared a kept projection only stays drawn; asked for again, it is read again.
+    if (cache.has(key) && !cache.get(key).ledgers_unread) return cache.get(key);
     if (inflight.has(key)) return inflight.get(key);
     // A frame is counted from the window its playback has read; a window is read from the case.
     const promise = read(`/api/canvas/investigation/${w.until ? 'frame' : 'time'}`, requestBody(w)).then(result => {
       if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
       checkProjection(result, context, source);
-      cache.set(key, result); errors.delete(key);
-      // Bounded projections; the full tracked graph remains the single fact source.
-      while (cache.size > 12) cache.delete(cache.keys().next().value);
+      keep(key, result);
       return result;
     }).catch(error => { projectionFailure(error, key, context, source); throw error; })
       .finally(() => { if (live(context, source)) inflight.delete(key); });
@@ -278,6 +286,7 @@
       .sort((a,b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target));
     const body = { ...requestBody(effectiveWindow()), scope: 'visible', visible_accounts: accounts, visible_edges: edges };
     const key = 'scope:' + JSON.stringify(body), context = caseContext(), source = state.lastGraph;
+    if (activeScopeKey !== key && cache.get(key)?.ledgers_unread) cache.delete(key);
     activeScopeKey = key;
     const found = cache.get(key);
     if (found) {
@@ -289,8 +298,7 @@
       const promise = read(body.until ? '/api/canvas/investigation/frame' : '/api/graph/view', body).then(result => {
         if (!live(context, source)) return;
         checkProjection(result, context, source, true);
-        cache.set(key, result); errors.delete(key);
-        while (cache.size > 12) cache.delete(cache.keys().next().value);
+        keep(key, result);
         if (activeScopeKey === key) { state.forceFit = false; renderGraph(); }
       }).catch(error => {
         if (live(context, source) && error.name !== 'AbortError') {
@@ -521,7 +529,7 @@
     const open = !playback.loading && !!openDay(frame), unread = !playback.loading && !!preview && !frame;
     // The frame status is the visible reason "应用此帧" is unavailable; the button names it as its description.
     const keepable = !!savedFrame({ ...playback.base, until: playback.times[0] });
-    el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${pointLabel(playback.times[Math.max(0,playback.index)])} · ${playback.index + 1}/${playback.times.length}${facts ? ` · ${facts}` : ''} · 临时预览`)
+    el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${pointLabel(playback.times[Math.max(0,playback.index)])} · ${playback.index + 1}/${playback.times.length}${facts ? ` · ${facts}` : ''}${frame?.ledgers_unread ? ' · 待重新核对' : ''} · 临时预览`)
       + (keepable ? '' : ` · ${UNSAVED_FRAME}`) + (open ? ` · ${OPEN_DAY_FRAME}` : '') + (unread ? ` · ${UNREAD_FRAME}` : '');
     el('investigationSeek').max = String(playback.times.length - 1); el('investigationSeek').value = String(Math.max(0,playback.index));
     el('investigationPlay').textContent = playback.playing || playback.loading ? '暂停' : '播放';

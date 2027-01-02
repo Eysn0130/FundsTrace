@@ -301,9 +301,62 @@ def test_totals_and_printed_notes_after_a_short_last_record_change_nothing(clien
 
 
 def test_two_short_records_at_the_end_leave_the_others_counted(client, make_case):
-    for third, last, kept in ((7, 7, 3), (7, 3, 2)):
+    # The blank end a record lacks is no reason to hold it, whatever follows it (ruling of 2027-01-02).
+    for third, last, kept in ((7, 7, 4), (7, 3, 3)):
         summary, *_ = read(client, make_case, tsv(A_HEAD, *A_ROWS[:2], A_ROWS[2][:third], A_ROWS[3][:last]))
         assert summary["accepted"] == kept
+
+
+SHORT_HEAD = ["本方账号", "交易日期", "借方发生额", "贷方发生额", "账户余额", "对方账号", "对方户名", "摘要", "备注"]
+SHORT_ROWS = [[OWN, "2024-01-03", "0.00", "1200.00", "1200.00", "20010000000000000026", "合成甲", "转存", ""],
+              [OWN, "2024-01-04", "300.50", "0.00", "899.50", "", "", "消费", ""],
+              [OWN, "2024-01-05", "0.00", "100.50", "1000.00", "", "", "汇入", ""],
+              [OWN, "2024-01-06", "50.00", "0.00", "950.00", "20010000000000000026", "合成甲", "转存", ""]]
+
+
+@pytest.mark.parametrize("short", [{0}, {1}, {2}, {3}, {1, 2}, {0, 1}, {2, 3}, {0, 1, 2}, {1, 2, 3}])
+@pytest.mark.parametrize("closing,held_lines", [([], 0), ([["*** 以上为全部交易 ***"]], 0), ([["合计", "", "350.50", "1300.50"]], 0), ([["漏打一笔，见凭证"]], 1)])
+def test_a_payment_short_of_blank_cells_counts_wherever_it_stands(client, make_case, short, closing, held_lines):
+    rows = [row[:8] if number in short else row for number, row in enumerate(SHORT_ROWS)]
+    summary, case, view = read(client, make_case, tsv(SHORT_HEAD, *rows, *closing))
+    assert (summary["accepted"], summary["unresolved"]) == (4, held_lines), summary["reason_counts"]
+    assert set(booked(client, case, view)) == {("in", "1200.00"), ("out", "300.50"), ("in", "100.50"), ("out", "50.00")}
+
+
+@pytest.mark.parametrize("at", [0, 1, 2])
+@pytest.mark.parametrize("gone", [2, 3, 4])
+def test_a_payment_that_lost_a_cell_further_left_is_held_wherever_it_stands(client, make_case, at, gone):
+    rows = [list(row) for row in SHORT_ROWS]
+    del rows[at][gone]
+    summary, *_ = read(client, make_case, tsv(SHORT_HEAD, *rows, ["*** 以上为全部交易 ***"]))
+    assert summary["accepted"] == 3 and held(summary) == {(at + 2, "row_width")}
+
+
+@pytest.mark.parametrize("at", [1, 3])
+def test_a_remark_moved_under_the_currency_is_no_currency(client, make_case, at):
+    head = ["本方账号", "交易日期", "借方发生额", "贷方发生额", "账户余额", "柜员号", "币种", "备注"]
+    rows = [[*row[:5], "", "CNY", "货款"] for row in SHORT_ROWS]
+    del rows[at][5]
+    rows[at][5] = ""
+    summary, *_ = read(client, make_case, tsv(head, *rows))
+    assert summary["accepted"] == 3 and held(summary) == {(at + 2, "row_width")}
+    rows[at][5:] = ["房租", ""]
+    summary, *_ = read(client, make_case, tsv(head, *rows[:at], [*rows[at][:5], "", "房租"], *rows[at + 1:]))
+    assert summary["accepted"] == 3 and held(summary) == {(at + 2, "row_width")}
+
+
+@pytest.mark.parametrize("short,ending,foreign", [(at, ending, foreign) for at in (1, 4) for ending, foreign in (
+    (["USD"], None), (["附言"], 0), (["附言"], 3), ([], 2), (["附言"], None), (["", ""], 0))])
+def test_a_payment_that_lost_its_currency_is_in_yuan_only_where_no_record_names_another(client, make_case, short, ending, foreign):
+    head = ["本方账号", "交易日期", "对方户名", "收付标志", "交易金额", "账户余额", "备注", "币种"]
+    rows = [[OWN, f"2024-01-0{day}", "合成甲", "出", f"{day}.50", f"{1000 - sum(n + .5 for n in range(1, day + 1)):.2f}",
+             "附言" if day == 3 else "", "USD" if foreign == day - 1 else "CNY"] for day in range(1, 6)]
+    rows[short] = [*rows[short][:6], *ending]
+    summary, *_ = read(client, make_case, tsv(head, *rows))
+    waits = foreign is not None or ending == ["USD"]
+    if len(rows[short]) < len(head):
+        assert held(summary) == ({(short + 2, "row_width")} if waits else set()), (short, ending, foreign)
+    assert summary["currency_totals"].get("USD") == (f"{foreign + 1}.50" if foreign is not None else None)
 
 
 @pytest.mark.parametrize("last", [
@@ -661,10 +714,12 @@ def test_the_last_cell_of_an_unfinished_line_must_be_known_whole(client, make_ca
     assert read(client, make_case, tsv(head, *rows, last, end=""))[0]["accepted"] == 2 + kept
 
 
-def test_short_records_before_the_last_keep_their_reading(client, make_case):
+def test_a_short_record_before_the_last_is_read_as_the_last_one_is(client, make_case):
     rows = [A_ROWS[0], A_ROWS[1][:7], *A_ROWS[2:]]
-    summary, *_ = read(client, make_case, tsv(A_HEAD, *rows))
-    assert summary["accepted"] == 3 and held(summary) == {(3, "row_width")}
+    assert read(client, make_case, tsv(A_HEAD, *rows))[0]["accepted"] == 4
+    # Another record writes the column it lacks, but every cell it has can only stand where it stands.
+    rows = [A_ROWS[0], A_ROWS[1][:7], [*A_ROWS[2][:7], "备考"], A_ROWS[3]]
+    assert read(client, make_case, tsv(A_HEAD, *rows))[0]["accepted"] == 4
 
 
 def test_every_separator_and_several_blank_lines_after(client, make_case):

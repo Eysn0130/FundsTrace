@@ -214,7 +214,8 @@ def test_the_reasons_are_registered():
 def test_host_tools_bind_the_question_and_refuse_targets_outside_it(tools):
     found, schemas, reads = tools
     offered = as_review_tools(found, {**schemas, "compare_columns": None}, BINDING)
-    assert [tool.name for tool in offered] == ["column_profile", "declarations", "direction_balance"]
+    assert [tool.name for tool in offered] == ["column_profile", "declarations", "direction_balance", "value_places",
+                                               "number_run"]
     profile = offered[0]
     assert profile.input_schema == schemas["column_profile"] and profile.description
     text, summary = profile.run({"column": 5})
@@ -378,3 +379,16 @@ def test_gateway_interruption_only_reports_timeout_when_the_deadline_has_expired
     assert _run(host, tools, fixed("declarations")).reason == "investigation_interrupted"
     host.deadline = 0
     assert _run(host, tools, fixed("declarations")).reason == "investigation_timeout"
+
+
+@pytest.mark.parametrize("cells,whole", [(20, True), (60, False)])
+def test_a_reading_of_many_cells_still_lists_every_one_where_they_fit(cells, whole):
+    from app.services.decisions import evidence
+
+    places = tuple(("S1", 1 + n % 2, n) for n in range(cells))
+    tool = evidence.Tool(300, lambda _binding, _target: evidence.OriginalCells("合成原格", {"present_cells": cells}, places, False), "读原格",
+                         {"type": "object", "additionalProperties": False, "required": [], "properties": {}})
+    summary = as_review_tools({"compare_cells": tool}, {"compare_cells": tool.target_schema}, BINDING)[0].run({})[1]
+    # The gate takes it for a reading of the original only then (`official_review_gateway._sent`).
+    assert (summary["original_cells"] == len(summary["cited"]) and "cited_total" not in summary) == whole
+    assert len(json.dumps(summary)) <= 1024

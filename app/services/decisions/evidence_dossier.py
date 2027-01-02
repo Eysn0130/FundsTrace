@@ -589,25 +589,30 @@ def _later(value, skip):
     return f"第{skip + 1}字起" + _show(value[skip:end]) + (f"…原文共{len(value)}字" if len(value) > end else "")
 
 
-def _cells_text(name, cells, skip=0, key=None, evidence_uses=(), options=()):
+def _cells_text(name, cells, skip=0, key=None, evidence_uses=(), options=(), words=False):
     def one(value):
         shown, own = _seen(key, value, evidence_uses, options)
-        # A text the question is not about is named by its marker, never quoted or cut into.
-        return (_later(value, skip) if skip else _show(value)) if own else shown
+        if own:
+            return _later(value, skip) if skip else _show(value)
+        # A text the question is not about is named by its marker, never quoted or cut into. One whole business
+        # word is written as that word and still counts as no original read (`compare`).
+        word = shown_text.business(value, shown, options) if words else shown
+        return shown if word == shown else _show(word)
 
     return "、".join(f"{name}列{column}{_heading(heading) if heading is not None else '（无表头）'}={one(value)}"
                     for column, heading, value in cells) or f"{name}无值"
 
 
-def _pair_text(left, mine, right, other, key=None, evidence_uses=(), options=()):
-    """Both sides' cells; two long texts that begin alike are shown from shortly before they part."""
+def _pair_text(left, mine, right, other, key=None, evidence_uses=(), options=(), words=False):
+    """Both sides' cells; two long texts that begin alike are shown from shortly before they part. `words`: a tool's
+    result, which writes a whole business word (`shown_text.business`)."""
     skip = 0
     if (len(mine) == len(other) == 1 and mine[0][2] != other[0][2] and max(len(mine[0][2]), len(other[0][2])) > _ALIKE
             and all(_seen(key, cells[0][2], evidence_uses, options)[1] for cells in (mine, other))):
         alike = len(commonprefix((mine[0][2], other[0][2])))
         skip = alike - _BEFORE if alike > _ALIKE else 0
-    return (f"{_cells_text(left.code, mine, skip, key, evidence_uses, options)}／"
-            f"{_cells_text(right.code, other, skip, key, evidence_uses, options)}")
+    return (f"{_cells_text(left.code, mine, skip, key, evidence_uses, options, words)}／"
+            f"{_cells_text(right.code, other, skip, key, evidence_uses, options, words)}")
 
 
 def compare(left, right, evidence=None, options=None):
@@ -637,7 +642,7 @@ def compare(left, right, evidence=None, options=None):
         # Nothing that differs is shown: a few agreeing cells come first, with their values, so that the rows'
         # originals are shown and what differs is still listed after them.
         listed = [("same", *item[1:]) for item in same][:_AGREEING] + listed
-    parts = [f"；{'原样相同' if kind == 'same' else _KINDS[kind]}{_label(key)}：{_pair_text(left, mine, right, other, key, uses, options)}"
+    parts = [f"；{'原样相同' if kind == 'same' else _KINDS[kind]}{_label(key)}：{_pair_text(left, mine, right, other, key, uses, options, words=True)}"
              + (f"（{note}）" if note else "") for kind, key, mine, other, note in listed]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}项未列）" if dropped else ""), LIST)
     # Only cells whose values the text carries are cited: an item agreed in the head names no value, and
