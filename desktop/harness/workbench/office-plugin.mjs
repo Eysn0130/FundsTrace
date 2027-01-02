@@ -109,6 +109,23 @@ export function wordsOf(messages) {
   return {said:said.join('\n'), last:said.findLast(one => one.trim()) ?? '', recent:said.slice(-2).join('\n'), sources:pictures ? null : {given:given.join('\n'), books:books.join('\n'), asked}};
 }
 
+/** The messages of a conversation. What was shortened within the open turn is read from the log again: a file is held to
+ * the question of its turn and to what that turn has read, also when the model no longer has them before it. */
+export function turnMessages(session, start) {
+  const live = session.deriveMessages();
+  if (!Number.isSafeInteger(start) || typeof session.eventAt !== 'function' || !live.some(one => one.source?.kind === 'compact-checkpoint')) return live;
+  const found = new Map(), key = one => one.toolCallId ?? one.id;
+  for (let seq = start; seq < session.seq; seq++) {
+    const event = session.eventAt(seq), message = event?.type === 'user/message' ? event.data : ['assistant/message', 'tool/result'].includes(event?.type) ? event.data.message : null;
+    if (!message || message.source?.kind === 'compact-checkpoint') continue;
+    // Taken back or withdrawn is not shortened.
+    if (event.surfaceOp?.op === 'replace') for (const one of event.sourceEventSeqs ?? []) found.delete(one);
+    found.set(seq, message);
+  }
+  const turn = [...found.values()], keys = new Set(turn.map(key));
+  return [...live.filter(one => !keys.has(key(one))), ...turn];
+}
+
 export async function apply(ctx) {
   const load = name => import(pathToFileURL(createRequire(process.argv[1]).resolve(name)).href);
   const {createMcpToolDefinition} = await load('@deepseek-ai/dsh-mcp-client');
@@ -143,7 +160,8 @@ export function mountOfficeFiles(ctx, {createMcpToolDefinition, isAgentLoopReque
       return result;
     } finally { asked.delete(id); signal.removeEventListener('abort', stop); }
   }
-  const words = agent => { try { return wordsOf(agent.session.deriveMessages()); } catch { return {said:'', last:'', sources:null}; } };
+  const opened = session => { try { return ctx.agents.turnBoundaryOf(session).openTurnStartSeq; } catch { return null; } };
+  const words = agent => { try { return wordsOf(turnMessages(agent.session, opened(agent.session))); } catch { return {said:'', last:'', sources:null}; } };
 
   // The Harness's own LibreOffice, by its public service.
   function engine(exec) {

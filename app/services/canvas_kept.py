@@ -766,6 +766,23 @@ def _whole_book(facts, given):
             and bool(_PARTIES.fullmatch(re.sub(r"\s+", "", facts.question))))
 
 
+def _received(ask, clause):
+    """Whether 周测试收到多少, before 是谁付的, is of what one side received. A person who stands first and receives is then the
+    payee, also where the case has several accounts of its own and the sentence alone would leave the side open."""
+    if ask.either or ask.unread or ask.combined or "without" in ask.held or not _IN.search(clause) or _OUT.search(clause):
+        return False
+    if "way" in ask.held:
+        return len(ask.held["way"]) == 1
+    who, = ask.held["people"] if len(ask.held["people"]) == 1 else (None,)
+    if who is None or not who.fill.get("party") or not clause.startswith(who.words):
+        return False
+    # 周测试那里收到 and 周测试的钱收到 may be of what came from that person.
+    if re.search("[的给向从被由和跟与、]|[那这](?:里|边|儿|家)|处", clause[len(who.words):_IN.search(clause).start()]):
+        return False
+    ask.held["people"] = [Condition("people", who.words, lambda one, fits=who.fits: fits(one, "payee"), {"payee": who.fill["party"]})]
+    return True
+
+
 def read(facts):
     """[Ask] for each sentence of the question that asks for something, or [] where there is nothing to hold to."""
     from .canvas_answer import of_documents
@@ -780,12 +797,16 @@ def read(facts):
     requested, rest = canvas_scope.read(words, memo=bool(facts.literal_memo), known=facts.known, exclusions=facts.exclusions)
     if requested.side:
         rest = "本方付款" if requested.side == "payer" else "本方收款"
+    clause_before = ""
     for clause in _clauses(facts, rest if requested.side or requested.drawing or requested.currency or requested.days else words):
         ask = _clause(facts, clause, True)
+        before, clause_before = clause_before, clause
         if (found and {"people", "way"} & found[-1].held.keys() and "way" not in ask.held and not ask.unread
-                and (whom := _BY_WHOM.match(one := re.sub(r"[\s，,。？！；?!;]", "", clause))) and not _PLAIN.sub("", one[whom.end():])
-                and facts.searches and all("payee" in one.given for one in facts.searches)):
-            ask.either = False
+                and (whom := _BY_WHOM.match(one := re.sub(r"[\s，,。？！；?!;]", "", clause))) and not _PLAIN.sub("", one[whom.end():])):
+            if _received(found[-1], before):
+                continue  # The same payments: every result names who paid each of them.
+            if facts.searches and all("payee" in one.given for one in facts.searches):
+                ask.either = False
         if facts.within and "way" not in ask.held:
             side = facts.within
             ask.add(Condition("way", "上一次的收付方向", lambda one, side=side: one.given.get(side) == "本方", {side: "本方"}))
@@ -914,7 +935,7 @@ def _clauses(facts, question):
 
 
 # What is to be made of the result, and how it is to be laid out, chooses no payment.
-_DOCUMENT = r"(?:(?:word|excel|powerpoint|pptx?|docx?|xlsx?|幻灯片|演示文稿)\s*(?:文件|文档|表格|表|说明|简报|报告)?|(?:书面)?(?:说明|简报|报告)(?![了书]))"
+_DOCUMENT = r"(?:(?:word|excel|powerpoint|pptx?|docx?|xlsx?|幻灯片|演示文稿)\s*(?:文件|文档|表格|表|说明|简报|报告|汇报)?|(?:书面)?(?:说明|简报|报告)(?![了书]))"
 # 写明每一笔的日期、方向、金额和状态。 The columns of the result, when nothing else is said of them.
 _COLUMN = "(?:原始位置|原件位置|出处|来源|日期|时间|付款方|收款方|对方|收付方向|方向|金额|币种|摘要|状态|是否待核|流水号|余额|笔数|合计)"
 _MAKE = re.compile("|".join((
@@ -930,7 +951,7 @@ def _ledger_words(facts, file):
     """Apply the same mask when reading the conditions and when checking the remaining numbers."""
     from .canvas_flows import COUPLES
     # Income, spending and 互转 named together are the whole, which every total tells apart.
-    return re.sub("((?:收入|支出|付出)[、和与及](?:收入|支出|付出))[、和与及](?:内部)?互转", r"\1", COUPLES.sub("汇总", _MAKE.sub(" ", _shared_words(facts, file))))
+    return re.sub("((?:收入|支出|付出)[、和与及](?:收入|支出|付出))[、和与及](?:内部|(?:本方|自己|自有)?(?:的)?账户之间(?:的)?)?互转", r"\1", COUPLES.sub("汇总", _MAKE.sub(" ", _shared_words(facts, file))))
 
 
 def _shared_words(facts, file):

@@ -242,16 +242,36 @@ def _unnamed(block):
     return block.lstrip().startswith("|") and re.search(r"确认|认定|待核", block) and re.search(r"\|\s*\d+\s*(?=\|)", block)
 
 
+_ARROW = re.compile(r"([^\s|：:，,。；;、（）()*]+)(?:\s*[（(][^（）()\n]*[）)])?\s*(?:→|->|⇒|=>|付给|转给|汇给|支付给)\s*([^\s|：:，,。；;、（）()*]+)")
+
+
+def _paid_whom(text):
+    """{(payer, payee)} that a text or its tables tell of."""
+    text = unicodedata.normalize("NFKC", text).replace("**", "")
+    pairs, at = set(_ARROW.findall(text)), None
+    for line in text.split("\n"):
+        if not line.lstrip().startswith("|"):
+            at = None
+            continue
+        cells = [re.sub(r"\s*\([^()]*\)$", "", cell.strip()) for cell in line.strip().strip("|").split("|")]
+        if "付款方" in cells and "收款方" in cells:
+            at = cells.index("付款方"), cells.index("收款方")
+        elif at and len(cells) > max(at) and all(cells[one] and not re.fullmatch(r":?-+:?", cells[one]) for one in at):
+            pairs.add((cells[at[0]], cells[at[1]]))
+    return pairs
+
+
 def _borne_out(text, shown):
     """The model's words without the lines and tables whose counts or amounts the program does not show,
-    or shows under another name: 待认定 15 笔 where 15 are confirmed."""
-    said = _states(shown)
+    or shows under another name: 待认定 15 笔 where 15 are confirmed; nor those in which somebody pays whom the program
+    does not show as paid by them, whatever the amount."""
+    said, paid = _states(shown), _paid_whom(shown)
     known = {one.replace(",", "") for one in re.findall(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?(?![\d]|[.,]\d)", shown)}
     known |= {one.removesuffix(".00") for one in known}
 
     def fits(block):
         block = _IN_WORDS.sub(_written_out, unicodedata.normalize("NFKC", block))
-        return not _unnamed(block) and all(one.replace(",", "") in known for one in _FIGURE.findall(block)) and _states(re.sub(r"[*_`|]", " ", block)) <= said
+        return not _unnamed(block) and _paid_whom(block) <= paid and all(one.replace(",", "") in known for one in _FIGURE.findall(block)) and _states(re.sub(r"[*_`|]", " ", block)) <= said
     kept, table = [], []
     for line in [*text.split("\n"), None]:
         if line is not None and line.lstrip().startswith("|"):

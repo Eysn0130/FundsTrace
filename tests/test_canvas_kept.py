@@ -1,14 +1,18 @@
 """Every part of a question that limits its result is in the search behind the answer, or is said first. Synthetic books."""
 from datetime import date
 from decimal import Decimal
+import json
 import re
 
 import pytest
 
-from app.services import canvas_answer, canvas_dates, canvas_kept
+from app import analysis_snapshot
+from app.services import canvas_answer, canvas_dates, canvas_kept, case_database
 from test_canvas_hours import books, results  # noqa: F401
 from test_canvas_query import binding, desktop, register, send  # noqa: F401
 from test_canvas_questions import SECOND_ROWS
+from test_event_import import csv_rows
+from test_folder_evidence import accepted
 
 OUT = {number for number, row in enumerate(SECOND_ROWS, 1) if row[3] == "出"}
 IN = {*range(1, 23)} - OUT
@@ -278,9 +282,93 @@ def test_what_the_program_alone_read_is_stated_first(told):
     ("请把本案全部往来按付款方、收款方汇总，写成一份 Excel 文件，要有笔数和金额合计。", {}),
     ("请用本案流水做一份 PowerPoint 简报：第一页写本案收入、支出、互转的笔数和合计，第二页按付款方和收款方列表。", {}),
     ("把本案全部往来写成一份 Word 说明，逐笔列出时间、金额和原件位置。", {}),
+    ("把本案2026年5月的资金情况做成一份 PowerPoint 汇报，写明收入、付出和本方账户之间互转各多少笔、多少钱。", {"when": "2026年5月"}),
 ])
 def test_how_the_result_is_to_be_laid_out_is_no_condition_left_out(told, question, given):
     assert "没有用作查询条件" not in told(question.replace("林甲", "本方"), given)[2]
+
+
+@pytest.fixture
+def two_holders(client, make_case):
+    """Two persons of the case, and payers and payees of one of them."""
+    cid, files = make_case("Synthetic holders"), {}
+    people = {"周测试": "6222000000000011", "林合成": "6222000000000012", "赵样例": "6222000000000013", "钱样例": "6222000000000014", "孙样例": "6222000000000015"}
+    for number, (own, day, payer, payee, amount) in enumerate([
+            ("周测试", "2026-03-06", "赵样例", "周测试", "300.00"), ("周测试", "2026-03-08", "钱样例", "周测试", "500.00"),
+            ("周测试", "2026-03-09", "周测试", "孙样例", "70.00"), ("林合成", "2026-03-07", "赵样例", "林合成", "999.00")], 1):
+        files.setdefault(own + ".csv", []).append({
+            "交易流水号": f"SYN{number:04}", "交易时间": day + " 10:00:00", "本方账号": people[own], "本方户名": own,
+            "付款账号": people[payer], "付款人名称": payer, "收款账号": people[payee], "收款人名称": payee,
+            "交易金额": amount, "交易币种": "CNY", "摘要": "往来"})
+    _, result = accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    assert result["ok"] == 4
+    yield {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)}
+    case_database.release(cid)
+
+
+@pytest.mark.parametrize("given", [{"party": "周测试"}, {"payee": "周测试"}, {"payee": "本方"}, {"payer": "周测试"}, {}])
+def test_who_paid_what_one_of_several_holders_received_is_one_question(two_holders, client, desktop, given):  # noqa: F811
+    grant = register(desktop, binding(client, two_holders))
+    question = "周测试在2026年3月一共收到多少钱？分别是谁付的？"
+    for name, arguments in [("case_db_summary", {**given, "when": "2026年3月"}), ("case_db_answer", {"text": "[[R1]]"}), ("case_db_answer", {"text": "[[R1]]"})]:
+        reply = send(desktop, {"method": "tools/call", "grant": grant, "params": {"name": name, "arguments": arguments, "question": question}})
+        if name == "case_db_answer" and "again" not in reply:
+            break
+    shown = reply["content"][0]["text"]
+    assert "没有用作查询条件" not in shown, shown
+    head, first = shown.split("（本案本方账户")[:2]
+    assert "收款方：周测试" in head.splitlines()[-1] and "2026-03-01 至 2026-03-31" in head.splitlines()[-1], shown
+    assert "共 2 笔，合计 CNY 800.00" in first and "赵样例" in first and "钱样例" in first, shown
+
+
+@pytest.mark.parametrize("question, couples", [
+    ("把本案全部往来按付款方、收款方汇总，写成一份 Excel 文件。", [
+        ("周测试", "孙样例", "1", "70.00"), ("赵样例", "周测试", "1", "300.00"), ("赵样例", "林合成", "1", "999.00"), ("钱样例", "周测试", "1", "500.00")]),
+    ("把本案全部往来写成一份 Excel 文件。", None)])
+def test_a_file_by_payer_and_payee_names_each_account_of_the_case(two_holders, client, desktop, question, couples):  # noqa: F811
+    grant = register(desktop, binding(client, two_holders))
+    for _ in range(2):  # 往来 is a remark in these books too: asked once whether it is meant.
+        reply = send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": "case_db_export", "arguments": {"conditions": {"by": "对方"}, "each": True}, "question": question}})
+        file = json.loads(reply["content"][0]["text"])
+        if "refused" not in file:
+            break
+    assert file["payment_count"] == 4 and sum(Decimal(row[-1]) for row in file["sums"]) == Decimal("1869.00")
+    if couples:
+        assert sorted((row[0], row[1], row[-2], row[-1]) for row in file["sums"]) == sorted(couples)
+    else:
+        assert ["赵样例", "本方 2 个账户"] in [row[:2] for row in file["sums"]]
+
+
+def test_a_section_about_the_own_accounts_reads_what_went_between_them(client, desktop, make_case):  # noqa: F811
+    cid, files = make_case("Synthetic transfers"), {}
+    own = {"周测试": "6222000000000011", "林合成": "6222000000000012"}
+    people = own | {"赵样例": "6222000000000013"}
+    for number, (holder, payer, payee, amount) in enumerate([
+            ("周测试", "赵样例", "周测试", "300.00"), ("周测试", "周测试", "林合成", "70.00"), ("林合成", "周测试", "林合成", "70.00"),
+            ("林合成", "林合成", "赵样例", "999.00"), ("林合成", "林合成", "周测试", "5.50"), ("周测试", "林合成", "周测试", "5.50")], 1):
+        files.setdefault(holder + ".csv", []).append({
+            "交易流水号": "SYN" + amount, "交易时间": "2026-03-06 10:00:00", "本方账号": people[holder], "本方户名": holder,
+            "付款账号": people[payer], "付款人名称": payer, "收款账号": people[payee], "收款人名称": payee,
+            "交易金额": amount, "交易币种": "CNY", "摘要": "货款"})
+    accepted(client, cid, [(name, csv_rows(lines)) for name, lines in files.items()], scope_bank=None)
+    grant, question = register(desktop, binding(client, {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})), "把资金情况做成一份 PowerPoint 汇报，写明收入、付出和本方账户之间互转。"
+    read = lambda **more: json.loads(send(desktop, {"method": "tools/call", "grant": grant, "params": {  # noqa: E731
+        "name": "case_db_export", "arguments": {"conditions": {"by": "对方"}, "each": True, **more}, "question": question}})["content"][0]["text"])
+    whole, inside = read(), read(inside=True)
+    assert whole["payment_count"] == 4 and inside["payment_count"] == 2, (whole, inside)
+    assert sorted((row[0], row[1], row[-1]) for row in inside["sums"]) == [("周测试", "林合成", "70.00"), ("林合成", "周测试", "5.50")]
+    assert {(row[1], row[3]) for row in inside["rows"]} == {("周测试", "林合成"), ("林合成", "周测试")}
+    assert inside["title"].startswith("本方账户之间互转") and "本方账户之间互转" not in whole["title"]
+    case_database.release(cid)
+
+
+@pytest.mark.parametrize("question", [
+    "周测试那里在2026年3月一共收到多少钱？分别是谁付的？", "从周测试一共收到多少钱？分别是谁付的？", "周测试一共付了多少钱？分别是谁付的？"])
+def test_who_received_stays_open_where_the_words_leave_it_open(question):
+    person = canvas_kept.Condition("people", "周测试", lambda one, side=None: True, {"party": "周测试"})
+    ask = canvas_kept.Ask(held={"people": [person]})
+    assert not canvas_kept._received(ask, question.split("？")[0]) and ask.held["people"] == [person]
 
 
 @pytest.mark.parametrize("question, given, word", [
@@ -298,3 +386,11 @@ def test_one_of_two_persons_and_a_month_nobody_asked_for_are_said(told, question
     assert "“青石建材”这次没有用作查询条件" in first and "还限定了时间" in first and "状态" not in first, first
     first = told(question, {"payer": "测试海港代理", "payee": "测试青石建材"})[2].split("（本案本方账户")[0]
     assert "注意：" not in first, first
+
+
+def test_the_models_words_beside_a_file_keep_no_payer_or_payee_the_program_does_not_show():
+    shown = "| 付款方 | 收款方 | 币种 | 笔数 | 合计 |\n|---|---|---|---|---|\n| 林合成 | 周测试 | CNY | 2 | 128,000.00 |\n| 周测试（2 个账户） | 丙测试商行 | CNY | 1 | 70,000.00 |\n\n林合成 付给 周测试 共 2 笔"
+    kept = canvas_answer._borne_out("\n".join([
+        "主要情况：", "- 林合成 → 周测试：2 笔，128,000.00 元", "- 丙测试商行 → 周测试：1 笔，70,000.00 元", "- 周测试 → 丙测试商行：1 笔，70,000.00 元", "",
+        "| 付款方 | 收款方 | 金额 |", "|---|---|---|", "| 周测试 | 林合成 | 128,000.00 |", "", "文件已放好。"]), shown)
+    assert kept.split("\n") == ["主要情况：", "- 林合成 → 周测试：2 笔，128,000.00 元", "- 周测试 → 丙测试商行：1 笔，70,000.00 元", "", "文件已放好。"]

@@ -703,6 +703,64 @@ test('columns, kind, name and number of files are read from the request', async 
   assert.deepEqual(['付款明细 2.xlsx', '付款明细（2）.xlsx', '付款明细.xlsx'].map(plainName), Array(3).fill('付款明细.xlsx'));
 });
 
+test('one row with every cell in a list of its own is that row, and its amounts still come from the books', async t => {
+  const { createOfficeFile, root, deps, cells } = await setup(t), columns = [{ name: '项目' }, { name: '内容' }, { name: '备注' }];
+  const made = (file, table, more = {}) => createOfficeFile({ file, sections: [{ heading: '汇总', table, ...more }] }, deps('把林合成的付款做成 Excel', { carry: books(), sources: { given: '把林合成的付款做成 Excel', books: '读过 184,000.00', asked: [{ payer: '林合成' }] } }));
+  await made('a.xlsx', { columns, rows: [['样例项目'], ['合成内容'], ['已核对']] });
+  const got = await cells('a.xlsx');
+  assert.deepEqual(['A2', 'B2', 'C2'].map(ref => got.get(ref)?.value), ['样例项目', '合成内容', '已核对']);
+  // Fewer or more lists than columns can be read in more than one way.
+  for (const rows of [[['样例项目'], ['合成内容']], [['样例项目'], ['合成内容'], ['已核对'], ['另一项'], ['其他'], ['待核']]]) await assert.rejects(made('b.xlsx', { columns, rows }), /有 1 格，列名有 3 个/);
+  const money = [{ name: '项目' }, { name: '笔数' }, { name: '金额（元）', type: 'amount' }];
+  const { holds } = await made('c.xlsx', { columns: money, rows: [['林合成付出'], [5], [184000]] }, { case_flows: { payer: '林合成', show: 'sums' } });
+  assert.match(JSON.stringify(holds.tables), /184,?000/); assert.doesNotMatch(JSON.stringify(holds.tables), /林合成付出/);
+  assert.deepEqual((await fs.readdir(root)).sort(), ['a.xlsx', 'c.xlsx']);
+});
+
+test('a section about receipts, payments or transfers between the own accounts has those and no others', async t => {
+  const { createOfficeFile, deps } = await setup(t), last = '把资金情况做成 Excel，写明收入、付出和本方账户之间互转。';
+  const line = (payer, payee, money, at) => [`2025-03-0${at} 10:00:00`, payer, '0001', payee, '0002', 'CNY', money, '货款', 'T' + at, 'a.xlsx 第 2 行', ''];
+  const page = rows => ({ title: '本方', head: ['付款方', '收款方', '币种', '笔数', '合计'], sums: rows.map(row => [row[1], row[3], 'CNY', '1', row[6]]), notes: [], count: rows.length, rows, more: false });
+  const inside = line('甲', '乙', '70.00', 1), paid = [inside, line('甲', '赵样例', '500.00', 2)], got = [inside, line('钱样例', '乙', '900.00', 3)];
+  const calls = [], carry = async args => {
+    calls.push(args);
+    const { payer, payee } = args.conditions;
+    if (args.inside) return page([inside]);
+    if (!args.each && (payer || payee)) return { refused: '用户没有说明是付还是收。', split: [{ name: '本方付出', conditions: { payer: '本方' } }, { name: '本方收进', conditions: { payee: '本方' } }] };
+    return page(payer ? paid : payee ? got : [...paid, got[1]]);
+  };
+  const make = async sections => (await createOfficeFile({ file: 'x.xlsx', sections }, deps(last, { last, carry }))).holds.tables.map(one => one.rows.map(row => row.find(cell => /^\d[\d,]*\.00$/.test(cell)))).map(one => one.slice(0, -1).sort());
+  const inn = { heading: '本方收入明细', case_flows: { payee: '本方', show: 'rows' } }, out = { heading: '本方付出明细', case_flows: { payer: '本方', show: 'rows' } }, own = { heading: '本方账户之间互转', case_flows: { show: 'rows' } };
+  assert.deepEqual(await make([inn, out, own]), [['70.00', '900.00'], ['500.00', '70.00'], ['70.00']]);
+  assert.deepEqual(calls.at(-1), { conditions: {}, each: true, inside: true });
+  // One direction alone is no answer to both: then the other stands beside it, as before.
+  assert.deepEqual(await make([inn]), [['500.00', '70.00'], ['70.00', '900.00']]);
+});
+
+test('a question is still known after the conversation was shortened in its own turn', async () => {
+  const { turnMessages, wordsOf } = await load('office-plugin');
+  const user = (id, text, kind = 'user') => ({ id, role: 'user', source: { kind }, content: [{ type: 'text', text }] });
+  const call = (id, name, args) => ({ id, role: 'assistant', content: [{ type: 'tool-call', id: 'c' + id, name, arguments: JSON.stringify(args) }] });
+  const answer = (id, text) => ({ role: 'tool', toolCallId: 'c' + id, content: [{ type: 'text', text }] });
+  const before = user('u1', '旧的一问'), asked = user('u2', '做成 Excel，写明2026年3月的收入'), gone = user('u3', '撤回的话'), read = call('a1', 'mcp__fundstrace__case_db_summary', { when: '2026年3月' }), told = answer('a1', '共 8 笔');
+  const point = user('k', 'checkpoint', 'compact-checkpoint'), later = call('a2', 'make_office_file', {}), done = answer('a2', '已存入');
+  const log = [
+    { type: 'user/message', data: before }, { type: 'turn/start', data: {} }, { type: 'user/message', data: asked }, { type: 'user/message', data: gone },
+    { type: 'user/message', data: user('r', '本条提问未发送。', 'fundstrace-canvas-withdrawn'), surfaceOp: { op: 'replace' }, sourceEventSeqs: [3] },
+    { type: 'assistant/message', data: { message: read } }, { type: 'tool/result', data: { message: told } },
+    { type: 'user/message', data: point, surfaceOp: { op: 'replace' }, sourceEventSeqs: [0, 2, 4, 5, 6] },
+    { type: 'assistant/message', data: { message: later } }, { type: 'tool/result', data: { message: done } }];
+  const session = { seq: log.length, eventAt: seq => log[seq], deriveMessages: () => [point, later, done] };
+  assert.equal(wordsOf(session.deriveMessages()).last, '');
+  const all = turnMessages(session, 1), words = wordsOf(all);
+  assert.deepEqual(all.map(one => one.id ?? one.toolCallId), ['k', 'u2', 'r', 'a1', 'ca1', 'a2', 'ca2']);
+  assert.equal(words.last, '做成 Excel，写明2026年3月的收入'); assert.match(words.sources.books, /共 8 笔/); assert.deepEqual(words.sources.asked, [{ when: '2026年3月' }]);
+  assert.doesNotMatch(words.said, /撤回的话|旧的一问/);
+  // Nothing shortened, or a turn that is over: the conversation as it stands.
+  assert.deepEqual(turnMessages({ ...session, deriveMessages: () => [asked] }, 1), [asked]);
+  assert.deepEqual(turnMessages(session, null), [point, later, done]);
+});
+
 test('a question back, a time or a limit left out is never written down as an answer', async t => {
   const { createOfficeFile, root, deps } = await setup(t), once = new Set();
   const make = (last, flows, carry, more) => createOfficeFile({ file: 'x.xlsx', sections: [{ case_flows: flows }] }, deps(last, { last, carry, ...more }));

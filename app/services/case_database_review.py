@@ -444,7 +444,7 @@ def _bound(scope, active, permitted, *, canvas, text_columns=frozenset()):
                 result = evidence.Finding(canvas.read(snap, target), {}, (), False)
             elif canvas and name == EXPORT_TOOL:
                 canvas.carried = {"against": canvas.against(snap, target["against"])} if "against" in target else canvas.rows(
-                    snap, {key: value for key, value in target.items() if key not in ("each", "named")}, target.get("each") is True, target.get("named"))
+                    snap, {key: value for key, value in target.items() if key not in ("each", "named", "inside")}, target.get("each") is True, target.get("named"), target.get("inside") is True)
                 result = evidence.Finding("", {}, (), False)
             else:
                 result = pages.read(snap, target)
