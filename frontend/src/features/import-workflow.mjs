@@ -66,6 +66,7 @@ export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
   const unconfirmed = '原任务未确认完成，后续文件未上传';
+  const noSpace = failure => failure?.code === 'disk_low';  // A certain no of the service, nothing was written.
   const STOPPED_MESSAGE = '已停止后续文件；已提交任务继续处理';
   const OWED_MESSAGE = '上次没有导完，请重新选择这个文件。';
   const EXPIRED_MESSAGE = '尚未入账，上次的预览已失效，请重新选择这个文件。';
@@ -462,6 +463,7 @@ export function createImportWorkflow(options) {
     }
     const value = item.preview;
     const fixedPdf = hasFixedPdfLayout(value);
+    item.refusal = undefined;
     update(item, { phase: 'committing', error: '', job: null });
     try {
       const result = await whenEditable(item, token, () => options.client.commit(item.importId, { mode: value.feedback ? value.mode : item.mode,
@@ -478,6 +480,8 @@ export function createImportWorkflow(options) {
       if (!current(item, token)) return;
       // Stopped before it was sent: still a preview to confirm, with nothing to look up.
       if (failure?.unsentStop) { update(item, { phase: 'ready', error: '' }); return; }
+      // Refused before anything was written: still a preview to confirm, once there is space.
+      if (noSpace(failure)) { item.refusal = failure.message; update(item, { phase: 'ready', error: failure.message }); return; }
       if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: 'unknown', error: failure.message });
       task(item);
@@ -505,7 +509,7 @@ export function createImportWorkflow(options) {
         await poll(item, settledToken, queryingOnly, lifetime.signal);
       }
       // A submission the user stopped before it was sent is back to a preview: theirs is the only stop.
-      if (submitting && alive() && item.phase !== 'done' && !(item.phase === 'ready' && item.stoppedByUser)) stop(unconfirmed);
+      if (submitting && alive() && item.phase !== 'done' && !(item.phase === 'ready' && item.stoppedByUser)) stop(item.refusal ?? unconfirmed);
     } finally {
       lifetime.signal.removeEventListener('abort', cancelRead);
       receiptChecks.delete(item);
@@ -561,7 +565,7 @@ export function createImportWorkflow(options) {
               catch (failure) {
                 if (!current(item, token)) return;
                 // Without a file of its own in this window, or stopped by the user, it is not read another way.
-                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 ? failure.message : OWED_MESSAGE); continue; }
+                if (!selected.length || item.stoppedByUser) { awaitChoice(item, item.stoppedByUser ? '已停止；请重新选择这个文件。' : failure?.status === 400 || failure?.code?.startsWith('disk_') || failure?.code === 'database_stopped' ? failure.message : OWED_MESSAGE, failure?.code?.startsWith('disk_')); continue; }
                 if (!['import_intake_not_staged', 'import_intake_held'].includes(failure?.code)) throw failure;
               }
             }
@@ -596,10 +600,10 @@ export function createImportWorkflow(options) {
             continue;
           }
           const fileFailure = failure?.status === 400 && failure?.failureKind === 'file';
-          update(item, { phase: fileFailure ? 'failed' : 'unknown', error: failure.message });
+          update(item, { phase: fileFailure || noSpace(failure) ? 'failed' : 'unknown', error: failure.message });
           // Read and refused as no statement: it stays listed to be chosen again, but is not an import left unfinished.
           if (fileFailure && item.entry && !item.importId) void selections()?.forget?.([item.entry.entry_id], false, true).catch(() => {});
-          if (!fileFailure) stop(unconfirmed);
+          if (!fileFailure) stop(noSpace(failure) ? failure.message : unconfirmed);
         }
       }
     } finally { if (alive()) { running = false; publish(); } }
@@ -779,11 +783,11 @@ export function createImportWorkflow(options) {
   }
   // A file that cannot go on from its copy and has no file in this window waits to be chosen again, and so does
   // every kept file behind it: none is imported past it.
-  function awaitChoice(item, message = OWED_MESSAGE) {
+  function awaitChoice(item, message = OWED_MESSAGE, forAll = false) {
     for (const row of items.slice(items.indexOf(item))) {
       if (row !== item && !(row.kept && row.phase === 'queued')) continue;
       row.kept = false;
-      Object.assign(row, { phase: 'failed', owed: true, error: row === item ? message : OWED_MESSAGE });
+      Object.assign(row, { phase: 'failed', owed: true, error: row === item || forAll ? message : OWED_MESSAGE });
     }
     publish();
   }
