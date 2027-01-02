@@ -619,6 +619,12 @@ def _decorate_rows(case_id, rows, roles):
             if row is not None and len(shown[fold["kept_id"]]) > 1:
                 row["same_side_role"] = "kept" if fold["kept_id"] == fold["flow_id"] else "folded"
                 row["same_side_kept_id"] = str(fold["kept_id"])
+    if any(entry.get("direction_asked_by") for entry in locators.values()):
+        # The row named there may ask whose account the table is, or be answered: then this row's direction stands.
+        asked = source_ledger.following(case_id)
+        for flow_id, entry in locators.items():
+            if str(flow_id) not in asked:
+                entry["direction_asked_by"] = None
     _recorded_counter_columns(case_id, locators)
     time_precision.show_midnights(case_id, rows.values())
     for row in rows.values():
