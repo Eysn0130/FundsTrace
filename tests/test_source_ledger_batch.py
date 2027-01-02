@@ -293,7 +293,7 @@ def test_publication_failure_rolls_back_the_complete_source_and_preserves_other_
             record, = database.q_raw("select details_json from import_records where case_id=? and source_id=? and record_no=?", [case_id, source_id, number])
             details = json.loads(record["details_json"])
             evidence = json.loads(details[source_ledger.FIELD]); evidence["header_scope"] = 0
-            details[source_ledger.FIELD] = json.dumps(evidence)
+            details[source_ledger.FIELD] = source_ledger._json(evidence)
             database.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?",
                        [json.dumps(details), case_id, source_id, number])
         inside = True

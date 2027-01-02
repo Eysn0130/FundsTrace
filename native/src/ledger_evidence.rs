@@ -62,8 +62,11 @@ fn ordinary_evidence(text: &str, policy: &str, limit: usize) -> PyResult<(String
                     if !(b'1'..=b'9').contains(&digit) {
                         return declined();
                     }
-                    while reader.peek().is_ascii_digit() {
-                        reader.eat(&char::from(reader.peek()).to_string())?;
+                    // Python refuses a number of thousands of digits; no table has a row beyond these.
+                    for _ in 0..18 {
+                        if reader.peek().is_ascii_digit() {
+                            reader.eat(&char::from(reader.peek()).to_string())?;
+                        }
                     }
                     keep(&mut scope, ())
                 }
@@ -103,7 +106,9 @@ fn ordinary_evidence(text: &str, policy: &str, limit: usize) -> PyResult<(String
             || kind != "financial"
             || own.is_empty()
             || own != account
+            || amount.starts_with('-')
             || amount.bytes().all(|byte| matches!(byte, b'0' | b'.'))
+            || signed.starts_with("--")
             || cents(signed.strip_prefix('-').unwrap_or(&signed))? != amount
             || !source_currency.is_empty() && source_currency != currency
         {

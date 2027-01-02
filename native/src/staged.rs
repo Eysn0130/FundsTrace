@@ -302,11 +302,13 @@ impl<'a> Reader<'a> {
     /// The fields of a tagged mapping; `part` reads the value of each from its tag to its end.
     fn fields(&mut self, mut part: impl FnMut(&mut Self, &str) -> PyResult<()>) -> PyResult<()> {
         self.eat("[\"d\",[")?;
+        let mut keys = Vec::new();
         self.list("]", |reader| {
             reader.eat("[")?;
             let key = reader.string()?;
             reader.eat(",")?;
             part(reader, &key)?;
+            new_key(&mut keys, key)?;
             reader.eat("]")
         })?;
         self.eat("]")
@@ -338,7 +340,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The value as `json.dumps(..., ensure_ascii=False, separators=(",", ":"))` writes it, or only read past it.
-    /// Its texts and numbers stand in the staged text as that writes them.
+    /// Its texts and whole numbers stand in the staged text as that writes them: `string` and `number` decline others.
     fn plain(&mut self, py: Python<'_>, out: &mut Option<&mut Text>, depth: usize) -> PyResult<()> {
         if depth > DEPTH {
             return declined();
@@ -356,14 +358,20 @@ impl<'a> Reader<'a> {
                     b'n' => self.eat("null")?,
                     b't' => self.eat("true")?,
                     b'f' => self.eat("false")?,
-                    _ => self.number(py).map(|_| ())?,
+                    _ => {
+                        let value = self.number(py)?;
+                        if out.is_some() && value.is_instance_of::<PyFloat>() {
+                            put(out, value.repr()?.to_str()?.as_bytes())?;
+                            return self.eat("]");
+                        }
+                    }
                 }
                 put(out, &self.text.as_bytes()[start..self.at])?;
             }
             b'd' | b't' | b'l' => {
                 put(out, if tag == b'd' { b"{" } else { b"[" })?;
                 self.eat("[")?;
-                let mut first = true;
+                let (mut first, mut keys) = (true, Vec::new());
                 self.list("]", |reader| {
                     if !std::mem::take(&mut first) {
                         put(out, b",")?;
@@ -373,7 +381,8 @@ impl<'a> Reader<'a> {
                     }
                     reader.eat("[")?;
                     let start = reader.at;
-                    reader.string()?;
+                    let key = reader.string()?;
+                    new_key(&mut keys, key)?;
                     put(out, &reader.text.as_bytes()[start..reader.at])?;
                     put(out, b":")?;
                     reader.eat(",")?;
@@ -462,7 +471,11 @@ impl<'a> Reader<'a> {
         };
         self.at += 4;
         let low = if low.is_ascii_digit() { low - b'0' } else { low - b'a' + 10 };
-        Ok(char::from((high - b'0') * 16 + low))
+        match (high - b'0') * 16 + low {
+            // These five have an escape of their own.
+            0x08 | 0x09 | 0x0a | 0x0c | 0x0d => declined(),
+            value => Ok(char::from(value)),
+        }
     }
 
     fn digits(&mut self) -> PyResult<()> {
@@ -498,6 +511,9 @@ impl<'a> Reader<'a> {
         }
         let text = &self.text[start..self.at];
         if self.at == whole {
+            if text == "-0" {
+                return declined();
+            }
             let Ok(value) = text.parse::<i64>() else { return declined() };
             return Ok(value.into_pyobject(py)?.into_any());
         }
@@ -828,6 +844,7 @@ impl StagedReader {
             let mut size = self.open(record, limit)?;
             let mut reader = Reader::new(&self.raw)?;
             let (mut number, mut accepted, mut key, mut digest) = (None, None, None, None);
+            let mut noted = false;
             reader.fields(|reader, name| match name {
                 "record_no" => reader.integer(py).map(|value| number = Some(value)),
                 "disposition" => reader.token().map(|text| accepted = text.map(|text| text == "\"accepted\"")),
@@ -841,11 +858,11 @@ impl StagedReader {
                         return declined();
                     }
                     reader.plain(py, &mut None, 2)
-                }),
+                }).map(|()| noted = true),
                 _ => reader.plain(py, &mut None, 1),
             })?;
             reader.end()?;
-            if number != Some(position) || accepted != Some(row.is_some()) {
+            if !noted || number != Some(position) || accepted != Some(row.is_some()) {
                 return declined();
             }
             let Some(row) = row else { return Ok((size, None)) };
@@ -927,6 +944,16 @@ pub(super) fn moment(py: Python<'_>, time: &str, separator: u8) -> PyResult<()> 
     }
     // A day or an hour there is not is refused by Python.
     types(py)?.from_iso.bind(py).call1((time,)).map(|_| ()).or_else(|_| declined())
+}
+
+/// Of a name written twice Python keeps the last value; the writer never does that, and it is not judged here.
+fn new_key<'a>(keys: &mut Vec<Cow<'a, str>>, key: Cow<'a, str>) -> PyResult<()> {
+    if keys.contains(&key) {
+        return declined();
+    }
+    keys.try_reserve(1).or_else(|_| declined())?;
+    keys.push(key);
+    Ok(())
 }
 
 impl<'a> Facts<'a> {

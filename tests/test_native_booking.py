@@ -3,6 +3,8 @@ from contextlib import contextmanager
 import datetime as dt
 from decimal import Decimal
 import json
+import re
+import sqlite3
 import random
 
 import pytest
@@ -228,3 +230,73 @@ def test_the_module_takes_no_evidence_that_python_refuses_or_books_otherwise():
 ])
 def test_evidence_written_otherwise_is_left_to_python(change):
     assert not source_ledger._ordinary(change(_evidence()))
+
+
+@pytest.mark.parametrize("changes", [
+    {"amount": "-79.33", "signed_amount": "--79.33"}, {"amount": "-0.00", "signed_amount": "--0.00"}, {"signed_amount": "--79.33"},
+    {"amount": "-79.33", "signed_amount": "-79.33"}, {"amount": "--79.33"}, {"balance": "--1.00"}, {"balance_before": "--1.00"},
+], ids=str)
+def test_a_second_sign_is_never_ordinary(changes):
+    assert not source_ledger._ordinary(_evidence(**changes))
+
+
+@pytest.mark.parametrize("digits, told", [("1" + "0" * 17, True), ("1" + "0" * 18, False), ("1" + "0" * 5000, False)], ids=["18", "19", "5001"])
+def test_a_header_row_of_any_length_is_not_taken(digits, told):
+    assert source_ledger._ordinary(_evidence().replace('"header_scope":1', f'"header_scope":{digits}')) is told
+
+
+def _written(store, kind, position, change):
+    """Write one staged item otherwise than the program writes it."""
+    store.flush()
+    [(payload,)] = store._con.execute("select payload from items where kind=? and position=?", (kind, position)).fetchall()
+    text = import_staging._unpack_value(payload).decode()
+    changed = change(text)
+    assert changed != text
+    raw = changed.encode()
+    store._con.execute("update items set payload=? where kind=? and position=?",
+                       (len(raw).to_bytes(8, "big") + import_staging._compress(raw), kind, position))
+
+
+@pytest.mark.parametrize("kind, change", [
+    ("records", lambda text: re.sub(r',\["details",\["d",.*$', "]]", text)),
+    ("records", lambda text: text[:-2] + ',["details",["d",[["注",["v","改"]]]]]]]'),
+    ("records", lambda text: text[:-2] + ',["record_no",["v",7]]]]'),
+    ("records", lambda text: text.replace('["注",["v","合成"]]', '["注",["v","合成"]],["注",["v","后写"]]')),
+    ("records", lambda text: text.replace('["v","合成"]', '["d",[["a",["v",1]],["a",["v",2]]]]')),
+    ("records", lambda text: text.replace('"合成"', '"\\u0041"')), ("records", lambda text: text.replace('"合成"', '"\\u000a\\u0009"')),
+    ("records", lambda text: text.replace('"合成"', '"\\u0001\\n\\""')), ("records", lambda text: text.replace('"合成"', '"a\\/b"')),
+    ("records", lambda text: text.replace('["v","合成"]', '["l",[["v",1.50],["v",-0],["v",1E2],["v",-0.0],["v",1e-7]]]')),
+    ("records", lambda text: text.replace('["v","合成"]', '["l",[["v",1.50],["v",1E22],["v",0.1],["v",-3]]]')),
+    ("rows", lambda text: text[:-2] + ',["summary",["v","后写"]]]]'),
+], ids=lambda value: value if isinstance(value, str) else "")
+@pytest.mark.parametrize("position", [2, 3])
+def test_an_item_the_program_did_not_write_is_answered_as_python_answers(kind, change, position, monkeypatch):
+    records, rows = _plain(4)
+    for record in records:
+        record["details"]["注"] = "合成"
+    records[2].update(disposition="non_monetary")  # A record that books no row.
+    del records[2]["details"]["flow_sha256"], rows[2]
+    with _staged(records, rows) as (store, plan, staged):
+        _written(store, kind, position, change)
+        for action in (lambda: _journal(plan), lambda: _manifest(plan, staged)):
+            store._clear_reads()
+            found = _outcome(action)
+            store._clear_reads()
+            assert found == _python(monkeypatch, action)
+
+
+@pytest.mark.parametrize("kind", ["records", "rows"])
+@pytest.mark.parametrize("payload", ["short", "a longer text where bytes belong", None, 7, 1.5, b"", b"x"], ids=repr)
+def test_an_item_that_is_no_packed_text_is_refused_alike(kind, payload, monkeypatch):
+    with _staged(*_plain(3)) as (store, plan, staged):
+        store.flush()
+        try:
+            store._con.execute("update items set payload=? where kind=? and position=2", (payload, kind))
+        except sqlite3.IntegrityError:
+            pytest.skip("the table takes no such payload")
+        for action in (lambda: _journal(plan), lambda: _manifest(plan, staged)):
+            store._clear_reads()
+            found = _outcome(action)
+            store._clear_reads()
+            assert found == _python(monkeypatch, action)
+            assert isinstance(found, tuple) or (kind == "rows" and isinstance(found, list))

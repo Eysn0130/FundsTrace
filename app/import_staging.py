@@ -778,9 +778,10 @@ class PlanStore:
         dict.__getitem__(item, "details").update(self._member_details[dict.__getitem__(item, "member_path")])
         item._staged_details_version = self._details_version
 
-    def _plain_reader(self, details_version, binding):
+    def _plain_reader(self, details_version, binding, *payloads):
         """The module's reader for an item that is all in its payload: no note of its member or its own lies over it."""
-        if _native is None or binding or details_version < self._details_version:
+        if (_native is None or binding or details_version < self._details_version
+                or any(type(payload) is not bytes for payload in payloads)):
             return None
         if self._reader is None:
             try:
@@ -1210,7 +1211,7 @@ class StagedSequence(Sequence):
             raise ValueError("only journal entries have notes")
         query = "select position,payload,details_version,binding from items where kind=?"
         for position, payload, version, binding in self._scan(query, (self.kind,)):
-            reader = store._plain_reader(version, binding)
+            reader = store._plain_reader(version, binding, payload)
             if reader is not None:
                 try:
                     size, *entry = reader.journal(payload, MAX_SPOOL_BYTES, columns, taken, added)
@@ -1243,7 +1244,8 @@ class StagedSequence(Sequence):
         try:
             for position, payload, version, binding, row_position, row_payload, row_version, row_binding in cursor:
                 if agreed is not None and not row_binding and (reader := store._plain_reader(
-                        version if row_position is None else min(version, row_version), binding)) is not None:
+                        version if row_position is None else min(version, row_version), binding,
+                        *((payload,) if row_position is None else (payload, row_payload)))) is not None:
                     try:
                         size, found = reader.agreed(position, payload, row_payload, MAX_SPOOL_BYTES, proofs)
                     except _native.Declined:

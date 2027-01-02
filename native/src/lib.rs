@@ -25,7 +25,8 @@ fn declined<T>() -> PyResult<T> {
 
 /// Runs the body of an exported function. A panic (PyO3 also panics when Python has no
 /// memory for a new object) becomes `Declined`, so the counterpart runs and reports its
-/// own error. The caller drops an object that declined, so a broken state cannot be seen later.
+/// own error. The caller drops an object that declined, or the object begins each
+/// call anew (`StagedReader::open`), so a broken state cannot be seen later.
 fn guarded<T>(body: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| declined())
 }
