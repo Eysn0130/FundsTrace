@@ -609,10 +609,21 @@ def test_the_list_counts_a_settled_case_with_a_question_beside_a_large_derivatio
         if read != "now":
             beside.setattr(cases, "_case_counts", refused)
         during = listed()
+    unconfirmed = {**before[asked], "certainty": {"state": "pending", "confirmed": None, "open": None}}
     assert during.keys() == before.keys() and during[cid] == before[cid]
-    assert during[asked] == (before[asked] if read != "refused" else {**before[asked], "certainty": {"state": "pending", "confirmed": None, "open": None}})
+    assert during[asked] == (before[asked] if read != "refused" else unconfirmed)
+    # Once derived, the books of the large case are compared, on borrowed memory too: what was not read before then waits
+    # for that as well, and is not called confirmed. Nothing waits once it has ended.
+    compared, on = held(account_identity, "_joined")
     go.set()
     worker.join(60)
+    assert compared.wait(60) and not case_derivation.waits(cid)
+    assert database._active_headroom is not None and database._headroom_thread == account_identity._worker.ident
+    meanwhile = listed()
+    on.set()
+    assert meanwhile[asked] == (before[asked] if read == "before" else unconfirmed)
+    assert meanwhile[cid]["certainty"] == unconfirmed["certainty"]
+    assert account_identity.wait_idle(60)
     assert listed()[asked] == before[asked]
 
 
