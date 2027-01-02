@@ -144,8 +144,6 @@ def test_a_row_held_as_a_balance_line_is_listed_and_settled(client, database, ma
 
 
 ROOT = Path(__file__).resolve().parents[1]
-# Asked, named and counted among the open ones, but settled by no answer yet: a further original or a corrected table does.
-WITHOUT_AN_ANSWER = {"party"}
 
 
 def _asked_fields():
@@ -173,11 +171,11 @@ def test_every_kind_of_question_has_a_name_and_an_answer_the_pages_offer():
     assert {"direction", "status", "currency", "account", "date"} <= asked
     assert asked <= source_ledger._QUESTION_SUBJECTS.keys(), "name it, or the exports call it 原行内容"
     answered = {*import_answers.READ_AGAIN, *import_answers.FIELDS}
-    assert asked - answered == WITHOUT_AN_ANSWER, "a question nobody can answer keeps its dot for ever"
+    assert asked <= answered, "a question nobody can answer keeps its dot for ever"
     # Of a whole file that writes no currency it is another question than of a table that writes one nobody can read.
     assert set(import_answers.TABLES.values()) <= asked and "currency" in import_answers.FIELDS
     offered = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "frontend/src/features").glob("*.tsx") if ".test." not in path.name)
-    of_tables = set(re.findall(r"(\w+): '", re.search(r"const SUBJECTS: .*? = \{(.*?)\};", offered).group(1)))   # TableQuestions.tsx
+    of_tables = set(re.findall(r"(\w+): '", re.search(r"const SUBJECTS: .*? = \{(.*?)\};", offered, re.S).group(1)))   # TableQuestions.tsx
     assert {field for field in answered - of_tables if f"field: '{field}'" not in offered} == set()
     card = re.search(r"const ROW_ANSWERS = \{(.*?)\n?\};\n", (ROOT / "static/app.js").read_text(encoding="utf-8"), re.S).group(1)
     assert set(re.findall(r"(\w+): \{ title:", card)) == {"direction", "status", "date", *import_answers.TABLES}   # What the dot of one record opens.

@@ -38,7 +38,7 @@ from .table_mapping import (
     payer_bank_identifier, reported_counter_bank_name_header,
 )
 from . import balance_chain, flow_remarks, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
-from . import table_amount_sign, table_currency_answer, table_question_scope, table_second_part, table_status
+from . import table_amount_sign, table_currency_answer, table_party_answer, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, reversal_spelling, table_quotes, table_row_doubts, table_structure_reading
 from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
@@ -17579,7 +17579,10 @@ class _RegionReadings:
     """The frozen readings of one parse besides its column uses, and which of them met their region."""
 
     def __init__(self, units, day_orders, header_rows, flag_values, row_directions, party_uses=None, table_accounts=None, row_counts=None,
-                 table_units=None, table_orders=None, table_currencies=None):
+                 table_units=None, table_orders=None, table_currencies=None, table_parties=None):
+        self.table_parties = {}   # {member: {(heading row, *what it leaves open): the answer}}
+        for (path, *asked), value in (table_parties or {}).items():
+            self.table_parties.setdefault(path, {})[tuple(asked)] = value
         self.table_currencies = {}   # {member: {what it leaves open: the currency said}}
         for (path, *asked), value in (table_currencies or {}).items():
             self.table_currencies.setdefault(path, {})[tuple(asked)] = value
@@ -17604,6 +17607,7 @@ class _RegionReadings:
         self.wanted.update(("scale", key) for key in self.table_units)
         self.wanted.update(("order", key) for key in self.table_orders)
         self.wanted.update(("currency", path) for path in self.table_currencies)
+        self.wanted.update(("party", path) for path in self.table_parties)
         self.met = set()
         self.unit_heads = {}  # (member, headings): the units answered for them, {} where none are
 
@@ -17722,7 +17726,7 @@ _REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
 
 @contextlib.contextmanager
 def region_readings(units=None, day_orders=None, header_rows=None, flag_values=None, row_directions=None, party_uses=None,
-                    table_accounts=None, row_counts=None, table_units=None, table_orders=None, table_currencies=None):
+                    table_accounts=None, row_counts=None, table_units=None, table_orders=None, table_currencies=None, table_parties=None):
     """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
 
     ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
@@ -17746,8 +17750,8 @@ def region_readings(units=None, day_orders=None, header_rows=None, flag_values=N
     prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
     row under a note on units stays held unless the note writes exactly the units answered.
     """
-    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units, table_orders, table_currencies)
-    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units or readings.table_orders or readings.table_currencies else None)
+    readings = _RegionReadings(units, day_orders, header_rows, flag_values, row_directions, party_uses, table_accounts, row_counts, table_units, table_orders, table_currencies, table_parties)
+    token = _REGION_READINGS.set(readings if readings.wanted or readings.flag_values or readings.row_directions or readings.party_uses or readings.table_accounts or readings.row_counts or readings.table_units or readings.table_orders or readings.table_currencies or readings.table_parties else None)
     try:
         yield
     finally:
@@ -17855,6 +17859,15 @@ def _stated_currencies(path):
     if given:
         readings.met.add(("currency", member))
     return table_currency_answer.Told(given)
+
+
+def _told_parties(path):
+    """The user's word on whose numbers this sheet or file writes (``region_readings``)."""
+    readings, member = _REGION_READINGS.get(), _member_path(path)
+    given = readings.table_parties.get(member, {}) if readings else {}
+    if given:
+        readings.met.add(("party", member))
+    return table_party_answer.Told(given)
 
 
 def _stated_order(path, header_row):
@@ -17977,13 +17990,15 @@ def _unsplit_party(candidates):
     return next((item["unsplit_party"] for item in candidates.get("trade_time", ()) if "unsplit_party" in item), None)
 
 
-def _stated_parties(path, header_row, candidates):
-    """{column index: use} the user gave the open columns of this region."""
+def _stated_parties(path, header_row, candidates, here=None):
+    """{column index: use} the user gave the open columns of this region. ``here``: the header above the row, where the
+    table prints its header again and a row below that one was answered."""
     readings = _REGION_READINGS.get()
     if not readings or not readings.party_uses or not header_row:
         return {}
     return {index: use for index, *_rest in _open_parties(candidates)
-            if (use := readings.party_uses.get((_member_path(path), header_row, index + 1)))}
+            if (use := readings.party_uses.get((_member_path(path), header_row, index + 1))
+                or readings.party_uses.get((_member_path(path), here, index + 1)))}
 
 
 def _party_uses(candidates):
@@ -18082,7 +18097,7 @@ def _party_question(row, candidates, unnamed, uses, left):
             why = (table_amount_sign.OTHER_PARTY_REASON if all(told) else table_amount_sign.BLANK_PARTY_REASON if places
                    else table_amount_sign.OPEN_PARTY_REASON)
         cells.append({"role": "party", "column": index + 1, "heading": heading[:40], "raw": text[:80]})
-        reason = reason or why
+        reason = reason or (table_amount_sign.LEFT_PARTY_REASON if index in uses else why)
     return table_amount_sign.question({f"column_{cell['column']}" for cell in cells[:8]}, cells[:8], reason, field="party") if cells else None
 
 
@@ -22318,7 +22333,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         {**item, "source_component": day[0]} if at == 0 else item for at, item in enumerate(row_money_candidates["trade_time"])]}
                     structure_notes["time"] = f"本行没有写日期，按第 {day[1]} 行的日期 {day[0][:10]}：原表把日期写在同一天交易的末尾" if day[1] > index else (
                         f"本行日期空白，沿用第 {day[1]} 行的日期 {day[0]}：同一天只写一次日期，前后余额也按各行金额接得上")
-                if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates):
+                if party_uses := _stated_parties(sheet["path"], first_header(headers), candidates, document["header_rows"][-1]):
                     row_money_candidates = {**row_money_candidates, "trade_time": [
                         {**item, "party_uses": party_uses} for item in row_money_candidates["trade_time"]]}
                     if (unsplit := _unsplit_party(candidates)) and unsplit[0] in party_uses:
@@ -22520,6 +22535,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row_money_candidates = table_currency_answer.candidates(row_money_candidates, *said_currency)
                         reading = read_row(_with_cell(money_row, adopted["column"], adopted["amount"]) if adopted and adopted["column"] is not None
                                            else money_row)
+                told_parties, party_table = _told_parties(sheet["path"]), document["header_rows"][-1] if document["header_rows"] else 0
+                if told_party := told_parties.of(reading[0][3], party_table):
+                    if told_party != table_party_answer.AS_COUNTED:
+                        row_money_candidates = table_party_answer.candidates(row_money_candidates, reading[0][3], told_party)
+                        reading = read_row(_with_cell(money_row, adopted["column"], adopted["amount"]) if adopted and adopted["column"] is not None
+                                           else money_row)
+                    reading = ((*reading[0][:3], table_party_answer.kept(reading[0][3]), *reading[0][4:]), *reading[1:])
                 outcome, row_candidates, row_reference_policy, interpreter, options = reading
                 direction_excerpts = ()
                 if check_direction_declaration:
@@ -23428,6 +23450,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     cut := unsaid.damaged(sheet["path"], row, row_candidates)):
                 details[table_amount_sign.PARTY_FIELD] = table_amount_sign.question(
                     {f"column_{cell['column']}" for cell in cut}, cut, table_amount_sign.DAMAGED_REASON, field="party")
+            if table_amount_sign.PARTY_FIELD in details and _told_parties(sheet["path"]).of(details, document["header_rows"][-1] if document["header_rows"] else 0):
+                details = table_party_answer.kept(details)
             if disposition == "accepted" and document["header_rows"] and owed_tables.asks_of_an_account(asked := details.get(table_amount_sign.QUESTION)):
                 details[table_amount_sign.QUESTION] = table_amount_sign.of_table(asked, document["header_rows"][-1])
             debt = None
@@ -23954,8 +23978,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         table_amount_sign.DIRECTION_ASKED_BY: str(found[0]["source_row"]), **record["details"]}
                     record["details"] = details_pool.pack(details) if details_pool is not None else details
     if unsaid:
+        headings = {document["member_path"]: document["header_rows"] for document in plan["documents"]}
+
         def put(record, field, question):
-            if record["disposition"] == "accepted" and field not in record["details"]:
+            above = [line for line in headings.get(record["member_path"], ()) if line < record["source_row"]]
+            if record["disposition"] == "accepted" and field not in record["details"] and not _told_parties(record["member_path"]).of(
+                    {field: question}, max(above, default=0)):
                 details = {**record["details"], field: question}
                 record["details"] = details_pool.pack(details) if details_pool is not None else details
         unsaid.finish(plan, put)

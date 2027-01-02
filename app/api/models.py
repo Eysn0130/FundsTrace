@@ -1179,7 +1179,7 @@ class TableQuestion(ContractModel):
     member_path: str
     sheet: str
     source_row: int
-    field: Literal["unit", "orientation", "written_currency", "booked_currency"]
+    field: Literal["unit", "orientation", "written_currency", "booked_currency", "party", "party_number"]
     reason: str
     cells: list[RowCell]
     candidates: list[str]

@@ -14332,7 +14332,9 @@
               "unit",
               "orientation",
               "written_currency",
-              "booked_currency"
+              "booked_currency",
+              "party",
+              "party_number"
             ],
             "title": "Field",
             "type": "string"

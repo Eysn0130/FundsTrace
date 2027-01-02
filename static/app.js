@@ -10188,7 +10188,9 @@ const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '�
   date: { title: '交易日期' }, unit: { title: '金额单位' },
   orientation: { title: '付收方向', as_listed: '按原列付款', reversed: '与原列相反' },
   written_currency: { title: '币种', as_written: '照原文另计' },
-  booked_currency: { title: '入账币种', as_original: '按原币金额计' } };
+  booked_currency: { title: '入账币种', as_original: '按原币金额计' },
+  party: { title: '对方账号', account: '对方账号', name: '对方户名', both: '对方账号和户名', none: '不是对方' },
+  party_number: { title: '对方号码', as_counted: '照现在计' } };
 
 function rowQuestionMarkup(question) {
   const names = ROW_ANSWERS[question?.field];
@@ -10200,7 +10202,7 @@ function rowQuestionMarkup(question) {
   const printed = question.days?.map(row => `${row.day}：${row.filename} 原第 ${row.source_row} 行`).join('；') || '';
   return `<section class="context-compare" aria-label="${esc(names.title)}认定">
     <label>${esc(name)} <select id="ctxRowAnswer"><option value="">待定</option>
-      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value] ?? value)}</option>`).join('')}</select></label>
+      ${question.candidates.map(value => `<option value="${esc(value)}"${value === question.value ? ' selected' : ''}>${esc(names[value] ?? value.replace(/^column_(\d+)$/, '以第 $1 列为准'))}</option>`).join('')}</select></label>
     <p id="ctxRowAnswerStatus" role="status">${esc((standing + covers).replace(/^，/, '') || printed)}</p></section>`;
 }
 

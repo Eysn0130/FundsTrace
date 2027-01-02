@@ -5,9 +5,12 @@ import { displayTradeTime, formatMoney } from '../lib/format';
 import { placeName, useImportAnswers } from './import-answers';
 
 type Question = TableQuestionList['items'][number];
-const SUBJECTS: Record<Question['field'], string> = { unit: '金额单位', orientation: '付收方向', written_currency: '币种', booked_currency: '入账币种' };
+const SUBJECTS: Record<Question['field'], string> = { unit: '金额单位', orientation: '付收方向', written_currency: '币种', booked_currency: '入账币种',
+  party: '对方账号', party_number: '对方号码' };
 /** What an answer is called that is no word of the original. */
-const NAMES: Record<string, string> = { as_listed: '按原列付款', reversed: '与原列相反', as_written: '照原文另计', as_original: '按原币金额计' };
+const NAMES: Record<string, string> = { as_listed: '按原列付款', reversed: '与原列相反', as_written: '照原文另计', as_original: '按原币金额计', account: '对方账号', name: '对方户名',
+  both: '对方账号和户名', none: '不是对方', as_counted: '照现在计' };
+const named = (value: string) => NAMES[value] ?? value.replace(/^column_(\d+)$/, '以第 $1 列为准');
 
 /** What an original asks of a whole table: one answer holds for every row it is about; the answered ones stay to be changed. */
 export function TableQuestionsDialog({ client, scopeSignal, onSettled, onClose }: {
@@ -29,7 +32,7 @@ export function TableQuestionsDialog({ client, scopeSignal, onSettled, onClose }
             {item.count > item.rows.length && <small>共 {item.count} 行</small>}</td>
           <td><select className="ft-row-direction" aria-label={`${placeName(item)}${item.sheet && `工作表「${item.sheet}」`}${SUBJECTS[item.field]}`} value={shown(item, item.value)}
             disabled={busy || !item.answerable || !client.answerImport} onChange={event => void choose(event.target, item, event.target.value || null)}>
-            <option value="">待定</option>{item.candidates.map(value => <option key={value} value={value}>{NAMES[value] ?? value}</option>)}
+            <option value="">待定</option>{item.candidates.map(value => <option key={value} value={value}>{named(value)}</option>)}
           </select></td>
         </tr>)}
       </tbody></table>

@@ -358,6 +358,7 @@ OTHER_PARTY_REASON = "这一列写的号码与本行的对方账号不同，不�
 OWN_OPEN_REASON = "本表每行写明付款方和收款方，没有写明这是哪一个账户的流水，各行没有认定本方"
 DAMAGED_REASON = "账号被表格软件写成科学计数，后面的数字已丢失，本表这个号码的各行都按残缺号码保留"
 BLANK_PARTY_REASON = "本行对方的账号或户名一列空着，而这一列写有内容，表头没有写明是账号还是户名，本格没有认作对方"
+LEFT_PARTY_REASON = "这一列已由你认定，本格写的却不是这一类内容，本格没有认作对方"
 # A minus without a word of reversal is none (2026-12-24): the row counts, against its flag, and is dotted.
 PAID_MINUS_REASON = "标志写“出”而金额带负号，余额和同样写法的行都证明不了是付款还是退回，已照标志按付出计入"
 PAID_PLUS_REASON = "标志写“出”，而本列其他付款多写负号、这一行写正号，已照标志按付出计入"

@@ -33,7 +33,7 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 
-from app import db, table_currency_answer, table_import
+from app import db, table_currency_answer, table_import, table_party_answer
 
 from .cases import ServiceError
 from .decisions import import_agreement
@@ -104,6 +104,10 @@ def region_readings(request):
         found["table_orders"] = {(item["member_path"], item["table"]): item["value"] for item in answers if item.get("field") == ORIENTATION}
         found["table_currencies"] = {(item["member_path"], *item["key"], *([item["table"]] if item["key"] == ["original"] else [])): item["value"]
                                      for item in answers if item.get("field") in table_currency_answer.FIELDS}
+        parties = [item for item in answers if item.get("field") in table_party_answer.FIELDS]
+        found["party_uses"] = {**found.get("party_uses", {}), **{
+            (item["member_path"], item["table"], item["key"][1]): item["value"] for item in parties if item["key"][0] == "column"}}
+        found["table_parties"] = {(item["member_path"], item["table"], *item["key"]): item["value"] for item in parties if item["key"][0] != "column"}
         found["table_units"] = {(item["member_path"], item["table"]): (item["value"], item["except"]) for item in answers if item.get("field") == UNIT}
         found["row_counts"] = {(item["member_path"], item["source_row"]): item["value"] for item in answers if item.get("field") == STATUS}
     return found or None
