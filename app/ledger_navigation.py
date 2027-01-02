@@ -41,7 +41,7 @@ SHARED, SUM_ALONE = "balance_share", "equal_sum_alone"
 PAYMENT_RETURNED = "payment_returned"
 # A cheap superset of the return memos below, also used when a credit arrives or goes.
 RETURN_CREDIT = """f.self_account=f.payee_account and f.payer_account is distinct from f.payee_account
-    and regexp_matches(f.summary,'[退原返拒败敗符冲沖撤抹红紅]')"""
+    and regexp_matches(f.summary,'(?i)[退原返拒败敗符冲沖撤抹红紅销銷]|returned|refund')"""
 
 
 def _anchor_day(case_id, anchor, source, params):
@@ -396,10 +396,12 @@ def _by_balances(case_id, account, anchor, decision, direction):
 
 # A tax rebate, a fee for a return or an unsuccessful return request does
 # not dispute a payment. A separate positive clause must still be considered.
-_NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回票还還]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)")
+_NOT_PAYMENT_RETURN = re.compile(r"退[税稅]|退[汇匯款货貨回票还還]\s*(?:手续费|手續費|失败|失敗|未成功|申请|申請)"
+                                 r"|\b(?:tax|vat|not|non|never|un)[\s-]*(?:returned|refund\w*)|\brefund\w*\s+(?:fee|charge|request|failed|rejected)", re.I)
 # What a bank itself writes on money it sends back: it may come from an account of the bank's own, whoever was paid.
-_BANK_SENT_BACK = "退汇|退匯|退回|退票|拒付|失败|失敗|不符"
-_GIVEN_BACK = "退款|退货|退貨|退还|退還|返还|返還"
+_BANK_SENT_BACK = "退汇|退匯|退回|退票|拒付|失败|失敗|不符|已销户|已銷戶|returned"
+_GIVEN_BACK = "退款|退货|退貨|退还|退還|返还|返還|返回|refund"
+_SPLIT_WORD = re.compile(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")  # A statement may set its words apart: 退 汇.
 _NOT_GIVEN_BACK = re.compile(f"(?:[未非不没沒无無]|没有|沒有|未经|未經|未被)\\s*(?:{_BANK_SENT_BACK}|{_GIVEN_BACK})")
 _NUMBER_IN_TEXT = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Za-z]*[0-9])[0-9A-Za-z]{6,}(?![0-9A-Za-z])")
 
@@ -417,10 +419,10 @@ def _return_index(case_id, account):
     flows, credits = _flows(case_id, account), []
     for credit in db.q_raw(f"""select f.id,f.currency,f.payer_account,f.amount,f.summary,f.trade_time,f.trade_time_utc
             from {flows} f where f.case_id=? and f.self_account=? and {RETURN_CREDIT}""", [case_id, account]):
-        memo = _NOT_PAYMENT_RETURN.sub(" ", credit["summary"])
+        memo = _NOT_PAYMENT_RETURN.sub(" ", _SPLIT_WORD.sub("", credit["summary"]))
         text = _NOT_GIVEN_BACK.sub(" ", reversal_spelling.words(memo))
-        bank = bool(re.search(_BANK_SENT_BACK, text)) or table_amount_sign.reversal(memo)
-        if not (bank or re.search(_GIVEN_BACK, text) or table_amount_sign.came_back(memo)):
+        bank = bool(re.search(_BANK_SENT_BACK, text, re.I)) or table_amount_sign.reversal(memo)
+        if not (bank or re.search(_GIVEN_BACK, text, re.I) or table_amount_sign.came_back(memo)):
             continue
         numbers = {number for part in re.split("(?=原)", memo) if (number := table_amount_sign.original_number(part))}
         credits.append({**credit, "bank": bank, "numbers": numbers | set(_NUMBER_IN_TEXT.findall(memo)),
@@ -705,14 +707,24 @@ def _proven(case_id, account, anchor, direction):
     mixed_in = any(_overlap(anchor_span, _clock_span(row, dated, minutes)) for row in today)
     own = own_anchor(case_id, account, anchor) if mixed_in else None
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + [own["id"]]) if own else {}
+    # The printed order is no evidence where the balances printed beside it contradict it. The balances of the closed
+    # ledger then place the records, as they do those no source orders.
+    beside = [row for row in today if _overlap(anchor_span, _clock_span(row, dated, minutes))]
+    misprinted = bool(own) and _misprinted(case_id, account, ledger, own, anchor_span)
+
+    @lru_cache(maxsize=None)
+    def book():
+        spans = [anchor_span, *(_clock_span(row, dated, minutes) for row in beside)]
+        return None if before else _closed_book(ledger, min(low for low, _ in spans), max(high for _, high in spans), [anchor, *beside])
     placed, unplaced = [], []
     for row in today:
         clock = transaction_time.clock(row)
         if _overlap(anchor_span, _clock_span(row, dated, minutes)):
-            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own else None
-            if pair is None:
+            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own and not misprinted else None
+            side = ("before" if pair[0]["id"] == str(row["id"]) else "after") if pair else book() and book().order(int(row["id"]), int(anchor["id"]))
+            if side not in ("before", "after"):
                 unplaced.append(row)
-            elif (pair[0]["id"] == str(row["id"])) == before:
+            elif (side == "before") == before:
                 placed.append(row)
         elif (clock < at) if before else (clock > at):
             placed.append(row)
@@ -804,6 +816,36 @@ def _proven(case_id, account, anchor, direction):
     # A currency break in any possible ordering also vetoes a balance
     # proposal, even when every ordering has the same public pending code.
     return next((item for item in decisions if item.get("_currency_break")), decisions[0])
+
+
+def _misprinted(case_id, account, ledger, own, span):
+    """Whether the records that may share the anchor's time run on from the balance before them, but not in the order
+    their source prints them: a payment listed above the receipt it was paid from, where only days are written.
+
+    A printed run is taken for posting order because its balances run on inside it. Upside down it may do so too (out
+    to 0, in 100 to 100), and only the balance before it says that nothing was there to pay from."""
+    from . import balance_chain
+    low, high = datetime.combine(span[0].date(), time.min), datetime.combine(span[1].date(), time.max)
+    rows = {int(row["id"]): row for row in [*ledger.records("any", ">=", low, until=high, full=True), own]}
+    dated, minutes = _dated(case_id, list(rows.values())), _minutes(case_id, list(rows.values()))
+    beside = [key for key, row in rows.items() if _overlap(span, _clock_span(row, dated, minutes))]
+    clocks, known = _once(("own", case_id, account, ledger.currency), lambda: _own_ledger(case_id, account, ledger.currency))
+    if not (place := bisect_left(clocks, low)):
+        return False
+    held = {row["balance"] for row in known[bisect_left(clocks, clocks[place - 1]):place]}
+    moves = {row["id"]: row for row in db.q_raw("select id,payee_account,amount,balance from effective_flows_among(?,?)", [case_id, beside])}
+    if None in held or len(moves) != len(beside) or any(row["balance"] is None for row in moves.values()):
+        return False
+    steps = [(row["id"], row["balance"] - (row["amount"] if row["payee_account"] == account else -row["amount"]), row["balance"])
+             for row in moves.values()]
+    printed = principal_ledger.source_order([{"id": str(key)} for key in beside], event_resolution.ledger_metadata(case_id, beside))
+    if printed is None or dict((str(key), found) for key, found, _ in steps)[printed[0]["id"]] in held:
+        return False
+
+    def runs_on(balance, left):
+        return not left or any(found == balance and runs_on(after, left - {item}) for item in left for _, found, after in [steps[item]])
+    # Past a handful of records no order is looked for: the print does not join, and nothing is taken from it.
+    return len(steps) > 8 or any(runs_on(balance, frozenset(range(len(steps)))) for balance in held)
 
 
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in

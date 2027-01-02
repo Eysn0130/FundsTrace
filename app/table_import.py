@@ -23351,8 +23351,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and table_structure_reading.exported_codes() and table_amount_sign.QUESTION not in details
                     and not table_amount_sign.user_told(details)
                     and details.get("direction_basis") not in {None, *table_amount_sign.WRITTEN_BASES}
-                    and not (separate_books and (details.get("direction_basis") == table_amount_sign.WITNESS_BASIS
-                                                or details.get(table_amount_sign.BOOK_KIND_FIELD)))):
+                    # The balances before and after a payment say which way it moved only in a deposit: they ask too (ruling of 2027-01-02).
+                    and not (separate_books and details.get(table_amount_sign.BOOK_KIND_FIELD))):
                 debt_table = sheet["path"], *document["header_rows"][-1:]
                 if separate_books and fact and "own" in fact:
                     debt_table = owed_tables.book_key(fact, debt_table)
