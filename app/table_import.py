@@ -37,7 +37,7 @@ from .table_mapping import (
     counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
 )
-from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
+from . import balance_chain, flow_remarks, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, reversal_spelling, table_quotes, table_row_doubts, table_structure_reading
@@ -2589,7 +2589,7 @@ DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason",
                             # A fee or a rate printed beside the payment.
                             printed_figures.FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
-FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
+FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings", flow_remarks.FIELD})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
 FLOW_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary", "channel")
 STORED_FLOW_FIELDS = (*FLOW_FIELDS, "trade_time_utc", "trade_time_original", "trade_time_offset")
@@ -18278,7 +18278,7 @@ def _row_field_evidence(headers, row, candidates, disposition, direction_excerpt
     """Bounded source excerpts for role checking; the retained original is complete."""
     evidence = [{"field": "direction", "role": "direction", **entry} for entry in direction_excerpts
                 if entry["column"] is not None and entry["raw"] is not None]
-    limited = len(evidence) != len(direction_excerpts)
+    limited, long = len(evidence) != len(direction_excerpts), []
     for index in endpoint_notes:
         raw = _raw(_value(row, {"index": index}))
         if isinstance(raw, str) and raw.strip():
@@ -18318,9 +18318,12 @@ def _row_field_evidence(headers, row, candidates, disposition, direction_excerpt
             proposed = json.dumps([*evidence, entry], ensure_ascii=False, separators=(",", ":"))
             if len(proposed.encode("utf-8")) > 2048:
                 limited = True
+                if entry["field"] == "remark" and table_structure_reading.kept_remarks():
+                    long.append(f"{entry['column']}：{raw}")
                 continue
             evidence.append(entry)
-    return {**({"source_field_evidence": json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))} if evidence else {}),
+    return {**({flow_remarks.FIELD: flow_remarks.shortened("；".join(long))} if long else {}),
+            **({"source_field_evidence": json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))} if evidence else {}),
             **({"source_field_evidence_limited": "true"} if limited else {})}
 
 

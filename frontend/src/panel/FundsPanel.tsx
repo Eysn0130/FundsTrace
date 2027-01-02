@@ -350,7 +350,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               <td className="party-cell" title={row.payee_name}>{row.payee_name || '未标注户名'}</td>
               <td className="mono account-cell" title={row.payee_display_account || row.payee_account}>{row.payee_display_account || row.payee_account}</td>
               <td className="align-right mono balance-cell">{row.balance == null ? '' : formatMoney(row.balance)}</td>
-              <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
+              <td className="summary-cell"><span title={summaryOf(row)}>{summaryOf(row)}</span></td>
               <td className="extra-column">{row.channel}</td>
               <td className="mono extra-column" title={row.trade_no}>{row.trade_no}</td>
               <td className="extra-column">{row.payer_bank}</td><td className="extra-column">{row.payee_bank}</td>
@@ -376,6 +376,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   </>;
 }
 
+/** The summary, then what the original writes in a remark column of its own (备注：…). */
+const summaryOf = (row: Flow) => [row.summary, row.source_remarks].filter(Boolean).join('；');
+
 function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
   const field = (label: string, value: string | null | undefined, mono = false) =>
     <div><dt>{label}</dt><dd className={mono ? 'mono' : undefined}>{value || '—'}</dd></div>;
@@ -399,6 +402,7 @@ function FlowDetails({ row, caseName }: { row: Flow; caseName: string }) {
     <dl className="flow-details" aria-label="流水与批次">
       {bookNote(row) && <div className="ledger-context"><dt>来源记账</dt><dd>{bookNote(row)}</dd></div>}
       {field('摘要', row.summary)}
+      {row.source_remarks && field('原件备注', row.source_remarks)}
       {field('渠道', row.channel)}
       {field('所属案件', caseName)}
       {field('交易流水号', row.trade_no, true)}

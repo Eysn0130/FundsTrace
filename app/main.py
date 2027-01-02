@@ -5,7 +5,7 @@
 """
 import base64
 import datetime
-from . import transaction_time
+from . import flow_remarks, transaction_time
 from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from functools import partial, wraps
@@ -653,8 +653,8 @@ def _flow_rows(account="", name="", counter="", kw="", min_amount=None, max_amou
         conds[-1] = "(" + conds[-1] + (" or source_counter_account = ? or source_counter_id = ?)" if counter_exact else " or source_counter_account ilike ? or source_counter_id ilike ?)")
         params += [counter.strip() if counter_exact else like(counter)] * 2
     if kw.strip():
-        conds.append("(summary ilike ? or trade_no ilike ?)")
-        params += [like(kw)] * 2
+        conds.append(f"(summary ilike ? or trade_no ilike ? or {flow_remarks.SEARCH})")
+        params += [like(kw)] * 2 + [case_id, like(kw)]
     if lower is not None:
         conds.append("amount >= ?")
         params.append(lower)
@@ -751,6 +751,7 @@ def _flow_rows(account="", name="", counter="", kw="", min_amount=None, max_amou
         events = event_resolution.summary(case_id)
         source_ledger.decorate(case_id, rows)
         time_precision.show_midnights(case_id, rows)
+        flow_remarks.add(case_id, rows)
         return {**canvas, "total": listing.total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": listing.funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
@@ -3674,6 +3675,7 @@ def _tracked_export_data(case_id, canvas_id):
     rows = [row for row in rows if row["id"] in shown]
     if not rows:
         raise HTTPException(400, "当前画布没有已追踪的流水")
+    flow_remarks.add(case_id, rows)
     return rows, _pending_accounts(case_id, canvas_id)
 
 
@@ -3683,6 +3685,8 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             "payer_name": "付款户名", "payer_account": "付款账号", "payer_bank": "付款开户行",
             "payee_name": "收款户名", "payee_account": "收款账号", "payee_bank": "收款开户行",
             "amount": "交易金额", "currency": "币种", "summary": "摘要", "channel": "渠道", "id": "流水ID"}
+    if any(row.get("source_remarks") for row in rows):
+        cols["source_remarks"] = "原件备注"
     if any(row.get("source_ledger") for row in rows):
         rows = [dict(row) for row in rows]
         for row in rows:

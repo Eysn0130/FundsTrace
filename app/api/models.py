@@ -295,6 +295,8 @@ class PreviewFlow(ContractModel):
 class Flow(PreviewFlow):
     # Whether it and another payment may be one, or its own row asks something: the question is open.
     undecided: bool = Field(default=False, exclude_if=lambda undecided: not undecided)
+    # What its originals write in a remark column beside the summary, each under its heading (备注：…).
+    source_remarks: str = Field(default="", exclude_if=lambda text: not text)
     source_ledger: SourceLedgerInfo | None = None
     amount: Amount | None
     observation_ids: list[Identifier] = Field(default_factory=list)
