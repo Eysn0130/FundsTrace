@@ -11,7 +11,7 @@ import random
 import pytest
 
 import playback_frames
-from app import canvas_playback, main
+from app import account_identity, canvas_playback, main, posting_days
 from test_canvas_investigation import seed as insert
 from test_canvas_money_reference import effective, generate, track
 from test_cross_source_support import register
@@ -254,3 +254,30 @@ def test_a_window_counted_differently_from_its_drawing_is_read_frame_by_frame(cl
 def test_a_frame_names_its_point(client, make_case):
     response = client.post("/api/canvas/investigation/frame", json={"case_id": make_case("SYN playback point")})
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["on a relation", "on a subtotal"])
+def test_an_open_question_keeps_its_dot_in_every_frame(client, make_case, named):
+    """Two files date one payment on two days and nothing says which: the day is asked, and the frame is still counted in memory."""
+    from test_mirror_recheck_fixes import track_all
+    from test_posting_days import ACCOUNT, CARD, DAY, _at, _book, _commit, _rows, preview
+    at = _at(22, "12:00:00")
+    rows = _rows([(at, Decimal("44.40"), "出"), (_at(25, "10:00:00"), Decimal("12.00"), "出")])
+    case_id = make_case("SYN playback question")
+    for own, late in ((CARD, 0), (ACCOUNT, 1)):
+        listed = [(one + late * DAY if one == at else one, *rest) for one, *rest in rows]
+        raw = _book(own, listed).decode()
+        if not named:
+            raw = "\n".join(line.replace("6222000000001044,虚构乙", ",") if ",44.40," in line else line for line in raw.split("\n"))
+        _commit(client, case_id, preview(client, case_id, raw.encode()))
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    [asked] = posting_days.questions(case_id)
+    track_all(client, case_id)
+    opened(client, case_id)
+    found = []
+    for until in ("2024-03-21 23:59:59", "2024-03-24 23:59:59"):
+        moment = playback_frames.read(client, {"case_id": case_id, "include_undated": False, "until": until}).json()
+        found.append([name for edge in moment["edges"] for name in edge.get("direction_question", {}).get("ids", ())] if named else
+                     [name for node in moment["nodes"] for line in node.get("terminal_subtotals", ()) for name in line.get("trace_anchors", ())])
+    assert found == [[], [str(asked["flow_id"])]]
