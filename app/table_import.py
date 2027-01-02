@@ -5415,14 +5415,32 @@ def _closing_note(row):
 
     A line whose first written cell opens with a footer word (合计, 本页合计,
     以下空白, 打印时间 ...) is worded (F19): "total" for a stated total, else
-    "note". Otherwise one or two written text cells, none of them a time or an
-    amount, are a "note" only where they close the table (F2): a printed time
+    "note". Since v39 a note is a line made of listed wording alone, wherever it
+    stands; a stated "count", a plain "unit", a "legend" of codes and a
+    bank's "answer" to the query may close the table too, and no other line does. Before that, otherwise one or two
+    written text cells, none of them a time or an amount, are a "note" only where they close the table (F2): a printed time
     or a page note, never a damaged transaction.
     """
     cells = [cell for cell in row or () if _cell_present(cell)]
     if not cells:
         return None
-    if word := table_structure_reading.footer_word(_text(cells[0])):
+    word = table_structure_reading.footer_word(_text(cells[0]))
+    if table_structure_reading.listed_notes() and not (word and table_structure_reading.total_word(word)):
+        # What its words do not say by the list may speak of a payment the table lacks: the line stays open.
+        texts = [_text(cell) for cell in cells]
+        if table_structure_reading.note_line(texts):
+            return "note", True
+        if len(cells) > 2 or any(_time(cell) is not None for cell in cells):
+            return None
+        # These close the table only where its rows bear them out (_footer_line).
+        if table_structure_reading.stated_count(texts) is not None:
+            return "count", False
+        if table_structure_reading.plain_unit(texts):
+            return "unit", False
+        if table_structure_reading.query_answer(texts):
+            return "answer", False
+        return ("legend", False) if table_unseen_headings.only_legend(texts) else None
+    if word:
         return ("total" if table_structure_reading.total_word(word) else "note"), True
     if len(cells) > 2 or any(_time(cell) is not None or _money_cell(cell) for cell in cells):
         return None
@@ -5445,6 +5463,28 @@ def _says_nothing(row):
 
 
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
+
+
+_POSTING_FIELDS = ("trade_time", "time_part", "self_account", "self_card", "counter_account", "payer_account", "payee_account")
+
+
+def _states_no_posting(row, candidates):
+    """Whether a line with a zero amount writes no time, no account and no balance: nothing of a payment is there to lose."""
+    if any(_time(cell) is not None for cell in row):
+        return False
+    if any(_cell_present(_value(row, item)) for field in _POSTING_FIELDS for item in candidates.get(field, ()) if "index" in item):
+        return False
+    # An account under a heading nobody reads is one too.
+    if any(re.fullmatch(r"[\d*xX -]{8,}", _text(cell)) for cell in row if _cell_present(cell)):
+        return False
+    return all(not _cell_present(cell := _value(row, item)) or _money(cell, item)[0] == 0
+               for field in (*_FOOTER_MONEY_FIELDS, "balance") for item in candidates.get(field, ()) if "index" in item)
+
+
+def _posted_rows(rows, header_no, index):
+    """How many rows between a header and a line write a day and a figure."""
+    return sum(any(_time(cell) is not None for cell in line) and any(_money_cell(cell) for cell in line)
+               for line in rows[header_no + 1:index] if line)
 
 
 def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=None):
@@ -5474,13 +5514,24 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
                               bound.get("order"), lambda: _row_below(rows, index, candidates))
     kind, worded = found
     if worded and kind == "total":
-        return kind
+        said = (table_structure_reading.stated_count([_text(cell) for cell in row if _cell_present(cell)])
+                if table_structure_reading.listed_notes() else None)
+        # 合计4笔 beneath three payments says that one is missing; a page's own count may be smaller.
+        return None if said is not None and said > _posted_rows(rows, header_no, index) else kind
     if worded:
         return None if any(_money_cell(_value(row, item)) for field in _FOOTER_MONEY_FIELDS
                            for item in candidates.get(field, ())) else kind
     if bound.get("row") is None:
         bound["row"] = _last_entry_row(rows, header_no)
-    return kind if index > bound["row"] else None
+    if index <= bound["row"]:
+        return None
+    if kind == "count":
+        # 共3笔 beneath two payments says that one is missing.
+        if table_structure_reading.stated_count([_text(cell) for cell in row if _cell_present(cell)]) != _posted_rows(rows, header_no, index):
+            return None
+    if kind == "unit" and any(item.get("factor", 1) != 1 for field in (*_FOOTER_MONEY_FIELDS, "balance") for item in candidates.get(field, ())):
+        return None
+    return "note"
 
 
 def _sum_side(row, candidates):
@@ -15372,6 +15423,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # A zero the original writes moved nothing either way: its missing direction, stated above for the
         # observation of the source ledger, is no question (amount-sign-reading-v13). A blank or a dash is
         # no zero (_money).
+        issues = []
+    if issues and amount == 0 and table_structure_reading.listed_notes() and _states_no_posting(row, candidates):
+        # A bank's answer to a query fills the line of a payment: 0.00, and neither a time nor an account beside it.
         issues = []
     if amount_sign is not None and mode == "A" and amount and times and (
             issues in ([], ["negative_amount"]) or doubt and issues == ["missing_identity"]):
