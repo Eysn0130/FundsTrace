@@ -3,7 +3,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, localcontext
-from functools import cache, lru_cache
+from functools import cache, cached_property, lru_cache
 import hashlib
 import json
 import os
@@ -1173,6 +1173,70 @@ def _scope(record):
     return (record["source_id"], record["member_path"], e["header_scope"], _book_currency(e), row["self_account"], e["own_card"])
 
 
+class Book(tuple):
+    """The complete rows of one ledger (``_scope``). What every row's balance change asks of all of them is worked out once.
+
+    Asked again for each row, an account of 100,000 rows took hours. ``validate`` keeps the stored times free of an offset,
+    so that they compare as written.
+    """
+
+    @classmethod
+    def of(cls, rows):
+        return rows if isinstance(rows, cls) else cls(rows)
+
+    @staticmethod
+    def _clock(row):
+        source = row["evidence"]["row"]
+        return datetime.fromisoformat(source["trade_time_utc"] or source["trade_time"])
+
+    @cached_property
+    def obstacle(self):
+        """Why no row of this ledger can be placed after another, or None."""
+        if any(row["evidence"]["kind"] == "context" or not row["evidence"]["row"]["trade_time"] for row in self):
+            return "unlocated_source_record"
+        if len({bool(row["evidence"]["row"]["trade_time_utc"]) for row in self}) != 1:
+            return "time_basis_incomparable"
+        return None
+
+    @cached_property
+    def _preceding(self):
+        """For each source time that one row alone has, the single row at the latest earlier time or why there is none."""
+        alone, bound = {}, {}
+        for row in self:
+            stamp = self._clock(row)
+            alone[stamp] = None if stamp in alone else row
+            if row.get("bound_clock"):
+                bound[stamp.date()] = min(stamp, bound.get(stamp.date(), stamp))
+        found, latest = {}, None
+        for stamp in sorted(alone):
+            # A bound clock leaves the order of its day open.
+            if alone[stamp] is None or stamp.date() in bound:
+                found[stamp] = "posting_order_unknown"
+            elif latest is None:
+                found[stamp] = "no_preceding_source_balance"
+            elif alone[latest] is None or latest.date() in bound and bound[latest.date()] < latest:
+                found[stamp] = "posting_order_unknown"
+            else:
+                found[stamp] = alone[latest]
+            latest = stamp
+        return found
+
+    def preceding(self, row):
+        """The row before ``row``, which may be another copy of one held here, or the reason there is none."""
+        return self._preceding.get(self._clock(row), "posting_order_unknown")
+
+    @cached_property
+    def _places(self):
+        places = {}
+        for row in self:
+            places.setdefault(row["source_row"], row)
+        return places
+
+    def at(self, source_row):
+        """The first row held for this physical row."""
+        return self._places[source_row]
+
+
 def _balance_change(target, group, *, unlocated=False):
     e = target["evidence"]
     row = e["row"]
@@ -1190,29 +1254,14 @@ def _balance_change(target, group, *, unlocated=False):
             delta = money_decimal(row["balance"]) - money_decimal(e["balance_before"])
         return {**result, "status": "observed", "difference": format(delta, ".2f"),
                 "before": e["balance_before"], "basis": "same_entry_source_balances"}
-    if unlocated or any(item["evidence"]["kind"] == "context" for item in group):
+    book = Book.of(group)
+    if unlocated or not row["trade_time"]:
         return {**result, "reason": "unlocated_source_record"}
-    if not row["trade_time"] or any(not item["evidence"]["row"]["trade_time"] for item in group):
-        return {**result, "reason": "unlocated_source_record"}
-    bases = {bool(item["evidence"]["row"]["trade_time_utc"]) for item in group}
-    if len(bases) != 1:
-        return {**result, "reason": "time_basis_incomparable"}
-    def clock(item):
-        source = item["evidence"]["row"]
-        return datetime.fromisoformat(source["trade_time_utc"] or source["trade_time"])
-    stamp = clock(target)
-    peers = [item for item in group if clock(item) == stamp]
-    if len(peers) != 1 or any(item.get("bound_clock") and clock(item).date() == stamp.date() for item in group):
-        return {**result, "reason": "posting_order_unknown"}
-    earlier = [item for item in group if clock(item) < stamp]
-    if not earlier:
-        return {**result, "reason": "no_preceding_source_balance"}
-    latest = max(map(clock, earlier))
-    previous = [item for item in earlier if clock(item) == latest]
-    if len(previous) != 1 or any(item.get("bound_clock") and clock(item) < latest
-                                 and clock(item).date() == latest.date() for item in group):
-        return {**result, "reason": "posting_order_unknown"}
-    previous = previous[0]
+    if book.obstacle:
+        return {**result, "reason": book.obstacle}
+    previous = book.preceding(target)
+    if type(previous) is str:
+        return {**result, "reason": previous}
     before = previous["evidence"]["row"]["balance"]
     if before is None:
         return {**result, "reason": "preceding_balance_missing"}
@@ -1244,6 +1293,7 @@ def information(case_id, ids):
     for record in records:
         if record["evidence"]["direction"] != "unknown":
             groups[_scope(record)].append(record)
+    groups = defaultdict(Book, ((scope, Book(rows)) for scope, rows in groups.items()))
     from .table_cancellation_links import active_support_sql
     members = sorted({(record["source_id"], record["member_path"]) for record in records})
     unlocated = {(row["source_id"], row["member_path"]) for row in db.q_raw(f"""
