@@ -9,6 +9,7 @@ import sys
 from collections import Counter
 from datetime import datetime
 
+from .confirmed_totals import UNSETTLED
 from .money import money_display, wire_money
 
 
@@ -149,7 +150,7 @@ def _overview(stats):
     split = stats.get("certainty") or {}
     counted = f"{stats.get('flows', 0):,} 笔　{_totals(stats.get('amount_totals') or [])}"
     if split.get("state", "settled") != "settled":
-        return f"{counted}（各份流水的比对没有完成，笔数和金额尚未确认）"
+        return f"{counted}（{UNSETTLED}）"
     waiting = split.get("open") or {}
     if not waiting.get("cnt") and not waiting.get("amount_totals"):
         return counted

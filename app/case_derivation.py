@@ -56,18 +56,23 @@ def waits(case_id):
     return reason(case_id) is not None
 
 
+def message(why):
+    """What a refusal for ``why`` (``reason``, ``account_identity.unread``) says: wait, or what to do once it broke off."""
+    return _MESSAGES.get(why, BUSY)
+
+
 def require(case_id):
     """Refuse to recalculate a case that waits, except to the thread that derives it."""
     if (why := reason(case_id)) is not None and getattr(_deriving, "case", None) != int(case_id):
         from .services.cases import ServiceError
-        raise ServiceError(409, "case_waits", _MESSAGES.get(why, BUSY))
+        raise ServiceError(409, "case_waits", message(why))
 
 
 def refuse_report(case_id):
     """Refuse to hand out figures of a case that waits: a report, a result the page saves as a file, a calculation."""
     if (why := reason(case_id)) is not None:
         from fastapi import HTTPException
-        raise HTTPException(409, _MESSAGES.get(why, BUSY), headers={"X-FundsTrace-Case": "waits"})
+        raise HTTPException(409, message(why), headers={"X-FundsTrace-Case": "waits"})
 
 
 def ending():

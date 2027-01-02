@@ -1106,7 +1106,7 @@ function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale)
   const node = $('#graphLedgerSummary');
   if (!node) return;
   const count = summary?.count;
-  const ledger = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）`
+  const ledger = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）${state.lastGraph?.ledgers_unread ? ' · 待重新核对' : ''}`
     : '';
   // Tracked records with no account to draw (placeholders at both ends) are counted, not lost.
   const missing = undrawn?.count ? `未绘制 ${fmtCount(undrawn.count)} 笔 · ${totalLabel(undrawn.amount_totals).replaceAll('\n', ' / ')}（无可显示账号）` : '';
@@ -7414,7 +7414,7 @@ async function showEdgeDrawer(model, item) {
   const hasSource = data.source_ledger?.count > 0;
   const displayAccount = account => (state.lastGraph?.nodes || []).find(node => String(node.account) === String(account))?.display_account || account;
   const span = FundsTime.span(data, 'tmin', 'tmax') || '—';
-  const amountBasis = data.source_observation_notice ? '<span>同笔待核，金额为所选原行合计</span>' : '';
+  const amountBasis = (data.source_observation_notice ? '<span>同笔待核，金额为所选原行合计</span>' : '') + (state.lastGraph?.ledgers_unread ? '<span>待重新核对</span>' : '');
   const totals = amountBasis + fundsTotal(data.funds, data.amount_totals, data.total, data.currencies?.[0])
     .split('\n').map(value => `<span>${esc(value)}</span>`).join('');
   const workspace = edgeWorkspace = { context: caseContext(), sequence: ++drawerSequence, view,
@@ -8647,7 +8647,7 @@ function contextLineTime(meta, format) {
 function contextFundsMarkup(directions, options = {}, aggregate = true) {
   const line = (direction, description) => {
     const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
-    const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
+    const countLabel = booked ? `${fmtCount(booked.cnt)} 笔${booked.cnt && state.lastGraph?.ledgers_unread ? '（待重新核对）' : ''}` : '—';
     const amountLabel = booked ? totalLabel(booked.amount_totals, booked.total).replaceAll('\n', ' / ') : '—';
     const time = options.time ? `<small>${esc(contextLineTime(meta, options.format))}</small>` : '';
     const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';

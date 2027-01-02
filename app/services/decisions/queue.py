@@ -34,7 +34,7 @@ from types import MappingProxyType
 import weakref
 from typing import Any, NamedTuple
 
-from ... import case_derivation, db, foreground
+from ... import account_identity, case_derivation, db, foreground
 from ..desktop_model_trial import _RECHECK, Choice, ProviderError, keeping_first_answers
 from . import registry
 from .gates import FIRST, Gate
@@ -120,6 +120,14 @@ def _measured(domain, runtime):
         return None
     return any(_writes(entry) and not calibration.paused(entry) for question in _feeds[domain].questions()
                for entry in calibration.unit_entries(domain, question, model))
+
+
+def _waits(case_id, domain):
+    """Whether nothing of this domain is asked or written about the case now: it waits to be derived, or its books are not
+    compared, and copies of one book stand there as payments of their own. The end of either feeds the case again
+    (`source_changed`); where it broke off nothing does, and the status route names the reason (`ledgers_unread`). What a
+    column of a new file means does not depend on the books: such a question goes on, as the import that waits for it does."""
+    return case_derivation.waits(case_id) or domain != "import" and account_identity.unread(case_id) is not None
 
 
 def register_feed(domain, pending, ask, questions, shown=None):
@@ -427,7 +435,7 @@ class DecisionQueue:
         # What a domain's own feed builds is never the user's, whichever way it submits it.
         feeding = self._asking_for if threading.current_thread() is self._thread else None
         front = front and feeding is None
-        if case_derivation.waits(item.case_id):
+        if _waits(item.case_id, item.domain):
             return False
         with self._cond:
             if self._closed or item is self._current:
@@ -808,6 +816,8 @@ class DecisionQueue:
         if fed.positions is None:
             listed = deque()
             for domain in fed.domains:
+                if _waits(case_id, domain):
+                    continue  # fed again once its books are compared
                 try:
                     listed.extend((domain, position) for position in _feeds[domain].pending(case_id, canvas_id))
                 except Exception as error:
@@ -926,7 +936,7 @@ class DecisionQueue:
         """Why this answer may not be written, looked at in the transaction that would write it, or None."""
         if (cut := self._cut_reason(item)) is not None:
             return cut
-        if case_derivation.waits(item.case_id):
+        if _waits(item.case_id, item.domain):
             return "stale"
         if not decision.wiki.valid_for(item.case_id):
             return "stale"
@@ -1030,6 +1040,8 @@ class DecisionQueue:
         status = runtime.status()
         if status.get("state") != "ready":
             return self._record(item, "not_enabled", "model_not_enabled", revision=runtime_revision(runtime))
+        if _waits(item.case_id, item.domain):
+            return self._record(item, *_outcome("stale"))
         # A question that changed while queued does not take the models.
         same, revision = self._as_asked(item, runtime)
         if not same:

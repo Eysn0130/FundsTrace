@@ -3500,6 +3500,7 @@ def _read(case_id):
     """
     from . import analysis_snapshot, case_derivation, db, pages_beside
     from .services import tracing, upgrade_reread
+    from .services.decisions import queue as decision_queue
     # Asked to stop, the worker touches the database no more: it may be closing (``stop``).
     _step()
     if case_derivation.waits(case_id):
@@ -3566,6 +3567,8 @@ def _read(case_id):
                     _take_up(case_id, cleared)
     if tracing.needs_refresh(case_id):
         tracing.refresh_later(case_id)
+    # The 2+1 asked nothing about the case meanwhile, whether or not anything changed: its questions are listed anew.
+    decision_queue.source_changed(case_id)
 
 
 def _written(case_id):
