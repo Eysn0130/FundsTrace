@@ -331,7 +331,7 @@ def test_the_assistant_and_the_2_plus_1_leave_a_waiting_case_alone(database, mon
         case_database.give_way(cid)
     assert str(error.value) == case_database.BUSY or case_database.BUSY in error.value.args
     asked = []
-    waiting = decision_queue.DecisionQueue.__new__(decision_queue.DecisionQueue)
+    waiting = decision_queue.DecisionQueue(lambda: None)
     monkeypatch.setattr(decision_queue, "_calibrated", lambda domain: asked.append(domain))
     waiting.feed(cid)
     assert asked == []
