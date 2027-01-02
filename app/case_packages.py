@@ -18,7 +18,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, diagnostics, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_tiered_headers, table_status
+from . import db, diagnostics, disk_space, duckdb_engine, balance_chain, counterparty_copies, feedback_import, feedback_limits, importer, evidence_resolution, import_attachments, event_resolution, printed_figures, rar_archive, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -3194,6 +3194,8 @@ def _validate_package(content, directory, unlike=None, *, readbacks=None):
     except duckdb.OutOfMemoryException:
         _invalid("校验内存不足，未写入案件")
     except (duckdb.Error, ValueError, TypeError, OverflowError) as exc:
+        if disk_space.explain(exc):
+            raise  # The package is not at fault.
         _invalid(f"Parquet 数据损坏、字段无效或超出处理预算（{type(exc).__name__}）")
     # Last, so that what is wrong with the content is named where a rule above can name it.
     if CONTENT_DIGEST in exported and exported[CONTENT_DIGEST] != _content_digest(exported, digests):
