@@ -7283,19 +7283,25 @@ def _beside(lines, headers, mapped, core, own):
     unknown = {place for place in filled if place in again or not names[place] or not _SAYS_SOMETHING.search(names[place])}
     for place in unknown:
         block = next(block for block in blocks(filled.keys()) if place in block)
-        for index, row in lines:
-            cell = text(row, place)
-            if cell and any(map(str.isalpha, cell)) and (_SUM_IN_WORDS.search(cell) or _WORDED_SUM.fullmatch(re.sub(r"\s+", "", cell).lower())):
-                found[index] = block[0], block[-1]
+        # Each different text of a column is read once, here and below.
+        worded = {cell for cell in {text(row, place) for _, row in lines} if any(map(str.isalpha, cell)) and (
+            _SUM_IN_WORDS.search(cell) or _WORDED_SUM.fullmatch(re.sub(r"\s+", "", cell).lower()))}
+        found.update({index: (block[0], block[-1]) for index, row in lines if text(row, place) in worded} if worded else {})
     # A time and a sum of their own. Names behind an empty column may have been read as the first table's.
     for block in blocks(filled.keys() | {place for place in mapped - core if behind(place)}):
         if not behind(block[0]) and len(unknown.intersection(block)) * 2 < len(block):
             continue
-        for index, row in lines:
-            cells = [(place, cell) for place in block if place in filled and (cell := text(row, place))]
-            times = {place for place, cell in cells if sum(map(str.isdigit, cell)) >= 6 and _time(cell) is not None}
-            if times and any(place not in times and _SUM_CELL.fullmatch(cell) and (not _SAYS_SOMETHING.search(names[place]) or _SAYS_MONEY.search(names[place]) or cell[-3:-2] == ".") for place, cell in cells):
-                found.setdefault(index, (block[0], block[-1]))
+        # The sums are looked for first: hardly a column has one here, and reading every cell of every row for its time costs much.
+        places, sums = [place for place in block if place in filled], {}
+        for place in places:
+            whole = not _SAYS_SOMETHING.search(names[place]) or _SAYS_MONEY.search(names[place])
+            if figures := {cell for cell in {text(row, place) for _, row in lines} if _SUM_CELL.fullmatch(cell) and (whole or cell[-3:-2] == ".")}:
+                sums[place] = figures
+        for index, row in lines if sums else ():
+            if paid := {place for place, figures in sums.items() if text(row, place) in figures}:
+                times = {place for place in places if sum(map(str.isdigit, cell := text(row, place))) >= 6 and _time(cell) is not None}
+                if times and paid - times:
+                    found.setdefault(index, (block[0], block[-1]))
     return found
 
 
@@ -7341,6 +7347,9 @@ def _scaled_unit(text):
     return re.sub("^(?:(?:金额|货币|计量)?单位:?|unit:?)|['()\\[\\]]", "", text)
 
 
+_DISTINCT_TEXTS = 16384  # So many texts of one table a search remembers.
+
+
 def _second_parts(rows, header_row, headers, candidates, profile, stated, known, segments, skipped, grouped, included,
                   *, card_header=None):
     """``({line: the line that may head it, or None}, {lines that print the heading again}, {line: columns})``: the rows
@@ -7367,9 +7376,17 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             return Decimal(text)
         return _money(text, item)[0]
 
-    def number(row, columns):
-        return next((_spelling_key(text) or text for item in columns if (text := _text(_value(row, item)))), "")
+    # A table writes few different accounts and names: each text is read once, and forgotten with this search.
+    @lru_cache(maxsize=_DISTINCT_TEXTS)
+    def spelled(text):
+        return _spelling_key(text) or text
 
+    def number(row, columns):
+        return next((spelled(text) for item in columns if (text := _text(_value(row, item)))), "")
+
+    whole_number = lru_cache(maxsize=_DISTINCT_TEXTS)(whole_party_number)
+
+    @lru_cache(maxsize=_DISTINCT_TEXTS)
     def kind(text):
         digits = sum(map(str.isdigit, text))
         if re.fullmatch(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{1,2}", text):
@@ -7616,12 +7633,13 @@ def _second_parts(rows, header_row, headers, candidates, profile, stated, known,
             entries.append((table_second_part.GAP, index))
             continue
         seen.append((index, row))
-        amounts = [abs(value) for item in moneys if (value := money(row, item))]
-        if (amounts or any(money(row, item) is not None for item in moneys)) and posting_day(row):
+        found = [money(row, item) for item in moneys]
+        amounts = [abs(value) for value in found if value]
+        if any(value is not None for value in found) and posting_day(row):
             # An amount of nothing is compared too: it may be a balance.
             amounts = amounts or [Decimal(0)]
             entries.append(table_second_part.Row(
-                index, number(row, owns), key if whole_party_number(key := number(row, others)) else "",
+                index, number(row, owns), key if whole_number(key := number(row, others)) else "",
                 amounts[0] if len(amounts) == 1 else abs(sum(amounts[1:], -amounts[0])),
                 next((value for item in balances if (value := money(row, item)) is not None), None),
                 tuple(kind(_text(_value(row, item))) for item in (*parties, *balances)), signed(row) if all(split) else None,
