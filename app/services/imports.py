@@ -519,7 +519,7 @@ def _accounts(rows):
 
 
 def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, region_readings=None,
-           unit_statement=None, retry_balance=None, explicit_statement=None, **options):
+           unit_statement=None, retry_balance=None, explicit_statement=None, member_mappings=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -538,7 +538,7 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
               table_import.region_readings(**(region_readings or {})),
               unit_statement_reading.reading(unit_statement), return_interval.reading(retry_balance),
-              statement_evidence.reading(explicit_statement)):
+              statement_evidence.reading(explicit_statement), table_archive.member_mappings(member_mappings)):
             identity_version = identity_reading.version()
             parsed = _parse_read(source, mode, mapping, **options)
     except table_import.ModelColumnError as error:
@@ -3162,7 +3162,7 @@ def _reading_options(session, request):
 def _member_reading_options(request):
     """How a saved archive session reads its members: isolation, and as one batch of a larger upload."""
     return {"member_isolation": request.get(_MEMBER_ISOLATION), "upload_notes": _batch_notes(request),
-            "defer_unreadable": _BATCH in request}
+            "defer_unreadable": _BATCH in request, "member_mappings": import_column_decision.member_mappings(request)}
 
 
 def _before_reference_rule(source, session, request, proof):
@@ -3321,6 +3321,15 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
                 raise ServiceError(409, "preview_changed", "请按当前来源预览指定列的含义")
             import_column_decision.state_parties(request, [item.model_dump() for item in stated_parties])
+        stated_members = getattr(body, "member_mappings", None)
+        if stated_members is not None:
+            if surface != "v1" or not revision or apply_physical_layout or profile not in table_archive.SUPPORTED_PROFILES:
+                raise ServiceError(409, "preview_changed", "请按当前压缩包预览改选文件字段")
+            for item in stated_members:
+                if item.mapping is not None and not set(item.mapping) <= set(table_import.mapping_fields(profile)):
+                    raise ServiceError(422, "invalid_mapping", "表格映射字段不存在或不明确，请重新预览")
+                _reject_document_number_mapping(item.mapping or {})
+            import_column_decision.state_members(request, [item.model_dump() for item in stated_members])
         column_choice = getattr(body, "column_decisions", None)
         released = False
         if column_edits is not None or not same_mapping:
@@ -3540,7 +3549,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                             retain_physical_csv=refresh_direct_endpoints,
                             transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                            member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request), defer_unreadable=_BATCH in request,
+                            **_member_reading_options(request),
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
         try:
             if (is_table and not layout and overrides and chosen_mapping
@@ -3554,6 +3563,7 @@ def _read_again(case_id, import_id, body, surface, *, replay_frozen=False, apply
                 import_column_decision.check_applied(session, request, parsed[0].attrs.get("table_plan"))
             import_column_decision.settle_flags(request, parsed[0].attrs.get("table_plan"), stated_flags is not None)
             import_column_decision.settle_parties(request, parsed[0].attrs.get("table_plan"), stated_parties is not None)
+            import_column_decision.check_members(request, parsed[0].attrs.get("table_plan"))
             evidence_resolution.operation_context(parsed, session["sha256"])
             # A reviewed re-read previews again as a fresh upload without the registration it replaces.
             replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
@@ -5219,7 +5229,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
                 for kept in (import_column_decision.KEY, import_column_decision.FLAGS, import_column_decision.PARTIES,
-                             import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
+                             import_column_decision.MEMBERS, import_column_decision.ROWS, import_column_decision.ANSWERING, import_column_decision.FIRST_READING):
                     if kept in stored:
                         request[kept] = stored[kept]
                 if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):

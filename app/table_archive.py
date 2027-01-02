@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 import codecs
+import contextvars
 import csv
 from decimal import Decimal, localcontext
 import hashlib
@@ -2393,6 +2394,41 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     return plan
 
 
+_MEMBER_MAPPINGS = contextvars.ContextVar("member_mappings", default=None)
+MEMBER_MAPPING = "mapped_by_user"  # on a document: the user chose the columns of this file
+
+
+@contextmanager
+def member_mappings(chosen):
+    """Read with the columns the user chose for single files: {member_path: (mode, mapping)}; every other file is read as ever."""
+    token = _MEMBER_MAPPINGS.set(chosen or None)
+    try:
+        yield
+    finally:
+        _MEMBER_MAPPINGS.reset(token)
+
+
+def _mapped_by_user(path):
+    """The user's (mode, mapping) for one file of the package, or None. A sheet stands for its workbook."""
+    for member, chosen in (_MEMBER_MAPPINGS.get() or {}).items():
+        if member == path or member.startswith(path + "/"):
+            return chosen
+    return None
+
+
+def _check_member_mapping(part, mapping, trade_no):
+    """The file must be read by exactly the columns named, or the preview is refused; nothing falls back in silence."""
+    tables = [document for document in part["documents"] if document.get("header_rows")]
+    if len(tables) != 1 or len(tables[0]["header_rows"]) != 1:
+        raise table_import.ModelColumnError("这份文件含多张表或多段表头，请单独导入该文件后核对字段")
+    read = {(entry["field"], entry["column"]) for entry in part["mapping_evidence"]}
+    if trade_no and ("trade_no", trade_no) not in read:
+        raise table_import.ModelColumnError("压缩包内的流水号列按原表读取，如需改选请单独导入该文件")
+    if any(pair not in read for pair in mapping.items()):
+        raise table_import.ModelColumnError("所选列未能用于这份文件，请单独导入该文件后核对字段")
+    tables[0][MEMBER_MAPPING] = True
+
+
 # Stand among the noted members of an upload for how its members write D and J; no path holds a NUL.
 # 单位：万元 in a file without payments (说明.csv), as one note of the upload: the file and the unit.
 UNIT_NOTE = "\0unit\0"
@@ -2730,6 +2766,16 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 (frozenset(feedback_import.COLUMNS),) if profile in EVIDENCE_PROFILES or native_observations else ())})
                                 if profile in CANCELLATION_PROFILES and suffix == ".csv" else frozenset())
 
+                            # The reference policy reads the transaction number by its own column.
+                            by_hand, chosen_number = _mapped_by_user(path), None
+                            if by_hand is not None:
+                                if role:
+                                    raise table_import.ModelColumnError("这份文件不是流水表，不能改选字段")
+                                chosen = dict(by_hand[1])
+                                if profile in REFERENCE_PROFILES:
+                                    chosen_number = chosen.pop("trade_no", None)
+                                by_hand = {"mode": by_hand[0], "mapping": chosen, "_manual_mapping_evidence": True}
+
                             def member_parse(**extra):
                                 return table_import.parse(
                                             io.BytesIO(payload), suffix=suffix, _pdf=as_pdf,
@@ -2747,7 +2793,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             _structure_reading=table_import.table_structure_reading.active(),
                                             _source_name=path.rsplit("/", 1)[-1],
                                             **{"_decoded_csv": decoded_csv, "_amount_sign": amount_sign,
-                                               "_strict_pairing": strict_pairing, **extra})
+                                               "_strict_pairing": strict_pairing, **(by_hand or {}), **extra})
                             with table_import.member_scope(path), localcontext() as context:
                                 if profile in CANCELLATION_PROFILES:
                                     context.prec = max(context.prec, 50)
@@ -2772,7 +2818,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             # Read like the same table alone (F25 reads the member's name).
                                             _structure_reading=table_import.table_structure_reading.active(),
                                             _long_numbers=table_import.long_number_reading.active(),
-                                            _source_name=path.rsplit("/", 1)[-1]))
+                                            _source_name=path.rsplit("/", 1)[-1], **(by_hand or {})))
+                            if by_hand is not None:
+                                _check_member_mapping(part, by_hand["mapping"], chosen_number)
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True
@@ -2832,6 +2880,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             # A frozen reading that does not fit is no damaged member.
                             raise
                         except table_import.TableImportError as error:
+                            if _mapped_by_user(path) is not None:
+                                # Columns that do not fit are the user's to correct; the file itself is not damaged.
+                                raise table_import.ModelColumnError(str(error)) from None
                             if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
                                 part = _unreadable_member(payload, path)
                             elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
