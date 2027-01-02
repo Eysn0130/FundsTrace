@@ -11,7 +11,7 @@ import zipfile
 
 import pytest
 
-from app import account_identity, case_packages, db, duckdb_engine, mirror_pairs
+from app import account_identity, case_packages, db, duckdb_engine, mirror_pairs, source_ledger
 from package_formats import resealed, without_cells
 from test_card_ledger_direction import _import
 from test_cross_source_support import register, withdraw
@@ -345,6 +345,24 @@ def test_a_file_without_cells_is_asked_for_only_where_nobody_knows_why_it_has_no
         assert _asked_again(client, kept) == [] and _said(client, kept)[:4] == before == (4, ["52.00"], 0, 0)
         assert withdraw(client, kept, taken) == 200
         assert _asked_again(client, kept) == ["pairs.csv"]
+
+
+def test_a_case_restored_before_the_list_was_kept_is_asked_once(client, make_case):
+    case = payer_and_payee(client, make_case)
+    content = client.get(f"/api/cases/{case}/export").raise_for_status().content
+    restore = lambda package: int(client.post("/api/cases/import", files={"file": ("case.fundcase", package)}).raise_for_status().json()["case_id"])
+
+    def opened_again():
+        with db._lock:
+            source_ledger.install_source_views(db.con())
+    earlier = restore(without_cells(content))
+    db.x("drop table restored_without_cells")
+    opened_again()
+    assert _asked_again(client, case) == [] and _asked_again(client, earlier) == ["pairs.csv"]
+    assert _asked_again(client, restore(client.get(f"/api/cases/{earlier}/export").raise_for_status().content)) == ["pairs.csv"]
+    current = restore(content)
+    opened_again()
+    assert _asked_again(client, current) == [] and _asked_again(client, earlier) == ["pairs.csv"]
 
 
 def _cells_changed(content, change):

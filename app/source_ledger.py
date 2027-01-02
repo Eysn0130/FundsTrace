@@ -303,8 +303,14 @@ def install_source_views(connection):
     connection.execute("""create table if not exists restored_own_cards (
         case_id integer not null,account varchar not null,card varchar not null,primary key(case_id,account,card))""")
     # And the files of such a package that may have had cells: the case asks for their originals (upgrade_reread).
-    connection.execute("""create table if not exists restored_without_cells (
-        case_id integer not null,source_id varchar not null,primary key(case_id,source_id))""")
+    if not connection.execute("select 1 from duckdb_tables() where database_name=current_database() and table_name='restored_without_cells'").fetchone():
+        from . import table_import
+        connection.execute("create table restored_without_cells (case_id integer not null,source_id varchar not null,primary key(case_id,source_id))")
+        # Once, for the cases restored before this was kept: of their files without a cell nobody knows why they have none.
+        connection.execute("""insert into restored_without_cells select case_id,source_id from import_sources s
+            where origin='package' and parser_version in (select unnest(?::varchar[]))
+                and not exists(select 1 from import_identity_cells c where c.case_id=s.case_id and c.source_id=s.source_id)""",
+                           [sorted(table_import.READING_PROFILES)])
     # A counterparty account and card written on the same row, per flow: read
     # through the flows that stand, so a withdrawn source leaves nothing behind.
     # Co-occurrence only: nothing here binds the two numbers.
