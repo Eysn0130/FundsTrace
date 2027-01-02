@@ -326,9 +326,12 @@ def test_who_paid_what_one_of_several_holders_received_is_one_question(two_holde
     ("把本案全部往来写成一份 Excel 文件。", None)])
 def test_a_file_by_payer_and_payee_names_each_account_of_the_case(two_holders, client, desktop, question, couples):  # noqa: F811
     grant = register(desktop, binding(client, two_holders))
-    reply = send(desktop, {"method": "tools/call", "grant": grant, "params": {
-        "name": "case_db_export", "arguments": {"conditions": {"by": "对方"}, "each": True}, "question": question}})
-    file = json.loads(reply["content"][0]["text"])
+    for _ in range(2):  # 往来 is a remark in these books too: asked once whether it is meant.
+        reply = send(desktop, {"method": "tools/call", "grant": grant, "params": {
+            "name": "case_db_export", "arguments": {"conditions": {"by": "对方"}, "each": True}, "question": question}})
+        file = json.loads(reply["content"][0]["text"])
+        if "refused" not in file:
+            break
     assert file["payment_count"] == 4 and sum(Decimal(row[-1]) for row in file["sums"]) == Decimal("1869.00")
     if couples:
         assert sorted((row[0], row[1], row[-2], row[-1]) for row in file["sums"]) == sorted(couples)
