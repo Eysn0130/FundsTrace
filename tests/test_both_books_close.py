@@ -7,6 +7,7 @@ import pytest
 
 from app import db, mirror_pairs, mirror_whole_stretch
 from test_mirror_cards import A, B, CA, D, SHOP, _case, _holders
+from test_mirror_couples import _waiting
 from test_mirror_named import _whole
 
 NOTE, OTHER = "6222000011119999", "6222000011118888"  # Nothing in the case explains them.
@@ -106,6 +107,8 @@ def test_rows_that_take_no_place(client, make_case, members, count):
     cid = _case(client, make_case, *members)
     found = _why(cid)
     assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == count, found
+    # Nobody's row stays behind in silence: the three are one question.
+    assert count or _waiting(cid) == 3
 
 
 def test_a_third_book_takes_the_pair_back_and_gives_it_back(client, make_case):
@@ -194,8 +197,10 @@ AGAIN = ("10:00:40", "进", "", "300.00")
     (AGAIN, None, (), False), (_says(AGAIN, OTHER), None, (), False), (("2041-03-16 23:00:00", *AGAIN[1:]), None, (), False),
     (AGAIN, ("10:00:30", "出", "", "300.00"), (), True), (AGAIN, ("10:30:30", "出", "", "300.00"), (), False),
     (_says(AGAIN, D), None, (_c(),), True), (_says(_at(AGAIN, "10:00:00"), ""), None, (), False), (_says(_at(AGAIN, "10:00:00"), OTHER), None, (), True),
+    (_says(_at(AGAIN, "10:00:00"), B), None, (), False), (("2041-03-18 09:00:00", "进", B, "300.00"), None, (), False),
+    (("2041-03-18 09:00:00", *AGAIN[1:]), None, (), True), (("2041-04-02 09:00:00", "进", B, "300.00"), None, (), True),
     (("2041-03-16", *AGAIN[1:]), None, (), False),
-], ids=["at-once", "from-an-unknown-number", "next-day", "the-other-book-paid-it", "the-other-book-paid-later", "from-a-third-book", "same-second", "same-second-from-a-number", "day-alone"])
+], ids=["at-once", "from-an-unknown-number", "next-day", "the-other-book-paid-it", "the-other-book-paid-later", "from-a-third-book", "same-second", "same-second-from-a-number", "same-second-from-the-book", "third-day-from-the-book", "third-day-from-nobody", "long-after-from-the-book", "day-alone"])
 def test_a_payment_that_may_have_failed_is_not_joined_with_a_strangers_money(client, make_case, back, out, more, joined):
     """A's 300 come back without a word, and B receives 300 from a stranger beside them: both books are whole."""
     first, last = (LAST, back) if len(back[0]) > 8 else (back, LAST)
@@ -209,3 +214,23 @@ def test_a_payment_that_may_have_failed_is_not_joined_with_a_strangers_money(cli
 def test_a_receipt_that_names_its_payer_is_joined_though_as_much_comes_later(client, make_case):
     cid = _case(client, make_case, _whole(A, CA, WEEK, FIRST, _says(PAID, NOTE), AGAIN, LAST, start="7000.00"), _b(GOT))
     assert _rules(cid) == ["both_books"]
+
+
+@pytest.mark.parametrize("members, count", [
+    # B's nameless receipt beside the payment, and one thirteen minutes, or a day, later that names A.
+    ((_a(PAID), _b(_says(GOT, ""), _at(GOT, "10:13:00"))), 0),
+    ((_a(PAID), _whole(B, "", WEEK, WEEK_IN, FIRST, _says(GOT, ""), LAST, ("2041-03-16 21:00:00", *GOT[1:]))), 0),
+    # A paid twice: each receipt has its payment.
+    ((_a(PAID, _at(PAID, "10:13:00")), _b(_says(GOT, ""), _at(GOT, "10:13:02"))), 2),
+    ((_a(PAID, _at(PAID, "10:30:00")), _b(_says(GOT, ""), _says(_at(GOT, "10:30:02"), ""))), 2),
+    # An earlier payment that names B has no receipt; or the receipt names A, and the earlier one of A's names B.
+    ((_a(_at(PAID, "09:40:00"), PAID), _b(_says(GOT, NOTE))), 0),
+    ((_a(_at(PAID, "09:40:00"), _says(PAID, NOTE)), _b(GOT)), 0),
+    # Two days on it is another payment's.
+    ((_a(PAID), _whole(B, "", WEEK, WEEK_IN, FIRST, _says(GOT, ""), LAST, ("2041-03-17 10:00:00", *GOT[1:]))), 1),
+], ids=["later-receipt", "next-day-receipt", "both-paid", "two-silent", "earlier-payment", "earlier-payment-named", "two-days-later"])
+@pytest.mark.parametrize("backwards", [False, True], ids=["in-order", "other-order"])
+def test_a_row_that_names_the_book_is_the_better_partner(client, make_case, members, count, backwards):
+    cid = _case(client, make_case, *members[::-1 if backwards else 1])
+    found = _why(cid)
+    assert len(db.q_raw("select 1 from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])) == count, found

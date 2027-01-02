@@ -5,7 +5,8 @@ number nothing in the case explains and enough speaks for the two: ``DAYS`` days
 side's rows have a counterpart, the other holder's name beside a number, or one bank number on both rows. Of such a couple nothing
 stays silent that fits by amount, side and time (``WITHIN``, or the day where a row has no clock), unless one of the rows names
 somebody else. Of two books without a relation, two pairs of which each row is all the other may be, within a minute (``ALONE``),
-make one; a single such pair waits where the clocks stand ``AT_ONCE``. Where neither row names the other book or its holder, nor
+make one; a single such pair waits where the clocks stand ``AT_ONCE``, or ten
+seconds apart where one row alone writes a number. Where neither row names the other book or its holder, nor
 the two bear one bank number, none of it holds beyond ``LIMITS``: there chance alone brings as many together. Nothing is folded for any of it, however well it fits: money
 sent on through two further accounts of the same people at the same second reads just the same.
 """
@@ -245,7 +246,8 @@ def read(case_id, links, classes, settled, asked, apart=frozenset(), proved={}):
         unlikely.clear()
         fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved, by_chance, unlikely)
     _list(case_id, unlikely.keys())
-    alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related) if one["seconds"] <= AT_ONCE}
+    alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related)
+             if one["seconds"] <= (LIMITS[1] if bool(one["to_number"]) != bool(one["from_number"]) else AT_ONCE)}
     pairs, waiting = [], set(asked)
     classes.neither |= {frozenset((payer["id"], payee["id"])) for one, payer, payee in fitting if not one["to_named"] and not one["from_named"]}
     # What stands within two minutes first; what is further off only where neither row has a question by then; last what nothing

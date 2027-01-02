@@ -20,6 +20,8 @@ What must hold:
   RETURNED or by this payment's number. Where only the payment names the other book, none of its day or the next stands there
   either that names nobody else the case knows, unless the other book paid as much out meanwhile: the payment may have failed,
   and the receipt beside it be a stranger's. Both books look whole then.
+- No row further off is the better partner (``_better``): one of either book that names the other book, by the end of the next day,
+  and has no other half of its own.
 - No one clock that is off by a fixed time reads the two and their neighbours otherwise (``_off_clock``).
 - What the second row writes as a name is not plainly another person's than the first book's holder.
 - No open row of a third book may be the other half of either, and each has this one partner.
@@ -83,6 +85,9 @@ def folds(case_id, links, classes, peers, apart, withheld=frozenset(), written=N
         whole_ones[key] = pair
     for key in _returned(case_id, links, classes, whole_ones, cards, done):
         census["returned"] += 1
+        del whole_ones[key]
+    for key in _better(case_id, links, classes, whole_ones, cards, done, partners):
+        census["better partner"] += 1
         del whole_ones[key]
     for key in _off_clock(case_id, links, classes, whole_ones, cards, done):
         census["clock off"] += 1
@@ -223,8 +228,8 @@ def _beside(case_id, links, classes, pairs, cards):
 
 def _returned(case_id, links, classes, pairs, cards, done):
     """Those of ``pairs`` whose payment may have come back to the payer's book, by an equal receipt after it that names nobody else
-    the case knows: one that is written to return it, or, where only the payment names the other book, one of its day or the next
-    that no payment of the other book answers. Then that book's receipt may be a stranger's."""
+    the case knows: one that is written to return it, or, where only the payment names the other book, one that
+    no payment of the other book answers: of its day or the next, or, naming that book itself, of the next fifteen days. Then that book's receipt may be a stranger's."""
     if not pairs:
         return []
     placed, params = _placed(links, classes, cards)
@@ -235,7 +240,8 @@ def _returned(case_id, links, classes, pairs, cards, done):
     for row in db.q_raw(f"""with {mirror_cards._SOME_MOVES},{placed}, asked as (select unnest(?::bigint[]) payment,unnest(?::varchar[]) got),
             -- Every book of the case, one without a row of these amounts too.
             held as (select unnest(?::varchar[]) book),
-            back as materialized (select a.payment,a.got,p.book,p.clock paid_at,r.* exclude(book) from asked a join placed p on p.id=a.payment
+            back as materialized (select a.payment,a.got,p.book,p.clock paid_at,r.* exclude(book),
+                    r.far=a.got or exists (select 1 from tied t where t.card=r.number and t.book=a.got) of_it from asked a join placed p on p.id=a.payment
                 join placed r on r.book=p.book and r.amount=p.amount and r.currency=p.currency and not r.paying and not r.inside
                     and (r.clock>=p.clock or r.clock=date_trunc('day',p.clock)) and r.id not in (select unnest(?::bigint[]))
                 where r.far in ('',a.got,p.book) or r.far not in (select book from held)),
@@ -245,10 +251,10 @@ def _returned(case_id, links, classes, pairs, cards, done):
                     and (o.clock<=b.clock+interval {near} second or b.clock=date_trunc('day',b.clock) and o.clock::date<=b.clock::date)
                     and (o.far in ('',b.book) or o.far not in (select book from held))
                 group by all)
-        select b.payment,epoch(b.clock)-epoch(b.paid_at) later,b.clock<date_trunc('day',b.paid_at)+interval 2 day
-                -- In the payment's own second, what writes a number only passes through the book.
-                and (b.number='' and b.far='' or date_trunc('second',b.clock)<>date_trunc('second',b.paid_at) or b.clock=date_trunc('day',b.clock)) as soon,coalesce(s.outs,0) outs,
-            b.number in (select unnest(?::varchar[])) and b.far not in (b.got,b.book) as elsewhere,trim(coalesce(f.summary,'')) summary,trim(coalesce(f.trade_no,'')) trade_no
+        select b.payment,epoch(b.clock)-epoch(b.paid_at) later,b.of_it and b.clock<=b.paid_at+interval {RETURNED.days} day or b.clock<date_trunc('day',b.paid_at)+interval 2 day
+                -- In the payment's own second, what names somebody else only passes through the book.
+                and (b.number='' and b.far='' or b.far=b.book or date_trunc('second',b.clock)<>date_trunc('second',b.paid_at) or b.clock=date_trunc('day',b.clock)) as soon,coalesce(s.outs,0) outs,
+            b.number in (select unnest(?::varchar[])) and not b.of_it and b.far<>b.book as elsewhere,trim(coalesce(f.summary,'')) summary,trim(coalesce(f.trade_no,'')) trade_no
         from back b join ledger_key_flows f on f.case_id=? and f.id=b.id left join sent s on s.payment=b.payment and s.id=b.id order by b.payment,b.clock,b.id""",
                        [*mirror_cards._moves_of(case_id, amounts), *params, [row["id"] for row in paid.values()],
                         [pair["named"] if pair["at"] else pair["naming"] for pair in pairs.values()],
@@ -265,6 +271,43 @@ def _returned(case_id, links, classes, pairs, cards, done):
                        or row["later"] <= RETURNED.total_seconds() and _says_returned(row["summary"]) for row in met[payment["id"]])):
             found.append(key)
     return found
+
+
+def _better(case_id, links, classes, pairs, cards, done, partners):
+    """Those of ``pairs`` whose silent row is no better a partner than one that stands further off and names the other book: an equal
+    receipt by the end of the day after the payment, or an equal payment as long before the receipt, which has no other half of its own.
+    ``partners``: {row: the rows this rule met it with}."""
+    asked = {key: pair for key, pair in pairs.items() if not pair["back"]}
+    if not asked:
+        return []
+    placed, params = _placed(links, classes, cards)
+    near, payer, payee = f"interval {int(mirror_pairs.TOLERANCE.total_seconds())} second", *(
+        [pair["rows"][side]["id"] for pair in asked.values()] for side in (0, 1))
+    follows = lambda paid, got, slack="interval 0 second": (
+        f"({got}>={paid}-{slack} or {got}=date_trunc('day',{paid})) and {got}<date_trunc('day',{paid})+interval 2 day")
+    found = defaultdict(lambda: defaultdict(set))
+    for row in db.q_raw(f"""with {mirror_cards._SOME_MOVES},{placed},
+            held as (select unnest(?::varchar[]) book), pairs as (select unnest(?::bigint[]) payer,unnest(?::bigint[]) payee),
+            open as materialized (select * from placed where not inside and id not in (select unnest(?::bigint[]))),
+            names as materialized (select id,far book from open union select m.id,t.book from open m join tied t on t.card=m.number),
+            rivals as materialized (
+                select p.payer,p.payee,r.id,r.book,x.book other,r.paying,r.amount,r.currency,r.clock
+                from pairs p join placed x on x.id=p.payer join placed y on y.id=p.payee join open r on r.book=y.book and not r.paying and r.amount=y.amount
+                    and r.currency=y.currency and r.id<>y.id and {follows("x.clock", "r.clock")} and exists (select 1 from names n where n.id=r.id and n.book=x.book)
+                union all select p.payer,p.payee,r.id,r.book,y.book,r.paying,r.amount,r.currency,r.clock
+                from pairs p join placed x on x.id=p.payer join placed y on y.id=p.payee join open r on r.book=x.book and r.paying and r.amount=x.amount
+                    and r.currency=x.currency and r.id<>x.id and {follows("r.clock", "y.clock")} and exists (select 1 from names n where n.id=r.id and n.book=y.book))
+        select r.payer,r.payee,r.id,r.paying,c.id own from rivals r left join open c on c.book=r.other and c.paying<>r.paying and c.amount=r.amount and c.currency=r.currency
+            and c.id not in (r.payer,r.payee) and (c.far in ('',r.book,c.book) or c.far not in (select book from held))
+            and case when r.paying then {follows("r.clock", "c.clock", near)} else {follows("c.clock", "r.clock", near)} end""",
+                        [*mirror_cards._moves_of(case_id, sorted({pair["amount"] for pair in asked.values()})), *params,
+                         sorted({classes.one_book.get(book, book) for book in links.own}), payer, payee, sorted(done)]):
+        # What this rule met with another row is that one's half.
+        own = found[row["payer"], row["payee"]][row["id"], row["paying"]]
+        if row["own"] is not None and (row["id"] in partners[row["own"]] or not partners[row["own"]]):
+            own.add(row["own"])
+    return [key for key, pair in asked.items() if (graph := found.get(tuple(row["id"] for row in pair["rows"])))
+            and len(mirror_pairs._kuhn(graph, graph)) < len(graph)]
 
 
 def _off_clock(case_id, links, classes, pairs, cards, done):
