@@ -14118,7 +14118,7 @@ def _certain_times(row, candidates):
             for item in kept[field]:
                 text = _text(_value(row, item))
                 if (item.get("time_format") or not text or _marked_clock(item, text) or _unsafe_clock_tail(text)
-                        or not (_NO_CLOCK.fullmatch(text) or expanded and _UNREAD_CLOCK.fullmatch(text)) or table_financial.clock(text) or _plain_clock(text)
+                        or not (_NO_CLOCK.fullmatch(text) or table_structure_reading.clocks_left_out() and counterparty.export_null(text) or expanded and _UNREAD_CLOCK.fullmatch(text)) or table_financial.clock(text) or _plain_clock(text)
                         or field == "trade_time" and _norm(item.get("source_name", "")) not in _CLOCK_HEADERS):
                     continue
                 # Eight figures are a day, unless the column shows them to be clocks to the hundredth (10203045); an amount
