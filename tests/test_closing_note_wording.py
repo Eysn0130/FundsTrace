@@ -50,9 +50,33 @@ def test_the_line_closes_or_stays_visible_and_the_payments_count(client, make_ca
 @pytest.mark.parametrize("line,at,heading,open_rows", [
     ("共3笔", 3, "交易金额", 0), ("以上共 3 笔交易", 3, "交易金额", 0), ("共4笔", 3, "交易金额", 1), ("共2笔", 2, "交易金额", 1), ("共3笔，缺一笔", 3, "交易金额", 1),
     ("单位：元", 3, "交易金额", 0), ("单位：元", 1, "交易金额", 1), ("单位：万元", 3, "交易金额", 1), ("单位：元", 3, "交易金额(万元)", 1),
+    ("无此客户", 3, "交易金额", 0), ("未查到符合条件的交易明细。", 3, "交易金额", 0), ("无此客户", 1, "交易金额", 1), ("未查到一笔交易，见附页", 3, "交易金额", 1),
     ("说明：A=柜面；D=网银", 3, "交易金额", 0), ("说明：A=柜面；D=网银，本表缺一笔", 3, "交易金额", 1)])
 def test_a_count_a_unit_or_a_legend_closes_the_table_only_where_the_rows_bear_it_out(client, make_case, line, at, heading, open_rows, padded):
     original = table(line, at, padded).replace("交易金额".encode(), heading.encode(), 1)
     summary = preview(client, make_case(), original, filename="a.csv")["table_summary"]
     assert summary["reason_counts"].get(table_structure_reading.FOOTER_REASON, 0) == 1 - open_rows, summary["reason_counts"]
     assert summary["accepted"] + summary["unresolved"] == 3 + open_rows
+
+
+@pytest.mark.parametrize("text", ["无此客户", "该账户无交易明细", "客户不存在", "查无此户", "系统内未查询到该客户信息", "反馈说明：无相关记录", "该时间段内没有交易记录",
+                                  "No such customer", "no details found", "Account does not exist"])
+def test_what_a_bank_answers_to_a_query_is_listed(text):
+    assert table_structure_reading.query_answer([text])
+
+
+@pytest.mark.parametrize("text", ["无此笔交易", "有一笔未列明细", "明细不全", "无法打印全部明细", "记录不完整", "未反馈部分交易", "客户经理", "交易明细", "", "无对方账号的交易未列"])
+def test_what_says_more_or_something_else_is_no_answer(text):
+    assert not table_structure_reading.query_answer([text])
+
+
+@pytest.mark.parametrize("changed,held", [({}, 0), ({0: "2026-03-99"}, 1), ({0: "2026-03-02 08:07:13"}, 1), ({6: "5.00"}, 1), ({6: ""}, 1),
+                                          ({7: "88.00"}, 1), ({3: PARTY}, 1), ({1: OWN}, 1)])
+def test_a_zero_without_a_time_or_an_account_is_no_payment(client, make_case, changed, held):
+    cells = ["", "", "", "", "", "", "0.00", "", "", "", "无此客户"]
+    for at, text in changed.items():
+        cells[at] = text
+    rows = [*ROWS[:2], ",".join(cells) + "\n", ROWS[2]]
+    summary = preview(client, make_case(), (HEAD + "".join(rows)).encode(), filename="a.csv")["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (3, held), summary["reason_counts"]
+    assert summary["reason_counts"].get("zero_amount", 0) == 1 - held

@@ -1740,6 +1740,22 @@ def plain_unit(cells):
     return bool(_PLAIN_UNIT.fullmatch(";".join(plain(cell) for cell in cells)))
 
 
+# What a bank answers to the query itself: that there is nobody, or nothing, to list.
+_ASKED = r"(?:客户|账户|帐户|账号|帐号|卡号|户名|证件号码?|证件|时间段|时段|区间|期间|查询条件|条件|系统|交易|流水|明细|记录|数据|信息|资料|开户|结果|金融|名下|人|户)"
+_QUERY_ANSWER = re.compile(
+    rf"(?:(?:主机|系统|银行|本行|我行|反馈|查询|结果|说明|备注|返回|信息|原因)*[:])?(?:查询)?(?:成功|完成)?[,.。]?"
+    rf"(?:(?:在|经查|根据)?[,]?(?:该|此|本|您|所查|查询|所选)?{_ASKED}*(?:内|下|中|的)?[,]?)"
+    rf"(?:无|没有|不存在|查无|未查到|未查询到|未查询|未找到|没有查到|没有查询到|没有找到|未在(?:我|本)行开户|未开户)"
+    rf"(?:此|该|相关|符合|对应|任何|满足|的|可反馈)*{_ASKED}*(?:发生|存在)?[.。!]?"
+    r"|no(?:such)?(?:customer|account|client|card|transactions?|records?|details?|data|results?)(?:is|are|was|were)?(?:found|exists?)?[.!]?"
+    r"|(?:customer|account|client|card|records?|data|details?)(?:is|are|does|do)?not(?:found|exists?)[.!]?", re.I)
+
+
+def query_answer(cells):
+    """Whether each text says only that the bank found nobody or nothing to list (无此客户, 未查到交易明细)."""
+    return bool(cells) and all(len(text := plain(cell).replace("，", ",")) <= 40 and _QUERY_ANSWER.fullmatch(text) for cell in cells)
+
+
 def listed_notes():
     """Whether a line without a payment closes on listed wording only, and then anywhere in the table."""
     return VERSION >= 39 and _since(39)

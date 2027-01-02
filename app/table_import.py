@@ -5380,8 +5380,8 @@ def _closing_note(row):
     A line whose first written cell opens with a footer word (合计, 本页合计,
     以下空白, 打印时间 ...) is worded (F19): "total" for a stated total, else
     "note". Since v39 a note is a line made of listed wording alone, wherever it
-    stands; a stated "count", a plain "unit" and a "legend" of codes may close
-    the table too, and no other line does. Before that, otherwise one or two
+    stands; a stated "count", a plain "unit", a "legend" of codes and a
+    bank's "answer" to the query may close the table too, and no other line does. Before that, otherwise one or two
     written text cells, none of them a time or an amount, are a "note" only where they close the table (F2): a printed time
     or a page note, never a damaged transaction.
     """
@@ -5401,6 +5401,8 @@ def _closing_note(row):
             return "count", False
         if table_structure_reading.plain_unit(texts):
             return "unit", False
+        if table_structure_reading.query_answer(texts):
+            return "answer", False
         return ("legend", False) if table_unseen_headings.only_legend(texts) else None
     if word:
         return ("total" if table_structure_reading.total_word(word) else "note"), True
@@ -5425,6 +5427,22 @@ def _says_nothing(row):
 
 
 _FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
+
+
+_POSTING_FIELDS = ("trade_time", "time_part", "self_account", "self_card", "counter_account", "payer_account", "payee_account")
+
+
+def _states_no_posting(row, candidates):
+    """Whether a line with a zero amount writes no time, no account and no balance: nothing of a payment is there to lose."""
+    if any(_time(cell) is not None for cell in row):
+        return False
+    if any(_cell_present(_value(row, item)) for field in _POSTING_FIELDS for item in candidates.get(field, ()) if "index" in item):
+        return False
+    # An account under a heading nobody reads is one too.
+    if any(re.fullmatch(r"[\d*xX -]{8,}", _text(cell)) for cell in row if _cell_present(cell)):
+        return False
+    return all(not _cell_present(cell := _value(row, item)) or _money(cell, item)[0] == 0
+               for field in (*_FOOTER_MONEY_FIELDS, "balance") for item in candidates.get(field, ()) if "index" in item)
 
 
 def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=None):
@@ -15350,6 +15368,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # A zero the original writes moved nothing either way: its missing direction, stated above for the
         # observation of the source ledger, is no question (amount-sign-reading-v13). A blank or a dash is
         # no zero (_money).
+        issues = []
+    if issues and amount == 0 and table_structure_reading.listed_notes() and _states_no_posting(row, candidates):
+        # A bank's answer to a query fills the line of a payment: 0.00, and neither a time nor an account beside it.
         issues = []
     if amount_sign is not None and mode == "A" and amount and times and (
             issues in ([], ["negative_amount"]) or doubt and issues == ["missing_identity"]):

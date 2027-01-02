@@ -1115,7 +1115,7 @@ def test_a_legend_reports_on_no_payment_itself(upload, above):
 @pytest.mark.parametrize("balance", [True, False])
 def test_a_count_of_payments_or_a_numbered_note_takes_nothing_out(upload, line, balance):
     counted, waits, records = upload(*coded_book("交易状态", "1111", [line], balance=balance))
-    if not line.endswith("=交易失败"):
+    if "笔" in line or "未成功交易" in line or line == "1 失败":
         # Words of payments no list knows: the line itself stays open, whatever the payments do.
         assert waits.pop(max(waits)) == "invalid_time"
     assert counted.keys() | waits.keys() == FOUR.keys() and not [record for record in records.values() if record["reason_code"] == "failed_transaction"]
