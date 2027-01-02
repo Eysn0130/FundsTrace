@@ -33,7 +33,7 @@ REBUILT = {
     "card_accounts", "case_reversals", "counterparty_copies", "counterparty_own_prints", "covered_payments", "event_members",
     "event_observation_cache", "flow_source_cards", "ledger_identities", "ledger_identity_pairs", "ledger_leg_folds",
     "lent_currencies", "mirror_card_aliases", "mirror_card_doubts", "mirror_card_ends", "mirror_fold_groups",
-    "mirror_group_members", "mirror_groups", "mirror_pairs", "mirror_waiting", "own_transfers", "resolution_entities",
+    "mirror_group_members", "mirror_groups", "mirror_pairs", "mirror_waiting", "own_transfers", "posting_days", "resolution_entities",
     "resolution_subject_aliases", "resolved_endpoints", "resolved_events", "same_side_folds", "same_side_group_members",
     "same_side_group_pairs", "same_side_groups", "same_side_own_prints", "source_ledger_index",
 }
@@ -235,6 +235,16 @@ def judged_one_way(client, make_case):
 
 ALWAYS = {"batches", "evidence_sources", "flow_sources", "flows", "import_members", "import_records", "import_source_operations", "import_sources",
           "source_number_members"}
+def a_day_apart(client, make_case):
+    """One account under its card and its number; one of the two tables posts an evening payment on the next day."""
+    import test_posting_days as days
+    case, late = make_case("SYN a day apart"), days._at(3, "23:27:08")
+    rows = days._rows([(late, days.Decimal("107.68"), "出")])
+    for own, book in ((days.CARD, rows), (days.ACCOUNT, [(at + days.DAY if at == late else at, *rest) for at, *rest in rows])):
+        days._commit(client, case, days.preview(client, case, days._book(own, book)))
+    return case
+
+
 def answered_step(client, make_case):
     """Nothing says which of two payments the money that came in paid, and the user chose one."""
     import test_trace_answer as answers
@@ -263,7 +273,7 @@ EXAMPLES = {
     own_moves: {"event_members", "resolution_entities", "resolution_subject_aliases", "resolved_endpoints"},
     exchanged: {"counterparty_copies", "counterparty_own_prints", "mirror_fold_groups"},
     judged_one_way: {"same_side_decisions", "same_side_decision_members", "source_number_cells"},
-    answered_step: {"trace_judgments"}, payer_and_payee: set(),
+    a_day_apart: {"posting_days"}, answered_step: {"trace_judgments"}, payer_and_payee: set(),
 }
 # No example here fills these.
 EMPTY_HERE = {"account_spelling_matches", "covered_payments", "event_observation_cache", "mirror_waiting", "resolved_events", "source_ledger_index",
