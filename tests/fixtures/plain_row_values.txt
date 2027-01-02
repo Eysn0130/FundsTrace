@@ -26,3 +26,4 @@ unit_boundaries unit_issue unit_names unit_rows unit_speech unit_words unread_un
 verified_reference voucher_reference wider_below wider_rows withdrawal_conflicts words_beside workbook_money_issues wrapped_currency yen_forced
 yen_signed yuan_said
 line_of_currency
+keeps_rows seen_clocks
