@@ -3942,7 +3942,8 @@ def _mentioned_beside(facts, paired, ledgers, *, check_steps, idle=()):
             way = ledgers.way(fact)
             if (fact.get("uncertain_word") or fact.get("offset")) and way:
                 # -300.00 出 冲帐 takes 300.00 出 back: the balance tells it, else its minus.
-                way = ledgers.reversal_movement(fact) or (_turned(way) if fact["sign"] == "-" and fact["flag"] and not fact["held"] else way)
+                if fact["sign"] == "-" and fact["flag"] and not fact["held"]:
+                    way = ledgers.reversal_movement(fact) or _turned(way)
             if not way:
                 continue
             if fact.get("uncertain_word") or fact.get("offset"):
