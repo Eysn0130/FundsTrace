@@ -33,7 +33,7 @@ def key(details):
         return None
     role = cells[0]["role"]
     if role == "damaged":
-        return ["damaged", *(cell["raw"] for cell in cells)]
+        return ["damaged"]   # Nothing an answer says differs from one cut number to the next: a file with many asks once.
     if role != "party":
         return [role, *(cell["column"] for cell in cells)]
     if asked["reason"] == table_amount_sign.PARTY_REASON:

@@ -73,11 +73,11 @@ def test_a_cell_that_does_not_fit_the_answer_can_be_closed(client, database, mak
 
 
 def test_a_damaged_number_is_closed_as_it_counts(client, database, make_case):
-    raw = as_csv(table(["对方账号"], [["6.20099E+18"], [B], ["6.20099E+18"]]))
+    raw = as_csv(table(["对方账号"], [["6.20099E+18"], [B], ["6.21077E+18"]]))
     case, result = _case(client, database, make_case, "SYN damaged", raw)
     before = _booked(database, case)
     [asked] = _listed(client, case)
-    assert (asked["candidates"], asked["source_row"]) == (["as_counted"], 2)
+    assert (asked["candidates"], asked["source_row"], asked["count"]) == (["as_counted"], 2, 2)   # However many numbers are cut.
     assert read(client, f"/api/v1/cases/{case}/stats")["table_questions"] == {"waiting": 1, "answered": 0}
     src = respond(client, database, case, result["source_id"], "table.csv", 2, "as_counted", field="party_number")
     assert _booked(database, case) == before
