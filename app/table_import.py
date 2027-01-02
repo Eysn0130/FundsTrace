@@ -9084,6 +9084,53 @@ _LIKE_A_TELLING_WORD = re.compile(r"^(?:[0-9A-Za-z]{1,3}|[A-Za-z]+|0[0-9A-Za-z]*
 _NEAR_RECORDS = 8
 
 
+def _headed_regions(rows, start, profile):
+    """[(header, end, its candidates)] of a table in which another header may stand; all 0-based."""
+    regions, region, candidates = [], start, _boundary_candidates(rows[start], profile)
+    header = [cell.strip() for cell in rows[start]]
+    for index in range(start + 1, len(rows)):
+        if (cells := [cell.strip() for cell in rows[index]]) != header and len(cells) > 1 and _later_header(rows[index], candidates, profile):
+            regions.append((region, index, candidates))
+            region, header, candidates = index, cells, _boundary_candidates(rows[index], profile)
+    return [*regions, (region, len(rows), candidates)]
+
+
+def _cells_out_of_place(rows, start, short, profile):
+    """{1-based row: (heading, cell)} of the records ``short`` that write a cell as no record of full width writes its column:
+    a name under 对方账号, an account under 摘要, a flag or a currency nobody else writes. A cell before it is missing."""
+    found, short = {}, sorted(short)
+    if not short or start >= len(rows):
+        return found
+
+    def written(cell, account):
+        kind = _cell_kind(cell)
+        return ("number" if account and len(re.findall("[0-9]", cell)) >= 4 and kind in {"text", "number"} else
+                "money" if kind in {"decimal", "digits"} else kind)
+    for region, end, candidates in _headed_regions(rows, start, profile):
+        inside = [number for number in short if region + 1 < number <= end and len(rows[number - 1]) < len(rows[region])]
+        if not inside:
+            continue
+        def columns(*fields):
+            return {item["index"] for field in fields for item in candidates.get(field, ()) if "index" in item}
+        accounts = columns("self_account", "self_card", "counter_account", "counter_card", "payer_account", "payee_account")
+        words = columns("self_account", "self_card", "direction", "currency")
+        mapped = sorted(columns(*candidates))
+        seen = defaultdict(set)
+        for row in rows[region + 1:end]:
+            if len(row) >= len(rows[region]) and row[:len(rows[region])] != rows[region]:
+                for column in mapped:
+                    if (cell := row[column].strip()) and not _no_entry(cell):
+                        seen[column].add(cell if column in words else written(cell, column in accounts))
+        for number in inside:
+            row = rows[number - 1]
+            for column in mapped:
+                if column < len(row) and (cell := row[column].strip()) and not _no_entry(cell) and seen[column] and (
+                        cell if column in words else written(cell, column in accounts)) not in seen[column]:
+                    found[number] = rows[region][column].strip(), cell[:40]
+                    break
+    return found
+
+
 def _short_records(rows, start, skipped, last, profile):
     """{1-based row: (cells lost, accounts not taken, doubts)} of the records before ``last`` that lost only blank cells at
     their end; each is made whole. The others stay as they are, and are held.
@@ -9091,15 +9138,8 @@ def _short_records(rows, start, skipped, last, profile):
     Wherever such a record stands it is judged as the last one is (_cut_tail), by the records next to it, and by one
     record of the table for each way in which a column is written, so that a cell any record writes is never taken for
     a blank one. A record with none above it is judged by those below, nearest last."""
-    regions, region, candidates = [], start, _boundary_candidates(rows[start], profile)
-    header = [cell.strip() for cell in rows[start]]
-    for index in range(start + 1, len(rows)):
-        if (cells := [cell.strip() for cell in rows[index]]) != header and len(cells) > 1 and _later_header(rows[index], candidates, profile):
-            regions.append((region, index, candidates))
-            region, header, candidates = index, cells, _boundary_candidates(rows[index], profile)
-    regions.append((region, len(rows), candidates))
     found = {}
-    for region, end, candidates in regions:
+    for region, end, candidates in _headed_regions(rows, start, profile):
         width = len(rows[region])
         short = [index for index in range(region + 1, min(end, last - 1)) if index + 1 not in skipped
                  and 1 < len(rows[index]) < width and any(cell.strip() for cell in rows[index])]
@@ -9561,6 +9601,10 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
         trimmed_cells.update(chosen_trimmed)
     if misaligned_rows is not None and chosen_misaligned:
         misaligned_rows.update(_physical_lines(text, choice[1], chosen_misaligned))
+        if table_structure_reading.listed_notes():
+            head, _, _ = _locate_header(choice[0], profile)
+            for number, odd in (_cells_out_of_place(choice[0], head, chosen_misaligned, profile) if head is not None else {}).items():
+                misaligned_rows[number]["odd"] = odd
     if cut_tail is not None:
         cut_tail.update(chosen_cut)
     return choice
@@ -12466,9 +12510,10 @@ def _short_row_asks(row, headers, profile):
             and profile not in {*CSV_DIRECT_ORIGINAL_PROFILES, *CSV_TAIL_COMPLETE_ROW_PROFILES, *CSV_TAIL_FINANCIAL_PROFILES})
 
 
-def _short_row_question(row, headers, candidates, movement_units, header, index):
-    """The details that ask whether a short record counts, with the amount it then counts with: the one its cells give as they
-    stand, from left to right. {} where they give no time or no amount, so that nothing could be booked."""
+def _short_row_question(row, headers, candidates, movement_units, header, index, odd=None):
+    """The details that ask whether a short record counts, with all it would then be booked with: what its cells give as they
+    stand, from left to right. {} where they give no time or no amount, so that nothing could be booked. ``odd``: (heading,
+    cell) that no other record of the table writes so; it shows a cell missing before it, and nothing is offered."""
     from . import table_movement_units
     whole = [*row, *[""] * (len(headers) - len(row))]
     found, problem, _ = table_movement_units.apply(movement_units, header, index, whole, candidates)
@@ -12476,9 +12521,22 @@ def _short_row_question(row, headers, candidates, movement_units, header, index)
     time = next((text for item in candidates.get("trade_time", ()) if _time(text := _text(_value(whole, item))) is not None), None)
     if time is None or not facts or not (stated := json.loads(facts))["amount"] or not Decimal(stated["amount"]):
         return {}
+    short = f"本行有 {len(row)} 格，表头有 {len(headers)} 格，"
+    if odd:
+        return {"reason": f"{short}「{odd[0]}」下写着「{odd[1]}」，与这一列其他各行的写法不符，看得出它前面漏了一格；"
+                          "不能按现有各格计入，原文可查，待核后办理。"}
+
+    def cell(*fields):
+        return next((text for field in fields for item in found.get(field, ()) if (text := _text(_value(whole, item)))), "")[:60] or "缺"
+    sides = _movement(whole, found)[1]
     currency = stated["currency"] if stated["currency"] not in {None, "", "CNY"} else "元（人民币）"
-    reason = (f"本行有 {len(row)} 格，表头有 {len(headers)} 格，看不出少的是行尾的空格，还是中间漏了一格。照现有各格从左往右对，"
-              f"本行是 {time} 的 {Decimal(stated['amount']):.2f} {currency}。请核对原件：对得上选计入，就按这个金额计；对不上选不计入。")
+    says = [time, {"in": "收入 ", "out": "支出 "}.get(next(iter(sides)) if len(sides) == 1 else "", "收付看不出（计入后按本表的读法定，定不了再问），金额 ")
+            + f"{Decimal(stated['amount']):.2f} {currency}"]
+    says += [f"{name} {cell(*fields)}" for name, fields in (
+        ("余额", ("balance",)), ("付款账号", ("payer_account",)), ("收款账号", ("payee_account",)), ("对方账号", ("counter_account", "counter_card")),
+        ("对方户名", ("counter_name",)), ("摘要", ("summary",))) if any(found.get(field) for field in fields)]
+    reason = (f"{short}看不出少的是行尾的空格，还是中间漏了一格。照现有各格从左往右对，本行是：{'，'.join(says)}。"
+              "请核对原件：各项都对得上选计入，就按这些内容计；有一项对不上选不计入。")
     return {"reason": reason, table_amount_sign.OPEN_ROW: _with_party(facts, whole, found),
             table_amount_sign.QUESTION: table_amount_sign.question({"counted", "not_counted"}, _question_cells(whole, found), reason, field="status")}
 
@@ -21880,6 +21938,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             lost_cells, untaken, doubts = sheet.get("cut_tail", {}).get(index, (None, {}, ())) if structure else (None, {}, ())
             short_told = (_row_count(sheet["path"], index) if structure and not lost_cells and header_no is not None and index > header_no + 1
                           and _short_row_asks(row, headers, profile) else None)
+            if short_told == "counted" and table_amount_sign.QUESTION not in _short_row_question(
+                    row, headers, candidates, movement_units, document["header_rows"][-1], index, misaligned_rows.get(index, {}).get("odd")):
+                short_told = None
             if short_told == "counted":
                 # The user vouches that it lacks only blank cells at its end: read as any other record of the table.
                 lost_cells, untaken, doubts = len(headers) - len(row), {}, ()
@@ -22223,7 +22284,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             {"cells": len(row), "columns": len(headers)}, sort_keys=True, separators=(",", ":"))
                     if (structure and _short_row_asks(row, headers, profile) and not region_error and index not in wider_rows
                             and sheet["path"] not in workbook_money_issues and not (scales is not None and scales.claim)):
-                        if asked := _short_row_question(row, headers, candidates, movement_units, document["header_rows"][-1], index):
+                        if asked := _short_row_question(row, headers, candidates, movement_units, document["header_rows"][-1], index,
+                                                          misaligned_rows.get(index, {}).get("odd")):
                             details.update(asked)
                             if short_told == "not_counted":
                                 disposition, reason = "non_transaction", table_status.LEFT_OUT
