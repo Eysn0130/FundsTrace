@@ -173,7 +173,11 @@ from .table_import import _ISO_CURRENCIES
 # around them (mirror_whole_stretch).
 # v100: a question of two rows that do not name each other's book says so, and those alike of two books stand on one card
 # (mirror_couple_card).
-POLICY = "ledger-mirror-pairs-v100"
+# v101: two rows of one second and one card are each other's where every further account of the card has a whole book without such a
+# row (mirror_cards._one_second). In both_books: a number speaks of a return only where it is the operation's own, the name of another
+# book's holder only where this book's is known, a firm written for a person the account table names does not, and a receipt before its
+# payment is read as of a late clock where three such pairs on three days stand alike.
+POLICY = "ledger-mirror-pairs-v101"
 # The claim of a model answer that a number is one of a book's, which several pairs are decided by at once.
 NUMBER_CLAIM = "NUMBER-SAME"
 TOLERANCE = timedelta(seconds=120)
@@ -4917,6 +4921,7 @@ class _Classes:
         self.retired = set()
         self.lonely = set()  # the records that wait though only amounts and times bring their two books together (mirror_couples)
         self.neither = set()  # the pairs of two books of which neither row names the other's (mirror_couples)
+        self.strangers = set()  # the pairs one row of which writes another person's name than the account table gives (mirror_whole_stretch)
         self.coupled = set()  # the records that wait for what their two books may have between them (mirror_couples)
         self.left_out = set()  # (payment, receipt) of _left_out: no relation ties them, so they are asked about by themselves
         self.kept = same_side_representatives(case_id)
@@ -5696,6 +5701,8 @@ def rebuild(case_id):
             group["score"] = 50
         if group["verdict"] is None and len(group["members"]) == 2 and frozenset(map(classes.rep, group["members"])) in classes.neither:
             group["facts"]["neither_named"] = True  # asked about with those like it (mirror_couple_card)
+        elif group["verdict"] is None and len(group["members"]) == 2 and frozenset(map(classes.rep, group["members"])) in classes.strangers:
+            group["facts"]["other_person"] = True  # so are these
         if balance_conflicts.intersection(group["members"]):
             group["facts"]["reciprocal_balance_gaps"] = True
             group["score"] = 50
@@ -6243,8 +6250,9 @@ def _checked(case_id, group, named, verdict, actor, scope, model_proof, together
         oriented_all = oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
         # Where the tables tie the card to this account as well, the answer reads this one record (mirror_cards).
         tied = {(row["flow_id"], row["peer_id"]) for row in db.q_raw(
-            """select flow_id,peer_id from mirror_card_doubts where case_id=?
-               union select payer_id,payee_id from mirror_chances where case_id=?""", [case_id, case_id])}
+            "select flow_id,peer_id from mirror_card_doubts where case_id=?", [case_id])}
+        # And so does a pair answered from the list of those nobody is asked about (mirror_possible).
+        tied |= {*oriented} if facts.get("by_chance") else set()
         # So it does where a later record only asks for the answer again.
         oriented = [] if facts.get("answer_contradicted") else [pair for pair in oriented if not tied & {pair, pair[::-1]}]
         if facts.get("answer_contradicted") and mirror_cards.refused(case_id, oriented_all):
@@ -6600,7 +6608,8 @@ def rule_pairs(case_id, flow_ids):
     named = sorted({int(value) for value in flow_ids})
     if not named:
         return {}
-    found = db.q_raw("""select p.flow_id,p.peer_id,p.rule,f.trade_no,o.trade_no peer_trade_no,
+    found = db.q_raw("""select p.flow_id,p.peer_id,p.rule,f.trade_no,o.trade_no peer_trade_no,f.payer_account=f.self_account paying,
+            epoch(coalesce(f.trade_time_utc,f.trade_time))-epoch(coalesce(o.trade_time_utc,o.trade_time)) ahead,
             p.rule='serial' and exists(select 1 from mirror_card_ends e where e.case_id=p.case_id and e.flow_id in (p.flow_id,p.peer_id)) blank_end
         from mirror_pairs p join flows f on f.case_id=p.case_id and f.id=p.flow_id
         join flows o on o.case_id=p.case_id and o.id=p.peer_id
@@ -6618,6 +6627,10 @@ def rule_pairs(case_id, flow_ids):
              and _plain_serial(row) == (row["peer_trade_no"] or "").strip()]
     serial_pairs = {tuple(sorted((row["flow_id"], row["peer_id"]))) for row in timed}
     card_proofs = _card_proofs(case_id, serial_pairs)
+    joined = {(row["flow_id"], row["peer_id"])[::1 if row["paying"] else -1] for row in found if row["rule"] == "both_books"}
+    if joined:
+        from . import mirror_whole_stretch
+        differing = mirror_whole_stretch.differing_names(case_id, sorted(joined))
     for row in found:
         serial = _plain_serial(row)
         same_serial = serial is not None and serial == (row["peer_trade_no"] or "").strip()
@@ -6638,6 +6651,12 @@ def rule_pairs(case_id, flow_ids):
             basis += "，一本账写明另一本账的账号，两分钟内一付一收；被写明的那本账余额连续、没有缺行，前后 15 天同额同向只有这一笔可能是它"
         elif row["rule"] == "both_books":
             basis += "，至少一本账写明另一本账，两分钟内一付一收；前后 10 分钟两本账的余额都连续、没有缺行，同额只有这一对可能对上"
+            ahead = row["ahead"] if row["paying"] else -row["ahead"]
+            if ahead > AHEAD.total_seconds():
+                basis += (f"；收款那本账写的时刻反而早 {int(ahead)} 秒，这两本账同向的这类对应至少有三天，相差的秒数彼此不超过 {mirror_whole_stretch.LATE_SPREAD} 秒，"
+                          "是两本账的时钟不一致")
+            if names := differing.get(row["flow_id"] if row["paying"] else row["peer_id"]):
+                basis += f"；对方户名写的是「{names[0]}」，账户资料表登记的是「{names[1]}」，一个是单位一个是个人，不作反证"
         elif row["rule"] == "serial":
             ends = "其中有一行没写对方账号" if row["blank_end"] else "各写明对方账号"
             basis += f"，两本账所记的流水号、时刻、金额都相同，{ends}，本案没有别的流水用这个号码，据此"

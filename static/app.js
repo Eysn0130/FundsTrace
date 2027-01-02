@@ -8103,7 +8103,8 @@ function mirrorCoupleMarkup(group, left = new Set()) {
       ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : ''}</span>`;
   const items = couple.items.map(item => `<li class="sg-pair"><label class="sg-couple-pair"><input type="checkbox"${left.has(item.group_key) ? '' : ' checked'} data-couple-pick="${esc(item.group_key)}"
     data-group="${key}" data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}"><span>${record('付', item.payer)}${record('收', item.payee)}</span></label></li>`).join('');
-  const count = couple.items.length, reason = couple.moment ? '大概率为同一笔 · 同一时刻、同一金额' : '相隔不超过两分钟、同一金额';
+  const count = couple.items.length, near = couple.moment ? '同一时刻、同一金额' : '相隔不超过两分钟、同一金额',
+    reason = couple.other_person ? `${near}，但户名写的是另一个人，可能由别人代付` : couple.moment ? `大概率为同一笔 · ${near}` : near;
   const answer = (verdict, label) => `<button type="button" class="btn small" data-couple-verdict="${verdict}" data-group="${key}">${label}</button>`;
   return `<div class="sg-pairs sg-couple" role="group" aria-label="两本账之间同类待认定"><p class="sg-pairs-head">这两本账之间同类待认定 ${fmtCount(couple.total)} 笔${
     couple.total > count ? ` · 先列 ${fmtCount(count)} 笔` : ''} · ${reason}</p>

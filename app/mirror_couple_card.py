@@ -20,11 +20,11 @@ def _kind(facts):
     """What the question rests on, or None where it is none of these."""
     pairs = facts.get("pairs") or [{}]
     gap = pairs[0].get("gap_seconds")
-    if (not facts.get("neither_named") or len(pairs) != 1 or gap is None or gap > mirror_pairs.TOLERANCE.total_seconds()
+    if (not (facts.get("neither_named") or facts.get("other_person")) or len(pairs) != 1 or gap is None or gap > mirror_pairs.TOLERANCE.total_seconds()
             or any(facts.get(name) for name in ("lead", "rule", "dormant", "reference_conflict", "order_conflict", "serial_conflict",
                                                 "reciprocal_balance_gaps", "ambiguous_accounts", "answer_contradicted", "met"))):
         return None
-    return "moment" if gap <= mirror_couples.AT_ONCE else "minutes", facts.get("unnamed"), bool(facts.get("same_serial"))
+    return "moment" if gap <= mirror_couples.AT_ONCE else "minutes", facts.get("unnamed"), bool(facts.get("same_serial")), bool(facts.get("other_person"))
 
 
 def _alike(case_id, group_key):
@@ -49,7 +49,7 @@ def _alike(case_id, group_key):
 
 def card(case_id, group_key):
     """The card this question stands on with others, or None where it stands alone: {total, moment: whether all
-    stand at one moment, items: [{group_key, payer, payee}]}."""
+    stand at one moment, other_person: whether one row of each writes another person's name than the account table gives, items: [{group_key, payer, payee}]}."""
     found, kind = _alike(case_id, group_key)
     if len(found) < 2:
         return None
@@ -58,7 +58,7 @@ def card(case_id, group_key):
     rows = {row["id"]: row for row in db.q_raw(f"""select id,trade_time,amount,currency,summary,trade_no,balance from {db.case_flows(case_id)}
         where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(ids)])}
     sources = mirror_pairs._pair_sources(case_id, ids)
-    return {"total": len(found), "moment": kind[0] == "moment", "items": [
+    return {"total": len(found), "moment": kind[0] == "moment", "other_person": kind[3], "items": [
         {"group_key": key, "payer": mirror_pairs._pair_row(rows[payer], sources.get(payer)), "payee": mirror_pairs._pair_row(rows[payee], sources.get(payee))}
         for key, payer, payee in shown if payer in rows and payee in rows]}
 
