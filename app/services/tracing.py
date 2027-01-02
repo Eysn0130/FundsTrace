@@ -2157,7 +2157,7 @@ def number_ties(case_id, batch_id):
 
 def _told_by_payments(case_id, requests, changed):
     """{(canvas, anchor)} of the destination steps that a return disputes, or would but for another payment of the account."""
-    own = {item["own"] for item in changed} - {None, ""}
+    own = {item.get("own") for item in changed} - {None, ""}
     steps = [(request, account, set(json.loads(request["drawn_ids"]))) for request, _, account in requests
              if request["direction"] == "target" and account in own]
     if not steps:
@@ -2166,10 +2166,11 @@ def _told_by_payments(case_id, requests, changed):
         "select canvas_id,anchor_id from trace_pending where case_id=? and direction='target' and reason=?",
         [case_id, ledger_navigation.PAYMENT_RETURNED])}
     drawn = {row["id"]: (row["currency"], Decimal(row["amount"])) for row in db.q_raw(
-        "select id,currency,amount from flows where case_id=? and id in (select unnest(?::bigint[]))",
+        "select id,currency,amount from flows where case_id=? and amount is not null and id in (select unnest(?::bigint[]))",
         [case_id, sorted(set().union(*(ids for _, _, ids in steps)))])}
+    returns = {account: ledger_navigation.returns_told_by_payments(case_id, account) for account in {account for _, account, ids in steps if ids}}
     return {key for request, account, ids in steps if (key := (request["canvas_id"], request["anchor_id"])) in waiting
-            or {drawn[flow] for flow in ids if flow in drawn} & ledger_navigation.returns_told_by_payments(case_id, account)}
+            or any(drawn.get(flow) in returns[account] for flow in ids)}
 
 
 def _reachable(case_id, requests, changed, gone):
