@@ -1085,7 +1085,8 @@ def statement_titles(cells):
         elif any(marker in compact for marker in CARD_MARKERS):
             # Preserve deposit and loan evidence without calling a payment
             # from that account an action on a credit statement.
-            if held := _HELD_TABLE.search(title):
+            # What follows 还款 or 代扣 names the account that pays, not this one.
+            if held := _HELD_TABLE.search(_PAID_BY.sub("", title)):
                 found.append(held[0])
             elif "贷款" in title:
                 found.append("贷款")

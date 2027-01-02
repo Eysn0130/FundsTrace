@@ -172,9 +172,19 @@ def as_prior_format(members, version):
     base format. A real package of that format never carried number cells or decisions, nor the source
     readings of format 10."""
     import json
-    from app import case_packages
+    import tempfile
+    from pathlib import Path
+    from app import case_packages, duckdb_engine
     from package_formats import without_readings
     without_readings(members)
+    # Nor did its rows name the book they stand in for the pairing of reversals.
+    with tempfile.TemporaryDirectory() as directory:
+        source, target = Path(directory) / "in.parquet", Path(directory) / "out.parquet"
+        source.write_bytes(members["import_records.parquet"])
+        with duckdb_engine.connect() as con:
+            con.execute(f"""copy (select * replace (json_merge_patch(details_json,'{{"reversal_book":null}}')::varchar as details_json)
+                from read_parquet('{source}')) to '{target}' (format parquet)""")
+        members["import_records.parquet"] = target.read_bytes()
     for table in (*case_packages.MIRROR_PKG_COLS, *case_packages.SAME_SIDE_PKG_COLS, *case_packages.UNNAMED_PKG_COLS):
         members.pop(f"{table}.parquet", None)
     meta = json.loads(members["meta.json"])

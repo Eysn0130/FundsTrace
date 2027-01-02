@@ -809,7 +809,7 @@ def test_one_purchase_and_one_repayment_say_nothing_beside_other_postings(client
 @pytest.mark.parametrize("title,beside,read", [
     ("个人信用贷款账户明细（每月20日自动扣款）", "签约账户类型：活期", False),
     ("信用贷款账户明细 约定代扣", "借记卡号：SYN-9", False), ("以下贷款账户每月自动扣款", "储蓄卡号：SYN-9", False),
-    ("个人信用贷款账户明细（每月20日自动扣款）", "", True), ("个人信用贷款还款明细", "储蓄卡号：SYN-9", True),
+    ("个人信用贷款账户明细（每月20日自动扣款）", "", True), ("个人信用贷款还款明细", "储蓄卡号：SYN-9", False),  # A line of its own names a savings card: docs/automatic-import.md, 算分不清.
     ("代扣贷款账户明细", "储蓄卡号：SYN-9", False), ("关联贷款账户明细", "储蓄卡号：SYN-9", False),
     ("约定利率贷款账户明细", "储蓄卡号：SYN-9", False), ("自动扣款个人贷款明细", "储蓄卡号：SYN-9", False),
     ("个人信用贷款还款明细 储蓄卡号：SYN-9", "", True),
