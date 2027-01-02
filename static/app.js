@@ -748,16 +748,14 @@ async function refreshStats() {
   updateHeader();
 }
 // Every other page keeps what it read until the case changes. An answer on the canvas, a withdrawal or a decision made
-// in the background all show as a later revision here. ``announced``: invalidateCaseData() has already said so.
+// in the background all show as a later revision here. An import has announced itself already, but not at which
+// revision the pages read after it: they are told again.
 function noteDataRevision(revision) {
   if (!revision) return;
-  const seen = state.dataRevision, announced = state.dataRevisionAnnounced;
+  const seen = state.dataRevision;
   state.dataRevision = { caseId: state.caseId, generation: state.caseGeneration, revision };
-  state.dataRevisionAnnounced = false;
-  if (seen && !announced && seen.caseId === state.caseId && seen.generation === state.caseGeneration
-      && seen.revision !== revision) {
+  if (seen && seen.caseId === state.caseId && seen.generation === state.caseGeneration && seen.revision !== revision) {
     window.FundsAppNavigation?.invalidateCaseData?.();
-    state.dataRevisionAnnounced = false;
   }
 }
 function updateHeader() {

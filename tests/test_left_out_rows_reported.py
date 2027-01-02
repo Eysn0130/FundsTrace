@@ -7,6 +7,8 @@ import io
 import openpyxl
 import pytest
 
+import test_reversal_active_support as active_support
+import test_shared_reversal_support as shared_support
 from test_cross_source_support import register, withdraw
 
 HEAD = "交易时间,本方账号,对方账号,对方户名,借贷标志,交易金额,余额,币种,交易流水号,摘要,交易是否成功"
@@ -58,3 +60,29 @@ def test_a_pair_of_two_files_is_reported_while_it_stands(client, make_case, paid
     withdraw(client, case, sources["back.csv"])
     assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 2
     assert reported(client, case) == (0, 0, 0)
+
+
+def test_a_second_upload_that_is_withdrawn_leaves_the_pair_reported(client, make_case):
+    case = make_case("SYN left out, uploaded twice")
+    register(client, case, ("paid.csv", table(FIRST, PAID)))
+    register(client, case, ("back.csv", table(BACK, LAST)))
+    withdraw(client, case, register(client, case, ("paid.csv", table(FIRST, PAID))))
+    assert reported(client, case) == (2, 0, 2)
+
+
+def test_a_pair_another_file_opens_again_is_not_reported(client, make_case):
+    case, rows = make_case("SYN pair opened again"), shared_support.ledger()
+    shared_support.upload(client, case, rows, "SR")
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["import_coverage"]["cancelled_records"] == 2
+    shared_support.upload(client, case, rows, "PR")
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 3
+    assert reported(client, case) == (0, 0, 0)
+
+
+def test_a_reversal_that_names_a_payment_of_another_file_reports_that_pair(client, make_case):
+    case, rows = make_case("SYN pair given to another payment"), active_support.entries(numbered=True)
+    rows["S"][0], rows["R"][8] = "2026-08-12 09:10:01", rows["P"][8]
+    active_support.upload(client, case, rows, "SR")
+    active_support.upload(client, case, rows, "P")
+    assert client.get(f"/api/v1/cases/{case}/stats").json()["flows"] == 1
+    assert reported(client, case)[0] == 2

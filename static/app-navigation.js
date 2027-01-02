@@ -569,7 +569,7 @@
   });
   function invalidateCaseData() {
     resetTrialLedgerLookup(false);
-    revision++; state.dataRevisionAnnounced = true;
+    revision++;
     const change = {type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration};
     // The canvas import dialog lives in this document, outside the iframe bridge.
     window.dispatchEvent(new CustomEvent('funds:case-data-changed', { detail: change }));

@@ -3670,7 +3670,7 @@ def _corroboration_text(funds):
     ranges = "；".join(f"{item['currency'] or '币种待定'} " + (item["lower"] if item["lower"] == item["upper"] else f"{item['lower']} 至 {item['upper'] or '未确定'}")
                       for item in funds["totals"])
     return (f"原始记录能互相证明为同一事件的有 {funds['confirmed_event_count']} 笔，其余 {funds['unresolved_observation_count']} 条只凭来源记录计入。"
-            f"只按互证的事件计，金额为 {ranges or '0.00'}；这是另一种证据范围，不改变上面的已确认与待认定。")
+            f"金额下限只含互证的事件，上限把其余记录各当作一笔：{ranges or '0.00'}。这是另一种证据范围，不改变上面的已确认与待认定。")
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -3830,7 +3830,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("分析修订", snapshot["analysis_revision"]),
                 ("金额含义", "有效交易按已确认事件计一次；来源记账保留原值和标注方向，不直接相加认定资金总额。零额贡献为零；只有完整抵销依据才认定已匹配抵销。客观余额差不是跨账户资金流量或本金。"),
                 ("事件统计范围", "当前画布选择中的有效交易进入资金统计；来源记账另列，原始账簿观察完整保留各自金额和余额。"),
-                ("已确认与待认定", _certainty_text(snapshot["certainty"], [item["currency"] for item in snapshot["transactions"]])),
+                ("已确认与待认定", _certainty_text(snapshot["certainty"], [*(item["currency"] for item in snapshot["transactions"]), *waiting])),
                 ("两侧互证范围", _corroboration_text(snapshot["funds"])),
                 ("事件证据", f"已关联事件 {events['confirmed_events']} 个，涉及原记录 {events['confirmed_entries']} 条；互相矛盾 {events['conflict_entries']} 条。" if events
                  else "无可确认事件作用域"),

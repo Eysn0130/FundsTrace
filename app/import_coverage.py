@@ -132,8 +132,10 @@ _SHEET = r"regexp_matches(m.member_path,'(^|/)worksheets/[0-9]{4}$')"
 
 
 # Why a row that is a statement's own is no payment to count. ``cancelled`` stays what a cancellation proof wrote.
-_LEFT_OUT = f"""case when r.disposition='non_transaction' and r.reason_code='{table_amount_sign.PAIRED}'
-                  or x.record_no is not null and r.disposition in ('imported','duplicate') then 'taken_back'
+# The pair one file showed may have been opened again by another file: its rows then count as any.
+_PAIRED = f"r.disposition='non_transaction' and r.reason_code='{table_amount_sign.PAIRED}'"
+_LEFT_OUT = f"""case when x.record_no is not null and r.disposition in ('imported','duplicate') then 'taken_back'
+                when {_PAIRED} then case when again.record_no is null then 'taken_back' else 'imported' end
                 when r.disposition='non_transaction' and r.reason_code='failed_transaction' then 'failed'
                 when r.disposition='non_transaction' and r.reason_code in ('{table_status.LIMIT_CHANGE}','{table_status.INSTRUCTION}') then 'non_monetary'
                 else r.disposition end"""
@@ -426,8 +428,13 @@ def import_coverage(case_id, *, known_excluded=None):
                 json_extract_string(try_cast(r.details_json as json),'$.validation_basis') validation_basis
               from import_records r semi join sources s on s.source_id=r.source_id
               where r.case_id=? and r.disposition='unresolved'
+            ), opened_again as materialized (
+              select distinct r.source_id,r.record_no from import_records r join flow_sources f
+                on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+              semi join source_effective_flows e on e.case_id=f.case_id and e.id=f.flow_id
+              where r.case_id=? and {_PAIRED}
             ), source_classifications as (
-              select p.place,r.source_row,r.record_no,r.source_id,{_LEFT_OUT} disposition,s.standing,
+              select p.place,r.source_row,r.record_no,r.source_id,{_LEFT_OUT} disposition,s.standing,x.record_no is not null paired,
                 {_unread('r', 'p.attachment')} as unread,
                 case when s.parser_version in ('funds-trace-bank-feedback-v1',
                                                   'funds-trace-bank-feedback-v2',
@@ -451,9 +458,10 @@ def import_coverage(case_id, *, known_excluded=None):
               join places p on p.source_id=r.source_id and p.member_path=r.member_path
               left join unresolved u on u.source_id=r.source_id and u.record_no=r.record_no
               left join case_reversals x on x.case_id=r.case_id and x.source_id=r.source_id and x.record_no=r.record_no and x.paired
+              left join opened_again again on again.source_id=r.source_id and again.record_no=r.record_no
               where r.case_id=?
             ), classified as (
-              select r.place,r.source_row,r.record_no,r.standing,r.unread,
+              select r.place,r.source_row,r.record_no,r.standing,r.unread,r.paired,
                 case when n.record_no is not null then 'resolved_cancellation' else r.disposition end disposition,
                 case when r.direct_conflict=1 or r.header_conflict=1 and h.record_no is null
                           or c.source_row is not null then 1 else 0 end row_conflict
@@ -462,7 +470,8 @@ def import_coverage(case_id, *, known_excluded=None):
               left join resolved h on h.source_id=r.source_id and h.record_no=r.record_no
               left join a02_resolved_negative n on n.case_id=? and n.source_id=r.source_id and n.record_no=r.record_no
             ), assessed as (
-              select max(row_conflict) identity_conflict,arg_min(disposition,(standing,record_no)) disposition,min(standing) standing,
+              select max(row_conflict) identity_conflict,-- The pair of a source that stands decides, also beside a later upload of the row that was withdrawn.
+                case when bool_or(paired) then 'taken_back' else arg_min(disposition,(standing,record_no)) end disposition,min(standing) standing,
                 place,arg_min(unread,(standing,record_no)) unread
               from classified group by place,source_row
             ), evaluations as (
@@ -487,7 +496,7 @@ def import_coverage(case_id, *, known_excluded=None):
                    ? excluded_flows
             from evaluations
         """, [case_id] + [value for key in conflicts for value in key] + [value for key in resolution_pairs for value in key]
-              + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, table_import.ROLE_CONFLICT_BASIS,
+              + [case_id, table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, case_id, table_import.ROLE_CONFLICT_BASIS,
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
               table_import.FINANCIAL_CONFLICT_BASIS, case_id, case_id, case_id, excluded])[0]
     from . import source_ledger

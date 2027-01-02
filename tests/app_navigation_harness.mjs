@@ -1044,7 +1044,7 @@ test('the early script keeps the last rail page clicked, hands it over once and 
   assert.equal(listeners.has('click'), false); assert.equal(window.FundsEarlyNavigation.take(), null);
 });
 
-test('an answer on the canvas makes the analysis read the case again, once', async () => {
+test('an answer on the canvas makes the analysis read the case again', async () => {
   const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
   const cut = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
   const h = harness(), c = h.sandbox, state = h.state;
@@ -1073,11 +1073,18 @@ test('an answer on the canvas makes the analysis read the case again, once', asy
   assert.equal(told('analysis'), 1, 'the same data is not announced again');
   await answered('r1');
   assert.equal(told('analysis'), 2, 'taking the answer back counts as well');
-  // An import or a withdrawal says so itself before the canvas is read again.
+  // An import says so itself, before the canvas is read again at a revision the pages may not have seen.
   h.freshRead(() => answered('r3'));
   await h.navigation.dataChanged();
-  assert.equal(told('analysis'), 3);
+  assert.equal(told('analysis'), 4);
+  await c.refreshStats();
+  assert.equal(told('analysis'), 4);
+  // Announced while the canvas was not shown, then changed once more before it is read.
+  h.navigation.invalidateCaseData();
+  assert.equal(told('analysis'), 5);
+  await answered('r5');
+  assert.equal(told('analysis'), 6);
   state.caseId = 2; state.caseGeneration++;
   await answered('r4');
-  assert.equal(told('analysis'), 3, 'another case is opened, not changed');
+  assert.equal(told('analysis'), 6, 'another case is opened, not changed');
 });
