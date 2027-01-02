@@ -1209,7 +1209,7 @@ def _decorate_terminals(case_id, nodes, source, params, dots=None, traced=(), wa
 
 
 def _decorate_open_rows(case_id, nodes):
-    """The rows of an account's own book that count nowhere because their direction is open: one line on its node."""
+    """The rows of an account's own book that count nowhere because their direction, or whether they count, is open: one line on its node."""
     from . import source_ledger
     waiting = defaultdict(list)
     for row in source_ledger.open_rows(case_id):
@@ -1424,6 +1424,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None, figures_only=
     questions = source_ledger.open_questions(case_id, tracked)
     asked = {item["flow_id"] for item in questions}
     marked = asked - {item["flow_id"] for item in questions if "marked" not in item}
+    # So are those the question of another row of their table decides.
+    asked |= source_ledger.following(case_id).intersection(map(str, tracked))
     # Every two-ended original ID occurs on exactly one source/target edge.
     # The rollup counts original observations, including members folded into
     # one fact. Only an unrepresented observation can add a terminal subtotal.
@@ -2335,8 +2337,12 @@ def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 
     result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
                                    product=decisions.product_cards(app.state))
     from . import source_ledger
+    from .services import import_answers
     with db.read_lock():
         note = source_ledger.direction_question_note(case_id, flow_id)
+        question = import_answers.question_of(case_id, flow_id)
+    if question:
+        result["question"] = question
     if note:
         # The yellow dot of an undecided direction opens this explanation.
         result["message"] = note + (" " + result["message"] if result.get("message") else "")

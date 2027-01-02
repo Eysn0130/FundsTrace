@@ -125,6 +125,19 @@ def _current(root):
                        version["head"], version["sequence"], owner.lock)
 
 
+def busy_elsewhere(case):
+    """Whether the library cannot be read now because another case's is being worked on.
+    The page that runs such a task keeps its library until the task ends."""
+    try:
+        owner = owners.get(paths.knowledge_root())
+    except (OSError, ValueError):
+        return False
+    if owner is None or not owner.task.get("busy") or owner.task.get("home_id"):
+        return False
+    other = owner.task.get("case") or owner.active["case"]
+    return bool(other) and str(other["id"]) != str(case)
+
+
 def _snapshot(case, binding=None, *, read=False):
     root = paths.case_root(case)
     try:

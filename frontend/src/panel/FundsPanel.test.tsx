@@ -116,7 +116,7 @@ describe('FundsPanel host isolation', () => {
 
   it('leads from the amounts whose direction is open to their rows, and comes back to the renewed figure', async () => {
     const answers = { ...stats('1'), undecided_groups: [{ currency: 'CNY', count: 1 }], undecided_rows: [{ currency: 'CNY', count: 1, amount: '1270.50' }], answered_rows: 0 };
-    const row = { source_id: 'a'.repeat(32), record_no: 2, member_path: 'table.csv', source_row: 3, filename: '合成.csv', trade_time: '2026-03-02 10:00:00', amount: '1270.50', currency: 'CNY', summary: '转账', note: '原表没有可认定收付方向的依据', direction: null };
+    const row = { source_id: 'a'.repeat(32), record_no: 2, member_path: 'table.csv', source_row: 3, filename: '合成.csv', trade_time: '2026-03-02 10:00:00', amount: '1270.50', currency: 'CNY', summary: '转账', note: '原表没有可认定收付方向的依据', direction: null, party: { account: '', name: '' }, cells: [] };
     const read = vi.fn().mockResolvedValueOnce(answers).mockResolvedValue({ ...answers, undecided_groups: [], undecided_rows: [], answered_rows: 1 });
     const next = 'b'.repeat(32), bound = session('1', 'directions', 0, { stats: read, rowDirections: vi.fn(async () => ({ case_id: '1', page: 1, page_size: 50, total: 1, items: [row] })),
       answerRowDirections: vi.fn(async () => ({ case_id: '1', import_id: next, started: true })), job: vi.fn(async () => ({ case_id: '1', import_id: next, stage: 'done', done: 1, total: 1, message: '', result: null, error: null }) as unknown as ImportJob) });
@@ -127,6 +127,12 @@ describe('FundsPanel host isolation', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: '关闭对话框' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '收付待定 0' })));
+  });
+
+  it('offers the open rows too where every one of them counts meanwhile', async () => {
+    const bound = session('1', 'counted', 0, { stats: vi.fn().mockResolvedValue({ ...stats('1'), undecided_groups: [], counted_rows: 2 }), rowDirections: vi.fn() });
+    render(<FundsPanel host={host(bound.value)} />);
+    await screen.findByRole('button', { name: '收付待定 已计入 2 条' });
   });
 
   it('leads from the files whose currency is open to the answer, and comes back to the renewed count', async () => {

@@ -586,6 +586,11 @@
               }
             ]
           },
+          "counted_rows": {
+            "default": 0,
+            "title": "Counted Rows",
+            "type": "integer"
+          },
           "currency": {
             "anyOf": [
               {
@@ -8702,6 +8707,16 @@
               }
             ]
           },
+          "row_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowStatusChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source_row": {
             "title": "Source Row",
             "type": "integer"
@@ -9984,6 +9999,11 @@
           "upgrade_reverted": {
             "default": false,
             "title": "Upgrade Reverted",
+            "type": "boolean"
+          },
+          "withdrawn": {
+            "default": false,
+            "title": "Withdrawn",
             "type": "boolean"
           }
         },
@@ -13031,6 +13051,25 @@
         "title": "ReviewAssistanceRequest",
         "type": "object"
       },
+      "RowCell": {
+        "additionalProperties": false,
+        "properties": {
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "raw": {
+            "title": "Raw",
+            "type": "string"
+          }
+        },
+        "required": [
+          "heading",
+          "raw"
+        ],
+        "title": "RowCell",
+        "type": "object"
+      },
       "RowDirection": {
         "additionalProperties": false,
         "description": "One original row whose direction its source leaves open, and what the user says; null takes the answer back.",
@@ -13128,6 +13167,33 @@
             ],
             "title": "Amount"
           },
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/RowCell"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "counted_as": {
+            "anyOf": [
+              {
+                "enum": [
+                  "in",
+                  "out"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counted As"
+          },
+          "covers": {
+            "default": 0,
+            "title": "Covers",
+            "type": "integer"
+          },
           "currency": {
             "title": "Currency",
             "type": "string"
@@ -13159,9 +13225,22 @@
             "title": "Note",
             "type": "string"
           },
+          "party": {
+            "$ref": "#/components/schemas/RowParty"
+          },
           "record_no": {
             "title": "Record No",
             "type": "integer"
+          },
+          "row_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RowStatusChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_id": {
             "title": "Source Id",
@@ -13198,14 +13277,16 @@
           "currency",
           "summary",
           "note",
-          "direction"
+          "direction",
+          "party",
+          "cells"
         ],
         "title": "RowDirectionItem",
         "type": "object"
       },
       "RowDirectionPage": {
         "additionalProperties": false,
-        "description": "The rows whose direction their original leaves open, the ones the user answered among them.",
+        "description": "The rows whose direction their original leaves open, or whether they count, the ones given a direction among them.",
         "properties": {
           "case_id": {
             "pattern": "^[1-9][0-9]*$",
@@ -13259,6 +13340,85 @@
           "rows"
         ],
         "title": "RowDirectionsRequest",
+        "type": "object"
+      },
+      "RowParty": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "name"
+        ],
+        "title": "RowParty",
+        "type": "object"
+      },
+      "RowStatusChoice": {
+        "additionalProperties": false,
+        "description": "Whether a row counts, as the user says; ``value`` null where the row asks. ``against``: what the original, as it is\nread now, says otherwise. ``reason``: why the row asks.",
+        "properties": {
+          "against": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Against"
+          },
+          "candidates": {
+            "items": {
+              "enum": [
+                "counted",
+                "not_counted"
+              ],
+              "type": "string"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "enum": [
+                  "counted",
+                  "not_counted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "candidates"
+        ],
+        "title": "RowStatusChoice",
         "type": "object"
       },
       "SameSideDecisionRequest": {
