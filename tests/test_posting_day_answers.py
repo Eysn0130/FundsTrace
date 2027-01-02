@@ -92,7 +92,7 @@ def test_the_user_chooses_the_day_and_takes_it_back(client, make_case, order):
 
 
 def _withdraw(client, case, found):
-    client.delete(f"/api/v1/cases/{case}/sources/{found['import_id']}/operation", params={"expected_batch_id": str(found["batch_id"])}).raise_for_status()
+    client.delete(f"/api/v1/cases/{case}/sources/{found['import_id']}/operation", params={"expected_batch_id": str(found["result"]["batch_id"])}).raise_for_status()
     _settled()
 
 
