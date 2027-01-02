@@ -1,0 +1,172 @@
+"""The module's journal texts and its check of a staged plan against the Python version, which defines both."""
+from contextlib import contextmanager
+import datetime as dt
+from decimal import Decimal
+import random
+
+import pytest
+
+from app import counterparty_copies, import_staging, import_validation, native, table_import
+
+pytestmark = pytest.mark.skipif(native.module is None, reason="the native module is not built")
+
+TAKEN, ADDED = table_import.IDENTITY_CELLS_FIELD, counterparty_copies.CARD
+FIELDS = ["record_no", "member_path", "source_row", "record_key", "disposition", "reason_code"]
+TEXTS = ("", "合成摘要", "-", "0", "N/A", "换\n行\t\"引号\" \\ 反斜线", "\x00\x1f\x7f", "é 𠮷 \u2028", "x" * 5000, " 前后 ", "null")
+NOTES = ("", "合成", None, True, False, 0, -7, 2**63 - 1, 2**70, 1.5, -0.0, 1e300, [], {}, [1, ["二", None]], {"内": {"层": [1.25, "值"]}}, ("a", 1))
+
+
+def _row(r, number):
+    row = {name: r.choice(TEXTS) for name in import_validation._TEXT_FIELDS}
+    row.update(self_account=r.choice(TEXTS), self_name=r.choice((None, "合成主体")), currency=r.choice(("CNY", "", None)),
+               trade_time=dt.datetime(r.choice((999, 1900, 2026)), 2, 3, r.randrange(24), 5, 6, r.choice((0, 0, 1, 123000))),
+               amount=Decimal(r.choice(("0.01", "1", "12.3", "79.33", "1E+3", "99999999999999999999.99", "0.10"))),
+               balance=r.choice((None, Decimal("-0.00"), Decimal("-12.5"), Decimal("0"), Decimal("50000079.19"))),
+               _source_row=number, _source_sheet="", _source_row_kind="table_record", _record_key=f"{number:064x}")
+    if r.random() < .1:
+        row.update(trade_time_original="2026-02-03T04:05:06+08:00", trade_time_offset="+08:00",
+                   trade_time=dt.datetime(2026, 2, 3, 4, 5, 6), trade_time_utc=dt.datetime(2026, 2, 2, 20, 5, 6))
+    elif r.random() < .3:
+        row.update(trade_time_original=r.choice((None, "")), trade_time_offset=None, trade_time_utc=None)
+    return row
+
+
+def _plan(seed, count=120):
+    r, records, rows = random.Random(seed), [], []
+    for number in range(1, count + 1):
+        notes = {f"注{i}": r.choice(NOTES) for i in range(r.randrange(6))}
+        if r.random() < .7:
+            notes[TAKEN] = r.choice((None, '{"policy":"合成"}'))
+        if r.random() < .1:
+            notes[ADDED] = "合成卡"
+        if r.random() < .05:
+            notes["reversal_support"] = r.choice(("", "合成凭据"))
+        accepted = r.random() < .8
+        if accepted:
+            rows.append(_row(r, number))
+            notes["flow_sha256"] = table_import.flow_digest(rows[-1])
+        records.append({"record_no": number, "member_path": "table.csv", "source_row": r.choice((number + 1, None)),
+                        "record_key": f"{number:064x}", "disposition": "accepted" if accepted else "non_monetary",
+                        "reason_code": "合成", "details": notes})
+    return records, rows
+
+
+@contextmanager
+def _staged(records, rows):
+    store = import_staging.PlanStore()
+    try:
+        plan = {"profile": table_import.PROFILE, "_plan_store": store, "records": store.sequence("records")}
+        plan["records"].extend(records)
+        staged = store.sequence("rows")
+        staged.extend(rows)
+        yield store, plan, staged
+    finally:
+        store.close()
+
+
+def _python(monkeypatch, action):
+    with monkeypatch.context() as patch:
+        patch.setattr(import_staging.PlanStore, "_plain_reader", lambda *given: None)
+        return _outcome(action)
+
+
+def _outcome(action):
+    try:
+        return action()
+    except Exception as error:  # noqa: BLE001 - the same refusal is the same answer
+        return type(error), str(error)
+
+
+def _journal(plan):
+    return [[*entry[:3], entry[3]] for entry in plan["records"].journal_texts(FIELDS, TAKEN, ADDED)]
+
+
+def _manifest(plan, rows):
+    return dict(import_validation.table_manifest(plan, rows))
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_module_answers_as_python_does(seed, monkeypatch):
+    with _staged(*_plan(seed)) as (store, plan, rows):
+        for action in (lambda: _journal(plan), lambda: _manifest(plan, rows)):
+            found, expected = _outcome(action), _python(monkeypatch, action)
+            assert found == expected
+            assert repr(found) == repr(expected)  # 1, 1.0 and True are equal, and not the same.
+
+
+def _plain(count):
+    rows = [{**_row(random.Random(number), number), "trade_no": f"SYN{number}", "trade_time": dt.datetime(2026, 1, 2, 3, 4, number),
+             "amount": Decimal("79.33"), "trade_time_original": None, "trade_time_offset": None, "trade_time_utc": None}
+            for number in range(1, count + 1)]
+    return [{"record_no": number, "member_path": "table.csv", "source_row": number, "record_key": f"{number:064x}", "disposition": "accepted",
+             "reason_code": "合成", "details": {"flow_sha256": table_import.flow_digest(row), TAKEN: "{}"}} for number, row in enumerate(rows, 1)], rows
+
+
+def test_ordinary_rows_are_all_read_by_the_module(monkeypatch):
+    with _staged(*_plain(50)) as (store, plan, rows):
+        monkeypatch.setattr(store, "_track", lambda *given: pytest.fail("read by Python"))
+        assert len(_journal(plan)) == len(_manifest(plan, rows)) == 50
+
+
+@pytest.mark.parametrize("change", [
+    {"amount": Decimal("79.34")}, {"amount": Decimal("0")}, {"amount": Decimal("-1")}, {"amount": Decimal("1.005")}, {"amount": None},
+    {"balance": Decimal("2")}, {"balance": "1.00"}, {"summary": "另一"}, {"summary": 5}, {"trade_time": None}, {"trade_time": "2026-01-01"},
+    {"_record_key": "f" * 64}, {"_source_row": 3}, {"trade_time_original": "2026"}, {"trade_time_offset": "+08:00"}, {"self_name": 1},
+], ids=str)
+@pytest.mark.parametrize("signed", [True, False])
+def test_a_row_that_differs_is_refused_alike(change, signed, monkeypatch):
+    records, rows = _plain(2)
+    rows[1].update(change)
+    if signed:  # A record that vouches for what Python refuses for another reason.
+        try:
+            records[1]["details"]["flow_sha256"] = table_import.flow_digest(rows[1])
+        except Exception:  # noqa: BLE001 - nothing can vouch for it
+            pytest.skip("no fingerprint")
+    with _staged(records, rows) as (_, plan, staged):
+        found = _outcome(lambda: _manifest(plan, staged))
+        assert found == _python(monkeypatch, lambda: _manifest(plan, staged))
+        if not signed:
+            assert isinstance(found, tuple)
+
+
+@pytest.mark.parametrize("change", [{"record_no": 99}, {"disposition": "non_monetary"}, {"record_key": "0" * 64}, {"record_no": "2"}], ids=str)
+def test_a_record_that_differs_is_refused_alike(change, monkeypatch):
+    records, rows = _plan(5, 6)
+    at = rows[1]["_source_row"] - 1
+    records[at].update(change)
+    with _staged(records, rows) as (_, plan, staged):
+        found = _outcome(lambda: _manifest(plan, staged))
+        assert isinstance(found, tuple) and found == _python(monkeypatch, lambda: _manifest(plan, staged))
+        assert _outcome(lambda: _journal(plan)) == _python(monkeypatch, lambda: _journal(plan))
+
+
+def test_edits_and_notes_laid_over_a_record_are_read(monkeypatch):
+    with _staged(*_plan(8)) as (store, plan, rows):
+        plan["records"][4]["details"]["后加"] = {"合成": [1]}
+        assert '"后加":{"合成":[1]}' in _journal(plan)[4][1]
+        store.flush()
+        store._con.execute("update items set binding=? where kind='records' and position=7", ('{"occurrence_scope":"合成范围"}',))
+        store._clear_reads()
+        assert '"occurrence_scope":"合成范围"' in _journal(plan)[6][1]
+        store.set_member_details({"table.csv": {"成员": "合成"}})
+        found = _journal(plan)
+        assert all('"成员":"合成"' in entry[1] for entry in found)
+        assert found == _python(monkeypatch, lambda: _journal(plan))
+
+
+def test_a_damaged_item_is_refused_as_python_refuses_it(monkeypatch):
+    records, rows = _plan(9, 8)
+    with _staged(records, rows) as (store, plan, staged):
+        store.flush()
+        [(payload,)] = store._con.execute("select payload from items where kind='records' and position=2").fetchall()
+        raw = import_staging._unpack_value(payload)
+        for broken in (raw[:-1], raw + b"]", raw.replace(b'"record_no"', b'"record_no'), raw.replace(b'["v",2]', b'["v",02]'), b"", b"[]"):
+            packed = len(broken).to_bytes(8, "big") + import_staging._compress(broken)
+            for item in (packed, packed[:-3], packed[:7]):
+                store._con.execute("update items set payload=? where kind='records' and position=2", (item,))
+                store._clear_reads()
+                for action in (lambda: _journal(plan), lambda: _manifest(plan, staged)):
+                    found = _outcome(action)
+                    store._clear_reads()
+                    assert isinstance(found, tuple) and found[0] is _python(monkeypatch, action)[0]
+                    store._clear_reads()

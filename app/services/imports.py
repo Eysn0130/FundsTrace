@@ -2382,6 +2382,24 @@ IDENTITY_COLUMNS = ["case_id", "source_id", "record_no", "side", "account_column
                     "card_value", "joined_column", "joined_value", "joined_shape", "key_from", "others_json"]
 
 
+_JOURNAL_FIELDS = ["record_no", "member_path", "source_row", "record_key", "disposition", "reason_code"]
+
+
+def _journal_texts(records):
+    """``StagedSequence.journal_texts`` of a plan's records, also of one held in memory."""
+    from .. import counterparty_copies
+    from ..import_staging import StagedSequence
+    if type(records) is StagedSequence:
+        yield from records.journal_texts(_JOURNAL_FIELDS, table_import.IDENTITY_CELLS_FIELD, counterparty_copies.CARD)
+        return
+    for record in records:
+        # Take the cells from a copy and encode that copy.
+        notes = dict(record["details"])
+        cells = notes.pop(table_import.IDENTITY_CELLS_FIELD, None)
+        text = _json(notes)
+        yield [record[name] for name in _JOURNAL_FIELDS], text, len(text.encode("utf-8")), cells
+
+
 def _write_feedback_journal(cid, source_id, plan):
     """Persist disposition metadata; original cells stay in the uploaded file."""
     # One byte for each record, by its number: what its link says, or nothing. A journal is up to millions of records.
@@ -2421,31 +2439,28 @@ def _write_feedback_journal(cid, source_id, plan):
     # caller's import transaction also rolls back earlier chunks on a late
     # sequence/link/count failure; no receipt is published before this returns.
     accepted_count = 0
-    for number, record in enumerate(plan["records"], 1):
-        if record["record_no"] != number:
+    for number, (record, details, size, cells) in enumerate(_journal_texts(plan["records"]), 1):
+        record_no, member_path, source_row, record_key, stated, reason_code = record
+        if record_no != number:
             raise importer.ImportError("反馈包来源记录序号不连续")
-        if record["disposition"] == "accepted":
+        if stated == "accepted":
             if not refs[number]:
                 raise importer.ImportError("反馈包来源关联不完整")
             accepted_count += 1
-        disposition = dispositions[refs[number]] or record["disposition"]
-        # A staged record hands out copies: take the cells from one copy and encode that copy.
-        record_details = dict(record["details"])
-        if (cells := record_details.pop(table_import.IDENTITY_CELLS_FIELD, None)) is not None:
+        disposition = dispositions[refs[number]] or stated
+        if cells is not None:
             found = table_import.identity_cell_rows(cells)
-            identity_rows.extend([cid, source_id, record["record_no"], *row] for row in found)
+            identity_rows.extend([cid, source_id, record_no, *row] for row in found)
             # The narrow table stays with the case; what the counterparty's copies are read by goes with its journal.
-            if disposition in ("imported", "duplicate"):
-                record_details.update(counterparty_copies.card_of(found))
-        details = _json(record_details)
-        size = len(details.encode("utf-8"))
+            if disposition in ("imported", "duplicate") and (card := counterparty_copies.card_of(found)):
+                details = _json({**json.loads(details), **card})
+                size = len(details.encode("utf-8"))
         if size > JOURNAL_CHUNK_BYTES:
             raise importer.ImportError("来源语义元数据超出处理范围")
         if values and (len(values) >= JOURNAL_CHUNK_RECORDS or encoded_bytes + size > JOURNAL_CHUNK_BYTES):
             write_batch()
             encoded_bytes = 0
-        values.append([cid, source_id, record["record_no"], record["member_path"], record["source_row"], record["record_key"],
-                       disposition, record["reason_code"], details])
+        values.append([cid, source_id, record_no, member_path, source_row, record_key, disposition, reason_code, details])
         encoded_bytes += size
     if accepted_count != linked:
         raise importer.ImportError("反馈包来源关联不完整")

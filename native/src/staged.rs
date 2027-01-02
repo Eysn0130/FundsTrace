@@ -299,6 +299,94 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The fields of a tagged mapping; `part` reads the value of each from its tag to its end.
+    fn fields(&mut self, mut part: impl FnMut(&mut Self, &str) -> PyResult<()>) -> PyResult<()> {
+        self.eat("[\"d\",[")?;
+        self.list("]", |reader| {
+            reader.eat("[")?;
+            let key = reader.string()?;
+            reader.eat(",")?;
+            part(reader, &key)?;
+            reader.eat("]")
+        })?;
+        self.eat("]")
+    }
+
+    /// A text as it is written, quotes and escapes included; None for null.
+    fn token(&mut self) -> PyResult<Option<&'a str>> {
+        self.eat("[\"v\",")?;
+        let start = self.at;
+        let found = if self.peek() == b'n' {
+            self.eat("null")?;
+            None
+        } else {
+            self.string()?;
+            Some(&self.text[start..self.at])
+        };
+        self.eat("]")?;
+        Ok(found)
+    }
+
+    /// The text of a `tag` value that is written without an escape: a time or an amount.
+    fn tagged(&mut self, tag: &str) -> PyResult<&'a str> {
+        self.eat("[\"")?;
+        self.eat(tag)?;
+        self.eat("\",")?;
+        let Cow::Borrowed(text) = self.string()? else { return declined() };
+        self.eat("]")?;
+        Ok(text)
+    }
+
+    /// The value as `json.dumps(..., ensure_ascii=False, separators=(",", ":"))` writes it, or only read past it.
+    /// Its texts and numbers stand in the staged text as that writes them.
+    fn plain(&mut self, py: Python<'_>, out: &mut Option<&mut Text>, depth: usize) -> PyResult<()> {
+        if depth > DEPTH {
+            return declined();
+        }
+        let put = |out: &mut Option<&mut Text>, bytes: &[u8]| out.as_mut().map_or(Ok(()), |out| out.put(bytes));
+        self.eat("[\"")?;
+        let tag = self.peek();
+        self.at += 1;
+        self.eat("\",")?;
+        match tag {
+            b'v' => {
+                let start = self.at;
+                match self.peek() {
+                    b'"' => self.string().map(|_| ())?,
+                    b'n' => self.eat("null")?,
+                    b't' => self.eat("true")?,
+                    b'f' => self.eat("false")?,
+                    _ => self.number(py).map(|_| ())?,
+                }
+                put(out, &self.text.as_bytes()[start..self.at])?;
+            }
+            b'd' | b't' | b'l' => {
+                put(out, if tag == b'd' { b"{" } else { b"[" })?;
+                self.eat("[")?;
+                let mut first = true;
+                self.list("]", |reader| {
+                    if !std::mem::take(&mut first) {
+                        put(out, b",")?;
+                    }
+                    if tag != b'd' {
+                        return reader.plain(py, out, depth + 1);
+                    }
+                    reader.eat("[")?;
+                    let start = reader.at;
+                    reader.string()?;
+                    put(out, &reader.text.as_bytes()[start..reader.at])?;
+                    put(out, b":")?;
+                    reader.eat(",")?;
+                    reader.plain(py, out, depth + 1)?;
+                    reader.eat("]")
+                })?;
+                put(out, if tag == b'd' { b"}" } else { b"]" })?;
+            }
+            _ => return declined(),
+        }
+        self.eat("]")
+    }
+
     fn end(&self) -> PyResult<()> {
         if self.at == self.text.len() { Ok(()) } else { declined() }
     }
@@ -417,6 +505,14 @@ impl<'a> Reader<'a> {
             Ok(value) if value.is_finite() => Ok(PyFloat::new(py, value).into_any()),
             _ => declined(),
         }
+    }
+
+    fn integer(&mut self, py: Python<'_>) -> PyResult<i64> {
+        self.eat("[\"v\",")?;
+        let value = self.number(py)?;
+        let Ok(value) = value.cast_exact::<PyInt>() else { return declined() };
+        self.eat("]")?;
+        value.extract()
     }
 
     fn scalar<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -650,18 +746,7 @@ impl StagedReader {
         journal: bool,
     ) -> PyResult<(usize, Bound<'py, PyAny>)> {
         guarded(|| {
-            let Some((header, stream)) = payload.split_first_chunk::<8>() else { return declined() };
-            let size = u64::from_be_bytes(*header);
-            // Larger single items use the ordinary reader and leave no large buffer behind.
-            if size > Self::MAX_SIZE || size > limit as u64 || size / 1032 > stream.len() as u64 {
-                return declined();
-            }
-            let size = size as usize;
-            self.raw.clear();
-            self.raw.try_reserve_exact(size.next_power_of_two()).or_else(|_| declined())?;
-            self.raw.resize(size, 0);
-            self.decoder.reset(true);
-            inflate(&mut self.decoder, stream, &mut self.raw)?;
+            let size = self.open(payload, limit)?;
             let mut reader = Reader::new(&self.raw)?;
             reader.words = Some(&mut self.words);
             reader.reverse = journal;
@@ -669,6 +754,249 @@ impl StagedReader {
             reader.end()?;
             Ok((size, value))
         })
+    }
+
+    /// A staged record as the journal keeps it: the values of `columns`, its notes as JSON text without the note
+    /// `taken`, which is returned beside them, and the bytes of that text. Notes that hold `added` are declined.
+    fn journal<'py>(
+        &mut self,
+        py: Python<'py>,
+        payload: &[u8],
+        limit: usize,
+        columns: Vec<String>,
+        taken: &str,
+        added: &str,
+    ) -> PyResult<(usize, Vec<Bound<'py, PyAny>>, Bound<'py, PyString>, usize, Option<Bound<'py, PyAny>>)> {
+        guarded(|| {
+            let size = self.open(payload, limit)?;
+            let types = types(py)?;
+            let mut reader = Reader::new(&self.raw)?;
+            let mut found = vec![None; columns.len()];
+            let (mut notes, mut cells) = (None, None);
+            reader.fields(|reader, key| {
+                if key != "details" {
+                    let value = reader.value(py, types, 1)?;
+                    if let Some(at) = columns.iter().position(|name| name == key) {
+                        found[at] = Some(value);
+                    }
+                    return Ok(());
+                }
+                let mut out = Text::new()?;
+                out.put(b"{")?;
+                reader.fields(|reader, key| {
+                    if key == added {
+                        return declined();
+                    }
+                    if key == taken {
+                        let value = reader.value(py, types, 2)?;
+                        cells = if value.is_none() { None } else { Some(value) };
+                        return Ok(());
+                    }
+                    if out.0.len() > 1 {
+                        out.put(b",")?;
+                    }
+                    out.string(key)?;
+                    out.put(b":")?;
+                    reader.plain(py, &mut Some(&mut out), 2)
+                })?;
+                out.put(b"}")?;
+                notes = Some(out);
+                Ok(())
+            })?;
+            reader.end()?;
+            let (Some(values), Some(notes)) = (found.into_iter().collect::<Option<Vec<_>>>(), notes) else {
+                return declined();
+            };
+            let Ok(text) = std::str::from_utf8(&notes.0) else { return declined() };
+            Ok((size, values, PyString::new(py, text), notes.0.len(), cells))
+        })
+    }
+
+    /// A staged record and its row, where they agree: None for a record that books no row; else the record's
+    /// `flow_sha256`, the texts `flow_digest` and `_facts` hash (fingerprint, facts, own side) and the transaction
+    /// number. What the two Python functions would refuse, and a record with a note of `proofs`, is declined.
+    fn agreed<'py>(
+        &mut self,
+        py: Python<'py>,
+        position: i64,
+        record: &[u8],
+        row: Option<&[u8]>,
+        limit: usize,
+        proofs: Vec<String>,
+    ) -> PyResult<(usize, Option<Agreed<'py>>)> {
+        guarded(|| {
+            let mut size = self.open(record, limit)?;
+            let mut reader = Reader::new(&self.raw)?;
+            let (mut number, mut accepted, mut key, mut digest) = (None, None, None, None);
+            reader.fields(|reader, name| match name {
+                "record_no" => reader.integer(py).map(|value| number = Some(value)),
+                "disposition" => reader.token().map(|text| accepted = text.map(|text| text == "\"accepted\"")),
+                "record_key" => reader.token().map(|text| key = text.map(str::to_owned)),
+                "details" => reader.fields(|reader, name| {
+                    if name == "flow_sha256" {
+                        digest = reader.token()?.map(|text| PyString::new(py, text.trim_matches('"')));
+                        return Ok(());
+                    }
+                    if proofs.iter().any(|proof| proof == name) {
+                        return declined();
+                    }
+                    reader.plain(py, &mut None, 2)
+                }),
+                _ => reader.plain(py, &mut None, 1),
+            })?;
+            reader.end()?;
+            if number != Some(position) || accepted != Some(row.is_some()) {
+                return declined();
+            }
+            let Some(row) = row else { return Ok((size, None)) };
+            let (Some(key), Some(digest)) = (key, digest) else { return declined() };
+            size += self.open(row, limit)?;
+            let found = Facts::read(py, &self.raw)?;
+            if found.position != Some(position) || found.key != Some(key.as_str()) {
+                return declined();
+            }
+            let (fingerprint, facts, own) = found.texts()?;
+            let number = PyString::new(py, &Reader::new(found.texts[0].as_bytes())?.string()?);
+            let bytes = |text: Text| PyBytes::new(py, &text.0);
+            Ok((size, Some((digest, bytes(fingerprint), bytes(facts), bytes(own), number))))
+        })
+    }
+}
+
+type Agreed<'py> =
+    (Bound<'py, PyString>, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyString>);
+
+impl StagedReader {
+    /// Unpack one item into the buffer and return its size.
+    fn open(&mut self, payload: &[u8], limit: usize) -> PyResult<usize> {
+        let Some((header, stream)) = payload.split_first_chunk::<8>() else { return declined() };
+        let size = u64::from_be_bytes(*header);
+        // Larger single items use the ordinary reader and leave no large buffer behind.
+        if size > Self::MAX_SIZE || size > limit as u64 || size / 1032 > stream.len() as u64 {
+            return declined();
+        }
+        let size = size as usize;
+        self.raw.clear();
+        self.raw.try_reserve_exact(size.next_power_of_two()).or_else(|_| declined())?;
+        self.raw.resize(size, 0);
+        self.decoder.reset(true);
+        inflate(&mut self.decoder, stream, &mut self.raw)?;
+        Ok(size)
+    }
+}
+
+/// The text fields of a row in the order both fingerprints write them; own account and name follow.
+const TEXTS: [&str; 12] = [
+    "trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account", "payee_bank", "currency",
+    "summary", "channel", "self_account", "self_name",
+];
+
+/// The facts of a staged row, each text as its JSON token.
+struct Facts<'a> {
+    texts: [&'a str; 12],
+    time: &'a str,
+    amount: String,
+    balance: Option<String>,
+    position: Option<i64>,
+    key: Option<&'a str>,
+}
+
+/// An amount of at most two decimals as `format(value, ".2f")` writes it. Any other form is left to Python.
+fn cents(text: &str) -> PyResult<String> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    let figures = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 20 || part.len() > 2 || digits.ends_with('.') || !figures(whole) || !figures(part) {
+        return declined();
+    }
+    Ok(format!("{}.{part:0<2}", &text[..text.len() - digits.len() + whole.len()]))
+}
+
+impl<'a> Facts<'a> {
+    fn read(py: Python<'_>, raw: &'a [u8]) -> PyResult<Self> {
+        let mut reader = Reader::new(raw)?;
+        let mut texts = [None; 12];
+        let (mut time, mut amount, mut balance, mut position, mut key) = (None, None, None, None, None);
+        reader.fields(|reader, name| {
+            if let Some(at) = TEXTS.iter().position(|field| *field == name) {
+                texts[at] = Some(reader.token()?.unwrap_or("\"\""));
+                return Ok(());
+            }
+            match name {
+                "trade_time" => time = Some(reader.tagged("z")?),
+                "amount" => amount = Some(cents(reader.tagged("m")?)?),
+                "balance" if reader.text[reader.at..].starts_with("[\"v\",") => match reader.token()? {
+                    None => balance = None,
+                    Some(_) => return declined(),
+                },
+                "balance" => balance = Some(cents(reader.tagged("m")?)?),
+                // A time written with an offset has facts of its own.
+                "trade_time_utc" | "trade_time_original" | "trade_time_offset" => {
+                    if reader.token()?.is_some() {
+                        return declined();
+                    }
+                }
+                "_source_row" => position = Some(reader.integer(py)?),
+                "_record_key" => key = reader.token()?,
+                _ => reader.plain(py, &mut None, 1)?,
+            }
+            Ok(())
+        })?;
+        reader.end()?;
+        let (Some(time), Some(amount)) = (time, amount) else { return declined() };
+        // `2026-01-02T03:04:05`, with or without six decimals: no zone, no year that strftime writes shorter.
+        let bytes = time.as_bytes();
+        let form = bytes.iter().enumerate().all(|(at, byte)| match at {
+            4 | 7 => *byte == b'-',
+            10 => *byte == b'T',
+            13 | 16 => *byte == b':',
+            19 => *byte == b'.',
+            _ => byte.is_ascii_digit(),
+        });
+        if !matches!(bytes.len(), 19 | 26) || !form || bytes[0] == b'0' {
+            return declined();
+        }
+        // A day or an hour there is not is refused by Python.
+        types(py)?.from_iso.bind(py).call1((time,)).or_else(|_| declined())?;
+        // Zero and less are refused by Python.
+        if amount.starts_with('-') || amount.bytes().all(|byte| matches!(byte, b'0' | b'.')) {
+            return declined();
+        }
+        let mut known = [""; 12];
+        for (at, text) in texts.into_iter().enumerate() {
+            let Some(text) = text else { return declined() };
+            known[at] = text;
+        }
+        Ok(Facts { texts: known, time, amount, balance, position, key })
+    }
+
+    /// What `flow_digest` hashes, what `_facts` hashes of the record, and of its own side.
+    fn texts(&self) -> PyResult<(Text, Text, Text)> {
+        let [number, payer, payer_account, payer_bank, payee, payee_account, payee_bank, currency, summary, channel, own, own_name] =
+            self.texts;
+        let amount = format!("\"{}\"", self.amount);
+        let balance = self.balance.as_ref().map_or("null".to_owned(), |text| format!("\"{text}\""));
+        let written = format!("\"{} {}\"", &self.time[..10], &self.time[11..]);
+        let precise = format!("\"{}{}\"", self.time, if self.time.len() == 19 { ".000000" } else { "" });
+        let list = |parts: &[&str]| {
+            let mut out = Text::new()?;
+            out.put(b"[")?;
+            for (at, part) in parts.iter().enumerate() {
+                if at > 0 {
+                    out.put(b",")?;
+                }
+                out.put(part.as_bytes())?;
+            }
+            out.put(b"]")?;
+            Ok::<_, PyErr>(out)
+        };
+        Ok((
+            list(&[number, &written, payer, payer_account, payer_bank, payee, payee_account, payee_bank, &amount, &balance,
+                currency, summary, channel])?,
+            list(&[&precise, number, payer, payer_account, payer_bank, payee, payee_account, payee_bank, currency, summary,
+                channel, &amount, &balance])?,
+            list(&[own, own_name])?,
+        ))
     }
 }
 

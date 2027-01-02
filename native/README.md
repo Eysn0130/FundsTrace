@@ -3,7 +3,7 @@
 `native/` 编译成一个 Python 扩展 `app/_native`，供 `app/` 里的热点代码调用：
 
 - `src/source_rows.rs` 保留已登记的 CSV 解码器，在原表核对中按批构造行索引和查询匹配位置。只读取已绑定的时间列，保留原格字节及原行顺序。无法确认时间格式时，整批和余下行从当前位置交回 Python，不参与入账或计款。
-- `src/staged.rs`：导入暂存的编码、解码和压缩，对应 `app/import_staging.py`。
+- `src/staged.rs`：导入暂存的编码、解码和压缩，对应 `app/import_staging.py`。入账时还直接从暂存内容写出来源日志的说明文本（`journal`），并核对每条记录与其流水是否一致、给出供 Python 计算摘要的文本（`agreed`）；不一致、带时区的时间、占位流水号和带附加说明的记录都由 Python 重新核对。
 - `src/sheet.rs`：读取 XLSX 的单元格和共享字符串，对应 `app/xlsx_cells.py`。只办结文本、空格和不带日期格式的普通数字；日期、公式、错误值、布尔和带格式的文本把原 XML 交给 openpyxl 解析。工作簿结构、样式和行以外的内容始终由 openpyxl 读。注释、CDATA、非 UTF-8、行列次序颠倒等少见写法，以及单行、单条字符串或表头表尾超过 16 MB 的，整张表改由 openpyxl 重读。
 
 **结果由 Python 定义。** 每个函数要么返回与 Python 版完全相同的结果，要么抛 `Declined`，由调用处改走 Python 版。少见或损坏的输入、内部崩溃、大块内存申请失败，都交回 Python，用户看到的报错因此不变。
