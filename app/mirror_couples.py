@@ -46,14 +46,14 @@ def _met(seconds, where):
         where p.own<>r.own and (p.names is null or p.names=r.own) and (r.names is null or r.names=p.own) and abs(epoch(p.clock)-epoch(r.clock))<={seconds} and ({where})"""
 
 
-def _asked_of(case_id, links):
-    return [*mirror_cards._moves_of(case_id), *mirror_cards._columns(links.pairs()), sorted(links.known)]
+def _asked_of(case_id, links, proved={}):
+    return [*mirror_cards._moves_of(case_id), *mirror_cards._columns(sorted({*links.pairs(), *proved.items()})), sorted(links.known)]
 
 
-def _named(case_id, links):
-    """The couples of which a row of one book names the other."""
+def _named(case_id, links, proved):
+    """The couples of which a row of one book names the other, a number the case proves the other's (number_proof) included."""
     return {(row["one"], row["two"]) for row in db.q_raw(f"""with {mirror_cards._MOVES},{_SAID}
-        select distinct least(own,names) one,greatest(own,names) two from said where names is not null""", _asked_of(case_id, links))}
+        select distinct least(own,names) one,greatest(own,names) two from said where names is not null""", _asked_of(case_id, links, proved))}
 
 
 def _relations(case_id, links):
@@ -81,7 +81,7 @@ def _relations(case_id, links):
     return {(row["one"], row["two"]) for row in found if all(len(meets[number]) == 1 for number in (row["one_writes"], row["two_writes"]) if number)}
 
 
-def _rows_that_fit(case_id, links, classes, settled, related, told):
+def _rows_that_fit(case_id, links, classes, settled, related, told, proved):
     """[(what the two books are to each other, payment row, receipt row)] of opposite rows nothing written on them speaks against."""
     from . import event_resolution
     columns = lambda pairs: [[one for one, _ in pairs], [two for _, two in pairs]]
@@ -113,7 +113,12 @@ def _rows_that_fit(case_id, links, classes, settled, related, told):
     # payments each need not be held against each.
     # A day alone says nothing of seconds: two such rows are not at once.
     couples = [{**one, "seconds": 86400.0 if one["payer"] in dated or one["payee"] in dated else one["gap"]} for one in couples]
-    couples.sort(key=lambda one: (one["seconds"], one["payer"], one["payee"]))
+    # Where a row writes a number proved the other book's, one that writes another whole number is no candidate beside it.
+    sides = (("to_number", "got", "payee"), ("from_number", "paid", "payer"))
+    for one in couples:
+        one["proved"] = any(one[number] and proved.get(one[number]) == one[book] for number, book, _ in sides)
+    couples.sort(key=lambda one: (not one["proved"], one["seconds"], one["payer"], one["payee"]))
+    answered = set()
     joined = defaultdict(lambda: mirror_pairs._Union(()))
     serials = {flow_id: mirror_pairs._evident_serial(row["trade_no"]) for flow_id, row in rows.items()}
     for one in couples:
@@ -122,6 +127,9 @@ def _rows_that_fit(case_id, links, classes, settled, related, told):
             continue
         serial = serials[payer["id"]]
         serial = serial is not None and serial == serials[payee["id"]]
+        if not serial and any(one[number] and proved.get(one[number]) != one[book] and (one[other], one[book]) in answered
+                              for number, book, other in sides):
+            continue
         books = joined[one["paid"], one["got"]]
         for flow_id in (payer["id"], payee["id"]):
             books.parent.setdefault(flow_id, flow_id)
@@ -139,6 +147,7 @@ def _rows_that_fit(case_id, links, classes, settled, related, told):
                            or third and third == payee["payer_account"] and not counterparty.is_placeholder(third)):
             continue
         if frozenset((payer["id"], payee["id"])) not in told:
+            answered |= {(one[other], one[book]) for number, book, other in sides if one[number] and proved.get(one[number]) == one[book] and one["gap"] <= _NEAR}
             books.union(payer["id"], payee["id"])
         fitting.append(({**one, "serial": serial, "books": (min(one["paid"], one["got"]), max(one["paid"], one["got"]))}, payer, payee))
     return fitting
@@ -151,7 +160,7 @@ def _alone(fitting, related):
     return [one for one in near if one["books"] not in related and count[one["payer"]] == count[one["payee"]] == 1]
 
 
-def read(case_id, links, classes, settled, asked, apart=frozenset()):
+def read(case_id, links, classes, settled, asked, apart=frozenset(), proved={}):
     """[(payment row, receipt row)] that wait. ``settled``: the records decided; ``asked``: those that wait already: two of them
     keep the question they have; ``apart``: the pairs told apart. ``classes.lonely`` takes the records of two books that nothing
     but amounts and times bring together."""
@@ -161,8 +170,8 @@ def read(case_id, links, classes, settled, asked, apart=frozenset()):
         if book not in holders:
             holders[book] = {mirror_cards._unmarked(one) for one in mirror_cards._holders(links.holders(book))}
         return bool(name) and mirror_cards._unmarked(name) in holders[book]
-    related = _named(case_id, links) | _relations(case_id, links)
-    fitting = _rows_that_fit(case_id, links, classes, settled, related, apart)
+    related = _named(case_id, links, proved) | _relations(case_id, links)
+    fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved)
     more = set()
     for one, payer, payee in fitting:
         if one["serial"] or called(payer["payee_name"], one["got"]) or called(payee["payer_name"], one["paid"]):
@@ -183,7 +192,7 @@ def read(case_id, links, classes, settled, asked, apart=frozenset()):
     if more - related:
         # What is further off between these is read only now.
         related |= more
-        fitting = _rows_that_fit(case_id, links, classes, settled, related, apart)
+        fitting = _rows_that_fit(case_id, links, classes, settled, related, apart, proved)
     alone = {(one["payer"], one["payee"]) for one in _alone(fitting, related) if one["seconds"] <= AT_ONCE}
     pairs, waiting = [], set(asked)
     # What stands within two minutes first; what is further off only where neither row has a question by then; last what nothing
