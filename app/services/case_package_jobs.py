@@ -18,7 +18,7 @@ import uuid
 
 from fastapi import HTTPException
 
-from .. import case_packages, db, diagnostics
+from .. import case_packages, db, diagnostics, disk_space
 
 STAGES = ("queued", "validating", "writing", "rebuilding", "done", "failed")
 INTERRUPTED = "上次导入未完成（程序已关闭）。请先在案件列表中查看是否已有该案件，没有再重新导入"
@@ -117,7 +117,8 @@ def _run(job, path):
             outcome = {"stage": "failed", "error": str(error.detail)}
         else:
             diagnostics.record("case_package_job_failed", error=error, code="case_package_import")
-            outcome = {"stage": "failed", "error": FAILED}
+            explained = disk_space.explain(error)
+            outcome = {"stage": "failed", "error": explained[2] if explained else FAILED}
     _finish(job, outcome)
 
 

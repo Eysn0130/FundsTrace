@@ -5326,6 +5326,11 @@ def flag_outcomes(books, proven, paired, taken, spent=(), folded=(), ledgers=Non
     return outcomes
 
 
+def card_side_stands(details):
+    """Whether nothing else the row notes leaves the side of its card action open."""
+    return {QUESTION, "balance_chain_basis", ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD}.isdisjoint(details)
+
+
 def card_action_side(details, flow):
     """A second proof requires the original sign, named bill and a complete, agreeing action.
 
@@ -5335,7 +5340,7 @@ def card_action_side(details, flow):
     value = details.get("source_signed_amount")
     if (details.get(BOOK_NAMED_FIELD) != BOOK_TITLE or details.get(BOOK_KIND_FIELD) != LIABILITY_BOOK
             or details.get("direction_basis") not in {RUNNING_BASIS, WITNESS_BASIS, SIGN_BASIS}
-            or not {QUESTION, "balance_chain_basis", ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD}.isdisjoint(details)
+            or not card_side_stands(details)
             or not isinstance(value, str) or not re.fullmatch(r"[+-]?[0-9]{1,36}(?:[.][0-9]{1,2})?", value)):
         return None
     amount = Decimal(value)
@@ -5524,16 +5529,18 @@ def _earliest(rows, members):
     return min(rows, key=lambda fact: (fact["time"] or "", -fact["row"] if newest else fact["row"]), default=None)
 
 
-def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=frozenset(), borrowed=frozenset()):
+def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=frozenset(), borrowed=frozenset(), linked=False):
     """Leave no direction without evidence silent (2026-12-25): a row that nothing but its sign reads counts, and asks.
 
     Evidence is the row's own balance or class, or what the table shows a sign to mean (``shown``: whether the
-    balances read any row, whether a minus is vouched for as money paid, what the balances say of each row, the rows
-    of books that owe, and whether the classes alone read a card's bill: it writes both signs and no balance).
+    balances read any row, the currencies in which a minus is vouched for as money paid, what the balances say of each row,
+    the rows of books that owe, and the currencies whose classes alone read a card's bill: both signs and no balance).
     Where the balances read other rows, each row they do not reach asks for itself, and of those that write no
     balance the earliest of an account for all. Where they read none, one question stands for the table.
     ``disputed``: the currencies whose balances deny the convention: there each account asks for itself.
-    ``borrowed``: the currencies that take the convention from another one's minus, which vouches for none of them."""
+    ``borrowed``: the currencies that take the convention from another one's minus, which vouches for none of them.
+    Each currency asks for itself (ruling of 2027-01-02): no answer passes from one to another.
+    ``linked``: returns ``[(rows, how their question begins, bases)]``, the rows that wait for one answer (``_asked_by``)."""
     signs, vouched, placed, owed, classed = shown
     waiting = []
     for fact in members:
@@ -5546,18 +5553,18 @@ def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=frozenset(), b
         if kind and fact.get("reversal"):
             kind = _turned(kind)
         if (kind == way or placed.get(fact["row"], (None,))[0] == way
-                or vouched and fact["currency"] not in borrowed and way == ("in" if fact["sign"] == "+" else "out")
-                or outcome[2] == KIND_BASIS and classed and fact["row"] not in owed):
+                or fact["currency"] in vouched and fact["currency"] not in borrowed and way == ("in" if fact["sign"] == "+" else "out")
+                or outcome[2] == KIND_BASIS and fact["currency"] in classed and fact["row"] not in owed):
             continue
         waiting.append((fact, bool(asked.get(key) or outcome[4:] and outcome[4])))
     if not waiting:
-        return
+        return []
     # If the region disproves a common convention, one account cannot answer
     # for another. The question stays with each unreached ledger.
     each = bool(signs) or any(fact["row"] in owed for fact, _ in waiting)
     alone = [item for item in waiting if each or item[0]["currency"] in disputed]
     shared = [item for item in waiting if not each and item[0]["currency"] not in disputed]
-    chosen = []
+    chosen, groups, at = [], [], lambda fact: (fact["path"], fact["row"])
     if alone:
         blank = defaultdict(list)
         for fact, _ in alone:
@@ -5566,22 +5573,32 @@ def _ask_unproved(members, outcomes_of, asked, shown, *, disputed=frozenset(), b
         first = {found["row"] for rows in blank.values() if (found := _earliest(rows, members))}
         chosen += [(fact, UNSEEN_REASON) for fact, told in alone if not told and (
             fact.get("balance") is not None or fact["row"] in first)]
+        groups += [([at(fact) for fact in rows], (UNSEEN_REASON,), {SIGN_BASIS, KIND_BASIS}) for rows in blank.values() if len(rows) > 1]
     if shared:
-        whole = any(asked.get((fact["path"], fact["row"])) in {APART_REASON, REPAID_REASON} and fact.get("countable")
-                    for fact in members if fact["currency"] not in disputed)
-        first = None if whole else _earliest([fact for fact, _ in shared], members)
-        chosen += [(first, UNPROVED_REASON)] if first else []
+        # A question that stands on a row already speaks for its currency; before the reading of each currency by itself, for the table.
+        spoken = {fact["currency"] if linked else None for fact in members if fact["currency"] not in disputed
+                  and asked.get((fact["path"], fact["row"])) in {APART_REASON, REPAID_REASON} and fact.get("countable")}
+        parts = defaultdict(list)
+        for fact, _ in shared:
+            parts[fact["currency"] if linked else None].append(fact)
+        for currency, rows in parts.items():
+            if currency in spoken:
+                continue
+            first = _earliest(rows, members)
+            chosen += [(first, UNPROVED_REASON)] if first else []
+            groups.append(([at(fact) for fact in rows], (UNPROVED_REASON,), {SIGN_BASIS, KIND_BASIS}))
     for fact, reason in chosen:
         key, outcomes = (fact["path"], fact["row"]), outcomes_of(fact)
         outcome = (*outcomes[key], False)[:4]
         outcomes[key] = *outcome, asked.get(key) or reason
+    return groups if linked else []
 
 
-def _undisputed_apart(rows, contrary):
-    """The rows one answer for the table may reach: a currency whose balances deny the convention stands by itself."""
+def _by_currency(rows, apart):
+    """The rows one answer for the table may reach: those of one currency, or where not ``apart`` (earlier readings) all."""
     parts = defaultdict(list)
     for fact in rows:
-        parts[fact["currency"] if (_region_of(fact), fact["currency"]) in contrary else None].append(fact)
+        parts[fact["currency"] if apart else None].append(fact)
     return parts.values()
 
 
@@ -6393,15 +6410,18 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
     purchases = _confirmed_purchase_classes(facts) if separate_books and check_region_signs else set()
     contrary_signs = set()
     for region, members in regions.items():
-        card = _card_region(members)
+        card, borne_signs = _card_region(members), defaultdict(Counter)
         # A book with a step can disprove the column convention for a book without
         # one. It cannot supply that book's direction or lend it a balance.
         if separate_books and check_region_signs and not card:
             for f in members:
                 if _signed_alone(f) and not f.get("reversal") and (f["path"], f["row"]) not in paired:
                     way = chain_direction(f, proven)[0]
-                    if way and way != ("out" if f["sign"] == "-" else "in"):
-                        contrary_signs.add((region, f["currency"]))
+                    if way and (f["path"], f["row"]) not in folded:
+                        borne_signs[f["currency"]]["in" if way == ("out" if f["sign"] == "-" else "in") else "out"] += 1
+            # Three steps that agree and less than one in ten against prove it: the odd row speaks for itself alone.
+            contrary_signs.update((region, currency) for currency, told in borne_signs.items()
+                                  if told["out"] and not (told["in"] >= 3 and _agreed(told) == "in"))
         # One status code on every row tells none from another: the first that counts asks what it means.
         same_code = (len(members) > 1 and members[0].get("state") and len({fact.get("state") for fact in members}) == 1
                      and not any((fact["path"], fact["row"]) in standing for fact in members))
@@ -6535,7 +6555,25 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
         vouched = mixed_signs and not signs["out"] and (
             _plus_shown(paid_out, placed)["in"] >= 2 or gaps == "in" and not classes["out"]
             or _agreed(classes) == "in" and _kinds_say(paid_out)["in"] > balanced)
-        shown.append((members, (signs, vouched, placed, owed, mixed_signs and not balanced)))
+        classed, currencies = mixed_signs and not balanced, {fact["currency"] for fact in members}
+        if separate_books and check_region_signs and len(currencies) > 1:
+            # What vouches for a sign in one currency vouches for none in another.
+            vouched, classed = set(), set()
+            for currency in currencies:
+                own, mine = [fact for fact in members if fact["currency"] == currency], [fact for fact in fresh if fact["currency"] == currency]
+                minus, kinds, steps = [fact for fact in mine if fact["sign"] == "-"], _kinds_say(mine), _plus_shown(mine, placed)
+                held_here = any(fact.get("balance") is not None for fact in own)
+                if not 0 < len(minus) < len(mine):
+                    continue
+                if not held_here:
+                    classed.add(currency)
+                between = _shown_apart(own, {fact["row"]: fact for fact in own if fact["row"] in alone}) if not steps else None
+                if not steps["out"] and (_plus_shown(minus, placed)["in"] >= 2 or between == "in" and not kinds["out"]
+                                         or _agreed(kinds) == "in" and _kinds_say(minus)["in"] > held_here):
+                    vouched.add(currency)
+        else:
+            vouched, classed = (currencies if proof else set() for proof in (vouched, classed))
+        shown.append((members, (signs, vouched, placed, owed, classed)))
 
         placed_apart = {fact["row"] for fact in others} if firm or signs["out"] * 10 < len(fresh) else set()
         table_way = {meant[fact["row"]] for fact in others} if both else set()
@@ -6836,11 +6874,12 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
             (minuses.add if fact.get("doubt") not in {None, "unexplained"} and not back else minuses.discard)(key)
             outcomes[key] = ("direction", "in" if back else "out", RUNNING_BASIS if back else "explicit_direction", False,
                              CAME_MINUS_REASON if back else PAID_MINUS_REASON)
+    unproved = []
     for (members, evidence), borrowed in zip(shown, borrowing, strict=True):
-        _ask_unproved([fact for fact in members if fact["status"] != "other"],
+        unproved += _ask_unproved([fact for fact in members if fact["status"] != "other"],
                       lambda fact: fallback if watched(fact) else final, asked, evidence,
                       disputed={currency for region, currency in contrary_signs if region == _region_of(members[0])},
-                      borrowed=borrowed)
+                      borrowed=borrowed, linked=separate_books and check_region_signs)
 
     # Of a flag column known by the balances alone, the rows no balance reaches ask once for the table.
     unreached, speakers = defaultdict(list), set()
@@ -7095,10 +7134,11 @@ def decide(facts, unlocated, failed=(), answers=None, no_payment=None, beside=No
             sides[_ledger(fact)].append((fact["path"], fact["row"]))
     asked_for += [(keys, (BOOK_DOUBT_REASON,), None) for keys in sides.values()]
     asked_for += [([(fact["path"], fact["row"]) for fact in rows if fact["status"] != "other" and not fact["column"]],
-                   TABLE_REASONS, {SIGN_BASIS, CARD_BASIS}) for group in sign_groups
+                   tuple(reason for reason in TABLE_REASONS if reason != UNPROVED_REASON) if separate_books and check_region_signs
+                   else TABLE_REASONS, {SIGN_BASIS, CARD_BASIS}) for group in sign_groups
                   if not separate_books or not _card_region(group)
-                  for rows in _undisputed_apart(group, contrary_signs)]
-    asked_for += card_questions
+                  for rows in _by_currency(group, separate_books and check_region_signs)]
+    asked_for += card_questions + unproved
     answered_debts = _answered_as_asked(answers, by_key, lambda key: fallback if watched(by_key[key]) else final, asked, folded, marked,
                                         [group for group in asked_for if not any(map(_doubted, group[1]))], {*paired, *folded},
                                         debt_key) if answers else set()

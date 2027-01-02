@@ -1,8 +1,10 @@
 """Stable v1 routes; the legacy /api endpoints remain independently mounted."""
 import logging
+import sqlite3
 from types import SimpleNamespace
 from typing import Annotated, Literal
 
+import duckdb
 from fastapi import APIRouter, File, Path, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler
@@ -14,7 +16,7 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
 from app.services import assistance, cases, imports, import_intake_queue, import_ready_evidence, import_report, upgrade_reread
-from app import diagnostics, evidence_resolution, foreground, table_import
+from app import diagnostics, disk_space, evidence_resolution, foreground, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, CurrencyQuestionList, FlowPage, ImportAnswersRequest, ImportJob, ImportPreview, RepreviewRequest, RowDirectionPage, RowDirectionsRequest,
@@ -40,6 +42,8 @@ def error_response(status, code, message):
 
 
 def http_error_response(error):
+    if explained := disk_space.explain(error):  # A body that could not be spooled comes as a plain 400.
+        return error_response(*explained)
     if error.headers and error.headers.get("X-FundsTrace-Case") == "waits":
         return error_response(error.status_code, "case_waits", error.detail)
     messages = {400: "请求无效，请检查输入", 403: "系统未激活，请先完成激活", 404: "资源不存在，请重新选择",
@@ -59,7 +63,30 @@ def install_error_handlers(app):
     async def versioned_http_exception(request, error):
         if request.url.path == "/api/v1" or request.url.path.startswith("/api/v1/"):
             return http_error_response(error)
+        if explained := disk_space.explain(error):
+            return JSONResponse(status_code=explained[0], content={"detail": explained[2]}, headers=getattr(error, "headers", None))
         return await fallback(request, error)
+
+    @app.middleware("http")
+    async def room_to_write(request, call_next):
+        if not disk_space.refuses(request.method, request.url.path):
+            return await call_next(request)
+        async for _ in request.stream():  # Read to its end and not kept, or the sender sees a broken connection.
+            pass
+        if request.url.path.startswith("/api/v1/"):
+            return error_response(409, "disk_low", disk_space.REFUSED)
+        return JSONResponse(status_code=409, content={"detail": disk_space.REFUSED})
+
+    # The older routes: what a full disk broke says so, and any other failure stays the server's.
+    async def failed_write(request, error):
+        if (explained := disk_space.explain(error)) is None:
+            raise error
+        status, _, message = explained
+        diagnostics.record("api_failed", error=error, method=request.method, route=getattr(request.scope.get("route"), "path", None))
+        return JSONResponse(status_code=status, content={"detail": message})
+
+    for failure in (duckdb.Error, sqlite3.Error, OSError):
+        app.add_exception_handler(failure, failed_write)
 
 
 def _failure_kind(error):
@@ -89,6 +116,8 @@ class ContractRoute(APIRoute):
                 diagnostics.record("api_failed", error=error, method=request.method,
                                    route=getattr(route, "path", None),
                                    import_id=request.path_params.get("import_id"))
+                if explained := disk_space.explain(error):
+                    return error_response(*explained)
                 return error_response(500, "internal_error", "操作失败，请重试；若持续失败，请联系维护人员")
         return wrapped
 
@@ -376,8 +405,13 @@ async def intake_preview(case_id: CaseId, entry_id: IntakeEntryId, request: Requ
         else:
             await run_in_threadpool(import_intake_queue.unclaim, entry_id)
         raise
-    except OSError:
+    except (OSError, duckdb.Error, sqlite3.Error) as error:
+        if disk_space.explain(error):  # The copy is not at fault and is kept.
+            await run_in_threadpool(import_intake_queue.unclaim, entry_id)
+            raise
         await run_in_threadpool(import_intake_queue.refused, case_id, entry_id)
+        if not isinstance(error, OSError):
+            raise
         raise cases.ServiceError(409, "import_intake_not_staged", "这个文件需要重新选择") from None
     except Exception:
         # A copy the reading fails on is not tried by itself a second time.

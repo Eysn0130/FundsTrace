@@ -21015,6 +21015,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         return first_headers.setdefault((sheet["path"], tuple(map(_text, headers))), own)
     asked_parts = set()  # Tables below whose heading rows wait that may be another table's.
     asked_states = set()  # Members whose unexplained status codes were asked about.
+    card_sides = []  # the records of a named card bill whose own action states their side
     open_debts = defaultdict(list)  # (member, header row) with words of a debt: the first rows that may ask (DEBT_REASON)
     open_accounts = defaultdict(list)  # (member, header row) of a ledger that may print another party's account above it: its rows
     named_owns, stated_owns, told_names = {}, set(), {}  # {table: its own number that only a name holds}, the own numbers written inside the file, {number of a name: the user's word}
@@ -23237,6 +23238,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     unit_boundaries[section].setdefault(factor, index)
             if index != named_only:  # What its words say of the currency still holds.
                 plan["records"].append(record)
+                if table_amount_sign.CARD_ACTION_SIDE in details:
+                    card_sides.append(record)
             if balance_question and details.get(table_amount_sign.QUESTION) == balance_question:
                 balance_checks[section].append((index, record, candidates, balance_question))
             if debt is not None:
@@ -23718,6 +23721,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "resolved_owners": resolved or resolved_owners,
                              "question_rows": frozenset() if resolved else missing, "chain_readings": None, "chain_carry": None})
+    for record in card_sides:
+        # A question put to the row after it was read leaves its side open, as the package check has it.
+        if not table_amount_sign.card_side_stands(record["details"]):
+            details = {name: value for name, value in record["details"].items() if name != table_amount_sign.CARD_ACTION_SIDE}
+            record["details"] = details_pool.pack(details) if details_pool is not None else details
     # Read as a source only, a table with a heading row took no mapping, neither the user's nor the models'. Without
     # one there is no column to choose, and the source reading still shows the headings and the direction marks.
     if (physical_source and not (table_structure_reading.mappable_when_unread()
