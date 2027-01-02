@@ -173,10 +173,22 @@ def _long_number(value):
     return re.search(r"\d(?:[\s-]?\d){7,}", value) is not None
 
 
-def column_line(item, role, header_row, sample_rows, *, asked=None, first=None):
+def spelled():
+    """The wording of every use an import question can offer, which no shown business word may write."""
+    return tuple(COLUMN_TARGETS.values())
+
+
+def _with_word(value, seen):
+    """A hidden cell as a tool of the review writes it: the one business word it is (`shown_text.business`)."""
+    word = seen if value is None else shown_text.business(value, seen, spelled())
+    return seen if word == seen else json.dumps(word, ensure_ascii=False)
+
+
+def column_line(item, role, header_row, sample_rows, *, asked=None, first=None, words=False):
     """Render the same physical cells in the first packet and a budget follow-up. `asked` is the column the
     question is about: its cells and every heading are quoted as data, another column's cells are shown by
-    `shown_value`. After the `first` rows the asked column shows short values only. Without it (a question of an earlier version) every cell is quoted as written."""
+    `shown_value`; a result of the review's tools (`words`, never a first packet) also writes a whole business word.
+    After the `first` rows the asked column shows short values only. Without it (a question of an earlier version) every cell is quoted as written."""
     number = item.column
     if asked is None:
         heading = json.dumps(item.heading, ensure_ascii=False)
@@ -186,6 +198,8 @@ def column_line(item, role, header_row, sample_rows, *, asked=None, first=None):
         cells = [shown_text.MARK if first is not None and number == asked and at >= first and value is not None
                  and (len(value.strip()) > FLAG_CHARS or _long_number(value))
                  else shown_value(value, item.decided, number == asked) for at, value in enumerate(item.values)]
+        if words and number != asked:
+            cells = [_with_word(value, seen) for value, seen in zip(item.values, cells)]
     values = " ".join(f"R{row}C{number}={value}" for row, value in zip(sample_rows, cells))
     return f"{role} R{header_row}C{number}表头={heading} 样值 {values}"
 
