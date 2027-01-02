@@ -302,6 +302,18 @@ test('a failed host request from an earlier binding cannot write an error into t
   assert.equal(h.element('caseSel').value, '1'); assert.doesNotMatch(h.element('analysisError').textContent, /STALE-HOST-FAILURE/);
 });
 
+test('a data revision speaks of an old result only when one is on the page', async () => {
+  const h = await linkedHarness(); await h.algorithms(['cycles']);
+  await h.bind('1', 1, { revision: 1 }); await h.ready();
+  assert.equal(h.element('resultScope').textContent, '');
+  h.network(path => path === '/api/analysis/run' ? result('HISTORICAL-RESULT') : { flows: 4, accounts: 3 });
+  await h.run('run()');
+  for (const revision of [2, 3]) {
+    await h.bind('1', 1, { revision }); await h.ready();
+    assert.match(h.element('resultScope').textContent, /原结果为历史快照/);
+  }
+});
+
 test('data revisions revoke completed-result actions without automatically rerunning analysis', async () => {
   const h = await linkedHarness(); await h.algorithms(['cycles']);
   h.network(path => path === '/api/analysis/run' ? result('HISTORICAL-RESULT') : { flows: 4, accounts: 3 });

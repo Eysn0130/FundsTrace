@@ -84,10 +84,12 @@
     feedbackEpoch++; caseGeneration++;
     bindAnalysisFeedback();
     analysisRequest++;statsRequest++;resultRevision++;
+    const shown=lastRun||lastResults;
     lastRun=lastResults=null;reportPending=false;
     if(analysisPhase==='running') $('#pbar').hidden=true;
     setAnalysisPhase('ready');
-    $('#resultScope').textContent='案件数据已更新 · 原结果为历史快照，请重新运行';
+    // Without a result on the page there is no old one to speak of; an earlier notice stays.
+    if(shown) $('#resultScope').textContent='案件数据已更新 · 原结果为历史快照，请重新运行';
     for(const button of $$('#results button'))button.disabled=true;
     for(const link of $$('#results a.btn-graph')) {link.setAttribute('aria-disabled','true');link.removeAttribute('href');}
     void showStats();

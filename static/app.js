@@ -11039,7 +11039,7 @@ function installCaseWorkspace() {
       if (window.FundsDataToolsActions?.blocked({ caseId: id })) throw new Error('本案件资料正在更新，请稍后导出');
       if (window.FundsMainAccountsActions?.blocked({ caseId: id })) throw new Error('主账号标记正在更新，请稍后导出');
       if (await window.FundsCanvasDrafts?.flush(id) === false) throw new Error('画布上的最新改动还没有保存，请稍后再导出');
-      return { blob: await caseRequest(`/api/cases/${id}/export`, {}, true), filename: `案件包_${id}.fundcase` };
+      return { blob: await caseRequest(`/api/cases/${id}/export`, {}, true), filename: `${exportFileName('案件包', { caseId: id })}.fundcase` };
     },
     saveCanvas: async (context, name) => window.FundsCanvasActions.withWrite(context, async () => {
       if (!isCurrentCase(context)) throw new Error('案件或画布已变化，请重新保存');

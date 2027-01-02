@@ -97,6 +97,11 @@ export const feedbackReason = (reason: string) => feedbackReasons[reason] || '�
 export const originalPlace = (row: { source_row?: number | null; details?: Record<string, string> | null }) => row.details?.document_page
   ? `PDF 第 ${row.details.document_page} 页第 ${row.details.document_line} 笔` : `原始第 ${row.source_row} 行`;
 const feedbackRoles: Record<string, string> = { attachment: '未导入成员', transaction: '交易明细', account: '账户信息', client: '客户资料', subaccount: '子账户', address: '地址', phone: '联系方式', task: '查询任务', freeze: '冻结信息' };
+/** A reversal found while the table was read is stored as a non-transaction row with its own reason, one matched by
+ *  its marks as `cancelled`. The reader sees one number for both, and the other non-transaction rows without them. */
+const readReversals = (summary: TableSummaryData) => summary.reason_counts?.reversal_pair ?? 0;
+export const reversedCount = (summary: TableSummaryData) => (summary.cancelled ?? 0) + readReversals(summary);
+export const nonTransactionCount = (summary: TableSummaryData) => summary.non_transaction - readReversals(summary);
 export const unresolvedCount = (feedback: NonNullable<ImportPreview['feedback']>) => (feedback.unresolved ?? 0) + (feedback.review ?? 0);
 
 const mappingRoleNames: Record<string, string> = { source_slip_reference: '传票号', source_log_reference: '日志号', independent_voucher_type: '凭证种类' };
@@ -131,13 +136,13 @@ export function ResolutionSummary({ value, complete }: { value: NonNullable<Impo
   </section>;
 }
 
-/** The figures to hold against the bank's slip, each as the receipt stated it when the file was imported: nothing is
- *  added up or derived here. A part that is zero is left out; the parts are not forced to meet the number of original rows. */
+/** The figures to hold against the bank's slip, each as the receipt stated it when the file was imported: no
+ *  amount is added up or derived here, and reversals stand under their own name. A part that is zero is left out; the parts are not forced to meet the number of original rows. */
 export function ReconcileFigures({ summary, duplicates }: { summary: TableSummaryData; duplicates?: number }) {
   const totals = summary.currency_direction_totals;
   const sides = totals && typeof totals === 'object' ? Object.entries(totals).filter(([, value]) => value && typeof value === 'object') : [];
-  const parts: Array<[string, number | undefined]> = [['冲正', summary.cancelled], ['待判', summary.unresolved], ['无资金变动', summary.non_monetary],
-    ['非交易行', summary.non_transaction], ['辅助资料', summary.auxiliary]];
+  const parts: Array<[string, number | undefined]> = [['冲正', reversedCount(summary)], ['待判', summary.unresolved], ['无资金变动', summary.non_monetary],
+    ['非交易行', nonTransactionCount(summary)], ['辅助资料', summary.auxiliary]];
   // A currency stands under a side only where the receipt has an amount for it there. One whose rows name no side
   // at all has null for income and expense: it is listed under 未分方向 alone, never as a zero or a dash beside them.
   const money = (label: string, side: 'in' | 'out' | 'undirected') => {
@@ -216,7 +221,7 @@ export function TableSummary({ summary, complete = false, uncertain = false, dup
     {(summary.export_limit_suspects ?? []).length > 0 && <p role="note">有 {summary.export_limit_suspects!.length} 处流水行数恰为整千，疑似受平台导出上限截断，请核对是否还有后续明细。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
-    {(summary.cancelled ?? 0) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}
+    {reversedCount(summary) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}
     {complete && (summary.excluded_flows ?? 0) > 0 && <p>本案有 {summary.excluded_flows} 条留存来源流水未计入有效统计。</p>}
     {summary.unresolved > 0 && <p role="note">分析仅使用可靠识别的有效流水，可能无法反映完整资金流向、金额和关联关系。未计入不代表金额为零或没有发生交易。</p>}
     {summary.accepted === 0 && <p>文件{complete ? '已处理' : '可保存处理结果'}，暂无可可靠计入的流水。</p>}
