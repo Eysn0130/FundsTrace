@@ -41,7 +41,7 @@ from . import balance_chain, flow_remarks, table_financial, table_contracts, tab
 from . import table_amount_sign, table_question_scope, table_second_part, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import original_currency, reversal_spelling, table_quotes, table_row_doubts, table_structure_reading
-from . import feedback_limits, long_number_reading, owed_tables, native as _statement_native
+from . import feedback_limits, import_facts, long_number_reading, owed_tables, native as _statement_native
 from . import return_interval, statement_currency, statement_evidence, table_currency_context, unit_statement_reading
 from . import pdf_ledger, pdf_tables
 from . import identity_complement, table_unseen_headings
@@ -21165,6 +21165,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     currency_again = {}  # (member, such a currency): the next record that writes it, and its question
     asked_codes = {}  # (member, "same", codes on every row): the record that asks about them
     failed_facts, two_ended, idle_numbers, row_ends, no_payment = [], [], set(), {}, {}
+    keep_facts = import_facts.keeper()
     # The closed members of a frozen archive reading: their adapter decides their money.
     adapted = set()
     # A workbook's summary-named sheets beside its details (ruling 5).
@@ -22962,12 +22963,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 else:
                                     columns[place] = False
                         strict = strict_regions.get(region[1], False)
-                        sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
+                        sign_facts.append(keep_facts({**fact, "path": region[0], "header": region[1], "row": index,
                                            "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
                                            "cells": table_amount_sign.cells_digest(row),
                                            "interval_bank": _field(row, candidates, "self_bank", []),
                                            # Only the ordinary balance vocabulary feeds the chain.
-                                           "chain_balance": _chain_columns(candidates, headers) and not fact.get("pair_conflict")})
+                                           "chain_balance": _chain_columns(candidates, headers) and not fact.get("pair_conflict")}))
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
                             sign_unlocated.add(region)
                     elif actual_mode == "A" and (disposition == "unresolved" or reason == "failed_transaction"):
@@ -23622,6 +23623,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["rows"].clear()
         plan["records"].clear()
         note_rows.clear()
+        sign_facts.clear()
+        failed_facts.clear()
         for sheet in sheets:
             sheet["rows"] = []
         decoded = (None if arguments["decoded_csv"] is None
@@ -23711,6 +23714,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()
+                sign_facts.clear()
+                failed_facts.clear()
                 for sheet in sheets:
                     sheet["rows"] = []
                 decoded = (None if arguments["decoded_csv"] is None
@@ -23735,6 +23740,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["rows"].clear()
         plan["records"].clear()
         note_rows.clear()
+        sign_facts.clear()
+        failed_facts.clear()
         for sheet in sheets:
             sheet["rows"] = []
         decoded = (None if arguments["decoded_csv"] is None
@@ -23751,6 +23758,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["rows"].clear()
         plan["records"].clear()
         note_rows.clear()
+        sign_facts.clear()
+        failed_facts.clear()
         for sheet in sheets:
             sheet["rows"] = []
         decoded = (None if arguments["decoded_csv"] is None
@@ -23766,6 +23775,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["rows"].clear()
         plan["records"].clear()
         note_rows.clear()
+        sign_facts.clear()
+        failed_facts.clear()
         # The second pass decodes the rows again: release this pass's copies.
         chain_rows.clear()
         precision_candidates.clear()
@@ -23804,6 +23815,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             plan["rows"].clear()
             plan["records"].clear()
             note_rows.clear()
+            sign_facts.clear()
+            failed_facts.clear()
             for sheet in sheets:
                 sheet["rows"] = []
             # The first pass consumed a member's one-shot decode; decode again.
@@ -23833,6 +23846,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             plan["rows"].clear()
             plan["records"].clear()
             note_rows.clear()
+            sign_facts.clear()
+            failed_facts.clear()
             for sheet in sheets:
                 sheet["rows"] = []
             decoded = (None if arguments["decoded_csv"] is None
@@ -23890,6 +23905,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             plan["rows"].clear()
             plan["records"].clear()
             note_rows.clear()
+            sign_facts.clear()
+            failed_facts.clear()
             raw_rows = None
             for sheet in sheets:
                 sheet["rows"] = []
