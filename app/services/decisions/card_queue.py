@@ -22,6 +22,9 @@ from .evidence import OriginalCells, Unavailable
 # `calibration.ENTRIES` for the checked unit does, after its held-out run.
 _THRESHOLD = 0.75
 _ABSTAIN = "DEFER"
+# The review named its answer, or a part of its basis, only after a hand-in was refused or given back.
+NAMED_LATE = "review_named_late"
+registry.register_reasons({NAMED_LATE})
 MAX_CARD_CHARS = 6000
 
 
@@ -200,6 +203,9 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         checked = gates.Gate(False, None, "proof_failed" if answer is None else _refusal(last.get("check")))
     elif inquiry is not None and not cited:
         checked = gates.Gate(False, None, "review_evidence_missing")
+    elif any(result.counts.get(code) for code in ("review_handed_back_basis_unsupported", "review_basis_added")):
+        # What the reviewer named only after a hand-in came back stays a suggestion, as for an import column.
+        checked = gates.Gate(False, None, NAMED_LATE)
     elif (found := entry(result.answer)) is None or found.review_threshold is None:
         checked = gates.Gate(False, None, "review_vote_unmeasured")
     else:

@@ -552,6 +552,26 @@ def test_the_investigation_threshold_never_falls_below_the_routing_threshold(
     assert decision.counts["claim_rivals"] == decision.counts["claim_excluded"] == 1
 
 
+@pytest.mark.parametrize("count,passed,reason", [
+    (None, True, None), ("review_handed_back_read_first", True, None),
+    ("review_basis_added", False, "review_named_late"),
+    ("review_handed_back_basis_unsupported", False, "review_named_late"),
+])
+def test_an_answer_first_named_after_a_hand_in_came_back_is_never_adopted_on_a_card(
+        client, make_case, monkeypatch, count, passed, reason):
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(review_threshold=.9),))
+    look = card_queue._investigate
+
+    def investigated(*args, **kwargs):
+        result, cited = look(*args, **kwargs)
+        return result._replace(paths={**(result.paths or {}), **({count: 1} if count else {})}), cited
+
+    monkeypatch.setattr(card_queue, "_investigate", investigated)
+    decision = _ask_split(client, make_case, lambda code: HELD if code == "C7" else "insufficient", .98)
+    assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
+    assert (decision.payload is not None) is passed
+
+
 @pytest.mark.parametrize("changes,passed,reason", [
     ({"review_threshold": None, "review_measure": calibration.BOTH_ORDERS}, False, "review_vote_unmeasured"),
     ({"review_threshold": .9}, True, None),

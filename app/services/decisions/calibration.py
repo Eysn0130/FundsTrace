@@ -3,8 +3,9 @@
 One entry per unit: a domain, a conclusion type, the path of the program check
 that held, the question version and the model configuration. A unit without an
 entry is unmeasured: its conclusions stay suggestions at their original
-control. An entry is added only after a held-out run on real originals with
-independent truth ended without a wrong adoption, in a commit of its own.
+control. An entry is added only after its unit passed a sealed test of unseen
+questions with independent truth, without a wrong adoption, as
+docs/decision-acceptance.md defines that test, and in a commit of its own.
 
 One entry holds on every computer. It names what decides an answer (weights,
 llama.cpp release, start parameters, question), not what only decides its
