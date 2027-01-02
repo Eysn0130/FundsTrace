@@ -109,7 +109,7 @@ def of_documents(facts):
 
 def again(facts, text, described=False):
     """What to tell the model when it should read on before the person is answered, else None."""
-    if facts.unread == case_database.BUSY:
+    if facts.unread == case_database.BUSY or facts.uncompared:
         return None
     text = _CITED.sub("", text).strip()
     if of_documents(facts) and not facts.documents and (facts.used or described):
@@ -450,6 +450,8 @@ def _results(facts, cited, held=False):
         said.append("合同等资料这次没有查。")
     if facts.unread == case_database.BUSY:
         said.append("后台正在核对流水，" + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。") + "请稍后再问一次。")
+    elif facts.uncompared:
+        said.append(facts.unread + ("这一问没有查完，以上结果不全。" if blocks else "这一问还没有查账。"))
     elif facts.unread or facts.unfinished - {canvas_flows.PAIR}:
         said.append(("另有一次查询涉及的流水太多，超出内存或时间上限，没有算出来，以上不含那次的结果。" if blocks else
                      "这次要查的流水太多，超出内存或时间上限，没有算出来，这里不给数。") + "可以按时间、对方或金额缩小范围再问。")

@@ -660,7 +660,7 @@ def test_a_removal_marker_of_a_record_gone_does_not_raise_the_package_format(cli
     assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [anchor]}).status_code == 200
     assert client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [anchor]}).status_code == 200
     meta = json.loads(zipfile.ZipFile(io.BytesIO(client.get(f"/api/cases/{cid}/export").content)).read("meta.json"))
-    assert meta["layers"][-1] == "trace_state"
+    assert "trace_state" in meta["layers"]
 
 
 def test_too_many_unordered_records_are_order_unknown_and_say_why(client, make_case):

@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 import playback_frames
+from package_formats import without_cells
 from test_canvas_playback import counted_in_memory  # noqa: F401
 from test_card_ledger_direction import _csv, _import
 from test_feedback_parser import archive, table, transaction
@@ -606,9 +607,12 @@ def test_a_restored_case_states_the_same_moves(client, database, make_case, raw)
         _card_stated(client, case_id)
     found, sums, drawn = _found(database, case_id), _sums(client, case_id), _drawn(client, case_id)[:2]
     assert found == [("out", True), ("in", True)]
-    _, restored = export_import(client, case_id)
-    assert database.q("select 1 from import_identity_cells where case_id=?", [restored]) == []
-    assert (_found(database, restored), _sums(client, restored), _drawn(client, restored)[:2]) == (found, sums, drawn)
+    content, restored = export_import(client, case_id)
+    former = client.post("/api/cases/import", files={"file": ("former.fundcase", without_cells(content))}).json()["case_id"]
+    kept = [database.q("select count(*) n from import_identity_cells where case_id=?", [case])[0]["n"] for case in (case_id, restored, former)]
+    assert kept[0] == kept[1] > 0 == kept[2]
+    for case in (restored, former):
+        assert (_found(database, case), _sums(client, case), _drawn(client, case)[:2]) == (found, sums, drawn)
 
 
 def test_a_main_account_that_names_the_holder_is_read_at_once(client, database, make_case):

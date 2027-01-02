@@ -16,6 +16,7 @@ from openpyxl import Workbook
 import pytest
 
 from app import case_packages, identity_complement, table_import, table_structure_reading
+from package_formats import uncelled, without_cells
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 
@@ -1358,12 +1359,13 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
     complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
     archive = client.get(f"/api/cases/{case}/export").content
     meta = package_meta(archive)
-    assert (meta["format"], meta["base_format"], meta["layers"]) == (case_packages.READINGS_FORMAT, 6, ["readings"]), meta
+    assert (*uncelled(meta), meta["base_format"]) == (case_packages.READINGS_FORMAT, ["readings"], 6), meta
     # Without the readings column the same case exports its former format and
     # restores sources that record no reading.
     former = make_case("former")
     complete(client, former, preview(client, former, lines(HEAD, *ROWS)))
     database.x("update import_sources set readings_json=null where case_id=?", [former])
+    database.x("delete from import_identity_cells where case_id=?", [former])
     old_archive = client.get(f"/api/cases/{former}/export").content
     assert package_meta(old_archive)["format"] == 6 and "base_format" not in package_meta(old_archive)
     restored = client.post("/api/cases/import", files={"file": ("old.fundcase", old_archive)})
@@ -1371,7 +1373,7 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
     assert [row["readings_json"] for row in database.q(
         "select readings_json from import_sources where case_id=?", [restored.json()["case_id"]])] == [None]
     # The column and the format go together; a newer format is named as such.
-    for payload, message in ((rewritten_meta(archive, format=6, base_format=None, layers=None), "来源读法列须随读法层声明提供"),
+    for payload, message in ((rewritten_meta(without_cells(archive), format=6, base_format=None, layers=None), "来源读法列须随读法层声明提供"),
                              (rewritten_meta(old_archive, format=10, base_format=6, layers=["readings"]),
                               "来源读法列须随读法层声明提供"),
                              (rewritten_meta(old_archive, format=10, base_format=6), "格式 10 须声明所带的层"),
@@ -1498,7 +1500,7 @@ def test_r2_each_declared_layer_is_checked_on_its_own(client, make_case):
     """A package declares its layers; each brings its own tables or column, at or above its format number."""
     case = make_case()
     complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
-    archive = client.get(f"/api/cases/{case}/export").content
+    archive = without_cells(client.get(f"/api/cases/{case}/export").content)
     for payload, message in ((rewritten_meta(archive, layers=["readings", "synthetic"]), "案件包声明的层无效或高于其格式号"),
                              (rewritten_meta(archive, format=9), "案件包声明的层无效或高于其格式号"),
                              (rewritten_meta(archive, base_format=None), "格式 10 缺少有效的基础格式"),

@@ -18,6 +18,7 @@ const reasons: Record<string, string> = {
   pdf_read_interrupted: '其中的 PDF 没有读完，请重新预览',
   judged_beside_withdrawn: '请重新预览后导入，或撤回后重新导入',
   source_judged_beside_withdrawn: '保存的原件无法读取，请撤回后重新导入',
+  source_restored_without_cells: '请重新导入这份原件，已有流水不会重复计入',
   source_missing: '保存的原件暂时读不到（被移走或所在磁盘未连接），放回原处后下次启动会按新版本重读',
 };
 // An original back after it could not be read: read again at a start only after a re-read that
@@ -124,14 +125,17 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
   const { state, summary, progress } = status;
   // Files that count as they were judged beside one withdrawn since: no matter of an upgrade.
   const beside = status.needs_review.filter(item => item.reason.endsWith('judged_beside_withdrawn'));
-  const review = status.needs_review.filter(item => !beside.includes(item));
+  // Files of a case package written before it carried the account and card cells of their rows.
+  const packaged = status.needs_review.filter(item => item.reason === 'source_restored_without_cells');
+  const review = status.needs_review.filter(item => !beside.includes(item) && !packaged.includes(item));
   const files = (items: typeof review) => <ul>{items.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
     {`${item.filename} · ${item.reason === 'source_restored' ? restored(state) : reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}
     {client.reviewRereadSource && onReview && !item.reason.startsWith('source_') && <> <button className="text-button" disabled={busy}
       onClick={() => void openReview(item.source_id)}>重新预览</button></>}</li>)}</ul>;
-  const besideList = beside.length > 0 && <section className="upgrade-reread" aria-label="待重新核对的文件">
+  const besideList = beside.length + packaged.length > 0 && <section className="upgrade-reread" aria-label="待重新核对的文件">
     <h3>待重新核对的文件</h3>
-    <div className="source-note"><p>以下文件曾与已撤回的文件一起核对，计入结果可能有误：</p>{files(beside)}</div>
+    {beside.length > 0 && <div className="source-note"><p>以下文件曾与已撤回的文件一起核对，计入结果可能有误：</p>{files(beside)}</div>}
+    {packaged.length > 0 && <div className="source-note"><p>以下文件随早期版本的案件包恢复，包内没有各行账号与卡号的原格，本人账户间的转账可能认不全、计为两笔：</p>{files(packaged)}</div>}
   </section>;
   if (state === 'none' && !review.length) return <>{besideList}{alert}</>;
   // A case too large for one package member is re-read only when the user says so, knowing

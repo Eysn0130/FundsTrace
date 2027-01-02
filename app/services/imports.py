@@ -4656,7 +4656,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # Which numbers are one ledger is read from the whole case, in a transaction of its own
             # that cannot undo the import, before the tracing below and the completion report.
             from .. import account_identity
-            account_identity.read_now(session["case_id"])
+            account_identity.read_now(session["case_id"], tell=False)  # told below, after the tracing
         # The serial re-read path admits no main accounts or trace state.
         if not defer_events:
             # Destinations between main accounts the rule proves are drawn without a

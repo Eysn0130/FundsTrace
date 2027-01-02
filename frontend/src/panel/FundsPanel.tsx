@@ -167,6 +167,31 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     void watch().catch(() => { /* The session or the page ended. */ });
     return () => { unlink(); controller.abort(); };
   }, [settling, stats?.analysis_revision, client, context.caseId, session.signal]);
+  // The comparison of the books broke off. Once it is asked for again the summary says that it waits, and the watch above
+  // goes on from there; the button ends, and the focus it held stays in its place.
+  const brokeOff = stats?.certainty?.state === 'failed';
+  const facts = useRef<HTMLElement>(null), unjudged = useRef<HTMLElement>(null), asking = useRef(false), againLeft = useRef(false);
+  useEffect(() => {
+    if (!againLeft.current || !stats || brokeOff) return;
+    againLeft.current = false;
+    if (document.activeElement === document.body) (unjudged.current ?? facts.current)?.focus({ preventScroll: true });
+  }, [stats, brokeOff]);
+  const [comparingAgain, setComparingAgain] = useState(false);
+  const compareAgain = async () => {
+    if (asking.current || !client.compareLedgers) return;
+    const { signal } = lifetime.current;
+    asking.current = true; setComparingAgain(true);
+    try {
+      await client.compareLedgers(signal);
+      if (signal.aborted) return;
+      const next = await client.stats(signal);
+      if (signal.aborted || next.case_id !== context.caseId) return;
+      againLeft.current = true;
+      if (!waits(next)) { setReload(value => value + 1); return; }
+      setLedgerRead(shown => shown && { ...shown, stats: next });
+    } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
+    finally { asking.current = false; if (!signal.aborted) setComparingAgain(false); }
+  };
   useEffect(() => {
     if (ledger.current) ledger.current.scrollTop = 0;
   }, [filters]);
@@ -290,7 +315,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       {!actions?.openGraph && <p className="muted">宿主未提供图谱导航能力。</p>}
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setReload(value => value + 1)}>重新加载</button></div>}
       {graphError && <div role="alert" className="error-banner">{graphError}</div>}
-      <section className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}>
+      <section ref={facts} tabIndex={-1} className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}>
         <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(certain?.cnt ?? stats.flows)} 笔` : '—'}</strong>
           {stats?.flows != null && <OpenPart certainty={stats.certainty} amounts={false} />}
           {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}{listedAside}</small>}</div>
@@ -303,7 +328,8 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
             收付待定{(stats.undecided_rows ?? []).map(item => ` ${item.amount == null ? '金额待定' : formatMoney(item.amount)} ${item.currency || '未标注币种'}`).join('，') || (stats.counted_rows ? '' : ' 0')}{!!stats.counted_rows && `${stats.undecided_rows?.length ? '，' : ' '}已计入 ${count(stats.counted_rows)} 条`}</button>}
           {!!client.currencyQuestions && !!stats.currency_files && <button ref={currenciesLink} type="button" className="text-button" aria-haspopup="dialog" onClick={() => setCurrenciesOpen(true)}>
             币种待定 {count(stats.currency_files.waiting)} 组</button>}</div>}
-        {!!stats?.unjudged_files && <div><span>待重新核对</span><strong>{count(stats.unjudged_files)} 份文件</strong></div>}
+        {(!!stats?.unjudged_files || brokeOff) && <div><span>待重新核对</span><strong ref={unjudged} tabIndex={-1}>{stats?.unjudged_files ? `${count(stats.unjudged_files)} 份文件` : '未完成'}</strong>
+          {brokeOff && !!client.compareLedgers && <button type="button" className="text-button" title="大案可能需要较长时间" aria-disabled={comparingAgain} onClick={() => void compareAgain()}>重新核对</button>}</div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTimeBound(stats.tmin)} – {displayTimeBound(stats.tmax)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !sums.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : sums.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{(certain ? 'count' in total ? total.count : null : currencyCount(total.currency)) != null && <small className="currency-count">{count((certain ? (total as { count?: number }).count : currencyCount(total.currency))!)} 笔</small>}</span>)}</strong><OpenPart certainty={stats?.certainty} /></div>
       </section>

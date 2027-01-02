@@ -298,10 +298,19 @@ def install_source_views(connection):
         account_column integer,account_value varchar,card_column integer,card_value varchar,
         joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
         primary key(case_id,source_id,record_no,side))""")
-    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards):
-    # the cells above do not travel with a case package.
+    # The own cards a restored case's originals listed under a heading that does not say whose they are (mirror_cards),
+    # where its package was written before the cells above travelled with it.
     connection.execute("""create table if not exists restored_own_cards (
         case_id integer not null,account varchar not null,card varchar not null,primary key(case_id,account,card))""")
+    # And the files of such a package that may have had cells: the case asks for their originals (upgrade_reread).
+    if not connection.execute("select 1 from duckdb_tables() where database_name=current_database() and table_name='restored_without_cells'").fetchone():
+        from . import table_import
+        connection.execute("create table restored_without_cells (case_id integer not null,source_id varchar not null,primary key(case_id,source_id))")
+        # Once, for the cases restored before this was kept: of their files without a cell nobody knows why they have none.
+        connection.execute("""insert into restored_without_cells select case_id,source_id from import_sources s
+            where origin='package' and parser_version in (select unnest(?::varchar[]))
+                and not exists(select 1 from import_identity_cells c where c.case_id=s.case_id and c.source_id=s.source_id)""",
+                           [sorted(table_import.READING_PROFILES)])
     # A counterparty account and card written on the same row, per flow: read
     # through the flows that stand, so a withdrawn source leaves nothing behind.
     # Co-occurrence only: nothing here binds the two numbers.
