@@ -146,7 +146,7 @@ def test_a_row_held_as_a_balance_line_is_listed_and_settled(client, database, ma
 ROOT = Path(__file__).resolve().parents[1]
 # Asked, named and counted among the open ones, but settled by no answer yet: a further original or a corrected table does.
 # "currency" has an answer for the rows of a whole file (assumed_currency), none for the one row whose own cell is unread.
-WITHOUT_AN_ANSWER = {"orientation", "party", "unit"}
+WITHOUT_AN_ANSWER = {"orientation", "party"}
 
 
 def _asked_fields():
@@ -176,6 +176,7 @@ def test_every_kind_of_question_has_a_name_and_an_answer_the_pages_offer():
     answered = {*import_answers.READ_AGAIN, *import_answers.FIELDS}
     assert asked - answered == WITHOUT_AN_ANSWER, "a question nobody can answer keeps its dot for ever"
     offered = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "frontend/src/features").glob("*.tsx") if ".test." not in path.name)
-    assert {field for field in answered if f"field: '{field}'" not in offered} == set()
+    of_tables = set(re.findall(r"(\w+): '", re.search(r"const SUBJECTS: .*? = \{(.*?)\};", offered).group(1)))   # TableQuestions.tsx
+    assert {field for field in answered - of_tables if f"field: '{field}'" not in offered} == set()
     card = re.search(r"const ROW_ANSWERS = \{(.*?)\n?\};\n", (ROOT / "static/app.js").read_text(encoding="utf-8"), re.S).group(1)
-    assert set(re.findall(r"(\w+): \{ title:", card)) == {"direction", "status", "date"}   # What the dot of one record opens.
+    assert set(re.findall(r"(\w+): \{ title:", card)) == {"direction", "status", "date", "unit"}   # What the dot of one record opens.
