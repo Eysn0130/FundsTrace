@@ -5,7 +5,9 @@ import { displayTradeTime, formatMoney } from '../lib/format';
 import { placeName, useImportAnswers } from './import-answers';
 
 type Question = TableQuestionList['items'][number];
-const SUBJECTS: Record<Question['field'], string> = { unit: '金额单位' };
+const SUBJECTS: Record<Question['field'], string> = { unit: '金额单位', orientation: '付收方向' };
+/** What an answer is called that is no word of the original. */
+const NAMES: Record<string, string> = { as_listed: '按原列付款', reversed: '与原列相反' };
 
 /** What an original asks of a whole table: one answer holds for every row it is about; the answered ones stay to be changed. */
 export function TableQuestionsDialog({ client, scopeSignal, onSettled, onClose }: {
@@ -23,11 +25,11 @@ export function TableQuestionsDialog({ client, scopeSignal, onSettled, onClose }
           <td>{placeName(item)}{item.sheet && <small>工作表「{item.sheet}」</small>}</td>
           <td className="row-direction-note">{item.reason}</td>
           <td className="row-direction-cells">{item.cells.map((cell, index) => <span key={index}>{cell.heading}「{cell.raw}」</span>)}</td>
-          <td>{item.rows.map(row => <div key={row.source_row}>原始第 {row.source_row} 行 <span className="mono">{displayTradeTime(row)} {row.amount == null ? '金额待定' : formatMoney(row.amount)} {row.currency || '未标注币种'}</span></div>)}
+          <td>{item.rows.map(row => <div key={row.source_row}>原始第 {row.source_row} 行 <span className="mono">{displayTradeTime(row)} {row.amount == null ? row.printed ?? '金额待定' : formatMoney(row.amount)} {row.currency || '未标注币种'}</span></div>)}
             {item.count > item.rows.length && <small>共 {item.count} 行</small>}</td>
           <td><select className="ft-row-direction" aria-label={`${placeName(item)}${item.sheet && `工作表「${item.sheet}」`}${SUBJECTS[item.field]}`} value={shown(item, item.value)}
             disabled={busy || !item.answerable || !client.answerImport} onChange={event => void choose(event.target, item, event.target.value || null)}>
-            <option value="">待定</option>{item.candidates.map(value => <option key={value} value={value}>{value}</option>)}
+            <option value="">待定</option>{item.candidates.map(value => <option key={value} value={value}>{NAMES[value] ?? value}</option>)}
           </select></td>
         </tr>)}
       </tbody></table>

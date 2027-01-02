@@ -10185,7 +10185,8 @@ async function openContextRecord(id, button) {
 /* The answer a counted row takes: which way it moved, or whether it counts. It is given at the row that asks, which
  * may be another one of the same table, and holds for every row that goes by it, in that row's currency alone. */
 const ROW_ANSWERS = { direction: { title: '收付方向', in: '收入', out: '支出' }, status: { title: '是否计入', counted: '计入', not_counted: '不计入' },
-  date: { title: '交易日期' }, unit: { title: '金额单位' } };
+  date: { title: '交易日期' }, unit: { title: '金额单位' },
+  orientation: { title: '付收方向', as_listed: '按原列付款', reversed: '与原列相反' } };
 
 function rowQuestionMarkup(question) {
   const names = ROW_ANSWERS[question?.field];

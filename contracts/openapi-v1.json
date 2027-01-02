@@ -14328,7 +14328,10 @@
             "type": "integer"
           },
           "field": {
-            "const": "unit",
+            "enum": [
+              "unit",
+              "orientation"
+            ],
             "title": "Field",
             "type": "string"
           },
@@ -14434,6 +14437,17 @@
           "currency": {
             "title": "Currency",
             "type": "string"
+          },
+          "printed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Printed"
           },
           "source_row": {
             "title": "Source Row",

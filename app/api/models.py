@@ -1166,6 +1166,8 @@ class TableQuestionRow(ContractModel):
     source_row: int
     trade_time: str | None
     amount: Amount | None
+    # The amount cell as the original writes it, of a row that does not count yet.
+    printed: str | None = Field(default=None, exclude_if=lambda value: value is None)
     currency: str
 
 
@@ -1177,7 +1179,7 @@ class TableQuestion(ContractModel):
     member_path: str
     sheet: str
     source_row: int
-    field: Literal["unit"]
+    field: Literal["unit", "orientation"]
     reason: str
     cells: list[RowCell]
     candidates: list[str]

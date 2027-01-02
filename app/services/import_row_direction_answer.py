@@ -489,7 +489,7 @@ def draw(case_id, source_id, request):
     """Put the rows just given a direction, or said to count, on every canvas that holds all the other records of their import, which
     named them only as waiting (``open_rows``). A canvas the user chose some records for is left as chosen."""
     from . import import_answers
-    places = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way} | import_answers.said_to_count(request)
+    places = {(path, row) for path, row, way in request.get(import_column_decision.ANSWERING, ()) if way} | import_answers.said_to_count(case_id, source_id, request)
     if not places:
         return
     answered = {row["flow_id"] for row in db.q_raw("""select r.member_path,r.source_row,f.flow_id from import_records r
