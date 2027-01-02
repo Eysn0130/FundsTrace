@@ -5793,7 +5793,28 @@ def _withdraw_facts(case_id, batch_id, *, defer_projection):
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
+    _name_first_remaining(case_id)
     return None if defer_projection else (changed_sources, removed, touched, changed, batch_id, ties)
+
+
+def _name_first_remaining(case_id):
+    """A payment whose first record was withdrawn is the first record of the earliest file that still states it: that row
+    repeats nothing any more, and no file without it would say so. Money, owner and evidence stay as they are. A row that
+    joined a payment written otherwise keeps saying so: its file is judged again."""
+    db.x("""create or replace temp table first_remaining as
+        select s.flow_id,min((s.source_id,s.source_row)) place from flow_sources s
+        join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id and o.active and o.batch_id=f.batch_id
+        where s.case_id=? and s.disposition='duplicate' and not exists (
+            select 1 from flow_sources n where n.case_id=s.case_id and n.flow_id=s.flow_id and n.disposition='imported')
+          and not exists (select 1 from import_records r where r.case_id=s.case_id and r.source_id=s.source_id
+            and r.record_no=s.source_row and contains(r.details_json,'duplicate_support'))
+        group by s.flow_id""", [case_id])
+    db.x("""update flow_sources s set disposition='imported' from first_remaining n
+            where s.case_id=? and s.flow_id=n.flow_id and (s.source_id,s.source_row)=n.place""", [case_id])
+    db.x("""update import_records r set disposition='imported' from first_remaining n
+            where r.case_id=? and (r.source_id,r.record_no)=n.place and r.disposition='duplicate'""", [case_id])
+    db.x("drop table first_remaining")
 
 
 def get_source_file(case_id, source_id):
