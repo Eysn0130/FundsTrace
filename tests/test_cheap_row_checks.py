@@ -136,6 +136,21 @@ class EarlyAnswers(unittest.TestCase):
                     finally:
                         unit_statement_reading._VERSION.reset(token)
 
+    def test_a_kept_currency_belongs_to_its_reading(self):
+        readings, told = [(version, units, off) for version in (True, 5, 12, 16, 28) for units in (11, 7) for off in (False, True)], {}
+        for text in (" CNY", "\u3000美元", "124", "036", "CNH", "人民币户", "瑞郎"):
+            for version, units, off in (*readings, *reversed(readings)):
+                token = unit_statement_reading._VERSION.set(units)
+                try:
+                    with sr.reading(version), ti.historical_cell_reading(off):
+                        told[text, version, units, off] = said = ti._source_currency(text)
+                        self.assertEqual(said, ti._read_currency(text), (text, version, units, off))
+                finally:
+                    unit_statement_reading._VERSION.reset(token)
+        for part in (1, 2, 3):  # Each part of a reading changes some answer, so a key without it fails above.
+            self.assertTrue(any(said != other and all(one == two for at, (one, two) in enumerate(zip(key, beside)) if at != part)
+                                for key, said in told.items() for beside, other in told.items()), part)
+
     def test_present_cells_are_told_as_before(self):
         for row in rows():
             for cell in row:
@@ -146,8 +161,8 @@ class EarlyAnswers(unittest.TestCase):
     def test_a_clock_of_the_window_is_the_clock_of_the_cell(self):
         stamps = [f"{2000 + number}{mark}{number % 12 + 1:02}{mark}{number % 28 + 1:02}{clock}" for number in range(40)
                   for mark, clock in (("-", ""), ("/", " 03:04:05"), ("-", " 23:59"), (".", ""), ("", ""))]
-        texts = [*stamps, "2026-02-30 03:04:05", "2026-13-01", *[text for text in words() if text][:200]]
-        ways = [{}, {"compact_dated_clock": True}, {"day_month": "dm"}]
+        texts = [*stamps, "2026-02-30 03:04:05", "2026-13-01", "01/02/2026", *[text for text in words() if text][:200]]
+        ways = [{}, {"compact_dated_clock": True}, {"day_month": "dmy"}, {"day_month": "mdy"}]
         for version in (True, 5, 12):
             with sr.reading(version):
                 alone = [[ti._time(text, **way) for text in texts] for way in ways]
