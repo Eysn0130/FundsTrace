@@ -207,11 +207,16 @@ SILENT = {
     "an order number, but the row names a third book": [
         book(PAYER, paid("1087.08", peer=THIRD, summary="订单" + ORDER)), book(THIRD, move(DAY + SECOND, "贷", "1087.08", PAYER)),
         book(PAYEE, got("1087.08", DAY + 9 * MINUTE, "", name="栖云支付", summary="订单" + ORDER))],
-    "only one remark names the other": [book(PAYER, paid("640.00", peer="", summary="转给合成乙火")), book(PAYEE, got("640.00", peer="", summary="现金存入"))],
-    "remarks name other people": [book(PAYER, paid("640.00", peer="", summary="转给合成丙土")), book(PAYEE, got("640.00", peer="", summary="合成甲木转入")), book(THIRD)],
     "remarks agree, minutes apart": [book(PAYER, paid("640.00", peer="", summary="转给合成乙火")),
                                      book(PAYEE, got("640.00", DAY + 9 * MINUTE, "", summary="合成甲木转入"))],
     "remarks agree, amounts do not": [book(PAYER, paid("640.00", peer="", summary="转给合成乙火")), book(PAYEE, got("641.00", peer="", summary="合成甲木转入"))],
+}
+
+
+# Two rows of one amount close in time, neither with an account of the other end: asked as such (mirror_couples), with no lead.
+NO_LEAD = {
+    "only one remark names the other": [book(PAYER, paid("640.00", peer="", summary="转给合成乙火")), book(PAYEE, got("640.00", peer="", summary="现金存入"))],
+    "remarks name other people": [book(PAYER, paid("640.00", peer="", summary="转给合成丙土")), book(PAYEE, got("640.00", peer="", summary="合成甲木转入")), book(THIRD)],
 }
 
 
@@ -221,10 +226,15 @@ def test_what_only_looks_like_one_payment_is_not_asked(client, make_case, forms)
     assert {form: [item["facts"].get("lead") for item in items] for form, items in found.items()} == {form: [] for form in forms}
 
 
+def test_a_remark_that_names_nobody_or_somebody_else_is_no_lead(client, make_case):
+    _, found = several(client, make_case, NO_LEAD)
+    assert {form: [item["facts"].get("lead") for item in items] for form, items in found.items()} == {form: [None] for form in NO_LEAD}
+
+
 def test_a_year_is_no_last_digits_of_a_number(client, make_case):
     _, found = questions(client, make_case, book(PAYER, paid("640.00", peer="", summary=f"{PAYEE[-4:]}年货款")),
                          book(PAYEE, got("640.00", peer="", summary="合成甲木转入")))
-    assert found == []
+    assert [item["facts"].get("lead") for item in found] == [None]
 
 
 def test_a_receipt_with_a_payment_of_its_own_amount_is_left_to_it(client, make_case):
