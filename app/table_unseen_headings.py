@@ -747,6 +747,33 @@ def beside_legend(cell):
     return text
 
 
+# What a code may mean where a line of codes closes a table. 01：存入500 or 1：漏打一笔 is no meaning of a code.
+_MEANING = re.compile(
+    r"(?:该笔|本笔)?(?:交易|处理|支付|付款|收款|转账|记账|入账|扣款|状态|资金)?(?:为|已|被|是)*(?:"
+    r"(?:未|不|没有)?成功|失败|(?:未|不)?(?:入账|到账|记账|完成|处理|生效)|借方?|贷方?|收入?|支出?|付出?|进账?|出账?|转入|转出|汇入|汇出|现金|转账|"
+    r"柜面|柜台|网银|网上银行|手机银行|电话银行|自助(?:设备|终端)?|ATM|POS|批量|代理|第三方支付|冲正|冲销|抹账|撤销|取消|作废|退回|退汇|退款|拒绝|拒付|正常|异常|有效|无效|处理中|待处理|在途|超时|"
+    r"success(?:ful)?|succeeded|fail(?:ed|ure)?|debit|credit|revers(?:ed|al)|cancell?ed|reject(?:ed)?|declined|pending|void|posted|normal"
+    r")(?:的?交易|标志|状态)?", re.I)
+
+
+def only_legend(texts):
+    """Whether each text explains codes (说明：A=交易成功；D=交易未成功) and says nothing of the table besides: every
+    meaning is a listed one, and nothing before the first code holds a figure, as a day or a clock does."""
+    for cell in texts:
+        text = unicodedata.normalize("NFKC", cell)
+        found = _explained(text)[0]
+        if not found:
+            return False
+        subject = re.sub(r"""[\s:'"“”‘’()]""", "", text[:found[0].start()])
+        rest = text[found[0].start():]
+        if re.search(r"\d", subject) or not all(_MEANING.fullmatch(re.sub(r"[\s'\"“”‘’().。、]", "", re.split("[,，]", match[2])[0])) for match in found):
+            return False
+        if len(subject) > 12 or _COUNTS_PAYMENTS.search(subject) or _OF_THE_TABLE.search(text) or re.search(
+                r"\w", re.sub("(?:资金|款项)未(?:划转|变动|扣划|到账)|未扣款", "", beside_legend(rest))):
+            return False
+    return bool(texts)
+
+
 def legend_cells(parser, sheets):
     """The texts of all sheets that may explain a code of an outcome: notes of a line of their own, no heading and no payment."""
     return [cell for sheet in sheets for row in sheet["rows"] if row and sum(cell not in (None, "") for cell in row) <= 2
