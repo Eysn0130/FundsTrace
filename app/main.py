@@ -3483,9 +3483,8 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
         _check_tracing_current(case_id, canvas_id)
-        from . import confirmed_totals
         if not note:
-            return confirmed_totals.notice(case_id)
+            return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as
         # recorded; then the rows whose registered question is open.
         return "；".join(text for text in (
@@ -3504,10 +3503,10 @@ def _open_money_note(case_id, canvas_id, flow_ids):
         tracked = {row["flow_id"] for row in db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
         chosen = tracked if flow_ids is None else tracked.intersection(map(int, flow_ids))
     if not chosen:
-        return confirmed_totals.notice(case_id)
+        return ""
     state, part = confirmed_totals.open_among(case_id, chosen)
     if state != "settled":
-        return confirmed_totals.UNSETTLED
+        return "各份流水的比对没有完成，笔数和金额尚未确认"
     fewer, _ = part.pop(None, (0, None))
     return "，".join(text for text in (
         "图中合计含待认定的 " + "、".join((f"{count:,} 笔 " if count else "") + _html_money(None if amount is None else money_string(amount), currency)
@@ -3699,8 +3698,7 @@ def _certainty_cells(certainty, currency):
 def _certainty_text(certainty, currencies):
     """「资金统计」's certain and open parts in one line, from the same cells."""
     if certainty["confirmed"] is None:
-        from . import confirmed_totals
-        return confirmed_totals.UNSETTLED
+        return "比对未完成"
     return "；".join("{}：已确认 {} 笔 {}，待认定 {} 笔 {}".format(currency or "币种待定", *_certainty_cells(certainty, currency).values())
                     for currency in currencies) or "没有交易"
 

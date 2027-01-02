@@ -4,7 +4,7 @@ Each step states by hand how many payments are confirmed and how many are pendin
 case page and the case list, the accounts, the transaction list, the full analysis with its report, the canvas, a traced
 canvas and the workbook must each say exactly that. A new page that shows totals belongs in ``everywhere``. All values are synthetic.
 
-Not compared here: the counterparties of an account page, the playback, the report of one file, the totals written beside
+Not compared here: the counterparties of an account page, the figures of the playback, the report of one file, the totals written beside
 a path, and payments folded within one side (``test_same_side_pending``, ``table_workspace_harness.mjs``).
 """
 import io
@@ -15,6 +15,7 @@ from decimal import Decimal
 import openpyxl
 
 from app import account_identity
+from app.services import case_database
 from test_cross_source_support import withdraw
 from test_mirror_pending_groups import decide
 from test_ordinary_role_headers import cold_reopen
@@ -186,9 +187,12 @@ def everywhere(client, database, case, payments, *, drawn=False):
 def silent(client, case):
     """The places that give figures without a word while the books are still to be compared. {} is right.
 
-    Two prints of one payment may both be in them then. The path searches and the playback are to be added with their mark."""
+    Two prints of one payment may both be in them then. The assistant gives none at all then, and says why."""
     def read(path, **query):
         return client.get(path, params={"case_id": case, **query}).raise_for_status().json()
+
+    def post(path, **body):
+        return client.post(path, json={"case_id": case, **body}).raise_for_status().json()
 
     v1 = f"/api/v1/cases/{case}"
     register = read("/api/account-registry", with_activity=True, page_size=100)["items"]
@@ -206,6 +210,19 @@ def silent(client, case):
     for sheet, column in (("资金统计", "已确认金额"), ("待调取账号", "已确认总额")):
         head, *rows = book[sheet].iter_rows(values_only=True)
         told["workbook " + sheet] = bool(rows) and {dict(zip(head, row))[column] for row in rows} == {"比对未完成"}
+    told["traced paths"] = "笔数和金额尚未确认" in post("/api/analysis/paths", src=A[0], dst=B[0], max_hops=1).get("notice", "")
+    told["canvas paths"] = "笔数和金额尚未确认" in post("/api/canvas/investigation/paths", start_account=A[0], end_account=B[0], max_hops=1).get("trace_status", "")
+    playback = post("/api/canvas/investigation/playback", canvas_id=0)
+    last = playback["timeline"][-1]["time"]
+    told["playback"] = playback["ledgers_unread"] == "pending"
+    told["playback frame"] = post("/api/canvas/investigation/frame", canvas_id=0, until=last)["ledgers_unread"] == "pending"
+    told["playback frame of a part"] = post("/api/canvas/investigation/frame", canvas_id=0, until=last, scope="visible", visible_accounts=[A[0], B[0]],
+                                            visible_edges=[{"source": A[0], "target": B[0]}])["ledgers_unread"] == "pending"
+    try:
+        case_database.release(case)
+        told["assistant"] = not case_database.snapshot(case)
+    except case_database.SnapshotError as refused:
+        told["assistant"] = "后台正在核对流水" in str(refused)
     return {place for place, said in told.items() if not said}
 
 

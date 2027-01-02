@@ -63,14 +63,15 @@ def forget(case_id):
 
 
 def _playback(body, draw, *, again=False):
-    from . import analysis_snapshot
+    from . import account_identity, analysis_snapshot
     from .services import book_scope, trace_review, tracing
     if books := book_scope.active:
         books.require_projection(body.case_id, body.canvas_id)
     key = (body.case_id, body.canvas_id, body.start, body.end, body.include_undated)
     # Any write to the case or to the canvas's records retires what was read before it. So does a traced step
     # decided or left undecided: it changes neither, but marks the subtotal its record stands on.
-    binding = (analysis_snapshot.revision(body.case_id), trace_review.canvas_membership(body.case_id, body.canvas_id),
+    # The books may be compared again at the same revision: then nothing of it is confirmed.
+    binding = (analysis_snapshot.revision(body.case_id), account_identity.unread(body.case_id), trace_review.canvas_membership(body.case_id, body.canvas_id),
                frozenset(item["anchor_id"] for item in tracing.pending_on_canvas(body.case_id, body.canvas_id)))
     with _open_lock:
         found = _open.get(key)
@@ -157,7 +158,7 @@ class _Playback:
 
     def __init__(self, body, draw, binding):
         self.body, self.binding = body, binding
-        *_, self.anchors = binding
+        _, self.unread, _, self.anchors = binding
         from . import confirmed_totals, mirror_pairs, same_side_pairs
         # The binding holds the case's revision, which every rebuild and answer of the pairs moves.
         self.waiting = (mirror_pairs.waiting_members(body.case_id, body.canvas_id)
@@ -314,7 +315,7 @@ class _Playback:
             return None  # nothing here states a zone: the canvas itself says whether the window can be read
         nodes, edges, total, facts = view.at(point)
         funds, transactions = total.funds, total.transactions
-        found = {"case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": "visible", **self.policy,
+        found = {"case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": "visible", **self.policy, "ledgers_unread": self.unread,
                  "statistics_policy": funds_projection.SELECTION_POLICY, "funds": funds, "tracked_ids": self.tracked,
                  "transaction_count": transactions["cnt"],
                  "undrawn": self.undrawn_at(point, (row["id"] for members in facts.values() for row in members))}

@@ -9,7 +9,7 @@ from decimal import Decimal, localcontext
 from html import escape
 import json
 
-from app import analysis_snapshot, case_derivation, confirmed_totals, db, funds_projection, table_cancellation_links, transaction_time
+from app import analysis_snapshot, case_derivation, db, funds_projection, table_cancellation_links, transaction_time
 from . import imports
 from .cases import ServiceError
 
@@ -126,6 +126,7 @@ def _selection(cid, source_id, member_path, flow_ids=None):
 
 def _attach_certainty(cid, source_id, member_path, own, currency, summary, accounts, account):
     """What of the summary and of each account's sums is certain, and what an open question may take away."""
+    from app import confirmed_totals
     sides, certain = {}, confirmed_totals.Reading(cid)
     if certain.state == 'settled' and (known := confirmed_totals.in_question(certain)):
         prefix, params = _selection(cid, source_id, member_path, known)
@@ -456,7 +457,7 @@ def _method_paragraphs(data):
 def summary_certainty(row, money=lambda amount, currency: '金额未明确' if amount is None else f"{amount} {currency or '币种未明确'}"):
     """One sentence on what of the sums is not certain; nothing where every payment is."""
     if any(row[way + '_certainty']['state'] != 'settled' for way in ('in', 'out')):
-        return confirmed_totals.UNSETTLED + '。'
+        return '各份流水的比对没有完成，笔数和金额尚未确认。'
     said = []
     for way, label in (('in', '进账'), ('out', '出账')):
         split = row[way + '_certainty']

@@ -851,7 +851,7 @@ def ask_column_use(case_id: CaseId, import_id: ImportId, body: ColumnUseAskReque
 def decision_status(case_id: CaseId, request: Request, response: Response):
     """Background 2+1 decisions of one case: whether models can answer, what is
     still being decided and the analysis revision to reload the graph on."""
-    from app import account_identity, analysis_snapshot, db
+    from app import analysis_snapshot, db
     from app.services.decisions import queue, registry
 
     response.headers["Cache-Control"] = "no-store"
@@ -861,26 +861,26 @@ def decision_status(case_id: CaseId, request: Request, response: Response):
     asking = {(item["domain"], item["position"]) for item in state["pending"]}
 
     def committed(cid):
-        revision, unread = analysis_snapshot.revision(cid), account_identity.unread(cid)
+        revision = analysis_snapshot.revision(cid)
         ended = [item for found in registry.ended(cid, ("pair", "trace"))
                  for item in ({**found, "position": place} for place in queue.shown(cid, found["domain"], found["position"]))
                  if (item["domain"], item["position"]) not in asking]
-        return revision, ended, unread
+        return revision, ended
 
     with db.read_snapshot() as private:
         cid = cases.require_case(case_id)
         initialize = private and not db.q_raw("select 1 from analysis_state where case_id=?", [cid])
         if not initialize:
-            revision, ended, unread = committed(cid)
+            revision, ended = committed(cid)
     if initialize:
         # An empty or legacy case needs its first revision. Exit read
         # admission before waiting for the writer and recheck the case.
         with db.transaction():
-            revision, ended, unread = committed(cases.require_case(case_id))
+            revision, ended = committed(cases.require_case(case_id))
     runtime = getattr(request.app.state, "model_runtime", None)
     models = runtime.status() if runtime is not None else {"state": "unavailable", "reason": "runtime_absent"}
     return {"analysis_revision": revision, "models": {"state": models["state"], "reason": models["reason"]},
-            "ledgers_unread": unread, **state, "ended": ended}
+            **state, "ended": ended}
 
 
 @router.get("/decisions/reason-classes", response_model=DecisionReasonClasses,

@@ -535,9 +535,10 @@ def time_projection(body, draw, *, ledger_display=False):
 
 def stated(body, summary, undrawn, policy):
     """What a projection states of its whole selection, beside its accounts, relations and records."""
-    from . import funds_projection
+    from . import account_identity, funds_projection
     return {
         "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
+        "ledgers_unread": account_identity.unread(body.case_id),
         "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
                    "until": _stamp(body.until)},
         "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],

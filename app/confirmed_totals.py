@@ -49,7 +49,8 @@ def state(case_id):
     return "settled" if why is None else "pending" if why == "pending" else "failed"
 
 
-# What every page text and file says beside figures no comparison stands behind, whether it still runs or broke off.
+# What a path search says beside its amounts, in the words of the report: no comparison stands behind them, whether it
+# still runs or broke off.
 UNSETTLED = "各份流水的比对没有完成，笔数和金额尚未确认"
 
 

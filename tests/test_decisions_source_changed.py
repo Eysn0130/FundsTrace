@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app import db
+from app import account_identity, db
 from app.services.decisions import queue as decision_queue
 
 
@@ -59,13 +59,14 @@ def told():
 def test_an_import_and_its_withdrawal_tell_the_queue_after_they_committed(client, make_case, told):
     case = make_case()
     job = _import(client, case)
-    # The import is reported done a moment before the queues are told.
+    # The import is reported done a moment before the queues are told: of the write, and that its books are compared,
+    # for nothing was asked about them until then.
     deadline = time.monotonic() + 10
-    while not told and time.monotonic() < deadline:
+    while len(told) < 2 and time.monotonic() < deadline:
         time.sleep(.01)
-    assert told == [(case, 0, 1)]
+    assert account_identity.wait_idle(60) and told == [(case, 0, 1)] * 2
     assert client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": case}).status_code == 200
-    assert told == [(case, 0, 1), (case, 0, 0)]
+    assert account_identity.wait_idle(60) and told == [(case, 0, 1)] * 2 + [(case, 0, 0)] * 2
 
 
 def test_a_withdrawal_that_fails_tells_nothing(client, make_case, told):

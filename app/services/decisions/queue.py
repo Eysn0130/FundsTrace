@@ -125,7 +125,7 @@ def _measured(domain, runtime):
 def _waits(case_id, domain):
     """Whether nothing of this domain is asked or written about the case now: it waits to be derived, or its books are not
     compared, and copies of one book stand there as payments of their own. The end of either feeds the case again
-    (`source_changed`); where it broke off nothing does, and the status route names the reason (`ledgers_unread`). What a
+    (`source_changed`); where it broke off nothing does, and `/api/graph/ledgers-unread` names the reason. What a
     column of a new file means does not depend on the books: such a question goes on, as the import that waits for it does."""
     return case_derivation.waits(case_id) or domain != "import" and account_identity.unread(case_id) is not None
 

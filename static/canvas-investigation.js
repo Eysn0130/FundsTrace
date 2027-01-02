@@ -521,7 +521,7 @@
     const open = !playback.loading && !!openDay(frame), unread = !playback.loading && !!preview && !frame;
     // The frame status is the visible reason "应用此帧" is unavailable; the button names it as its description.
     const keepable = !!savedFrame({ ...playback.base, until: playback.times[0] });
-    el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${pointLabel(playback.times[Math.max(0,playback.index)])} · ${playback.index + 1}/${playback.times.length}${facts ? ` · ${facts}` : ''} · 临时预览`)
+    el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${pointLabel(playback.times[Math.max(0,playback.index)])} · ${playback.index + 1}/${playback.times.length}${facts ? ` · ${facts}` : ''}${frame?.ledgers_unread ? ' · 待重新核对' : ''} · 临时预览`)
       + (keepable ? '' : ` · ${UNSAVED_FRAME}`) + (open ? ` · ${OPEN_DAY_FRAME}` : '') + (unread ? ` · ${UNREAD_FRAME}` : '');
     el('investigationSeek').max = String(playback.times.length - 1); el('investigationSeek').value = String(Math.max(0,playback.index));
     el('investigationPlay').textContent = playback.playing || playback.loading ? '暂停' : '播放';

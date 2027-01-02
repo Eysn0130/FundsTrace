@@ -1930,16 +1930,12 @@ class DecisionStatus(ContractModel):
     questions by itself in this release, so it stays false. `waiting` says what the pending
     work waits for: "conversation" (the foreground conversation has the review
     model), "write" (a large write holds the models' memory), or null when it is
-    being worked on or nothing is pending. `ledgers_unread`, where present, says why no
-    same-pair or trace question of the case is asked at all: its books are being
-    compared ("pending"), or that broke off ("memory", "failed") and the next
-    write or start tries again."""
+    being worked on or nothing is pending."""
     analysis_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
     models: DecisionModels
     busy: bool
     listing: bool
     waiting: Literal["conversation", "write"] | None = None
-    ledgers_unread: Literal["pending", "memory", "failed"] | None = Field(default=None, exclude_if=lambda why: why is None)
     pending: list[DecisionPosition]
     ended: list[DecisionEnded]
 

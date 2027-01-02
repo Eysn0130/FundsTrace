@@ -1,11 +1,8 @@
 """One book under a card number and an account number, and a second book that trades with it. Once the books are compared
 the case is counted once, in whatever order they came. Until then, and where the comparison broke off, each copy counts:
 every total and every file says so, the assistant gives no figure and the 2+1 asks nothing. Invented rows only."""
-import io
 import json
 
-from openpyxl import load_workbook
-from PIL import Image
 import pytest
 
 from app import account_identity, analysis_snapshot, confirmed_totals, db
@@ -16,7 +13,6 @@ from test_canvas_query import binding, call, desktop, register as grant, send  #
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_decisions_feed import Pairs, names
 from test_decisions_queue import Runtime, make_queue  # noqa: F401
-from test_graph_image_export import image_url, synthetic_image
 from test_ledger_identity import ACCOUNT, CARD, COUNTERS, _book, _busy
 from test_ledger_mirror_pairs import track_all
 
@@ -168,18 +164,18 @@ def _asked(monkeypatch, make_queue, positions=2):  # noqa: F811
 
 def test_the_2_plus_1_waits_for_the_comparison_and_is_fed_once_it_ended(client, copied, make_queue, monkeypatch):  # noqa: F811
     domain = _asked(monkeypatch, make_queue)
-    status = lambda: client.get(f"/api/v1/cases/{copied}/decisions/status").raise_for_status().json()
-    assert "ledgers_unread" not in status()
+    status = lambda: client.get("/api/graph/ledgers-unread", params={"case_id": copied}).raise_for_status().json()["ledgers_unread"]
+    assert status() is None
     with monkeypatch.context() as patch:
         _stop(patch, copied, "pending")
         domain.queue.feed(copied)
         assert domain.queue.wait_idle(20) and domain.lists == 0
         assert domain.queue.submit(domain.item(copied, "group:0"), front=True) is False
-        assert status()["ledgers_unread"] == "pending"
+        assert status() == "pending"
     # The comparison changes nothing here, and the questions are asked all the same, once.
     _compared()
     assert domain.queue.wait_idle(20)
-    assert sorted(domain.answered) == names(2) and "ledgers_unread" not in status()
+    assert sorted(domain.answered) == names(2) and status() is None
     lists = domain.lists
     _compared()
     assert domain.queue.wait_idle(20) and domain.lists == lists
@@ -208,32 +204,27 @@ def test_a_comparison_that_broke_off_leaves_the_2_plus_1_off_and_says_why(client
         _stop(patch, copied, "failed")
         domain.queue.source_changed(copied)
         assert domain.queue.wait_idle(20) and domain.lists == 0 and not domain.answered
-        status = client.get(f"/api/v1/cases/{copied}/decisions/status").json()
-        assert status["ledgers_unread"] == "failed" and status["busy"] is False
+        assert client.get(f"/api/v1/cases/{copied}/decisions/status").json()["busy"] is False
+        assert client.get("/api/graph/ledgers-unread", params={"case_id": copied}).json()["ledgers_unread"] == "failed"
 
 
-def test_every_file_made_meanwhile_carries_the_note(client, copied, monkeypatch):
-    ids = track_all(client, copied)
+def test_path_searches_and_the_playback_say_so_while_the_books_are_not_compared(client, copied, monkeypatch):
+    track_all(client, copied)
     assert account_identity.wait_idle(60)
     revision = analysis_snapshot.revision(copied)
-    day = {"start": "2026-01-01T00:00:00", "end": "2026-02-01T00:00:00"}
 
-    def made():
-        image = {"image": image_url(synthetic_image()), "description": "FundsTrace", "case_id": copied, "canvas_id": 0,
-                 "expected_revision": analysis_snapshot.revision(copied)}
-        png = lambda **chosen: Image.open(io.BytesIO(client.post("/api/export/graph.png", json={**image, **chosen}).raise_for_status().content)).info["Description"]
-        book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": copied}).raise_for_status().content))
-        principal = {"case_id": str(copied), "account": OTHER, "currency": "CNY", **day, "source_flow_id": ids[0], "target_flow_ids": [ids[-1]], "conditions": {}}
-        return {"picture": png(flow_ids=[int(one) for one in ids]), "picture of no rows": png(flow_ids=[]),
-                "workbook": "\n".join(str(cell) for sheet in book for row in sheet.iter_rows(values_only=True) for cell in row if cell),
-                "report": client.post("/api/analysis/report", json={"case_id": copied, "params": {}}).raise_for_status().text,
-                "paths": client.post("/api/analysis/paths", json={"case_id": copied, "src": ACCOUNT, "dst": OTHER}).raise_for_status().text,
-                "canvas paths": client.post("/api/canvas/investigation/paths", json={
-                    "case_id": copied, "canvas_id": 0, "start_account": ACCOUNT, "end_account": OTHER}).raise_for_status().text,
-                "principal": client.post("/api/analysis/principal", json=principal).raise_for_status().text,
-                "principal file": client.post("/api/analysis/principal/export", json={**principal, "expected_revision": revision}).raise_for_status().text}
+    def post(path, **body):
+        return client.post(path, json={"case_id": copied, **body}).raise_for_status().json()
 
-    assert not [name for name, text in made().items() if NOTE in text]
-    _stop(monkeypatch, copied, "pending")
+    def said():
+        playback = post("/api/canvas/investigation/playback")
+        last = {"until": playback["timeline"][-1]["time"]}
+        return [post("/api/analysis/paths", src=ACCOUNT, dst=OTHER).get("notice"),
+                post("/api/canvas/investigation/paths", start_account=ACCOUNT, end_account=OTHER).get("trace_status"),
+                playback["ledgers_unread"], post("/api/canvas/investigation/frame", **last)["ledgers_unread"]]
+
+    assert said() == [None] * 4
+    # Broken off at the same revision: a window read before says so too.
+    _stop(monkeypatch, copied, "failed")
     assert analysis_snapshot.revision(copied) == revision
-    assert not [name for name, text in made().items() if NOTE not in text]
+    assert said() == [NOTE, NOTE, "failed", "failed"]
