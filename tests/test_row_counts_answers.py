@@ -60,6 +60,7 @@ ROWS = {
     "two columns that disagree": _ledger(("交易状态", "交易结果"), (PEER, "出", "100.00", "成功", "失败"), (PEER, "出", "31.00", "成功", "成功")),
     "a hold in the text": _ledger(("摘要", "余额"), (PEER, "出", "100.00", "资金冻结", ""), (PEER, "出", "31.00", "消费", "")),
     "a balance carried over": CARRIED,
+    "a row short of a cell": CASES["status, a row short of a cell"][0],
 }
 
 
@@ -191,8 +192,24 @@ def test_two_files_that_both_ask_are_answered_one_after_the_other(client, databa
     assert not source_ledger.open_questions(int(case))
 
 
-def test_a_case_package_holds_the_answer(client, database, make_case):
-    case, _ = _import(client, make_case, CARRIED)
+def test_a_short_row_is_listed_with_its_amount_and_counts_with_it(client, database, make_case):
+    case, _ = _import(client, make_case, ROWS["a row short of a cell"])
+    before = _journal(database, case)
+    assert _asks(before) == [4] and before[4][:2] == ("unresolved", "row_width")
+    [listed] = source_ledger.open_rows(int(case))
+    assert (listed["source_row"], listed["amount"], listed["currency"], listed["field"]) == (4, "12.00", "CNY", "status")
+    assert "12.00 元（人民币）" in listed["note"] and "对不上选不计入" in listed["note"]
+    for value, total in ((None, "48.00"), ("counted", "60.00"), ("not_counted", "48.00"), (None, "48.00")):
+        if value or total == "48.00" and _asks(_journal(database, case)) == []:
+            _told(client, database, case, 4, value)
+        # In no total while it waits; the rows nobody can book yet are listed beside them.
+        assert _amounts(client, case) == ([total], []) and len(source_ledger.open_rows(int(case))) == (value is None)
+    assert _journal(database, case) == before
+
+
+@pytest.mark.parametrize("content", [CARRIED, ROWS["a row short of a cell"]], ids=["carried", "short"])
+def test_a_case_package_holds_the_answer(client, database, make_case, content):
+    case, _ = _import(client, make_case, content)
     [row] = _asks(_journal(database, case))
     for value in ("not_counted", "counted"):
         _told(client, database, case, row, value)

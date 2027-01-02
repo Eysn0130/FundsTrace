@@ -20,7 +20,12 @@ def table(line, at, padded):
     return (HEAD + "".join(rows)).encode()
 
 
-CLOSING = ["*** 以上为全部交易 ***", "以上为全部交易", "*** 完 ***", "--- 结束 ---", "==完==", "合成银行股份有限公司", "以上内容由本行提供"]
+CLOSING = ["*** 以上为全部交易 ***", "以上为全部交易", "*** 完 ***", "--- 结束 ---", "==完==", "合成银行股份有限公司", "合成银行东城支行", "明细到此为止",
+           "以下无更多记录", "以上为本户全部交易明细", "查询结束", "个人账户明细单", "对账单"]
+# No list of words could be complete: whatever does not state the end waits.
+WAITING = ["以上交易均已转回", "以上交易均已抹账", "以上交易已回滚", "以上交易均已返还", "以上为测试数据", "更正前数据", "本明细已被替代", "以上交易均为他人账户",
+           "以上为对方账户明细", "收支方向相反", "以上均为借方发生额", "以上金额以外汇计", "***英镑***", "以上为积分明细", "现金存入", "工资入账", "***转账***",
+           "*** 现金支出 ***", "以上内容由本行提供", "以上全部交易均已转回", "存入合成银行", "对方为合成银行", "明细不完", "打印未完"]
 
 
 @pytest.mark.parametrize("line", CLOSING)
@@ -28,7 +33,7 @@ def test_words_that_can_hold_no_payment_close_by_their_form(line):
     assert table_structure_reading.closing_line([line, "", ""]) and not table_structure_reading.closing_line(["", line])
 
 
-@pytest.mark.parametrize("line", [*OPEN[:9], "T0012", "共3笔", "*** 漏打一笔 ***", "以上交易均已作废", "以上交易未成功", "***", "合*甲", "货款", "*** 6222 ***",
+@pytest.mark.parametrize("line", [*OPEN[:9], *WAITING, "T0012", "共3笔", "*** 漏打一笔 ***", "以上交易均已作废", "以上交易未成功", "***", "合*甲", "货款", "*** 6222 ***",
                                   "以下为其他账户", "余额有误", "以上金额均为美元", "*** ONE PAYMENT MISSING ***"])
 def test_words_that_may_speak_of_a_payment_do_not(line):
     assert line == "合成银行" or not table_structure_reading.closing_line([line])
@@ -40,6 +45,13 @@ def test_such_a_line_closes_only_below_the_last_payment(client, make_case, line)
         for padded in (True, False):
             summary = preview(client, make_case(f"合成{at}{padded}"), table(line, at, padded), filename="a.csv")["table_summary"]
             assert (summary["accepted"], summary["unresolved"]) == (3, open_rows), summary["reason_counts"]
+
+
+@pytest.mark.parametrize("line,note", [("客服电话 95599 000099998", False), ("客服电话：95599 1234567", False), ("客服电话 0000999988887777", False),
+                                       ("客服热线 0755 88889999", True), ("客服热线：95500", True)])
+def test_a_second_number_beside_a_phone_is_no_note(line, note):
+    with table_structure_reading.reading(True):
+        assert table_structure_reading.note_line([line]) is note
 
 
 @pytest.mark.parametrize("line", LISTED)

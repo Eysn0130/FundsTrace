@@ -5418,7 +5418,7 @@ def _closing_note(row):
     以下空白, 打印时间 ...) is worded (F19): "total" for a stated total, else
     "note". Since v39 a note is a line made of listed wording alone, wherever it
     stands; a stated "count", a plain "unit", a "legend" of codes, a
-    bank's "answer" to the query and a "closing" line that by its form can hold no payment may close the table too,
+    bank's "answer" to the query and a "closing" line that states the end may close the table too,
     and no other line does. Before that, otherwise one or two
     written text cells, none of them a time or an amount, are a "note" only where they close the table (F2): a printed time
     or a page note, never a damaged transaction.
@@ -9117,7 +9117,12 @@ def _short_records(rows, start, skipped, last, profile):
                     kind = _cell_kind(cell)
                     ways.setdefault((column, cell if column in own else len(cell) if kind == "number" else kind), index)
         ways = set(ways.values())
+        # Judged before any is made whole: a record may stand above or below the one whose currency it shows.
+        places = _currency_places(rows[region], candidates)
+        foreign = bool(places) and any(_names_another_currency(rows[index], places, width) for index in range(region + 1, end) if index + 1 not in skipped)
         for index in short:
+            if foreign and any(column >= len(rows[index]) or not rows[index][column].strip() for column in places):
+                continue
             place = bisect_left(full, index)
             for near in (full[max(0, place - _NEAR_RECORDS):place], full[place:place + _NEAR_RECORDS][::-1]):
                 if not near:
@@ -9198,6 +9203,19 @@ def _codes_for_names(rows, start, last, candidates):
     return found
 
 
+def _currency_places(headings, candidates):
+    return {item["index"] for item in candidates.get("currency", ()) if "index" in item} | {
+        column for column, cell in enumerate(headings) if _CURRENCY_HEADING_LIKE.search(cell)} - {
+        item["index"] for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ()) if "index" in item}
+
+
+def _names_another_currency(row, places, width):
+    """Whether a record names another currency than yuan: where a currency stands, or a short one in any cell (without a
+    figure: 840 is a code under 币种 only), as a cell missing before it moves it."""
+    return any((column in places or len(row) < width and not re.search("[0-9]", cell)) and _source_currency(cell.strip()) in _ISO_CURRENCIES - {"CNY"}
+               for column, cell in enumerate(row) if cell.strip())
+
+
 def _cut_cells(rows, start, last, candidates, *, ended, note=False):
     """(blank cells lost, {column: why its account is not taken}, doubts) of ``last``, the last transaction record (F86).
 
@@ -9219,6 +9237,11 @@ def _cut_cells(rows, start, last, candidates, *, ended, note=False):
     width = len(rows[start])
     row = rows[last]
     if last <= start + 1 or len(row) >= width:
+        return 0, {}, ()
+    # A record that lost its currency is not in yuan where it, or any other of the table, names another one.
+    places = _currency_places(rows[start], candidates) if table_structure_reading.listed_notes() else ()
+    if any(column >= len(row) or not row[column].strip() for column in places) and any(
+            _names_another_currency(other, places, width) for other in islice(rows, start + 1, last + 1)):
         return 0, {}, ()
 
     def columns(fields):
@@ -12435,6 +12458,29 @@ def _statement_opening(rows, header_rows, candidates, headers, separate_books):
         if len(names) > 1:
             return {}
     return opening
+
+
+def _short_row_asks(row, headers, profile):
+    """Whether a record shorter than its header, which lacks nobody can tell which cells, asks the user if it counts."""
+    return (table_structure_reading.listed_notes() and 1 < len(row) < len(headers)
+            and profile not in {*CSV_DIRECT_ORIGINAL_PROFILES, *CSV_TAIL_COMPLETE_ROW_PROFILES, *CSV_TAIL_FINANCIAL_PROFILES})
+
+
+def _short_row_question(row, headers, candidates, movement_units, header, index):
+    """The details that ask whether a short record counts, with the amount it then counts with: the one its cells give as they
+    stand, from left to right. {} where they give no time or no amount, so that nothing could be booked."""
+    from . import table_movement_units
+    whole = [*row, *[""] * (len(headers) - len(row))]
+    found, problem, _ = table_movement_units.apply(movement_units, header, index, whole, candidates)
+    facts = _open_row_facts(whole, found, headers, None) if problem is None else None
+    time = next((text for item in candidates.get("trade_time", ()) if _time(text := _text(_value(whole, item))) is not None), None)
+    if time is None or not facts or not (stated := json.loads(facts))["amount"] or not Decimal(stated["amount"]):
+        return {}
+    currency = stated["currency"] if stated["currency"] not in {None, "", "CNY"} else "元（人民币）"
+    reason = (f"本行有 {len(row)} 格，表头有 {len(headers)} 格，看不出少的是行尾的空格，还是中间漏了一格。照现有各格从左往右对，"
+              f"本行是 {time} 的 {Decimal(stated['amount']):.2f} {currency}。请核对原件：对得上选计入，就按这个金额计；对不上选不计入。")
+    return {"reason": reason, table_amount_sign.OPEN_ROW: _with_party(facts, whole, found),
+            table_amount_sign.QUESTION: table_amount_sign.question({"counted", "not_counted"}, _question_cells(whole, found), reason, field="status")}
 
 
 def _pending_row_facts(row, candidates, headers, candidate):
@@ -21832,6 +21878,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if index in trimmed_cells:
                 structure_notes["trailing_blank_cells"] = trimmed_cells[index]
             lost_cells, untaken, doubts = sheet.get("cut_tail", {}).get(index, (None, {}, ())) if structure else (None, {}, ())
+            short_told = (_row_count(sheet["path"], index) if structure and not lost_cells and header_no is not None and index > header_no + 1
+                          and _short_row_asks(row, headers, profile) else None)
+            if short_told == "counted":
+                # The user vouches that it lacks only blank cells at its end: read as any other record of the table.
+                lost_cells, untaken, doubts = len(headers) - len(row), {}, ()
+                row = [*row, *[""] * lost_cells]
             if lost_cells:
                 structure_notes["cut_blank_cells"] = lost_cells
             if index in row_groups:
@@ -21855,7 +21907,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             note["details"].pop("validation_issues", None)
                             note["details"].update(financial_effect="not_a_flow", reason="以下各行的本方账号说明，不计入资金统计")
                             note.update(disposition="auxiliary", reason_code="preamble")
-            if index in misaligned_rows and index not in open_lines and header_no is not None and index > header_no + 1:
+            if index in misaligned_rows and short_told != "counted" and index not in open_lines and header_no is not None and index > header_no + 1:
                 # F23: a record of another width between full ones is this row's
                 # matter alone; extra cells go back into one text column only
                 # when the merged row is valid and its own balances close.
@@ -22165,9 +22217,21 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     details["reason"] = _SHIFT_REASON
                     details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
                         {"cells": len(row), "columns": len(headers), "shift": 1}, sort_keys=True, separators=(",", ":"))
-                elif lost_cells == 0:
-                    details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
-                        {"cells": len(row), "columns": len(headers)}, sort_keys=True, separators=(",", ":"))
+                else:
+                    if lost_cells == 0:
+                        details[table_structure_reading.TAIL_QUESTION_FIELD] = json.dumps(
+                            {"cells": len(row), "columns": len(headers)}, sort_keys=True, separators=(",", ":"))
+                    if (structure and _short_row_asks(row, headers, profile) and not region_error and index not in wider_rows
+                            and sheet["path"] not in workbook_money_issues and not (scales is not None and scales.claim)):
+                        if asked := _short_row_question(row, headers, candidates, movement_units, document["header_rows"][-1], index):
+                            details.update(asked)
+                            if short_told == "not_counted":
+                                disposition, reason = "non_transaction", table_status.LEFT_OUT
+                                details.update(financial_effect="not_a_flow", reason=table_status.LEFT_OUT_REASON)
+                                del details[table_amount_sign.QUESTION]
+                                if source_contract:
+                                    details.update(source_contract.details())
+                                details.pop(table_structure_reading.TAIL_QUESTION_FIELD, None)
             elif lost_states and (odd := next(((place, heading, text) for place, heading in lost_states.items() if place < len(row)
                                                and (text := _text(row[place])) and not _no_entry(text) and text not in told_states[place]), None)
                                   ) and _writes_entry([_text(cell) for cell in row], candidates):

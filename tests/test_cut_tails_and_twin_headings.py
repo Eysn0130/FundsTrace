@@ -345,6 +345,20 @@ def test_a_remark_moved_under_the_currency_is_no_currency(client, make_case, at)
     assert summary["accepted"] == 3 and held(summary) == {(at + 2, "row_width")}
 
 
+@pytest.mark.parametrize("short,ending,foreign", [(at, ending, foreign) for at in (1, 4) for ending, foreign in (
+    (["USD"], None), (["附言"], 0), (["附言"], 3), ([], 2), (["附言"], None), (["", ""], 0))])
+def test_a_payment_that_lost_its_currency_is_in_yuan_only_where_no_record_names_another(client, make_case, short, ending, foreign):
+    head = ["本方账号", "交易日期", "对方户名", "收付标志", "交易金额", "账户余额", "备注", "币种"]
+    rows = [[OWN, f"2024-01-0{day}", "合成甲", "出", f"{day}.50", f"{1000 - sum(n + .5 for n in range(1, day + 1)):.2f}",
+             "附言" if day == 3 else "", "USD" if foreign == day - 1 else "CNY"] for day in range(1, 6)]
+    rows[short] = [*rows[short][:6], *ending]
+    summary, *_ = read(client, make_case, tsv(head, *rows))
+    waits = foreign is not None or ending == ["USD"]
+    if len(rows[short]) < len(head):
+        assert held(summary) == ({(short + 2, "row_width")} if waits else set()), (short, ending, foreign)
+    assert summary["currency_totals"].get("USD") == (f"{foreign + 1}.50" if foreign is not None else None)
+
+
 @pytest.mark.parametrize("last", [
     [OWN, "2024-01-06", "45.00"],                                      # the other amount column is gone
     [OWN, "2024-01-06"],
