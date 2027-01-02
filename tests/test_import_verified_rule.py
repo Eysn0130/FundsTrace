@@ -115,7 +115,7 @@ def settle(text, *fields, decided=KNOWN, least=3):
 
 @pytest.mark.parametrize("options, field, column, first", [
     ({"amount": "实际金额"}, "amount", 5, 0), ({"date": "业务时间戳"}, "trade_time", 1, 0), (EXPENSE, "expense_amt", 5, 4), ({"currency": "资金币别代号"}, "currency", 7, 6),
-    ({"extra": [("业务时刻", lambda n: f"1{n % 4}:20:3{n % 6}")]}, "time_part", 8, 6)])
+    ({"extra": [("本笔时点", lambda n: f"1{n % 4}:20:3{n % 6}")]}, "time_part", 8, 6)])
 def test_the_check_alone_reads_the_column_and_the_ledger_is_whole(client, make_case, opened, options, field, column, first):
     text, case = book(**options), make_case()
     if field == "time_part":
