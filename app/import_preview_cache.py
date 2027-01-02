@@ -216,7 +216,15 @@ def take(cache_key):
     except BaseException:
         close(parsed)
         raise
+    parsed[0].attrs["table_plan"]["_plan_store"].seal = original_stamp
     return parsed
+
+
+def unchanged(parsed):
+    """Whether a plan given back by ``take`` still is, byte for byte, the one its preview compared with the case."""
+    plan = parsed[0].attrs.get("table_plan")
+    store = plan.get("_plan_store") if plan is not None else None
+    return store is not None and store.seal is not None and stamp(parsed) == store.seal
 
 
 atexit.register(discard)
