@@ -779,6 +779,15 @@ it('shows restored locations without using the old withdrawal or confirmation', 
   expect(client.repreview).not.toHaveBeenCalled();
 });
 
+it('says once for the table which clock is not proved to be the time of its payments', async () => {
+  const base = summary(preview.mapping), client = clientFor([{ pending: 0 }]);
+  client.preview = vi.fn(async () => ({ ...preview, column_questions: 0, table_summary: { ...base, documents: [{ ...base.documents[0],
+    open_clocks: [{ header_row: 1, column: 4, heading: '操作时间', rows: 6 }, { header_row: 1, column: 5, heading: '录入时间', rows: 5 }] }] } } as unknown as ImportPreview));
+  show(client);
+  expect((await screen.findAllByText(/不能证明是交易时刻/)).map(node => node.textContent)).toEqual([
+    '“操作时间”、“录入时间”不能证明是交易时刻，6 笔按交易日期计入，时刻未证。']);
+});
+
 describe('a column that names the other party without a rule', () => {
   const heading = '往来方信息', headings = [...columns, heading];
   const open = (use: string | null, waiting: number, suggested?: { use: string; numbers: number }) => {
